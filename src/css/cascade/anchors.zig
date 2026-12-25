@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const Core = @import("../../Window.zig");
 const anchor = @import("../../layout/anchor.zig");
 const inherit = @import("../../inherit.zig");
+const scene = @import("../../scene.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tree = @import("../tree.zig");
@@ -99,6 +100,20 @@ pub noinline fn noteAlone(source: *const Source, tape: *Tape, computed: *const S
     const options = try optionsOf(source, computed);
     const entry = try entryOf(source, tape, computed, options);
     return (try tape.ensureAnchors(source.core.gpa)).put(entry, options);
+}
+
+/// Follows a scroll, with no body: moves each element whose anchor the scroll
+/// moved, and has a view lay out again in which one no longer fits or shows
+/// (css-anchor-position-1 §3.3 and §6.5).
+pub noinline fn noteScroll(core: *Core) void {
+    const views = core.views.slice();
+    const scale = core.scene.scale;
+    for (views.items(.tape), views.items(.dirty), views.items(.segment), 0..) |*tape, dirty, segment, row| {
+        const declared = tape.anchors() orelse continue;
+        if (dirty.layout) continue;
+        if (declared.followers.items.len != 0) scene.moveFollowers(&core.scene, segment, tape);
+        if (anchor.isOutdated(declared, tape, scale)) inherit.markLayout(core, @intCast(row));
+    }
 }
 
 /// Empties the anchors of every tape, whose names point into a sheet that

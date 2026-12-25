@@ -160,6 +160,9 @@ has_rare_cascade: bool = false,
 /// Whether a declaration sets a property or a value of
 /// css-anchor-position-1, which `anchors.settle` computes.
 has_anchors: bool = false,
+/// Whether a scroll may move or restyle an element past those that the scroll
+/// container holds.
+follows_scroll: bool = false,
 /// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
 /// asks for one, which `Style.settleBox` computes.
 has_legacy_box: bool = false,
@@ -892,6 +895,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.has_legacy_box = hasLegacyBox(rules);
     rules.has_anchors = builder.is_anchoring;
+    rules.follows_scroll = rules.has_anchors or rules.gates.has_scroll_state;
     rules.may_overlap = mayOverlap(rules);
     rules.trims_margins = for (rules.container_applications) |application| {
         if (application.contain.trims_start or application.contain.trims_end) break true;

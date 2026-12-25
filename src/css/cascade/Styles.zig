@@ -1351,10 +1351,13 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     return has_restyled;
 }
 
-/// Follows a scroll, which the window tells of: restyles alone, with no
-/// body, each element behind a `scroll-state()` query whose truth the
-/// scroll changed. A sheet with no such query does nothing here.
+/// Follows a scroll, which the window tells of: moves what stands against an
+/// anchor, and restyles alone, with no body, each element behind a
+/// `scroll-state()` query whose truth the scroll changed. A sheet with neither
+/// does nothing here.
 pub fn noteScroll(styles: *Styles, core: *Core) void {
+    if (!styles.rules.follows_scroll) return;
+    if (styles.rules.has_anchors) anchors.noteScroll(core);
     if (!styles.rules.gates.has_scroll_state) return;
     _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);

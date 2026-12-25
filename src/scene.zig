@@ -22,6 +22,7 @@ const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
 const css_clamp = @import("layout/clamp.zig");
+const css_anchor = @import("layout/anchor.zig");
 const css_table = @import("layout/table.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
@@ -2708,13 +2709,15 @@ fn paintStacked(
         tops += @intFromBool(step.kind == .top);
     }
     // A loop of its own, since a fifth kind keeps the first out of vectors.
-    if (scratch.has_cuts) for (steps) |step| {
-        runs += @intFromBool(step.kind == .cut);
-    };
+    var stickies = scratch.stickies.items.len;
+    if (scratch.has_cuts) {
+        for (steps) |step| runs += @intFromBool(step.kind == .cut);
+        if (tape.anchors()) |anchors| stickies = measureFollowed(scene, tape, anchors, steps);
+    }
     const nodes = tape.nodes.slice();
     // A context's record in the view's segment stands for each plane.
     const contexts = if (planes) tape.declaredTransforms().len else 0;
-    const reserve: Reserve = .{ .records = nodes.len + tape.decors.items.len + contexts, .runs = runs, .stickies = scratch.stickies.items.len };
+    const reserve: Reserve = .{ .records = nodes.len + tape.decors.items.len + contexts, .runs = runs, .stickies = stickies };
     try reserve.ready(gpa, view);
     const spatial = if (planes) &scene.spatial.items[index] else {};
     const held = if (planes) &scene.segments.items[spatial.segment] else {};
@@ -2836,9 +2839,10 @@ fn paintStacked(
                 const port, const scroll = position.portOf(tape, sticky, scene.scale);
                 const run: u32 = @intCast(out.clips.items.len);
                 scratch.pending.appendAssumeCapacity(run);
-                openRun(out, sticky.offset(port, scroll, scene.scale), everywhere);
+                openRun(out, if (sticky.follow) |follow| follow.offset(tape, scene.scale) else sticky.offset(port, scroll, scene.scale), everywhere);
                 out.stacking.sources.appendAssumeCapacity(position.none);
                 out.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
+                if (sticky.follow) |follow| break :drawn follow.reach(tape, nodes.items(.rect)[sticky.node]);
                 // With no scroll container around it, it moves inside its
                 // parent's content box.
                 break :drawn sticky.bounds;
@@ -2974,6 +2978,19 @@ const Reserve = struct {
         try segment.stacking.stickies.?.ensureTotalCapacity(gpa, reserve.stickies);
     }
 };
+
+/// Measures the clips that move an anchor of `tape`, which paint may come to
+/// after what follows that anchor, and returns how many of `steps` open a run
+/// that a sticky element or such a follower moves.
+noinline fn measureFollowed(scene: *Scene, tape: *Tape, anchors: *const css_anchor.Declared, steps: []const position.Step) usize {
+    for (anchors.moves.items) |move| switch (move) {
+        .clip => |clip| _ = measureClip(scene, tape, clip),
+        .sticky => {},
+    };
+    var count: usize = 0;
+    for (steps) |step| count += @intFromBool(step.kind == .sticky);
+    return count;
+}
 
 /// Where the content box of slot `slot` of `tape` starts, which is where
 /// the view it mounts has its origin.
@@ -3366,7 +3383,8 @@ fn paintHeldStep(
             const sticky = scratch.stickies.items[step.index];
             const port, const scroll = position.portOf(tape, sticky, scene.scale);
             const run: u32 = @intCast(view.clips.items.len);
-            try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, sticky.offset(port, scroll, scene.scale), everywhere, position.none, false);
+            const offset = if (sticky.follow) |follow| follow.offset(tape, scene.scale) else sticky.offset(port, scroll, scene.scale);
+            try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, offset, everywhere, position.none, false);
             view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
         },
         .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, aboveFloor(tape, step.index), position.none, false),
@@ -6226,6 +6244,15 @@ pub inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     return clip.rect;
 }
 
+/// The rectangle that clip `index` of `tape` cuts at after the last layout,
+/// which `measureClip` writes when paint comes to it.
+pub noinline fn clipRectOf(tape: *const Tape, index: u32) Rect {
+    var clip = tape.clips.items[index];
+    clip.rect = position.paddingBoxOf(tape, clip.node);
+    if (clip.scroll == .none and (clip.edge != Tape.Clip.Edge{} or tape.columnScratch() != null)) moveEdge(tape, &clip);
+    return clip.rect;
+}
+
 /// Writes the rectangle of a clip of `tape` that cuts at another edge than
 /// its element's padding edge, or whose element may be broken over columns.
 noinline fn moveEdge(tape: *const Tape, clip: *Tape.Clip) void {
@@ -7103,6 +7130,23 @@ noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, x: f32, y: f32
     moveStacked(&scene.segments.items[view], index, placed);
     if (view >= scene.lifted.items.len) return;
     for (scene.lifted.items[view].segments.items) |lift| moveStacked(&scene.segments.items[lift], index, placed);
+}
+
+/// Moves the runs of segment `view` that hold an element which follows its
+/// anchor to where the scrolls of `tape`, its view's, put that anchor now.
+pub noinline fn moveFollowers(scene: *Scene, view: u32, tape: *const Tape) void {
+    followIn(&scene.segments.items[view], tape);
+    if (view >= scene.lifted.items.len) return;
+    for (scene.lifted.items[view].segments.items) |lift| followIn(&scene.segments.items[lift], tape);
+}
+
+fn followIn(segment: *Segment, tape: *const Tape) void {
+    const runs = segment.clips.items;
+    for (segment.stacking.stickyRuns()) |sticky| {
+        const follow = sticky.sticky.follow orelse continue;
+        // A paint that failed may have left runs out.
+        if (sticky.run < runs.len) runs[sticky.run].origin = follow.offset(tape, sticky.scale);
+    }
 }
 
 /// Moves every run of clip `index` in a segment painted in the order of

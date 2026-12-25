@@ -10,6 +10,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
 const geometry = @import("../geometry.zig");
+const Point = geometry.Point;
 const Rect = geometry.Rect;
 const layout = @import("../layout.zig");
 const position = @import("position.zig");
@@ -40,6 +41,21 @@ pub const Declared = struct {
     /// and which of them, by their index in `position.Scratch.outs`, it holds.
     order: std.ArrayList(u32) = .empty,
     listed: std.ArrayList(bool) = .empty,
+    /// How far a scroll had moved each anchor that an element takes from when
+    /// the element took its place, which layout goes on from (§3.3).
+    remembered: std.ArrayList(Remembered) = .empty,
+    /// Scratch of layout: those of the element that lays out now.
+    uses: std.ArrayList(Remembered) = .empty,
+    /// Written by layout: the elements that follow their default anchors, in
+    /// the order they laid out, and what moves those, of which each names a
+    /// run.
+    followers: std.ArrayList(position.Sticky) = .empty,
+    moves: std.ArrayList(Move) = .empty,
+    /// Whether a layout is under way that places the elements which take
+    /// something.
+    is_placing: bool = false,
+    /// Where `append` looks first for the entry of the restyle before.
+    matched: usize = 0,
     /// What the element that lays out now takes from its anchors.
     held: ?Held = null,
 
@@ -50,6 +66,10 @@ pub const Declared = struct {
         declared.last.deinit(gpa);
         declared.order.deinit(gpa);
         declared.listed.deinit(gpa);
+        declared.remembered.deinit(gpa);
+        declared.uses.deinit(gpa);
+        declared.followers.deinit(gpa);
+        declared.moves.deinit(gpa);
         declared.* = undefined;
     }
 
@@ -59,6 +79,7 @@ pub const Declared = struct {
         std.mem.swap(std.ArrayList(Entry), &declared.entries, &declared.last);
         declared.entries.clearRetainingCapacity();
         declared.options.clearRetainingCapacity();
+        declared.matched = 0;
     }
 
     /// Adds `entry`, whose element comes after those before it, with the
@@ -68,13 +89,22 @@ pub const Declared = struct {
         var added = entry;
         added.first = @intCast(declared.options.items.len);
         added.count = @intCast(options.len);
-        if (options.len != 0) for (declared.last.items) |*before| {
-            if (before.key != entry.key) continue;
-            if (before.hash == entry.hash) added.chosen = before.chosen;
-            break;
-        };
+        if (entry.takes) if (declared.before(entry.key)) |was| added.keep(was);
         try declared.options.appendSlice(declared.gpa, options);
         try declared.entries.append(declared.gpa, added);
+    }
+
+    /// The entry that the element `key` had in the restyle before, or null.
+    /// The elements come in the order they did, but for those that are new.
+    fn before(declared: *Declared, key: Tape.Key) ?*const Entry {
+        const last = declared.last.items;
+        for (0..last.len) |i| {
+            const at = (declared.matched + i) % last.len;
+            if (last[at].key != key) continue;
+            declared.matched = at + 1;
+            return &last[at];
+        }
+        return null;
     }
 
     /// Empties the entries, whose names point into a sheet that goes.
@@ -82,6 +112,9 @@ pub const Declared = struct {
         declared.entries.clearRetainingCapacity();
         declared.options.clearRetainingCapacity();
         declared.last.clearRetainingCapacity();
+        declared.remembered.clearRetainingCapacity();
+        declared.followers.clearRetainingCapacity();
+        declared.moves.clearRetainingCapacity();
     }
 
     /// Whether the entries are those of the restyle before `begin`.
@@ -108,9 +141,10 @@ pub const Declared = struct {
         if (!is_held) try declared.entries.insert(declared.gpa, at, .{ .node = entry.node, .key = entry.key, .properties = .{}, .first = @intCast(declared.options.items.len) });
         try declared.replaceOptions(at, options);
         const slot = &declared.entries.items[at];
-        const first = slot.first;
+        const was = slot.*;
         slot.* = entry;
-        slot.first = first;
+        if (is_held) slot.keep(&was);
+        slot.first = was.first;
         slot.count = @intCast(options.len);
         return true;
     }
@@ -147,7 +181,151 @@ pub const Declared = struct {
         for (declared.entries.items) |*entry| if (entry.takes) return true;
         return false;
     }
+
+    /// Adds the elements that follow their anchors to the sticky ones of
+    /// `scratch`, in declaration order among them.
+    fn listFollowers(declared: *const Declared, scratch: *position.Scratch) Allocator.Error!void {
+        for (declared.followers.items) |follower| try insertFollower(scratch, follower);
+    }
+
+    fn insertFollower(scratch: *position.Scratch, follower: position.Sticky) Allocator.Error!void {
+        const at = std.sort.lowerBound(position.Sticky, scratch.stickies.items, follower.node, orderSticky);
+        try scratch.stickies.insert(scratch.gpa, at, follower);
+    }
+
+    fn orderSticky(node: u32, sticky: position.Sticky) std.math.Order {
+        return std.math.order(node, sticky.node);
+    }
+
+    /// Starts a layout that places the elements which take something.
+    fn start(declared: *Declared) void {
+        declared.is_placing = true;
+        declared.followers.clearRetainingCapacity();
+        declared.moves.clearRetainingCapacity();
+        for (declared.remembered.items) |*memory| memory.is_used = false;
+        for (declared.entries.items) |*entry| entry.placed = null;
+    }
+
+    /// Ends a layout. An element that it gave no place forgets the one it had
+    /// (§3.3 and §6.5.1).
+    pub noinline fn finish(declared: *Declared, scratch: *position.Scratch) Allocator.Error!void {
+        if (!declared.is_placing) declared.start();
+        declared.is_placing = false;
+        for (declared.entries.items) |*entry| if (entry.placed == null) {
+            entry.chosen = null;
+        };
+        var i = declared.remembered.items.len;
+        while (i != 0) {
+            i -= 1;
+            if (!declared.remembered.items[i].is_used) _ = declared.remembered.swapRemove(i);
+        }
+        try declared.listFollowers(scratch);
+    }
+
+    /// Brings the sticky elements of `scratch` up to date for the element that
+    /// lays out next, whose anchors may be in one that the layout has placed.
+    pub fn refreshStickies(declared: *const Declared, scratch: *position.Scratch, tape: *const Tape) Allocator.Error!void {
+        if (scratch.stickies.items.len == declared.followers.items.len) return;
+        try position.keepStickies(scratch, tape);
+        try declared.listFollowers(scratch);
+    }
+
+    fn useOf(declared: *const Declared, anchor: Tape.Key) ?*const Remembered {
+        for (declared.uses.items) |*use| if (use.anchor == anchor) return use;
+        return null;
+    }
+
+    /// What `box` remembers of `anchor`, or null for nothing.
+    fn memoryOf(declared: *Declared, box: Tape.Key, anchor: Tape.Key) ?*Remembered {
+        for (declared.remembered.items) |*memory| if (memory.box == box and memory.anchor == anchor) return memory;
+        return null;
+    }
 };
+
+/// How far the scroll containers and the sticky elements around the anchor
+/// `anchor` had moved it when `box` took its place from it.
+const Remembered = struct {
+    box: Tape.Key,
+    anchor: Tape.Key,
+    by: Point,
+    /// Whether the last layout read it.
+    is_used: bool = true,
+};
+
+/// What moves an element where paint draws it: the scroll of a clip, by its
+/// index in `Tape.clips`, or the offset of a sticky element or of one that
+/// follows its anchor, by its index in `Tape.nodes`.
+pub const Move = union(enum) {
+    clip: u32,
+    sticky: u32,
+};
+
+/// How an element follows its default anchor: moved by what has moved that
+/// since the element took its place (§3.3).
+pub const Follow = struct {
+    /// Its run of `Declared.moves`.
+    first: u32,
+    count: u32,
+    /// How far they had moved the anchor then.
+    remembered: Point,
+    /// Whether it follows across and down.
+    axes: [2]bool,
+
+    /// How far it is moved, by where the last paint left what moves the
+    /// anchor.
+    pub fn offset(follow: Follow, tape: *const Tape, scale: f32) Point {
+        const moves = tape.positionScratch().?.anchors.?.moves.items[follow.first..][0..follow.count];
+        var by: Point = .{ .x = -follow.remembered.x, .y = -follow.remembered.y };
+        for (moves) |move| {
+            const moved = movedBy(tape, move, scale);
+            by = .{ .x = by.x + moved.x, .y = by.y + moved.y };
+        }
+        return along(follow.axes, by);
+    }
+
+    /// What `rect`, which the element moves, reaches wherever a scroll moves
+    /// the element to.
+    pub fn reach(follow: Follow, tape: *const Tape, rect: Rect) Rect {
+        const least, const most = follow.extremes(tape);
+        return .{ .x = rect.x + least.x, .y = rect.y + least.y, .w = rect.w + most.x - least.x, .h = rect.h + most.y - least.y };
+    }
+
+    fn extremes(follow: Follow, tape: *const Tape) [2]Point {
+        const scratch = tape.positionScratch().?;
+        var least: Point = .{ .x = -follow.remembered.x, .y = -follow.remembered.y };
+        var most = least;
+        for (scratch.anchors.?.moves.items[follow.first..][0..follow.count]) |move| switch (move) {
+            .clip => |index| {
+                const limit = tape.clips.items[index].limit();
+                least = .{ .x = least.x - limit.x, .y = least.y - limit.y };
+            },
+            .sticky => |node| {
+                const sticky = scratch.stickies.items[scratch.stickyOf(node) orelse continue];
+                const near: Point, const far: Point = if (sticky.follow) |around| around.extremes(tape) else .{
+                    .{ .x = @min(sticky.bounds.x - sticky.rect.x, 0), .y = @min(sticky.bounds.y - sticky.rect.y, 0) },
+                    .{ .x = @max(sticky.bounds.x + sticky.bounds.w - sticky.rect.x - sticky.rect.w, 0), .y = @max(sticky.bounds.y + sticky.bounds.h - sticky.rect.y - sticky.rect.h, 0) },
+                };
+                least = .{ .x = least.x + near.x, .y = least.y + near.y };
+                most = .{ .x = most.x + far.x, .y = most.y + far.y };
+            },
+        };
+        return .{ along(follow.axes, least), along(follow.axes, most) };
+    }
+
+    fn along(axes: [2]bool, by: Point) Point {
+        return .{ .x = if (axes[0]) by.x else 0, .y = if (axes[1]) by.y else 0 };
+    }
+};
+
+fn movedBy(tape: *const Tape, move: Move, scale: f32) Point {
+    switch (move) {
+        .clip => |index| {
+            const placed = tape.clips.items[index].placed(scale);
+            return .{ .x = -placed.x, .y = -placed.y };
+        },
+        .sticky => |node| return position.stickyOffset(tape, node, scale),
+    }
+}
 
 /// What one element declares, whose names live as long as the sheet.
 pub const Entry = struct {
@@ -169,6 +347,40 @@ pub const Entry = struct {
     chosen: ?u8 = null,
     /// Whether `position-visibility` hides it, by the last layout.
     is_hidden: bool = false,
+    /// Where the last layout put it, or null where that gave it no place.
+    placed: ?Placed = null,
+
+    /// What a scroll reads to tell whether the element still fits and still
+    /// shows.
+    const Placed = struct {
+        /// Its default anchor, and the element that makes its containing
+        /// block, or null for none.
+        default: ?u32,
+        needs_default: bool,
+        container: ?u32,
+        /// Its margin box, and the space between its insets.
+        outer: Rect,
+        room: Rect,
+        /// Which sides of that space go where the default anchor does, and how
+        /// far that had gone.
+        moving: Moving,
+        by: Point,
+
+        fn fits(placed: *const Placed, by: Point, scale: f32) bool {
+            const room = moveSides(placed.moving, placed.room, by);
+            if (room.w < 0 or room.h < 0) return false;
+            const outer = placed.outer;
+            return position.isWithin(.{ .x = outer.x + by.x, .y = outer.y + by.y, .w = outer.w, .h = outer.h }, room, scale);
+        }
+    };
+
+    /// Takes over what the last layout gave the element, from the entry `was`
+    /// that it had. It keeps its position where it declares the same ones.
+    fn keep(entry: *Entry, was: *const Entry) void {
+        if (was.hash == entry.hash) entry.chosen = was.chosen;
+        entry.is_hidden = was.is_hidden;
+        entry.placed = was.placed;
+    }
 
     pub fn isEmpty(entry: *const Entry) bool {
         const properties = &entry.properties;
@@ -453,10 +665,23 @@ const Mirror = enum {
 /// The sides of a box, as an inset names them.
 const Side = enum { top, right, bottom, left };
 
+/// Which sides of the space that an element has go where its default anchor
+/// does, since that or what scrolls with it places them.
+const Moving = std.enums.EnumFieldStruct(Side, bool, false);
+
+/// `room` with each side of `moving` moved by `by`.
+fn moveSides(moving: Moving, room: Rect, by: Point) Rect {
+    const left = room.x + if (moving.left) by.x else 0;
+    const top = room.y + if (moving.top) by.y else 0;
+    const right = room.x + room.w + if (moving.right) by.x else 0;
+    const bottom = room.y + room.h + if (moving.bottom) by.y else 0;
+    return .{ .x = left, .y = top, .w = right - left, .h = bottom - top };
+}
+
 /// Finds the anchors of the boxes out of flow of one tape, by the positions of
 /// its last layout.
 const Finder = struct {
-    declared: *const Declared,
+    declared: *Declared,
     scratch: *const position.Scratch,
     tape: *const Tape,
     parents: []const u32,
@@ -464,7 +689,7 @@ const Finder = struct {
     /// How many device pixels make one pixel of layout.
     scale: f32,
 
-    fn init(declared: *const Declared, scratch: *const position.Scratch, tape: *const Tape, scale: f32) Finder {
+    fn init(declared: *Declared, scratch: *const position.Scratch, tape: *const Tape, scale: f32) Finder {
         const nodes = tape.nodes.slice();
         return .{ .declared = declared, .scratch = scratch, .tape = tape, .parents = nodes.items(.parent), .ends = nodes.items(.end), .scale = scale };
     }
@@ -564,6 +789,46 @@ const Finder = struct {
         return scrollable_overflow.drawnRect(finder.tape, container orelse 0, n, rect);
     }
 
+    /// `rectOf`, where scrolling had moved the anchor when the element `box`
+    /// took its place from it, or has moved it by now where that `is_anew`
+    /// (§3.3).
+    fn scrolledRectOf(finder: *const Finder, n: u32, container: ?u32, box: Tape.Key, is_anew: bool) Allocator.Error!Rect {
+        const rect = finder.rectOf(n, container);
+        const now = finder.movedNow(n, container) orelse return rect;
+        const key = finder.tape.nodes.items(.key)[n];
+        const by = if (finder.declared.useOf(key)) |use| use.by else by: {
+            const memory = if (is_anew) null else finder.declared.memoryOf(box, key);
+            const by = if (memory) |found| found.by else now;
+            try finder.declared.uses.append(finder.declared.gpa, .{ .box = box, .anchor = key, .by = by });
+            break :by by;
+        };
+        return .{ .x = rect.x + by.x, .y = rect.y + by.y, .w = rect.w, .h = rect.h };
+    }
+
+    /// How far the last paint moved `n` in what `container` makes, or null
+    /// where nothing moves it there.
+    fn movedNow(finder: *const Finder, n: u32, container: ?u32) ?Point {
+        var moved: ?Point = null;
+        var moves: Moves = .init(finder.scratch, finder.tape, n, container);
+        while (moves.next()) |move| {
+            const by = movedBy(finder.tape, move, finder.scale);
+            const total: Point = moved orelse .{};
+            moved = .{ .x = total.x + by.x, .y = total.y + by.y };
+        }
+        return moved;
+    }
+
+    /// The nearest scroll container around `n` that scrolls across, or down.
+    fn scrollerOf(finder: *const Finder, n: u32, is_across: bool) ?u32 {
+        var walk: position.Applying = .init(finder.scratch, finder.tape, n);
+        while (walk.next()) |outer| {
+            if (!outer.applies) continue;
+            const scroll = finder.tape.clips.items[finder.tape.clipOf(outer.node) orelse continue].scroll;
+            if (if (is_across) scroll.isHorizontal() else scroll.isVertical()) return outer.node;
+        }
+        return null;
+    }
+
     /// The anchor that `function` of an element with the default anchor
     /// `default` names.
     fn of(finder: *const Finder, function: style.anchor.Function, n: u32, default: ?u32) ?u32 {
@@ -571,9 +836,44 @@ const Finder = struct {
     }
 };
 
+/// What moves an element inside the containing block that an element around it
+/// makes, from the innermost out.
+const Moves = struct {
+    scratch: *const position.Scratch,
+    tape: *const Tape,
+    walk: position.Applying,
+    container: ?u32,
+    /// The element whose own offset comes next, or null.
+    at: ?u32,
+
+    fn init(scratch: *const position.Scratch, tape: *const Tape, n: u32, container: ?u32) Moves {
+        return .{ .scratch = scratch, .tape = tape, .walk = .init(scratch, tape, n), .container = container, .at = if (n == container) null else n };
+    }
+
+    fn next(moves: *Moves) ?Move {
+        while (true) {
+            if (moves.at) |at| {
+                moves.at = null;
+                if (moves.scratch.stickyOf(at) != null) return .{ .sticky = at };
+            }
+            const outer = moves.walk.next() orelse return null;
+            if (outer.node == moves.container) {
+                moves.walk.is_done = true;
+                return null;
+            }
+            if (!outer.applies) continue;
+            moves.at = outer.node;
+            if (moves.tape.clipOf(outer.node)) |clip| if (moves.tape.clips.items[clip].scroll != .none) return .{ .clip = clip };
+        }
+    }
+};
+
 /// The elements out of flow of `tape` in an order in which each comes after the
-/// elements around it and after its anchors.
-pub noinline fn sequence(declared: *Declared, scratch: *const position.Scratch, tape: *const Tape, scale: f32) Allocator.Error![]const u32 {
+/// elements around it and after its anchors. The caller lays them out, and then
+/// `finish` ends the layout.
+pub noinline fn sequence(declared: *Declared, scratch: *position.Scratch, tape: *const Tape, scale: f32) Allocator.Error![]const u32 {
+    declared.start();
+    try position.keepStickies(scratch, tape);
     const outs = scratch.outs.items;
     try declared.order.resize(declared.gpa, outs.len);
     declared.order.clearRetainingCapacity();
@@ -701,6 +1001,15 @@ pub const Held = struct {
     /// from that.
     default: ?u32,
     needs_default: bool = false,
+    /// The element that makes its containing block, or null for none.
+    container: ?u32,
+    /// Whether it takes its place anew, from where its anchors are by now.
+    is_anew: bool,
+    /// Along which axes it follows its default anchor, how far that has gone
+    /// since it took its place, and which sides of its space go along.
+    follows: [2]bool = .{ false, false },
+    by: Point = .{},
+    moving: Moving = .{},
     /// What the element declared, which `release` puts back.
     declared: Placement,
 
@@ -802,7 +1111,7 @@ pub fn isHeld(declared: *const Declared, scratch: *const position.Scratch, n: u3
 /// next, its position `option`, 0 for the one it declares and one more than its
 /// place among its options for another, with what that takes from its anchors.
 /// `release` puts back what it declared.
-pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tape, n: u32, space: layout.Space, option: u8) void {
+pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tape, n: u32, space: layout.Space, option: u8) Allocator.Error!void {
     const entry = declared.find(n).?;
     const placed = scratch.positionOf(n);
     const finder: Finder = .init(declared, scratch, tape, space.scale);
@@ -818,9 +1127,13 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
         .node = n,
         .block = undefined,
         .default = undefined,
+        .container = container,
+        .is_anew = entry.chosen == null or entry.chosen.? != option,
         .placement = if (option == 0) own else declared.optionsOf(entry)[option - 1].over(&own, reversed.container),
         .declared = own,
     };
+    errdefer release(declared, scratch, tape, n);
+    declared.uses.clearRetainingCapacity();
     const held = &declared.held.?;
     const placement = &held.placement;
     const default = finder.defaultOf(n, placement.position_anchor, placement.position_area != null);
@@ -832,7 +1145,7 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
         outer = whole;
         limit = whole;
     };
-    const anchored: ?Rect = if (default) |found| finder.rectOf(found, container) else null;
+    const anchored: ?Rect = if (default) |found| try finder.scrolledRectOf(found, container, entry.key, held.is_anew) else null;
     held.block = outer;
     const area: ?[2]style.anchor.Area.Span = spans: {
         const around = anchored orelse break :spans null;
@@ -841,11 +1154,20 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
         const down = found.down.physical(false, false);
         held.block.x, held.block.w = trackOf(across, .{ outer.x, outer.w }, .{ around.x, around.w });
         held.block.y, held.block.h = trackOf(down, .{ outer.y, outer.h }, .{ around.y, around.h });
+        held.follows = .{ true, true };
+        held.moving = .{ .left = across.isFromAnchor(), .right = across.isToAnchor(), .top = down.isFromAnchor(), .bottom = down.isToAnchor() };
         break :spans .{ across, down };
     };
 
-    take(&.{ .finder = &finder, .n = n, .default = default, .container = container, .block = held.block, .reversed = reversed, .placement = placement }, held);
     defer placement.write(scratch, tape, n);
+    if (anchored != null) for (placement.alignments, &held.follows) |alignment, *follows| {
+        if (alignment.keyword == .anchor_center) follows.* = true;
+    };
+    try take(&.{ .finder = &finder, .n = n, .key = entry.key, .is_anew = held.is_anew, .default = default, .container = container, .block = held.block, .reversed = reversed, .placement = placement }, held);
+    if (default) |found| if (held.follows[0] or held.follows[1]) if (declared.useOf(tape.nodes.items(.key)[found])) |use| {
+        const now = finder.movedNow(found, container).?;
+        held.by = Follow.along(held.follows, .{ .x = now.x - use.by.x, .y = now.y - use.by.y });
+    };
     for (placement.alignments, 0..) |alignment, axis| {
         const is_centered = anchored != null and alignment.keyword == .anchor_center;
         const insets: [2]*style.Length = if (axis == 0) .{ &placement.inset.left, &placement.inset.right } else .{ &placement.inset.top, &placement.inset.bottom };
@@ -885,7 +1207,9 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
             if (placed == .absolute) {
                 if (axis == 0 and reversed.container) aligned.limit[0] = -std.math.inf(f32) else aligned.limit[1] = std.math.inf(f32);
             } else if (alignment.overflow == .auto and default != null and container == null) {
-                const reach = reachOf(tape);
+                // Paint moves both the page and the box.
+                const page: Point = if (tape.clipOf(0)) |clip| movedBy(tape, .{ .clip = clip }, space.scale) else .{};
+                const reach = translated(reachOf(tape), .{ .x = page.x - held.by.x, .y = page.y - held.by.y });
                 const ends: [2]f32 = if (axis == 0) .{ reach.x - block_start, reach.x + reach.w - block_start } else .{ reach.y - block_start, reach.y + reach.h - block_start };
                 aligned.limit = .{ @min(aligned.limit[0], ends[0]), @max(aligned.limit[1], ends[1]) };
             }
@@ -915,7 +1239,7 @@ pub const Trials = struct {
     index: usize = 0,
 
     /// The positions of element `n` of `tape`, of which `isHeld` holds.
-    pub fn init(declared: *Declared, scratch: *position.Scratch, tape: *Tape, n: u32, space: layout.Space) Trials {
+    pub fn init(declared: *Declared, scratch: *position.Scratch, tape: *Tape, n: u32, space: layout.Space) Allocator.Error!Trials {
         const entry = declared.findMutable(n).?;
         const last: ?u8 = if (entry.chosen) |chosen| (if (chosen <= entry.count) chosen else null) else null;
         var trials: Trials = .{ .entry = entry, .order = undefined, .count = 0, .current = last orelse 0 };
@@ -935,7 +1259,7 @@ pub const Trials = struct {
         // A stable sort by the size of the space each leaves (§6.2).
         var sizes: [style.anchor.max_fallbacks + 1]f32 = undefined;
         for (from..trials.count) |i| {
-            hold(declared, scratch, tape, n, space, trials.order[i]);
+            try hold(declared, scratch, tape, n, space, trials.order[i]);
             defer release(declared, scratch, tape, n);
             const block = position.insetBlockOf(scratch, tape, n, declared.held.?.block);
             const size = switch (order) {
@@ -967,13 +1291,27 @@ pub const Trials = struct {
     }
 
     /// The position to lay the element out in after the one it was tried in
-    /// last, in which it fits where `is_fitting`, or null where it stays in
-    /// that one.
-    pub fn after(trials: *Trials, declared: *const Declared, tape: *const Tape, is_fitting: bool) ?u8 {
+    /// last, which gave it the margin box `outer` in the space `room` between
+    /// its insets, or null where it stays in that one.
+    pub fn after(trials: *Trials, declared: *Declared, scratch: *position.Scratch, tape: *const Tape, outer: Rect, room: Rect, scale: f32) Allocator.Error!?u8 {
         const entry = trials.entry;
+        const held = &declared.held.?;
+        const placed: Entry.Placed = .{
+            .default = held.default,
+            .needs_default = held.needs_default,
+            .container = held.container,
+            .outer = outer,
+            .room = room,
+            .moving = held.moving,
+            .by = held.by,
+        };
+        const is_fitting = placed.fits(held.by, scale);
         if (is_fitting or trials.isLast()) {
             entry.chosen = if (trials.index == trials.count) trials.current else trials.order[trials.index];
-            entry.is_hidden = isHiding(declared, tape, entry.properties.position_visibility, is_fitting);
+            entry.placed = placed;
+            entry.is_hidden = isHiding(declared, scratch, tape, entry.properties.position_visibility, &placed, is_fitting, scale);
+            try keepUses(declared);
+            try followDefault(declared, scratch, tape);
             return null;
         }
         trials.index += 1;
@@ -981,12 +1319,71 @@ pub const Trials = struct {
     }
 };
 
-/// Whether `condition` hides the element that is held, whose last position fits
-/// where `is_fitting` (§6.6).
-fn isHiding(declared: *const Declared, tape: *const Tape, condition: style.anchor.Visibility, is_fitting: bool) bool {
-    if (condition.no_overflow and !is_fitting) return true;
+/// Has the element that is held remember how far its anchors had moved when it
+/// took its place.
+fn keepUses(declared: *Declared) Allocator.Error!void {
     const held = &declared.held.?;
-    const default = held.default orelse return condition.anchor_valid and held.needs_default;
+    if (held.is_anew) {
+        const box = declared.find(held.node).?.key;
+        var i = declared.remembered.items.len;
+        while (i != 0) {
+            i -= 1;
+            if (declared.remembered.items[i].box == box) _ = declared.remembered.swapRemove(i);
+        }
+    }
+    for (declared.uses.items) |use| {
+        if (declared.memoryOf(use.box, use.anchor)) |memory| memory.is_used = true else try declared.remembered.append(declared.gpa, use);
+    }
+}
+
+/// Has the element that is held follow its default anchor, where a scroll or a
+/// sticky element moves that.
+fn followDefault(declared: *Declared, scratch: *position.Scratch, tape: *const Tape) Allocator.Error!void {
+    const held = &declared.held.?;
+    if (!held.follows[0] and !held.follows[1]) return;
+    const default = held.default orelse return;
+    const use = declared.useOf(tape.nodes.items(.key)[default]) orelse return;
+    const first: u32 = @intCast(declared.moves.items.len);
+    var moves: Moves = .init(scratch, tape, default, held.container);
+    while (moves.next()) |move| try declared.moves.append(declared.gpa, move);
+    const follower: position.Sticky = .{
+        .node = held.node,
+        .clip = Tape.Clip.none,
+        .inset = .{},
+        .rect = .{},
+        .bounds = .{},
+        .follow = .{
+            .first = first,
+            .count = @intCast(declared.moves.items.len - first),
+            .remembered = use.by,
+            .axes = held.follows,
+        },
+    };
+    try declared.followers.append(declared.gpa, follower);
+    try Declared.insertFollower(scratch, follower);
+}
+
+/// Whether a scroll since the last layout of `tape` changed which of its
+/// elements fit or show, for which they have to lay out again.
+pub fn isOutdated(declared: *const Declared, tape: *const Tape, scale: f32) bool {
+    const scratch = tape.positionScratch().?;
+    for (declared.entries.items) |*entry| {
+        const placed = &(entry.placed orelse continue);
+        const by: Point = for (declared.followers.items) |*follower| {
+            if (follower.node == entry.node) break follower.follow.?.offset(tape, scale);
+        } else .{};
+        const is_fitting = placed.fits(by, scale);
+        if (entry.count != 0 and !is_fitting and !std.meta.eql(by, placed.by)) return true;
+        if (isHiding(declared, scratch, tape, entry.properties.position_visibility, placed, is_fitting, scale) != entry.is_hidden) return true;
+    }
+    return false;
+}
+
+/// Whether `condition` hides an element that the last layout put where `placed`
+/// says and that fits there where `is_fitting` (§6.6).
+fn isHiding(declared: *const Declared, scratch: *const position.Scratch, tape: *const Tape, condition: style.anchor.Visibility, placed: *const Entry.Placed, is_fitting: bool, scale: f32) bool {
+    if (condition.no_overflow and !is_fitting) return true;
+    const default = placed.default orelse return condition.anchor_valid and placed.needs_default;
     if (!condition.anchor_visible) return false;
     if (visibility.isHidden(tape, default)) return true;
     // An anchor that is hidden so hides what stands against it.
@@ -994,8 +1391,40 @@ fn isHiding(declared: *const Declared, tape: *const Tape, condition: style.ancho
     var at = default;
     while (true) : (at = parents[at]) {
         if (declared.find(at)) |entry| if (entry.is_hidden) return true;
-        if (at == 0) return false;
+        if (at == 0) break;
     }
+    return isCutAway(scratch, tape, default, placed.container, scale);
+}
+
+/// Whether the clips around anchor `n` inside what `container` makes leave
+/// nothing of it to see.
+fn isCutAway(scratch: *const position.Scratch, tape: *const Tape, n: u32, container: ?u32, scale: f32) bool {
+    var rect = position.rectOverLines(tape, n, scale) orelse position.exactRectOf(scratch, tape, n);
+    if (n == container) return false;
+    rect = translated(rect, position.stickyOffset(tape, n, scale));
+    var walk: position.Applying = .init(scratch, tape, n);
+    while (walk.next()) |outer| {
+        if (outer.node == container) return false;
+        if (!outer.applies) continue;
+        if (tape.clipOf(outer.node)) |clip| {
+            rect = translated(rect, movedBy(tape, .{ .clip = clip }, scale));
+            const shown = scene.clipRectOf(tape, clip);
+            const right = @min(rect.x + rect.w, shown.x + shown.w);
+            const bottom = @min(rect.y + rect.h, shown.y + shown.h);
+            const left = @max(rect.x, shown.x);
+            const top = @max(rect.y, shown.y);
+            // An anchor with an area shows where some of that does.
+            if (right < left or bottom < top) return true;
+            if (rect.w > 0 and rect.h > 0 and (right == left or bottom == top)) return true;
+            rect = .{ .x = left, .y = top, .w = right - left, .h = bottom - top };
+        }
+        rect = translated(rect, position.stickyOffset(tape, outer.node, scale));
+    }
+    return false;
+}
+
+fn translated(rect: Rect, by: Point) Rect {
+    return .{ .x = rect.x + by.x, .y = rect.y + by.y, .w = rect.w, .h = rect.h };
 }
 
 /// Whether the text of the containing block and of the element runs from right
@@ -1005,13 +1434,22 @@ const Reversed = struct { container: bool, self: bool };
 /// Writes into the position of `held` each length it takes from an anchor. One
 /// that finds no anchor and has no fallback leaves the property at its initial
 /// value (§3.2.1).
-fn take(query: *const Query, held: *Held) void {
+fn take(query: *const Query, held: *Held) Allocator.Error!void {
     const placement = &held.placement;
     const lengths = &placement.lengths;
     var taken: Taken.Iterator = .{ .calculations = &lengths.calculations };
     while (taken.next()) |one| {
         for (one.anchored.functions) |function| held.needs_default = held.needs_default or function.name == null;
-        const found = query.resolve(one);
+        const found = try query.resolve(one);
+        if (one.of == .inset) {
+            const side = one.of.inset;
+            const is_across = side == .left or side == .right;
+            const is_following = found != null and query.isFollowing(one, is_across);
+            if (is_following) held.follows[if (is_across) 0 else 1] = true;
+            switch (side) {
+                inline else => |name| @field(held.moving, @tagName(name)) = is_following,
+            }
+        }
         switch (one.of) {
             inline .margin, .inset => |side, tag| switch (side) {
                 inline else => |name| {
@@ -1044,6 +1482,8 @@ fn take(query: *const Query, held: *Held) void {
 const Query = struct {
     finder: *const Finder,
     n: u32,
+    key: Tape.Key,
+    is_anew: bool,
     default: ?u32,
     /// The element that makes the containing block of `n`, or null for the
     /// window, and that block.
@@ -1053,10 +1493,10 @@ const Query = struct {
     placement: *const Placement,
 
     /// The length that `taken` comes to, or null where it finds no anchor.
-    fn resolve(query: *const Query, taken: Taken) ?f32 {
+    fn resolve(query: *const Query, taken: Taken) Allocator.Error!?f32 {
         var lengths: [values.max_nodes]?f32 = undefined;
         const functions = taken.anchored.functions;
-        for (functions, lengths[0..functions.len]) |function, *length| length.* = query.lengthOf(function, taken.of);
+        for (functions, lengths[0..functions.len]) |function, *length| length.* = try query.lengthOf(function, taken.of);
         var buffer: [values.max_nodes]values.Node = undefined;
         const calculation = taken.anchored.resolved(lengths[0..functions.len], &buffer) orelse return null;
         const is_across = switch (taken.of) {
@@ -1074,9 +1514,21 @@ const Query = struct {
         };
     }
 
-    fn lengthOf(query: *const Query, function: style.anchor.Function, of: Taken.Of) ?f32 {
+    /// Whether an inset that takes `taken` goes where the default anchor does
+    /// in a scroll: one of its functions names that, or an anchor that the same
+    /// scroll container moves (§3.3).
+    fn isFollowing(query: *const Query, taken: Taken, is_across: bool) bool {
+        const default = query.default orelse return false;
+        for (taken.anchored.functions) |function| {
+            const found = query.finder.of(function, query.n, query.default) orelse continue;
+            if (found == default or query.finder.scrollerOf(found, is_across) == query.finder.scrollerOf(default, is_across)) return true;
+        }
+        return false;
+    }
+
+    fn lengthOf(query: *const Query, function: style.anchor.Function, of: Taken.Of) Allocator.Error!?f32 {
         const found = query.finder.of(function, query.n, query.default) orelse return null;
-        const rect = query.finder.rectOf(found, query.container);
+        const rect = try query.finder.scrolledRectOf(found, query.container, query.key, query.is_anew);
         switch (function.takes) {
             .size => |dimension| {
                 const is_across = switch (query.placement.turnedDimension(dimension)) {

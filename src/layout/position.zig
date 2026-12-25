@@ -369,11 +369,12 @@ fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
     return std.math.order(node, record.node);
 }
 
-/// What a scroll needs to move a sticky element: css-position-3 section
-/// 3.4. Each inset that is not `auto` keeps the element's edge at least that
-/// far inside the scrollport, the padding box of the nearest scroll
-/// container around it, as the content scrolls, and the element never
-/// leaves its parent's content box.
+/// What a scroll needs to move a sticky element, or one that follows its
+/// anchor as `follow` says. Each inset of a sticky one that is not `auto`
+/// keeps the element's edge at least that far inside the scrollport, the
+/// padding box of the nearest scroll container around it, as the content
+/// scrolls, and the element never leaves its parent's content box
+/// (css-position-3 §3.4).
 pub const Sticky = struct {
     /// The element, as an index into the tape's `nodes`.
     node: u32,
@@ -391,6 +392,9 @@ pub const Sticky = struct {
     rect: Rect,
     /// Its parent's content box, which it does not leave.
     bounds: Rect,
+    /// What moves an element that stands against an anchor which scrolls, for
+    /// which the fields but `node` say nothing.
+    follow: ?css_anchor.Follow = null,
 
     /// How far the element moves, on device pixels at `scale`, when its
     /// scrollport is `port` and the content is scrolled by `scroll`, which
@@ -954,6 +958,7 @@ pub fn run(
         try hideCutAway(scratch, tape);
     }
     try keepStickies(scratch, tape);
+    if (scratch.anchors) |anchors| try anchors.finish(scratch);
 
     // Paint reads which elements are hidden from the layout scratch, which
     // the parts laid out last have written for themselves.
@@ -1583,18 +1588,17 @@ noinline fn placeFitting(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
-    var trials: css_anchor.Trials = .init(declared, scratch, tape, n, space);
+    try declared.refreshStickies(scratch, tape);
+    var trials: css_anchor.Trials = try .init(declared, scratch, tape, n, space);
     var option: ?u8 = trials.first();
     while (option) |tried| {
-        css_anchor.hold(declared, scratch, tape, n, space, tried);
+        try css_anchor.hold(declared, scratch, tape, n, space, tried);
         defer css_anchor.release(declared, scratch, tape, n);
-        const room = insetBlockOf(scratch, tape, n, declared.held.?.block);
+        const block = declared.held.?.block;
+        const room = insetBlockOf(scratch, tape, n, block);
         // Where the insets cross, nothing fits.
-        const has_room = room.w >= 0 and room.h >= 0;
-        const is_last = trials.isLast();
-        if (has_room or is_last) try placeOut(.grids, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize);
-        const is_fitting = has_room and isWithin(marginBoxOf(scratch, tape, n, declared.held.?.block), room, space.scale);
-        option = trials.after(declared, tape, is_fitting);
+        if ((room.w >= 0 and room.h >= 0) or trials.isLast()) try placeOut(.grids, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize);
+        option = try trials.after(declared, scratch, tape, marginBoxOf(scratch, tape, n, block), room, space.scale);
     }
 }
 
@@ -1633,7 +1637,7 @@ fn marginBoxOf(scratch: *const Scratch, tape: *const Tape, n: u32, cb: Rect) Rec
 
 /// Whether `inner` is within `outer`, give or take the half of a device pixel
 /// by which the edges of a box may have moved to the grid of them.
-fn isWithin(inner: Rect, outer: Rect, scale: f32) bool {
+pub fn isWithin(inner: Rect, outer: Rect, scale: f32) bool {
     const slack = 0.51 / scale;
     return inner.x >= outer.x - slack and inner.y >= outer.y - slack and
         inner.x + inner.w <= outer.x + outer.w + slack and inner.y + inner.h <= outer.y + outer.h + slack;
@@ -2508,7 +2512,7 @@ fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
 
 /// Notes each sticky element, where it lies in flow, its parent's content
 /// box, and the scroll container around it.
-fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const parents = nodes.items(.parent);
@@ -2568,7 +2572,12 @@ pub fn stickyOffset(tape: *const Tape, n: u32, scale: f32) Point {
     const scratch = tape.positionScratch() orelse return .{};
     if (n >= scratch.index.items.len) return .{};
     const index = scratch.stickyOf(n) orelse return .{};
-    const sticky = scratch.stickies.items[index];
+    return offsetOf(tape, scratch.stickies.items[index], scale);
+}
+
+/// `Sticky.offset` by where the last paint left what moves `sticky`.
+pub fn offsetOf(tape: *const Tape, sticky: Sticky, scale: f32) Point {
+    if (sticky.follow) |follow| return follow.offset(tape, scale);
     const port, const scroll = portOf(tape, sticky, scale);
     return sticky.offset(port, scroll, scale);
 }
@@ -2932,6 +2941,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         });
     }
     if (scratch.has_marker) unstackMarkers(scratch, tape);
+    if (scratch.anchors) |anchors| if (anchors.followers.items.len != 0) markFollowers(scratch);
     const has_clamp = tape.layout_scratch.?.clamp != null;
     if (has_clamp) markMaybeCut(scratch);
 
@@ -3029,6 +3039,17 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
 /// The element of entry `i` of `entries`, or `none` past their end.
 fn nodeAt(entries: anytype, i: usize) u32 {
     return if (i < entries.len) entries[i].node else none;
+}
+
+/// Gives each stacked element that follows its anchor the run that moves it,
+/// and has the walk look for one around each element inside it.
+noinline fn markFollowers(scratch: *Scratch) void {
+    scratch.has_cuts = true;
+    for (scratch.stickies.items, 0..) |*sticky, i| {
+        if (sticky.follow == null) continue;
+        const at = scratch.member.items[sticky.node];
+        if (at != none) scratch.stacked.items[at].sticky = @intCast(i);
+    }
 }
 
 /// Marks each stacked element with no sticky offset as one that may paint
@@ -3321,11 +3342,15 @@ const Planner = struct {
     /// Marks an index in `Scratch.pending` as an element that `clip` cuts,
     /// rather than a clip to copy.
     const cut_mark: u32 = 1 << 31;
+    /// Marks one as an index in `Scratch.stickies`, below `cell_mark`.
+    const follower_mark: u32 = 1 << 29;
 
     /// Opens the run that copies `pending`, a clip, or an element that
-    /// `clip` cuts when `cut_mark` marks it.
+    /// `clip` cuts when `cut_mark` marks it, or that follows its anchor when
+    /// `follower_mark` does.
     fn copy(planner: *Planner, pending: u32) Allocator.Error!void {
         if (pending & cut_mark != 0) return planner.step(.cut, pending & ~cut_mark);
+        if (pending & (cell_mark | follower_mark) == follower_mark) return planner.step(.sticky, pending & ~follower_mark);
         try planner.step(.copy, pending);
     }
 
@@ -3341,10 +3366,11 @@ const Planner = struct {
         }
     }
 
-    /// Pushes what cuts element `n` between it and `around`, from the
-    /// innermost out: the clips that apply to it, and every element that
+    /// Pushes what cuts or moves element `n` between it and `around`, from the
+    /// innermost out: the clips that apply to it, every element that
     /// `clip` cuts, which cuts what it holds wherever its containing block is
-    /// (css-masking-1 §clip-property). Out of line, as few tapes have one.
+    /// (css-masking-1 §clip-property), and those that follow their anchors.
+    /// Out of line, as few tapes have one.
     noinline fn pushCuts(planner: *Planner, n: u32, around: u32) Allocator.Error!void {
         const scratch = planner.scratch;
         var walk: Applying = .init(scratch, planner.tape, n);
@@ -3353,6 +3379,9 @@ const Planner = struct {
             const clip = scratch.clip_of.items[outer.node];
             if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
             if (cutOf(planner.tape, outer.node) != null) try scratch.pending.append(scratch.gpa, cut_mark | outer.node);
+            if (outer.applies) if (scratch.stickyOf(outer.node)) |index| {
+                if (scratch.stickies.items[index].follow != null) try scratch.pending.append(scratch.gpa, follower_mark | index);
+            };
         }
     }
 
@@ -3976,8 +4005,10 @@ const Movers = struct {
     tape: *const Tape,
     walk: Applying,
     scale: f32,
-    /// The element whose sticky offset comes next, or `none`.
+    /// The element whose sticky offset comes next, or `none`, and whether it
+    /// holds the containing block of what it moves.
     sticky_at: u32,
+    is_applying: bool = true,
     /// The element past whose clip nothing moves, or `none`.
     stop: u32,
     /// The tables of the tape, when a cell of one cuts what it holds.
@@ -4006,13 +4037,14 @@ const Movers = struct {
                 if (n == movers.stop) return null;
                 if (movers.scratch.stickyOf(n)) |index| {
                     const sticky = movers.scratch.stickies.items[index];
-                    const port, const scroll = portOf(movers.tape, sticky, movers.scale);
-                    const offset = sticky.offset(port, scroll, movers.scale);
+                    if (sticky.follow != null and !movers.is_applying) continue;
+                    const offset = offsetOf(movers.tape, sticky, movers.scale);
                     return .{ .by = .{ .x = -offset.x, .y = -offset.y }, .clip = null };
                 }
             }
             const outer = movers.walk.next() orelse return null;
             movers.sticky_at = outer.node;
+            movers.is_applying = outer.applies;
             if (!outer.applies) continue;
             const clip = movers.tape.clipOf(outer.node) orelse {
                 const tables = movers.tables orelse continue;

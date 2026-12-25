@@ -170,6 +170,16 @@ pub const Area = struct {
                 .center, .all => span,
             };
         }
+
+        /// Whether the side of the anchor is where the tracks start.
+        pub fn isFromAnchor(span: Span) bool {
+            return span == .center or span == .end or span == .to_end;
+        }
+
+        /// Whether the side of the anchor is where they end.
+        pub fn isToAnchor(span: Span) bool {
+            return span.opposite().isFromAnchor();
+        }
     };
 
     /// What the start of an axis is: its left or its top, or where the text
