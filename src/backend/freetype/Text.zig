@@ -161,10 +161,6 @@ const inter = struct {
 /// `oblique` names.
 const made_slant = 0.25;
 
-/// The angle of an oblique face whose font says it is oblique and gives no
-/// angle, as `oblique` alone asks for in css-fonts-4 §2.3.
-const default_oblique = 14;
-
 /// How much a bold the stack makes up widens an outline at `size`, in
 /// sixty-fourths of a pixel, as Skia's fake bold strokes it for WebKit:
 /// a 24th of the size at 9 pixels and under, a 32nd at 36 and over, and
@@ -795,7 +791,7 @@ fn servesOf(font: harfbuzz.Font, bytes: []const u8, index: u32) select.Face {
     const is_italic = font.style("ital".*) > 0;
     var serves: select.Face = .{};
     if (sfnt.isOblique(bytes, index) or (!is_italic and slant != 0)) {
-        const angle = if (slant != 0) slant else default_oblique;
+        const angle = if (slant != 0) slant else select.default_oblique;
         serves.style = .{ .oblique = .{ angle, angle } };
     } else if (is_italic) {
         serves.style = .italic;
@@ -1291,7 +1287,7 @@ fn matchInstalled(stack: *Text, config: fontconfig.Config, name: [:0]const u8, f
             try stack.candidates.append(stack.gpa, servesOfPattern(pattern));
             try stack.places.append(stack.gpa, .{ @intCast(index), 0 });
         }
-        while (select.best(stack.candidates.items, requestOf(font, choice))) |chosen| {
+        while (select.best(stack.candidates.items, mappedRequestOf(font, choice))) |chosen| {
             const index = stack.places.items[chosen][0];
             _ = stack.candidates.orderedRemove(chosen);
             _ = stack.places.orderedRemove(chosen);
@@ -1647,20 +1643,26 @@ fn settingsFor(font: text.Font, choice: Choice, serves: select.Face, axes: Axes)
     const has_slant = axes.slant != null or axes.italic != null;
     if (has_slant) setSlant(&settings, font, choice, serves, axes);
     if (font.weight.isBold() and !choice.synthesis.no_weight and !is_bold_served) settings.made.bold = true;
-    if (font.italic and !choice.synthesis.no_style and !serves.style.isSlanted() and !(serves.auto.style and has_slant)) settings.made.slant = made_slant;
+    if (font.italic and !choice.synthesis.no_style and !refusesOblique(choice) and !serves.style.isSlanted() and !(serves.auto.style and has_slant)) settings.made.slant = made_slant;
     return settings;
+}
+
+/// Whether `choice` is of an italic that no oblique may stand for
+/// (`font-synthesis-style: oblique-only`, css-fonts-4 §2.8.2).
+fn refusesOblique(choice: Choice) bool {
+    return choice.synthesis.oblique_only and choice.oblique == 0;
 }
 
 /// Sets the `slnt` and `ital` axes that `axes` has for the style that `font`
 /// and `choice` ask for, within what the face serves. An italic is `ital` at
-/// 1, or an oblique of `default_oblique` in a font with `slnt` alone.
+/// 1, or an oblique of `select.default_oblique` in a font with `slnt` alone.
 fn setSlant(settings: *Settings, font: text.Font, choice: Choice, serves: select.Face, axes: Axes) void {
     const is_italic = if (serves.style == .italic) true else font.italic and choice.oblique == 0;
     if (axes.italic) |axis| settings.italic = std.math.clamp(@as(f32, if (is_italic) 1 else 0), axis.min, axis.max);
     const axis = axes.slant orelse return;
     var angle: f32 = 0;
     if (is_italic) {
-        if (axes.italic == null) angle = default_oblique;
+        if (axes.italic == null and !refusesOblique(choice)) angle = select.default_oblique;
     } else if (font.italic) angle = @floatFromInt(choice.oblique);
     if (serves.style == .oblique and !serves.auto.style) angle = std.math.clamp(angle, serves.style.oblique[0], serves.style.oblique[1]);
     // CSS turns clockwise, and the axis counterclockwise.
@@ -1731,7 +1733,7 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
 fn servesOfPattern(pattern: fontconfig.Pattern) select.Face {
     var serves: select.Face = .{ .style = switch (pattern.slant()) {
         .roman => .normal,
-        .oblique => .{ .oblique = .{ default_oblique, default_oblique } },
+        .oblique => .{ .oblique = .{ select.default_oblique, select.default_oblique } },
         else => .italic,
     } };
     if (pattern.isVariable()) {
@@ -1753,7 +1755,15 @@ fn requestOf(font: text.Font, choice: Choice) select.Request {
         .weight = font.weight.number(),
         .style = if (!font.italic) .normal else if (choice.oblique != 0) .{ .oblique = @floatFromInt(choice.oblique) } else .italic,
         .stretch = choice.stretch.percent(),
+        .oblique_only = choice.synthesis.oblique_only,
     };
+}
+
+/// What `select` matches a face of a family of no `@font-face` against.
+fn mappedRequestOf(font: text.Font, choice: Choice) select.Request {
+    var request = requestOf(font, choice);
+    request.is_mapped = true;
+    return request;
 }
 
 /// The face that a sheet's `@font-face` rules offer for `font` under the
@@ -1873,7 +1883,7 @@ fn matchFile(stack: *Text, name: []const u8, font: text.Font, choice: Choice) Ma
             try stack.places.append(stack.gpa, .{ @intCast(file_index), face.index });
         }
     }
-    const chosen = select.best(stack.candidates.items, requestOf(font, choice)) orelse return null;
+    const chosen = select.best(stack.candidates.items, mappedRequestOf(font, choice)) orelse return null;
     const place = stack.places.items[chosen];
     const id = try stack.openFile(place[0], place[1], font, choice, stack.candidates.items[chosen], .none) orelse return null;
     for (stack.files.items[place[0]].faces) |face| {
@@ -4355,6 +4365,10 @@ test "a weight heavier than every face of a family is made bold, and an italic s
     try testing.expectEqual(regular, try stack.matchFont(.{ .family = family, .weight = .medium }));
     const no_synthesis: text.Variant = .{ .synthesis = .{ .no_weight = true, .no_style = true } };
     try testing.expectEqual(regular, try stack.matchVariant(.{ .family = family, .weight = .bold, .italic = true }, &no_synthesis));
+    // `oblique-only` keeps it for an italic, and slants it for an oblique.
+    const oblique_only: text.Synthesis = .{ .oblique_only = true };
+    try testing.expectEqual(regular, try stack.matchVariant(.{ .family = family, .italic = true }, &.{ .synthesis = oblique_only }));
+    try testing.expectEqual(italic, try stack.matchVariant(.{ .family = family, .italic = true }, &.{ .synthesis = oblique_only, .oblique = 14 }));
 
     var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
     defer glyphs.deinit(gpa);

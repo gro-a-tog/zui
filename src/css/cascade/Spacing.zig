@@ -101,7 +101,7 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .font_variant_position = features.position,
         .font_kerning = features.kerning,
         .font_synthesis_weight = .of(variant.synthesis.no_weight),
-        .font_synthesis_style = .of(variant.synthesis.no_style),
+        .font_synthesis_style = .ofStyle(variant.synthesis),
         .font_synthesis_small_caps = .of(variant.synthesis.no_small_caps),
         .font_synthesis_position = .of(variant.synthesis.no_position),
         .font_variant_alternates = .{ .list = variant.alternates, .historical_forms = features.historical_forms },
@@ -219,7 +219,10 @@ pub fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
     if (spacing.font_variant_position) |position| features.position = position;
     if (spacing.font_kerning) |kerning| features.kerning = kerning;
     if (spacing.font_synthesis_weight) |synthesis| variant.synthesis.no_weight = synthesis == .none;
-    if (spacing.font_synthesis_style) |synthesis| variant.synthesis.no_style = synthesis == .none;
+    if (spacing.font_synthesis_style) |synthesis| {
+        variant.synthesis.no_style = synthesis == .none;
+        variant.synthesis.oblique_only = synthesis == .oblique_only;
+    }
     if (spacing.font_synthesis_small_caps) |synthesis| variant.synthesis.no_small_caps = synthesis == .none;
     if (spacing.font_synthesis_position) |synthesis| variant.synthesis.no_position = synthesis == .none;
     if (spacing.font_variant_alternates) |alternates| {

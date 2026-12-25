@@ -718,7 +718,10 @@ pub const Synthesis = bitpack struct(u8) {
     no_style: bool = false,
     no_small_caps: bool = false,
     no_position: bool = false,
-    unused: u4 = 0,
+    /// `oblique-only`: a slant is made up for `oblique` alone, and an oblique
+    /// face draws an `italic` text only where its family has no other.
+    oblique_only: bool = false,
+    unused: u3 = 0,
 };
 
 /// What the core asks of a stack that shapes with a variant, beyond the

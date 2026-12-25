@@ -807,18 +807,31 @@ pub fn readKerning(r: *Reader) ?Features.Kerning {
 
 /// The value of a longhand of `font-synthesis` (css-fonts-4 §2.8): whether a
 /// font may have a face of its kind made up for it.
-pub const Synthesis = enum(u1) {
+pub const Synthesis = enum(u2) {
     auto,
     none,
+    /// A value of `font-synthesis-style` alone (§2.8.2).
+    oblique_only,
 
     /// `none` where `is_off`, and else `auto`.
     pub fn of(is_off: bool) Synthesis {
         return if (is_off) .none else .auto;
     }
 
+    /// The value of `font-synthesis-style` that `synthesis` holds.
+    pub fn ofStyle(synthesis: text.Synthesis) Synthesis {
+        return if (synthesis.oblique_only) .oblique_only else .of(synthesis.no_style);
+    }
+
     /// Reads the value, or returns null where `r` holds another.
     pub fn read(r: *Reader) ?Synthesis {
         return r.keyword(Synthesis, &.{ .{ "auto", .auto }, .{ "none", .none } });
+    }
+
+    /// Reads the value of `font-synthesis-style`, or returns null where `r`
+    /// holds another.
+    pub fn readStyle(r: *Reader) ?Synthesis {
+        return r.keyword(Synthesis, &.{ .{ "auto", .auto }, .{ "none", .none }, .{ "oblique-only", .oblique_only } });
     }
 };
 
@@ -828,14 +841,18 @@ pub const Synthesis = enum(u1) {
 pub fn readSynthesis(r: *Reader) ?text.Synthesis {
     if (r.isKeyword("none")) return .{ .no_weight = true, .no_style = true, .no_small_caps = true, .no_position = true };
     var named: struct { weight: bool = false, style: bool = false, small_caps: bool = false, position: bool = false } = .{};
+    var is_oblique_only = false;
     var read = false;
     while (!r.isEnd()) : (read = true) {
-        const slot: *bool = if (r.isKeyword("weight")) &named.weight else if (r.isKeyword("style")) &named.style else if (r.isKeyword("small-caps")) &named.small_caps else if (r.isKeyword("position")) &named.position else return null;
+        const slot: *bool = if (r.isKeyword("weight")) &named.weight else if (r.isKeyword("style")) &named.style else if (r.isKeyword("oblique-only")) slot: {
+            is_oblique_only = true;
+            break :slot &named.style;
+        } else if (r.isKeyword("small-caps")) &named.small_caps else if (r.isKeyword("position")) &named.position else return null;
         if (slot.*) return null;
         slot.* = true;
     }
     if (!read) return null;
-    return .{ .no_weight = !named.weight, .no_style = !named.style, .no_small_caps = !named.small_caps, .no_position = !named.position };
+    return .{ .no_weight = !named.weight, .no_style = !named.style, .no_small_caps = !named.small_caps, .no_position = !named.position, .oblique_only = is_oblique_only };
 }
 
 /// The longhands of the `font-variant` shorthand (css-fonts-4 §6.11).
@@ -1491,6 +1508,13 @@ test "the variants and the settings of a font read into their features" {
     try testing.expectEqual(Variants{ .caps = .small_caps, .ligatures = .{ .common = .off }, .numeric = .{ .spacing = .tabular }, .position = .super }, readVariants(&r).?);
     r = readerOf("weight style", &tokens);
     try testing.expectEqual(text.Synthesis{ .no_small_caps = true, .no_position = true }, readSynthesis(&r).?);
+    r = readerOf("oblique-only position", &tokens);
+    try testing.expectEqual(text.Synthesis{ .no_weight = true, .no_small_caps = true, .oblique_only = true }, readSynthesis(&r).?);
+    r = readerOf("style oblique-only", &tokens);
+    try testing.expectEqual(null, readSynthesis(&r));
+    r = readerOf("oblique-only", &tokens);
+    try testing.expectEqual(null, Synthesis.read(&r));
+    try testing.expectEqual(.oblique_only, Synthesis.readStyle(&r).?);
 }
 
 test readLanguageOverride {

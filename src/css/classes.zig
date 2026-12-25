@@ -3072,13 +3072,13 @@ const Builder = struct {
         } else if (eql(u8, property, "font-synthesis")) {
             const synthesis = fonts.readSynthesis(&r) orelse return false;
             setLonghand(entry, .font_synthesis_weight, .of(synthesis.no_weight), at);
-            setLonghand(entry, .font_synthesis_style, .of(synthesis.no_style), at);
+            setLonghand(entry, .font_synthesis_style, .ofStyle(synthesis), at);
             setLonghand(entry, .font_synthesis_small_caps, .of(synthesis.no_small_caps), at);
             setLonghand(entry, .font_synthesis_position, .of(synthesis.no_position), at);
         } else if (eql(u8, property, "font-synthesis-weight")) {
             setLonghand(entry, .font_synthesis_weight, fonts.Synthesis.read(&r) orelse return false, at);
         } else if (eql(u8, property, "font-synthesis-style")) {
-            setLonghand(entry, .font_synthesis_style, fonts.Synthesis.read(&r) orelse return false, at);
+            setLonghand(entry, .font_synthesis_style, fonts.Synthesis.readStyle(&r) orelse return false, at);
         } else if (eql(u8, property, "font-synthesis-small-caps")) {
             setLonghand(entry, .font_synthesis_small_caps, fonts.Synthesis.read(&r) orelse return false, at);
         } else if (eql(u8, property, "font-synthesis-position")) {
