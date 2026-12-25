@@ -1098,7 +1098,8 @@ pub const Feature = enum {
     generated,
     /// A rule styles a first line or a first letter.
     firsts,
-    /// A rule sets `text-shadow`, which the texts take from their elements.
+    /// A rule or a keyframe sets `text-shadow`, which the texts take from
+    /// their elements.
     text_shadows,
     /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
     /// their elements' color.
@@ -1147,7 +1148,10 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .direction => rules.sets.contains(.text_direction) or rules.has_flow_relative,
         .generated => !rules.index.generated.isEmpty(),
         .firsts => !rules.index.typographic.isEmpty(),
-        .text_shadows => rules.sets.contains(.text_shadow),
+        // Keyframes give shadows to an element that no rule gives any.
+        .text_shadows => rules.sets.contains(.text_shadow) or for (rules.sheet.declarations) |d| {
+            if (d.property == comptime properties.lookup("text-shadow").?) break true;
+        } else false,
         .text_fill => rules.sets.contains(.text_fill_color),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
         .scrolling => inline for (@typeInfo(Style.Scrolling).@"struct".field_names) |name| {

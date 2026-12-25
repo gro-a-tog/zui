@@ -475,6 +475,24 @@ test "the views inside keep the text shadows that an ended animation holds while
     }
 }
 
+test "keyframes give text shadows to an element that no rule gives any, and to the views inside it" {
+    var is_on = false;
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Nested, .{ .is_on = &is_on, .renders = &renders }, .{ .sheet =
+        \\@keyframes fall { from { text-shadow: 0 10px #ff0000 } to { text-shadow: 0 30px #ff0000, 0 20px #0000ff } }
+        \\.card { color: #ffffff; animation: fall 1s linear }
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_]struct { i96, []const f32 }{ .{ 500, &.{ 10, 20 } }, .{ 1100, &.{} } }) |at| {
+        try stepTo(&window, at[0]);
+        var buffer: [8]scene.Record = undefined;
+        const glyphs = buffer[0..glyphsOf(&window, &buffer)];
+        try testing.expectEqual(at[1].len + 1, glyphs.len);
+        for (glyphs[0..at[1].len], at[1]) |glyph, down| try testing.expectApproxEqAbs(down, glyph.rect.y - glyphs[at[1].len].rect.y, 0.5);
+    }
+}
+
 test "zoom scales the lengths of the shadows and the outlines of keyframes (css-viewport-1 §zoom-property)" {
     var dial: Dial = .{};
     try dial.init(
@@ -639,7 +657,9 @@ test "a hover and a focus that change only shadows or the outline move them, wit
 /// Boxes that move their shadows and their outlines each in another way, over
 /// a view of a text.
 const Gallery = struct {
-    pub const Props = struct { is_on: *const bool, renders: *u32 };
+    /// With `takes_pointer` each box has records of its own that a motion may
+    /// rewrite in place, as a button's.
+    pub const Props = struct { is_on: *const bool, renders: *u32, takes_pointer: bool };
 
     const kinds = [_][]const u8{ "ring", "deep", "flip", "turned", "outlined", "dashed" };
 
@@ -647,7 +667,7 @@ const Gallery = struct {
         const page = ui.open(.{ .classes = if (props.is_on.*) examples.classes(&.{ "page", "on" }) else examples.classes(&.{"page"}) });
         defer ui.close(page);
         inline for (kinds, 0..) |class, i| {
-            const box = ui.open(.{ .id = .index(i), .classes = comptime examples.classes(&.{ "box", class }) });
+            const box = ui.open(.{ .id = .index(i), .clickable = props.takes_pointer, .classes = if (props.takes_pointer) comptime examples.classes(&.{ "box", "button", class }) else comptime examples.classes(&.{ "box", class }) });
             defer ui.close(box);
             ui.write("a", .{});
         }
@@ -658,6 +678,7 @@ const Gallery = struct {
         \\.page { flex-direction: row; flex-wrap: wrap; gap: 16px; padding: 14px; width: 120px; height: 110px; background-color: #e0e4ec; font-size: 12px; color: #14161a; text-shadow: 0 1px #ff0000, 1px 0 #0000ff; transition: text-shadow 300ms linear }
         \\.on { text-shadow: 0 -9px #ff0000, 9px 0 #0000ff80, 0 12px 3px #00a000 }
         \\.box { width: 18px; height: 14px; border-radius: 3px; background-color: #3e63dd; text-shadow: none; transition: all 300ms linear }
+        \\.button { transition: box-shadow 300ms linear, outline 300ms linear, outline-offset 300ms linear, opacity 300ms linear }
         \\.ring { box-shadow: 0 0 0 0px #ffffff, 0 0 0 0px #ff0000 }
         \\.ring:hover { box-shadow: 0 0 0 3px #ffffff, 0 0 0 7px #ff0000 }
         \\.deep { box-shadow: 0 1px 2px #00000080 }
@@ -673,10 +694,10 @@ const Gallery = struct {
 };
 
 test "lists of shadows and outlines that move draw from their damage what a whole frame draws" {
-    for ([_]f32{ 1, 1.5 }) |scale| {
+    for ([_]f32{ 1, 1.5, 1 }, [_]bool{ false, true, true }) |scale, takes_pointer| {
         var is_on = false;
         var renders: u32 = 0;
-        var window: TestWindow = try .init(testing.allocator, testing.io, Gallery, .{ .is_on = &is_on, .renders = &renders }, .{ .sheet = Gallery.sheet, .has_damage = true, .size = .{ .w = 120, .h = 110 }, .scale = scale });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Gallery, .{ .is_on = &is_on, .renders = &renders, .takes_pointer = takes_pointer }, .{ .sheet = Gallery.sheet, .has_damage = true, .size = .{ .w = 120, .h = 110 }, .scale = scale });
         defer window.deinit();
         const core = &window.core;
         var partial: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
@@ -690,7 +711,7 @@ test "lists of shadows and outlines that move draw from their damage what a whol
         var time: i96 = 0;
         var moves: usize = 0;
         for (0..80) |step| {
-            errdefer std.debug.print("step {d} at {d} ms, scale {d}\n", .{ step, time, scale });
+            errdefer std.debug.print("step {d} at {d} ms, scale {d}, buttons {}\n", .{ step, time, scale, takes_pointer });
             switch (random.uintLessThan(u8, 10)) {
                 0...2 => {
                     const at = core.views.items(.tape)[0].nodes.items(.rect)[examples.find(&window, .index(random.uintLessThan(u32, Gallery.kinds.len)))];
