@@ -91,6 +91,8 @@ variations: std.ArrayList(harfbuzz.Font.Variation) = .empty,
 /// with those letters uppercase, and the stretches of the line it makes up
 /// or not, as `shapeCaps` finds them.
 cased: std.ArrayList(u8) = .empty,
+/// For each byte of `cased`, the byte of the line that it stands for.
+cased_from: std.ArrayList(u32) = .empty,
 segments: std.ArrayList(Segment) = .empty,
 /// The entries of each list of features the stack was told, by the hash
 /// that `text.FeatureList.of` gives it, with the stack's own copy of each
@@ -709,6 +711,7 @@ pub fn deinit(stack: *Text) void {
     stack.features.deinit(gpa);
     stack.variations.deinit(gpa);
     stack.cased.deinit(gpa);
+    stack.cased_from.deinit(gpa);
     stack.segments.deinit(gpa);
     var lists = stack.feature_lists.valueIterator();
     while (lists.next()) |entries| freeFeatureEntries(gpa, entries.*);
@@ -2714,17 +2717,20 @@ fn hasPosition(stack: *Text, line: []const u8, face: Face, run: *const Run) Allo
 const Segment = struct {
     start: u32,
     end: u32,
+    /// Its bytes in the uppercase copy of the line.
+    cased_start: u32,
+    cased_end: u32,
     is_made: bool,
 };
 
 /// Shapes `line` with the small capitals `run`'s plan makes up: each such
 /// letter uppercase by `text-transform`'s mappings at `small_caps_percent` of
-/// the size, from an uppercase copy of the line so that clusters still name
-/// bytes of `line`. A letter whose uppercase is longer in UTF-8 stays, caseless
-/// characters are never made up (§6.6), and a combining mark joins its letter.
+/// the size, from an uppercase copy of the line, whose clusters then take the
+/// bytes of `line` they stand for. Caseless characters are never made up
+/// (§6.6), and a combining mark joins its letter.
 fn shapeCaps(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, pen: *Pen, out: *std.ArrayList(text.ShapedGlyph)) ShapeError!void {
     stack.cased.clearRetainingCapacity();
-    try stack.cased.appendSlice(stack.gpa, line);
+    stack.cased_from.clearRetainingCapacity();
     stack.segments.clearRetainingCapacity();
     var upper: text.transform.Iterator = .init(line, .{ .case = .uppercase });
     var lower: text.transform.Iterator = .init(line, .{ .case = .lowercase });
@@ -2732,37 +2738,43 @@ fn shapeCaps(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, pe
         const down = lower.next().?;
         const is_lower = !isUnchanged(&up, line);
         const is_upper = !is_lower and !isUnchanged(&down, line);
-        var is_made = (run.plan.lower and is_lower and up.encodedLen() == up.len) or (run.plan.upper and is_upper);
+        var is_made = (run.plan.lower and is_lower) or (run.plan.upper and is_upper);
         if (!is_lower and !is_upper and isCombining(up.code_points[0]) and stack.segments.items.len != 0) {
             is_made = stack.segments.items[stack.segments.items.len - 1].is_made;
         }
-        if (is_made and is_lower) {
-            var at = up.start;
-            for (up.slice()) |shown| at += std.unicode.utf8Encode(shown, stack.cased.items[at..]) catch unreachable;
-        }
         const start: u32 = @intCast(up.start);
         const end: u32 = @intCast(up.start + up.len);
-        if (stack.segments.items.len != 0 and stack.segments.items[stack.segments.items.len - 1].is_made == is_made) {
-            stack.segments.items[stack.segments.items.len - 1].end = end;
+        const cased_start: u32 = @intCast(stack.cased.items.len);
+        if (is_made and is_lower) {
+            const cased = try stack.cased.addManyAsSlice(stack.gpa, up.encodedLen());
+            var at: usize = 0;
+            for (up.slice()) |shown| at += std.unicode.utf8Encode(shown, cased[at..]) catch unreachable;
+            try stack.cased_from.appendNTimes(stack.gpa, start, cased.len);
         } else {
-            try stack.segments.append(stack.gpa, .{ .start = start, .end = end, .is_made = is_made });
+            try stack.cased.appendSlice(stack.gpa, line[start..end]);
+            for (try stack.cased_from.addManyAsSlice(stack.gpa, up.len), start..) |*from, at| from.* = @intCast(at);
+        }
+        const cased_end: u32 = @intCast(stack.cased.items.len);
+        if (stack.segments.items.len != 0 and stack.segments.items[stack.segments.items.len - 1].is_made == is_made) {
+            const last = &stack.segments.items[stack.segments.items.len - 1];
+            last.end = end;
+            last.cased_end = cased_end;
+        } else {
+            try stack.segments.append(stack.gpa, .{ .start = start, .end = end, .cased_start = cased_start, .cased_end = cased_end, .is_made = is_made });
         }
     }
     const segments = stack.segments.items;
     for (0..segments.len) |position| {
         // Glyphs go out in visual order.
         const segment = segments[if (run.direction == .right_to_left) segments.len - 1 - position else position];
-        const bytes = if (segment.is_made) stack.cased.items else line;
-        const percent: u8 = if (segment.is_made) @intCast(@as(u32, run.percent) * small_caps_percent / 100) else run.percent;
-        const first = out.items.len;
-        try stack.shapeRange(gpa, run, bytes, segment.start, segment.end, percent, pen, out);
-        // An uppercase form of more characters, as the SS of ß, has a
-        // glyph whose cluster falls inside the letter in `line`, and it
-        // takes the letter's start.
-        if (!segment.is_made) continue;
-        for (out.items[first..]) |*glyph| {
-            while (glyph.cluster > segment.start and line[glyph.cluster] & 0xC0 == 0x80) glyph.cluster -= 1;
+        if (!segment.is_made) {
+            try stack.shapeRange(gpa, run, line, segment.start, segment.end, run.percent, pen, out);
+            continue;
         }
+        const percent: u8 = @intCast(@as(u32, run.percent) * small_caps_percent / 100);
+        const first = out.items.len;
+        try stack.shapeRange(gpa, run, stack.cased.items, segment.cased_start, segment.cased_end, percent, pen, out);
+        for (out.items[first..]) |*glyph| glyph.cluster = stack.cased_from.items[glyph.cluster];
     }
 }
 
