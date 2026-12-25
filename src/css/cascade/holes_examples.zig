@@ -9,6 +9,8 @@ const classesOf = @import("examples.zig").classes;
 const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const css_classes = @import("../classes.zig");
+const css_values = @import("../values.zig");
+const style = @import("../../style.zig");
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Customs = @import("Customs.zig");
@@ -108,6 +110,30 @@ test "a value built from holes is the value a sheet that writes it out reads, fo
             try expectSheetValue(case, sample, built);
         }
     }
+}
+
+test "a copy for a moving layer holds what the layer does and shares nothing it points to" {
+    const nodes = [_]css_values.Node{ .{ .tag = .max, .first = @fromBackingInt(1) }, .{ .tag = .value, .value = .init(40, .px) } };
+    const calculation: style.Calculation = .{ .nodes = &nodes };
+    const stops = [_]style.Stop{ .{ .color = .rgb(0xff0000), .at = .share(0.25) }, .{ .color = .transparent } };
+    const composed: style.paint.ComposedImage = .{ .filter = .{ .image = .{ .linear = .{ .stops = &stops } }, .filter = &.{.{ .blur = 2 }} } };
+    const layers = [_]style.Background{
+        .{ .image = .{ .radial = .{ .stops = &stops } }, .size = .{ .size = .{ .height = .{ .calculation = &calculation } } } },
+        .{ .image = .{ .url = "a.png" }, .size = .cover, .position = .{ .x = .pixels(3), .y = .share(1) }, .repeat_x = .space },
+        .{ .image = .{ .composed = &composed }, .size = .{ .size = .{ .width = .{ .length = .pixels(7) } } } },
+        .{ .image = .none },
+    };
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const copied = try Holes.copy(.moving, arena.allocator(), @as([]const style.Background, &layers));
+    try testing.expectEqualDeep(@as([]const style.Background, &layers), copied);
+    try testing.expect(copied.ptr != &layers);
+    try testing.expect(copied[0].image.radial.stops.ptr != &stops);
+    try testing.expect(copied[0].size.size.height.calculation != &calculation);
+    try testing.expect(copied[0].size.size.height.calculation.nodes.ptr != &nodes);
+    try testing.expect(copied[1].image.url.ptr != layers[1].image.url.ptr);
+    try testing.expect(copied[2].image.composed != &composed);
+    try testing.expect(copied[2].image.composed.filter.image.linear.stops.ptr != &stops);
 }
 
 test "a value whose leaves do not follow its holes as numbers do compiles into none, and is read from a sheet" {
