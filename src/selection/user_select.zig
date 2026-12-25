@@ -67,7 +67,7 @@ pub fn sheetValue(styles: *const Styles, row: u32, node: u32) UserSelect {
     if (node >= maps.len) return .auto;
     const source = styles.customs.sourceOf(styles.rules.sheet.source);
     var value: UserSelect = .auto;
-    for (styles.customs.get(maps[node])) |property| {
+    for (styles.customs.carried(maps[node])) |property| {
         if (!tokenizer.eqlKeyword(property.name, name) and !tokenizer.eqlKeyword(property.name, webkit_name)) continue;
         value = valueOf(property.value orelse &.{}, source) orelse value;
     }
