@@ -40,7 +40,8 @@ pub const TextSpacing = struct {
     /// The marks that hang outside a line: CSS's `hanging-punctuation`.
     hanging: Hanging = .none,
     /// Where the annotations of the text stand, and how they and their bases
-    /// fill the wider of the two: CSS's `ruby-position` and `ruby-align`.
+    /// fill the wider of the two and hang over the text beside them: CSS's
+    /// `ruby-position`, `ruby-align` and `ruby-overhang`.
     ruby: Ruby = .initial,
     /// How far the first line of a paragraph starts in from its start edge,
     /// as `Indent` says.
@@ -381,10 +382,11 @@ const Key = extern struct {
     case: u8,
     language: u8,
     /// One bit each: `full-width`, a tab size that is a length, `hanging`,
-    /// `each-line`, `full-size-kana` and `math-auto`.
+    /// `each-line`, `full-size-kana`, `math-auto` and `ruby-overhang: spaces`.
     flags: u8,
     /// One bit each for a trimmed start and a trimmed end, then two bits
-    /// of the over edge and one of the under edge, then the three of `ruby`.
+    /// of the over edge and one of the under edge, then `ruby`'s position and
+    /// alignment.
     text_box: u8,
     autospace: u8,
     hanging: u8,
@@ -416,9 +418,10 @@ const Key = extern struct {
             .language = @backingInt(transform.language),
             .flags = @as(u8, @intFromBool(transform.full_width)) | (@as(u8, @intFromBool(spacing.tab_size.is_length)) << 1) |
                 (@as(u8, @intFromBool(indent.hanging)) << 2) | (@as(u8, @intFromBool(indent.each_line)) << 3) |
-                (@as(u8, @intFromBool(transform.full_size_kana)) << 4) | (@as(u8, @intFromBool(transform.math_auto)) << 5),
+                (@as(u8, @intFromBool(transform.full_size_kana)) << 4) | (@as(u8, @intFromBool(transform.math_auto)) << 5) |
+                (@as(u8, @backingInt(spacing.ruby.overhang)) << 6),
             .text_box = @as(u8, @intFromBool(box.trims_start)) | (@as(u8, @intFromBool(box.trims_end)) << 1) |
-                (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4) | (@as(u8, @as(u3, @bitCast(spacing.ruby))) << 5),
+                (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4) | (@as(u8, @backingInt(spacing.ruby.position)) << 5) | (@as(u8, @backingInt(spacing.ruby.alignment)) << 6),
             .autospace = @bitCast(spacing.autospace),
             .hanging = @bitCast(spacing.hanging),
             .autospace_size = bits(spacing.autospace_size),
@@ -450,7 +453,11 @@ const Key = extern struct {
             },
             .autospace = @bitCast(key.autospace),
             .hanging = @bitCast(key.hanging),
-            .ruby = @bitCast(@as(u3, @truncate(key.text_box >> 5))),
+            .ruby = .{
+                .position = @fromBackingInt(@as(u1, @truncate(key.text_box >> 5))),
+                .alignment = @fromBackingInt(@as(u2, @truncate(key.text_box >> 6))),
+                .overhang = @fromBackingInt(@as(u1, @truncate(key.flags >> 6))),
+            },
             .autospace_size = @bitCast(key.autospace_size),
             .variant = key.variant,
             .wrapping = @bitCast(key.wrapping),

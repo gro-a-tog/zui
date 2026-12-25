@@ -6,7 +6,10 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const uucode = @import("uucode");
+const autospace = @import("../text/autospace.zig");
 const element = @import("../text/element.zig");
+const emphasis = @import("../text/emphasis.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
 const justify = @import("../text/justify.zig");
@@ -14,6 +17,7 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const typographic = @import("../text/typographic.zig");
+const utf8 = @import("../edit/utf8.zig");
 const white_space_trim = @import("../text/white_space_trim.zig");
 const Box = inline_layout.Box;
 const Content = inline_layout.Content;
@@ -24,9 +28,10 @@ const Lines = inline_layout.Lines;
 const Shaped = inline_layout.Shaped;
 
 /// How the ruby of a text stands.
-pub const Ruby = bitpack struct(u3) {
+pub const Ruby = bitpack struct(u4) {
     position: Position = .over,
     alignment: Align = .space_around,
+    overhang: Overhang = .auto,
 
     /// Which side of its base an annotation stands on: CSS's `ruby-position`.
     pub const Position = enum(u1) { over, under };
@@ -34,6 +39,10 @@ pub const Ruby = bitpack struct(u3) {
     /// Where the room goes that a base or an annotation leaves in the wider of
     /// the two: CSS's `ruby-align`.
     pub const Align = enum(u2) { space_around, start, center, space_between };
+
+    /// What an annotation wider than its base hangs over beside it: CSS's
+    /// `ruby-overhang`, whose old value `none` is `spaces`.
+    pub const Overhang = enum(u1) { auto, spaces };
 
     pub const initial: Ruby = .{};
 };
@@ -92,8 +101,10 @@ pub const Column = struct {
     /// from the base it stands, past the annotations of the levels before.
     height: f32 = 0,
     distance: f32 = 0,
-    /// The width of the annotation's margin box in device pixels.
+    /// The width of the annotation's margin box in device pixels, and the
+    /// room it adds before and after its base.
     extent: f32 = 0,
+    room: [2]f32 = @splat(0),
     /// How far the emphasis marks over and under the base reach past it, in
     /// device pixels. They stand past an annotation at their side
     /// (css-text-decor-4 §3.4).
@@ -661,6 +672,7 @@ pub noinline fn widenBases(tape: *const Tape, paragraphs: *inline_layout.Scratch
     const kept = &paragraphs.kept.items[p];
     const shaped = &kept.shaped;
     const columns = kept.lines.rubies.items;
+    var has_room = false;
     // Those inside a base first, which its width counts.
     var c = columns.len;
     while (c > 0) {
@@ -674,6 +686,7 @@ pub noinline fn widenBases(tape: *const Tape, paragraphs: *inline_layout.Scratch
         column.height = size.h;
         dropBreaks(shaped, box.first, box.end);
         const width = size.w - (box.end_x - box.start_x);
+        column.room = @splat(0);
         if (width > 0) {
             // Bases that an annotation spans stay together.
             const room: Room = .of(if (column.is_span) .start else look.alignment, width, placesIn(shaped, box.first, box.end));
@@ -681,11 +694,247 @@ pub noinline fn widenBases(tape: *const Tape, paragraphs: *inline_layout.Scratch
                 if (isPlace(shaped, g)) shaped.advanceGlyph(@intCast(g), shaped.glyphs.items[g].advance + room.gap);
             };
             pad(shaped, column.box, room.start, room.end);
+            // With `space-between` an annotation keeps to its base, as in
+            // Chrome.
+            if (!column.is_span and look.alignment != .space_between) {
+                column.room = .{ room.start, room.end };
+                has_room = true;
+            }
         }
         try shaped.fallbacks.append(paragraphs.gpa, .{ .first = box.first, .end = box.end, .box = column.box, .bounds = .{ -box.ascent, box.descent } });
     }
     stackLevels(columns);
+    if (has_room) try hangOver(tape, paragraphs, p);
 }
+
+/// Has the annotations wider than their bases hang over the text beside them
+/// (css-ruby-1 §5.1), whose room comes off the gap between the two, so that a
+/// line that ends there keeps it. A ruby inside a base hangs over nothing, nor
+/// does the annotation of a base that shows no character or that another
+/// annotation spans.
+noinline fn hangOver(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) Allocator.Error!void {
+    const declared = paragraphs.declared.items[p];
+    const kept = &paragraphs.kept.items[p];
+    const shaped = &kept.shaped;
+    const columns = kept.lines.rubies.items;
+    for (shaped.tabs.items) |tab| shaped.advanceGlyph(tab.glyph, 0);
+    var beside: Beside = .{ .tape = tape, .declared = declared, .shaped = shaped };
+    var first: usize = 0;
+    while (first < columns.len) {
+        const column = columns[first];
+        const box = shaped.boxes.items[column.box];
+        var widest = first;
+        var room: @Vector(2, f32) = column.room;
+        var next = first + 1;
+        while (next < columns.len and (columns[next].is_span or columns[next].base[0] < column.base[1])) : (next += 1) {
+            if (!columns[next].sharesBase(column)) continue;
+            room += columns[next].room;
+            if (columns[next].extent > columns[widest].extent) widest = next;
+        }
+        defer first = next;
+        beside.from = beside.to;
+        beside.to = box.first;
+        defer beside.to = @max(beside.to, box.end);
+        const hung = beside.hung;
+        beside.hung = 0;
+        if (@reduce(.Max, room) <= 0 or isBlank(shaped, box) or isSpanned(columns, column)) continue;
+        const annotation = paragraphs.paragraphOfNode(declared.node + columns[widest].annotation) orelse continue;
+
+        const look = lookOfBase(tape, paragraphs, declared, shaped, column);
+        beside.look = look;
+        const unit = shaped.units.items[shaped.owners.items[box.first]];
+        beside.size = if (unit.is_atomic) text.GlyphKey.sizeFromPixels(tape.texts.items[declared.anchor].size * shaped.scale) else unit.size;
+        const most: @Vector(2, f32) = switch (look.overhang) {
+            // Chrome's half an em of the annotation.
+            .auto => @splat(tape.texts.items[paragraphs.declared.items[annotation].anchor].size * shaped.scale / 2),
+            .spaces => room,
+        };
+        const limit = @min(room, most);
+
+        const start = @min(limit[0], beside.roomBefore(hung));
+        if (start > 0 and !autospace.hasSpaceAt(kept.lines.gaps.items, box.first)) {
+            try autospace.widen(paragraphs.gpa, &kept.lines.gaps, box.first, -start, true);
+            close(shaped, column.box, box.first, start);
+        }
+        beside.from = box.end;
+        beside.to = for (columns[next..]) |after| {
+            if (!after.is_span) break shaped.boxes.items[after.box].first;
+        } else @intCast(shaped.glyphs.items.len);
+        const end = @min(limit[1], beside.roomAfter());
+        beside.to = box.end;
+        if (end > 0) {
+            try autospace.widen(paragraphs.gpa, &kept.lines.gaps, box.end, -end, false);
+            close(shaped, column.box, box.end, end);
+            beside.hung = end;
+        }
+    }
+}
+
+/// Whether `box` holds no character that shows.
+fn isBlank(shaped: *const Shaped, box: Box) bool {
+    for (shaped.glyphs.items[box.first..box.end], shaped.owners.items[box.first..box.end]) |glyph, owner| {
+        if (shaped.units.items[owner].is_atomic) return false;
+        switch (uucode.get(.general_category, utf8.decodeFirst(shaped.text.items[glyph.cluster..]).value)) {
+            .separator_space, .other_control, .other_format => {},
+            else => return false,
+        }
+    }
+    return true;
+}
+
+/// Whether an annotation spans the base of `column` with others.
+fn isSpanned(columns: []const Column, column: Column) bool {
+    for (columns) |other| if (other.is_span and other.holds(column.base[0])) return true;
+    return false;
+}
+
+/// Moves what stands from glyph `glyph` on, which starts or follows the base of
+/// box `base`, `room` device pixels back.
+fn close(shaped: *Shaped, base: u32, glyph: u32, room: f32) void {
+    for (shaped.glyphs.items[glyph..]) |*each| each.x -= room;
+    for (shaped.breaks.items) |*b| {
+        if (b.glyph < glyph) continue;
+        b.x -= room;
+        if (b.glyph > glyph) b.content_end -= room;
+    }
+    const is_after = shaped.boxes.items[base].end == glyph;
+    for (shaped.boxes.items, 0..) |*box, b| {
+        // One that ends in the base with no glyph stays with it.
+        if (is_after and (b == base or inline_layout.isAround(shaped.boxes.items, base, @intCast(b)))) continue;
+        if (box.first >= glyph) box.start_x -= room;
+        if (box.end > glyph or box.first >= glyph) box.end_x -= room;
+    }
+}
+
+/// The text beside a base, over which its annotation may hang.
+const Beside = struct {
+    tape: *const Tape,
+    declared: Tape.Paragraph,
+    shaped: *Shaped,
+    /// How the ruby of the base stands, and the size of its font.
+    look: Ruby = .initial,
+    size: u32 = 0,
+    /// The glyphs between the base and the next one on that side.
+    from: u32 = 0,
+    to: u32 = 0,
+    /// How far the annotation before hangs over them.
+    hung: f32 = 0,
+    /// The first tab that has no advance yet.
+    next_tab: usize = 0,
+
+    /// How far an annotation may hang over the text before its base, where the
+    /// annotation before hangs `hung` over it.
+    fn roomBefore(beside: *Beside, hung: f32) f32 {
+        const shaped = beside.shaped;
+        const glyphs = shaped.glyphs.items;
+        for (shaped.breaks.items) |b| if (b.mandatory and b.glyph > beside.from and b.glyph <= beside.to) {
+            beside.from = b.glyph;
+        };
+        if (beside.from == beside.to or !beside.takes(beside.to - 1)) return 0;
+        beside.settleTabs(beside.to);
+        var sum: f32 = 0;
+        var g = beside.to;
+        if (beside.look.overhang == .auto) {
+            const first = @max(beside.from, shaped.units.items[shaped.owners.items[g - 1]].first);
+            while (g > first and !beside.isTab(g - 1)) : (g -= 1) sum += glyphs[g - 1].advance;
+            return sum / 2;
+        }
+        while (g > beside.from and beside.isSpace(g - 1)) : (g -= 1) sum += glyphs[g - 1].advance;
+        if (g == beside.from) return sum - hung;
+        // The annotation before may hang over the other side of a narrow dot.
+        var all = sum - hung;
+        for (glyphs[beside.from..g]) |glyph| all += glyph.advance;
+        return @min(all, sum + beside.blankOf(g - 1)[1]);
+    }
+
+    /// How far an annotation may hang over the text after its base.
+    fn roomAfter(beside: *Beside) f32 {
+        const shaped = beside.shaped;
+        for (shaped.breaks.items) |b| if (b.mandatory and b.glyph >= beside.from) {
+            beside.to = @min(beside.to, b.glyph);
+            break;
+        };
+        if (beside.from == beside.to or !beside.takes(beside.from)) return 0;
+        var sum: f32 = 0;
+        var g = beside.from;
+        if (beside.look.overhang == .auto) {
+            const end = @min(beside.to, shaped.units.items[shaped.owners.items[g]].end);
+            while (g < end and !beside.isTab(g)) : (g += 1) sum += shaped.glyphs.items[g].advance;
+            return sum / 2;
+        }
+        while (g < beside.to and beside.isSpace(g)) : (g += 1) {
+            beside.settleTabs(g + 1);
+            sum += shaped.glyphs.items[g].advance;
+        }
+        return if (g < beside.to) sum + beside.blankOf(g)[0] else sum;
+    }
+
+    /// Whether glyph `g`, the nearest to the base, is of a text that an
+    /// annotation may hang over: one in no larger a font than the base, with no
+    /// emphasis marks on the annotation's side, as in Chrome.
+    fn takes(beside: *const Beside, g: u32) bool {
+        if (beside.isTab(g)) return beside.look.overhang == .spaces;
+        const unit = beside.shaped.units.items[beside.shaped.owners.items[g]];
+        if (unit.is_atomic or unit.size > beside.size) return false;
+        const id = element.spacingOfUnit(beside.tape, beside.declared, beside.shaped, unit);
+        if (id == .none) return true;
+        const marks = emphasis.ofSpacing(beside.tape.spacings.?.get(id)) orelse return true;
+        return marks.position.side.ofRuby() != beside.look.position;
+    }
+
+    fn isTab(beside: *const Beside, g: u32) bool {
+        return beside.shaped.text.items[beside.shaped.glyphs.items[g].cluster] == '\t';
+    }
+
+    fn characterOf(beside: *const Beside, g: u32) u21 {
+        return utf8.decodeFirst(beside.shaped.text.items[beside.shaped.glyphs.items[g].cluster..]).value;
+    }
+
+    /// Whether glyph `g` is a space of §5.1.
+    fn isSpace(beside: *const Beside, g: u32) bool {
+        return beside.isTab(g) or uucode.get(.general_category, beside.characterOf(g)) == .separator_space;
+    }
+
+    /// The parts of the punctuation at glyph `g` that §5.1 counts as spaces, at
+    /// its start and at its end: half of an opening or a closing mark as wide as
+    /// its font, and a quarter on both sides of a middle dot.
+    fn blankOf(beside: *const Beside, g: u32) [2]f32 {
+        const glyph = beside.shaped.glyphs.items[g];
+        const unit = beside.shaped.units.items[beside.shaped.owners.items[g]];
+        if (unit.is_atomic) return @splat(0);
+        const em = @as(f32, @floatFromInt(unit.size)) / 64;
+        const char = beside.characterOf(g);
+        switch (char) {
+            0x00b7, 0x2027, 0x30fb, 0xff1a, 0xff1b => return @splat(@min(em / 4, glyph.advance)),
+            else => {},
+        }
+        // Chrome's test for a full-width mark.
+        if (glyph.advance <= 0.9 * em) return @splat(0);
+        return switch (char) {
+            0x3001, 0x3002, 0xff0c, 0xff0e => .{ 0, glyph.advance / 2 },
+            else => switch (uucode.get(.general_category, char)) {
+                .punctuation_open, .punctuation_initial_quote => .{ glyph.advance / 2, 0 },
+                .punctuation_close, .punctuation_final_quote => .{ 0, glyph.advance / 2 },
+                else => @splat(0),
+            },
+        };
+    }
+
+    /// Advances each tab before glyph `end` to its stop on the line that the
+    /// last forced break before it starts.
+    fn settleTabs(beside: *Beside, end: u32) void {
+        const shaped = beside.shaped;
+        while (beside.next_tab < shaped.tabs.items.len) : (beside.next_tab += 1) {
+            const tab = shaped.tabs.items[beside.next_tab];
+            if (tab.glyph >= end) return;
+            var start: f32 = 0;
+            for (shaped.breaks.items) |b| if (b.mandatory and b.glyph <= tab.glyph) {
+                start = b.x;
+            };
+            shaped.advanceGlyph(tab.glyph, tab.advanceFrom(shaped.glyphs.items[tab.glyph].x - start));
+        }
+    }
+};
 
 /// The size in device pixels of the margin box of the annotation of `column` in
 /// paragraph `kept`, or none where the annotation is the text of its base and

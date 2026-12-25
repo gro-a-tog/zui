@@ -675,6 +675,7 @@ pub const Longhands = struct {
     hanging_punctuation: ?style.text_spacing.Hanging = null,
     ruby_position: ?style.text_spacing.Ruby.Position = null,
     ruby_align: ?style.text_spacing.Ruby.Align = null,
+    ruby_overhang: ?style.text_spacing.Ruby.Overhang = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
@@ -847,7 +848,7 @@ pub const Longhands = struct {
         .white_space_trim,      .text_overflow_strings, .text_emphasis_style,       .text_emphasis_color,     .text_emphasis_position,
         .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
-        .wrap_inside,           .box_orient,            .font_size_adjust,          .font_palette,
+        .wrap_inside,           .box_orient,            .font_size_adjust,          .font_palette,            .ruby_overhang,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2895,6 +2896,8 @@ const Builder = struct {
             setLonghand(entry, .ruby_position, values.keyword(style.text_spacing.Ruby.Position, &.{ .{ "over", .over }, .{ "under", .under } }) orelse return false, at);
         } else if (eql(u8, property, "ruby-align")) {
             setLonghand(entry, .ruby_align, values.keyword(style.text_spacing.Ruby.Align, &.{ .{ "start", .start }, .{ "center", .center }, .{ "space-between", .space_between }, .{ "space-around", .space_around } }) orelse return false, at);
+        } else if (eql(u8, property, "ruby-overhang")) {
+            setLonghand(entry, .ruby_overhang, values.keyword(style.text_spacing.Ruby.Overhang, &.{ .{ "auto", .auto }, .{ "spaces", .spaces }, .{ "none", .spaces } }) orelse return false, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {
@@ -4332,6 +4335,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "hanging-punctuation", &[_]Longhands.Name{.hanging_punctuation} },
     .{ "ruby-position", &[_]Longhands.Name{.ruby_position} },
     .{ "ruby-align", &[_]Longhands.Name{.ruby_align} },
+    .{ "ruby-overhang", &[_]Longhands.Name{.ruby_overhang} },
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
