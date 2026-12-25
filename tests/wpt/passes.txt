@@ -7370,6 +7370,7 @@ css/css-break/table/repeated-section/forced-break-before-repeated-footer-003.ten
 css/css-break/table/repeated-section/header-after-break.tentative.html
 css/css-break/table/repeated-section/header-footer.tentative.html
 css/css-break/table/repeated-section/header.tentative.html
+css/css-break/table/repeated-section/image.tentative.html
 css/css-break/table/repeated-section/inline-block.tentative.html
 css/css-break/table/repeated-section/multicol.tentative.html
 css/css-break/table/repeated-section/multiple-row-groups.tentative.html

@@ -1274,6 +1274,26 @@ test "a share of the height of a table cell is of what the cell declares, and no
     }
 }
 
+test "a picture whose height is a share of one that only layout gives keeps to its share of the width too (css-flexbox-1 §9.8)" {
+    const row = ".r { display: flex; flex-direction: row; height: 30px !important } .o { display: block; align-self: stretch }";
+    const grid = ".r { display: grid; grid-template-rows: 30px; height: auto !important } .o { display: block; align-self: stretch }";
+    for ([_][]const u8{ row, grid }) |container| for ([_]struct { []const u8, [2]f32 }{
+        .{ ".o { width: 40px } .c { height: 100%; max-width: 100% }", .{ 40, 30 } },
+        .{ ".o { width: 40px } .c { height: 100%; max-width: 50% }", .{ 20, 30 } },
+        .{ ".o { width: 40px } .c { height: 100%; width: 50% }", .{ 20, 30 } },
+        .{ ".o { width: 100px } .c { height: 100%; max-width: 100% }", .{ 60, 30 } },
+        // A box that shrinks to a picture grows with it.
+        .{ ".r { height: 100px !important; grid-template: 100px / auto; justify-content: start } .c { height: 100%; max-width: 100% }", .{ 200, 100 } },
+    }) |case| {
+        const text = try testing.allocator.printSentinel("{s} {s}", .{ container, case[0] }, 0);
+        defer testing.allocator.free(text);
+        errdefer std.debug.print("{s}\n", .{text});
+        const box: style.Box = .{ .classes = &.{.named("o")} };
+        const picture: style.Box = .{ .classes = &.{.named("c")} };
+        try testing.expectEqual(case[1], try drawnSizeIn(.{ .source = undefined, .parent = &box, .picture = &picture, .is_in_line = true }, text));
+    };
+}
+
 test "a share of a height that is not definite leaves a picture's height to its ratio (CSS 2.2 §10.5)" {
     const containers = [_][]const u8{
         ".r { display: block } .o { display: block; width: 60px }",
