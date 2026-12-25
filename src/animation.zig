@@ -15,6 +15,7 @@ const looks = @import("looks.zig");
 const motion = @import("motion.zig");
 const scene = @import("scene.zig");
 const scene_fragments = @import("scene/fragments.zig");
+const layout_position = @import("layout/position.zig");
 const shadows = @import("animation/shadows.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
@@ -25,6 +26,7 @@ const text_shadow = @import("scene/text_shadow.zig");
 const visibility = @import("visibility.zig");
 const Core = @import("Window.zig");
 const event_pass = @import("event_pass.zig");
+const BorderShape = style.paint.BorderShape;
 const Color = geometry.Color;
 const Mat4 = space.Mat4;
 const css = motion.css;
@@ -208,9 +210,25 @@ pub const Shown = struct {
     /// share: the first alone at rest, and both on the way between two. Each
     /// is one of nodes.
     calculations: [2]?*const style.Calculation = @splat(null),
-    /// Of shadows, the list in place of the one that `vector` holds, for an
-    /// element that shows more than one. Its `Stored` keeps it.
-    list: ?*const shadows.List = null,
+    /// Of a clip path or a border shape that an element, a keyframe or a
+    /// `Stored` holds, that one. Of shadows, the list in place of the one that
+    /// `vector` holds, for an element that shows more than one.
+    held: Kept = .{ .clip = null },
+
+    /// Which of them it is follows from `class`.
+    const Kept = union {
+        clip: ?*const style.ClipPath,
+        /// Of the class `border`.
+        border: *const BorderShape,
+        /// Of the classes of shadows. A `Stored` keeps it.
+        list: ?*const shadows.List,
+    };
+
+    comptime {
+        // Most properties of every element that moves hold one, so what only
+        // a few of them need goes behind a pointer. A safe build adds a tag.
+        if (!std.debug.runtime_safety) std.safety.assert(@sizeOf(Shown) == 64);
+    }
 
     pub const Class = enum {
         /// Numbers that move: a color, a length, edges, corners.
@@ -232,6 +250,11 @@ pub const Shown = struct {
         /// `fixed`, as CSS interpolates a `<length-percentage>`
         /// (css-values-4 §combine-mixed).
         percent,
+        /// A clip path that `clip` alone holds, and which moves to one of its
+        /// kind and to no other.
+        shape,
+        /// A border shape, which moves so too.
+        border,
         /// A size that does not move, such as `auto`, whose kind and numbers
         /// the vector holds, and which a transition jumps to or from.
         discrete,
@@ -244,12 +267,33 @@ pub const Shown = struct {
             return css.eql(pair[0].vector, pair[1].vector);
         }
         return a.class == b.class and a.is_none == b.is_none and a.autos == b.autos and a.is_calc_size == b.is_calc_size and css.eql(a.vector, b.vector) and
-            (a.calculations[0] == null or (eqlCalculations(a.calculations[0], b.calculations[0]) and eqlCalculations(a.calculations[1], b.calculations[1])));
+            (a.calculations[0] == null or (eqlCalculations(a.calculations[0], b.calculations[0]) and eqlCalculations(a.calculations[1], b.calculations[1]))) and
+            switch (a.class) {
+                .shape => a.held.clip.?.eql(b.held.clip.?),
+                .border => a.held.border.eql(b.held.border),
+                else => true,
+            };
+    }
+
+    /// Whether `held` holds the value, which no numbers do.
+    fn isShape(shown: Shown) bool {
+        return shown.class == .shape or shown.class == .border;
+    }
+
+    /// The clip path that `held` points at, or the outer shape of the border
+    /// shape.
+    fn outer(shown: Shown) ?*const style.ClipPath {
+        return if (shown.class == .border) &shown.held.border.outer else shown.held.clip;
     }
 
     /// Whether it is a width or a height that moves: pixels, a share, or both.
     fn isLength(shown: Shown) bool {
         return shown.class == .fixed or shown.class == .percent;
+    }
+
+    /// One shadow of the class `class`, which `vector` holds.
+    fn ofShadow(vector: Vector, class: Class) Shown {
+        return .{ .vector = vector, .class = class, .held = .{ .list = null } };
     }
 
     fn isShadow(shown: Shown) bool {
@@ -261,7 +305,7 @@ pub const Shown = struct {
 
     /// The shadows that a shadow list holds.
     fn items(shown: *const Shown) shadows.Items {
-        if (shown.list) |list| return .{ .list = list.items };
+        if (shown.held.list) |list| return .{ .list = list.items };
         return .{ .one = shown.item(), .len = @intFromBool(!shown.is_none) };
     }
 
@@ -277,6 +321,8 @@ pub const Shown = struct {
     pub fn isInterpolable(a: Shown, b: Shown) bool {
         if (a.isShadow() and b.isShadow()) return shadows.isInterpolable(a.items().slice(), b.items().slice());
         if (a.filters != b.filters and pairFilters(a, b) == null) return false;
+        if (a.class == .border or b.class == .border) return a.class == b.class and a.held.border.isMovable(b.held.border);
+        if (a.class == .shape or b.class == .shape) return a.held.clip != null and b.held.clip != null and a.held.clip.?.isMovable(b.held.clip.?);
         return (a.class == b.class or (a.isLength() and b.isLength())) and a.class != .discrete and !(a.is_none and b.is_none and !css.eql(a.vector, b.vector));
     }
 };
@@ -311,6 +357,9 @@ pub const Moving = struct {
     /// The calculations of its size that the numbers of `running` weigh, as
     /// `Shown.calculations` holds them, which its `Stored` keeps.
     calculations: [2]?*const style.Calculation = @splat(null),
+    /// Of a clip path or a border shape, what holds the two that `running` goes between, whose
+    /// first number says how far it is, or null while it moves numbers.
+    stored: ?*Stored = null,
     /// Whether it waits for layout to find the size its keyword target lays
     /// out at, which `measure` starts it toward. Until then it shows the keyword.
     measures: bool = false,
@@ -336,13 +385,15 @@ pub const Moving = struct {
         if (running.isDone(now)) return moving.target;
         const shown = running.at(now);
         if (moving.flips) |from| return if (shown[0] < 0.5) from else moving.target;
+        if (moving.stored) |stored| return stored.between(moving.target.class == .border, stored.ends[0], stored.ends[1], shown[0]);
         if (moving.lists) |lists| return shadowsShown(lists.at(shown[0]));
         const class: Shown.Class = switch (moving.target.class) {
             // A size on its way to or from a keyword moves as a length.
             .discrete => .fixed,
             // The share it leaves goes with the way it has left.
             .fixed => if (shown[1] == 0 and moving.calculations[0] == null) .fixed else .percent,
-            .current_shadow => if (moving.is_colored) .shadow else .current_shadow,
+            .shadow, .inset_shadow => |class| return .ofShadow(shown, class),
+            .current_shadow => return .ofShadow(shown, if (moving.is_colored) .shadow else .current_shadow),
             else => |class| class,
         };
         return .{ .vector = shown, .class = class, .autos = moving.target.autos, .filters = moving.target.filters, .calculations = moving.calculations };
@@ -452,7 +503,7 @@ const Moved = struct {
     /// Its text color moved, which the glyph records of the texts and
     /// icons that take their color from it show.
     recolor: bool = false,
-    /// What it draws changed shape: a shadow came or went.
+    /// Its own records no longer show what it draws, as `write` says.
     reshaped: bool = false,
     /// A property that moves its plane moved, an individual transform or
     /// the transform of an animation.
@@ -678,16 +729,23 @@ pub const Table = struct {
     }
 };
 
-/// A filter list, a clip path or a motion path that a motion shows: what
-/// the element's decor or transform record points at while it moves, since
-/// a decor holds a filter list as a slice and a clip path behind a pointer,
-/// and a transform record holds the motion path behind a pointer.
+/// A filter list, a clip path, a border shape or a motion path that a motion
+/// shows: what the element's decor or transform record points at while it
+/// moves, since a decor holds a filter list as a slice and a clip path and
+/// the images that hold a border shape behind a pointer, and a transform
+/// record holds the motion path behind a pointer.
 pub const Stored = struct {
+    const nothing_cut: BorderShape = .{ .outer = .{ .shape = .{ .inset = .{} } } };
+
     filters: [@typeInfo(Vector).vector.len]style.Filter = undefined,
-    clip: style.ClipPath = .{ .inset = .{} },
+    /// The border shape, or the clip path as one with no inner shape.
+    clip: BorderShape = .{ .outer = .{} },
+    /// The element's images as it declares them, with the border shape in
+    /// `clip`. A motion of one allocates it.
+    images: ?*style.Images = null,
     /// The element's motion path as it declares it, with the turn that
     /// `offset-rotate` moves.
-    offset: style.Offset = .{ .path = .{ .ray = .{ .angle = 0 } } },
+    offset: style.Offset = .{ .path = .{ .line = .edge } },
     /// The calculations that a motion of a size goes between, copied, since
     /// the sheet or the tape that they come from may go first: two under way
     /// and the one declared since.
@@ -697,6 +755,35 @@ pub const Stored = struct {
     mix: style.Calculation = .stretch,
     /// The lists of shadows of an element that shows more than one.
     shadows: shadows.Lists = .{},
+    /// The clip paths or the border shapes that a motion goes between,
+    /// copied for the same reason: two under way and the one declared since.
+    clips: [3]Clip = @splat(.{}),
+    /// The two of `clips` that a transition is between.
+    ends: [2]*const BorderShape = @splat(&nothing_cut),
+    /// The lists of `clip` on its way between two of them.
+    lists: Lists = .{},
+
+    const Clip = struct {
+        value: BorderShape = nothing_cut,
+        lists: Lists = .{},
+    };
+
+    /// The lists of an outer and an inner shape.
+    const Lists = struct {
+        outer: style.Shape.Lists = .{},
+        inner: style.Shape.Lists = .{},
+
+        fn deinit(lists: *Lists, gpa: Allocator) void {
+            lists.outer.deinit(gpa);
+            lists.inner.deinit(gpa);
+        }
+
+        /// Makes room for the lists of `clip`, or of one that moves to it.
+        fn ensureRoom(lists: *Lists, gpa: Allocator, clip: *const BorderShape) Allocator.Error!void {
+            if (clip.outer.shape) |shape| try lists.outer.ensureRoom(gpa, shape);
+            if (clip.innerOrOuter().shape) |shape| try lists.inner.ensureRoom(gpa, shape);
+        }
+    };
 
     const Copy = struct {
         nodes: std.ArrayList(css_values.Node) = .empty,
@@ -706,7 +793,46 @@ pub const Stored = struct {
     fn deinit(stored: *Stored, gpa: Allocator) void {
         for (&stored.calculations) |*copy| copy.nodes.deinit(gpa);
         stored.shadows.deinit(gpa);
+        for (&stored.clips) |*copy| copy.lists.deinit(gpa);
+        stored.lists.deinit(gpa);
+        if (stored.images) |images| gpa.destroy(images);
         stored.* = undefined;
+    }
+
+    /// The copy of `clip`, made where none is equal, in the place of one whose
+    /// outer shape `used` does not hold, with room for one on its way to or
+    /// from it.
+    fn keepClip(stored: *Stored, gpa: Allocator, clip: *const BorderShape, used: []const ?*const style.ClipPath) Allocator.Error!*const BorderShape {
+        try stored.lists.ensureRoom(gpa, clip);
+        for (&stored.clips) |*copy| if (copy.value.eql(clip)) return &copy.value;
+        const copy = for (&stored.clips) |*copy| {
+            if (std.mem.findScalar(?*const style.ClipPath, used, &copy.value.outer) == null) break copy;
+        } else unreachable;
+        copy.value = clip.*;
+        if (clip.outer.shape) |shape| copy.value.outer.shape = try copy.lists.outer.hold(gpa, shape);
+        if (clip.inner) |inner| if (inner.shape) |shape| {
+            copy.value.inner.?.shape = try copy.lists.inner.hold(gpa, shape);
+        };
+        return &copy.value;
+    }
+
+    /// The one of `clips` that `shown` points into, or the one that cuts
+    /// nothing.
+    fn copyOf(stored: *const Stored, shown: Shown) *const BorderShape {
+        for (&stored.clips) |*copy| if (shown.outer() == &copy.value.outer) return &copy.value;
+        return &nothing_cut;
+    }
+
+    /// The clip path, or with `is_border` the border shape, `t` of the way
+    /// from `from` to `to`, which lasts until the next.
+    fn between(stored: *Stored, is_border: bool, from: *const BorderShape, to: *const BorderShape, t: f32) Shown {
+        // Either may be what this gave last, under another animation.
+        const inner: ?style.ClipPath = if (from.inner == null and to.inner == null) null else .{
+            .shape = from.innerOrOuter().shape.?.mix(to.innerOrOuter().shape.?, t, &stored.lists.inner),
+            .box = to.innerOrOuter().box,
+        };
+        stored.clip = .{ .outer = .{ .shape = from.outer.shape.?.mix(to.outer.shape.?, t, &stored.lists.outer), .box = to.outer.box }, .inner = inner };
+        return if (is_border) .{ .class = .border, .held = .{ .border = &stored.clip } } else .{ .class = .shape, .held = .{ .clip = &stored.clip.outer } };
     }
 
     /// The copy of `calculation`, made where none is equal, in the place of
@@ -1046,6 +1172,8 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         if (list.moves(.filter)) stores.insert(.filter);
         if (list.moves(.backdrop_filter)) stores.insert(.backdrop_filter);
         if (list.moves(.clip_path)) stores.insert(.clip_path);
+        // `all` names it for an element that has none too.
+        if (list.moves(.border_shape) and borderShapeOf(tape, node) != null) stores.insert(.border_shape);
         if (list.moves(.offset_rotate)) stores.insert(.offset_rotate);
     }
     var item_at = animated;
@@ -1053,10 +1181,10 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         const sets = item.keyframes.properties();
         if (sets.intersectWith(comptime outline_properties.unionWith(.initMany(&.{ .shadow, .opacity }))).count() != 0) needs_decor = true;
         needs_text = needs_text.unionWith(sets.intersectWith(text_properties));
-        stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .backdrop_filter, .clip_path, .offset_rotate })));
+        stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .backdrop_filter, .clip_path, .border_shape, .offset_rotate })));
     }
     if (stores.count() != 0) {
-        needs_decor = needs_decor or stores.contains(.filter) or stores.contains(.backdrop_filter) or stores.contains(.clip_path);
+        needs_decor = needs_decor or stores.contains(.filter) or stores.contains(.backdrop_filter) or stores.contains(.clip_path) or stores.contains(.border_shape);
         var each = stores.iterator();
         while (each.next()) |property| try ensureStored(table, gpa, key, property);
     }
@@ -1098,6 +1226,8 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     }
     if (wanted.intersectWith(shadow_properties).count() != 0) try keepShadows(table, tape, gpa, key, node, wanted, animated, &fresh);
     if (wanted.contains(.outline_color)) inkOutline(core, row, node, &fresh[@backingInt(Property.outline_color)]);
+    if (wanted.contains(.clip_path)) try keepClips(core, row, key, .clip_path, animated, &fresh[@backingInt(Property.clip_path)]);
+    if (stores.contains(.border_shape)) try keepClips(core, row, key, .border_shape, animated, &fresh[@backingInt(Property.border_shape)]);
 
     var moved_each = wanted.iterator();
     if (transition) |list| while (moved_each.next()) |property| {
@@ -1126,6 +1256,9 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             if (start) |*from| if (from.calculations[0]) |calculation| {
                 from.calculations[0] = try keepCalculation(table, gpa, key, property, calculation, after.calculations);
             };
+            if (holdsShape(property)) if (start) |*from| {
+                from.* = try keepClipOf(table, gpa, key, property, from.*, &.{after.outer()});
+            };
             if (start) |from| if (isSize(property) and from.class == .discrete and sizingOf(from).isIntrinsic()) try ensureRareLayout(tape, gpa, node);
             found.value_ptr.* = .{ .segment = segment, .seen = table.pass, .value = .{ .property = .{
                 .view = row,
@@ -1141,7 +1274,11 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             if (start) |from| {
                 const between = allowsBetween(allows, from, after);
                 const past = if (between.keywords and isKeyword(from)) spareSize(core, row, key, property) else null;
-                sendOn(table, &found.value_ptr.value.property, after, now, between, past);
+                if (holdsShape(property)) {
+                    try sendClip(table, gpa, key, property, &found.value_ptr.value.property, after, now, between);
+                } else {
+                    sendOn(table, &found.value_ptr.value.property, after, now, between, past);
+                }
             }
         } else if (is_hidden or found.value_ptr.value.property.is_hidden) {
             // An element whose `display` is `none` moves nothing, and one that
@@ -1163,8 +1300,13 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
                 if (given) |from| {
                     var start = from;
                     if (from.calculations[0]) |calculation| start.calculations[0] = try keepCalculation(table, gpa, key, property, calculation, after.calculations);
-                    moving.settleAt(start);
-                    restart(moving, after, now);
+                    if (holdsShape(property)) {
+                        moving.target = try keepClipOf(table, gpa, key, property, start, &.{after.outer()});
+                        try sendClip(table, gpa, key, property, moving, after, now, .{});
+                    } else {
+                        moving.settleAt(start);
+                        restart(moving, after, now);
+                    }
                 }
             }
             moving.is_hidden = is_hidden;
@@ -1183,13 +1325,19 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             if (!moving.target.eql(after)) {
                 const between = allowsBetween(allows, moving.target, after);
                 const past = if (between.keywords and isKeyword(moving.target)) pastSize(core, row, key, node, property, was_renders == renders) else null;
-                sendOn(table, moving, after, now, between, past);
+                if (holdsShape(property)) {
+                    try sendClip(table, gpa, key, property, moving, after, now, between);
+                } else {
+                    sendOn(table, moving, after, now, between, past);
+                }
             }
         }
         const entered = &found.value_ptr.value.property;
         entered.is_bare = bare.is;
         if (isSize(property) and entered.isMixed()) try ensureOffsets(tape, gpa, node);
-        _ = write(table, tape, node, property, entered.at(now));
+        const at_now = entered.at(now);
+        if (holdsShape(property) and !at_now.is_none) try tape.markStepped(gpa);
+        _ = write(table, tape, node, property, at_now);
         found.value_ptr.is_restored = false;
         table.follow(found.index);
     };
@@ -1268,17 +1416,13 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
 /// Whether a keyframe of `animated` gives an outline a style, which paint
 /// finds only on a tape that `Tape.markOutline` marked.
 fn setsOutline(animated: ?*const style.Animation) bool {
-    var at = animated;
-    return while (at) |item| : (at = item.next) {
-        if (item.keyframes.properties().contains(.outline_style)) break true;
-    } else false;
+    return if (animated) |list| list.sets(.outline_style) else false;
 }
 
 /// Whether element `key` shows other text shadows than it declares: a
 /// transition of them is under way, or an animation of `animated` sets them.
 fn movesTexts(table: *const Table, key: Tape.Key, animated: ?*const style.Animation) bool {
-    var at = animated;
-    while (at) |item| : (at = item.next) if (item.keyframes.properties().contains(.text_shadow)) return true;
+    if (animated) |list| if (list.sets(.text_shadow)) return true;
     const entry = table.entries.getPtr(.{ .element = key, .property = .text_shadow }) orelse return false;
     return entry.value.property.running != null;
 }
@@ -1301,8 +1445,10 @@ fn ensureStored(table: *Table, gpa: Allocator, key: Tape.Key, property: Property
     const found = try table.stored.getOrPut(gpa, .{ .element = key, .property = property });
     if (found.found_existing) return;
     errdefer table.stored.swapRemoveAt(found.index);
-    found.value_ptr.* = try gpa.create(Stored);
-    found.value_ptr.*.* = .{};
+    const stored = try gpa.create(Stored);
+    errdefer gpa.destroy(stored);
+    stored.* = .{ .images = if (property == .border_shape) try gpa.create(style.Images) else null };
+    found.value_ptr.* = stored;
     table.may_prune = true;
 }
 
@@ -1399,7 +1545,7 @@ fn bareOf(core: *const Core, row: u32, motions: Motions, moved: Property.Set) Ba
 /// The first of the properties `moved`, past an outline's, that always has an
 /// entry, or null when none does.
 fn notedOf(moved: Property.Set) ?Property {
-    var noted = moved.differenceWith(comptime outline_properties.unionWith(.initMany(&.{ .transform, .filter, .backdrop_filter, .clip_path }))).iterator();
+    var noted = moved.differenceWith(comptime outline_properties.unionWith(.initMany(&.{ .transform, .filter, .backdrop_filter, .clip_path, .border_shape }))).iterator();
     return noted.next();
 }
 
@@ -1418,13 +1564,12 @@ noinline fn wasBare(core: *const Core, row: u32, key: Tape.Key, moved: Property.
 /// Whether an animation or the starting style of `motions` sets a part of an
 /// outline.
 fn givesOutline(motions: Motions) bool {
-    if (motions.starting) |starting| for (std.enums.values(Property)) |property| {
-        if (outline_properties.contains(property) and starting.values.sets(property)) return true;
-    };
-    var at = motions.animation;
-    return while (at) |item| : (at = item.next) {
-        if (item.keyframes.properties().intersectWith(outline_properties).count() != 0) break true;
-    } else false;
+    var each = outline_properties.iterator();
+    while (each.next()) |property| {
+        if (motions.starting) |starting| if (starting.values.sets(property)) return true;
+        if (motions.animation) |list| if (list.sets(property)) return true;
+    }
+    return false;
 }
 
 /// The lists of shadows that element `key` shows of `property`, or null
@@ -1808,6 +1953,12 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
                 .whole => declared.before(tape, node),
                 .alone => declared.around(tape, node),
             }, currentOf(tape, node)) else shadowShown(null) },
+            .clip_path, .border_shape => shown: {
+                const shown = read(tape, node, property);
+                if (shown.is_none or shown.class == .discrete) break :shown .{ .shown = shown };
+                try ensureStored(table, core.gpa, key, property);
+                break :shown .{ .shown = try keepClipOf(table, core.gpa, key, property, shown, &.{}) };
+            },
             else => .{ .shown = read(tape, node, property) },
         };
         try table.before.append(core.gpa, .{ .element = key, .property = property, .value = value });
@@ -1983,6 +2134,79 @@ pub fn measure(core: *Core) bool {
     return started;
 }
 
+/// Keeps in the `Stored` of element `key` the clip path or the border shape
+/// that `fresh` shows, and has it point at the copy, with room for those that
+/// the keyframes of `animated` give it.
+noinline fn keepClips(core: *Core, row: u32, key: Tape.Key, property: Property, animated: ?*const style.Animation, fresh: *Shown) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const gpa = core.gpa;
+    const used: [4]?*const style.ClipPath = if (table.entries.getPtr(.{ .element = key, .property = property })) |entry| switch (entry.value) {
+        .property => |*moving| .{
+            moving.target.outer(),
+            if (moving.flips) |from| from.outer() else null,
+            if (moving.stored) |stored| &stored.ends[0].outer else null,
+            if (moving.stored) |stored| &stored.ends[1].outer else null,
+        },
+        else => @splat(null),
+    } else for (table.before.items) |before| {
+        if (before.element != key or before.property != property or before.value != .shown) continue;
+        break .{ before.value.shown.outer(), null, null, null };
+    } else @splat(null);
+    fresh.* = try keepClipOf(table, gpa, key, property, fresh.*, &used);
+    var at = animated;
+    while (at) |item| : (at = item.next) for (item.keyframes.frames) |*frame| {
+        const clip: BorderShape = if (property == .border_shape)
+            ((frame.border_shape orelse continue) orelse continue).*
+        else
+            .{ .outer = frame.clip_path orelse continue };
+        try core.views.items(.tape)[row].markStepped(gpa);
+        try table.stored.get(.{ .element = key, .property = property }).?.lists.ensureRoom(gpa, &clip);
+    };
+}
+
+/// `shown`, a value of `property`, which `holdsShape`, as the `Stored` of
+/// element `key` keeps it.
+fn keepClipOf(table: *Table, gpa: Allocator, key: Tape.Key, property: Property, shown: Shown, used: []const ?*const style.ClipPath) Allocator.Error!Shown {
+    if (shown.is_none or shown.class == .discrete or shown.outer() == null) return shown;
+    const clip = shapesOf(shown);
+    const kept = try table.stored.get(.{ .element = key, .property = property }).?.keepClip(gpa, &clip, used);
+    var result = shown;
+    result.held = if (shown.class == .border) .{ .border = kept } else .{ .clip = &kept.outer };
+    return result;
+}
+
+/// `sendOn` for a clip path or a border shape. Two clip paths that numbers
+/// hold move by them, and others between copies: back toward the one it came
+/// from, or on from what it shows.
+noinline fn sendClip(table: *Table, gpa: Allocator, key: Tape.Key, property: Property, moving: *Moving, after: Shown, now: Io.Timestamp, allows: Allows) Allocator.Error!void {
+    const running: ?css.Transition = if (moving.running) |found| (if (found.isDone(now)) null else found) else null;
+    const is_between = running != null and moving.flips == null and moving.stored != null;
+    if (!moving.target.isShape() and !after.isShape() and !is_between) {
+        moving.stored = null;
+        return sendOn(table, moving, after, now, allows, null);
+    }
+    if (!moving.target.isInterpolable(after)) {
+        sendOn(table, moving, after, now, allows, null);
+        moving.stored = null;
+        return;
+    }
+    const stored = table.stored.get(.{ .element = key, .property = property }).?;
+    defer moving.target = after;
+    const to = stored.copyOf(after);
+    if (is_between) for (stored.ends, 0..) |end, i| if (end.eql(to)) {
+        moving.running = running.?.change(numbers(1, .{@floatFromInt(i)}).vector, now, moving.timing, moving.delay);
+        return;
+    };
+    const from = if (running != null and moving.flips == null) shown: {
+        const clip = shapesOf(moving.at(now));
+        break :shown try stored.keepClip(gpa, &clip, &.{after.outer()});
+    } else stored.copyOf(moving.target);
+    stored.ends = .{ from, to };
+    moving.flips = null;
+    moving.stored = stored;
+    moving.running = css.Transition.init(numbers(1, .{0}).vector, numbers(1, .{1}).vector, now, moving.timing, moving.delay);
+}
+
 /// The transition that sends `moving` on toward `after` at `now`, where one
 /// of them has a calculation, and `running` is the one under way: the
 /// calculation takes the number it has already, or one that is free. With
@@ -2127,14 +2351,14 @@ fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *K
 /// effect stack of web-animations-1 §the-effect-stack composes them.
 fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Property, base: Shown, now: Io.Timestamp) Shown {
     var under = base;
-    const lists = if (base.isShadow()) listsOf(table, key, property) else null;
+    const stored = if (table.stored.count() != 0 and (base.isShadow() or holdsShape(property))) table.stored.get(.{ .element = key, .property = property }) else null;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) break;
         const keyframed = &entry.value.keyframes;
-        if (!keyframed.keyframes.properties().contains(property)) continue;
+        if (!keyframed.keyframes.sets(property)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(now)) orelse continue;
-        under = keyframeValue(keyframed, lists, tape, property, at, under);
+        under = keyframeValue(keyframed, stored, tape, property, at, under);
     }
     return under;
 }
@@ -2146,9 +2370,9 @@ const max_stops = 32;
 /// The value of `property` that `keyframed` gives at `at` over `base`,
 /// between the two keyframes that set it on either side, with `base` at 0
 /// and 1 where none does (css-animations-1 §3). A discrete value changes
-/// half way. `lists` keeps the shadows of an element that shows more than
-/// one.
-fn keyframeValue(keyframed: *const Keyframed, lists: ?*shadows.Lists, tape: *const Tape, property: Property, at: f32, base: Shown) Shown {
+/// half way. `stored` keeps the shapes of a clip path or a border shape, and
+/// the shadows of an element that shows more than one.
+fn keyframeValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tape, property: Property, at: f32, base: Shown) Shown {
     var stops: [max_stops]css.Stop = undefined;
     var frames: [max_stops]?*const style.Keyframe = undefined;
     var len: usize = 0;
@@ -2171,26 +2395,33 @@ fn keyframeValue(keyframed: *const Keyframed, lists: ?*shadows.Lists, tape: *con
         len += 1;
     }
     const interval: css.Interval = if (len == 1) .{ .first = 0, .second = 0, .fraction = 0 } else css.between(stops[0..len], at);
-    if (lists) |kept| {
+    if (base.isShadow()) if (stored) |found| {
+        const kept = &found.shadows;
         const from = frameList(keyframed, kept.slots.getPtr(.first), tape, property, frames[interval.first], &base);
         const to = frameList(keyframed, kept.slots.getPtr(.second), tape, property, frames[interval.second], &base);
         if (!shadows.isInterpolable(from, to)) return shadowsShown(kept.keep(.shown, if (interval.fraction < 0.5) from else to));
         const shown = kept.slots.getPtr(.shown);
         shadows.interpolate(shown, from, to, interval.fraction);
         return shadowsShown(shown);
-    }
+    };
     const from = frameValue(keyframed, tape, property, frames[interval.first], base);
     if (interval.first == interval.second) return from;
     const to = frameValue(keyframed, tape, property, frames[interval.second], base);
     if (!from.isInterpolable(to)) return if (interval.fraction < 0.5) from else to;
+    if (from.isShape() or to.isShape()) {
+        const ends = [2]BorderShape{ shapesOf(from), shapesOf(to) };
+        return stored.?.between(property == .border_shape, &ends[0], &ends[1], interval.fraction);
+    }
     if (from.autos != to.autos) return betweenSides(from, to, interval.fraction);
     if (from.filters != to.filters) {
         const pair = pairFilters(from, to).?;
         return .{ .vector = css.lerp(pair[0].vector, pair[1].vector, interval.fraction), .filters = pair[0].filters };
     }
     if (from.calculations[0] != null or to.calculations[0] != null) return betweenCalculations(from, to, interval.fraction);
-    const class = if (from.isShadow()) shadowBetween(from, to) else if (to.class == .percent or from.is_none) to.class else from.class;
-    return .{ .vector = css.lerp(from.vector, to.vector, interval.fraction), .class = class, .autos = from.autos, .filters = from.filters };
+    const vector = css.lerp(from.vector, to.vector, interval.fraction);
+    if (from.isShadow()) return .ofShadow(vector, shadowBetween(from, to));
+    const class = if (to.class == .percent or from.is_none) to.class else from.class;
+    return .{ .vector = vector, .class = class, .autos = from.autos, .filters = from.filters };
 }
 
 /// The class of one shadow on its way between two that interpolate, of which
@@ -2269,12 +2500,12 @@ fn compose(property: Property, under: Shown, value: Shown, composition: style.An
         .shadow, .text_shadow => {
             if (composition == .add) return if (value.is_none) under else value;
             if (under.is_none or value.is_none or !under.isInterpolable(value)) return value;
-            return .{ .vector = under.vector + value.vector, .class = shadowBetween(under, value) };
+            return .ofShadow(under.vector + value.vector, shadowBetween(under, value));
         },
         .filter, .backdrop_filter => return composeFilters(under, value, composition),
         else => {},
     }
-    if (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none) return value;
+    if (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none or value.isShape() or under.isShape()) return value;
     if (under.calculations[0] != null or value.calculations[0] != null) {
         const a, const b = pairCalculations(under, value) orelse return value;
         return .{ .vector = a.vector + b.vector, .class = a.class, .calculations = a.calculations };
@@ -2416,7 +2647,7 @@ fn animatedTransform(table: *const Table, key: Tape.Key, own: Mat4, size: geomet
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) break;
         const keyframed = &entry.value.keyframes;
-        if (!keyframed.keyframes.properties().contains(.transform)) continue;
+        if (!keyframed.keyframes.sets(.transform)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(table.now)) orelse continue;
         shown = keyframeTransform(keyframed, at, size, shown orelse own);
     }
@@ -2450,113 +2681,26 @@ fn individualMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {
 }
 
 /// The transform that puts the element whose 3D record is `declared` on its
-/// motion path `offset`, turned as `offset-rotate` says (css-motion-1
-/// §calculating-the-offset-transform), in its parent's border box.
-fn offsetMatrix(tape: *const Tape, declared: Tape.Transform, offset: *const style.Offset) Mat4 {
-    const nodes = tape.nodes.slice();
-    const rect = nodes.items(.rect)[declared.node];
-    const block = nodes.items(.rect)[nodes.items(.parent)[declared.node]];
-    const box = referenceBox(tape, declared);
-    const pivot = declared.origin.in(box);
-    const origin: geometry.Point = .{ .x = pivot.x, .y = pivot.y };
-    const anchor = if (offset.anchor) |at| placeIn(at, rect) else origin;
-    const start = if (offset.position) |at| placeIn(at, block) else geometry.Point{ .x = block.x + block.w / 2, .y = block.y + block.h / 2 };
-    const sample = samplePath(offset.path, block, start, declared.individual.distance);
+/// motion path `offset`, turned as `offset-rotate` says (motion-1
+/// §calculating-the-offset-transform).
+noinline fn offsetMatrix(tape: *const Tape, declared: Tape.Transform, offset: *const style.Offset) Mat4 {
+    const rect = tape.nodes.items(.rect)[declared.node];
+    const pivot = declared.origin.in(referenceBox(tape, declared));
+    // Measured from the transform origin, so that a place near it is exact.
+    const own: geometry.Rect = .{ .x = rect.x - pivot.x, .y = rect.y - pivot.y, .w = rect.w, .h = rect.h };
+    var block = layout_position.containerBoxesOf(tape, declared.node);
+    block.border.x -= pivot.x;
+    block.border.y -= pivot.y;
+    const anchor: geometry.Point = if (offset.anchor) |at| .{ .x = own.x + at.x.resolve(rect.w), .y = own.y + at.y.resolve(rect.h) } else .{};
+    const place = offset.placeAt(declared.individual.distance, own, block);
     const angle = switch (offset.rotate.follows) {
         .fixed => offset.rotate.angle,
-        .auto => sample.direction + offset.rotate.angle,
-        .reverse => sample.direction + 180 + offset.rotate.angle,
+        .auto => place.direction + offset.rotate.angle,
+        .reverse => place.direction + 180 + offset.rotate.angle,
     };
-    const placed = Mat4.translation(.{ .x = sample.point.x, .y = sample.point.y, .z = 0 })
-        .times(.rotationZ(angle * std.math.pi / 180))
+    return Mat4.translation(.{ .x = place.point.x, .y = place.point.y, .z = 0 })
+        .times(.rotationZ(std.math.degreesToRadians(angle)))
         .times(.translation(.{ .x = -anchor.x, .y = -anchor.y, .z = 0 }));
-    return Mat4.translation(.{ .x = -origin.x, .y = -origin.y, .z = 0 })
-        .times(placed)
-        .times(.translation(.{ .x = origin.x, .y = origin.y, .z = 0 }));
-}
-
-/// The point that `at` places in `rect`.
-fn placeIn(at: style.paint.Position, rect: geometry.Rect) geometry.Point {
-    return .{ .x = rect.x + at.x.px + at.x.percent * rect.w, .y = rect.y + at.y.px + at.y.percent * rect.h };
-}
-
-/// A point of a motion path, and the direction the path goes there, in
-/// degrees clockwise from the right.
-const PathPoint = struct { point: geometry.Point, direction: f32 };
-
-/// The point of `path` at `distance` along it, a share of which is of its
-/// length, in a parent whose border box is `block`, for a ray or a circle
-/// that starts at `start` where it names no place of its own.
-fn samplePath(path: style.Offset.Path, block: geometry.Rect, start: geometry.Point, distance: style.Distance) PathPoint {
-    switch (path) {
-        .ray => |ray| {
-            const from = if (ray.at) |at| placeIn(at, block) else start;
-            const radians = ray.angle * std.math.pi / 180;
-            const way: geometry.Point = .{ .x = @sin(radians), .y = -@cos(radians) };
-            const length = rayLength(ray.size, block, from, way);
-            const along = distance.px + distance.percent * length;
-            return .{ .point = .{ .x = from.x + along * way.x, .y = from.y + along * way.y }, .direction = ray.angle - 90 };
-        },
-        .circle => |circle| {
-            const center = if (circle.at) |at| placeIn(at, block) else start;
-            const radius = @max(circle.radius.ofCircle(.{ .x = center.x - block.x, .y = center.y - block.y }, .{ .w = block.w, .h = block.h }), 0);
-            if (radius == 0) return .{ .point = center, .direction = 0 };
-            const perimeter = 2 * std.math.pi * radius;
-            const along = @mod(distance.px + distance.percent * perimeter, perimeter);
-            const turn = along / radius;
-            return .{
-                .point = .{ .x = center.x + radius * @cos(turn), .y = center.y + radius * @sin(turn) },
-                .direction = turn * 180 / std.math.pi + 90,
-            };
-        },
-        .points => |line| {
-            const points = line.points;
-            var length: f32 = 0;
-            for (points[1..], points[0 .. points.len - 1]) |b, a| length += @sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
-            const back = points[points.len - 1];
-            const closing = if (line.is_closed) @sqrt((points[0].x - back.x) * (points[0].x - back.x) + (points[0].y - back.y) * (points[0].y - back.y)) else 0;
-            const total = length + closing;
-            var along = distance.px + distance.percent * total;
-            along = if (line.is_closed and total > 0) @mod(along, total) else std.math.clamp(along, 0, total);
-            var walked: f32 = 0;
-            const pieces = if (line.is_closed) points.len else points.len - 1;
-            for (0..pieces) |i| {
-                const a = points[i];
-                const b = points[(i + 1) % points.len];
-                const piece = @sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
-                if (walked + piece >= along or i + 1 == pieces) {
-                    const t = if (piece == 0) 0 else std.math.clamp((along - walked) / piece, 0, 1);
-                    return .{
-                        .point = .{ .x = block.x + a.x + (b.x - a.x) * t, .y = block.y + a.y + (b.y - a.y) * t },
-                        .direction = std.math.atan2(b.y - a.y, b.x - a.x) * 180 / std.math.pi,
-                    };
-                }
-                walked += piece;
-            }
-            return .{ .point = .{ .x = block.x + points[0].x, .y = block.y + points[0].y }, .direction = 0 };
-        },
-    }
-}
-
-/// How long a ray from `from` the way `way` goes is, in a parent whose
-/// border box is `block`, as its size says (css-motion-1 §ray-function).
-fn rayLength(size: style.Offset.RaySize, block: geometry.Rect, from: geometry.Point, way: geometry.Point) f32 {
-    const left = from.x - block.x;
-    const right = block.x + block.w - from.x;
-    const top = from.y - block.y;
-    const bottom = block.y + block.h - from.y;
-    return switch (size) {
-        .closest_side => @max(@min(@min(left, right), @min(top, bottom)), 0),
-        .farthest_side => @max(@max(left, right), @max(top, bottom)),
-        .closest_corner => @sqrt(@min(left, right) * @min(left, right) + @min(top, bottom) * @min(top, bottom)),
-        .farthest_corner => @sqrt(@max(left, right) * @max(left, right) + @max(top, bottom) * @max(top, bottom)),
-        .sides => sides: {
-            // To where the ray leaves the box.
-            const across = if (way.x > 0) right / way.x else if (way.x < 0) left / -way.x else std.math.inf(f32);
-            const down = if (way.y > 0) bottom / way.y else if (way.y < 0) top / -way.y else std.math.inf(f32);
-            break :sides @max(@min(across, down), 0);
-        },
-    };
 }
 
 /// The box that the transform origin and the translation shares of the
@@ -3009,7 +3153,7 @@ noinline fn holdOver(core: *Core) Allocator.Error!void {
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         const keyframed = &entry.value.keyframes;
         if (applyKeyframes(table, tape, key, keyframed, table.now)) element.reshaped = true;
-        if (keyframed.keyframes.properties().contains(.text_shadow)) hands = true;
+        if (keyframed.keyframes.sets(.text_shadow)) hands = true;
     }
     if (hands) try handShadows(core, view, node);
 }
@@ -3213,7 +3357,7 @@ fn isAnimated(table: *const Table, key: Tape.Key, property: Property) bool {
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) return false;
-        if (entry.value.keyframes.keyframes.properties().contains(property)) return true;
+        if (entry.value.keyframes.keyframes.sets(property)) return true;
     }
     return false;
 }
@@ -3373,7 +3517,7 @@ fn lookOver(table: *const Table, tape: *const Tape, node: u32, target: Tape.Targ
             const items = declared.items();
             const decor: Tape.Decor = .{ .node = node, .shadow = items.slice()[0].toShadow(), .gradient = null, .opacity = 1 };
             const looked = shadowShown(looks.resolveDecor(decor, target, state).shadow);
-            if (declared.list == null) return looked;
+            if (declared.held.list == null) return looked;
             const list = listsOf(table, tape.nodes.items(.key)[node], property).?.keep(.looked, items.slice());
             list.items[0] = looked.items().slice()[0];
             return shadowsShown(list);
@@ -3882,8 +4026,8 @@ pub fn samplePseudo(list: ?*const style.Animation, elapsed: Io.Duration, base: P
         values.scale.x *= moved[2] * grown[0];
         values.scale.y *= moved[3] * grown[1];
         const sized = pseudoNumbers(2, item, progress, .{ values.width orelse size.w, values.height orelse size.h }, size, pseudoSize);
-        if (item.keyframes.properties().contains(.width)) values.width = sized[0];
-        if (item.keyframes.properties().contains(.height)) values.height = sized[1];
+        if (item.keyframes.sets(.width)) values.width = sized[0];
+        if (item.keyframes.sets(.height)) values.height = sized[1];
     }
     return values;
 }
@@ -4023,6 +4167,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .filter => filterShown(if (decor) |found| found.effect.filter else &.{}),
         .backdrop_filter => filterShown(if (decor) |found| found.effect.backdrop_filter else &.{}),
         .clip_path => clipShown(if (decor) |found| found.effect.clip_path else null),
+        .border_shape => borderShown(borderShapeOf(tape, node)),
         .offset_distance => distanceShown(individualOf(tape, node).distance),
         .offset_rotate => rotationShown(if (individualOf(tape, node).offset) |offset| offset.rotate else .{}),
         .text_decoration_color => decorationColorShown(tape, node),
@@ -4115,7 +4260,12 @@ fn rotationOf(shown: Shown) style.Offset.Rotation {
 }
 
 fn isStored(property: Property) bool {
-    return property == .filter or property == .backdrop_filter or property == .clip_path;
+    return property == .filter or property == .backdrop_filter or holdsShape(property);
+}
+
+/// Whether `Shown.held` holds a value of `property`.
+fn holdsShape(property: Property) bool {
+    return property == .clip_path or property == .border_shape;
 }
 
 const FilterKind = std.meta.Tag(style.Filter);
@@ -4241,30 +4391,56 @@ fn composeFilters(under: Shown, value: Shown, composition: style.Animation.Compo
 
 /// A clip path as it moves: an `inset()` with no rounded corners by its
 /// four sides, or a `circle()` of a length by its radius and its center,
-/// each distance by its pixels and its share. `none` moves as an inset of
-/// nothing, and at rest makes no group. Any other shape does not move.
+/// each distance by its pixels and its share, in the border box. `none` moves
+/// as an inset of nothing, and at rest makes no group. Any other moves whole.
 fn clipShown(clip: ?*const style.ClipPath) Shown {
-    const shape = clip orelse return .{ .is_none = true };
-    return switch (shape.*) {
-        .inset => |inset| if (!std.meta.eql(inset.radius, geometry.Corners{}))
-            .{ .class = .discrete }
-        else
-            numbers(8, .{ inset.top.px, inset.top.percent, inset.right.px, inset.right.percent, inset.bottom.px, inset.bottom.percent, inset.left.px, inset.left.percent }),
-        .circle => |circle| switch (circle.radius) {
-            .length => |radius| .{ .vector = numbers(6, .{ radius.px, radius.percent, circle.center.x.px, circle.center.x.percent, circle.center.y.px, circle.center.y.percent }).vector, .class = .other },
-            else => .{ .class = .discrete },
+    const found = clip orelse return .{ .is_none = true, .held = .{ .clip = &Stored.nothing_cut.outer } };
+    const whole: Shown = .{ .class = .shape, .held = .{ .clip = found } };
+    if (found.box != .border_box) return whole;
+    var shown = whole;
+    switch (found.shape orelse return whole) {
+        .inset => |inset| {
+            if (!std.meta.eql(inset.radii, (style.Shape.Inset{}).radii)) return whole;
+            shown.class = .number;
+            shown.vector = numbers(8, .{ inset.top.px, inset.top.percent, inset.right.px, inset.right.percent, inset.bottom.px, inset.bottom.percent, inset.left.px, inset.left.percent }).vector;
         },
-        else => .{ .class = .discrete },
-    };
+        .circle => |circle| {
+            if (circle.radius != .length) return whole;
+            const radius = circle.radius.length;
+            const center = circle.center orelse style.paint.Position.center;
+            shown.class = .other;
+            shown.vector = numbers(6, .{ radius.px, radius.percent, center.x.px, center.x.percent, center.y.px, center.y.percent }).vector;
+        },
+        .ellipse, .polygon, .path => return whole,
+    }
+    return shown;
 }
 
 /// The clip path `clipShown` holds.
 fn clipOf(shown: Shown) style.ClipPath {
     const v = shown.vector;
     return switch (shown.class) {
-        .other => .{ .circle = .{ .radius = .{ .length = .{ .px = @max(v[0], 0), .percent = @max(v[1], 0) } }, .center = .{ .x = .{ .px = v[2], .percent = v[3] }, .y = .{ .px = v[4], .percent = v[5] } } } },
-        else => .{ .inset = .{ .top = .{ .px = v[0], .percent = v[1] }, .right = .{ .px = v[2], .percent = v[3] }, .bottom = .{ .px = v[4], .percent = v[5] }, .left = .{ .px = v[6], .percent = v[7] } } },
+        .shape => shown.held.clip.?.*,
+        .other => .{ .shape = .{ .circle = .{ .radius = .{ .length = .{ .px = @max(v[0], 0), .percent = @max(v[1], 0) } }, .center = .{ .x = .{ .px = v[2], .percent = v[3] }, .y = .{ .px = v[4], .percent = v[5] } } } } },
+        else => .{ .shape = .{ .inset = .{ .top = .{ .px = v[0], .percent = v[1] }, .right = .{ .px = v[2], .percent = v[3] }, .bottom = .{ .px = v[4], .percent = v[5] }, .left = .{ .px = v[6], .percent = v[7] } } } },
     };
+}
+
+/// A border shape as it moves, whole. `none` jumps.
+fn borderShown(border: ?*const BorderShape) Shown {
+    return if (border) |found| .{ .class = .border, .held = .{ .border = found } } else .{ .class = .discrete };
+}
+
+/// The border shape of element `node` of `tape`, or null.
+fn borderShapeOf(tape: *const Tape, node: u32) ?*const BorderShape {
+    const declared = tape.contourOf(node) orelse return null;
+    return declared.border_shape;
+}
+
+/// The border shape that `shown` holds, or its clip path as one with no
+/// inner shape.
+fn shapesOf(shown: Shown) BorderShape {
+    return if (shown.class == .border) shown.held.border.* else .{ .outer = clipOf(shown) };
 }
 
 /// The value of `property`, which the rare layout record holds, of element
@@ -4420,7 +4596,7 @@ fn textShadowShown(tape: *const Tape, node: u32) Shown {
 fn textShadowOf(list: []const style.TextShadow, current: Color) Shown {
     if (list.len == 0) return shadowShown(null);
     const item: shadows.Item = .ofText(list[0], current);
-    return .{ .vector = item.numbers, .class = if (item.is_current) .current_shadow else .shadow };
+    return .ofShadow(item.numbers, if (item.is_current) .current_shadow else .shadow);
 }
 
 /// The color that a text shadow in `currentcolor` of element `node` of `tape`
@@ -4486,9 +4662,27 @@ fn writeTextColor(tape: *Tape, node: u32, color: Color) void {
     }
 }
 
+/// `write` for a border shape, which the images of the element's decor hold:
+/// the decor points at a copy of them that the table keeps. Out of line, as
+/// few elements have one.
+noinline fn writeBorderShape(table: *const Table, tape: *Tape, node: u32, shown: Shown) bool {
+    const index = tape.decorOf(node) orelse return false;
+    const stored = table.stored.get(.{ .element = tape.nodes.items(.key)[node], .property = .border_shape }) orelse return false;
+    const images = stored.images.?;
+    const effect = &tape.decors.items[index].effect;
+    const is_moved = effect.images == images;
+    if (shown.class != .border and !is_moved) return false;
+    if (!is_moved) images.* = if (effect.images) |declared| declared.* else .{};
+    if (images.contour == null) images.contour = .{};
+    if (shown.class == .border) stored.clip = shown.held.border.*;
+    images.contour.?.border_shape = if (shown.class == .border) &stored.clip else null;
+    effect.images = images;
+    return true;
+}
+
 /// Writes `shown` as `property` into the columns of element `node` of
-/// `tape`, and returns whether a shadow came or went, which changes the
-/// records the element paints.
+/// `tape`, and returns whether the element's own records no longer show it:
+/// a shadow came or went, or a row paints under the corners it rounds.
 fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown: Shown) bool {
     const nodes = tape.nodes.slice();
     const paint = &nodes.items(.paint)[node];
@@ -4501,6 +4695,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .radius => {
             const least: f32 = if (shown.class == .discrete) -std.math.inf(f32) else 0;
             paint.radius = .{ .top_left = @max(v[0], least), .top_right = @max(v[1], least), .bottom_right = @max(v[2], least), .bottom_left = @max(v[3], least) };
+            return scene.paintsUnderCells(tape);
         },
         .shadow => {
             const index = tape.decorOf(node) orelse return false;
@@ -4614,11 +4809,12 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             } else if (property == .backdrop_filter) {
                 effect.backdrop_filter = filtersOf(shown, &stored.filters);
             } else {
-                stored.clip = clipOf(shown);
-                effect.clip_path = if (shown.is_none) null else &stored.clip;
+                stored.clip = .{ .outer = clipOf(shown) };
+                effect.clip_path = if (shown.is_none) null else &stored.clip.outer;
             }
             return true;
         },
+        .border_shape => return writeBorderShape(table, tape, node, shown),
         // What an element gives its text paints its view again.
         .text_decoration_color => {
             if (shown.class == .discrete) return false;
@@ -4706,13 +4902,13 @@ fn level(channel: f32) u8 {
 /// A shadow as CSS interpolates it, where `none` is a transparent shadow
 /// with no offset, blur or spread (css-backgrounds-3 §box-shadow).
 fn shadowShown(shadow: ?style.Shadow) Shown {
-    const item: shadows.Item = .of(shadow orelse return .{ .is_none = true, .class = .shadow });
-    return .{ .vector = item.numbers, .class = if (item.is_inset) .inset_shadow else .shadow };
+    const item: shadows.Item = .of(shadow orelse return .{ .is_none = true, .class = .shadow, .held = .{ .list = null } });
+    return .ofShadow(item.numbers, if (item.is_inset) .inset_shadow else .shadow);
 }
 
 /// The shadows of `list`, which the lists of an element keep.
 fn shadowsShown(list: *const shadows.List) Shown {
-    return .{ .class = .shadow, .is_none = list.items.len == 0, .list = list };
+    return .{ .class = .shadow, .is_none = list.items.len == 0, .held = .{ .list = list } };
 }
 
 fn edgesShown(edges: geometry.Edges) Shown {
@@ -4829,6 +5025,7 @@ fn sizingOf(shown: Shown) style.Sizing {
             .max_content
         else
             .{ .fit_content = .{ .px = v[1], .percent = v[2] } },
+        .shape, .border => unreachable,
     };
 }
 
@@ -4858,6 +5055,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .filter => filterShown(keyframe.filter.?),
         .backdrop_filter => filterShown(keyframe.backdrop_filter.?),
         .clip_path => clipShown(&keyframe.clip_path.?),
+        .border_shape => borderShown(keyframe.border_shape.?),
         .offset_distance => distanceShown(keyframe.offset_distance.?),
         .offset_rotate => rotationShown(keyframe.offset_rotate.?),
         .text_decoration_color => colorShown(keyframe.text_decoration_color.?),
@@ -6911,7 +7109,7 @@ test "a sheet moves a margin, a filter and a clip path, laying out only for the 
     try testing.expectApproxEqAbs(@as(f32, 50), (try sheetedSwatch(driver)).rect.x, 0.01);
     const decor = try swatchDecor(driver);
     try testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .grayscale = 0.5 } }, decor.effect.filter);
-    try testing.expectApproxEqAbs(@as(f32, 30), decor.effect.clip_path.?.circle.radius.length.px, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 30), decor.effect.clip_path.?.shape.?.circle.radius.length.px, 0.01);
     try harness.advance(.fromMilliseconds(600));
     try testing.expectEqual(@as(f32, 100), (try sheetedSwatch(driver)).rect.x);
     try testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 8 }, .{ .grayscale = 1 } }, (try swatchDecor(driver)).effect.filter);
@@ -6933,6 +7131,271 @@ test "a sheet moves a margin, a filter and a clip path, laying out only for the 
     try testing.expectEqualSlices(style.Filter, &.{.{ .brightness = 1.5 }}, (try swatchDecor(painted)).effect.filter);
 }
 
+/// A window of `Sheeted` whose swatch `sheet` clips, at rest and closed.
+const Clipped = struct {
+    on: bool = false,
+    renders: u32 = 0,
+    harness: Harness,
+    driver: *Harness.Driver = undefined,
+
+    fn open(clipped: *Clipped, gpa: Allocator, sheet: []const u8) !void {
+        clipped.* = .{ .harness = .init(gpa, testing.io, .{}) };
+        errdefer clipped.harness.deinit();
+        clipped.driver = try clipped.harness.openWindow(Sheeted, .{ .on = &clipped.on, .renders = &clipped.renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+    }
+
+    fn turn(clipped: *Clipped, is_on: bool) !void {
+        clipped.on = is_on;
+        clipped.driver.window.invalidate();
+        try clipped.harness.advance(.zero);
+    }
+
+    fn wait(clipped: *Clipped, milliseconds: i64) !void {
+        try clipped.harness.advance(.fromMilliseconds(milliseconds));
+    }
+
+    fn shape(clipped: *Clipped) !style.Shape {
+        return (try swatchDecor(clipped.driver)).effect.clip_path.?.shape.?;
+    }
+
+    /// The radius of each circle that the swatch's border follows, or how far
+    /// across the first point of its polygon or its path is.
+    fn borderLengths(clipped: *Clipped) !struct { f32, ?f32 } {
+        const border = (try swatchDecor(clipped.driver)).effect.images.?.contour.?.border_shape.?;
+        const first = struct {
+            fn of(clip: style.ClipPath) f32 {
+                return switch (clip.shape.?) {
+                    .circle => |circle| circle.radius.length.px,
+                    .polygon => |polygon| polygon.points[0].x.px,
+                    .path => |path| path.commands[0].move.x.px,
+                    else => unreachable,
+                };
+            }
+        };
+        return .{ first.of(border.outer), if (border.inner) |inner| first.of(inner) else null };
+    }
+
+    /// Expects the first point of the polygon that clips the swatch.
+    fn expectPoint(clipped: *Clipped, x: f32, y: f32) !void {
+        const point = (try clipped.shape()).polygon.points[0];
+        try testing.expectApproxEqAbs(x, point.x.px, 0.01);
+        try testing.expectApproxEqAbs(y, point.y.px, 0.01);
+    }
+};
+
+test "a polygon and a path move point by point to one of as many, and to any other they jump (css-shapes-1 §basic-shape-interpolation)" {
+    const Case = struct { from: []const u8, to: []const u8, half: ?style.Distance };
+    for ([_]Case{
+        .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(20px 10%, 80px 0px, 0px 40px)", .half = .pixels(10) },
+        .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(100% 0px, 80px 0px, 0px 40px)", .half = .share(0.5) },
+        .{ .from = "path('M 0 0 H 80 L 0 40 z')", .to = "path('M 20 0 H 80 L 0 40 z')", .half = .pixels(10) },
+        .{ .from = "path('M 0 0 H 80 L 0 40 z')", .to = "shape(from 20px 0px, line to 80px 0px, line to 0px 40px, close)", .half = .pixels(10) },
+        .{ .from = "ellipse(10px 20px at 0px 0px)", .to = "ellipse(30px 20px at 0px 0px)", .half = .pixels(20) },
+        .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(20px 0px, 80px 0px)", .half = null },
+        .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(evenodd, 20px 0px, 80px 0px, 0px 40px)", .half = null },
+        .{ .from = "path('M 0 0 H 80 L 0 40 z')", .to = "path('M 20 0 H 80 L 0 40')", .half = null },
+        .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(20px 0px, 80px 0px, 0px 40px) content-box", .half = null },
+        .{ .from = "circle(10px)", .to = "circle(closest-side)", .half = null },
+    }) |case| for ([_][]const u8{ "transition: clip-path 1s linear", "animation: turn 1s linear" }) |motion_of| {
+        errdefer std.debug.print("{s} to {s}, {s}\n", .{ case.from, case.to, motion_of });
+        var buffer: [600]u8 = undefined;
+        const is_animation = std.mem.startsWith(u8, motion_of, "animation");
+        var clipped: Clipped = undefined;
+        try clipped.open(testing.allocator, try std.mem.print(&buffer,
+            \\.swatch {{ width: 100px; height: 50px; background-color: #ff0000; clip-path: {s}; {s} }}
+            \\.swatch:open {{ clip-path: {s} }}
+            \\@keyframes turn {{ from {{ clip-path: {s} }} to {{ clip-path: {s} }} }}
+        , .{ case.from, motion_of, case.to, case.from, case.to }));
+        defer clipped.harness.deinit();
+        try clipped.turn(true);
+        try clipped.wait(500);
+        try testing.expectEqual(0, clipped.driver.lastFrame().stats.views_rendered);
+        const shape = try clipped.shape();
+        const first: ?style.Distance = switch (shape) {
+            .polygon => |polygon| polygon.points[0].x,
+            .path => |path| path.commands[0].move.x,
+            .ellipse => |ellipse| ellipse.x.length,
+            else => null,
+        };
+        if (case.half) |half| {
+            try testing.expectApproxEqAbs(half.px, first.?.px, 0.01);
+            try testing.expectApproxEqAbs(half.percent, first.?.percent, 0.0001);
+        } else if (first) |at| try testing.expectEqual(20, at.px) else try testing.expect(shape.circle.radius == .closest_side);
+        try testing.expectEqual(case.half != null or is_animation, clipped.driver.window.hasFrameTimers());
+        try clipped.wait(600);
+        try testing.expect(!clipped.driver.window.hasFrameTimers());
+    };
+}
+
+test "a border shape moves with its one shape or its two, point by point, and jumps to one of another kind (css-borders-4 §border-shape-prop)" {
+    const Case = struct { from: []const u8, to: []const u8, outer: ?f32, inner: ?f32 = null, end: f32 = 40 };
+    for ([_]Case{
+        .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(20px 10%, 80px 0px, 0px 40px)", .outer = 10, .end = 20 },
+        .{ .from = "path('M 0 0 H 80 L 0 40 z') border-box", .to = "path('M 30 0 H 80 L 0 40 z') border-box", .outer = 15, .end = 30 },
+        .{ .from = "circle(20px) circle(10px)", .to = "circle(40px) circle(20px)", .outer = 30, .inner = 15 },
+        .{ .from = "circle(20px)", .to = "circle(40px) half-border-box circle(10px) half-border-box", .outer = 30, .inner = 15 },
+        .{ .from = "circle(20px)", .to = "circle(40px) border-box", .outer = null },
+        .{ .from = "circle(20px)", .to = "circle(40px) circle(10px)", .outer = null },
+        .{ .from = "none", .to = "circle(40px)", .outer = null },
+        .{ .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(40px 0px, 80px 0px)", .outer = null },
+    }) |case| for ([_][]const u8{ "transition: border-shape 1s linear", "transition: all 1s linear", "animation: turn 1s linear" }) |motion_of| {
+        errdefer std.debug.print("{s} to {s}, {s}\n", .{ case.from, case.to, motion_of });
+        var buffer: [600]u8 = undefined;
+        const is_animation = std.mem.startsWith(u8, motion_of, "animation");
+        var clipped: Clipped = undefined;
+        try clipped.open(testing.allocator, try std.mem.print(&buffer,
+            \\.swatch {{ width: 100px; height: 50px; border: 4px solid; background-color: #ff0000; border-shape: {s}; {s} }}
+            \\.swatch:open {{ border-shape: {s} }}
+            \\@keyframes turn {{ from {{ border-shape: {s} }} to {{ border-shape: {s} }} }}
+        , .{ case.from, motion_of, case.to, case.from, case.to }));
+        defer clipped.harness.deinit();
+        try clipped.turn(true);
+        try clipped.wait(500);
+        try testing.expectEqual(0, clipped.driver.lastFrame().stats.views_rendered);
+        const outer, const inner = try clipped.borderLengths();
+        try testing.expectApproxEqAbs(case.outer orelse 40, outer, 0.01);
+        if (case.inner) |half| try testing.expectApproxEqAbs(half, inner.?, 0.01);
+        try testing.expectEqual(case.outer != null or is_animation, clipped.driver.window.hasFrameTimers());
+        try clipped.wait(600);
+        try testing.expect(!clipped.driver.window.hasFrameTimers());
+        if (!is_animation) try testing.expectApproxEqAbs(case.end, (try clipped.borderLengths())[0], 0.01);
+    };
+}
+
+test "a border shape on its way turns back from where it shows, stays while another property changes, and allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var clipped: Clipped = undefined;
+    try clipped.open(failing.allocator(),
+        \\.swatch { width: 100px; height: 50px; border: 4px solid; background-color: #ff0000; border-shape: polygon(0px 0px, 80px 0px, 0px 40px); transition: border-shape 1s linear }
+        \\.swatch:open { border-shape: polygon(40px 20px, 80px 0px, 0px 40px) }
+    );
+    defer clipped.harness.deinit();
+    try clipped.turn(true);
+    try clipped.wait(250);
+    try testing.expectApproxEqAbs(10, (try clipped.borderLengths())[0], 0.01);
+    clipped.driver.window.invalidate();
+    try clipped.harness.advance(.zero);
+    try testing.expectApproxEqAbs(10, (try clipped.borderLengths())[0], 0.01);
+    try clipped.turn(false);
+    try clipped.wait(125);
+    try testing.expectApproxEqAbs(5, (try clipped.borderLengths())[0], 0.01);
+    try clipped.wait(150);
+    try testing.expectApproxEqAbs(0, (try clipped.borderLengths())[0], 0.01);
+    try testing.expect(!clipped.driver.window.hasFrameTimers());
+    for ([_]bool{ true, false, true }) |is_on| {
+        try clipped.turn(is_on);
+        for (0..10) |frame| {
+            const before = failing;
+            try clipped.wait(125);
+            if (frame < 3 or frame > 6) continue;
+            try testing.expectEqual(before.allocations, failing.allocations);
+            try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+        }
+    }
+}
+
+test "a clip path on its way turns back from where it shows, and goes on from there to a third (css-transitions-1 §reversing)" {
+    var clipped: Clipped = undefined;
+    try clipped.open(testing.allocator,
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon(0px 0px, 80px 0px, 0px 40px); transition: clip-path 1s linear }
+        \\.swatch:open { clip-path: polygon(40px 20px, 80px 0px, 0px 40px) }
+    );
+    defer clipped.harness.deinit();
+    const window = &clipped.driver.window;
+    try clipped.turn(true);
+    try clipped.wait(250);
+    try clipped.expectPoint(10, 5);
+    try clipped.turn(false);
+    try clipped.expectPoint(10, 5);
+    try clipped.wait(125);
+    try clipped.expectPoint(5, 2.5);
+    try clipped.wait(150);
+    try clipped.expectPoint(0, 0);
+    try testing.expect(!window.hasFrameTimers());
+
+    try clipped.turn(true);
+    try clipped.wait(500);
+    try clipped.expectPoint(20, 10);
+    for ([_][]const u8{ "60px 10px", "20px 50px" }, [_]geometry.Point{ .{ .x = 40, .y = 10 }, .{ .x = 30, .y = 30 } }) |to, half| {
+        var buffer: [300]u8 = undefined;
+        try window.setSheet(try std.mem.print(&buffer,
+            \\.swatch {{ width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon({s}, 80px 0px, 0px 40px); transition: clip-path 1s linear }}
+        , .{to}), null);
+        try clipped.harness.advance(.zero);
+        try clipped.wait(500);
+        try clipped.expectPoint(half.x, half.y);
+    }
+    try clipped.wait(600);
+    try clipped.expectPoint(20, 50);
+}
+
+test "a clip path moves from what the element showed when a look brings the transition with it" {
+    var clipped: Clipped = undefined;
+    try clipped.open(testing.allocator,
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon(0px 0px, 100px 0px, 100px 50px, 0px 50px) }
+        \\.swatch:hover { clip-path: polygon(40px 20px, 100px 0px, 100px 50px, 0px 50px); transition: clip-path 1s linear }
+    );
+    defer clipped.harness.deinit();
+    try clipped.driver.hover(.{ .id = .named("swatch") });
+    try clipped.wait(0);
+    try clipped.wait(500);
+    try testing.expectEqual(1, clipped.renders);
+    try clipped.expectPoint(20, 10);
+}
+
+test "a clip path moves from none by an inset of nothing, with corners that round, and jumps to none from a polygon" {
+    var clipped: Clipped = undefined;
+    try clipped.open(testing.allocator,
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; transition: clip-path 1s linear }
+        \\.swatch:open { clip-path: inset(10px round 8px) }
+    );
+    defer clipped.harness.deinit();
+    try testing.expectEqual(null, (try swatchDecor(clipped.driver)).effect.clip_path);
+    try clipped.turn(true);
+    try clipped.wait(500);
+    const inset = (try clipped.shape()).inset;
+    try testing.expectApproxEqAbs(5, inset.top.px, 0.01);
+    try testing.expectApproxEqAbs(4, inset.radii[0].x.px, 0.01);
+    try clipped.wait(600);
+    try testing.expectEqual(8, (try clipped.shape()).inset.radii[0].x.px);
+    try clipped.turn(false);
+    try clipped.wait(1100);
+    try testing.expectEqual(null, (try swatchDecor(clipped.driver)).effect.clip_path);
+}
+
+test "keyframes move a clip path over what the animation before them shows of it" {
+    var clipped: Clipped = undefined;
+    try clipped.open(testing.allocator,
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon(0px 0px, 80px 0px, 0px 40px); animation: across 1s linear, on 1s linear }
+        \\@keyframes across { to { clip-path: polygon(40px 0px, 80px 0px, 0px 40px) } }
+        \\@keyframes on { to { clip-path: polygon(0px 40px, 80px 0px, 0px 40px) } }
+    );
+    defer clipped.harness.deinit();
+    try clipped.wait(500);
+    // Half of the way from the point (20, 0) that the first shows to (0, 40).
+    try clipped.expectPoint(10, 20);
+}
+
+test "a frame in the middle of a clip path's transition allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var clipped: Clipped = undefined;
+    try clipped.open(failing.allocator(),
+        \\.swatch { width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon(0px 0px, 80px 0px, 0px 40px); transition: clip-path 1s linear }
+        \\.swatch:open { clip-path: polygon(40px 20px, 80px 0px, 0px 40px) }
+    );
+    defer clipped.harness.deinit();
+    for ([_]bool{ true, false, true }) |is_on| {
+        try clipped.turn(is_on);
+        for (0..10) |frame| {
+            const before = failing;
+            try clipped.wait(125);
+            if (frame < 3 or frame > 6) continue;
+            try testing.expectEqual(before.allocations, failing.allocations);
+            try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+        }
+    }
+}
+
 test "a clip path that may move and is none makes no group at rest" {
     var on = false;
     var renders: u32 = 0;
@@ -6947,7 +7410,7 @@ test "a clip path that may move and is none makes no group at rest" {
     driver.window.invalidate();
     try harness.advance(.zero);
     try harness.advance(.fromMilliseconds(500));
-    try testing.expectApproxEqAbs(@as(f32, 5), (try swatchDecor(driver)).effect.clip_path.?.inset.top.px, 0.01);
+    try testing.expectApproxEqAbs(@as(f32, 5), (try swatchDecor(driver)).effect.clip_path.?.shape.?.inset.top.px, 0.01);
     on = false;
     driver.window.invalidate();
     try harness.advance(.zero);
@@ -7256,6 +7719,30 @@ fn sheetedPlane(sheet: []const u8) !Mat4 {
     defer harness.deinit();
     const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
     return swatchPlane(driver);
+}
+
+test "an element is moved from the box of its containing block along a ray, a shape or the edge of that box (motion-1 §offset-path-property)" {
+    const Case = struct { []const u8, geometry.Point };
+    for ([_]Case{
+        .{ "offset-path: ray(90deg farthest-side at 10px 50%); offset-distance: 50%", .{ .x = 165, .y = 120 } },
+        .{ "offset-path: ray(180deg sides contain at 100px 40px); offset-distance: 100%", .{ .x = 100, .y = 220 } },
+        .{ "offset-path: ray(0deg closest-side); offset-position: 60px 70px", .{ .x = 60, .y = 70 } },
+        .{ "offset-path: ray(0deg closest-side); offset-position: auto", .{ .x = 0, .y = 0 } },
+        .{ "offset-path: circle(50px at 100px 100px); offset-distance: 25%", .{ .x = 100, .y = 150 } },
+        .{ "offset-path: circle(50px); offset-position: 60px 70px", .{ .x = 110, .y = 70 } },
+        .{ "offset-path: border-box; offset-distance: 330px", .{ .x = 320, .y = 10 } },
+        .{ "offset-path: border-box; offset-distance: 110%", .{ .x = 112, .y = 0 } },
+        .{ "offset-path: border-box; offset-anchor: 0 0", .{ .x = 20, .y = 10 } },
+        .{ "offset-path: content-box } :root { padding: 15px", .{ .x = 0, .y = 0 } },
+        // What no positioned element holds goes around the window.
+        .{ "position: absolute; left: 30px; top: 40px; offset-path: content-box; offset-distance: 10px } :root { padding: 15px", .{ .x = -20, .y = -40 } },
+    }) |case| {
+        const declared, const middle = case;
+        errdefer std.debug.print("{s}\n", .{declared});
+        var buffer: [300]u8 = undefined;
+        const plane = try sheetedPlane(try std.mem.print(&buffer, ".swatch {{ width: 40px; height: 20px; offset-rotate: 0deg; {s} }}", .{declared}));
+        try expectNear(Mat4.translation(.{ .x = middle.x - 20, .y = middle.y - 10, .z = 0 }), plane);
+    }
 }
 
 test "a transition of offset-rotate turns the plane through the angles between, reverse moves as auto turned half way round, and a fixed angle and one that follows the path jump (css-motion-1 §offset-rotate)" {

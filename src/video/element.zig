@@ -24,7 +24,7 @@ pub fn paint(
     tape: *Tape,
     segment: *scene.Segment,
     n: usize,
-    view_box: ?*const style.ClipPath,
+    view_box: ?*const style.Shape,
 ) Allocator.Error!?Rect {
     const table = &target.videos;
     const index = table.find(entry.picture) orelse return null;

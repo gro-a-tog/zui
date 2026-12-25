@@ -47,7 +47,7 @@ pub const Kept = struct {
     fn eqlLists(a: Style.Value, b: Style.Value) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         switch (a) {
-            inline .clip_path, .offset_path, .image_group, .border_shape => |shape, tag| {
+            inline .clip_path, .offset_path, .image_group, .border_shape, .basic_shape => |shape, tag| {
                 const other = @field(b, @tagName(tag)) orelse return shape == null;
                 return Style.eqlDeep((shape orelse return false).*, other.*);
             },
@@ -257,7 +257,7 @@ fn isLength(property: Style.Property) bool {
 fn holdsLength(comptime T: type) bool {
     @setEvalBranchQuota(10_000);
     return switch (T) {
-        geometry.Edges, geometry.Corners, geometry.Point, style.Distance, style.Offset.Point, grid.TrackPart, space.Mat4 => true,
+        geometry.Edges, geometry.Corners, geometry.Point, style.Distance, grid.TrackPart, space.Mat4 => true,
         style.Length, style.Sizing, style.Basis, grid.Breadth, grid.Length => true,
         style.text_decoration.Thickness, style.text_decoration.Offset, style.text_spacing.TabSize => true,
         style.BorderSpacing, style.Filter, style.Transforms, grid.Length.Mixed, *const style.Calculation => true,
@@ -355,7 +355,7 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             geometry.Edges => @field(scaled, name) = try scale(Field, arena, @field(value, name), factor),
             else => {},
         },
-        geometry.Edges, geometry.Corners, geometry.Point, style.Offset.Point, style.BorderSpacing => {
+        geometry.Edges, geometry.Corners, geometry.Point, style.BorderSpacing => {
             inline for (@typeInfo(T).@"struct".field_names) |name| @field(scaled, name) *= factor;
         },
         style.Filter => switch (scaled) {

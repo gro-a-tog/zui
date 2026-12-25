@@ -28,9 +28,9 @@ const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .re
 } } } }};
 const gradient = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red }, .{ .color = amber }, .{ .color = blue } } } } }};
 const fade: style.Background = .{ .image = .{ .linear = .{ .stops = &.{ .{ .color = .rgb(0x000000) }, .{ .color = .rgba(0x00000000) } } } } };
-const circle: style.ClipPath = .{ .circle = .{} };
-const triangle: style.ClipPath = .{ .polygon = &.{ .{ .x = .share(0.5), .y = .share(0) }, .{ .x = .share(1), .y = .share(1) }, .{ .x = .share(0), .y = .share(1) } } };
-const inset: style.ClipPath = .{ .inset = .{ .top = .pixels(6), .right = .pixels(4), .bottom = .pixels(8), .left = .pixels(10), .radius = .all(6) } };
+const circle: style.ClipPath = .{ .shape = .{ .circle = .{} } };
+const triangle: style.ClipPath = .{ .shape = .{ .polygon = .{ .points = &.{ .{ .x = .share(0.5), .y = .share(0) }, .{ .x = .share(1), .y = .share(1) }, .{ .x = .share(0), .y = .share(1) } } } } };
+const inset: style.ClipPath = .{ .shape = .{ .inset = .{ .top = .pixels(6), .right = .pixels(4), .bottom = .pixels(8), .left = .pixels(10), .radii = @splat(.{ .x = .pixels(6), .y = .pixels(6) }) } } };
 const blur = [_]style.Filter{.{ .blur = 3 }};
 const colors = [_]style.Filter{ .{ .grayscale = 0.5 }, .{ .hue_rotate = 90 }, .{ .contrast = 1.5 } };
 const frost = [_]style.Filter{.{ .blur = 4 }};

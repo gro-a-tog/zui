@@ -910,8 +910,8 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         view.customs.clearRetainingCapacity();
         view.handed_customs = .empty;
     }
-    // So do the lists of the decors the sheet restyled, which the restyle
-    // below would compare with the new sheet's, item by item.
+    // So do the lists and the shapes of the decors the sheet restyled, which
+    // the restyle below would compare with the new sheet's.
     styles.forgetLists(core);
     if (keeps_text) {
         core.component_looks.retired.appendAssumeCapacity(styles.rules.deinitKeepingText(gpa));
@@ -4527,10 +4527,11 @@ noinline fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void 
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
     if (effect.isFilter()) try tape.markFilter(core.gpa, effect);
-    if (effect.outline) |outline| if (!outline.style.isNone()) try tape.markOutline(core.gpa);
-    if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal) return;
-    const has_contour = if (effect.images) |group| group.contour != null else false;
-    if (has_contour or effect.blend != .normal or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);
+    const outline = if (effect.outline) |outline| (if (outline.style.isNone()) null else outline) else null;
+    if (outline != null) try tape.markOutline(core.gpa);
+    if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal and effect.clip_path == null and outline == null) return;
+    const has_contour = Tape.paintedContourOf(tape.nodes.items(.paint), &tape.decors.items[found]) != null;
+    if (has_contour or effect.blend != .normal or effect.clip_path != null or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);
     try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, tape, effect, core.views.items(.key)[row]);
 }
 

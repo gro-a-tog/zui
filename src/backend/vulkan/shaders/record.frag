@@ -379,8 +379,8 @@ vec2 mirrored(vec2 at) {
 }
 
 // How much of the pixel centered on `p` the shape at `index` in `planes`
-// covers, in device pixels of the window, as `software/effects.zig`'s
-// `clipCoverage` measures a clip path's shapes.
+// covers, in device pixels of the window, as `software/ClipCoverage.zig`
+// measures a clip path.
 float shapeCoverage(uint index, vec2 p) {
     vec4 head = planes[index];
     uint shape = uint(head.x + 0.5);
@@ -409,23 +409,7 @@ float shapeCoverage(uint index, vec2 p) {
         return clamp(c.z - length(p - c.xy) + 0.5, 0.0, 1.0);
     }
     if (shape == 3u) {
-        uint n = uint(head.y + 0.5);
-        int winding = 0;
-        float nearest = 1e30;
-        for (uint i = 0u; i < n; i++) {
-            vec2 a = planes[index + 1u + i].xy;
-            vec2 b = planes[index + 1u + (i + 1u) % n].xy;
-            vec2 edge = b - a;
-            float t = clamp(dot(p - a, edge) / max(dot(edge, edge), 1e-12), 0.0, 1.0);
-            nearest = min(nearest, length(p - (a + edge * t)));
-            float cross_z = edge.x * (p.y - a.y) - edge.y * (p.x - a.x);
-            if (a.y <= p.y) {
-                if (b.y > p.y && cross_z > 0.0) winding += 1;
-            } else if (b.y <= p.y && cross_z < 0.0) {
-                winding -= 1;
-            }
-        }
-        return clamp(0.5 + (winding != 0 ? nearest : -nearest), 0.0, 1.0);
+        return linesCoverage(index + 1u, uint(head.y + 0.5), head.z > 0.5, p);
     }
     return 1.0;
 }

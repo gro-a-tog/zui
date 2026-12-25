@@ -667,12 +667,7 @@ const Copier = struct {
                     if (owner != none and group.filter.ptr == marks[owner].marker.ptr) group.filter = marks[owner].original;
                     group.filter = try arena.dupe(style.Filter, group.filter);
                     group.backdrop_filter = try arena.dupe(style.Filter, group.backdrop_filter);
-                    if (group.clip_path) |path| {
-                        const kept = try arena.create(style.ClipPath);
-                        kept.* = path.*;
-                        if (kept.* == .polygon) kept.polygon = try arena.dupe(style.ClipPath.Point, kept.polygon);
-                        group.clip_path = kept;
-                    }
+                    if (group.clip_path) |*figure| figure.* = try figure.dupe(arena);
                     try copier.opened.append(arena, .{ item.segment, part.index, copier.base + @as(u32, @intCast(copier.kept.items.len)) });
                     try copier.kept.append(arena, .{ .group = group });
                 }
@@ -725,6 +720,11 @@ const Copier = struct {
                 const line = traces.points.items[cut.first..][0..cut.len];
                 cut.first = @intCast(points.items.len);
                 try points.appendSlice(arena, line);
+            }
+            if (shape.outline) |*outline| {
+                const lines = traces.points.items[outline.first..][0 .. 2 * @as(usize, outline.len)];
+                outline.first = @intCast(points.items.len);
+                try points.appendSlice(arena, lines);
             }
             try curves.append(arena, .{
                 .record = .contour(curve.rect, 0, curve.stamp, curve.is_outside != 0),
@@ -1067,6 +1067,7 @@ fn placeCurve(scene: *scenes.Scene, gpa: Allocator, index: u32, curve: *const Cu
     const traces = &scene.contours.items[index];
     var shape = curve.shape;
     for (&shape.cuts) |*cut| cut.first += @intCast(traces.points.items.len);
+    if (shape.outline) |*outline| outline.first += @intCast(traces.points.items.len);
     try traces.points.appendSlice(gpa, curve.points);
     try traces.shapes.append(gpa, shape);
     var record = curve.record;

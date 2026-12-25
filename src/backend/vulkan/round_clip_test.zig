@@ -164,7 +164,7 @@ const Contoured = struct {
     const round: style.Images = .{ .contour = .{ .radii = @splat(half) } };
     const held: style.paint.BorderShape = .{
         .outer = .{ .shape = .{ .circle = .{} }, .box = .border_box },
-        .inner = .{ .shape = .{ .inset = .{ .top = .pixels(14), .right = .pixels(10), .bottom = .pixels(12), .left = .pixels(11), .radius = .{ .top_left = 8, .bottom_right = 14 } } }, .box = .padding_box },
+        .inner = .{ .shape = .{ .inset = .{ .top = .pixels(14), .right = .pixels(10), .bottom = .pixels(12), .left = .pixels(11), .radii = .{ .{ .x = .pixels(8), .y = .pixels(8) }, .{}, .{ .x = .pixels(14), .y = .pixels(14) }, .{} } } }, .box = .padding_box },
     };
     const between: style.Images = .{ .contour = .{ .border_shape = &held } };
 
@@ -192,6 +192,48 @@ const Contoured = struct {
         const shape = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .clip = true, .images = &between, .background = paper, .border = .{ .widths = .all(2), .color = blue } });
         defer ui.close(shape);
         ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = amber }));
+    }
+};
+
+/// Boxes whose edges a border shape gives: a tab whose bottom is open and
+/// whose feet curve out, with a shadow, a polygon with an inset shadow, a
+/// dashed outline and a clip, the area between two paths inside a group, and
+/// a rounded box with a dotted outline.
+const Shaped = struct {
+    pub const Props = struct {};
+
+    const sheet =
+        \\.tab { width: 60px; height: 40px; border: 1.5px solid #dc2626; background: #e5e7eb; box-shadow: 1px 3px 5px 1px #111827; border-shape: shape(from 0 100%, arc by 8px -8px of 8px ccw, vline to 8px, arc by 8px -8px of 8px cw, hline to calc(100% - 16px), arc by 8px 8px of 8px cw, vline to calc(100% - 8px), arc by 8px 8px of 8px ccw) }
+        \\.sign { width: 50px; height: 60px; border: 4px solid #2563eb; background: #f59e0b; overflow: clip; box-shadow: inset 2px 3px 4px 2px #111827; outline: 3px dashed #dc2626; outline-offset: 3px; border-shape: polygon(0 20%, 50% 0, 100% 20%, 100% 100%, 50% 80%, 0 100%) }
+        \\.child { width: 60px; height: 14px; margin: 14px 0 0 -8px; background: #60a5facc }
+        \\.group { opacity: 0.8 }
+        \\.ring { width: 50px; height: 50px; border: 1px solid #111827; background: #60a5fa; border-shape: path(evenodd, "M25 0 C40 0 50 12 50 25 S40 50 25 50 S0 40 0 25 S10 0 25 0 z M8 20 h6 v8 h-6 z") path("M25 12 Q38 16 36 26 T25 40 Q12 36 14 26 T25 12 z") }
+        \\.round { width: 40px; height: 40px; border-radius: 14px; background: #e5e7eb; outline: 5px dotted #2563eb; outline-offset: 1px }
+        \\.nub { width: 70px; height: 60px; border: 1px solid #111827; background: #ffffff; box-shadow: 0 3px 6px #111827; border-shape: shape(from 8px 12px, hline to calc(50% - 10px), line to 50% 0, line to calc(50% + 10px) 12px, hline to calc(100% - 8px), arc by 8px 8px of 8px cw, vline to calc(100% - 8px), arc by -8px 8px of 8px cw, hline to 8px, arc by -8px -8px of 8px cw, vline to 20px, arc by 8px -8px of 8px cw, close) }
+    ;
+
+    /// Gives each of the boxes a plane of its own.
+    const turned = sheet ++
+        \\
+        \\.tab { transform: rotate(8deg) }
+        \\.sign { transform: rotate(-90deg) scale(0.9) }
+        \\.group { transform: scale(1.2, 0.8) }
+        \\.round { transform: translate(2px, 3px) }
+        \\.nub { transform: perspective(200px) rotateY(25deg) }
+    ;
+
+    pub fn render(_: *Shaped, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(14), .gap = 16, .direction = .row, .backgrounds = &stripes });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .classes = &.{.fromName("tab")} }));
+        const sign = ui.open(.{ .classes = &.{.fromName("sign")} });
+        ui.close(ui.open(.{ .classes = &.{.fromName("child")} }));
+        ui.close(sign);
+        const group = ui.open(.{ .classes = &.{.fromName("group")} });
+        ui.close(ui.open(.{ .classes = &.{.fromName("ring")} }));
+        ui.close(group);
+        ui.close(ui.open(.{ .classes = &.{.fromName("round")} }));
+        ui.close(ui.open(.{ .classes = &.{.fromName("nub")} }));
     }
 };
 
@@ -389,6 +431,26 @@ test "the traced edges of a contour cut a border, shadows, an outline and a clip
         failed = failed or difference.isFailure();
     }
     try finish(report.written(), "round-clip-contour-vs-software.txt", failed);
+}
+
+test "border shapes and dashed outlines are drawn as the software renderer draws them" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_][]const u8{ Shaped.sheet, Shaped.turned }, [_][]const u8{ "shaped", "turned" }) |sheet, name| for ([_]f32{ 1, 1.5, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Shaped, .{}, .{ .size = .{ .w = 370, .h = 90 }, .scale = scale, .background = .rgb(0xffffff), .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
+        defer vulkan.deinit();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window, &vulkan, try std.mem.print(&name_buffer, "{s}-scale-{d}", .{ name, scale }), null, &report.writer);
+        // A shadow, a background and a border meet at the edge of a shape,
+        // and the GPU rounds the color and the alpha of each in 8 bits
+        // before it blends them.
+        failed = failed or difference.largest > tolerance + 1;
+    };
+    try finish(report.written(), "round-clip-shaped-vs-software.txt", failed);
 }
 
 test "a rounded clip inside a group keeps its curve through a look, a scroll, a body and a resize, frame by frame" {

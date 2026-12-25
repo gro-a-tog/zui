@@ -42,5 +42,6 @@ test {
     _ = invalidate;
     _ = match;
     _ = Motions;
+    _ = @import("path_data.zig");
     _ = query;
 }

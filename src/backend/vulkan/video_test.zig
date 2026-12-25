@@ -715,7 +715,7 @@ fn expectAsSoftware(name: []const u8, size: [2]u32, format: Player.Format) !void
 
 const frost = [_]zui.style.Filter{.{ .blur = 4 }};
 const faint = [_]zui.style.Filter{.{ .opacity = 0.7 }};
-const circle: zui.style.ClipPath = .{ .circle = .{} };
+const circle: zui.style.ClipPath = .{ .shape = .{ .circle = .{} } };
 const mist: zui.geometry.Color = .rgba(0xffffff4d);
 
 /// The players of `Players`, each inside an element that makes an effect

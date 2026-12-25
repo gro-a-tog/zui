@@ -1033,7 +1033,7 @@ pub const Effect = struct {
     }
 
     pub fn isGroup(effect: Effect) bool {
-        return (effect.clip_path != null and !effect.clip_path.?.isClip()) or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
+        return (effect.clip_path != null and !effect.clip_path.?.is_clip) or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
     }
 
     /// Whether it filters the element or what is behind it.
@@ -1907,6 +1907,16 @@ pub fn contourOf(tape: *const Tape, n: u32) ?style.paint.Contour {
     return images.contour;
 }
 
+/// The contour that paint draws the element of `decor` by: its own, or an
+/// empty one where a dashed outline runs along round corners, or null.
+/// `paints` is the paint of every element.
+pub fn paintedContourOf(paints: []const Paint, decor: *const Decor) ?style.paint.Contour {
+    if (decor.effect.images) |images| if (images.contour) |declared| return declared;
+    const outline = decor.effect.outline orelse return null;
+    if (!outline.isDashed()) return null;
+    return if (std.meta.eql(paints[decor.node].radius, .{})) null else .{};
+}
+
 fn isWritten(comptime T: type, comptime name: []const u8) bool {
     for (writtenBy(T)) |written| {
         if (std.mem.eql(u8, written, name)) return true;
@@ -2450,8 +2460,9 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 /// `position.plan` whether or not it positions one: one with an element that
 /// has a `style.paint.Contour`, that lines cut or that has a layer attached
 /// to something else or a filter that spreads, which takes runs of its own,
-/// with one that blends or isolates, whose stacking context draws into a
-/// texture, or with an outline, which goes over the elements in flow.
+/// with one that blends, isolates or has a clip path, whose stacking context
+/// draws into a texture, or with an outline, which goes over the elements in
+/// flow.
 pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.markRoundClip(gpa);
     tape.layout_scratch.?.is_stepped = true;

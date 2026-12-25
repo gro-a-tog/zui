@@ -411,14 +411,17 @@ pub fn Renderer(comptime Backend: type) type {
 
 /// The canvas's color: the root's background, or the body's when the
 /// root's is transparent (css-backgrounds-3 §2.11.2), and null when both
-/// are or that element has no box. Images and gradients do not reach the
-/// canvas, which the report lists among the departures.
+/// are, when that element has no box, and when a clip path of the root cuts
+/// the canvas too, which then shows no more than the box of the root. Images
+/// and gradients do not reach the canvas, which the report lists among the
+/// departures.
 fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.geometry.Color {
     const document = &plan.page.document;
     const root_node = plan.tape_nodes[0];
     if (root_node == declare.Plan.no_node) return null;
     const root = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = root_node });
     if (root.display == .none) return null;
+    if (root.layers) |layers| if (layers.clip_path != null) return null;
     if (root.background.a != 0) return root.background;
     if (isContained(core, root_node)) return null;
     if (!document.is_xml or document.namespace(0) == .html) {

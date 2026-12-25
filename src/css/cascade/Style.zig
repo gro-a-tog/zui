@@ -208,7 +208,7 @@ pub const Transforms = struct {
     offset_distance: style.Distance = .{},
     offset_rotate: style.Offset.Rotation = .{},
     offset_anchor: ?style.paint.Position = null,
-    offset_position: ?style.paint.Position = null,
+    offset_position: style.Offset.Start = .normal,
 };
 
 /// The longhands of layers that fewer elements set than set a background:
@@ -240,7 +240,7 @@ pub const MoreLayers = struct {
     /// keeps the look its body declared.
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
-    object_view_box: ?*const style.ClipPath = null,
+    object_view_box: ?*const style.Shape = null,
     image_rendering: ?style.paint.Rendering = null,
     /// `clip`, or null for `auto`.
     clip: ?*const style.ClipPath = null,
@@ -1287,6 +1287,7 @@ pub const Value = union(enum) {
     box_edges: []const style.paint.BoxEdge,
     clip_path: ?*const style.ClipPath,
     border_shape: ?*const style.paint.BorderShape,
+    basic_shape: ?*const style.Shape,
     filters: []const style.Filter,
     image_group: ?*const style.Images,
     attachments: []const style.paint.Attachment,
@@ -1393,6 +1394,7 @@ pub const Value = union(enum) {
     offset_path: ?*const style.Offset.Path,
     offset_rotate: style.Offset.Rotation,
     offset_anchor: ?style.paint.Position,
+    offset_position: style.Offset.Start,
     visibility: ?style.Visibility,
     scrollbar_width: scrollbar.Width,
     scrollbar_colors: ?scrollbar.Colors,
@@ -1550,26 +1552,27 @@ pub const Value = union(enum) {
             .{ ?style.Rotate, .rotate },                                        .{ ?style.Scale, .scale },
             .{ style.TransformBox, .transform_box },                            .{ ?*const style.Offset.Path, .offset_path },
             .{ style.Offset.Rotation, .offset_rotate },                         .{ ?style.paint.Position, .offset_anchor },
-            .{ ?style.Visibility, .visibility },                                .{ style.Mixed(style.Length), .mixed },
-            .{ style.Mixed(style.Basis), .mixed_basis },                        .{ Padding, .padding },
-            .{ Ratio, .ratio },                                                 .{ scrollbar.Width, .scrollbar_width },
-            .{ ?scrollbar.Colors, .scrollbar_colors },                          .{ scrollbar.Gutter, .scrollbar_gutter },
-            .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },              .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },
-            .{ scroll.Behavior, .scroll_behavior },                             .{ scroll.Overscroll, .overscroll },
-            .{ scroll.SnapType, .snap_type },                                   .{ scroll.SnapAlign, .snap_align },
-            .{ scroll.snap.Stop, .snap_stop },                                  .{ ?text.LanguageSystem, .font_language_override },
-            .{ ?*const style.paint.BorderShape, .border_shape },                .{ ?classes.BoxOrient, .box_orient },
-            .{ style.ClipMargin.Side, .clip_margin },                           .{ ?text.white_space_trim.Trim, .white_space_trim },
-            .{ style.text_decoration.Inset, .decoration_inset },                .{ ?*const OverflowSides, .text_overflow_strings },
-            .{ ?*const text.emphasis.Mark, .text_emphasis_style },              .{ ?Emphasis.Tint, .text_emphasis_color },
-            .{ ?text.autospace.Autospace, .text_autospace },                    .{ ?text.emphasis.Position, .text_emphasis_position },
-            .{ style.columns.Fill, .column_fill },                              .{ style.columns.Wrap, .column_wrap },
-            .{ style.columns.Span, .column_span },                              .{ style.columns.Break, .@"break" },
-            .{ style.columns.Inside, .break_inside },                           .{ style.columns.Decoration, .decoration_break },
-            .{ ?text.emphasis.Skip, .text_emphasis_skip },                      .{ ?text_wrap.Inside, .wrap_inside },
-            .{ ?text_wrap.Continue, .continues },                               .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },
-            .{ ?style.text_spacing.Hanging, .hanging_punctuation },             .{ ?style.text_spacing.Ruby.Position, .ruby_position },
-            .{ ?style.text_spacing.Ruby.Align, .ruby_align },                   .{ style.WillChange, .will_change },
+            .{ style.Offset.Start, .offset_position },                          .{ ?style.Visibility, .visibility },
+            .{ style.Mixed(style.Length), .mixed },                             .{ style.Mixed(style.Basis), .mixed_basis },
+            .{ Padding, .padding },                                             .{ Ratio, .ratio },
+            .{ scrollbar.Width, .scrollbar_width },                             .{ ?scrollbar.Colors, .scrollbar_colors },
+            .{ scrollbar.Gutter, .scrollbar_gutter },                           .{ ?style.text_spacing.TextBox.Trim, .text_box_trim },
+            .{ ?style.text_spacing.TextBox.Edge, .text_box_edge },              .{ scroll.Behavior, .scroll_behavior },
+            .{ scroll.Overscroll, .overscroll },                                .{ scroll.SnapType, .snap_type },
+            .{ scroll.SnapAlign, .snap_align },                                 .{ scroll.snap.Stop, .snap_stop },
+            .{ ?text.LanguageSystem, .font_language_override },                 .{ ?*const style.paint.BorderShape, .border_shape },
+            .{ ?classes.BoxOrient, .box_orient },                               .{ style.ClipMargin.Side, .clip_margin },
+            .{ ?text.white_space_trim.Trim, .white_space_trim },                .{ style.text_decoration.Inset, .decoration_inset },
+            .{ ?*const OverflowSides, .text_overflow_strings },                 .{ ?*const text.emphasis.Mark, .text_emphasis_style },
+            .{ ?Emphasis.Tint, .text_emphasis_color },                          .{ ?text.autospace.Autospace, .text_autospace },
+            .{ ?text.emphasis.Position, .text_emphasis_position },              .{ style.columns.Fill, .column_fill },
+            .{ style.columns.Wrap, .column_wrap },                              .{ style.columns.Span, .column_span },
+            .{ style.columns.Break, .@"break" },                                .{ style.columns.Inside, .break_inside },
+            .{ style.columns.Decoration, .decoration_break },                   .{ ?text.emphasis.Skip, .text_emphasis_skip },
+            .{ ?text_wrap.Inside, .wrap_inside },                               .{ ?text_wrap.Continue, .continues },
+            .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },         .{ ?style.text_spacing.Hanging, .hanging_punctuation },
+            .{ ?style.text_spacing.Ruby.Position, .ruby_position },             .{ ?style.text_spacing.Ruby.Align, .ruby_align },
+            .{ style.WillChange, .will_change },                                .{ ?*const style.Shape, .basic_shape },
             .{ ?fonts.Variations, .font_variation_settings },
         };
         inline for (kinds) |kind| {
@@ -1699,7 +1702,7 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
     layers.backgrounds = effect.backgrounds;
     layers.more_shadows = effect.moreShadows();
     // `clip` keeps its rectangle where `clip-path` does, and is none.
-    if (effect.clip_path) |path| layers.clip_path = if (path.isClip()) null else path;
+    if (effect.clip_path) |path| layers.clip_path = if (path.is_clip) null else path;
     layers.filter = effect.filter;
     layers.backdrop_filter = effect.backdrop_filter;
     layers.images = effect.images;
@@ -2334,7 +2337,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .offset_distance = transform.individual.distance,
             .offset_rotate = if (transform.individual.offset) |offset| offset.rotate else .{},
             .offset_anchor = if (transform.individual.offset) |offset| offset.anchor else null,
-            .offset_position = if (transform.individual.offset) |offset| offset.position else null,
+            .offset_position = if (transform.individual.offset) |offset| offset.position else .normal,
         });
     }
     if (records.position) |record| {
@@ -3687,7 +3690,7 @@ test "a run-time sheet paints every property of style/paint.zig as the classes c
     const decors = actual.decors.items;
     try testing.expectEqual(10, decors.len);
     try testing.expectEqual(2, decors[0].effect.backgrounds.len);
-    try testing.expect(decors[2].effect.clip_path.?.* == .polygon);
+    try testing.expect(decors[2].effect.clip_path.?.shape.? == .polygon);
     try testing.expect(decors[6].effect.images != null);
     try testing.expectEqual(Color.rgb(0x008000), decors[7].effect.border_colors.?.right);
     try testing.expectEqual(style.BorderStyle.dashed, decors[7].effect.border_styles.left);
@@ -3895,10 +3898,11 @@ fn expectSameStyle(node: u32, want: *const Style, got: *const Style) !void {
     for (std.enums.values(Property)) |property| {
         const a = want.get(property);
         const b = got.get(property);
-        const is_same = std.meta.activeTag(a) == std.meta.activeTag(b) and switch (a) {
-            .clip_path => |shape| if (shape) |x| (if (b.clip_path) |y| eqlDeep(x.*, y.*) else false) else b.clip_path == null,
-            .border_shape => |shape| if (shape) |x| (if (b.border_shape) |y| eqlDeep(x.*, y.*) else false) else b.border_shape == null,
-            .image_group => |group| if (group) |x| (if (b.image_group) |y| eqlDeep(x.*, y.*) else false) else b.image_group == null,
+        const is_same = std.meta.activeTag(a) == std.meta.activeTag(b) and same: switch (a) {
+            inline .clip_path, .border_shape, .basic_shape, .image_group => |pointer, tag| {
+                const other = @field(b, @tagName(tag));
+                break :same if (pointer) |x| (if (other) |y| eqlDeep(x.*, y.*) else false) else other == null;
+            },
             else => eqlDeep(a, b),
         };
         if (!is_same) {

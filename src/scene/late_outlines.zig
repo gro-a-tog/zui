@@ -6,6 +6,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const contoured = @import("contoured.zig");
+const Edge = @import("contour.zig").Edge;
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
 const scene_fragments = @import("fragments.zig");
@@ -39,15 +41,22 @@ pub noinline fn release(scratch: *position.Scratch, tape: *Tape) void {
 }
 
 /// Draws `held`, faded by `alpha`, into `segment`, which keeps room for the
-/// elements after it, and returns a rectangle that holds what it draws.
-pub noinline fn paint(gpa: Allocator, tape: *const Tape, segment: *scene.Segment, held: position.Outline, alpha: f32, scale: f32) Allocator.Error!?Rect {
+/// elements after it, and returns a rectangle that holds what it draws. The
+/// segment is number `index` of the scene's, or null where it takes no runs,
+/// and dashes then go straight past round corners.
+pub noinline fn paint(target: *scene.Scene, gpa: Allocator, tape: *const Tape, segment: *scene.Segment, index: ?u32, held: position.Outline, alpha: f32) Allocator.Error!?Rect {
     const first = segment.records.items.len;
-    const drawn = if (inline_fragments.iterate(tape, held.node, scale)) |pieces|
+    const drawn = if (inline_fragments.iterate(tape, held.node, target.scale)) |pieces|
         try paintPieces(gpa, tape, segment, held.node, held.outline, pieces)
     else drawn: {
         const rect = boxOf(tape, &tape.decors.items[held.decor]) orelse break :drawn null;
+        const radii = tape.nodes.items(.paint)[held.node].radius;
+        if (index) |own| if (!std.meta.eql(radii, .{})) {
+            const edge: Edge = .ofBox(rect, .{}, radii, .{});
+            if (contoured.isOutlineApart(&edge, held.outline)) break :drawn try contoured.paintOutline(target, gpa, segment, own, &edge, held.outline);
+        };
         try segment.records.ensureUnusedCapacity(gpa, 1);
-        break :drawn scene.appendOutline(&segment.records, rect, tape.nodes.items(.paint)[held.node].radius, held.outline);
+        break :drawn scene.appendOutline(&segment.records, rect, radii, held.outline);
     };
     for (segment.records.items[first..]) |*record| record.* = record.faded(alpha);
     try scene.reserveAll(gpa, tape, segment);

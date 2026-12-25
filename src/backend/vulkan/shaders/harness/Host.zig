@@ -63,7 +63,7 @@ pub const Options = struct {
     /// The most records one draw takes.
     max_records: u32 = 64,
     /// The most half-planes a frame drawn through a plane takes.
-    max_half_planes: u32 = 16,
+    max_half_planes: u32 = 32,
     filter: Filter = .linear,
 
     /// How the atlases are sampled.

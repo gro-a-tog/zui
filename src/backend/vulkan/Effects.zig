@@ -14,6 +14,7 @@ const scene = zui.scene;
 const filter_reach = scene.filter_reach;
 const space = zui.space;
 const style = zui.style;
+const Figure = style.shape.Figure;
 const vk = @import("ffi/vk.zig");
 
 /// The first three layers, as `Layer` names them, each null until a frame
@@ -1177,7 +1178,7 @@ fn hashGroup(hasher: *std.hash.Wyhash, group: *const scene.Group) void {
     hasher.update(std.mem.asBytes(&group.radii));
     hashFilters(hasher, group.filter);
     hashFilters(hasher, group.backdrop_filter);
-    if (group.clip_path) |clip| hashClipPath(hasher, clip);
+    if (group.clip_path) |*figure| figure.hash(hasher);
     hasher.update(std.mem.asBytes(&@backingInt(group.blend)));
     if (group.picture) |shown| {
         hasher.update(std.mem.asBytes(&shown.from));
@@ -1185,30 +1186,6 @@ fn hashGroup(hasher: *std.hash.Wyhash, group: *const scene.Group) void {
         hasher.update(std.mem.asBytes(&shown.opacity));
         hasher.update(std.mem.asBytes(&@backingInt(shown.blend)));
     }
-}
-
-/// Adds `clip` to `hasher` by what it holds, not where, since whoever
-/// declared it may write a new shape over the old.
-fn hashClipPath(hasher: *std.hash.Wyhash, clip: *const style.ClipPath) void {
-    hasher.update(std.mem.asBytes(&@backingInt(std.meta.activeTag(clip.*))));
-    switch (clip.*) {
-        .inset => |inset| hasher.update(std.mem.asBytes(&inset)),
-        .circle => |circle| {
-            hashShapeRadius(hasher, circle.radius);
-            hasher.update(std.mem.asBytes(&circle.center));
-        },
-        .ellipse => |ellipse| {
-            hashShapeRadius(hasher, ellipse.x);
-            hashShapeRadius(hasher, ellipse.y);
-            hasher.update(std.mem.asBytes(&ellipse.center));
-        },
-        .polygon => |points| hasher.update(std.mem.sliceAsBytes(points)),
-    }
-}
-
-fn hashShapeRadius(hasher: *std.hash.Wyhash, radius: style.paint.ShapeRadius) void {
-    hasher.update(std.mem.asBytes(&@backingInt(std.meta.activeTag(radius))));
-    if (radius == .length) hasher.update(std.mem.asBytes(&radius.length));
 }
 
 fn hashFilters(hasher: *std.hash.Wyhash, filters: []const style.Filter) void {
@@ -1396,46 +1373,36 @@ pub fn shiftOf(around: ?Draw) [2]f32 {
     };
 }
 
-/// Appends a shape of a clip path, or a backdrop's rounded border box when
-/// `shape` is null, to the shapes, in device pixels of the window, and
-/// returns where it starts in the buffer of planes.
-fn appendShape(gpa: Allocator, out: *Plan, shape: ?*const style.ClipPath, box: geometry.Rect, radii: geometry.Corners, scale: f32, shapes_base: u32, shift: [2]f32) Allocator.Error!u16 {
-    const start: u16 = @intCast(shapes_base + out.shapes.items.len);
-    const min: [2]f32 = .{ box.x * scale + shift[0], box.y * scale + shift[1] };
-    const size: [2]f32 = .{ box.w * scale, box.h * scale };
-    const clip = shape orelse {
-        try out.shapes.appendSlice(gpa, &.{ .{ 5, 0, 0, 0 }, .{ min[0], min[1], size[0], size[1] }, .{ radii.top_left * scale, radii.top_right * scale, radii.bottom_right * scale, radii.bottom_left * scale } });
-        return start;
-    };
-    const w = box.w;
-    const h = box.h;
-    switch (clip.*) {
-        .inset => |inset| {
-            const left = inset.left.resolve(w) * scale;
-            const top = inset.top.resolve(h) * scale;
-            const right = inset.right.resolve(w) * scale;
-            const bottom = inset.bottom.resolve(h) * scale;
-            const r = inset.radius;
-            try out.shapes.appendSlice(gpa, &.{ .{ 1, 0, 0, 0 }, .{ min[0] + left, min[1] + top, size[0] - left - right, size[1] - top - bottom }, .{ r.top_left * scale, r.top_right * scale, r.bottom_right * scale, r.bottom_left * scale } });
-        },
-        .circle => |circle| {
-            const center: geometry.Point = .{ .x = circle.center.x.resolve(w), .y = circle.center.y.resolve(h) };
-            const radius = circle.radius.ofCircle(center, .{ .w = w, .h = h });
-            try out.shapes.appendSlice(gpa, &.{ .{ 4, 0, 0, 0 }, .{ min[0] + center.x * scale, min[1] + center.y * scale, radius * scale, 0 } });
-        },
-        .ellipse => |ellipse| {
-            const center: geometry.Point = .{ .x = ellipse.center.x.resolve(w), .y = ellipse.center.y.resolve(h) };
-            const rx = ellipse.x.ofEllipse(false, center, .{ .w = w, .h = h });
-            const ry = ellipse.y.ofEllipse(true, center, .{ .w = w, .h = h });
-            try out.shapes.appendSlice(gpa, &.{ .{ 2, 0, 0, 0 }, .{ min[0] + center.x * scale, min[1] + center.y * scale, rx * scale, ry * scale } });
-        },
-        .polygon => |points| {
-            try out.shapes.append(gpa, .{ 3, @floatFromInt(points.len), 0, 0 });
-            for (points) |point| try out.shapes.append(gpa, .{ min[0] + point.x.resolve(w) * scale, min[1] + point.y.resolve(h) * scale, 0, 0 });
-        },
+/// Appends `figure`, a clip path or the path of a backdrop, or the rounded
+/// border box of `group` where it is null, to the shapes, in device pixels
+/// `shift` from those of the window, and returns where it starts in the
+/// buffer of planes, or `Pass.no_shape` past the places a pass can name.
+fn appendShape(gpa: Allocator, out: *Plan, figure: ?Figure, group: *const scene.Group, placement: scene.Placement, scale: f32, shapes_base: u32, shift: [2]f32) Allocator.Error!u16 {
+    const start = shapes_base + out.shapes.items.len;
+    if (start >= Pass.no_shape - 1) return Pass.no_shape;
+    const whole: Figure = .{ .box = .{ .corners = .init(group.box, .{}, group.radii) } };
+    const placed = (figure orelse whole).placed(placement.offset, scale).placed(.{ .x = shift[0], .y = shift[1] }, 1);
+    if (placed.plain()) |plain| {
+        const rect, const r = plain;
+        const kind: f32 = if (figure == null) 5 else 1;
+        try out.shapes.appendSlice(gpa, &.{ .{ kind, 0, 0, 0 }, .{ rect.x, rect.y, rect.w, rect.h }, .{ r.top_left, r.top_right, r.bottom_right, r.bottom_left } });
+    } else if (placed == .oval) {
+        const oval = placed.oval;
+        const is_circle = oval.radii.w == oval.radii.h and oval.radii.w > 0;
+        try out.shapes.appendSlice(gpa, &.{ .{ if (is_circle) 4 else 2, 0, 0, 0 }, .{ oval.center.x, oval.center.y, oval.radii.w, oval.radii.h } });
+    } else {
+        const head = out.shapes.items.len;
+        try out.shapes.append(gpa, undefined);
+        var walk = placed.lines(.closed, line_tolerance);
+        while (walk.next()) |line| try out.shapes.append(gpa, .{ line[0].x, line[0].y, line[1].x, line[1].y });
+        out.shapes.items[head] = .{ 3, @floatFromInt(out.shapes.items.len - head - 1), @floatFromInt(@backingInt(placed.rule())), 0 };
     }
-    return start;
+    return @intCast(start);
 }
+
+/// How far the lines of a shape stray from a curve at most, in device
+/// pixels.
+const line_tolerance = 0.025;
 
 /// Plans a group's backdrop filter: a copy of what is behind its border box
 /// into the third layer, the filters at a home of their own, and the
@@ -1474,8 +1441,8 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
         try appendPass(gpa, out, pass, .{ .what = .pass, .from = result, .to = to, .keeps = true, .rect = target });
         return appendRun(gpa, out, .{ .item = item, .first = draw.end_backdrop, .end = draw.end_backdrop + 1, .owner = @intCast(out.draws.items.len), .part = .backdrop });
     }
-    pass.b[1] = try appendShape(gpa, out, group.backdrop_path, box, group.radii, drawn.scale, shapes_base, shiftOf(around));
-    if (group.clip_path) |clip| pass.b[0] = 1 + try appendShape(gpa, out, clip, box, group.radii, drawn.scale, shapes_base, shiftOf(around));
+    pass.b[1] = try appendShape(gpa, out, if (group.backdrop_path) |path| path.* else null, group, placement, drawn.scale, shapes_base, shiftOf(around));
+    if (group.clip_path) |clip| pass.b[0] = (try appendShape(gpa, out, clip, group, placement, drawn.scale, shapes_base, shiftOf(around))) +% 1;
     pass.rect = logical(target, drawn.scale);
     var step: Step = .{ .what = .pass, .from = result, .to = to, .keeps = true, .rect = target };
     if (around == null) if (keepBackdrop(out, drawn.scale, first_filter, out.shapes.items[first_shape..end_shape], target, home)) |backdrop| {
@@ -1493,9 +1460,9 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
 fn placeHeldBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *const scene.Group, placement: scene.Placement, size: [2]u32, shapes_base: u32, draw: *const Draw) Allocator.Error!void {
     if (!draw.holds_backdrop) return;
     const step = &out.steps.items[draw.end_backdrop];
-    const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
     const pass = &out.passes.items[step.pass];
-    pass.b[1] = try appendShape(gpa, out, group.backdrop_path, box, group.radii, drawn.scale, shapes_base, shiftOf(draw.*));
+    pass.b[1] = try appendShape(gpa, out, if (group.backdrop_path) |path| path.* else null, group, placement, drawn.scale, shapes_base, shiftOf(draw.*));
+    const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
     const within: filter_reach.Extent = if (draw.parent != none) out.draws.items[draw.parent].texture.held else .ofWindow(size);
     const filtered = filter_reach.Extent.of(box, drawn.scale).intersect(within);
     const shown = filtered.intersect(draw.texture.shown);
@@ -1593,9 +1560,8 @@ fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *cons
     draw.first_step = @intCast(out.steps.items.len);
     var at, _ = try appendFilters(gpa, out, group.filter, drawn.filters, scale, home, draw.records, home, shiftOf(draw), false, shapes_base, shelves);
     if (group.clip_path != null or draw.has_mask) {
-        const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
         var pass: Pass = .{ .rect = logical(home, scale), .a = texels(home, 0), .kind = .bake, .flags = @intFromBool(draw.has_mask) };
-        pass.b[1] = if (group.clip_path) |shape| try appendShape(gpa, out, shape, box, group.radii, scale, shapes_base, shiftOf(draw)) else Pass.no_shape;
+        pass.b[1] = if (group.clip_path) |clip| try appendShape(gpa, out, clip, group, placement, scale, shapes_base, shiftOf(draw)) else Pass.no_shape;
         const to = other(at);
         try appendPass(gpa, out, pass, .{ .what = .pass, .from = at, .to = to, .composites = true, .rect = home });
         at = to;

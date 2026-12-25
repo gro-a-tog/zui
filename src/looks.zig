@@ -226,12 +226,20 @@ fn recolorLineFragments(segment: *scene.Segment, fragments: inline_layout.Fragme
 /// record `record` on, and whose background is in `count` records after its
 /// shadow, such as one under each cell it holds.
 pub fn recolorTablePart(segment: *scene.Segment, record: u32, look: Tape.Paint, count: u32, alpha: f32) bool {
+    var left = count;
     const records = segment.records.items;
-    const first = record + @intFromBool(record < records.len and records[record].kind == .shadow);
+    var first = record + @intFromBool(record < records.len and records[record].kind == .shadow);
     // It paints no border of its own.
     var background = look;
     background.border_color = .transparent;
-    return recolorFragments(segment, first, count, background, alpha);
+    var changed = false;
+    while (left != 0 and first < records.len and records[first].kind == .quad) : (first += 1) {
+        // The curve that cuts the background under one cell.
+        if (records[first].isCurve()) continue;
+        changed = recolorFragments(segment, first, 1, background, alpha) or changed;
+        left -= 1;
+    }
+    return changed;
 }
 
 /// Gives the `count` quads from record `first` of `segment`, the fragments
