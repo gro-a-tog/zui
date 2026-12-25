@@ -685,7 +685,7 @@ fn declareFloatsInFloat(ui: *Ui) void {
     ui.close(ui.open(box(20, 10, .{ .float = .right })));
     ui.close(ui.open(box(10, 10, .{ .float = .right })));
     ui.close(ui.open(box(15, 20, .{ .float = .left })));
-    ui.write("bbb\ncccccccc", .{});
+    ui.write("bbbbb\ncccccccc", .{});
 }
 
 test "a paragraph that shrinks to fit holds its lines beside its floats on both sides (CSS 2.2 10.3.5)" {
@@ -695,10 +695,10 @@ test "a paragraph that shrinks to fit holds its lines beside its floats on both 
         try window.frame();
         const rects = rectsOf(&window);
         // The left float is beside the second line too, and the right ones end
-        // above it.
-        try testing.expectEqual(Rect{ .w = 15 + 64, .h = 32 }, rects[1]);
-        try testing.expectEqual(Rect{ .x = 59, .w = 20, .h = 10 }, rects[3]);
-        try testing.expectEqual(Rect{ .x = 49, .w = 10, .h = 10 }, rects[4]);
+        // above it, so that the first line is the wider.
+        try testing.expectEqual(Rect{ .w = 15 + 40 + 10 + 20, .h = 32 }, rects[1]);
+        try testing.expectEqual(Rect{ .x = 65, .w = 20, .h = 10 }, rects[3]);
+        try testing.expectEqual(Rect{ .x = 55, .w = 10, .h = 10 }, rects[4]);
         try testing.expectEqual(Rect{ .w = 15, .h = 20 }, rects[5]);
     }
 }
