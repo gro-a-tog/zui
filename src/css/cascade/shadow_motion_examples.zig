@@ -475,7 +475,7 @@ test "a text shadow in currentcolor takes the color of each text, at rest and be
     }
 }
 
-test "an outline grows out of an element that has none, whose style jumps, and `transition-property: outline` leaves its offset (css-ui-4 §outline)" {
+test "an outline grows out of an element that has none, whose style jumps, and the shorthand leaves its offset (css-ui-4 §outline)" {
     var dial: Dial = .{};
     try dial.init(
         \\.card { transition: outline 1s linear, outline-offset 1s linear }
@@ -647,10 +647,15 @@ test "lists of shadows and outlines that move draw from their damage what a whol
         var prng: std.Random.DefaultPrng = .init(1);
         const random = prng.random();
         var time: i96 = 0;
+        var moves: usize = 0;
         for (0..80) |step| {
             errdefer std.debug.print("step {d} at {d} ms, scale {d}\n", .{ step, time, scale });
             switch (random.uintLessThan(u8, 10)) {
-                0...3 => try window.dispatch(.{ .pointer_move = .{ .x = random.float(f32) * 120, .y = random.float(f32) * 80 } }),
+                0...2 => {
+                    const at = core.views.items(.tape)[0].nodes.items(.rect)[examples.find(&window, .index(random.uintLessThan(u32, Gallery.kinds.len)))];
+                    try window.dispatch(.{ .pointer_move = .{ .x = at.x + 9, .y = at.y + 7 } });
+                },
+                3 => try window.dispatch(.{ .pointer_move = .{ .x = 1, .y = 1 } }),
                 4 => {
                     is_on = !is_on;
                     window.invalidate();
@@ -660,8 +665,9 @@ test "lists of shadows and outlines that move draw from their damage what a whol
             time += random.intRangeAtMost(i96, 0, 60);
             try window.runTimers(.fromNanoseconds(time * std.time.ns_per_ms));
             try window.runFrameTimers();
+            moves += @intFromBool(core.scene.animations.active.items.len != 0);
             try expectSamePicture(&window, &partial, &whole);
-            if (step % 8 != 0) continue;
+            if (step % 3 != 0) continue;
             // Paint writes the records again as the motions left them.
             const kept = try testing.allocator.dupe(u8, whole.pixels());
             defer testing.allocator.free(kept);
@@ -671,6 +677,7 @@ test "lists of shadows and outlines that move draw from their damage what a whol
             try expectSamePicture(&window, &partial, &whole);
             try testing.expectEqualSlices(u8, kept, whole.pixels());
         }
+        try testing.expect(moves > 40);
     }
 }
 

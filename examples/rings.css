@@ -1,0 +1,19 @@
+/* The window of examples/rings.zig. Each motion takes four seconds at an even
+   pace, so that a picture can catch it on its way. The pointer over the card
+   lifts it: its three shadows move, and those of its text. Tab moves the focus
+   between the buttons, and a ring of two shadows grows out of the first and an
+   outline out of the second. The program runs no code while any of them moves. */
+
+.page { width: 100%; height: 100%; padding: 48px; gap: 48px; background-color: #f1f5f9; color: #0f172a; font-size: 18px; }
+.card { width: 360px; padding: 24px; border-radius: 12px; background-color: #ffffff;
+  box-shadow: 0 1px 2px #0f172a40, 0 0 0 1px #cbd5e1, inset 0 0 0 0px #2563eb;
+  text-shadow: 0 0 #dc2626, 0 0 #2563eb;
+  transition: box-shadow 4s linear, text-shadow 4s linear; }
+.card:hover { box-shadow: 0 24px 40px #0f172a60, 0 0 0 9px #93c5fd, inset 0 0 0 8px #2563eb;
+  text-shadow: 16px 0 #dc2626, 0 24px #2563eb; }
+.row { flex-direction: row; gap: 64px; }
+.button { padding: 12px 24px; border-radius: 8px; background-color: #2563eb; color: #ffffff; }
+.ring { box-shadow: 0 0 0 0px #ffffff, 0 0 0 0px #dc2626; transition: box-shadow 4s linear; }
+.ring:focus-visible { box-shadow: 0 0 0 8px #ffffff, 0 0 0 16px #dc2626; }
+.line { outline: 0px solid #93c5fd; transition: outline 4s linear, outline-offset 4s linear; }
+.line:focus-visible { outline: 8px solid #16a34a; outline-offset: 12px; }

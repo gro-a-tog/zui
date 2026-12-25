@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* A click on the page sends the shadows of each tile to another list in two
+   seconds at an even pace, and both sides hold the page half way. The first
+   tile grows the two rings of a focus and the second the shadows of a raised
+   card. The third gains two shadows and the fourth loses all of its own, each
+   against transparent shadows of no length, outer or inset as the one across.
+   The fifth has an outer shadow where its other list has an inset one, so it
+   jumps to the end, and the sixth, which allows discrete values, is past its
+   middle and shows the end too. */
+.page { width: 400px; height: 300px; flex-direction: row; flex-wrap: wrap; padding: 30px; gap: 40px; background-color: #e5e7eb; }
+.tile { width: 80px; height: 80px; background-color: #ffffff; transition: box-shadow 2s linear; }
+.t1 { box-shadow: 0 0 0 0px #ffffff, 0 0 0 0px #1d4ed8; }
+.on .t1 { box-shadow: 0 0 0 4px #ffffff, 0 0 0 12px #1d4ed8; }
+.t2 { box-shadow: 0 2px 4px #00000080, 0 0 0 2px #dc2626; }
+.on .t2 { box-shadow: 0 10px 12px #00000080, 0 0 0 6px #16a34a; }
+.t3 { box-shadow: 0 0 0 2px #dc2626; }
+.on .t3 { box-shadow: 0 0 0 6px #dc2626, inset 0 0 0 8px #1d4ed8, 12px 16px #16a34a; }
+.t4 { box-shadow: 16px 8px #dc2626, inset 0 24px #1d4ed8; }
+.on .t4 { box-shadow: none; }
+.t5 { box-shadow: 0 0 0 8px #dc2626, 12px 12px #16a34a; }
+.on .t5 { box-shadow: inset 0 0 0 8px #dc2626, 20px 20px #16a34a; }
+.t6 { box-shadow: 0 0 0 8px #dc2626; transition: box-shadow 2s linear -500ms allow-discrete; }
+.on .t6 { box-shadow: inset 0 0 0 8px #dc2626, 12px 12px #16a34a; }
+</style>
+<meta name="input" content="click 380 280; wait 1000">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="tile t1"></div>
+  <div class="tile t2"></div>
+  <div class="tile t3"></div>
+  <div class="tile t4"></div>
+  <div class="tile t5"></div>
+  <div class="tile t6"></div>
+</div>

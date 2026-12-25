@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* A click on the page moves the shadows of each line in two seconds at an even
+   pace, and both sides hold the page half way. The first line has two, the
+   second gains two from none, the third takes those of the box around it,
+   which move, and the fourth has one in the color of its text. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 16px; font-size: 32px; }
+.t1 { text-shadow: 2px 2px #dc2626, 0px 0px #1d4ed8; transition: text-shadow 2s linear; }
+.on .t1 { text-shadow: 6px 2px #1d4ed8, 8px 12px #1d4ed8; }
+.t2 { transition: text-shadow 2s linear; }
+.on .t2 { text-shadow: 8px 0px #dc2626, 0px 12px #16a34a; }
+.t3 { text-shadow: 0px 4px #dc2626, 4px 0px #1d4ed8; transition: text-shadow 2s linear; }
+.on .t3 { text-shadow: 0px 12px #dc2626, 12px 0px #1d4ed8, 12px 12px #16a34a; }
+.t4 { color: #1d4ed8; text-shadow: 0px 0px; transition: text-shadow 2s linear; }
+.on .t4 { text-shadow: 0px 24px; }
+</style>
+<meta name="input" content="click 380 280; wait 1000">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="t1"><span>Two shadows</span></div>
+  <div class="t2"><span>From none</span></div>
+  <div class="t3"><div><span>Taken over</span></div></div>
+  <div class="t4"><span>One</span></div>
+</div>

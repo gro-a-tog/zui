@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* A click on the page moves the outline of each tile in two seconds at an even
+   pace, and both sides hold the page half way. The first grows out of the
+   tile in width, offset and color. The second has none at first: its style
+   jumps and its width goes from three pixels to nine. The third is dashed and
+   moves in, the fourth names the shorthand, which leaves the offset to jump,
+   and the fifth goes from the text's color. The sixth turns from solid to
+   dotted half way, where the transition allows it. */
+.page { width: 400px; height: 300px; flex-direction: row; flex-wrap: wrap; padding: 30px; gap: 40px; color: #dc2626; }
+.tile { width: 80px; height: 80px; border-radius: 8px; background-color: #d1d5db; transition: all 2s linear; }
+.t1 { outline: 2px solid #93c5fd; }
+.on .t1 { outline: 6px solid #1d4ed8; outline-offset: 8px; }
+.on .t2 { outline: 9px solid #1d4ed8; }
+.t3 { outline: 4px dashed #16a34a; outline-offset: 6px; border-radius: 0px; }
+.on .t3 { outline-offset: -14px; }
+.t4 { outline: 2px solid #16a34a; transition-property: outline; }
+.on .t4 { outline: 6px solid #16a34a; outline-offset: 10px; }
+.t5 { outline: 4px solid; }
+.on .t5 { outline-color: #1d4ed8; }
+.t6 { outline: 4px solid #1d4ed8; border-radius: 0px; transition: outline-style 2s linear -500ms allow-discrete; }
+.on .t6 { outline-style: dotted; }
+</style>
+<meta name="input" content="click 380 280; wait 1000">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="tile t1"></div>
+  <div class="tile t2"></div>
+  <div class="tile t3"></div>
+  <div class="tile t4"></div>
+  <div class="tile t5"></div>
+  <div class="tile t6"></div>
+</div>
