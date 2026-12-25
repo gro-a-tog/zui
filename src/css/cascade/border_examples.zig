@@ -94,11 +94,13 @@ test "the width of a border, an outline and a column rule is a whole number of d
         errdefer std.debug.print("at scale {d}\n", .{scale});
         try window.dispatch(.{ .resize = .{ .size = window.core.scene.viewport, .scale = scale } });
         try window.frame();
+        const tape = &window.core.views.items(.tape)[Core.root];
+        try testing.expectEqual(1, tape.rare_layouts.items.len);
         try expectWidths(thin, computed(&window, .named("thin")).border_widths);
         try expectWidths(mixed, computed(&window, .named("mixed")).border_widths);
         try expectWidths(from_customs, computed(&window, .named("computed")).border_widths);
         try testing.expectApproxEqAbs(outline, computed(&window, .named("thin")).rare(.layers).outline_width, 1e-5);
-        try testing.expectApproxEqAbs(rule, computed(&window, .named("ruled")).rare(.columns).column_rule_width, 1e-5);
+        try testing.expectApproxEqAbs(rule, tape.lengthsOf(&tape.rare_layouts.items[0]).?.columns.column_rule_width, 1e-5);
         try testing.expectEqual(Edges{}, computed(&window, .named("none")).border_widths);
     }
 }
