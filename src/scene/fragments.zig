@@ -371,6 +371,23 @@ fn substituteOf(tape: *const Tape, n: u32) ?*css_table.Substitute {
     return if (own.kind == .background) own else null;
 }
 
+/// The area that a part of a table with `substitute` places its images in
+/// under the cell of `piece`, as if no column broke it (css-break-3 §5.4).
+pub fn areaAround(tape: *const Tape, substitute: *const css_table.Substitute, piece: Rect, scale: f32) Rect {
+    const columns = tape.columnScratch() orelse return substitute.rect;
+    const n = substitute.node;
+    for (columns.cut.fragmentsOf(n)) |fragment| {
+        const shown = scene.intersect(fragment.rect, piece);
+        if (shown.w > 0 and shown.h > 0) return paintedRect(fragment, isCloned(tape, n));
+    }
+    if (substitute.part != .column) return substitute.rect;
+    const parents = tape.nodes.items(.parent);
+    var table = parents[n];
+    while (table != 0 and !position.rareLayoutOf(tape, table).display.isTable()) table = parents[table];
+    const breaks = css_fragments.Breaks.of(tape, table, scale) orelse return substitute.rect;
+    return breaks.around(substitute.rect, piece);
+}
+
 /// The box that paint draws for `fragment`: itself where the box is cloned,
 /// and the whole box, of which the fragment shows its part, where not.
 fn paintedRect(fragment: Fragment, is_clone: bool) Rect {
@@ -1243,4 +1260,35 @@ test "the borders around a header that stands again stand again with it, css-tab
         .{ .x = 110, .y = 0, .w = 4, .h = 16 },
         .{ .x = 196, .y = 0, .w = 4, .h = 16 },
     });
+}
+
+/// A column and a row around a cell 100 tall, in the columns of `Broken`.
+const PaintedParts = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *PaintedParts, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 } });
+        defer ui.close(table);
+        ui.close(ui.open(.{ .display = .table_column, .background = at_rest }));
+        const row = ui.open(.{ .display = .table_row, .background = at_rest });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = 100 } }));
+    }
+};
+
+test "a column and a row place their images as if no column broke them, css-break-3 §5.4" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(PaintedParts, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const tables = tape.layout_scratch.?.tables.?;
+    try testing.expectEqual(2, tables.substitutes.items.len);
+    for (tables.substitutes.items) |*substitute| {
+        const pieces = tables.pieces.items[substitute.first_piece..substitute.end_piece];
+        try testing.expectEqualSlices(Rect, &.{ .{ .w = 90, .h = 60 }, .{ .x = 110, .w = 90, .h = 40 } }, pieces);
+        try testing.expectEqual(Rect{ .w = 90, .h = 100 }, areaAround(tape, substitute, pieces[0], 1));
+        try testing.expectEqual(Rect{ .x = 110, .y = -60, .w = 90, .h = 100 }, areaAround(tape, substitute, pieces[1], 1));
+    }
 }

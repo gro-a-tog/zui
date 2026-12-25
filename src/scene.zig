@@ -2566,7 +2566,7 @@ noinline fn paintSubstituteDecor(
     if (bare.gradient) |gradient| for (pieces) |piece| {
         const stops: [2]style.Stop = .{ .{ .color = gradient.from }, .{ .color = gradient.to } };
         const layer: style.Background = .{ .image = .{ .linear = .{ .angle = gradient.angle, .stops = &stops } } };
-        _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, piece, .{});
+        _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, scene_fragments.areaAround(tape, substitute, piece, scene.scale), piece, .{});
         drawn = if (drawn) |inside| hull(inside, piece) else piece;
     };
     var end = backgrounds.len;
@@ -2588,7 +2588,7 @@ noinline fn paintSubstituteDecor(
                 // The window places it, so that a piece only cuts it.
                 _ = try attached_layers.appendLayer(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = .of(piece, .{}, .{}, .{}) }, layer);
             } else {
-                _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, rect, piece, .{});
+                _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, scene_fragments.areaAround(tape, substitute, piece, scene.scale), piece, .{});
             }
             drawn = if (drawn) |inside| hull(inside, piece) else piece;
         }

@@ -1635,7 +1635,8 @@ pub const Substitute = struct {
     /// not by that.
     part: enum(u2) { table, cell, row, column } = .cell,
     is_collapsed: bool = false,
-    /// Where its background goes.
+    /// Where its background goes. That of a column of a table that columns
+    /// break is in the flow of those.
     rect: geometry.Rect = .{},
     /// Of a table or a cell whose borders collapse, the halves of them inside
     /// its border box, whose inner edge its background images are placed by.
@@ -2190,10 +2191,29 @@ pub const Scratch = struct {
                 .column, .column_group => .column,
             },
             .is_collapsed = table.options.is_collapsed,
-            .rect = rects[n],
+            .rect = switch (part) {
+                .row, .row_group => rects[n],
+                .column, .column_group => columnArea(tape, table, rects[n]),
+            },
             .first_piece = first,
             .end_piece = @intCast(scratch.pieces.items.len),
         });
+    }
+
+    /// `rect`, that of a column of `table`, or where columns break the table,
+    /// the same from the top of the cells to their bottom in the flow of those.
+    fn columnArea(tape: *const Tape, table: *const Table, rect: geometry.Rect) geometry.Rect {
+        if (table.node == none) return rect;
+        const breaks = css_fragments.Breaks.of(tape, table.node, table.options.scale) orelse return rect;
+        var top = std.math.inf(f32);
+        var bottom = -std.math.inf(f32);
+        for (table.cells.items) |cell| {
+            if (cell.node == none) continue;
+            const own = breaks.rectInFlow(cell.node);
+            top = @min(top, own.y);
+            bottom = @max(bottom, own.y + own.h);
+        }
+        return if (top < bottom) .{ .x = rect.x, .y = top, .w = rect.w, .h = bottom - top } else rect;
     }
 
     fn fragmentsOf(tape: *const Tape, n: u32) []const css_fragments.Fragment {

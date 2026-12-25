@@ -341,6 +341,17 @@ pub const Breaks = struct {
         return false;
     }
 
+    /// `rect`, which is in the flow, as whole as it is there, where the column
+    /// that holds `part` of the view shows it.
+    pub fn around(breaks: *const Breaks, rect: Rect, part: Rect) Rect {
+        const center: Point = .{ .x = part.x + part.w / 2, .y = part.y + part.h / 2 };
+        const width = breaks.columns.all()[breaks.flow].width;
+        const by = for (breaks.all()[breaks.first .. breaks.last + 1]) |column| {
+            if (holds(.{ .x = column.at.x, .y = column.at.y, .w = width, .h = column.height }, center)) break column.by;
+        } else return rect;
+        return .{ .x = snapped(rect.x + by.x, breaks.scale), .y = snapped(rect.y + by.y, breaks.scale) + breaks.moved, .w = rect.w, .h = rect.h };
+    }
+
     /// The parts of `rect`, which is in the flow, in the columns. With
     /// `inside`, none covers what the boxes around that element take at the top
     /// and the bottom of each column.
