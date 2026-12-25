@@ -4718,11 +4718,11 @@ fn marginBelowBlock(tape: *const Tape, kept: *const Kept, paragraph: u32, c: u32
         .percent => |fraction| percent: {
             const nodes = tape.nodes.slice();
             const parent = nodes.items(.parent)[c];
-            const offset = if (tape.lengthsOf(record)) |lengths| lengths.margin.bottom else 0;
-            if (parent <= paragraph or parent - paragraph - 1 >= kept.float_rects.items.len) break :percent offset;
+            const lengths = tape.lengthsOf(record);
+            if (parent <= paragraph or parent - paragraph - 1 >= kept.float_rects.items.len) break :percent if (lengths) |found_lengths| found_lengths.margin.bottom else 0;
             const padding = nodes.items(.layout)[parent].padding;
-            const width = kept.float_rects.items[parent - paragraph - 1].w - padding.left - padding.right;
-            break :percent fraction * @max(width, 0) + offset;
+            const width = @max(kept.float_rects.items[parent - paragraph - 1].w - padding.left - padding.right, 0);
+            break :percent fraction * width + if (lengths) |found_lengths| found_lengths.marginIn(width).bottom else 0;
         },
         .auto, .min_content, .max_content, .fit_content => 0,
     };

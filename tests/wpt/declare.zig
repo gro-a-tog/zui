@@ -677,9 +677,11 @@ const display_names = std.StaticStringMap(ComputedDisplay).initComptime(.{
     .{ "ruby-text-container", .ruby_text_container },
 });
 
-/// The box of an anonymous paragraph: a block whose box properties are
-/// their initial values, set so that they beat a sheet's `*` rule.
+/// The box of an anonymous paragraph, which no selector counts: a block
+/// whose box properties are their initial values, set so that they beat a
+/// sheet's `*` rule.
 const anonymous: style.Box = (style.Box{}).with(.{
+    .tag = zui.css.tree.anonymous,
     .display = .block,
     .margin = .{},
     .padding = .{},

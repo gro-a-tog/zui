@@ -1330,11 +1330,13 @@ pub fn inlineEdges(tape: *const Tape, n: u32, padding: geometry.Edges, scale: f3
 noinline fn inlineShares(tape: *const Tape, record: *const Tape.RareLayout, padding: geometry.Edges, basis: f32) InlineEdges {
     const none: style.Lengths = .{};
     const lengths = tape.lengthsOf(record) orelse &none;
+    const added = lengths.paddingIn(basis);
+    const offsets = lengths.marginIn(basis);
     var edges: InlineEdges = .{ .padding = padding };
     inline for (.{ "top", "right", "bottom", "left" }) |side| {
-        @field(edges.padding, side) = @max(@field(padding, side) + @field(lengths.padding, side) * basis, 0);
+        @field(edges.padding, side) = @max(@field(padding, side) + @field(added, side), 0);
     }
-    for (&edges.margin, [_]style.Length{ record.margin.left, record.margin.right }, [_]f32{ lengths.margin.left, lengths.margin.right }) |*edge, margin, offset| {
+    for (&edges.margin, [_]style.Length{ record.margin.left, record.margin.right }, [_]f32{ offsets.left, offsets.right }) |*edge, margin, offset| {
         edge.* = if (margin == .percent) margin.percent * basis + offset else fixedLength(margin);
     }
     return edges;
