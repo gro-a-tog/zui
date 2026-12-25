@@ -6127,6 +6127,7 @@ css/css-backgrounds/background-clip-content-box-001.html
 css/css-backgrounds/background-clip-content-box-002.html
 css/css-backgrounds/background-clip-content-box-with-border-radius-002.html
 css/css-backgrounds/background-clip-content-box-with-border-radius-003.html
+css/css-backgrounds/background-clip-padding-box-001.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius-002.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius-003.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius.html
@@ -6504,6 +6505,7 @@ css/css-borders/border-top-width-medium.html
 css/css-borders/border-top-width-thick.html
 css/css-borders/border-top-width-thin.html
 css/css-borders/border-width-pixel-snapping-001-a.html
+css/css-borders/border-width-pixel-snapping-001-b.html
 css/css-borders/border-width-small-values-001-a.html
 css/css-borders/border-width-small-values-001-b.html
 css/css-borders/border-width-small-values-001-c.html
@@ -6550,6 +6552,9 @@ css/css-borders/css3-border-image-repeat-repeat.html
 css/css-borders/css3-border-image-repeat-stretch.html
 css/css-borders/css3-border-image-source.html
 css/css-borders/inner-border-non-renderable.html
+css/css-borders/subpixel-border-width.tentative.html
+css/css-borders/subpixel-borders-with-child-border-box-sizing.html
+css/css-borders/subpixel-borders-with-child.html
 css/css-borders/ttwf-reftest-borderRadius.html
 css/css-box/margin-trim/block-container-block-001.html
 css/css-box/margin-trim/block-container-block-002.html
@@ -12967,6 +12972,7 @@ css/css-sizing/stretch/stretch-table-001.html # positions
 css/css-sizing/table-child-percentage-height-with-border-box.html
 css/css-sizing/table-percentage-min-width-below-float.html # positions
 css/css-sizing/table-percentage-min-width-beside-float.html # positions
+css/css-sizing/thin-element-render.html
 css/css-sizing/whitespace-and-break.html
 css/css-style-attr/style-attr-braces-001.xht
 css/css-style-attr/style-attr-braces-002-quirks.htm
@@ -15092,6 +15098,7 @@ css/css-ui/outline-style-inherit.html
 css/css-ui/pointer-events-no-scrollbars-001.html
 css/css-ui/resize-child-will-change-transform.html
 css/css-ui/resize-generated-content.html
+css/css-ui/subpixel-outline-width.tentative.html
 css/css-ui/translucent-outline.html
 css/css-values/angle-units-001.html
 css/css-values/angle-units-002.html
