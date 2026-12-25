@@ -6157,6 +6157,7 @@ css/css-backgrounds/background-clip/clip-text-composited-descendant-with-bg-colo
 css/css-backgrounds/background-clip/clip-text-descendants.html
 css/css-backgrounds/background-clip/clip-text-ellipsis.html
 css/css-backgrounds/background-clip/clip-text-flex.html
+css/css-backgrounds/background-clip/clip-text-fragmentation.html
 css/css-backgrounds/background-clip/clip-text-inline-block-child.html
 css/css-backgrounds/background-clip/clip-text-inline.html
 css/css-backgrounds/background-clip/clip-text-multi-line.html
@@ -6473,6 +6474,7 @@ css/css-borders/border-shape/border-shape-ignore-radius.html
 css/css-borders/border-shape/border-shape-inset-shadow-blur.html
 css/css-borders/border-shape/border-shape-inset-shadow-negative-spread.html
 css/css-borders/border-shape/border-shape-outline-dashed.html
+css/css-borders/border-shape/border-shape-outline-dotted.html
 css/css-borders/border-shape/border-shape-outline-double-shape.html
 css/css-borders/border-shape/border-shape-outline-inset.html
 css/css-borders/border-shape/border-shape-outline-outset.html
