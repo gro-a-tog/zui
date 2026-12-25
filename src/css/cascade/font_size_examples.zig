@@ -359,7 +359,7 @@ const Tab = struct {
     pub const Props = struct {};
 
     pub fn render(tab: *Tab, ui: *Ui, _: Props) !void {
-        const page = ui.open(.{ .width = .fill, .height = .fill });
+        const page = ui.open(.{ .id = .named("page"), .width = .fill, .height = .fill });
         defer ui.close(page);
         if (tab.is_open) ui.close(ui.open(.{ .id = .named("mark") }));
         const box = ui.open(.{ .id = .named("tab"), .classes = examples.classes(&.{"tab"}), .states = .init(.{ .open = tab.is_open }), .clickable = true });
@@ -397,4 +397,13 @@ test "an element that shows for the first time starts no transition of its font 
     try driver.click(.{ .id = .named("tab") });
     try harness.advance(.zero);
     try testing.expectEqual(200, (try driver.find(.{ .id = .named("mark") })).rect.w);
+
+    // One that a sheet hid made no box either.
+    const hidden = try harness.openWindow(Tab, .{}, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.tab { display: none; font-size: 10px; width: 10em; height: 10px }
+        \\#page:hover .tab { display: block; font-size: 20px; transition: font-size 1s linear }
+    });
+    try hidden.hover(.{ .id = .named("page") });
+    try harness.advance(.zero);
+    try testing.expectEqual(200, (try hidden.find(.{ .id = .named("tab") })).rect.w);
 }
