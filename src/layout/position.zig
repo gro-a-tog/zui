@@ -551,11 +551,11 @@ pub fn isBlockContainer(tape: *const Tape, n: u32) bool {
 }
 
 /// Whether what is inside element `n` paints with the blocks around it and
-/// not whole: `n` lays out blocks, or is a table, a group of rows or a row,
-/// whose parts paint in step 4 of CSS 2.2 Appendix E.
+/// not whole: `n` lays out blocks, or is a table, a group of rows or of
+/// columns or a row, whose parts paint in step 4 of CSS 2.2 Appendix E.
 fn holdsBlocks(tape: *const Tape, n: u32) bool {
     return switch (rareLayoutOf(tape, n).display) {
-        .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row => true,
+        .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group => true,
         else => isBlockContainer(tape, n),
     };
 }
@@ -2648,7 +2648,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -2852,6 +2852,8 @@ const Planner = struct {
     has_order: bool,
     /// Whether a block of the tape has a `line-clamp`.
     has_clamp: bool,
+    /// Whether a table of the tape has columns that come after its cells.
+    has_late_columns: bool,
     /// The next element's place in paint order.
     next_rank: u32 = 0,
     /// Where the stacked elements of the root's stacking context start in
@@ -3186,6 +3188,7 @@ const Planner = struct {
         const kinds = nodes.items(.kind);
         var c = n + 1;
         while (c < ends[n]) : (c = ends[c]) {
+            if (planner.has_late_columns and try planner.lateColumns(c, alpha)) continue;
             if (planner.isSkipped(c)) continue;
             if (isFloating(tape, c)) {
                 try scratch.floats.append(scratch.gpa, c);
@@ -3207,6 +3210,26 @@ const Planner = struct {
         if (tables.bordersOf(n) == null) return;
         tables.has_border_steps = true;
         try scratch.steps.append(scratch.gpa, .{ .kind = .borders, .index = n, .alpha = alpha });
+    }
+
+    /// Paints the columns of the table whose cells start at element `c`, where
+    /// some come after them, first the groups and then the columns (CSS 2.2
+    /// §17.5.1). Returns whether `c` is such a column, which has painted.
+    noinline fn lateColumns(planner: *Planner, c: u32, alpha: f32) Allocator.Error!bool {
+        const tables = planner.tape.layout_scratch.?.tables.?;
+        if (tables.isLateColumn(c)) return true;
+        const table = tables.columnsBefore(c) orelse return false;
+        for (table.column_groups.items) |group| {
+            if (!planner.isSkipped(group.node)) try planner.own(group.node, alpha);
+        }
+        var last: u32 = none;
+        for (table.columns.items) |column| {
+            // A column that spans several stands here once for each.
+            if (column.node == none or column.node == last) continue;
+            last = column.node;
+            if (!planner.isSkipped(last)) try planner.own(last, alpha);
+        }
+        return false;
     }
 
     /// Sets aside the floats among the runs of paragraph `n`.
@@ -3308,6 +3331,13 @@ fn cutCells(tape: *const Tape) []const u32 {
     return if (scratch.tables) |tables| tables.cut.items else &.{};
 }
 
+/// Whether a table of `tape` has columns that paint and come after its cells,
+/// by its last paint.
+fn hasLateColumns(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return if (scratch.tables) |tables| tables.late.items.len != 0 else false;
+}
+
 /// Whether `plan` may write a step of kind `cell` or `borders` for `tape`, by
 /// its last paint.
 pub fn hasTableSteps(tape: *const Tape) bool {
@@ -3318,7 +3348,8 @@ pub fn hasTableSteps(tape: *const Tape) bool {
 
 /// Whether paint takes the elements in flow of `tape` in the layers of CSS
 /// 2.2 Appendix E, by `plan`: as `isLayeredInFlow` says, or a block reaches
-/// over the collapsed borders around it, or a cell cuts what it holds.
+/// over the collapsed borders around it, a cell cuts what it holds, or a
+/// column comes after the cells it lies under.
 pub fn isLayered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.has_tables and isTableLayered(scratch)) return true;
@@ -3341,7 +3372,7 @@ pub fn isLayeredInFlow(tape: *const Tape) bool {
 /// layers.
 noinline fn isTableLayered(scratch: *const Tape.LayoutScratch) bool {
     const tables = scratch.tables orelse return false;
-    return tables.has_covered_borders or tables.cut.items.len != 0;
+    return tables.has_covered_borders or tables.cut.items.len != 0 or tables.late.items.len != 0;
 }
 
 fn hasFloat(tape: *const Tape) bool {
