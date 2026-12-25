@@ -319,10 +319,11 @@ pub fn readStyle(r: *Reader) ?Slant {
 }
 
 /// Reads the descriptor `font-style` of `@font-face` (css-fonts-4
-/// §4.6): `normal`, `italic`, or `oblique` with the one or two angles of
+/// §4.6): `auto`, `normal`, `italic`, or `oblique` with the one or two angles of
 /// the range it serves, 14deg when it names none. Null for a value that
 /// does not read, or an angle past 90deg either way.
 pub fn readFaceStyle(r: *Reader) ?text.FaceRule.Style {
+    if (r.isKeyword("auto")) return if (r.isEnd()) .auto else null;
     if (r.isKeyword("normal")) return if (r.isEnd()) .normal else null;
     if (r.isKeyword("italic")) return if (r.isEnd()) .italic else null;
     if (!r.isKeyword("oblique")) return null;
@@ -462,7 +463,7 @@ pub const Kept = struct {
     fn add(kept: ?Kept, entry: text.FeatureList.Entry) Allocator.Error!void {
         const into = kept orelse return;
         const copy: text.FeatureList.Entry = switch (entry) {
-            .setting => entry,
+            .setting, .variation => entry,
             .alternate => |alternate| .{ .alternate = .{ .kind = alternate.kind, .name = try decodeName(into.arena, alternate.name) } },
         };
         try into.entries.append(into.arena, copy);
@@ -502,11 +503,7 @@ pub fn readSettingsKept(kept: ?Kept, r: *Reader) Allocator.Error!?Settings {
     if (r.isKeyword("normal")) return .none;
     var builder: text.FeatureList.Builder = .{};
     while (true) {
-        const token = r.next() orelse return null;
-        if (token.tag != .string) return null;
-        const tag = unquoted(r.textOf(token)) orelse return null;
-        if (tag.len != 4) return null;
-        for (tag) |byte| if (byte < 0x20 or byte > 0x7e) return null;
+        const tag = readTag(r) orelse return null;
         var value: u32 = 1;
         if (r.isKeyword("on")) {
             value = 1;
@@ -517,10 +514,56 @@ pub fn readSettingsKept(kept: ?Kept, r: *Reader) Allocator.Error!?Settings {
             if (read < 0 or read != @floor(read)) return null;
             value = std.math.lossyCast(u32, read);
         };
-        const entry: text.FeatureList.Entry = .{ .setting = .{ .tag = tag[0..4].*, .value = value } };
+        const entry: text.FeatureList.Entry = .{ .setting = .{ .tag = tag, .value = value } };
         builder.add(entry);
         try Kept.add(kept, entry);
         if (r.isEnd()) return builder.final();
+        if (!r.isAtComma()) return null;
+        r.index += 1;
+    }
+}
+
+/// An `<opentype-tag>` (css-fonts-4 §7.1): a string of four characters from
+/// U+20 to U+7E.
+fn readTag(r: *Reader) ?[4]u8 {
+    const token = r.next() orelse return null;
+    if (token.tag != .string) return null;
+    const tag = unquoted(r.textOf(token)) orelse return null;
+    if (tag.len != 4) return null;
+    for (tag) |byte| if (byte < 0x20 or byte > 0x7e) return null;
+    return tag[0..4].*;
+}
+
+/// What `font-variation-settings` (css-fonts-4 §8.2) sets: axes of a
+/// variable font and their values, by the hash of the list, as `Settings`
+/// names features.
+pub const Variations = struct {
+    list: text.FeatureList = .none,
+
+    pub const normal: Variations = .{};
+};
+
+/// Reads `normal` or a list of axes, each a quoted tag of four characters
+/// and a number. Keeps no entry, so it allocates nothing.
+pub fn readVariations(r: *Reader) ?Variations {
+    return readVariationsKept(null, r) catch |err| switch (err) {
+        // With nowhere to keep them nothing is allocated.
+        error.OutOfMemory => unreachable,
+    };
+}
+
+/// Reads a list of axes as `readVariations` does, and keeps each entry
+/// where `kept` says.
+pub fn readVariationsKept(kept: ?Kept, r: *Reader) Allocator.Error!?Variations {
+    if (r.isKeyword("normal")) return .normal;
+    var builder: text.FeatureList.Builder = .{};
+    while (true) {
+        const tag = readTag(r) orelse return null;
+        const value = r.number() orelse return null;
+        const entry: text.FeatureList.Entry = .{ .variation = .{ .tag = tag, .value = @floatCast(value) } };
+        builder.add(entry);
+        try Kept.add(kept, entry);
+        if (r.isEnd()) return .{ .list = builder.final() };
         if (!r.isAtComma()) return null;
         r.index += 1;
     }
@@ -926,9 +969,9 @@ pub const Found = struct {
 
 /// Finds in `sheet` each list that a `font-family` or `font` declaration
 /// names, once for each family, each face of an `@font-face` rule whose family and
-/// sources read, in order, each list of features that
-/// `font-feature-settings`, `font-variant-alternates` or `font-variant`
-/// names, once for each list, and each name of an `@font-feature-values`
+/// sources read, in order, each list of features or axes that
+/// `font-feature-settings`, `font-variation-settings`,
+/// `font-variant-alternates` or `font-variant` names, once for each list, and each name of an `@font-feature-values`
 /// rule for each family it names. A list of one generic family needs no
 /// telling, and neither does an empty list of features. A list of families
 /// that a `var()` gives is found as `findSubstituted` says.
@@ -1052,12 +1095,14 @@ fn findSubstitutedIn(sheet: *const Sheet, declaration: Sheet.Declaration, custom
 
 /// Adds to `lists` the list of features a declaration of `property` with
 /// `value` names, unless it holds it already: the settings of
-/// `font-feature-settings`, or the functions of the alternates of
-/// `font-variant-alternates` or `font-variant`.
+/// `font-feature-settings` or `font-variation-settings`, or the functions of
+/// the alternates of `font-variant-alternates` or `font-variant`.
 fn findFeatures(arena: Allocator, property: []const u8, value: Reader, lists: *std.ArrayList(Found.Listed)) Allocator.Error!void {
-    const Kind = enum { settings, alternates, variant };
+    const Kind = enum { settings, variations, alternates, variant };
     const kind: Kind = if (tokenizer.eqlKeyword(property, "font-feature-settings"))
         .settings
+    else if (tokenizer.eqlKeyword(property, "font-variation-settings"))
+        .variations
     else if (tokenizer.eqlKeyword(property, "font-variant-alternates"))
         .alternates
     else if (tokenizer.eqlKeyword(property, "font-variant"))
@@ -1072,6 +1117,7 @@ fn findFeatures(arena: Allocator, property: []const u8, value: Reader, lists: *s
         var r = value;
         const list: text.FeatureList = switch (kind) {
             .settings => try readSettingsKept(kept, &r) orelse return,
+            .variations => (try readVariationsKept(kept, &r) orelse return).list,
             .alternates => (try readAlternatesKept(kept, &r) orelse return).list,
             .variant => (try readVariantsKept(kept, &r) orelse return).alternates.list,
         };
@@ -1175,6 +1221,10 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, lists: *std.A
         } else if (tokenizer.eqlKeyword(name, "src")) {
             face.sources = try readSources(arena, &r) orelse continue;
         } else if (tokenizer.eqlKeyword(name, "font-weight")) {
+            if (r.isKeyword("auto")) {
+                if (r.isEnd()) face.weight = null;
+                continue;
+            }
             const low = readWeight(&r) orelse continue;
             const high = if (r.isEnd()) low else readWeight(&r) orelse continue;
             if (low != .weight or high != .weight or !r.isEnd()) continue;
@@ -1184,6 +1234,10 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, lists: *std.A
         } else if (tokenizer.eqlKeyword(name, "font-style")) {
             face.style = readFaceStyle(&r) orelse continue;
         } else if (tokenizer.eqlKeyword(name, "font-stretch") or tokenizer.eqlKeyword(name, "font-width")) {
+            if (r.isKeyword("auto")) {
+                if (r.isEnd()) face.stretch = null;
+                continue;
+            }
             const low = readStretch(&r) orelse continue;
             const high = if (r.isEnd()) low else readStretch(&r) orelse continue;
             face.stretch = .{ low, high };
@@ -1193,6 +1247,11 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, lists: *std.A
             // The descriptor reads as the property does (§4.8), and its
             // list goes to the stack with those the properties name.
             face.features = try findSettings(arena, r, lists) orelse continue;
+        } else if (tokenizer.eqlKeyword(name, "font-variation-settings")) {
+            var probe = r;
+            const variations = readVariations(&probe) orelse continue;
+            try findFeatures(arena, name, r, lists);
+            face.variations = variations.list;
         }
     }
     if (!has_family or face.sources.len == 0) return null;
@@ -1417,6 +1476,17 @@ test "the variants and the settings of a font read into their features" {
     try testing.expectEqual(text.FeatureList.none, readSettings(&r).?);
     r = readerOf("\"lig\" on", &tokens);
     try testing.expectEqual(null, readSettings(&r));
+    r = readerOf("\"wght\" 350.5, \"slnt\" -10", &tokens);
+    try testing.expectEqual(text.FeatureList.of(&.{
+        .{ .variation = .{ .tag = "wght".*, .value = 350.5 } },
+        .{ .variation = .{ .tag = "slnt".*, .value = -10 } },
+    }), readVariations(&r).?.list);
+    r = readerOf("normal", &tokens);
+    try testing.expectEqual(Variations.normal, readVariations(&r).?);
+    for ([_][:0]const u8{ "\"wght\"", "\"wght\" on", "wght 400", "\"weight\" 400", "\"wght\" 400," }) |invalid| {
+        r = readerOf(invalid, &tokens);
+        try testing.expectEqual(null, readVariations(&r));
+    }
     r = readerOf("small-caps no-common-ligatures tabular-nums super", &tokens);
     try testing.expectEqual(Variants{ .caps = .small_caps, .ligatures = .{ .common = .off }, .numeric = .{ .spacing = .tabular }, .position = .super }, readVariants(&r).?);
     r = readerOf("weight style", &tokens);
@@ -1558,6 +1628,37 @@ test "find reads the font-feature-settings of a face, and tells where the face s
     const group = sheet.rules[1];
     try testing.expectEqual(Sheet.AtRule.supports, group.at);
     for (found.places.items[1..]) |place| try testing.expect(place > 1 and place < group.end);
+}
+
+test "a face says which of its weight, style and width it leaves to the font, and which axes it sets" {
+    var sheet: Sheet = try .parse(testing.allocator,
+        \\@font-face { font-family: Left; src: url(a.ttf) }
+        \\@font-face { font-family: Auto; src: url(a.ttf); font-weight: 700; font-weight: auto; font-style: italic; font-style: auto; font-width: condensed; font-width: auto }
+        \\@font-face { font-family: Said; src: url(a.ttf); font-weight: 400; font-style: normal; font-width: normal; font-variation-settings: "wght" 300 }
+        \\@font-face { font-family: Unread; src: url(a.ttf); font-weight: auto 400; font-style: auto 10deg; font-width: auto 100%; font-variation-settings: wght 300 }
+        \\.a { font-variation-settings: "wght" 300 }
+        \\.b { font-variation-settings: "GRAD" 88, "slnt" -5 }
+    , null);
+    defer sheet.deinit(testing.allocator);
+    var found: Found = .init(testing.allocator);
+    defer found.deinit();
+    try find(&sheet, &found);
+    const rules = found.rules.items;
+    try testing.expectEqual(4, rules.len);
+    for ([_]usize{ 0, 1, 3 }) |at| {
+        try testing.expectEqual(null, rules[at].weight);
+        try testing.expectEqual(text.FaceRule.Style.auto, rules[at].style);
+        try testing.expectEqual(null, rules[at].stretch);
+        try testing.expectEqual(text.FeatureList.none, rules[at].variations);
+    }
+    try testing.expectEqual([2]text.Font.Weight{ .regular, .regular }, rules[2].weight.?);
+    try testing.expectEqual(text.FaceRule.Style.normal, rules[2].style);
+    try testing.expectEqual([2]text.Stretch{ .normal, .normal }, rules[2].stretch.?);
+    // The rule and the property name one list, which is told once.
+    try testing.expectEqual(2, found.feature_lists.items.len);
+    try testing.expectEqual(rules[2].variations, found.feature_lists.items[0].list);
+    try testing.expectEqual(text.Variation{ .tag = "wght".*, .value = 300 }, found.feature_lists.items[0].entries[0].variation);
+    try testing.expectEqual(text.Variation{ .tag = "slnt".*, .value = -5 }, found.feature_lists.items[1].entries[1].variation);
 }
 
 test "an escape in the name of an alternate stands for its character, in a declaration and in @font-feature-values" {

@@ -85,6 +85,8 @@ later: std.ArrayList(FontId) = .empty,
 members: std.ArrayList(Member) = .empty,
 /// The features a run is shaped with, as `collectFeatures` lists them.
 features: std.ArrayList(harfbuzz.Feature) = .empty,
+/// The axes a face is opened with, as `collectVariations` lists them.
+variations: std.ArrayList(harfbuzz.Font.Variation) = .empty,
 /// A copy of a line whose letters the stack makes up as small capitals,
 /// with those letters uppercase, and the stretches of the line it makes up
 /// or not, as `shapeCaps` finds them.
@@ -150,9 +152,7 @@ const inter = struct {
     /// The names of the two files, which a sheet's `src: url()` gives.
     const upright_name = "InterVariable.ttf";
     const italic_name = "InterVariable-Italic.ttf";
-    /// The axis of both files that a weight is a setting of, and the
-    /// weights it spans.
-    const weight_axis = "wght".*;
+    /// The weights that the axis `wght` of both files spans.
     const weights: [2]f32 = .{ 100, 900 };
 };
 
@@ -194,10 +194,11 @@ const VariantKey = struct {
     stretch: text.Stretch,
     oblique: i8,
     synthesis: u8,
+    variations: text.FeatureList,
     forms: ?text.Language.Han,
 
     fn of(font: text.Font, variant: *const text.Variant) VariantKey {
-        return .{ .font = font, .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = @bitCast(variant.synthesis), .forms = variant.language.han() };
+        return .{ .font = font, .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = @bitCast(variant.synthesis), .variations = variant.variations, .forms = variant.language.han() };
     }
 };
 
@@ -206,13 +207,15 @@ const Choice = struct {
     stretch: text.Stretch = .normal,
     oblique: i8 = 0,
     synthesis: text.Synthesis = .{},
+    /// The axes that `font-variation-settings` sets, or none.
+    variations: text.FeatureList = .none,
     /// The forms of Han the text's language asks for, which the installed fonts
     /// are sorted for, so that a generic family suits the language (css-fonts-4
     /// §2.1.3). `matchVariant` then finds only faces that draw the text's Han.
     forms: ?text.Language.Han = null,
 
     fn of(variant: *const text.Variant) Choice {
-        return .{ .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = variant.synthesis, .forms = variant.language.han() };
+        return .{ .stretch = variant.stretch, .oblique = variant.oblique, .synthesis = variant.synthesis, .variations = variant.variations, .forms = variant.language.han() };
     }
 };
 
@@ -226,6 +229,7 @@ const LanguagePreference = struct {
 const BundledKey = struct {
     italic: bool,
     weight: text.Font.Weight,
+    variations: text.FeatureList,
 };
 
 /// Every installed font, in the order Fontconfig prefers for one request.
@@ -281,12 +285,8 @@ const Face = struct {
     /// Whether `raster` renders with stem darkening off, which a stack
     /// that darkens turns off from `undarkened_size` on.
     is_undarkened: bool = false,
-    made: Made = .{},
-    /// The settings of the `wght` and `wdth` axes of a variable font that
-    /// the face is, or 0 for an axis it leaves at its default, which tell
-    /// two faces of one file apart.
-    weight: f32 = 0,
-    width: f32 = 0,
+    /// What the face was opened as, which tells two faces of one file apart.
+    settings: Settings = .{},
     /// The face whose handles this one shares and whose id its glyphs
     /// carry, for the face of a family list, which is its first family's
     /// face with the faces of the later ones. Null for a face of its own.
@@ -448,6 +448,8 @@ const Rule = struct {
     ranges: []const Range,
     /// The features of its descriptor `font-feature-settings`, or none.
     features: text.FeatureList = .none,
+    /// The axes of its descriptor `font-variation-settings`, or none.
+    variations: text.FeatureList = .none,
     /// Whether a font may match it. A rule that `withdrawFaceRule` took
     /// back stays in its place, so that the faces it opened and the lists
     /// that name it by its place stay good, and offers nothing.
@@ -456,7 +458,7 @@ const Rule = struct {
     /// Whether the rule is what `rule` asks for, with `serves` and `ranges`
     /// as `addFaceRule` makes them of it.
     fn isSame(held: Rule, rule: text.FaceRule, serves: select.Face, ranges: []const Range) bool {
-        if (held.features != rule.features or !std.meta.eql(held.serves, serves) or !std.ascii.eqlIgnoreCase(held.family, rule.family)) return false;
+        if (held.features != rule.features or held.variations != rule.variations or !std.meta.eql(held.serves, serves) or !std.ascii.eqlIgnoreCase(held.family, rule.family)) return false;
         if (held.sources.len != rule.sources.len or !std.mem.eql(u8, std.mem.sliceAsBytes(held.ranges), std.mem.sliceAsBytes(ranges))) return false;
         for (held.sources, rule.sources) |a, b| {
             if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
@@ -661,6 +663,7 @@ pub fn deinit(stack: *Text) void {
     stack.later.deinit(gpa);
     stack.members.deinit(gpa);
     stack.features.deinit(gpa);
+    stack.variations.deinit(gpa);
     stack.cased.deinit(gpa);
     stack.segments.deinit(gpa);
     var lists = stack.feature_lists.valueIterator();
@@ -785,6 +788,7 @@ fn unwrap(stack: *Text, bytes: []const u8) Allocator.Error!?[]u8 {
 /// What a face serves by its own account: its weight and width, or their
 /// ranges, and its style. A face oblique by its OS/2 table, or slanted and not
 /// italic, is oblique at its slant, 14deg where it gives none, as WebKit does.
+/// An upright one with an axis for its slant serves any slant the axis has.
 fn servesOf(font: harfbuzz.Font, bytes: []const u8, index: u32) select.Face {
     // HarfBuzz gives the slant counterclockwise, and CSS clockwise.
     const slant = -font.style("slnt".*);
@@ -795,6 +799,8 @@ fn servesOf(font: harfbuzz.Font, bytes: []const u8, index: u32) select.Face {
         serves.style = .{ .oblique = .{ angle, angle } };
     } else if (is_italic) {
         serves.style = .italic;
+    } else {
+        serves.auto.style = font.axis("slnt".*) != null or font.axis("ital".*) != null;
     }
     const weight = font.style("wght".*);
     serves.weight = if (font.axis("wght".*)) |axis| .{ axis.min, axis.max } else .{ weight, weight };
@@ -843,7 +849,7 @@ pub fn addFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool {
         };
         made += 1;
     }
-    stack.rules.appendAssumeCapacity(.{ .family = family, .sources = sources, .serves = serves, .ranges = ranges, .features = rule.features });
+    stack.rules.appendAssumeCapacity(.{ .family = family, .sources = sources, .serves = serves, .ranges = ranges, .features = rule.features, .variations = rule.variations });
     stack.forgetMatches();
     return true;
 }
@@ -869,14 +875,17 @@ pub fn withdrawFaceRule(stack: *Text, rule: text.FaceRule) Allocator.Error!bool 
 
 /// What a rule's descriptors say its face serves.
 fn servesOfRule(rule: text.FaceRule) select.Face {
+    const weight = rule.weight orelse [2]text.Font.Weight{ .regular, .regular };
+    const stretch = rule.stretch orelse [2]text.Stretch{ .normal, .normal };
     return .{
-        .weight = .{ rule.weight[0].number(), rule.weight[1].number() },
+        .weight = .{ weight[0].number(), weight[1].number() },
         .style = switch (rule.style) {
-            .normal => .normal,
+            .auto, .normal => .normal,
             .italic => .italic,
             .oblique => |range| .{ .oblique = .{ @floatFromInt(range[0]), @floatFromInt(range[1]) } },
         },
-        .stretch = .{ rule.stretch[0].percent(), rule.stretch[1].percent() },
+        .stretch = .{ stretch[0].percent(), stretch[1].percent() },
+        .auto = .{ .weight = rule.weight == null, .style = rule.style == .auto, .stretch = rule.stretch == null },
     };
 }
 
@@ -896,7 +905,7 @@ pub fn addFeatures(stack: *Text, list: text.FeatureList, entries: []const text.F
     }
     for (entries, kept) |entry, *copy| {
         copy.* = switch (entry) {
-            .setting => entry,
+            .setting, .variation => entry,
             .alternate => |alternate| .{ .alternate = .{ .kind = alternate.kind, .name = try gpa.dupe(u8, alternate.name) } },
         };
         made += 1;
@@ -907,7 +916,7 @@ pub fn addFeatures(stack: *Text, list: text.FeatureList, entries: []const text.F
 
 fn freeFeatureName(gpa: Allocator, entry: text.FeatureList.Entry) void {
     switch (entry) {
-        .setting => {},
+        .setting, .variation => {},
         .alternate => |alternate| gpa.free(alternate.name),
     }
 }
@@ -1167,7 +1176,7 @@ fn memberFace(stack: *Text, member: *Member, font: text.Font, choice: Choice) Al
     }
     const rule = stack.rules.items[member.rule.?];
     for (rule.sources) |source| {
-        const opened = try stack.loadSource(source, font, choice, rule.serves) orelse continue;
+        const opened = try stack.loadSource(source, font, choice, &rule) orelse continue;
         const id = try stack.servedFace(opened, rule);
         member.slot = .{ .loaded = id };
         return id;
@@ -1226,7 +1235,7 @@ fn entriesOf(stack: *const Text, family: text.Family, one: *[1]Entry) []const En
 fn matchEntry(stack: *Text, entry: Entry, font: text.Font, choice: Choice) MatchError!?FontId {
     switch (entry) {
         .generic => |generic| {
-            const config = stack.config orelse return try stack.bundledFace(font, null);
+            const config = stack.config orelse return try stack.bundledFace(font, choice, null);
             const name: [:0]const u8 = switch (generic) {
                 .serif => "serif",
                 .mono => "monospace",
@@ -1240,9 +1249,9 @@ fn matchEntry(stack: *Text, entry: Entry, font: text.Font, choice: Choice) Match
             if (std.ascii.eqlIgnoreCase(name, "Inter")) {
                 // Inter is the same everywhere, so an installed copy never stands in for
                 // the bundled one. The installed fonts still serve what Inter lacks.
-                const config = stack.config orelse return try stack.bundledFace(font, null);
+                const config = stack.config orelse return try stack.bundledFace(font, choice, null);
                 const preference = try stack.sort(config, "Inter", font, choice);
-                return try stack.bundledFace(font, preference);
+                return try stack.bundledFace(font, choice, preference);
             }
             const config = stack.config orelse return null;
             return try stack.matchInstalled(config, name, font, choice, .exact);
@@ -1299,7 +1308,7 @@ fn matchInstalled(stack: *Text, config: fontconfig.Config, name: [:0]const u8, f
         stack.dropLast(preference);
         return null;
     }
-    return try stack.bundledFace(font, preference);
+    return try stack.bundledFace(font, choice, preference);
 }
 
 /// The family whose faces may serve a request of `name`, with `set` in
@@ -1349,7 +1358,7 @@ fn sortFor(stack: *Text, config: fontconfig.Config, name: [:0]const u8, font: te
         .family = name,
         .weight = .ofCss(font.weight.number()),
         .slant = if (!font.italic) .roman else if (choice.oblique != 0) .oblique else .italic,
-        .width = @backingInt(choice.stretch),
+        .width = @intFromFloat(@round(choice.stretch.percent())),
         .language = fontconfigLanguage(language, &buffer),
     });
     errdefer set.deinit();
@@ -1462,13 +1471,14 @@ fn preferenceFor(stack: *Text, preference: u32, language: text.Language) Allocat
 /// Returns the face of Inter at the weight and slant of `font`, loading it on
 /// first use with `preference` to fall back on. An oblique takes the italic
 /// file (css-fonts-4 §5.2).
-fn bundledFace(stack: *Text, font: text.Font, preference: ?u32) MatchError!FontId {
-    const key: BundledKey = .{ .italic = font.italic, .weight = font.weight };
+fn bundledFace(stack: *Text, font: text.Font, choice: Choice, preference: ?u32) MatchError!FontId {
+    const key: BundledKey = .{ .italic = font.italic, .weight = font.weight, .variations = choice.variations };
     if (stack.bundled.get(key)) |id| return id;
     try stack.bundled.ensureUnusedCapacity(stack.gpa, 1);
     const file = if (font.italic) inter.italic else inter.upright;
     const id = stack.open(.{ .bundled = font.italic }, file, 0, null, preference, .{
         .weight = std.math.clamp(font.weight.number(), inter.weights[0], inter.weights[1]),
+        .variations = choice.variations,
     }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.Unusable => error.FontNotFound,
@@ -1489,9 +1499,32 @@ fn nameFace(stack: *Text, id: FontId, family: []const u8) void {
 /// What a face is opened as: the settings of its axes, and what the stack
 /// makes up for it.
 const Settings = struct {
+    /// The settings of the `wght` and `wdth` axes, or 0 for an axis the font
+    /// lacks or that stays at its default.
     weight: f32 = 0,
     width: f32 = 0,
+    /// The settings of the `slnt` and `ital` axes, or null for an axis the
+    /// font lacks.
+    slant: ?f32 = null,
+    italic: ?f32 = null,
+    /// The axes that the descriptor and the property
+    /// `font-variation-settings` set over these, each none for a font that
+    /// has no axis of the list.
+    ruled: text.FeatureList = .none,
+    variations: text.FeatureList = .none,
     made: Made = .{},
+};
+
+/// The axes of a font that CSS sets by name, each null in a font without it.
+const Axes = struct {
+    weight: ?harfbuzz.Font.Axis = null,
+    width: ?harfbuzz.Font.Axis = null,
+    slant: ?harfbuzz.Font.Axis = null,
+    italic: ?harfbuzz.Font.Axis = null,
+
+    fn of(font: harfbuzz.Font) Axes {
+        return .{ .weight = font.axis("wght".*), .width = font.axis("wdth".*), .slant = font.axis("slnt".*), .italic = font.axis("ital".*) };
+    }
 };
 
 /// Opens face `index` of the font in `bytes`, whose source is `source`,
@@ -1500,7 +1533,7 @@ const Settings = struct {
 /// counted from zero.
 fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instance: ?u32, preference: ?u32, settings: Settings) (Allocator.Error || error{Unusable})!FontId {
     for (stack.faces.items, 0..) |face, id| {
-        if (face.owner == null and face.source.eql(source) and face.weight == settings.weight and face.width == settings.width and std.meta.eql(face.made, settings.made)) return @fromBackingInt(@intCast(id));
+        if (face.owner == null and face.source.eql(source) and std.meta.eql(face.settings, settings)) return @fromBackingInt(@intCast(id));
     }
     const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return error.Unusable;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
@@ -1533,21 +1566,10 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
 
     // The two libraries must agree on each axis, or glyphs would be drawn
     // narrower than they are spaced.
-    var variations: [2]harfbuzz.Font.Variation = undefined;
-    var count: usize = 0;
-    if (settings.weight != 0) {
-        variations[count] = .{ .tag = "wght".*, .value = settings.weight };
-        count += 1;
-    }
-    if (settings.width != 0) {
-        variations[count] = .{ .tag = "wdth".*, .value = settings.width };
-        count += 1;
-    }
-    if (count != 0) {
-        font.setVariations(variations[0..count]);
-        var raster_variations: [2]freetype.Face.Variation = undefined;
-        for (variations[0..count], raster_variations[0..count]) |variation, *setting| setting.* = .{ .tag = variation.tag, .value = variation.value };
-        raster.setVariations(raster_variations[0..count]) catch |err| switch (err) {
+    try stack.collectVariations(settings);
+    if (stack.variations.items.len != 0) {
+        font.setVariations(stack.variations.items);
+        raster.setVariations(stack.variations.items) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.AxisNotFound => return error.Unusable,
         };
@@ -1559,35 +1581,97 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
         .font = font,
         .raster = raster,
         .preference = preference,
-        .made = settings.made,
-        .weight = settings.weight,
-        .width = settings.width,
+        .settings = settings,
         .has_han = font.glyph(first_han) != null,
     });
     return @fromBackingInt(id);
 }
 
-/// What the stack opens a face that serves `serves` with, for `font` and
-/// `choice`: the setting of each axis of `font_axes` nearest the request
-/// within what the face serves, and a bold or a slant where the face lacks
-/// what is asked for and the request lets them be made up.
-fn settingsFor(font: text.Font, choice: Choice, serves: select.Face, weight_axis: ?harfbuzz.Font.Axis, width_axis: ?harfbuzz.Font.Axis) Settings {
-    var settings: Settings = .{};
-    var heaviest = serves.weight[1];
-    if (weight_axis) |axis| {
-        const low = @max(axis.min, serves.weight[0]);
-        const high = @min(axis.max, serves.weight[1]);
-        settings.weight = std.math.clamp(font.weight.number(), low, @max(low, high));
-        heaviest = @max(low, high);
+/// Puts into `stack.variations` the axes that a face of `settings` sets, in
+/// the order of css-fonts-4 §7.2, where a later one of the same axis wins:
+/// the weight, width and style, then the descriptor
+/// `font-variation-settings`, then the property.
+fn collectVariations(stack: *Text, settings: Settings) Allocator.Error!void {
+    const gpa = stack.gpa;
+    const variations = &stack.variations;
+    variations.clearRetainingCapacity();
+    if (settings.weight != 0) try variations.append(gpa, .of("wght".*, settings.weight));
+    if (settings.width != 0) try variations.append(gpa, .of("wdth".*, settings.width));
+    if (settings.slant) |slant| try variations.append(gpa, .of("slnt".*, slant));
+    if (settings.italic) |italic| try variations.append(gpa, .of("ital".*, italic));
+    for ([_]text.FeatureList{ settings.ruled, settings.variations }) |list| {
+        for (stack.feature_lists.get(list) orelse &.{}) |entry| switch (entry) {
+            .variation => |variation| try variations.append(gpa, .of(variation.tag, variation.value)),
+            .setting, .alternate => {},
+        };
     }
-    if (width_axis) |axis| {
-        const low = @max(axis.min, serves.stretch[0]);
-        const high = @min(axis.max, serves.stretch[1]);
-        if (choice.stretch != .normal or axis.default != 100) settings.width = std.math.clamp(choice.stretch.percent(), low, @max(low, high));
-    }
-    if (font.weight.isBold() and !choice.synthesis.no_weight and heaviest < text.Font.Weight.semibold.number()) settings.made.bold = true;
-    if (font.italic and !choice.synthesis.no_style and !serves.style.isSlanted()) settings.made.slant = made_slant;
+}
+
+/// `list` when `font` has an axis that it sets, else none, so that a font
+/// that no setting moves is opened once.
+fn variationsIn(stack: *const Text, list: text.FeatureList, font: harfbuzz.Font) text.FeatureList {
+    for (stack.feature_lists.get(list) orelse &.{}) |entry| switch (entry) {
+        .variation => |variation| if (font.axis(variation.tag) != null) return list,
+        .setting, .alternate => {},
+    };
+    return .none;
+}
+
+/// What the stack opens `font` with, a font read to look at its axes, for a
+/// request of `asked` and `choice`: what `settingsFor` gives, and the axes
+/// that `ruled`, the descriptor of its rule, and the property set.
+fn settingsOf(stack: *const Text, font: harfbuzz.Font, asked: text.Font, choice: Choice, serves: select.Face, ruled: text.FeatureList) Settings {
+    var settings = settingsFor(asked, choice, serves, .of(font));
+    settings.ruled = stack.variationsIn(ruled, font);
+    settings.variations = stack.variationsIn(choice.variations, font);
     return settings;
+}
+
+/// What the stack opens a face that serves `serves` with, for `font` and
+/// `choice`: the setting of each of `axes` nearest the request within what
+/// the face serves, and a bold or a slant where the face lacks what is asked
+/// for and the request lets them be made up. An axis that a rule leaves to
+/// the font by `auto` takes any value it has, and then nothing is made up.
+fn settingsFor(font: text.Font, choice: Choice, serves: select.Face, axes: Axes) Settings {
+    var settings: Settings = .{};
+    var is_bold_served = serves.weight[1] >= text.Font.Weight.semibold.number();
+    if (axes.weight) |axis| {
+        const range = if (serves.auto.weight) [2]f32{ axis.min, axis.max } else within(axis, serves.weight);
+        settings.weight = std.math.clamp(font.weight.number(), range[0], range[1]);
+        is_bold_served = serves.auto.weight or range[1] >= text.Font.Weight.semibold.number();
+    }
+    if (axes.width) |axis| {
+        const range = if (serves.auto.stretch) [2]f32{ axis.min, axis.max } else within(axis, serves.stretch);
+        if (choice.stretch != .normal or axis.default != 100) settings.width = std.math.clamp(choice.stretch.percent(), range[0], range[1]);
+    }
+    const has_slant = axes.slant != null or axes.italic != null;
+    if (has_slant) setSlant(&settings, font, choice, serves, axes);
+    if (font.weight.isBold() and !choice.synthesis.no_weight and !is_bold_served) settings.made.bold = true;
+    if (font.italic and !choice.synthesis.no_style and !serves.style.isSlanted() and !(serves.auto.style and has_slant)) settings.made.slant = made_slant;
+    return settings;
+}
+
+/// Sets the `slnt` and `ital` axes that `axes` has for the style that `font`
+/// and `choice` ask for, within what the face serves. An italic is `ital` at
+/// 1, or an oblique of `default_oblique` in a font with `slnt` alone.
+fn setSlant(settings: *Settings, font: text.Font, choice: Choice, serves: select.Face, axes: Axes) void {
+    const is_italic = if (serves.style == .italic) true else font.italic and choice.oblique == 0;
+    if (axes.italic) |axis| settings.italic = std.math.clamp(@as(f32, if (is_italic) 1 else 0), axis.min, axis.max);
+    const axis = axes.slant orelse return;
+    var angle: f32 = 0;
+    if (is_italic) {
+        if (axes.italic == null) angle = default_oblique;
+    } else if (font.italic) angle = @floatFromInt(choice.oblique);
+    if (serves.style == .oblique and !serves.auto.style) angle = std.math.clamp(angle, serves.style.oblique[0], serves.style.oblique[1]);
+    // CSS turns clockwise, and the axis counterclockwise.
+    settings.slant = std.math.clamp(-angle, axis.min, axis.max);
+}
+
+/// The part of `axis` that `served` leaves, or the end of the axis nearest
+/// to it where they do not meet.
+fn within(axis: harfbuzz.Font.Axis, served: [2]f32) [2]f32 {
+    const low = @max(axis.min, served[0]);
+    return .{ low, @max(low, @min(axis.max, served[1])) };
 }
 
 /// Returns the face of one font of a preference, loading it on first use,
@@ -1625,19 +1709,18 @@ fn load(stack: *Text, pattern: fontconfig.Pattern, preference: u32, font: text.F
     // its default and is set on its axes.
     const instance = index >> 16;
     const serves = servesOfPattern(pattern);
-    var settings: Settings = .{};
-    if (pattern.isVariable()) {
-        index &= 0xffff;
+    if (pattern.isVariable()) index &= 0xffff;
+    var settings = settingsFor(font, choice, serves, .{});
+    if (pattern.isVariable() or choice.variations != .none) {
         var blob = harfbuzz.Blob.openFile(path) catch return error.Unusable;
         defer blob.close();
-        var probe = harfbuzz.Font.init(blob, index, null) catch |err| switch (err) {
+        var probe = harfbuzz.Font.init(blob, index & 0xffff, null) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.UnsupportedFont => return error.Unusable,
         };
         defer probe.deinit();
-        settings = settingsFor(font, choice, serves, probe.axis("wght".*), probe.axis("wdth".*));
-    } else {
-        settings = settingsFor(font, choice, serves, null, null);
+        if (pattern.isVariable()) settings = settingsFor(font, choice, serves, .of(probe));
+        settings.variations = stack.variationsIn(choice.variations, probe);
     }
     return stack.open(.{ .file = .{ .path = path, .index = index } }, &.{}, index, if (instance == 0) null else instance - 1, preference, settings);
 }
@@ -1654,6 +1737,7 @@ fn servesOfPattern(pattern: fontconfig.Pattern) select.Face {
     if (pattern.isVariable()) {
         serves.weight = .{ 1, 1000 };
         serves.stretch = .{ 50, 200 };
+        serves.auto.style = serves.style == .oblique;
     } else {
         const weight = pattern.weight().css();
         serves.weight = .{ weight, weight };
@@ -1686,7 +1770,7 @@ fn matchRule(stack: *Text, name: []const u8, font: text.Font, choice: Choice) Ma
     const chosen = select.best(stack.candidates.items, requestOf(font, choice)) orelse return null;
     const rule = stack.rules.items[stack.places.items[chosen][0]];
     for (rule.sources) |source| {
-        const opened = try stack.loadSource(source, font, choice, rule.serves) orelse continue;
+        const opened = try stack.loadSource(source, font, choice, &rule) orelse continue;
         return try stack.servedFace(opened, rule);
     }
     log.debug("no source of a @font-face rule of {s} loads", .{name});
@@ -1715,9 +1799,9 @@ fn servedFace(stack: *Text, opened: FontId, rule: Rule) Allocator.Error!FontId {
     return @fromBackingInt(id);
 }
 
-/// The face of one source of a `@font-face` rule that serves `serves`, or
-/// null when it does not load.
-fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choice: Choice, serves: select.Face) Allocator.Error!?FontId {
+/// The face of `source`, one of those of `rule`, or null when it does not
+/// load.
+fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choice: Choice, rule: *const Rule) Allocator.Error!?FontId {
     switch (source) {
         .url => |url| {
             const name = url.name;
@@ -1726,7 +1810,10 @@ fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choic
                 const bytes = if (italic) inter.italic else inter.upright;
                 if (!url.matches(bytes)) return null;
                 const axis: harfbuzz.Font.Axis = .{ .min = inter.weights[0], .default = 400, .max = inter.weights[1] };
-                return stack.openFace(.{ .bundled = italic }, bytes, 0, settingsFor(font, choice, serves, axis, null));
+                var settings = settingsFor(font, choice, rule.serves, .{ .weight = axis });
+                settings.ruled = rule.variations;
+                settings.variations = choice.variations;
+                return stack.openFace(.{ .bundled = italic }, bytes, 0, settings);
             }
             for (stack.files.items, 0..) |file, index| {
                 if (!std.mem.eql(u8, file.name, name)) continue;
@@ -1735,7 +1822,7 @@ fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choic
                 // §3.7), and the next source serves.
                 if (!url.matches(file.handed())) return null;
                 const face_index = file.faces[0].index;
-                return try stack.openFile(@intCast(index), face_index, font, choice, serves);
+                return try stack.openFile(@intCast(index), face_index, font, choice, rule.serves, rule.variations);
             }
             return null;
         },
@@ -1760,7 +1847,7 @@ fn loadSource(stack: *Text, source: text.FaceRule.Source, font: text.Font, choic
                 error.UnsupportedFont => return null,
             };
             defer probe.deinit();
-            return stack.openFace(.{ .file = .{ .path = path, .index = index } }, &.{}, index, settingsFor(font, choice, serves, probe.axis("wght".*), probe.axis("wdth".*)));
+            return stack.openFace(.{ .file = .{ .path = path, .index = index } }, &.{}, index, stack.settingsOf(probe, font, choice, rule.serves, rule.variations));
         },
     }
 }
@@ -1788,7 +1875,7 @@ fn matchFile(stack: *Text, name: []const u8, font: text.Font, choice: Choice) Ma
     }
     const chosen = select.best(stack.candidates.items, requestOf(font, choice)) orelse return null;
     const place = stack.places.items[chosen];
-    const id = try stack.openFile(place[0], place[1], font, choice, stack.candidates.items[chosen]) orelse return null;
+    const id = try stack.openFile(place[0], place[1], font, choice, stack.candidates.items[chosen], .none) orelse return null;
     for (stack.files.items[place[0]].faces) |face| {
         if (face.index == place[1]) stack.nameFace(id, face.family);
     }
@@ -1796,8 +1883,8 @@ fn matchFile(stack: *Text, name: []const u8, font: text.Font, choice: Choice) Ma
 }
 
 /// Opens face `index` of the app's file `file` for `font`, as one that
-/// serves `serves`.
-fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice, serves: select.Face) Allocator.Error!?FontId {
+/// serves `serves`, with the axes that `ruled`, its rule's descriptor, sets.
+fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice, serves: select.Face, ruled: text.FeatureList) Allocator.Error!?FontId {
     const bytes = stack.files.items[file].bytes;
     var blob: harfbuzz.Blob = try .fixed(bytes);
     defer blob.close();
@@ -1806,7 +1893,7 @@ fn openFile(stack: *Text, file: u32, index: u32, font: text.Font, choice: Choice
         error.UnsupportedFont => return null,
     };
     defer probe.deinit();
-    return stack.openFace(.{ .app = .{ .file = file, .index = index } }, bytes, index, settingsFor(font, choice, serves, probe.axis("wght".*), probe.axis("wdth".*)));
+    return stack.openFace(.{ .app = .{ .file = file, .index = index } }, bytes, index, stack.settingsOf(probe, font, choice, serves, ruled));
 }
 
 /// The face of a family list whose first family that is here has the
@@ -1865,7 +1952,7 @@ pub fn metrics(stack: *Text, font: FontId, px: f32) text.Metrics {
 pub fn xHeight(stack: *Text, font: FontId, px: f32) f32 {
     const face = &stack.faces.items[@backingInt(font)];
     const units = sfnt.xHeight(face.blob.bytes(), faceIndex(face)) orelse return px / 2;
-    return px * units[0] / units[1];
+    return px * (units[0] + face.font.metricVariation("xhgt".*)) / units[1];
 }
 
 /// The advance of "0" in `font` at `px` device pixels, which css-values-4
@@ -1885,15 +1972,20 @@ pub fn zeroAdvance(stack: *Text, font: FontId, px: f32) ?f32 {
 pub fn capHeight(stack: *Text, font: FontId, px: f32) ?f32 {
     const face = &stack.faces.items[@backingInt(font)];
     const units = sfnt.capHeight(face.blob.bytes(), faceIndex(face)) orelse return null;
-    return px * units[0] / units[1];
+    return px * (units[0] + face.font.metricVariation("cpht".*)) / units[1];
 }
 
 /// Where the underline and the strikeout of `font` go at `px` device
 /// pixels, and how thick each is: the `post` table's underline and the OS/2
-/// table's strikeout, each left at 0 where the face lacks its table.
+/// table's strikeout, each left at 0 where the face lacks its table, and
+/// moved as the `MVAR` table of a variable font says.
 pub fn decorationMetrics(stack: *Text, font: FontId, px: f32) text.DecorationMetrics {
     const face = &stack.faces.items[@backingInt(font)];
-    const units = sfnt.decoration(face.blob.bytes(), faceIndex(face)) orelse return .{};
+    var units = sfnt.decoration(face.blob.bytes(), faceIndex(face)) orelse return .{};
+    units.underline_position += face.font.metricVariation("undo".*);
+    units.underline_thickness += face.font.metricVariation("unds".*);
+    units.strikeout_position += face.font.metricVariation("stro".*);
+    units.strikeout_thickness += face.font.metricVariation("strs".*);
     const scale = px / units.per_em;
     var lines: text.DecorationMetrics = .{};
     if (units.underline_thickness > 0) {
@@ -2819,7 +2911,7 @@ fn collectFeatures(stack: *Text, options: text.ShapeOptions, face: Served, plan:
     if (face.features != .none) {
         for (stack.feature_lists.get(face.features) orelse &.{}) |entry| switch (entry) {
             .setting => |setting| try features.add(&setting.tag, setting.value),
-            .alternate => {},
+            .alternate, .variation => {},
         };
     }
     const variant = options.variant;
@@ -2876,14 +2968,14 @@ fn collectFeatures(stack: *Text, options: text.ShapeOptions, face: Served, plan:
     if (keywords.historical_forms) try features.add("hist", 1);
     if (variant.alternates != .none) {
         for (stack.feature_lists.get(variant.alternates) orelse &.{}) |entry| switch (entry) {
-            .setting => {},
+            .setting, .variation => {},
             .alternate => |alternate| try features.addAlternate(alternate, stack.valuesOf(family, alternate) orelse continue),
         };
     }
     if (variant.settings != .none) {
         for (stack.feature_lists.get(variant.settings) orelse &.{}) |entry| switch (entry) {
             .setting => |setting| try features.add(&setting.tag, setting.value),
-            .alternate => {},
+            .alternate, .variation => {},
         };
     }
 }
@@ -3194,8 +3286,8 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
         // A face with outlines and no color draws from its outlines alone,
         // so that every size of it looks alike.
         .embedded_bitmaps = face.raster.hasColor() or !face.raster.isScalable(),
-        .embolden = if (face.made.bold) madeBoldStrength(size) else 0,
-        .slant = face.made.slant,
+        .embolden = if (face.settings.made.bold) madeBoldStrength(size) else 0,
+        .slant = face.settings.made.slant,
     });
     const format: zui.scene.AtlasFormat = if (bitmap.format == .bgra) .rgba8 else .a8;
     if (bitmap.width == 0 or bitmap.height == 0) {
@@ -4567,11 +4659,11 @@ test "a weight of 800 draws Inter at 800, where lane paint-layers saw the regula
     var stack = try robotoStack(gpa);
     defer stack.deinit();
     const inter_face = stack.faces.items[@backingInt(stack.ownerOf(try stack.matchFont(.{ .family = .named("Inter"), .weight = .of(800) })))];
-    try testing.expectEqual(800, inter_face.weight);
-    try testing.expect(!inter_face.made.bold);
+    try testing.expectEqual(800, inter_face.settings.weight);
+    try testing.expect(!inter_face.settings.made.bold);
     // Roboto here has only a regular face, which takes a bold made up.
     const roboto_face = stack.faces.items[@backingInt(stack.ownerOf(try stack.matchFont(.{ .family = .named("Roboto"), .weight = .of(800) })))];
-    try testing.expect(roboto_face.made.bold);
+    try testing.expect(roboto_face.settings.made.bold);
 }
 
 test "a @font-face rule serves by its descriptors, from a file or the bundled Inter" {
@@ -4590,10 +4682,73 @@ test "a @font-face rule serves by its descriptors, from a file or the bundled In
     try testing.expectEqualStrings("Face Test", stack.faces.items[@backingInt(regular)].family);
     const bold = try stack.matchFont(.{ .family = family, .weight = .bold });
     try testing.expectEqual(Face.Source{ .bundled = false }, stack.faces.items[@backingInt(bold)].source);
-    try testing.expectEqual(700, stack.faces.items[@backingInt(bold)].weight);
-    try testing.expect(!stack.faces.items[@backingInt(bold)].made.bold);
+    try testing.expectEqual(700, stack.faces.items[@backingInt(bold)].settings.weight);
+    try testing.expect(!stack.faces.items[@backingInt(bold)].settings.made.bold);
     try testing.expectEqual(bold, try stack.matchFont(.{ .family = family, .weight = .black }));
     try testing.expectEqual(try stack.matchFont(.{ .family = family }), try stack.matchFont(.{ .family = family, .weight = .light }));
+}
+
+test "a rule that leaves its weight and style to the font takes any value of a variable font's axes, and makes up none" {
+    const axes: Axes = .{ .weight = .{ .min = 400, .default = 400, .max = 500 }, .slant = .{ .min = -10, .default = 0, .max = 0 } };
+    const own = servesOfRule(.{ .family = "", .sources = &.{} });
+    const said = servesOfRule(.{ .family = "", .sources = &.{}, .weight = .{ .regular, .regular }, .style = .normal });
+    // Both are matched as `normal`.
+    try testing.expect(select.isSame(own, said));
+    const heavy: text.Font = .{ .weight = .black, .italic = true };
+    try testing.expectEqual(Settings{ .weight = 500, .slant = -10 }, settingsFor(heavy, .{}, own, axes));
+    try testing.expectEqual(Settings{ .weight = 400, .slant = 0, .made = .{ .bold = true, .slant = made_slant } }, settingsFor(heavy, .{}, said, axes));
+    // An angle within the axis is the angle asked for, and an upright font
+    // leaves the axis at 0.
+    try testing.expectEqual(-5, settingsFor(.{ .italic = true }, .{ .oblique = 5 }, own, axes).slant.?);
+    try testing.expectEqual(0, settingsFor(.{}, .{}, own, axes).slant.?);
+    // The range of a rule holds the angle back.
+    const ranged = servesOfRule(.{ .family = "", .sources = &.{}, .style = .{ .oblique = .{ 0, 8 } } });
+    try testing.expectEqual(-8, settingsFor(.{ .italic = true }, .{}, ranged, axes).slant.?);
+    // A font with an axis for its italic turns that one alone.
+    const italic: Axes = .{ .slant = axes.slant, .italic = .{ .min = 0, .default = 0, .max = 1 } };
+    try testing.expectEqual(Settings{ .slant = 0, .italic = 1 }, settingsFor(.{ .italic = true }, .{}, own, italic));
+    // A static font is made bold and slanted, whatever its rule leaves open.
+    try testing.expectEqual(Made{ .bold = true, .slant = made_slant }, settingsFor(heavy, .{}, own, .{}).made);
+}
+
+test "font-variation-settings moves the axes of a face past its weight, over its rule's descriptor" {
+    const gpa = testing.allocator;
+    var stack = try robotoStack(gpa);
+    defer stack.deinit();
+    const Of = struct {
+        fn list(of: *Text, entries: []const text.FeatureList.Entry) !text.FeatureList {
+            const made: text.FeatureList = .of(entries);
+            _ = try of.addFeatures(made, entries);
+            return made;
+        }
+
+        fn width(of: *Text, font: text.Font, variations: text.FeatureList) !f32 {
+            return of.zeroAdvance(try of.matchVariant(font, &.{ .variations = variations }), 2048).?;
+        }
+    };
+    const black = try Of.list(&stack, &.{.{ .variation = .{ .tag = "wght".*, .value = 900 } }});
+    const past = try Of.list(&stack, &.{ .{ .variation = .{ .tag = "NONE".*, .value = 1 } }, .{ .variation = .{ .tag = "wght".*, .value = 2000 } } });
+    const light = try Of.list(&stack, &.{ .{ .variation = .{ .tag = "wght".*, .value = 900 } }, .{ .variation = .{ .tag = "wght".*, .value = 300 } } });
+    const none = try Of.list(&stack, &.{.{ .variation = .{ .tag = "NONE".*, .value = 1 } }});
+
+    const url: text.FaceRule.Source = .{ .url = .{ .name = "InterVariable.ttf" } };
+    _ = try stack.addFaceRule(.{ .family = "Rule", .sources = &.{url}, .variations = black });
+    const inter_font: text.Font = .{ .family = .named("Inter") };
+    const ruled: text.Font = .{ .family = .named("Rule") };
+    _ = try stack.addFamily(ruled.family, &.{.{ .name = "Rule" }});
+    const regular = try Of.width(&stack, inter_font, .none);
+    const heaviest = try Of.width(&stack, .{ .family = inter_font.family, .weight = .black }, .none);
+    try testing.expect(regular != heaviest);
+    try testing.expectEqual(heaviest, try Of.width(&stack, inter_font, black));
+    // A value past the axis is its end, and the last of two wins.
+    try testing.expectEqual(heaviest, try Of.width(&stack, inter_font, past));
+    try testing.expectEqual(try Of.width(&stack, .{ .family = inter_font.family, .weight = .light }, .none), try Of.width(&stack, inter_font, light));
+    try testing.expectEqual(regular, try Of.width(&stack, inter_font, none));
+    try testing.expectEqual(heaviest, try Of.width(&stack, ruled, .none));
+    try testing.expectEqual(try Of.width(&stack, inter_font, light), try Of.width(&stack, ruled, light));
+    // A font without the axis opens no second face.
+    const plain: text.Font = .{ .family = .named("Roboto") };
+    try testing.expectEqual(try stack.matchFont(plain), try stack.matchVariant(plain, &.{ .variations = black }));
 }
 
 test "a file whose name table gives no family serves a @font-face rule, and no family of its own" {
@@ -5067,7 +5222,7 @@ test "an installed family serves 501 with its bold face and 500 with its regular
     // regular face made bold.
     const regular_face = stack.faces.items[@backingInt(regular)];
     const bold_face = stack.faces.items[@backingInt(bold)];
-    if (regular_face.source != .file or bold_face.source != .file or regular_face.weight != 0 or bold_face.made.bold or std.meta.eql(regular_face.source, bold_face.source)) {
+    if (regular_face.source != .file or bold_face.source != .file or regular_face.settings.weight != 0 or bold_face.settings.made.bold or std.meta.eql(regular_face.source, bold_face.source)) {
         std.debug.print("skipped: the installed serif family has no bold face of its own\n", .{});
         return error.SkipZigTest;
     }
@@ -5093,7 +5248,7 @@ test "an oblique request takes a family's oblique face before its italic one" {
     const roboto_face = try stack.matchFont(.{ .family = .named("Roboto") });
     const oblique = try stack.matchVariant(.{ .family = family, .italic = true }, &.{ .oblique = 12 });
     try testing.expectEqual(Face.Source{ .app = .{ .file = 0, .index = 0 } }, stack.faces.items[@backingInt(oblique)].source);
-    try testing.expectEqual(0, stack.faces.items[@backingInt(oblique)].made.slant);
+    try testing.expectEqual(0, stack.faces.items[@backingInt(oblique)].settings.made.slant);
     try testing.expectEqual(roboto_face, stack.ownerOf(oblique));
     const italic = try stack.matchFont(.{ .family = family, .italic = true });
     try testing.expectEqual(Face.Source{ .bundled = true }, stack.faces.items[@backingInt(italic)].source);
