@@ -2458,11 +2458,8 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             .sticky = if (position == .sticky) scratch.stickyOf(n) orelse none else none,
         });
     }
-    if (tape.layout_scratch.?.clamp != null) {
-        for (scratch.stacked.items) |*stacked| {
-            if (stacked.sticky == none) stacked.sticky = Stacked.maybe_cut;
-        }
-    }
+    const has_clamp = tape.layout_scratch.?.clamp != null;
+    if (has_clamp) markMaybeCut(scratch);
 
     // Each stacked element's stacking context, from a stack of the contexts
     // open at it.
@@ -2514,7 +2511,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = tape.layout_scratch.?.clamp != null, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -2553,6 +2550,14 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         try planner.step(.close, 0);
     }
     if (cutCells(tape).len != 0) nameCells(scratch);
+}
+
+/// Marks each stacked element with no sticky offset as one that may paint
+/// inside a float that a `line-clamp` cuts.
+noinline fn markMaybeCut(scratch: *Scratch) void {
+    for (scratch.stacked.items) |*stacked| {
+        if (stacked.sticky == none) stacked.sticky = Stacked.maybe_cut;
+    }
 }
 
 /// Gives each cell of `tape` that cuts what it holds a clip for the planner,
@@ -2965,8 +2970,8 @@ const Planner = struct {
             // atomic inline or the root of a stacking context is one, has
             // no block around it whose step 4 set its floats aside.
             try planner.paragraphFloats(n);
-            var f = mark;
-            while (f < scratch.floats.items.len) : (f += 1) try planner.float(scratch.floats.items[f], alpha);
+            var f = if (planner.has_clamp) try planner.clampedFloats(mark, alpha) else mark;
+            while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
             scratch.floats.shrinkRetainingCapacity(mark);
             return planner.inlineContent(n, alpha);
         }
@@ -2974,8 +2979,8 @@ const Planner = struct {
         try planner.blockBackgrounds(n, alpha);
         // The floats this walk set aside, each of which may set aside more
         // and paint them before it returns.
-        var f = mark;
-        while (f < scratch.floats.items.len) : (f += 1) try planner.float(scratch.floats.items[f], alpha);
+        var f = if (planner.has_clamp) try planner.clampedFloats(mark, alpha) else mark;
+        while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
         scratch.floats.shrinkRetainingCapacity(mark);
         try planner.blockForeground(n, alpha);
     }
@@ -2998,12 +3003,20 @@ const Planner = struct {
         if (clips) try planner.step(.close, 0);
     }
 
-    /// `whole` for float `c`, which a `line-clamp` around it may cut.
-    fn float(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
-        const has_floor = planner.has_clamp and clamp.floorOf(planner.tape, c) != null;
-        if (has_floor) try planner.step(.floor, c);
-        try planner.whole(c, alpha);
-        if (has_floor) try planner.step(.close, 0);
+    /// Paints the floats set aside since `mark`, each of which may set aside
+    /// more, inside the runs that a `line-clamp` cuts them with. Returns
+    /// where the floats end.
+    noinline fn clampedFloats(planner: *Planner, mark: usize, alpha: f32) Allocator.Error!usize {
+        const scratch = planner.scratch;
+        var f = mark;
+        while (f < scratch.floats.items.len) : (f += 1) {
+            const c = scratch.floats.items[f];
+            const has_floor = clamp.floorOf(planner.tape, c) != null;
+            if (has_floor) try planner.step(.floor, c);
+            try planner.whole(c, alpha);
+            if (has_floor) try planner.step(.close, 0);
+        }
+        return f;
     }
 
     /// Paints each child of `n`, which lays them out as items, whole, in
