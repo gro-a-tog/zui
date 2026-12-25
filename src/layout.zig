@@ -4038,7 +4038,7 @@ fn Pass(
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
             if (pass.has_shares and pass.scratch.has_calculation) {
                 @branchHint(.unlikely);
-                pass.resolveCalculations(axis, 0, available, 0);
+                pass.resolveCalculations(axis, 0, available);
             }
             const before = columns.marginOn(flexbox, axis.before(), basis, 0);
             const after = columns.marginOn(flexbox, axis.after(), basis, 0);
@@ -4098,8 +4098,8 @@ fn Pass(
             const flex = flexbox.flex;
             const base = switch (flex.basis) {
                 .auto, .content, .min_content, .max_content, .fit_content => extent,
-                .fixed => |length| @max(length, 0),
-                .percent => |fraction| @max(fraction * room + lengths.basis, 0),
+                .fixed => |length| @max(length, 0) + boxExtra(flexbox, layout.padding.top + layout.padding.bottom),
+                .percent => |fraction| @max(fraction * room + lengths.basis, 0) + boxExtra(flexbox, layout.padding.top + layout.padding.bottom),
             };
             if (base < room and flex.grow > 0) return base + (room - base) * @min(flex.grow, 1);
             if (base > room and flex.shrink > 0) {
@@ -4427,15 +4427,14 @@ fn Pass(
             if (axis == .horizontal) pass.resolvePadding(n, inner);
             if (!pass.scratch.has_calculation) return;
             var c = n + 1;
-            while (c < pass.columns.end[n]) : (c = pass.columns.end[c]) pass.resolveCalculations(axis, c, inner, null);
+            while (c < pass.columns.end[n]) : (c = pass.columns.end[c]) pass.resolveCalculations(axis, c, inner);
         }
 
         /// Puts what each calculation of element `c` along `axis` gives, in a
-        /// containing block `inner` long, in the place of its length. The size
-        /// and the basis leave out `extra`, or what `boxExtra` gives for null.
-        /// A percentage of each margin is of the width (CSS 2.2 §8.3), so the
-        /// pass across resolves all four.
-        fn resolveCalculations(pass: *const Self, comptime axis: Axis, c: usize, inner: f32, extra: ?f32) void {
+        /// containing block `inner` long, in the place of its length, which
+        /// leaves out what `boxExtra` gives. A percentage of each margin is of
+        /// the width (CSS 2.2 §8.3), so the pass across resolves all four.
+        fn resolveCalculations(pass: *const Self, comptime axis: Axis, c: usize, inner: f32) void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             if (flexbox.lengths == Tape.RareLayout.none) return;
@@ -4449,8 +4448,7 @@ fn Pass(
             const names = comptime axis.names();
             inline for (.{ names.size, .basis, names.minimum, names.maximum }) |which| {
                 if (@field(lengths.calculations, @tagName(which))) |calculation| {
-                    const is_limit = which == names.minimum or which == names.maximum;
-                    @field(lengths, @tagName(which)) = calculate(calculation, flexbox, lengths, axis == .horizontal, inner, if (is_limit) around else extra orelse around);
+                    @field(lengths, @tagName(which)) = calculate(calculation, flexbox, lengths, axis == .horizontal, inner, around);
                 }
             }
         }

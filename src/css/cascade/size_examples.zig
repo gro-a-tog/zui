@@ -120,6 +120,36 @@ test "a size that stretches is its containing block's less its margins (css-sizi
     try expectSize(&window, "limited", 300, 5);
 }
 
+test "a box that is laid out as a root adds its padding once to a size that stretches, a share and a basis (css-sizing-3 §3.3, css-sizing-4 §6.1)" {
+    const items = [_]Element{ leaf("stretched", &.{ "inline", "stretched" }), leaf("half", &.{ "inline", "half" }), leaf("least", &.{ "inline", "least" }) };
+    const root: Element = .{ .box = .{ .id = .named("root"), .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"line"}) }, .children = &items },
+    } };
+    const sheet =
+        \\.page { display: block; width: 400px; height: 10px; padding: 5px 0; flex: none }
+        \\.line { display: block; width: 100px }
+        \\.inline { display: inline-block; height: 10px; margin: 0 5px; padding: 0 3px }
+        \\.stretched { width: stretch }
+        \\.half { width: min(50%, 1000px) }
+        \\.least { width: 0; min-width: stretch }
+        \\
+    ;
+    inline for (.{
+        .{ "* { box-sizing: border-box } .page { flex-basis: 60px }", 50, 60 },
+        .{ "* { box-sizing: content-box } .page { flex-basis: 60px }", 56, 70 },
+        .{ "* { box-sizing: content-box } .page { flex-basis: min(50%, 60px) }", 56, 70 },
+        .{ "* { box-sizing: content-box } .page { flex-basis: stretch }", 56, 600 },
+    }) |case| {
+        errdefer std.debug.print("under {s}\n", .{case[0]});
+        var window = try examples.open(&root, sheet ++ case[0]);
+        defer window.deinit();
+        try expectSize(&window, "stretched", 90, 10);
+        try expectSize(&window, "half", case[1], 10);
+        try expectSize(&window, "least", 90, 10);
+        try testing.expectEqual(case[2], examples.rect(&window, .named("root")).h);
+    }
+}
+
 test "a height that stretches counts no margin that could collapse with its containing block's (css-sizing-4 §6.1)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
         .{ .box = .{ .classes = classes(&.{"high"}) }, .children = &.{leaf("both", &.{"tall"})} },
