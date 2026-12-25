@@ -309,6 +309,8 @@ fn Measure(comptime Core: type) type {
                 box.rect = position.tableWrapperOf(measure.tape, n);
                 box.corner = .{ .x = box.rect.x, .y = box.rect.y };
             }
+            // The lines of a paragraph hold only the place of a box out of flow.
+            if (measure.positionOf(n).isOutOfFlow()) return box;
             const paragraphs = measure.tape.paragraphScratch() orelse return box;
             const fragments = paragraphs.fragmentsOf(measure.tape, n) orelse return box;
             if (measure.tape.columnScratch() != null) return measure.fail("an inline box in columns");

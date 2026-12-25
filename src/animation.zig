@@ -1047,16 +1047,8 @@ fn beforeOf(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Bef
 /// when the element was not there or not displayed, and null with no kept
 /// tape. A text color is read from the view's tape, which holds the texts.
 fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?Before.Showed {
-    if (core.kept.items.len == 0) return null;
-    const renders = core.views.items(.renders)[row];
-    const was_kept = for (core.kept.items) |kept| {
-        if (kept.view == row and kept.renders == renders) break true;
-    } else false;
-    if (!was_kept or row >= core.spares.items.len) return null;
-    const old = core.spares.items[row].tape orelse return null;
-    const node: u32 = for (old.nodes.items(.key), 0..) |found, i| {
-        if (found == key) break @intCast(i);
-    } else return .none;
+    const old = keptTape(core, row) orelse return null;
+    const node = nodeOf(old, key) orelse return .none;
     if (isHidden(old, node)) return .none;
     return switch (property) {
         .transform => .{ .transform = ownTransform(old, node) },
@@ -1065,10 +1057,26 @@ fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?
     };
 }
 
+/// The tape that `Window.allowKeep` let the window keep while the body of
+/// view `row` ran, or null when it kept none.
+pub fn keptTape(core: *const Core, row: u32) ?*const Tape {
+    if (core.kept.items.len == 0) return null;
+    const renders = core.views.items(.renders)[row];
+    for (core.kept.items) |kept| {
+        if (kept.view == row and kept.renders == renders) break;
+    } else return null;
+    return if (row < core.spares.items.len) core.spares.items[row].tape else null;
+}
+
+/// The element of `tape` with `key`, or null when it has none.
+pub fn nodeOf(tape: *const Tape, key: Tape.Key) ?u32 {
+    return if (std.mem.findScalar(Tape.Key, tape.nodes.items(.key), key)) |node| @intCast(node) else null;
+}
+
 /// Whether element `node` of `tape`, or one around it, declares
 /// `display: none`, and so makes no box. A tape's rare layout records need
 /// not follow its elements, so this walks them for each.
-fn isHidden(tape: *const Tape, node: u32) bool {
+pub fn isHidden(tape: *const Tape, node: u32) bool {
     const parents = tape.nodes.items(.parent);
     var at = node;
     while (true) {
@@ -2414,19 +2422,29 @@ fn lookOver(tape: *const Tape, node: u32, target: Tape.Target, state: looks.Stat
 /// restyles, and takes in after.
 pub fn restoreDeclared(core: *Core) void {
     const table = &core.scene.animations;
-    const views = core.views.slice();
     for (table.entries.keys(), table.entries.values()) |key, entry| switch (entry.value) {
         .transform => {},
-        .property => |moving| if (moving.view < views.len) {
-            _ = write(table, &views.items(.tape)[moving.view], moving.node, key.property, moving.declared);
+        .property => |moving| if (tapeTakenIn(core, key.element, moving.view, moving.node, moving.renders)) |tape| {
+            _ = write(table, tape, moving.node, key.property, moving.declared);
         },
-        .keyframes => |keyframed| if (keyframed.view < views.len) {
+        .keyframes => |keyframed| if (tapeTakenIn(core, key.element, keyframed.view, keyframed.node, keyframed.renders)) |tape| {
             var properties = keyframed.keyframes.properties().iterator();
             while (properties.next()) |property| {
-                if (property != .transform) _ = write(table, &views.items(.tape)[keyframed.view], keyframed.node, property, keyframed.base[@backingInt(property)]);
+                if (property != .transform) _ = write(table, tape, keyframed.node, property, keyframed.base[@backingInt(property)]);
             }
         },
     };
+}
+
+/// The tape that still holds the element `key` at `node` as a take-in found
+/// it, or null when the body of its view ran since, which declared every
+/// value anew, or when the view went.
+fn tapeTakenIn(core: *Core, key: Tape.Key, view: u32, node: u32, renders: u32) ?*Tape {
+    const views = core.views.slice();
+    if (view >= views.len or views.items(.renders)[view] != renders) return null;
+    const tape = &views.items(.tape)[view];
+    const keys = tape.nodes.items(.key);
+    return if (node < keys.len and keys[node] == key) tape else null;
 }
 
 /// Whether a transition or an animation is under way, so that the window
@@ -6177,4 +6195,84 @@ test "a frame in the middle of a transition that a view listens to allocates not
     }
     try testing.expectEqual(6, log.len);
     try testing.expectEqual(6, log.passes);
+}
+
+/// Two views: a list of three links whose click leaves the last, with a box
+/// that moves nothing where the second stood, and offers a component's look
+/// for the first time, and a link whose body does not run again.
+const Relisted = struct {
+    pub const Props = struct {};
+
+    const late_look: @import("css/cascade/Look.zig") = .{ .css = ".late { padding: 4px }" };
+
+    pub fn render(_: *Relisted, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(List, .{}, .{ .id = .named("list view") });
+        _ = ui.mount(Kept, .{}, .{ .id = .named("kept view") });
+    }
+
+    const List = struct {
+        is_turned: bool = false,
+
+        pub const Props = struct {};
+
+        pub fn render(list: *List, ui: *Ui, _: List.Props) !void {
+            const box = ui.open(.{ .id = .named("links"), .width = .fill, .clickable = true });
+            defer ui.close(box);
+            if (ui.wasClicked(box)) list.is_turned = true;
+            if (list.is_turned) {
+                _ = late_look.offer(ui);
+                link(ui, "last");
+                ui.close(ui.open(.{ .id = .named("still"), .classes = &.{.named("still")} }));
+            } else {
+                link(ui, "first");
+                link(ui, "middle");
+                link(ui, "last");
+            }
+        }
+    };
+
+    const Kept = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Kept, ui: *Ui, _: Kept.Props) !void {
+            link(ui, "kept");
+        }
+    };
+
+    fn link(ui: *Ui, comptime name: []const u8) void {
+        ui.close(ui.open(.{ .id = .named(name), .classes = &.{ .named("link"), .named(name) } }));
+    }
+};
+
+/// The background that the columns of the element named `name` hold.
+fn backgroundOf(driver: *const Harness.Driver, comptime name: []const u8) !Color {
+    const found = try driver.find(.{ .id = .named(name) });
+    for (driver.window.core.views.items(.tape)) |*tape| {
+        const node = std.mem.findScalar(Tape.Key, tape.nodes.items(.key), found.key) orelse continue;
+        return tape.nodes.items(.paint)[node].background;
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "a sheet read again in the frame of a body leaves that body's elements what they declare" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Relisted, .{}, .{ .size = .{ .w = 200, .h = 100 }, .sheet =
+        \\.link { width: 40px; height: 10px; transition: background-color 1s linear }
+        \\.first { background-color: #ff0000 }
+        \\.middle { background-color: #00ff00 }
+        \\.last, .kept { background-color: #0000ff }
+        \\.still { width: 40px; height: 10px; background-color: #ffff00 }
+    });
+    try driver.click(.{ .id = .named("links") });
+    for ([_]Io.Duration{ .zero, .fromMilliseconds(100), .fromSeconds(2) }) |time| {
+        try harness.advance(time);
+        try testing.expectEqual(1, driver.window.core.component_looks.list.items.len);
+        try testing.expectEqual(Color.rgb(0x0000ff), try backgroundOf(driver, "last"));
+        try testing.expectEqual(Color.rgb(0xffff00), try backgroundOf(driver, "still"));
+        try testing.expectEqual(Color.rgb(0x0000ff), try backgroundOf(driver, "kept"));
+        try testing.expect(!isRunning(&driver.window.core.scene.animations));
+    }
 }

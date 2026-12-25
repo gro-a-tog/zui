@@ -1360,25 +1360,6 @@ const Cursor = struct {
         return part.end == part.start + 1 and cursor.tag(part.start) == .ident and std.ascii.eqlIgnoreCase(cursor.text(part.start), name);
     }
 
-    /// The numbers inside a function's parentheses, in order, at most
-    /// `buffer.len`, with their units.
-    fn arguments(cursor: Cursor, part: Part, buffer: []values.Numeric) ?[]values.Numeric {
-        var len: usize = 0;
-        var at = part.start + 1;
-        while (at + 1 < part.end) : (at += 1) {
-            switch (cursor.tag(at)) {
-                .whitespace, .comma => continue,
-                .number, .percentage, .dimension => {
-                    if (len == buffer.len) return null;
-                    buffer[len] = values.Numeric.fromToken(cursor.sheet.tokens[at], cursor.sheet.source) orelse return null;
-                    len += 1;
-                },
-                else => return null,
-            }
-        }
-        return buffer[0..len];
-    }
-
     /// The arguments of a transform function, in order, at most
     /// `buffer.len`, each a number in its unit or a math function.
     fn amounts(cursor: Cursor, part: Part, buffer: []Amount) ?[]Amount {
@@ -1437,11 +1418,22 @@ fn timeOf(cursor: Cursor, part: Cursor.Part, accepts: values.Accepts) ?std.Io.Du
 /// a math function that comes to one, or null for any other.
 fn numericOf(cursor: Cursor, part: Cursor.Part, accepts: values.Accepts) ?values.Numeric {
     var reader: values.Reader = .{ .tokens = cursor.sheet.tokens[part.start..part.end], .source = cursor.sheet.source };
+    const numeric = nextNumeric(&reader, accepts) orelse return null;
+    return if (reader.isEnd()) numeric else null;
+}
+
+/// The next value of `reader`, as `numericOf` reads one.
+fn nextNumeric(reader: *values.Reader, accepts: values.Accepts) ?values.Numeric {
     var nodes: [values.max_nodes]values.Node = undefined;
     var table: values.Table = .{ .nodes = &nodes };
-    const value = values.parse(&reader, accepts, &table) orelse return null;
-    if (!reader.isEnd()) return null;
+    const value = values.parse(reader, accepts, &table) orelse return null;
     return value.resolve(&nodes, .{}, accepts);
+}
+
+/// The next number of `reader`, clamped to what `accepts` takes.
+fn nextNumber(reader: *values.Reader, accepts: values.Accepts) ?f32 {
+    const numeric = nextNumeric(reader, accepts) orelse return null;
+    return @floatCast(std.math.clamp(numeric.value, -std.math.floatMax(f32), std.math.floatMax(f32)));
 }
 
 /// An easing function of css-easing-2: a keyword, `cubic-bezier()`,
@@ -1462,61 +1454,54 @@ fn easingOf(gpa: Allocator, points: *LinearPoints, cursor: Cursor, part: Cursor.
     }
     if (cursor.tag(part.start) != .function) return null;
     const name = cursor.text(part.start);
-    var buffer: [4]values.Numeric = undefined;
+    var reader: values.Reader = .{ .tokens = cursor.sheet.tokens[part.start + 1 .. part.end], .source = cursor.sheet.source };
     if (std.ascii.eqlIgnoreCase(name, "cubic-bezier(")) {
-        const numbers = cursor.arguments(part, &buffer) orelse return null;
-        if (numbers.len != 4) return null;
-        for (numbers) |number| if (number.unit != .number) return null;
-        const x1: f32 = @floatCast(numbers[0].value);
-        const x2: f32 = @floatCast(numbers[2].value);
-        if (x1 < 0 or x1 > 1 or x2 < 0 or x2 > 1) return null;
-        return .{ .bezier = .{ .x1 = x1, .y1 = @floatCast(numbers[1].value), .x2 = x2, .y2 = @floatCast(numbers[3].value) } };
+        const x: values.Accepts = .{ .numbers = true, .min = 0, .max = 1 };
+        var numbers: [4]f32 = undefined;
+        for (&numbers, [_]values.Accepts{ x, .number, x, .number }, 0..) |*number, accepts, i| {
+            if (i != 0 and !reader.isComma()) return null;
+            number.* = nextNumber(&reader, accepts) orelse return null;
+        }
+        if (!reader.isClose()) return null;
+        return .{ .bezier = .{ .x1 = numbers[0], .y1 = numbers[1], .x2 = numbers[2], .y2 = numbers[3] } };
     }
     if (std.ascii.eqlIgnoreCase(name, "spring(")) {
         // WebKit's `spring(mass stiffness damping velocity)`, which
         // WebKitGTK reads with its SpringTimingFunction feature on.
-        const numbers = cursor.arguments(part, &buffer) orelse return null;
-        if (numbers.len != 4) return null;
-        for (numbers) |number| if (number.unit != .number) return null;
-        const mass: f32 = @floatCast(numbers[0].value);
-        const stiffness: f32 = @floatCast(numbers[1].value);
-        const damping: f32 = @floatCast(numbers[2].value);
+        var numbers: [4]f32 = undefined;
+        for (&numbers) |*number| number.* = nextNumber(&reader, .number) orelse return null;
+        if (!reader.isClose()) return null;
+        const mass, const stiffness, const damping, const velocity = numbers;
         if (!(mass > 0) or !(stiffness > 0) or !(damping >= 0)) return null;
         return .{ .spring = .{
             .spring = .{ .mass = mass, .stiffness = stiffness, .damping = damping },
-            .velocity = @floatCast(numbers[3].value),
+            .velocity = velocity,
         } };
     }
-    if (std.ascii.eqlIgnoreCase(name, "linear(")) return linearOf(gpa, points, cursor, part);
+    if (std.ascii.eqlIgnoreCase(name, "linear(")) return linearOf(gpa, points, &reader);
     if (std.ascii.eqlIgnoreCase(name, "steps(")) {
-        var count: ?u32 = null;
+        const jumps = [_]struct { []const u8, motion.Steps.Jump }{
+            .{ "jump-start", .start }, .{ "start", .start },
+            .{ "jump-end", .end },     .{ "end", .end },
+            .{ "jump-none", .none },   .{ "jump-both", .both },
+        };
+        const steps: values.Accepts = .{ .numbers = true, .integer = true, .min = 1 };
+        var count = nextNumber(&reader, steps) orelse return null;
         var jump: motion.Steps.Jump = .end;
-        var at = part.start + 1;
-        while (at + 1 < part.end) : (at += 1) {
-            switch (cursor.tag(at)) {
-                .whitespace, .comma => {},
-                .number => {
-                    const value = tokenizer.numberValue(cursor.text(at));
-                    if (value < 1 or value != @floor(value)) return null;
-                    count = @intFromFloat(@min(value, 1 << 20));
-                },
-                .ident => {
-                    const word = cursor.text(at);
-                    const jumps = [_]struct { []const u8, motion.Steps.Jump }{
-                        .{ "jump-start", .start }, .{ "start", .start },
-                        .{ "jump-end", .end },     .{ "end", .end },
-                        .{ "jump-none", .none },   .{ "jump-both", .both },
-                    };
-                    jump = for (jumps) |entry| {
-                        if (std.ascii.eqlIgnoreCase(word, entry[0])) break entry[1];
-                    } else return null;
-                },
-                else => return null,
-            }
+        if (reader.isComma()) {
+            jump = for (jumps) |entry| {
+                if (reader.isKeyword(entry[0])) break entry[1];
+            } else return null;
         }
-        const steps = count orelse return null;
-        if (jump == .none and steps < 2) return null;
-        return .{ .steps = .{ .count = steps, .jump = jump } };
+        if (!reader.isClose()) return null;
+        if (jump == .none) {
+            // It has a step fewer than it has values, so it takes two.
+            reader.index = 0;
+            var two = steps;
+            two.min = 2;
+            count = nextNumber(&reader, two) orelse return null;
+        }
+        return .{ .steps = .{ .count = @intFromFloat(@min(count, 1 << 20)), .jump = jump } };
     }
     return null;
 }
@@ -1524,40 +1509,33 @@ fn easingOf(gpa: Allocator, points: *LinearPoints, cursor: Cursor, part: Cursor.
 /// A `linear()` function, as css-easing-2 §2.1 writes it: items split by
 /// commas, each a number with up to two percentages before it or after it,
 /// with its points made canonical. Null for one that is not valid.
-fn linearOf(gpa: Allocator, kept: *LinearPoints, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
+fn linearOf(gpa: Allocator, kept: *LinearPoints, reader: *values.Reader) Allocator.Error!?motion.Easing {
     const Point = motion.Easing.Points.Point;
     var points: std.ArrayList(Point) = .empty;
     defer points.deinit(gpa);
-    var output: ?f32 = null;
-    var inputs: [2]f32 = undefined;
-    var before: u8 = 0;
-    var after: u8 = 0;
-    var at = part.start + 1;
-    while (true) : (at += 1) {
-        const tag: Token.Tag = if (at + 1 < part.end) cursor.tag(at) else .comma;
-        switch (tag) {
-            .whitespace => {},
-            .number => {
+    var is_last = false;
+    while (!is_last) {
+        var output: ?f32 = null;
+        var inputs: [2]f32 = undefined;
+        var before: u8 = 0;
+        var after: u8 = 0;
+        while (true) {
+            is_last = reader.isClose();
+            if (is_last or reader.isComma()) break;
+            const numeric = nextNumeric(reader, .number_percentage) orelse return null;
+            if (numeric.unit == .number) {
                 if (output != null) return null;
-                output = @floatCast(tokenizer.numberValue(cursor.text(at)));
-            },
-            .percentage => {
-                if (output != null) after += 1 else before += 1;
-                if (before + after > 2 or (before != 0 and after != 0)) return null;
-                inputs[before + after - 1] = @floatCast(tokenizer.numberValue(cursor.text(at)) / 100);
-            },
-            .comma => {
-                const value = output orelse return null;
-                const count = before + after;
-                try points.append(gpa, .{ .input = if (count == 0) Point.missing else inputs[0], .output = value });
-                if (count == 2) try points.append(gpa, .{ .input = inputs[1], .output = value });
-                if (at + 1 >= part.end) break;
-                output = null;
-                before = 0;
-                after = 0;
-            },
-            else => return null,
+                output = @floatCast(numeric.value);
+                continue;
+            }
+            if (output != null) after += 1 else before += 1;
+            if (before + after > 2 or (before != 0 and after != 0)) return null;
+            inputs[before + after - 1] = @floatCast(numeric.value / 100);
         }
+        const value = output orelse return null;
+        const count = before + after;
+        try points.append(gpa, .{ .input = if (count == 0) Point.missing else inputs[0], .output = value });
+        if (count == 2) try points.append(gpa, .{ .input = inputs[1], .output = value });
     }
     motion.Easing.Points.canonicalize(points.items);
     return .{ .linear_points = .{ .points = try kept.keep(gpa, points.items) } };
@@ -2974,6 +2952,61 @@ test "a time and an iteration count take a math function, clamped to what they t
             if (read.sets.contains(expected[1])) break read.lists.get(expected[1]);
         } else return error.TestUnexpectedResult;
         try testing.expectEqual(expected[2], motions.items.items[list.start]);
+    }
+}
+
+test "the numbers of an easing function take a math function, clamped to what they take (css-easing-2)" {
+    var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf(
+        \\.a { transition-timing-function: cubic-bezier(calc(-2), calc(0.7 / 2), calc(1.5), calc(0)) }
+        \\.b { transition-timing-function: steps(calc(-10), start) }
+        \\.c { transition-timing-function: steps(calc(5 / 2), start) }
+        \\.d { transition-timing-function: steps(calc(1), jump-none) }
+        \\.e { transition-timing-function: steps(calc(1 + 3)) }
+        \\.f { transition-timing-function: linear(0 calc(min(50%, 60%)), calc(1 / 2) 75%, 1) }
+        \\.g { transition-timing-function: spring(1 calc(50 * 2) 10 0) }
+    , &rules, &points);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    const Steps = motion.Steps;
+    for ([_]motion.Easing{
+        .{ .bezier = .{ .x1 = 0, .y1 = 0.35, .x2 = 1, .y2 = 0 } },
+        .{ .steps = Steps{ .count = 1, .jump = .start } },
+        .{ .steps = Steps{ .count = 3, .jump = .start } },
+        .{ .steps = Steps{ .count = 2, .jump = .none } },
+        .{ .steps = Steps{ .count = 4, .jump = .end } },
+    }, 0..) |expected, i| {
+        const list = motions.reads.items[i].lists.get(.transition_timing_function);
+        try testing.expectEqual(expected, motions.items.items[list.start].easing);
+    }
+    const linear = motions.items.items[motions.reads.items[5].lists.get(.transition_timing_function).start].easing.linear_points.points;
+    try testing.expectEqualSlices(motion.Easing.Points.Point, &.{ .{ .input = 0.5, .output = 0 }, .{ .input = 0.75, .output = 0.5 }, .{ .input = 1, .output = 1 } }, linear);
+    const spring = motions.items.items[motions.reads.items[6].lists.get(.transition_timing_function).start].easing.spring;
+    try testing.expectEqual(100, spring.spring.stiffness);
+}
+
+test "an easing function with a number out of its range, a missing comma or a wrong type is dropped (css-easing-2)" {
+    for ([_][:0]const u8{
+        ".a { transition-timing-function: cubic-bezier(2, 0, 1, 1) }",
+        ".a { transition-timing-function: cubic-bezier(0 0 1 1) }",
+        ".a { transition-timing-function: cubic-bezier(0, 0, 1, 1, 1) }",
+        ".a { transition-timing-function: cubic-bezier(0, 0, 1, calc(1px)) }",
+        ".a { transition-timing-function: steps(0) }",
+        ".a { transition-timing-function: steps(1, jump-none) }",
+        ".a { transition-timing-function: steps(2.5) }",
+        ".a { transition-timing-function: steps(start, 2) }",
+        ".a { transition-timing-function: linear(0 calc(50px - 50%), 1) }",
+        ".a { transition-timing-function: linear(0,, 1) }",
+    }) |sheet| {
+        var rules: Rules = undefined;
+        var points: LinearPoints = .{};
+        defer points.deinit(testing.allocator);
+        var motions = try motionsOf(sheet, &rules, &points);
+        defer rules.deinit(testing.allocator);
+        defer motions.deinit(testing.allocator);
+        try testing.expectEqual(0, motions.reads.items.len);
     }
 }
 

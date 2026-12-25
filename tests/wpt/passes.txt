@@ -994,6 +994,7 @@ css/CSS2/floats/floats-wrap-top-below-inline-003l.xht
 css/CSS2/floats/floats-wrap-top-below-inline-003r.xht
 css/CSS2/floats/floats-zero-height-wrap-001.xht
 css/CSS2/floats/floats-zero-height-wrap-002.xht
+css/CSS2/floats/intrinsic-size-float-and-line.html
 css/CSS2/floats/negative-block-margin-pushing-float-out-of-block-formatting-context.html
 css/CSS2/floats/negative-margin-float-positioning.html
 css/CSS2/floats/new-fc-beside-adjoining-float-2.html
@@ -2794,6 +2795,7 @@ css/CSS2/positioning/bottom-applies-to-012.xht
 css/CSS2/positioning/bottom-applies-to-013.xht
 css/CSS2/positioning/bottom-applies-to-014.xht
 css/CSS2/positioning/bottom-applies-to-015.xht
+css/CSS2/positioning/inline-static-position-001.html # positions
 css/CSS2/positioning/left-007.xht
 css/CSS2/positioning/left-008.xht
 css/CSS2/positioning/left-019.xht
@@ -5893,11 +5895,15 @@ css/css-break/out-of-flow-in-multicolumn-043.html
 css/css-break/out-of-flow-in-multicolumn-045.html
 css/css-break/out-of-flow-in-multicolumn-046.html
 css/css-break/out-of-flow-in-multicolumn-047.html
+css/css-break/out-of-flow-in-multicolumn-048.html
+css/css-break/out-of-flow-in-multicolumn-049.html
 css/css-break/out-of-flow-in-multicolumn-050.html
 css/css-break/out-of-flow-in-multicolumn-051.html
 css/css-break/out-of-flow-in-multicolumn-052.html
 css/css-break/out-of-flow-in-multicolumn-053.html
+css/css-break/out-of-flow-in-multicolumn-055.html
 css/css-break/out-of-flow-in-multicolumn-056.html
+css/css-break/out-of-flow-in-multicolumn-057.html
 css/css-break/out-of-flow-in-multicolumn-058.html
 css/css-break/out-of-flow-in-multicolumn-059.html
 css/css-break/out-of-flow-in-multicolumn-060.html
@@ -5906,6 +5912,8 @@ css/css-break/out-of-flow-in-multicolumn-062.html
 css/css-break/out-of-flow-in-multicolumn-064.html
 css/css-break/out-of-flow-in-multicolumn-065.html
 css/css-break/out-of-flow-in-multicolumn-066.html
+css/css-break/out-of-flow-in-multicolumn-067.html
+css/css-break/out-of-flow-in-multicolumn-068.html
 css/css-break/out-of-flow-in-multicolumn-069.html
 css/css-break/out-of-flow-in-multicolumn-070.html
 css/css-break/out-of-flow-in-multicolumn-071.html
@@ -6917,6 +6925,7 @@ css/css-counter-styles/counter-style-at-rule/system-fixed.html
 css/css-counter-styles/counter-style-at-rule/system-numeric-invalid.html
 css/css-counter-styles/counter-style-at-rule/system-numeric.html
 css/css-counter-styles/counter-style-at-rule/system-symbolic-invalid.html
+css/css-counter-styles/counter-suffix.html
 css/css-counter-styles/decimal-leading-zero/counter-decimal-leading-zero.html
 css/css-counter-styles/decimal/counter-decimal.html
 css/css-counter-styles/devanagari/css3-counter-styles-119.html
@@ -7901,6 +7910,7 @@ css/css-flexbox/percentage-heights-021.html
 css/css-flexbox/percentage-margins-001.html # positions
 css/css-flexbox/percentage-max-height-005.html
 css/css-flexbox/percentage-max-width-cross-axis.html # positions
+css/css-flexbox/percentage-padding-001.html # positions
 css/css-flexbox/percentage-padding-002.html
 css/css-flexbox/percentage-padding-005.html
 css/css-flexbox/percentage-size-quirks-003.html
@@ -8229,6 +8239,7 @@ css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-001.htm
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-002.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-003.html
 css/css-grid/abspos/grid-abspos-staticpos-justify-self-rtl-last-baseline-004.html
+css/css-grid/abspos/grid-container-min-max-height-abspos-descendant-001.html # positions
 css/css-grid/abspos/grid-fixedpos-static-position-not-containing-block.html
 css/css-grid/abspos/grid-paint-positioned-children-001.html
 css/css-grid/abspos/grid-positioned-descendant-auto-fill-tracks-001.html
@@ -9424,7 +9435,9 @@ css/css-lists/list-style-type-decimal-vertical-lr.html
 css/css-lists/list-style-type-decimal-vertical-rl.html
 css/css-lists/list-style-type-string-001a.html
 css/css-lists/list-style-type-string-001b.html
+css/css-lists/list-style-type-string-002.html
 css/css-lists/list-style-type-string-003.html
+css/css-lists/list-style-type-string-005a.html
 css/css-lists/list-style-type-string-006.html
 css/css-lists/list-style-type-string-007.html
 css/css-lists/marker-counter.html
@@ -9857,6 +9870,7 @@ css/css-nesting/conditional-rules.html
 css/css-nesting/contextually-invalid-selectors-001.html
 css/css-nesting/contextually-invalid-selectors-002.html
 css/css-nesting/contextually-invalid-selectors-003.html
+css/css-nesting/has-nesting.html
 css/css-nesting/implicit-nesting.html
 css/css-nesting/nest-containing-forgiving.html
 css/css-nesting/nesting-basic.html
@@ -10310,6 +10324,10 @@ css/css-position/multicol/static-position/vlr-ltr-ltr-in-multicol.html
 css/css-position/multicol/static-position/vlr-ltr-rtl-in-multicol.tentative.html
 css/css-position/multicol/static-position/vrl-ltr-ltr-in-multicol.html
 css/css-position/multicol/static-position/vrl-ltr-rtl-in-multicol.tentative.html
+css/css-position/multicol/vlr-ltr-ltr-in-multicols.html
+css/css-position/multicol/vlr-rtl-rtl-in-multicols.html
+css/css-position/multicol/vrl-ltr-ltr-in-multicols.html
+css/css-position/multicol/vrl-rtl-rtl-in-multicols.html
 css/css-position/nested-inline-abspos-child-with-siblings.html
 css/css-position/nested-inline-abspos-child.html
 css/css-position/overlay/backdrop-outside-top-layer.html
@@ -10318,6 +10336,16 @@ css/css-position/position-absolute-center-004.html
 css/css-position/position-absolute-center-006.html
 css/css-position/position-absolute-center-007.html
 css/css-position/position-absolute-fit-content.html
+css/css-position/position-absolute-in-inline-003.html
+css/css-position/position-absolute-in-inline-004.html
+css/css-position/position-absolute-in-inline-005.html
+css/css-position/position-absolute-in-inline-006.html
+css/css-position/position-absolute-in-inline-007a.html
+css/css-position/position-absolute-in-inline-008a.html
+css/css-position/position-absolute-in-inline-009.html
+css/css-position/position-absolute-in-inline-010.html
+css/css-position/position-absolute-in-inline-011.html
+css/css-position/position-absolute-in-inline-012.html
 css/css-position/position-absolute-in-inline-margin-top.html
 css/css-position/position-absolute-multicol-001.html
 css/css-position/position-absolute-root-element-flex.html
@@ -10516,6 +10544,7 @@ css/css-ruby/ruby-inlinize-blocks-001.html
 css/css-ruby/ruby-inlinize-blocks-002.html
 css/css-ruby/ruby-inlinize-blocks-003.html
 css/css-ruby/ruby-inlinize-blocks-004.html
+css/css-ruby/ruby-inlinize-blocks-005.html
 css/css-ruby/ruby-intra-level-whitespace-001.html
 css/css-ruby/ruby-intra-level-whitespace-003.html
 css/css-ruby/ruby-intrinsic-isize-001.html
@@ -13138,6 +13167,7 @@ css/css-values/calc-size/calc-size-no-body-height-quirk-001.html
 css/css-values/calc-text-indent-1.html
 css/css-values/calc-text-indent-intrinsic-1.html
 css/css-values/calc-transform-origin-1.html
+css/css-values/calc-vertical-align-1.html
 css/css-values/calc-width-block-1.html
 css/css-values/calc-width-block-intrinsic-1.html
 css/css-values/calc-width-table-auto-1.html
@@ -13145,6 +13175,7 @@ css/css-values/calc-width-table-fixed-1.html
 css/css-values/cap-unit-001.html
 css/css-values/ch-unit-008.html
 css/css-values/ch-unit-016.html
+css/css-values/ch-unit-018.html
 css/css-values/ex-calc-expression-001.html
 css/css-values/ex-unit-001.html
 css/css-values/ex-unit-002.html

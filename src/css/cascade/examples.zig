@@ -722,3 +722,51 @@ test "the selectors of Selectors 4 §specificity-rules rank in the order of thei
         try testing.expect(rules.ranks[entry - 1].of(rules.applicationsOf(@intCast(entry - 1))[0]).isBelow(ranks.of(rules.applicationsOf(@intCast(entry))[0])) == (before < at));
     }
 }
+
+/// `len` boxes, each inside the one before it and with a class of its own.
+const Nest = struct {
+    pub const Props = struct {};
+
+    const len = 4;
+
+    pub fn render(_: *Nest, ui: *Ui, _: Props) !void {
+        const a = ui.open(.{ .id = .named("a"), .classes = classes(&.{"a"}) });
+        defer ui.close(a);
+        const b = ui.open(.{ .id = .named("b"), .classes = classes(&.{"b"}) });
+        defer ui.close(b);
+        const c = ui.open(.{ .id = .named("c"), .classes = classes(&.{"c"}) });
+        defer ui.close(c);
+        ui.close(ui.open(.{ .id = .named("d"), .classes = classes(&.{"d"}) }));
+    }
+};
+
+/// A box whose class the props turn on, around a `Nest` in a view of its own.
+const Around = struct {
+    pub const Props = struct { is_on: *const bool };
+
+    pub fn render(_: *Around, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .classes = if (props.is_on.*) classes(&.{"on"}) else &.{} });
+        defer ui.close(box);
+        _ = ui.mount(Nest, .{}, .{});
+    }
+};
+
+test "an element that a body around its view reaches in the frame that forgets the groups takes what its parent hands down" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Around, .{ .is_on = &is_on }, .{ .sheet =
+        \\.a { font-size: 10px } .b { font-size: 2em } .c { font-size: 2em }
+        \\.d { width: 1em; height: 1em } .on .d { width: 2em }
+    });
+    defer window.deinit();
+    window.core.groups.limit = 2;
+    try window.frame();
+    const nest = window.core.views.items(.children)[Core.root].items[0];
+    const last = Nest.len - 1;
+    try testing.expectEqual(style.Sizing{ .fixed = 40 }, window.core.tapeOf(nest).nodes.items(.layout)[last].width);
+    try testing.expect(window.core.groups.count() > window.core.groups.limit);
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.stats.views_rendered);
+    try testing.expectEqual(style.Sizing{ .fixed = 80 }, window.core.tapeOf(nest).nodes.items(.layout)[last].width);
+}

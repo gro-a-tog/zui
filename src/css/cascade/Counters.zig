@@ -674,14 +674,14 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
 /// rooms are `rooms`. Its counters need a walk when its steps changed. When
 /// a body that ran declared the same steps, each text takes back what the
 /// last walk wrote, unless it shows an attribute the body may have changed.
-pub fn endView(counters: *Counters, generated: *const Generated, tape: *Tape, rooms: *const Generated.Rooms, row: u32, has_run: bool) void {
+pub fn endView(counters: *Counters, gpa: Allocator, generated: *const Generated, tape: *Tape, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
     const view = &counters.views.items[row];
     if (!haveSameSteps(view.steps.items, view.last.items)) {
         counters.is_stale = true;
         return;
     }
     if (!has_run or !view.hasUses()) return;
-    if (!restore(view, generated, tape, rooms)) counters.is_stale = true;
+    if (!try restore(gpa, view, generated, tape, rooms)) counters.is_stale = true;
 }
 
 fn haveSameSteps(steps: []const Step, last: []const Step) bool {
@@ -694,7 +694,7 @@ fn haveSameSteps(steps: []const Step, last: []const Step) bool {
 
 /// Writes back into `tape` the texts the last walk wrote for the steps of
 /// `view`, and returns whether it could.
-fn restore(view: *const View, generated: *const Generated, tape: *Tape, rooms: *const Generated.Rooms) bool {
+fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape: *Tape, rooms: *Generated.Rooms) Allocator.Error!bool {
     var at: usize = 0;
     for (view.steps.items) |step| {
         switch (step.use) {
@@ -708,7 +708,7 @@ fn restore(view: *const View, generated: *const Generated, tape: *Tape, rooms: *
     if (at != view.shown.items.len) return false;
     for (view.shown.items) |shown| {
         const text = view.bytes.items[shown.start..][0..shown.len];
-        _ = Generated.writeText(tape, shown.node, text, rooms.of(shown.node + 1));
+        _ = try Generated.writeText(gpa, tape, rooms, shown.node, text);
     }
     return true;
 }
@@ -1178,12 +1178,13 @@ fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core
             styles.generated.writeParts(range, tape.declaredBy(element), &values, &w) catch {};
         },
     }
-    const room = if (row < styles.views.items.len) styles.views.items[row].rooms.of(child) else 0;
+    var none: Generated.Rooms = .{};
+    const rooms = if (row < styles.views.items.len) &styles.views.items[row].rooms else &none;
     const view = &counters.views.items[row];
     const start: u32 = @intCast(view.bytes.items.len);
     try view.bytes.appendSlice(gpa, w.buffered());
     try view.shown.append(gpa, .{ .node = step.node, .start = start, .len = @intCast(w.buffered().len) });
-    return Generated.writeText(tape, step.node, w.buffered(), room);
+    return Generated.writeText(gpa, tape, rooms, step.node, w.buffered());
 }
 
 /// The shape paint draws for the marker of `style`, a bullet or a
