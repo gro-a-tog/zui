@@ -126,7 +126,12 @@ const Row = struct {
         defer ui.close(root);
         const table = ui.open(.{ .display = .table, .border_spacing = .all(10) });
         defer ui.close(table);
-        const row = ui.open(.{ .display = .table_row, .backgrounds = &.{.{ .image = halves, .attachment = props.attachment }} });
+        // A list per attachment, made at comptime, since one made here would
+        // be gone when the frame paints.
+        const layers: []const style.Background = switch (props.attachment) {
+            inline else => |attachment| &.{.{ .image = halves, .attachment = attachment }},
+        };
+        const row = ui.open(.{ .display = .table_row, .backgrounds = layers });
         defer ui.close(row);
         for (0..2) |_| ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 20 }, .height = .{ .fixed = 30 } }));
     }

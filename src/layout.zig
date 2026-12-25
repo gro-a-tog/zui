@@ -346,12 +346,15 @@ inline fn runWith(
     // A tape with no text keeps no corner, and runs passes that never look
     // for one. A part that `position.run` lays out has no texts of its own
     // and keeps the corners of those of its tape.
-    switch (comptime Corners.of(@TypeOf(context))) {
+    const corners = comptime Corners.of(@TypeOf(context));
+    // Whoever calls `run` in line gets the passes in line too.
+    const modifier: std.lang.CallModifier = if (positioned and corners != .asked) .always_inline else .auto;
+    switch (corners) {
         .none => {},
-        .column => if (tape.texts.items.len != 0) return runAs(false, false, .column, Error, tape, space, context, leafSize),
-        .asked => return runAs(false, false, .asked, Error, tape, space, context, leafSize),
+        .column => if (tape.texts.items.len != 0) return @call(modifier, runAs, .{ false, false, .column, Error, tape, space, context, leafSize }),
+        .asked => return @call(modifier, runAs, .{ false, false, .asked, Error, tape, space, context, leafSize }),
     }
-    return runAs(false, false, .none, Error, tape, space, context, leafSize);
+    return @call(modifier, runAs, .{ false, false, .none, Error, tape, space, context, leafSize });
 }
 
 /// `runParagraphs`, out of line. The slot of a view takes the size of its tape
@@ -501,7 +504,7 @@ fn runAs(
     const scratch: *Tape.LayoutScratch = if (flexible or comptime (keepsWidths(@TypeOf(context)) or keepsRects(@TypeOf(context)))) tape.layout_scratch.? else undefined;
     var displays: Displays = .empty;
     var has_share = false;
-    var has_contain = false;
+    var asked: u32 = 0;
     if (flexible) {
         const index = &scratch.flexbox_index;
         try index.resize(scratch.gpa, nodes.len);
@@ -520,7 +523,10 @@ fn runAs(
             contained |= @bitCast(flexbox.contain);
         }
         has_share = shares != 0;
-        has_contain = contained != 0;
+        if (contained != 0) {
+            @branchHint(.unlikely);
+            asked = Columns.askedOf(tape, @bitCast(contained));
+        }
         scratch.is_ordered = scratch.is_ordered or orders != 0;
         scratch.has_baseline_item = alignments.contains(.baseline) or alignments.contains(.last_baseline);
         scratch.has_padding_share = has_share;
@@ -554,13 +560,13 @@ fn runAs(
             .grids = if (gridded) tape.grids.items else &.{},
             .rect = nodes.items(.rect),
             .is_ordered = flexible and scratch.is_ordered,
+            .asked = if (flexible) asked else undefined,
         },
         .context = context,
         .scale = space.scale,
         .scratch = scratch,
         .tables = if (flexible) null else {},
         .has_shares = if (flexible) has_share or scratch.has_calculation else {},
-        .has_contain = if (flexible) has_contain else {},
         .tape = if (flexible) {} else tape,
         .corner_column = if (corners == .column) (try context.corners()).ptr else {},
     };
@@ -789,6 +795,24 @@ const Columns = struct {
     /// Whether an element of the tape declares an `order`, without which no
     /// walk over children reads one.
     is_ordered: bool,
+    /// One past the last element that `containedContent` may answer for: the
+    /// last picture, 0 for none, or `asks_all` where an element is contained.
+    /// Undefined for passes that look for no record.
+    asked: u32,
+
+    const asks_all = std.math.maxInt(u32);
+
+    /// `asked` for `tape`, whose records set `contained` between them.
+    inline fn askedOf(tape: *const Tape, contained: Tape.RareLayout.Contain) u32 {
+        if (contained != Tape.RareLayout.Contain{ .is_replaced = true }) return asks_all;
+        return if (tape.pictures_end != 0) tape.pictures_end else asks_all - 1;
+    }
+
+    /// Whether `containedContent` may answer for element `i`. Compared as 32
+    /// bits, so that one instruction reads `asked` and compares.
+    inline fn asks(columns: *const Columns, i: usize) bool {
+        return @as(u32, @intCast(i)) < columns.asked;
+    }
 
     /// What element `i` declared of CSS grid, or null.
     fn gridOf(columns: Columns, i: usize) ?*Tape.Grid {
@@ -810,25 +834,30 @@ const Columns = struct {
         return record.role == .subgrid;
     }
 
-    /// What element `i`, which declared a rare layout record, counts for its
-    /// content along `axis` where its size there is contained: its explicit
-    /// intrinsic size, or 0 (css-contain-3 §containment-size, css-sizing-4
-    /// §5). Null where its content counts.
-    noinline fn containedContent(columns: Columns, axis: Axis, i: usize) ?f32 {
-        const flexbox = columns.rareLayoutOf(i);
+    /// What the element of `flexbox` counts for its content along `axis` where
+    /// its size there is contained: its explicit intrinsic size, or 0
+    /// (css-contain-3 §containment-size, css-sizing-4 §5). A picture counts its
+    /// natural size. Null where its content counts.
+    noinline fn containedContent(columns: *const Columns, axis: Axis, flexbox: *const Tape.RareLayout) ?f32 {
         const is_contained = switch (flexbox.contain.size) {
-            .none => false,
+            .none => flexbox.isReplaced(),
             .inline_size => axis == .horizontal,
-            .size, .replaced => true,
+            .size => true,
         };
         if (!is_contained) return null;
-        return columns.explicitContent(axis, i) orelse 0;
+        return columns.explicitContent(axis, flexbox) orelse 0;
     }
 
-    /// The explicit intrinsic inner size of element `i` along `axis`, or
-    /// null for none.
-    fn explicitContent(columns: Columns, axis: Axis, i: usize) ?f32 {
-        const contained = columns.lengthsOf(columns.rareLayoutOf(i)).contained;
+    /// The natural size of the picture of `flexbox` along `axis`.
+    inline fn naturalContent(columns: *const Columns, axis: Axis, flexbox: *const Tape.RareLayout) f32 {
+        const contained = &columns.lengths[flexbox.lengths].contained;
+        return if (axis == .horizontal) contained.w.? else contained.h.?;
+    }
+
+    /// The explicit intrinsic inner size of the element of `flexbox` along
+    /// `axis`, or null for none.
+    fn explicitContent(columns: *const Columns, axis: Axis, flexbox: *const Tape.RareLayout) ?f32 {
+        const contained = columns.lengthsOf(flexbox).contained;
         return if (axis == .horizontal) contained.w else contained.h;
     }
 
@@ -1737,10 +1766,6 @@ fn Pass(
         /// block's width, or a size is a calculation, both of which
         /// `resolveShares` resolves.
         has_shares: if (flexible) bool else void,
-        /// Whether an element's size is contained, so that the pass going
-        /// up asks each element whether its content counts. A tape with
-        /// none, which is most, asks no element.
-        has_contain: if (flexible) bool else void,
         /// What passes of rows and columns hand to a call out of line, since
         /// taking the address of the pass would cost their loops registers.
         tape: if (flexible) void else *const Tape,
@@ -1790,10 +1815,13 @@ fn Pass(
                     .slot, .text => try pass.leafContent(axis, i, context),
                 };
                 // A grid still places its items, and a leaf still sizes
-                // itself, inside an element whose size is contained. Only a
-                // tape with such an element looks for one, and only an element
-                // with a rare layout record is one.
-                const content = if (has_flexbox) try pass.containedOr(axis, i, measured) else measured;
+                // itself, inside an element whose size is contained. Only an
+                // element with a rare layout record is one, or is a picture.
+                var content = measured;
+                if (has_flexbox and pass.columns.asks(i)) {
+                    @branchHint(.unlikely);
+                    content = try pass.contentInstead(axis, i, &columns.rare_layouts[rare], measured);
+                }
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
                 const extent = try pass.extentOf(axis, i, padding, padded, context);
@@ -1846,11 +1874,19 @@ fn Pass(
         }
 
         /// `content`, what the children or the text of element `i` need along
-        /// `axis`, or what stands for it where the element's size is
-        /// contained.
+        /// `axis`, or what stands for it where the element is a picture or its
+        /// size is contained.
         inline fn containedOr(pass: anytype, comptime axis: Axis, i: usize, content: f32) Error!f32 {
-            if (!flexible or !pass.has_contain) return content;
-            const contained = pass.columns.containedContent(axis, i) orelse return content;
+            if (!flexible or !pass.columns.asks(i)) return content;
+            return pass.contentInstead(axis, i, pass.columns.rareLayoutOf(i), content);
+        }
+
+        /// `containedOr` for element `i` of `flexbox`, which `Columns.asks` has
+        /// asked. A picture and what stands before one make no call.
+        inline fn contentInstead(pass: anytype, comptime axis: Axis, i: usize, flexbox: *const Tape.RareLayout, content: f32) Error!f32 {
+            if (flexbox.isReplaced()) return pass.columns.naturalContent(axis, flexbox);
+            if (pass.columns.asked != Columns.asks_all) return content;
+            const contained = pass.whole.columns.containedContent(axis, flexbox) orelse return content;
             return if (gridded and contained == 0) try pass.whole.bareContent(axis, i) else contained;
         }
 
@@ -2366,7 +2402,7 @@ fn Pass(
         const Joins = struct { top: bool, bottom: bool, through: bool, has_ratio: bool = false };
 
         fn blockJoins(noalias pass: *const Self, n: usize) Joins {
-            if (flexible and pass.has_contain) {
+            if (flexible and pass.columns.asked == Columns.asks_all) {
                 @branchHint(.unlikely);
                 return pass.rareJoins(n);
             }
@@ -2400,7 +2436,7 @@ fn Pass(
             const has_ratio = flexbox.aspect_ratio > 0;
             // Nor does it past the bottom of a box whose height its children
             // have no say in (css-contain-2 §containment-size).
-            const contained: ?f32 = if (is_rare) columns.containedContent(.vertical, n) else null;
+            const contained: ?f32 = if (is_rare) columns.containedContent(.vertical, flexbox) else null;
             return .{
                 .top = layout.padding.top == 0,
                 .bottom = layout.padding.bottom == 0 and layout.height != .fixed and contained == null,
@@ -3637,7 +3673,7 @@ fn Pass(
             const has_flexbox = columns.flexbox[c] != Tape.RareLayout.none;
             // A grid is no block and holds no lines, so what is contained is
             // the explicit size alone.
-            const inside = if (flexible and pass.has_contain) columns.containedContent(.vertical, c) orelse content else content;
+            const inside = if (flexible and columns.asked == Columns.asks_all) columns.containedContent(.vertical, columns.rareLayoutOf(c)) orelse content else content;
             const padding = layout.padding.top + layout.padding.bottom;
             const padded = inside + padding;
             const extent: f32 = switch (layout.height) {
@@ -3876,7 +3912,7 @@ fn Pass(
         /// Whether element `e` has no baseline whatever it holds, as layout
         /// containment leaves it (css-contain-2 §containment-layout).
         fn hasNoBaseline(pass: *const Self, e: usize) bool {
-            return flexible and pass.has_contain and pass.columns.rareLayoutOf(e).contain.layout;
+            return flexible and pass.columns.asked == Columns.asks_all and pass.columns.rareLayoutOf(e).contain.layout;
         }
 
         /// What the context says of the baselines of element `e` when it is
@@ -4415,9 +4451,16 @@ fn Pass(
                 }
             } else if (layout.direction == axis.direction()) {
                 // Inlined, the loops keep the columns in registers.
-                if (@call(.always_inline, arrangeAlong, .{ axis, columns, n, start, inner })) {
-                    @branchHint(.unlikely);
-                    try pass.squeezeRow(n, start, inner);
+                switch (@call(.always_inline, arrangeAlong, .{ axis, false, columns, n, start, inner })) {
+                    .fits => {},
+                    .overflows => {
+                        @branchHint(.unlikely);
+                        try pass.squeezeRow(n, start, inner);
+                    },
+                    .has_share => {
+                        @branchHint(.unlikely);
+                        if (arrangeShares(axis, pass.columns, n, start, inner) == .overflows) try pass.squeezeRow(n, start, inner);
+                    },
                 }
             } else if (@call(.always_inline, arrangeAcross, .{ axis, columns, n, start, inner })) {
                 @branchHint(.unlikely);
@@ -5137,7 +5180,12 @@ fn Pass(
                         .grow, .fixed => 0,
                     },
                 };
-                const padded = try pass.containedOr(.horizontal, i, inside) + padding;
+                var content = inside;
+                if (flexible and pass.columns.asks(i)) {
+                    @branchHint(.unlikely);
+                    content = try pass.contentInstead(.horizontal, i, flexbox, inside);
+                }
+                const padded = content + padding;
                 if (i == c) return padded;
                 const own = switch (layout.width) {
                     .fit => |fit| @max(@min(padded, fit.max), fit.min),
@@ -5388,10 +5436,11 @@ fn Pass(
         fn gridInner(pass: Self, comptime axis: Axis, n: usize) ?f32 {
             const layout = &pass.columns.layout[n];
             const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
-            const extra = boxExtra(pass.columns.rareLayoutOf(n), padding);
+            const flexbox = pass.columns.rareLayoutOf(n);
+            const extra = boxExtra(flexbox, padding);
             return switch (axis.sizing(layout)) {
                 .fixed => |length| @max(length + extra - padding, 0),
-                .fit, .grow, .percent, .min_content, .max_content, .fit_content => if (flexible and pass.has_contain and pass.columns.containedContent(axis, n) != null) pass.columns.explicitContent(axis, n) else null,
+                .fit, .grow, .percent, .min_content, .max_content, .fit_content => if (flexible and pass.columns.asks(n) and pass.columns.containedContent(axis, flexbox) != null) pass.columns.explicitContent(axis, flexbox) else null,
             };
         }
 
@@ -5427,7 +5476,7 @@ fn Pass(
         /// gaps of a grid or the columns that it declares (css-contain-2
         /// §containment-size).
         noinline fn bareContent(pass: *const Self, comptime axis: Axis, n: usize) Error!f32 {
-            if (pass.columns.explicitContent(axis, n) != null) return 0;
+            if (pass.columns.explicitContent(axis, pass.columns.rareLayoutOf(n)) != null) return 0;
             if (!pass.columns.isGridRoot(n)) return if (axis == .horizontal) pass.widthOfContent(n, 0, false) else 0;
             const gpa = pass.scratch.gpa;
             const template = pass.columns.gridOf(n).?.template.?;
@@ -7720,18 +7769,20 @@ fn leastOf(
     if (nodes.len == 0) return 0;
     const scratch: *Tape.LayoutScratch = if (flexible) tape.layout_scratch.? else undefined;
     var has_table = false;
-    var has_contain = false;
+    var asked: u32 = 0;
     var has_order = false;
     if (flexible) {
         const index = &scratch.flexbox_index;
         try index.resize(scratch.gpa, nodes.len);
         @memset(index.items, Tape.RareLayout.none);
+        var contained: u16 = 0;
         for (tape.rare_layouts.items, 0..) |flexbox, i| {
             index.items[flexbox.node] = @intCast(i);
             has_table = has_table or flexbox.display.isTableKind();
             has_order = has_order or flexbox.order != 0;
-            has_contain = has_contain or flexbox.contain != Tape.RareLayout.Contain.none;
+            contained |= @bitCast(flexbox.contain);
         }
+        if (contained != 0) asked = Columns.askedOf(tape, @bitCast(contained));
         scratch.is_ordered = scratch.is_ordered or has_order;
         scratch.parents = nodes.items(.parent);
         scratch.room_height = space.height;
@@ -7755,13 +7806,13 @@ fn leastOf(
             .grids = if (gridded) tape.grids.items else &.{},
             .rect = nodes.items(.rect),
             .is_ordered = flexible and scratch.is_ordered,
+            .asked = if (flexible) asked else undefined,
         },
         .context = context,
         .scale = space.scale,
         .scratch = scratch,
         .tables = if (flexible) null else {},
         .has_shares = if (flexible) false else {},
-        .has_contain = if (flexible) has_contain else {},
         .tape = if (flexible) {} else tape,
     };
     if (flexible and has_table) whole.tables = try prepareTables(scratch, tape, whole.columns, space.scale);
@@ -8628,11 +8679,16 @@ inline fn atMost(x: f32, most: f32) f32 {
 
 /// Puts the edges of `rect` along `axis` on device pixels, each `pixel` long.
 inline fn snap(comptime axis: Axis, rect: *geometry.Rect, scale: f32, pixel: f32) void {
-    const low = @floor(axis.position(rect).* * scale + 0.5) * pixel;
-    const high = @floor((axis.position(rect).* + axis.extent(rect).*) * scale + 0.5) * pixel;
-    axis.position(rect).* = low;
-    axis.extent(rect).* = high - low;
+    const start = axis.position(rect).*;
+    // As one vector, the two edges take three instructions fewer.
+    const edges: Edges = .{ start, start + axis.extent(rect).* };
+    const snapped = @floor(edges * @as(Edges, @splat(scale)) + @as(Edges, @splat(0.5))) * @as(Edges, @splat(pixel));
+    axis.position(rect).* = snapped[0];
+    axis.extent(rect).* = snapped[1] - snapped[0];
 }
+
+/// The two edges of a rectangle along one axis.
+const Edges = @Vector(2, f32);
 
 /// The root has no parent, so `available` stands in for a parent's content
 /// box. `offset` is what a percent adds, `left_out` the padding that a
@@ -8646,18 +8702,28 @@ fn rootExtent(sizing: style.Sizing, offset: f32, available: f32, measured: f32, 
     };
 }
 
+/// What `arrangeAlong` made of the children of an element.
+const Arrangement = enum {
+    fits,
+    /// A growing child of a row has less of it than its content needs, or
+    /// the children run past its width, which `Pass.squeezeRow` then shares
+    /// out. Never down.
+    overflows,
+    /// The size of a child is a percent, and no child has been placed.
+    has_share,
+};
+
 /// Sizes and places the children of `n` along its direction, in a content
-/// box that starts at `start` and is `inner` long. Returns true where a
-/// growing child of a row has less of it than its content needs, or the
-/// children run past its width, which `Pass.squeezeRow` then shares out.
-/// Down, they never call for it.
+/// box that starts at `start` and is `inner` long. It takes a child whose
+/// size is a percent only with `takes_shares`: such a size is no less than
+/// the padding, and reading that costs every other child an instruction.
 ///
 /// A child here has no rare layout record, so its size is no size of
 /// content: `style.Box.hasRareLayout`, `Style.nextRecords` of the cascade
 /// and `shownSizing` of animation.zig give a record to every element with
 /// one. Those arms are unreachable here, which leaves LLVM switches of four
 /// sizes, about 3,000 instructions less on a rebuild of a small grid.
-fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) bool {
+fn arrangeAlong(comptime axis: Axis, comptime takes_shares: bool, columns: Columns, n: usize, start: f32, inner: f32) Arrangement {
     const layout = &columns.layout[n];
     const end = columns.end[n];
 
@@ -8677,6 +8743,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
             .fit, .fixed => taken += extent.*,
             .min_content, .max_content, .fit_content => unreachable,
             .percent => |fraction| {
+                if (!takes_shares) return .has_share;
                 const padding = columns.layout[c].padding;
                 extent.* = atLeast(fraction * inner, axis.leading(padding) + axis.trailing(padding));
                 taken += extent.*;
@@ -8699,7 +8766,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
         unit = free / weight;
         // Any less, and a child keeps its content.
         if (least_unit > unit) {
-            if (axis == .horizontal) return true;
+            if (axis == .horizontal) return .overflows;
             unit = shareUnit(axis, columns, n, free, unit);
         }
     } else switch (layout.align_main) {
@@ -8738,7 +8805,12 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
     }
     // Children that run past the far edge have no free space, so `between`
     // is the gap.
-    return axis == .horizontal and cursor - between > start + inner + wrap.tolerance;
+    return if (axis == .horizontal and cursor - between > start + inner + wrap.tolerance) .overflows else .fits;
+}
+
+/// `arrangeAlong` where the size of a child is a percent.
+noinline fn arrangeShares(comptime axis: Axis, columns: Columns, n: usize, start: f32, inner: f32) Arrangement {
+    return arrangeAlong(axis, true, columns, n, start, inner);
 }
 
 /// The length one unit of weight is worth once the growing children of `n`
@@ -10402,6 +10474,36 @@ test "an element with size containment is sized as if it had no content, css-con
         .{ .x = 20, .y = 0, .w = 110, .h = 50 },
         .{ .x = 25, .y = 5, .w = 100, .h = 40 },
     }, tape);
+}
+
+test "a picture counts its natural size, on a tape that knows where its last one ends and on a copy (css-sizing-3 §5.1)" {
+    const gpa = std.testing.allocator;
+    var tape: Tape = .empty;
+    defer tape.deinit(gpa);
+    const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 300 }, .height = .{ .fixed = 200 }, .direction = .row });
+    const natural: style.Lengths = .{ .is_replaced = true, .contained = .{ .w = 30, .h = 20 } };
+    var last: u32 = 0;
+    for ([_]bool{ false, true, false, true, false }) |is_picture| {
+        const box = @backingInt(try append(&tape, .box, root, .{ .padding = .all(5) }));
+        try tape.appendRareLayout(gpa, .{ .node = box, .contain = .{ .is_replaced = is_picture } }, if (is_picture) &natural else null);
+        if (is_picture) last = box else _ = try append(&tape, .box, @fromBackingInt(box), fixed(10, 4));
+    }
+    try std.testing.expectEqual(last + 1, tape.pictures_end);
+    for ([_]u32{ last + 1, 0 }) |end| {
+        tape.pictures_end = end;
+        _ = try runAsFlexbox(&tape, .{ .width = 800, .height = 600 });
+        try expectRects(&.{
+            .{ .x = 0, .y = 0, .w = 300, .h = 200 },
+            .{ .x = 0, .y = 0, .w = 20, .h = 14 },
+            .{ .x = 5, .y = 5, .w = 10, .h = 4 },
+            .{ .x = 20, .y = 0, .w = 40, .h = 30 },
+            .{ .x = 60, .y = 0, .w = 20, .h = 14 },
+            .{ .x = 65, .y = 5, .w = 10, .h = 4 },
+            .{ .x = 80, .y = 0, .w = 40, .h = 30 },
+            .{ .x = 120, .y = 0, .w = 20, .h = 14 },
+            .{ .x = 125, .y = 5, .w = 10, .h = 4 },
+        }, tape);
+    }
 }
 
 test "a contained box takes its explicit intrinsic size for its content (css-sizing-4 §5)" {

@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Background layers whose size is a math function of percentages of the
+   box (css-backgrounds-3 §3.9 with css-values-4 §10). The first tile is
+   min(50%, 40px) of 160 wide, so 40, by max(10px, 25%) of 80 high, so 20.
+   The second is clamped to 60 wide and 80 high. The third is rounded down
+   from 45% of the width, 72, to 60, and up from 30% of the height, 24, to
+   40. The fourth is under `zoom: 2`, which makes its box 160 by 80 too and
+   its tile min(25%, 30px) of 80, so 20, which draws 40 wide. */
+.page { width: 400px; height: 300px; padding: 20px; gap: 20px; }
+.row { flex-direction: row; gap: 20px; }
+.tile { width: 160px; height: 80px; background-color: #fde68a; background-image: linear-gradient(#2563eb, #2563eb); background-repeat: no-repeat; }
+.least { background-size: min(50%, 40px) max(10px, 25%); }
+.held { background-size: clamp(60px, 10%, 90px) 100%; }
+.rounded { background-size: round(down, 45%, 30px) round(up, 30%, 20px); }
+.zoomed { width: 80px; height: 40px; zoom: 2; background-size: min(25%, 30px) max(5px, 50%); }
+</style>
+<div class="page">
+  <div class="row"><div class="tile least"></div><div class="tile held"></div></div>
+  <div class="row"><div class="tile rounded"></div><div class="tile zoomed"></div></div>
+</div>
