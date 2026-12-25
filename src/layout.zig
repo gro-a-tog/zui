@@ -540,6 +540,7 @@ fn runAs(
         .tables = if (flexible) null else {},
         .has_shares = if (flexible) has_share or scratch.has_calculation else {},
         .has_contain = if (flexible) has_contain else {},
+        .tape = if (flexible) {} else tape,
         .corner_column = if (corners == .column) (try context.corners()).ptr else {},
     };
     if (flexible and scratch.has_calculation) {
@@ -557,11 +558,13 @@ fn runAs(
     if (flexible) whole.whole = &whole;
     var pass = whole;
 
-    var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, nodes.len, context });
+    // Each pass reads the length again. Held from one pass to the next, it
+    // took a register that LLVM loaded for every element.
+    var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, tape.nodes.len, context });
     try pass.placeRoot(.horizontal, space.corner.x, space.width, content, space.width);
-    try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, nodes.len });
+    try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, tape.nodes.len });
 
-    content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, nodes.len, context });
+    content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, tape.nodes.len, context });
     try pass.placeRoot(.vertical, space.corner.y, space.height, content, space.width);
     // The cut of a tape with columns rounds its heights, and needs the
     // fractions of a device pixel that this pass would drop.
@@ -570,8 +573,6 @@ fn runAs(
         pass.scale *= css_columns.detail;
         whole.scale = pass.scale;
     };
-    // The length is read again. Held through the pass before, it took a
-    // register that LLVM loaded for every element.
     try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, tape.nodes.len });
     if (flexible and has_share) {
         @branchHint(.unlikely);
@@ -1625,6 +1626,9 @@ fn Pass(
         /// up asks each element whether its content counts. A tape with
         /// none, which is most, asks no element.
         has_contain: if (flexible) bool else void,
+        /// What passes of rows and columns hand to a call out of line, since
+        /// taking the address of the pass would cost their loops registers.
+        tape: if (flexible) void else *const Tape,
         /// Where each leaf's corner goes, by its node, in passes that
         /// write them into the context's column, which has one for each node.
         corner_column: if (corners == .column) [*]LineCache.Corner else void = if (corners == .column) undefined else {},
@@ -1677,7 +1681,7 @@ fn Pass(
                 const content = if (has_flexbox) try pass.containedOr(axis, i, measured) else measured;
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
-                const extent = try pass.extentOf(axis, i, padding, padded);
+                const extent = try pass.extentOf(axis, i, padding, padded, context);
                 axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, &columns.rare_layouts[rare], extent, padded) else extent;
             }
             // What a root that grows or is a percent takes where the space
@@ -1690,8 +1694,9 @@ fn Pass(
         }
 
         /// The extent that the size of element `i` gives it along `axis`, whose
-        /// padding is `padding`, and `padded` with its content.
-        inline fn extentOf(pass: anytype, comptime axis: Axis, i: usize, padding: f32, padded: f32) Error!f32 {
+        /// padding is `padding`, and `padded` with its content. `context` is
+        /// what `measure` takes.
+        inline fn extentOf(pass: anytype, comptime axis: Axis, i: usize, padding: f32, padded: f32, context: Context) Error!f32 {
             const layout = &pass.columns.layout[i];
             return switch (axis.sizing(layout)) {
                 .fit => |fit| atLeast(atMost(padded, fit.max), fit.min),
@@ -1704,14 +1709,7 @@ fn Pass(
                 // A share of what the content decides counts as `auto`
                 // (css-sizing-3 §5.2.1). A table takes the least of its
                 // columns, which `tableExtent` gives it.
-                .percent => if (flexible or axis == .vertical) @max(padded, 0) else switch (pass.columns.kind[i]) {
-                    .box, .icon => @max(padded, 0),
-                    // `leafContent` left the content out of `padded`.
-                    .text, .slot => share: {
-                        @branchHint(.unlikely);
-                        break :share @max(padded + try leafWidth(pass.context, @fromBackingInt(@intCast(i))), 0);
-                    },
-                },
+                .percent => if (flexible or axis == .vertical) @max(padded, 0) else try percentWidth(pass.tape, i, padded, context),
                 // Only an element with a rare layout record sizes to its
                 // content so.
                 .min_content, .max_content, .fit_content => if (flexible) try pass.intrinsicExtent(axis, i, padded) else unreachable,
@@ -1727,7 +1725,7 @@ fn Pass(
             const content = try pass.containedOr(axis, i, try pass.tableContent(axis, i));
             const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
             const padded = content + padding;
-            const held = try pass.heldExtent(axis, i, columns.rareLayoutOf(i), try pass.extentOf(axis, i, padding, padded), padded);
+            const held = try pass.heldExtent(axis, i, columns.rareLayoutOf(i), try pass.extentOf(axis, i, padding, padded, pass.context), padded);
             const given = pass.tableExtent(axis, i, if (axis == .horizontal and pass.isEndlessTable(i)) css_table.endless else held);
             axis.extent(&columns.rect[i]).* = given;
             if (axis == .horizontal) pass.tables.?.tableOf(i).measured_width = given;
@@ -1761,10 +1759,14 @@ fn Pass(
             return try pass.clampContent(axis, i, null, if (is_unmeasured) null else padded, extent);
         }
 
-        /// The width of what leaf `node` holds. Out of line, for a percent
-        /// width in passes of rows and columns, which few tapes have.
-        noinline fn leafWidth(context: Context, node: Tape.Node) Error!f32 {
-            return (try leafSize(context, node, null)).w;
+        /// What `extentOf` gives element `i` whose width is a percent, in
+        /// passes of rows and columns, where `leafContent` left a leaf's content
+        /// out of `padded`. Out of line, so that `measure` holds nothing for it.
+        noinline fn percentWidth(tape: *const Tape, i: usize, padded: f32, context: Context) Error!f32 {
+            return switch (tape.nodes.items(.kind)[i]) {
+                .box, .icon => @max(padded, 0),
+                .text, .slot => @max(padded + (try leafSize(context, @fromBackingInt(@intCast(i)), null)).w, 0),
+            };
         }
 
         /// What a leaf needs along `axis` inside its padding.
@@ -7261,6 +7263,7 @@ fn leastOf(
         .tables = if (flexible) null else {},
         .has_shares = if (flexible) false else {},
         .has_contain = if (flexible) has_contain else {},
+        .tape = if (flexible) {} else tape,
     };
     if (flexible and has_table) whole.tables = try prepareTables(scratch, tape, whole.columns, space.scale);
     if (gridded) try prepareGrids(scratch, tape.grids.items, whole.columns);
