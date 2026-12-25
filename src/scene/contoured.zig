@@ -16,6 +16,7 @@ const layers = @import("layers.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
+const table = @import("../layout/table.zig");
 const Tape = @import("../Tape.zig");
 const Color = geometry.Color;
 const Edges = geometry.Edges;
@@ -400,6 +401,19 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
 pub fn openContent(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, element: Element) Allocator.Error!u32 {
     const painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = element.edge.corners };
     return painter.open(element.content(), .{}, false);
+}
+
+/// Opens a run cut by the corners of the cell that `piece` lies under, for
+/// `closeRun`, or returns null where `Piece.radii` rounds the piece.
+pub fn openCell(target: *scene.Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, index: u32, piece: table.Piece) Allocator.Error!?u32 {
+    const cell = piece.contoured;
+    if (cell == table.none) return null;
+    const nodes = tape.nodes.slice();
+    const effect = tape.decors.items[tape.decorOf(cell).?].effect;
+    const widths = scene.borderWidthsOf(nodes.items(.paint)[cell].border_widths, effect.border_styles);
+    const corners = contour.Edge.underCell(piece.rect, effect.images.?.contour.?, piece.radii, widths, nodes.items(.layout)[cell].padding);
+    const painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = corners };
+    return try painter.open(.{}, .{}, false);
 }
 
 /// Draws the backdrop filter of the element at `rect` inside its edge

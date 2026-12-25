@@ -332,7 +332,7 @@ const Moved = struct {
     /// Its text color moved, which the glyph records of the texts and
     /// icons that take their color from it show.
     recolor: bool = false,
-    /// What it draws changed shape: a shadow came or went.
+    /// Its own records no longer show what it draws, as `write` says.
     reshaped: bool = false,
     /// A property that moves its plane moved, an individual transform or
     /// the transform of an animation.
@@ -3476,8 +3476,8 @@ fn writeTextColor(tape: *Tape, node: u32, color: Color) void {
 }
 
 /// Writes `shown` as `property` into the columns of element `node` of
-/// `tape`, and returns whether a shadow came or went, which changes the
-/// records the element paints.
+/// `tape`, and returns whether the element's own records no longer show it:
+/// a shadow came or went, or a row paints under the corners it rounds.
 fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown: Shown) bool {
     const nodes = tape.nodes.slice();
     const paint = &nodes.items(.paint)[node];
@@ -3490,6 +3490,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .radius => {
             const least: f32 = if (shown.class == .discrete) -std.math.inf(f32) else 0;
             paint.radius = .{ .top_left = @max(v[0], least), .top_right = @max(v[1], least), .bottom_right = @max(v[2], least), .bottom_left = @max(v[3], least) };
+            return scene.paintsUnderCells(tape);
         },
         .shadow => {
             const index = tape.decorOf(node) orelse return false;
