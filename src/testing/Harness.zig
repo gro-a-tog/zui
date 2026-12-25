@@ -163,9 +163,8 @@ pub const Driver = struct {
         for (views.items(.tape), views.items(.key), 0..) |*tape, view_key, index| {
             // A row whose view was destroyed waits on the free list.
             if (core.by_key.get(view_key) != @as(u32, @intCast(index))) continue;
-            const keys = tape.nodes.items(.key);
-            for (keys, 0..) |element_key, n| {
-                if (element_key != Tape.hashKey(parentKey(core, @intCast(index), @intCast(n)), target.id, 0)) continue;
+            for (tape.nodes.items(.key), 0..) |element_key, n| {
+                if (!tape.hasId(view_key, @intCast(n), target.id)) continue;
                 if (target.in != .none and !isInside(core, @intCast(index), @intCast(n), target.in)) continue;
                 if (found != null) return error.AmbiguousTarget;
                 var rect = tape.nodes.items(.rect)[n];
@@ -571,14 +570,6 @@ fn typedBy(comptime keystroke: input.Keystroke) ?[]const u8 {
     return &typed;
 }
 
-/// The key that element `node` of view `index` hashed its own key from.
-fn parentKey(core: *const Core, index: u32, node: u32) Tape.Key {
-    const tape = &core.views.items(.tape)[index];
-    const parent = tape.nodes.items(.parent)[node];
-    if (parent != node) return tape.nodes.items(.key)[parent];
-    return core.views.items(.key)[index];
-}
-
 /// Whether an element around element `node` of view `index`, or around the
 /// slots of its view and the views above, was declared with `id`.
 fn isInside(core: *const Core, index: u32, node: u32, id: Tape.Id) bool {
@@ -594,7 +585,7 @@ fn isInside(core: *const Core, index: u32, node: u32, id: Tape.Id) bool {
             at = core.views.items(.slot)[view];
             view = core.views.items(.parent)[view];
         }
-        if (core.views.items(.tape)[view].nodes.items(.key)[at] == Tape.hashKey(parentKey(core, view, at), id, 0)) return true;
+        if (core.views.items(.tape)[view].hasId(core.views.items(.key)[view], at, id)) return true;
     }
 }
 

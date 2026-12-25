@@ -48,7 +48,7 @@ test "zoom multiplies the lengths of its element and of what is inside, and no p
 test "zoom reaches the lengths inside a calculation, a track and a list, and leaves what counts something else" {
     var window = try open(&box("grid", &.{ box("first", &.{}), box("second", &.{}) }),
         \\.grid { zoom: 2; display: grid; width: 100px; height: 40px; grid-template-columns: calc(50% + 10px) 1fr; opacity: 0.5; line-height: 1.5 }
-        \\.first { margin-left: calc(10% + 1px); transform: translate(4px) perspective(100px); border-image: linear-gradient(red, blue) 3; background-image: linear-gradient(red 5px, blue), conic-gradient(red 90deg, blue); text-decoration-thickness: calc(10% + 2px); text-autospace-size: 0.25 }
+        \\.first { margin-left: calc(10% + 1px); transform: translate(4px) perspective(100px); border-image: linear-gradient(red, blue) 3; background-image: linear-gradient(red 5px, blue), conic-gradient(red 90deg, blue), url(a.png), image-set(url(a.png) 1x, url(b.png) 3x); background-size: min(100%, 30px) 7px; text-decoration-thickness: calc(10% + 2px); text-autospace-size: 0.25 }
     );
     defer window.deinit();
     const grid = computed(&window, .named("grid"));
@@ -64,6 +64,13 @@ test "zoom reaches the lengths inside a calculation, a track and a list, and lea
     const layers = first.rare(.layers).backgrounds;
     try testing.expectEqual(10, layers[0].image.linear.stops[0].at.?.px);
     try testing.expectEqual(90, layers[1].image.conic.stops[0].at.?.px);
+    for (layers[2..4], [_][]const u8{ "a.png", "b.png" }, [_]f32{ 0.5, 1.5 }) |layer, name, resolution| {
+        const shown = layer.image.resolved(1);
+        try testing.expectEqualStrings(name, shown.image.url);
+        try testing.expectEqual(resolution, shown.resolution);
+    }
+    const size = layers[0].size.size;
+    try testing.expectEqual(.{ 20, 60, 14 }, .{ size.width.resolve(20).?, size.width.resolve(100).?, size.height.resolve(100).? });
     try testing.expectEqual(0.25, window.core.groups.spacingOf(examples.inherited(&window, .named("first")).spacing).autospace_size);
     const decorations = window.core.views.items(.tape)[Core.root].decorations.?.entries.items;
     try testing.expectEqual(style.Distance{ .px = 4, .percent = 0.1 }, decorations[0].declared.thickness.sum);

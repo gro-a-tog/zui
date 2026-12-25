@@ -4794,7 +4794,9 @@ fn borderStyleOf(raw: []const u8) ?style.BorderStyle {
     return null;
 }
 
-fn keywordEnum(comptime T: type, raw: []const u8) ?T {
+/// The member of `T` that the keyword `raw` names in any case, with `_` for
+/// each `-`, or null.
+pub fn keywordEnum(comptime T: type, raw: []const u8) ?T {
     var buffer: [32]u8 = undefined;
     if (raw.len > buffer.len) return null;
     for (raw, buffer[0..raw.len]) |c, *slot| slot.* = if (c == '-') '_' else std.ascii.toLower(c);
@@ -6836,12 +6838,8 @@ const Values = struct {
 
     fn layerLength(v: *Values) ?style.paint.LayerLength {
         if (v.isKeyword("auto")) return .auto;
-        const read = v.mixed(style.Length, .non_negative) orelse return null;
-        return switch (read.length) {
-            .fixed => |px| .{ .length = .pixels(px) },
-            .percent => |share| .{ .length = .{ .px = read.offset, .percent = share } },
-            else => null,
-        };
+        if (v.calculation()) |found| return .{ .calculation = found };
+        return .{ .length = v.signedDistance(.non_negative) orelse return null };
     }
 
     fn isAtKeyword(v: *Values, word: []const u8) bool {
@@ -10199,6 +10197,27 @@ test "a calc() of a length and a percentage places and sizes a layer and centers
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = 10, .percent = -0.5 } }, layer.size.size.width);
     try std.testing.expectEqual(style.Distance{ .px = 50, .percent = 0.5 }, compiled.class("center").box.backgrounds.?[0].image.radial.center.x);
     try expectReasons(compiled, &.{});
+}
+
+test "a math function that is no sum sizes a layer, in the shorthand too (css-values-4 §10.9)" {
+    const compiled = comptime sheet(
+        \\.size { background-image: linear-gradient(red, blue), linear-gradient(red, blue); background-size: min(100%, 300px) max(50%, 20px), clamp(10px, 50%, 90px) }
+        \\.short { background: linear-gradient(red, blue) 0 0 / auto calc(100% / round(up, 100% / 110px)) no-repeat }
+        \\.sum { background-image: linear-gradient(red, blue); background-size: min(10px, 20px) calc(100% - 30px) }
+    );
+    try expectReasons(compiled, &.{});
+    const layers = compiled.class("size").box.backgrounds.?;
+    const first = layers[0].size.size;
+    try std.testing.expectEqual(.{ 200, 300 }, .{ first.width.resolve(200).?, first.width.resolve(400).? });
+    try std.testing.expectEqual(.{ 20, 50 }, .{ first.height.resolve(30).?, first.height.resolve(100).? });
+    try std.testing.expectEqual(90, layers[1].size.size.width.resolve(400).?);
+    try std.testing.expectEqual(null, layers[1].size.size.height.resolve(400));
+    const short = compiled.class("short").box.backgrounds.?[0].size.size;
+    try std.testing.expectEqual(style.paint.LayerLength.auto, short.width);
+    try std.testing.expectEqual(100, short.height.resolve(400).?);
+    const sum = compiled.class("sum").box.backgrounds.?[0].size.size;
+    try std.testing.expectEqual(style.paint.LayerLength{ .length = .pixels(10) }, sum.width);
+    try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = -30, .percent = 1 } }, sum.height);
 }
 
 test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {

@@ -178,7 +178,7 @@ pub const Transition = struct {
 };
 
 fn scale(duration: Duration, factor: f32) Duration {
-    return .fromNanoseconds(std.math.lossyCast(i96, @round(@as(f64, @floatFromInt(duration.nanoseconds)) * factor)));
+    return .fromNanoseconds(std.math.lossyCast(i96, @round(time.nanosecondsOf(duration) * factor)));
 }
 
 /// Which way each iteration of an animation runs: CSS's
@@ -220,6 +220,22 @@ pub const Iterations = struct {
         if (t >= active_after) return .after;
         return .active;
     }
+
+    /// Whether it applies a value in `phase`: while it runs, and before and
+    /// after where its fill covers that.
+    pub fn applies(iterations: Iterations, phase: Phase) bool {
+        return switch (phase) {
+            .before => iterations.fill == .backwards or iterations.fill == .both,
+            .active => true,
+            .after => iterations.fill == .forwards or iterations.fill == .both,
+        };
+    }
+
+    /// Whether it applies a value `elapsed` after it was first declared, as
+    /// `sample` then has one.
+    pub fn appliesAt(iterations: Iterations, elapsed: Duration) bool {
+        return iterations.applies(iterations.phaseOf(elapsed));
+    }
 };
 
 /// The phases of Web Animations §4.6.10.
@@ -231,15 +247,14 @@ pub const Phase = enum { before, active, after };
 /// with no fill that covers them (Web Animations §4.8).
 pub fn sample(iterations: Iterations, elapsed: Duration) ?f32 {
     const phase = iterations.phaseOf(elapsed);
+    if (!iterations.applies(phase)) return null;
     const t = secondsOf(elapsed);
     const delay = secondsOf(iterations.delay);
     const active = iterations.activeSeconds();
-    const fills_backwards = iterations.fill == .backwards or iterations.fill == .both;
-    const fills_forwards = iterations.fill == .forwards or iterations.fill == .both;
     const active_time: f64 = switch (phase) {
-        .before => if (fills_backwards) @max(t - delay, 0) else return null,
+        .before => @max(t - delay, 0),
         .active => t - delay,
-        .after => if (fills_forwards) @max(@min(t - delay, active), 0) else return null,
+        .after => @max(@min(t - delay, active), 0),
     };
     const duration = secondsOf(iterations.duration);
     const count: f64 = iterations.count;
@@ -250,27 +265,34 @@ pub fn sample(iterations: Iterations, elapsed: Duration) ?f32 {
         count
     else
         active_time / duration;
-    var simple: f64 = if (std.math.isInf(overall)) 0 else @mod(overall, 1);
+    const floor = @floor(overall);
+    // Exact, as the remainder by one is, which would be a call.
+    var simple: f64 = if (std.math.isInf(overall)) 0 else overall - floor;
     if (simple == 0 and phase != .before and active_time == active and count != 0) simple = 1;
     const current: f64 = if (phase == .after and std.math.isInf(count))
         std.math.inf(f64)
     else if (simple == 1)
-        @floor(overall) - 1
+        floor - 1
     else
-        @floor(overall);
-    const odd = !std.math.isInf(current) and @mod(current, 2) == 1;
+        floor;
     const forwards = switch (iterations.direction) {
         .normal => true,
         .reverse => false,
-        .alternate => !odd,
-        .alternate_reverse => odd,
+        .alternate => !isOdd(current),
+        .alternate_reverse => isOdd(current),
     };
     const directed: f32 = @floatCast(if (forwards) simple else 1 - simple);
     return directed;
 }
 
+/// Whether the whole number `iteration` is odd, as infinity is not.
+fn isOdd(iteration: f64) bool {
+    return !std.math.isInf(iteration) and iteration - 2 * @floor(iteration / 2) == 1;
+}
+
+/// `duration` in seconds.
 fn secondsOf(duration: Duration) f64 {
-    return @as(f64, @floatFromInt(duration.nanoseconds)) / std.time.ns_per_s;
+    return time.nanosecondsOf(duration) / std.time.ns_per_s;
 }
 
 /// A keyframe as `between` reads it: where it stands in an iteration, and
@@ -443,6 +465,25 @@ test "an animation applies nothing outside the time it runs unless it fills" {
     try testing.expectEqual(Phase.before, both.phaseOf(.fromMilliseconds(999)));
     try testing.expectEqual(Phase.active, both.phaseOf(.fromMilliseconds(1000)));
     try testing.expectEqual(Phase.after, both.phaseOf(.fromMilliseconds(2000)));
+}
+
+test "an animation applies a value exactly where its sample has one" {
+    for (std.enums.values(Fill)) |fill| for (std.enums.values(Direction)) |direction| for ([_]f32{ 0, 1, 2.5, std.math.inf(f32) }) |count| {
+        const timing = timingOf(fill, direction, count);
+        for ([_]i64{ -1, 0, 999, 1000, 1999, 2000, 3500, 9000, std.math.maxInt(i64) }) |milliseconds| {
+            try testing.expectEqual(sampleAt(timing, milliseconds) != null, timing.appliesAt(.fromMilliseconds(milliseconds)));
+        }
+    };
+}
+
+test "a time counts its seconds also where its nanoseconds need more than 64 bits" {
+    try testing.expectEqual(1.5, secondsOf(.fromMilliseconds(1500)));
+    try testing.expectEqual(-1.5, secondsOf(.fromMilliseconds(-1500)));
+    try testing.expectEqual(1e10, secondsOf(.fromSeconds(10_000_000_000)));
+    try testing.expectEqual(-1e10, secondsOf(.fromSeconds(-10_000_000_000)));
+    try testing.expectEqual(@as(f64, 0x1p95) / 1e9, secondsOf(.fromNanoseconds(std.math.maxInt(i96))));
+    try testing.expectEqual(@as(f64, -0x1p63) / 1e9, secondsOf(.fromNanoseconds(std.math.minInt(i64))));
+    try testing.expectEqual(@as(f64, 0x1p63) / 1e9, secondsOf(.fromNanoseconds(-@as(i96, std.math.minInt(i64)))));
 }
 
 test "an animation that fills holds its last keyframe once it ends, whatever its duration and count" {
