@@ -19,6 +19,7 @@ const animation = @import("../animation.zig");
 const geometry = @import("../geometry.zig");
 const motion = @import("../motion.zig");
 const style = @import("../style.zig");
+const tree = @import("tree.zig");
 const Token = tokenizer.Token;
 const Motions = @This();
 
@@ -58,6 +59,8 @@ moves_customs: bool = false,
 /// Whether the sheet declares `interpolate-size`, which the cascade then
 /// hands down.
 sets_sizes: bool = false,
+/// Whether a declaration of `reads` sets a longhand to `inherit`.
+has_inherit: bool = false,
 /// Every declaration of a custom property inside a keyframe, and for each
 /// of `keyframes`, its own in `custom_frames`, in the order of their
 /// offsets.
@@ -119,6 +122,9 @@ pub const Read = struct {
     declaration: u32,
     important: bool,
     sets: std.EnumSet(Longhand),
+    /// Those of `sets` that it sets to `inherit`, whose list is the initial
+    /// value for an element with no parent.
+    inherits: std.EnumSet(Longhand) = .empty,
     lists: std.EnumArray(Longhand, Sheet.Range),
 };
 
@@ -370,6 +376,9 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .has_transitions = builder.reads_transforms,
         .moves_customs = builder.moves_customs or custom_frames.len != 0,
         .sets_sizes = builder.sets_sizes,
+        .has_inherit = for (reads) |read| {
+            if (read.inherits.count() != 0) break true;
+        } else false,
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
         .size_frames = size_frames,
@@ -438,6 +447,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
             }
         }
     }
+    if (motions.has_inherit) if (subject) |known| motions.inheritWinners(rules, winners, known);
     // Only a transition moves the functions of a transform or starts from
     // a starting style, so an element with none builds what its other
     // winners make.
@@ -467,6 +477,44 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         found.value_ptr.* = try motions.build(gpa, key);
     }
     return found.value_ptr.*;
+}
+
+/// Puts in the place of each of `winners` that says `inherit` the declaration
+/// that gives the longhand to the parent of `subject`, or `none` where none
+/// does, which leaves the initial value (css-cascade-5 §inheriting). Out of
+/// line, as few sheets have motion inherit.
+noinline fn inheritWinners(motions: *const Motions, rules: *const Rules, winners: *Winners, subject: *const Rules.Subject) void {
+    for (winners, 0..) |*winner, at| {
+        const longhand: Longhand = @fromBackingInt(@intCast(at));
+        var element = subject.element;
+        while (winner.* != none and motions.reads[winner.*].inherits.contains(longhand)) {
+            winner.* = none;
+            element = tree.parent(subject.core, element) orelse break;
+            winner.* = motions.winnerOf(rules, longhand, &.{ .core = subject.core, .element = element });
+        }
+    }
+}
+
+/// The index in `reads` of the declaration that gives `longhand` to the
+/// element `subject`, or `none`.
+fn winnerOf(motions: *const Motions, rules: *const Rules, longhand: Longhand, subject: *const Rules.Subject) u32 {
+    const styles = subject.core.styles orelse return none;
+    var winner: u32 = none;
+    var highest: Rules.Rank = undefined;
+    for (styles.matched.rulesOf(subject.element)) |entry| {
+        if (!styles.isApplying(subject.core, subject.element, entry)) continue;
+        const ranks = rules.ranksAt(entry, subject);
+        const run = motions.runs[rules.index.entries[entry].rule];
+        for (motions.reads[run.start..run.end], run.start..) |read, r| {
+            if (!read.sets.contains(longhand)) continue;
+            var rank = if (read.important) ranks.important else ranks.normal;
+            rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
+            if (winner != none and rank.isBelow(highest)) continue;
+            winner = @intCast(r);
+            highest = rank;
+        }
+    }
+    return winner;
 }
 
 /// Reads the one `@keyframes` rule of the sheet `source` into `arena` as the
@@ -570,7 +618,8 @@ fn movesColorAlone(reads: []const Read, items: []const Item) bool {
 /// What `Motions.sizing` holds for a sheet of `rules`, whose rules hold
 /// `runs` of `reads`, with the lists in `items`: a rule that names `font-size`
 /// in a transition, one that moves every property where the sheet sets
-/// `font-size`, and any that names an animation where the keyframes do.
+/// `font-size`, any that names an animation where the keyframes do, and any
+/// that inherits either.
 fn sizingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, reads: []const Read, items: []const Item, has_frames: bool) Allocator.Error![]const bool {
     const is_set = rules.sets.contains(.font_size);
     const sizing = try gpa.alloc(bool, runs.len);
@@ -578,6 +627,7 @@ fn sizingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, read
     for (sizing, runs) |*moves, run| {
         moves.* = for (reads[run.start..run.end]) |read| {
             if (has_frames and read.sets.contains(.animation_name)) break true;
+            if (is_set and read.inherits.contains(.transition_property)) break true;
             // A transition that names no property moves every one.
             if (is_set and read.sets.contains(.transition_duration) and !read.sets.contains(.transition_property)) break true;
             if (!read.sets.contains(.transition_property)) continue;
@@ -1878,17 +1928,23 @@ const Builder = struct {
         }
     }
 
-    /// Whether `value` is a CSS-wide keyword, which sets a longhand to its
-    /// initial value: `inherit` too, since nothing inherits motion and the
-    /// parent's value is rarely another.
-    fn isWideKeyword(b: *const Builder, value: Sheet.Range) bool {
+    /// Reads `value` into the longhands `longhands` of `read` when it is a
+    /// CSS-wide keyword, and returns whether it is one. Each sets a longhand
+    /// to its initial value, as nothing inherits motion, but `inherit`, which
+    /// `inheritWinners` resolves for each element.
+    fn readKeyword(b: *Builder, value: Sheet.Range, read: *Read, longhands: []const Longhand) Allocator.Error!bool {
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
         const part = cursor.next() orelse return false;
         if (cursor.next() != null) return false;
-        for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
-            if (cursor.isIdent(part, keyword)) return true;
+        const is_wide = for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer", "revert-rule" }) |keyword| {
+            if (cursor.isIdent(part, keyword)) break true;
+        } else false;
+        if (!is_wide) return false;
+        for (longhands) |longhand| {
+            try b.setInitial(read, longhand);
+            if (cursor.isIdent(part, "inherit")) read.inherits.insert(longhand);
         }
-        return false;
+        return true;
     }
 
     /// The initial value of `longhand`.
@@ -1918,10 +1974,7 @@ const Builder = struct {
 
     /// Reads a longhand's list. Returns whether it is valid.
     fn readLonghand(b: *Builder, value: Sheet.Range, longhand: Longhand, read: *Read) Allocator.Error!bool {
-        if (b.isWideKeyword(value)) {
-            try b.setInitial(read, longhand);
-            return true;
-        }
+        if (try b.readKeyword(value, read, &.{longhand})) return true;
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
         const start: u32 = @intCast(b.items.items.len);
         while (true) {
@@ -1996,14 +2049,12 @@ const Builder = struct {
         if (!b.reads_transforms or b.isSkipped(d)) return false;
         const value = b.sheet.declarations[d].value;
         var list: ?*const style.TransformList = null;
-        if (!b.isWideKeyword(value)) {
-            var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
-            if (transformListOf(&cursor)) |found| {
-                if (std.mem.count(style.TransformList.Kind, found.kindsOf(), &.{.scale}) < 2) {
-                    const kept = try b.arena.allocator().create(style.TransformList);
-                    kept.* = found;
-                    list = kept;
-                }
+        var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
+        if (transformListOf(&cursor)) |found| {
+            if (std.mem.count(style.TransformList.Kind, found.kindsOf(), &.{.scale}) < 2) {
+                const kept = try b.arena.allocator().create(style.TransformList);
+                kept.* = found;
+                list = kept;
             }
         }
         const start: u32 = @intCast(b.items.items.len);
@@ -2023,10 +2074,7 @@ const Builder = struct {
     /// whether it is valid.
     fn readTransition(b: *Builder, value: Sheet.Range, read: *Read) Allocator.Error!bool {
         const longhands = [_]Longhand{ .transition_property, .transition_duration, .transition_timing_function, .transition_delay, .transition_behavior };
-        if (b.isWideKeyword(value)) {
-            for (longhands) |longhand| try b.setInitial(read, longhand);
-            return true;
-        }
+        if (try b.readKeyword(value, read, &longhands)) return true;
         var lists: [longhands.len]std.ArrayList(Item) = @splat(.empty);
         defer for (&lists) |*list| list.deinit(b.gpa);
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
@@ -2078,10 +2126,7 @@ const Builder = struct {
     /// Returns whether it is valid.
     fn readAnimation(b: *Builder, value: Sheet.Range, read: *Read) Allocator.Error!bool {
         const longhands = [_]Longhand{ .animation_name, .animation_duration, .animation_timing_function, .animation_delay, .animation_iteration_count, .animation_direction, .animation_fill_mode, .animation_play_state };
-        if (b.isWideKeyword(value)) {
-            for (longhands) |longhand| try b.setInitial(read, longhand);
-            return true;
-        }
+        if (try b.readKeyword(value, read, &longhands)) return true;
         var lists: [8]std.ArrayList(Item) = @splat(.empty);
         defer for (&lists) |*list| list.deinit(b.gpa);
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
