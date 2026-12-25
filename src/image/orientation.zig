@@ -86,6 +86,9 @@ fn find(file: []const u8) Reader.Error!?[]const u8 {
             const name = (try reader.takeArray(4)).*;
             const data = try reader.take(len);
             if (std.mem.eql(u8, &name, "eXIf")) return data;
+            // A chunk of data after the first of the pixels comes too late to
+            // turn them (css-images-3 §url-metadata).
+            if (std.mem.eql(u8, &name, "IDAT")) return null;
             try reader.discardAll(4);
         }
     }
@@ -140,11 +143,12 @@ fn exifOf(comptime endian: std.lang.Endian, comptime value: u16) *const [26]u8 {
     };
 }
 
-test "a JPEG, a PNG and a WebP give the orientation of their Exif data, and other files none" {
+test "a JPEG, a PNG and a WebP give the orientation of their Exif data, and other files and one after the pixels none" {
     const jpeg = "\xff\xd8\xff\xe0\x00\x04ab\xff\xe1\x00\x22Exif\x00\x00" ++ exifOf(.big, 6) ++ "\xff\xda";
     try testing.expectEqual(.right_top, Orientation.of(jpeg));
     const png = "\x89PNG\r\n\x1a\n\x00\x00\x00\x00IHDRcrc.\x00\x00\x00\x1aeXIf" ++ exifOf(.little, 3) ++ "crc.";
     try testing.expectEqual(.bottom_right, Orientation.of(png));
+    try testing.expectEqual(.top_left, Orientation.of("\x89PNG\r\n\x1a\n\x00\x00\x00\x00IDATcrc.\x00\x00\x00\x1aeXIf" ++ exifOf(.little, 3) ++ "crc."));
     const webp = "RIFF\x00\x00\x00\x00WEBPVP8 \x01\x00\x00\x00a\x00EXIF\x1a\x00\x00\x00" ++ exifOf(.little, 8);
     try testing.expectEqual(.left_bottom, Orientation.of(webp));
     for ([_][]const u8{ "", "GIF89a", "\xff\xd8\xff", "\x89PNG\r\n\x1a\n", jpeg[0..20], "\xff\xd8\xff\xe1\x00\x22Exif\x00\x00" ++ exifOf(.big, 9) }) |file| {

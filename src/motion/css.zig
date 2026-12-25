@@ -246,7 +246,7 @@ pub fn sample(iterations: Iterations, elapsed: Duration) ?f32 {
     const overall: f64 = if (duration == 0)
         (if (phase == .before) 0 else count)
     else if (active_time == active)
-        // The quotient may round to just past the end of an iteration.
+        // The quotient may round to either side of the count.
         count
     else
         active_time / duration;
@@ -443,6 +443,18 @@ test "an animation applies nothing outside the time it runs unless it fills" {
     try testing.expectEqual(Phase.before, both.phaseOf(.fromMilliseconds(999)));
     try testing.expectEqual(Phase.active, both.phaseOf(.fromMilliseconds(1000)));
     try testing.expectEqual(Phase.after, both.phaseOf(.fromMilliseconds(2000)));
+}
+
+test "an animation that fills holds its last keyframe once it ends, whatever its duration and count" {
+    for (1..1200) |hundredths| for ([_]f32{ 1, 2, 3, 7 }) |count| {
+        const seconds = @as(f32, @floatFromInt(hundredths)) / 100;
+        var timing = timingOf(.forwards, .normal, count);
+        timing.duration = time.fromSeconds(seconds);
+        timing.delay = .zero;
+        try testing.expectEqual(@as(?f32, 1), sample(timing, .fromSeconds(100)));
+        timing.direction = .alternate;
+        try testing.expectEqual(@as(?f32, if (count == 2) 0 else 1), sample(timing, .fromSeconds(100)));
+    };
 }
 
 test "an alternate animation runs every other iteration backwards and fills both ends as it ends" {

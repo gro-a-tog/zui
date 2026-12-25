@@ -34,10 +34,13 @@
         .{ .name = "blocks resize", .instructions_per_frame = 548817 },
         .{ .name = "damage rows", .instructions_per_frame = 92298 },
         .{ .name = "damage paragraph", .instructions_per_frame = 1054742 },
+        .{ .name = "messages hover", .instructions_per_frame = 250000 },
         .{ .name = "variables hover", .instructions_per_frame = 208866 },
         .{ .name = "variables accent", .instructions_per_frame = 4647490 },
         .{ .name = "variables typing", .instructions_per_frame = 151198 },
         .{ .name = "sizes width", .instructions_per_frame = 125247 },
         .{ .name = "sizes font", .instructions_per_frame = 757957 },
+        .{ .name = "hovers rest", .instructions_per_frame = 9000000 },
+        .{ .name = "hovers fade", .instructions_per_frame = 9000000 },
     },
 }

@@ -37,6 +37,8 @@ sheet: [:0]const u8,
 /// The font files the sheet names in a `url()`, as paths from the root,
 /// which are also the names the sheet gives them.
 fonts: []const []const u8,
+/// The bytes of the file that each `img` shows, by its node.
+pictures: std.array_hash_map.Auto(Document.Index, []const u8),
 /// How many of the page's sheets and `style` attributes the end cut off
 /// inside a comment, a string, a block or a rule, which was closed there.
 closed: u32,
@@ -64,7 +66,7 @@ pub const Reason = enum {
     /// The test is about paged media, which a window does not show.
     paged,
     /// The page holds an element that zui has no counterpart for, such as
-    /// an image, a form control, a frame, SVG or a canvas.
+    /// a form control, a frame, SVG or a canvas.
     element,
     /// The page needs a resource zui cannot load: a file outside the
     /// checkout, one that is missing, or one from a server.
@@ -92,13 +94,13 @@ const unused_id = "#-zui";
 /// The HTML elements that zui has no counterpart for, with the name the
 /// report gives each.
 const blocking_elements = std.StaticStringMap([]const u8).initComptime(.{
-    .{ "img", "img" },               .{ "image", "img" },             .{ "picture", "img" },
-    .{ "input", "form control" },    .{ "button", "form control" },   .{ "select", "form control" },
-    .{ "textarea", "form control" }, .{ "fieldset", "fieldset" },     .{ "legend", "fieldset" },
-    .{ "meter", "form control" },    .{ "progress", "form control" }, .{ "iframe", "iframe" },
-    .{ "frame", "iframe" },          .{ "frameset", "iframe" },       .{ "object", "object" },
-    .{ "embed", "object" },          .{ "applet", "object" },         .{ "canvas", "canvas" },
-    .{ "video", "video" },           .{ "audio", "video" },           .{ "marquee", "marquee" },
+    .{ "image", "img" },             .{ "picture", "picture" },     .{ "input", "form control" },
+    .{ "button", "form control" },   .{ "select", "form control" }, .{ "textarea", "form control" },
+    .{ "fieldset", "fieldset" },     .{ "legend", "fieldset" },     .{ "meter", "form control" },
+    .{ "progress", "form control" }, .{ "iframe", "iframe" },       .{ "frame", "iframe" },
+    .{ "frameset", "iframe" },       .{ "object", "object" },       .{ "embed", "object" },
+    .{ "applet", "object" },         .{ "canvas", "canvas" },       .{ "video", "video" },
+    .{ "audio", "video" },           .{ "marquee", "marquee" },
 });
 
 pub const InitError = Allocator.Error || Io.Cancelable;
@@ -139,6 +141,7 @@ pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Do
         .blocker = loader.blocker,
         .sheet = loader.sheet,
         .fonts = loader.fonts.items,
+        .pictures = loader.pictures,
         .closed = loader.closed,
         .has_namespaces = loader.has_namespaces or !read.isAllHtml(),
         .language = loader.language orelse try loader.servedLanguage(),
@@ -168,6 +171,10 @@ const Loader = struct {
     css: std.ArrayList(u8) = .empty,
     sheet: [:0]const u8 = "",
     fonts: std.ArrayList([]const u8) = .empty,
+    pictures: @FieldType(Page, "pictures") = .empty,
+    /// The bytes of each picture file read, by its path, which two elements
+    /// that show it share.
+    files: std.array_hash_map.String([]const u8) = .empty,
     closed: u32 = 0,
     has_namespaces: bool = false,
     /// The language that a `meta` of the page names.
@@ -375,6 +382,7 @@ const Loader = struct {
         const dir = std.Io.Dir.path.dirnamePosix(loader.path) orelse "";
         if (blocking_elements.get(name)) |what| return loader.block(.element, what);
         if (std.mem.eql(u8, name, "script")) return if (loader.selectors == null) loader.block(.script, "script");
+        if (std.mem.eql(u8, name, "img")) return loader.loadPicture(dir, node);
         if (std.mem.eql(u8, name, "meta")) {
             if (document.attribute(node, "http-equiv")) |pragma| if (std.ascii.eqlIgnoreCase(pragma, "content-language")) {
                 if (languageOf(document.attribute(node, "content") orelse "")) |language| loader.language = language;
@@ -424,6 +432,47 @@ const Loader = struct {
             try loader.appendSheet(dir, text.items, 0);
             try loader.closeMedia(media);
         }
+    }
+
+    /// Reads the picture of the `img` at `node`, or blocks the page where zui
+    /// cannot show it.
+    fn loadPicture(loader: *Loader, dir: []const u8, node: Document.Index) InitError!void {
+        const document = loader.document;
+        const arena = loader.arena;
+        if (document.attribute(node, "srcset") != null) return loader.block(.element, "srcset");
+        const source = std.mem.trim(u8, document.attribute(node, "src") orelse "", " \t\n\r\x0c");
+        if (std.ascii.startsWithIgnoreCase(source, "data:image/svg")) return loader.block(.element, "svg");
+        const path = switch (try loader.resolve(dir, source)) {
+            .path => |path| path,
+            .kept => {
+                const bytes = try loader.decodeUrl(source) orelse return loader.block(.element, "img without a picture");
+                return loader.pictures.put(arena, node, bytes);
+            },
+            .missing, .remote => |what| return loader.block(.resource, what),
+        };
+        if (std.ascii.endsWithIgnoreCase(path, ".svg")) return loader.block(.element, "svg");
+        const file = try loader.files.getOrPut(arena, path);
+        if (!file.found_existing) file.value_ptr.* = loader.root.readFileAlloc(loader.io, path, arena, .limited(64 << 20)) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => return error.Canceled,
+            else => bytes: {
+                loader.block(.resource, path);
+                break :bytes "";
+            },
+        };
+        try loader.pictures.put(arena, node, file.value_ptr.*);
+    }
+
+    /// The bytes that `url`, a base64 `data:` url, holds, or null for any
+    /// other.
+    fn decodeUrl(loader: *Loader, url: []const u8) Allocator.Error!?[]const u8 {
+        const comma = std.mem.findScalar(u8, url, ',') orelse return null;
+        if (!std.ascii.endsWithIgnoreCase(url[0..comma], ";base64")) return null;
+        const decoder = std.base64.standard.Decoder;
+        const text = url[comma + 1 ..];
+        const bytes = try loader.arena.alloc(u8, decoder.calcSizeForSlice(text) catch return null);
+        decoder.decode(bytes, text) catch return null;
+        return bytes;
     }
 
     fn openMedia(loader: *Loader, media: ?[]const u8) Allocator.Error!void {
@@ -582,9 +631,11 @@ const Loader = struct {
         var tokens: zui.css.tokenizer.Tokenizer = .init(source);
         var copied: usize = 0;
         var pending_function = false;
-        // How many parentheses are open since the one of an `image-set()`,
-        // whose own strings are urls (css-images-4 §image-set-notation).
+        // How many parentheses are open since the one of an `image-set()`, an
+        // `image()` or a `filter()`, whose own strings are urls, and whether
+        // it was an `image()`, which has a color for a picture that is missing.
         var set_depth: usize = 0;
+        var has_fallback = false;
         while (true) {
             const token = tokens.next();
             if (token.tag == .eof) break;
@@ -603,7 +654,8 @@ const Loader = struct {
                 .function => {
                     const name = token.loc.slice(source);
                     pending_function = eqlKeyword(name, "url(") or eqlKeyword(name, "src(");
-                    if (set_depth != 0 or std.ascii.endsWithIgnoreCase(name, "image-set(")) set_depth += 1;
+                    if (set_depth == 0) has_fallback = eqlKeyword(name, "image(");
+                    if (set_depth != 0 or has_fallback or eqlKeyword(name, "filter(") or std.ascii.endsWithIgnoreCase(name, "image-set(")) set_depth += 1;
                 },
                 .l_paren => set_depth += @intFromBool(set_depth != 0),
                 .r_paren => set_depth -|= 1,
@@ -623,7 +675,7 @@ const Loader = struct {
                 // A font that does not load leaves the text in a fallback
                 // font, as a browser does (css-fonts-4 §src-desc), so the
                 // test runs with that fallback.
-                .missing => |what| if (isFont(what)) {
+                .missing => |what| if (isFont(what) or (has_fallback and set_depth != 0)) {
                     try out.appendSlice(arena, found.loc.slice(source));
                 } else {
                     loader.block(.resource, what);

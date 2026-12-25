@@ -22,26 +22,23 @@ pub const Fit = enum(u3) {
 };
 
 /// Where a picture goes along one axis of its box, from the box's start
-/// edge.
-pub const Offset = union(enum) {
+/// edge: the sum of a share and a length.
+pub const Offset = struct {
     /// A fraction of the room the picture leaves, the box's length less the
     /// picture's, as in a percentage of `object-position`: 0 at the start, 1 at
     /// the end. The room is negative where the picture is larger.
-    percent: f32,
-    /// Logical pixels from the start edge to the picture's.
-    fixed: f32,
+    percent: f32 = 0,
+    /// Logical pixels past that.
+    fixed: f32 = 0,
 
-    pub const start: Offset = .{ .percent = 0 };
+    pub const start: Offset = .{};
     pub const center: Offset = .{ .percent = 0.5 };
     pub const end: Offset = .{ .percent = 1 };
 
     /// Where the picture's start edge goes when it is `length` long in a box
     /// `extent` long, from the box's start edge.
     pub fn resolve(offset: Offset, extent: f32, length: f32) f32 {
-        return switch (offset) {
-            .percent => |fraction| (extent - length) * fraction,
-            .fixed => |pixels| pixels,
-        };
+        return (extent - length) * offset.percent + offset.fixed;
     }
 };
 
@@ -82,6 +79,23 @@ pub fn place(fit: Fit, position: Position, size: Size, box: Rect) Rect {
     };
 }
 
+/// Where a picture goes of which only a part shows: the rectangle that the
+/// whole of it covers, and the one that the part does.
+pub const Viewed = struct { whole: Rect, view: Rect };
+
+/// `place` for `view`, a rectangle of a picture of `size` in the picture's
+/// own pixels, as if it were the picture: CSS's `object-view-box`. Out of
+/// line, as few pictures have one.
+pub noinline fn placeView(fit: Fit, position: Position, size: Size, view: Rect, box: Rect) Viewed {
+    const placed = place(fit, position, .{ .w = view.w, .h = view.h }, box);
+    const across = placed.w / view.w;
+    const down = placed.h / view.h;
+    return .{
+        .whole = .{ .x = placed.x - (view.x * across), .y = placed.y - (view.y * down), .w = size.w * across, .h = size.h * down },
+        .view = placed,
+    };
+}
+
 const testing = std.testing;
 
 const wide_box: Rect = .{ .x = 10, .y = 20, .w = 200, .h = 100 };
@@ -110,12 +124,22 @@ test "none keeps the picture's own size, and a position moves it" {
     try testing.expectEqual(Rect{ .x = -40, .y = 50, .w = 300, .h = 40 }, place(.none, .center, picture, wide_box));
     try testing.expectEqual(Rect{ .x = -15, .y = 65, .w = 300, .h = 40 }, place(.none, .{ .x = .{ .percent = 0.25 }, .y = .{ .percent = 0.75 } }, picture, wide_box));
     try testing.expectEqual(Rect{ .x = 18, .y = 16, .w = 300, .h = 40 }, place(.none, .{ .x = .{ .fixed = 8 }, .y = .{ .fixed = -4 } }, picture, wide_box));
+    try testing.expectEqual(Rect{ .x = -98, .y = 79, .w = 300, .h = 40 }, place(.none, .{ .x = .{ .percent = 1, .fixed = -8 }, .y = .{ .percent = 1, .fixed = -1 } }, picture, wide_box));
 }
 
 test "scale-down is none for a picture that fits, and contain for one that does not" {
     try testing.expectEqual(Rect{ .x = 90, .y = 50, .w = 40, .h = 40 }, place(.scale_down, .center, .{ .w = 40, .h = 40 }, wide_box));
     try testing.expectEqual(Rect{ .x = 10, .y = 57.5, .w = 200, .h = 25 }, place(.scale_down, .center, .{ .w = 800, .h = 100 }, wide_box));
     try testing.expectEqual(wide_box, place(.scale_down, .center, .{ .w = 200, .h = 100 }, wide_box));
+}
+
+test placeView {
+    // The lower right quarter of a picture, at twice its size.
+    const quarter: Rect = .{ .x = 25, .y = 25, .w = 25, .h = 25 };
+    try testing.expectEqual(Viewed{
+        .whole = .{ .x = 60 - 50, .y = 20 - 50, .w = 100, .h = 100 },
+        .view = .{ .x = 60, .y = 20, .w = 50, .h = 50 },
+    }, placeView(.contain, .{ .y = .start }, .{ .w = 50, .h = 50 }, quarter, .{ .x = 10, .y = 20, .w = 150, .h = 50 }));
 }
 
 test "a picture or a box with no area covers nothing" {
