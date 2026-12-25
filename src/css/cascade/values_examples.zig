@@ -337,6 +337,23 @@ test "sibling-index() and sibling-count() count an element's siblings that are n
     }
 }
 
+test "a registered property holds a value that counts the element's siblings" {
+    var window = try open(&.{ .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = classes(&.{"item"}) } },
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"item"}) } },
+    } },
+        \\@property --w { syntax: "<length>"; inherits: true; initial-value: 7px }
+        \\@property --ink { syntax: "<color>"; inherits: true; initial-value: black }
+        \\.item { --w: calc(10px * sibling-index()); --ink: rgb(0 calc(100 * sibling-index()) 0); width: var(--w); background-color: var(--ink) }
+    );
+    defer window.deinit();
+    inline for (.{ "a", "b" }, [_]f32{ 10, 20 }, .{ 100, 200 }) |id, width, green| {
+        const found = computed(&window, .named(id));
+        try testing.expectEqual(style.Sizing{ .fixed = width }, found.width);
+        try testing.expectEqual(@import("../../geometry.zig").Color.rgb(green << 8), found.background);
+    }
+}
+
 test "smaller and larger step from the parent's font size, and bolder from its weight (css-cascade-5 §computed)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"parent"}) }, .children = &.{
         .{ .box = .{ .id = .named("smaller"), .classes = classes(&.{"smaller"}) }, .text = "a" },

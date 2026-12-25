@@ -118,12 +118,7 @@ pub const Substituted = struct {
     digest: u64,
 
     fn of(tokens: []const Token, source: []const u8, property: Style.Property) Substituted {
-        var hasher: std.hash.Wyhash = .init(0);
-        for (tokens) |token| {
-            hasher.update(&.{@backingInt(token.tag)});
-            if (token.tag != .whitespace) hasher.update(token.loc.slice(source));
-        }
-        return .{ .needs = Rules.needsOf(tokens, source, property), .digest = hasher.final() };
+        return .{ .needs = Rules.needsOf(tokens, source, property), .digest = Customs.hashTokens(source, tokens) };
     }
 };
 
@@ -313,7 +308,7 @@ fn isLasting(sheet: *const Sheet, customs: *const Customs, contextual: Rules.Con
 /// element declares in the place of each `attr()`, or null when that makes
 /// them invalid at computed-value time. They point into
 /// `Customs.sourceOf`, and hold until the next substitution.
-fn substitute(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, customs: *Customs, map: Customs.Map, needs: Rules.Needs, tokens: []const Token) Allocator.Error!?[]const Token {
+pub fn substitute(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, customs: *Customs, map: Customs.Map, needs: Rules.Needs, tokens: []const Token) Allocator.Error!?[]const Token {
     resolver.substituted += 1;
     var read_tokens = tokens;
     if (needs.contains(.attributes)) {
