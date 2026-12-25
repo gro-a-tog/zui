@@ -5,8 +5,11 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
+const inherit = @import("../../inherit.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
+const Ui = @import("../../Ui.zig");
+const Harness = @import("../../testing.zig").Harness;
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 
@@ -133,6 +136,9 @@ test "animation-range says where along a scroll an animation starts and ends, as
         // Each range of a scroll timeline is the whole.
         .{ "entry 20% exit 80%", 200, 800 },
         .{ "contain", 0, 1000 },
+        // A zoom of the element multiplies its lengths, and no percentage.
+        .{ "40px 350px } .target { zoom: 2; margin-bottom: -50px", 80, 700 },
+        .{ "2em 50% } .target { zoom: 2; margin-bottom: -50px", 40, 500 },
     }) |case| {
         errdefer std.debug.print("animation-range: {s}\n", .{case[0]});
         var buffer: [4096]u8 = undefined;
@@ -222,10 +228,11 @@ const range_names = "cover, contain, entry, entry-crossing, exit, exit-crossing"
 
 /// Checks where the ranges of `range_names` start and end for `target`, which
 /// `sheet` places in `root` and which has an animation over each.
-fn expectRanges(expected: [6][2]f64, root: *const examples.Element, sheet: []const u8) !void {
+fn expectRanges(expected: [6][2]f64, root: *const examples.Element, scale: f32, sheet: []const u8) !void {
     var buffer: [4096]u8 = undefined;
     var window: TestWindow = try .init(testing.allocator, testing.io, examples.Page, .{ .root = root }, .{
         .size = .{ .w = 600, .h = 600 },
+        .scale = scale,
         .sheet = try std.mem.print(&buffer,
             \\@keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 0.8 }} }}
             \\.port {{ display: block; width: 500px; height: 500px; overflow: auto }} .space {{ display: block; height: 550px }}
@@ -280,8 +287,16 @@ test "a subject that is positioned is where that puts it, and one that sticks st
         .{ "intermediate-transform", ".around { display: block; height: 550px } .holder { transform: translateY(90px) scale(2) }", .{ .{ 200, 800 }, .{ 300, 700 }, .{ 200, 300 }, .{ 200, 300 }, .{ 700, 800 }, .{ 700, 800 } } },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
-        try expectRanges(case[2], &page, case[1]);
+        for ([_]f32{ 1, 1.5 }) |scale| try expectRanges(case[2], &page, scale, case[1]);
     }
+}
+
+test "a sticky box moves the ranges of its subject by whole device pixels, as it is drawn" {
+    // view-timelines/view-timeline-sticky-subpixel-adjustment.html
+    const page = comptime block("port", &.{ space, block("around", &.{ block("lead", &.{}), block("holder", &.{target}) }), space });
+    const sticky = ".around { display: block; height: 550px } .holder { position: sticky; height: 200px } .target { position: relative; top: 50px } ";
+    try expectRanges(.{ .{ 250, 1050.5 }, .{ 550.5, 950.5 }, .{ 250, 550.5 }, .{ 250, 550.5 }, .{ 950.5, 1050.5 }, .{ 950.5, 1050.5 } }, &page, 2, sticky ++ ".around { height: 550.5px } .holder { top: 400px }");
+    try expectRanges(.{ .{ 100, 850.5 }, .{ 350.5, 750.5 }, .{ 100, 350.5 }, .{ 100, 350.5 }, .{ 750.5, 850.5 }, .{ 750.5, 850.5 } }, &page, 2, sticky ++ ".lead { height: 150.5px } .holder { bottom: -100px }");
 }
 
 test "a keyframe stands at a point of a named range of the timeline, and follows the range when a layout moves it (appendix A)" {
@@ -404,4 +419,316 @@ test "custom properties, font sizes and lengths of a font in keyframes stand at 
             try testing.expectApproxEqAbs(step[1], opacityOf(&window), 0.0005);
         }
     }
+}
+
+test "a timeline is of the nearest container that scrolls along its axis and moves the element" {
+    // The outer port scrolls down by 1000 and the inner one across by 600.
+    const page = comptime block("page", &.{block("outer", &.{
+        block("inner", &.{ target, block("wide", &.{}) }), block("tall", &.{}),
+    })});
+    const layout = ".page { width: 400px; height: 400px } .outer { display: block; width: 300px; height: 300px; overflow: clip scroll } " ++
+        ".inner { display: block; width: 200px; height: 200px; overflow: scroll clip } .wide { width: 800px; height: 10px } .tall { height: 1100px } ";
+    for ([_]struct { []const u8, Tape.Id, geometry.Point, ?f32 }{
+        // view-timelines/view-timeline-source-single-axis-inner.html and -outer
+        .{ "scroll(inline)", .named("inner"), .{ .x = 150 }, 0.25 },
+        .{ "scroll(block)", .named("outer"), .{ .y = 250 }, 0.25 },
+        .{ "scroll(inline)", .named("outer"), .{ .y = 250 }, 0 },
+        .{ "view(x)", .named("inner"), .{ .x = 25 }, 0.75 },
+        .{ "view(y)", .named("outer"), .{ .y = 25 }, 0.8125 },
+        // css/scroll-timeline-nearest-with-absolute-positioned-element.html
+        .{ "scroll(inline) } .target { position: absolute", .named("inner"), .{ .x = 300 }, null },
+        .{ "scroll(inline) } .target { position: absolute } .inner { position: relative", .named("inner"), .{ .x = 300 }, 0.5 },
+        .{ "scroll(block) } .target { position: absolute } .outer { position: relative", .named("outer"), .{ .y = 500 }, 0.5 },
+        .{ "view(block) } .target { position: absolute", .named("outer"), .{ .y = 500 }, null },
+        // One that has nothing to scroll is found all the same, and its
+        // timeline is inactive (§2.1).
+        .{ "scroll(block) } .inner { overflow-y: scroll", .named("outer"), .{ .y = 500 }, null },
+        // A view is through it wherever it is.
+        .{ "view(block) } .inner { overflow-y: scroll", .named("outer"), .{ .y = 500 }, 2.0 / 3.0 },
+        .{ "scroll(root)", .named("outer"), .{ .y = 500 }, null },
+        .{ "scroll(root) } .page { overflow: scroll; height: 200px", .named("page"), .{ .y = 25 }, 0.25 },
+        .{ "scroll(self) } .target { overflow: scroll", .named("outer"), .{ .y = 500 }, null },
+    }) |case| {
+        errdefer std.debug.print("animation-timeline: {s}, {any}\n", .{ case[0], case[2] });
+        var buffer: [4096]u8 = undefined;
+        var window = try open(&page, try std.mem.print(&buffer, "{s} .target {{ animation-timeline: {s} }}", .{ layout, case[0] }));
+        defer window.deinit();
+        try scrollTo(&window, case[1], case[2]);
+        try expectProgress(case[3], &window, .named("target"));
+    }
+}
+
+test "a name is a timeline of the element itself, of the nearest around it or of the last that has it, and a scroll before a view before the pointer (§4.2)" {
+    // Each port scrolls by 1000, and the pointer is at 100 of its 200.
+    const page = comptime block("page", &.{
+        block("first", &.{block("tall", &.{})}),
+        block("port", &.{ block("lead", &.{target}), block("tall", &.{}) }),
+        block("last", &.{ block("lead", &.{}), block("tall", &.{}) }),
+    });
+    const layout = ".page { display: flex; flex-direction: row } .first, .last { display: block; width: 200px; height: 200px; overflow: scroll } .tall { height: 1100px } .first .tall { height: 1200px } .port { border: none } .lead { display: block; height: 100px } .target { height: 50px } ";
+    // The first is at 100, the port at 200 and the last at 300.
+    for ([_]struct { []const u8, ?f32 }{
+        .{ ".port { scroll-timeline: --t }", 0.2 },
+        .{ ".first { scroll-timeline: --t }", 0.1 },
+        .{ ".first, .last { scroll-timeline: --t }", 0.3 },
+        .{ ".first, .port, .last { scroll-timeline: --t }", 0.2 },
+        .{ ".first { scroll-timeline: --t } .last { scroll-timeline: --t x }", null },
+        // The lead of the last comes after it in tree order, and left it at 100.
+        .{ ".last .lead { view-timeline: --t } .last { scroll-timeline: --t y } .target { animation-fill-mode: both }", 1 },
+        // The nearest is the target's own, which left the port at 50.
+        .{ ".port { scroll-timeline: --t } .target { view-timeline: --t; animation-fill-mode: both }", 1 },
+        .{ ".port { scroll-timeline: --t; view-timeline: --t; pointer-timeline: --t x }", 0.2 },
+        .{ ".port { view-timeline: --t; pointer-timeline: --t x }", null },
+        .{ ".port { pointer-timeline: --t x }", 0.5 },
+        // An element with a name that scrolls nothing has one that is inactive.
+        .{ ".lead { scroll-timeline: --t } .port { scroll-timeline: --t }", null },
+        .{ ".port { scroll-timeline: --other }", null },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var buffer: [2048]u8 = undefined;
+        var window = try open(&page, try std.mem.print(&buffer, "{s} .target {{ animation-timeline: --t }} {s}", .{ layout, case[0] }));
+        defer window.deinit();
+        try window.dispatch(.{ .pointer_move = .{ .x = 300, .y = 100 } });
+        inline for (.{ "first", "port", "last" }, 1..) |name, i| try scrollTo(&window, .named(name), .{ .y = 100 * i });
+        try expectProgress(case[1], &window, .named("target"));
+    }
+}
+
+test "an animation with no fill shows at both ends of its range where the scroll goes no further, and before the end where it does (web-animations-2 §2.4.4)" {
+    // view-timelines/range-boundary.tentative.html, whose animation follows
+    // the entry of one subject and the time that the other is contained.
+    const top = comptime block("port", &.{ target, block("second", &.{}), block("tall", &.{}) });
+    const bottom = comptime block("port", &.{ block("tall", &.{}), target, block("second", &.{}) });
+    const middle = comptime block("port", &.{ block("tall", &.{}), target, block("second", &.{}), block("tall", &.{}) });
+    const layout = ".port { width: 100px; height: 100px } .tall { height: 300px } .target, .second { display: block; height: 50px } .target { animation-timeline: view(); animation-range: ";
+    for ([_]struct { *const examples.Element, []const u8, f32, ?f32 }{
+        .{ &bottom, "entry", 300, null },
+        .{ &bottom, "contain", 300, 1 },
+        .{ &bottom, "entry } .second { display: none", 250, 1 },
+        .{ &bottom, "contain } .second { display: none", 250, 0 },
+        .{ &top, "entry", 0, null },
+        .{ &top, "contain", 0, null },
+        .{ &top, "exit", 0, 0 },
+        .{ &top, "exit", 25, 0.5 },
+        .{ &middle, "entry", 300, null },
+        .{ &middle, "contain", 300, null },
+        .{ &middle, "contain", 250, 0 },
+        // The end of the timeline itself is in it.
+        .{ &middle, "normal", 350, 1 },
+        .{ &middle, "normal", 351, null },
+        .{ &middle, "normal", 199, null },
+        .{ &middle, "normal", 200, 0 },
+        .{ &middle, "normal } .target { animation-fill-mode: both", 351, 1 },
+        .{ &middle, "normal } .target { animation-fill-mode: both", 199, 0 },
+    }) |case| {
+        errdefer std.debug.print("animation-range: {s} at {d}\n", .{ case[1], case[2] });
+        var buffer: [1024]u8 = undefined;
+        var window = try open(case[0], try std.mem.print(&buffer, "{s}{s} }}", .{ layout, case[1] }));
+        defer window.deinit();
+        try scrollTo(&window, .named("port"), .{ .y = case[2] });
+        try expectProgress(case[3], &window, .named("target"));
+    }
+}
+
+test "a subject with no box has no timeline, and one with no length has one with no range turned around" {
+    // view-timelines/view-timeline-on-display-none-element.html
+    for ([_][]const u8{ "display: none", "display: contents" }) |display| {
+        var buffer: [512]u8 = undefined;
+        const page = comptime block("port", &.{block("row", &.{ space, block("subject", &.{target}), space })});
+        var window = try open(&page, try std.mem.print(&buffer, ".subject {{ view-timeline: --t inline; {s} }} .target {{ animation: fade linear both; animation-timeline: --t; animation-range: 10px normal }}", .{display}));
+        defer window.deinit();
+        try scrollTo(&window, .named("port"), .{ .x = 750 });
+        try testing.expectEqual(1, opacityOf(&window));
+    }
+    // view-timelines/sticky/view-timeline-sticky-zero-size-subject.tentative.html
+    const page = comptime block("port", &.{ space, block("around", &.{ block("lead", &.{}), block("holder", &.{target}) }), space });
+    try expectRanges(.{ .{ 250, 950 }, .{ 250, 950 }, .{ 250, 250 }, .{ 250, 250 }, .{ 950, 950 }, .{ 950, 950 } }, &page, 1, ".around { display: block; height: 550px } .holder { position: sticky; top: 400px; height: 200px } .target { position: relative; top: 50px; height: 0px }");
+}
+
+test "a layout that moves the ends of a scroll or the box of a subject moves the animation in the same frame, and one that takes its timeline away leaves it without a value" {
+    var children = [_]examples.Element{ block("tall", &.{}), target, block("tall", &.{}) };
+    const root: examples.Element = .{ .box = .{ .id = .named("port"), .classes = examples.classes(&.{"port"}) }, .children = &children };
+    // The numbers of view-timelines/view-timeline-subject-size-changes.html and
+    // css/view-timeline-scroll-range-source-content-resize.html
+    var buffer: [4096]u8 = undefined;
+    var window: TestWindow = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &root }, .{ .sheet = try std.mem.print(&buffer,
+        \\{s} .port {{ width: 400px; height: 400px }} .tall {{ height: 500px }} .longer {{ display: block; height: 1000px }} .half {{ height: 50px }} .gone {{ display: none }}
+        \\.target {{ animation: fade linear both; animation-timeline: view(); animation-range: entry }} .scrolled {{ animation-timeline: scroll() }} .timeless {{ animation-timeline: none }} .clocked {{ animation: none }}
+    , .{base}) });
+    defer window.deinit();
+    try window.frame();
+    try scrollTo(&window, .named("port"), .{ .y = 150 });
+    try expectProgress(0.5, &window, .named("target"));
+    const Step = struct { usize, []const Tape.Class, ?f32 };
+    for ([_]Step{
+        .{ 1, examples.classes(&.{ "target", "half" }), 1 },
+        .{ 1, examples.classes(&.{"target"}), 0.5 },
+        // The subject is 500 lower.
+        .{ 0, examples.classes(&.{"longer"}), 0 },
+        .{ 0, examples.classes(&.{"tall"}), 0.5 },
+        // The port scrolls by 700, then by 1200.
+        .{ 1, examples.classes(&.{ "target", "scrolled" }), 150.0 / 700.0 },
+        .{ 2, examples.classes(&.{"longer"}), 150.0 / 1200.0 },
+        .{ 1, examples.classes(&.{ "target", "gone" }), null },
+        .{ 1, examples.classes(&.{ "target", "timeless" }), null },
+        .{ 1, examples.classes(&.{"target"}), 0.5 },
+        .{ 1, examples.classes(&.{ "target", "clocked" }), null },
+        .{ 1, examples.classes(&.{"target"}), 0.5 },
+    }, 0..) |step, i| {
+        errdefer std.debug.print("step {d}\n", .{i});
+        children[step[0]].box.classes = step[1];
+        window.invalidate();
+        try window.frame();
+        try expectProgress(step[2], &window, .named("target"));
+        try window.runFrameTimers();
+        try testing.expect(!window.needsFrame() and !window.hasFrameTimers());
+    }
+    // A port that shows all it holds has nothing to scroll.
+    children[2].box.classes = examples.classes(&.{"gone"});
+    children[0].box.classes = examples.classes(&.{"gone"});
+    children[1].box.classes = examples.classes(&.{ "target", "scrolled" });
+    window.invalidate();
+    try window.frame();
+    try expectProgress(null, &window, .named("target"));
+}
+
+test "an animation that goes from one timeline to another takes its keyframes there, and on the clock runs without them" {
+    // css/timeline-offset-in-keyframe-change-timeline.tentative.html, whose
+    // `cover` range is -1 to 2 of the animation on one subject and -1/3 to 4/3
+    // on the other.
+    var children = [_]examples.Element{ block("sibling", &.{}), target };
+    const root: examples.Element = .{ .box = .{ .id = .named("port"), .classes = examples.classes(&.{"port"}) }, .children = &children };
+    var window: TestWindow = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &root }, .{ .sheet =
+        \\@keyframes anim { cover 0% { opacity: 0 } cover 100% { opacity: 1 } }
+        \\.port { display: block; border: 10px solid; box-sizing: content-box; overflow-y: scroll; width: 300px; height: 200px }
+        \\.sibling { display: block; margin-top: 800px; height: 50px; view-timeline: --sibling block }
+        \\.target { margin-bottom: 800px; width: 100px; height: 100px; opacity: 0.9; animation: anim auto both linear; animation-range: contain; view-timeline: --target block }
+        \\.own { animation-timeline: --target } .other { animation-timeline: --sibling }
+    });
+    defer window.deinit();
+    try window.frame();
+    const Way = struct { []const Tape.Class, ?[2]f32 };
+    for ([_]Way{
+        .{ examples.classes(&.{"target"}), null },
+        .{ examples.classes(&.{ "target", "own" }), .{ -1, 2 } },
+        .{ examples.classes(&.{ "target", "other" }), .{ -1.0 / 3.0, 4.0 / 3.0 } },
+        .{ examples.classes(&.{ "target", "own" }), .{ -1, 2 } },
+        .{ examples.classes(&.{"target"}), null },
+        .{ examples.classes(&.{ "target", "other" }), .{ -1.0 / 3.0, 4.0 / 3.0 } },
+    }, 0..) |way, i| {
+        errdefer std.debug.print("way {d}\n", .{i});
+        children[1].box.classes = way[0];
+        window.invalidate();
+        try window.frame();
+        const ends = way[1] orelse {
+            try testing.expectApproxEqAbs(0.9, opacityOf(&window), 0.0001);
+            continue;
+        };
+        // The target is at 850 of the port and its sibling at 800, each inside
+        // it from its end at the bottom edge to its start at the top one.
+        const start: f32, const end: f32 = if (ends[0] == -1) .{ 750, 850 } else .{ 650, 800 };
+        for ([_]f32{ 0, 0.25, 1 }) |share| {
+            try scrollTo(&window, .named("port"), .{ .y = start + (end - start) * share });
+            try testing.expectApproxEqAbs((share - ends[0]) / (ends[1] - ends[0]), opacityOf(&window), 0.0005);
+        }
+    }
+}
+
+/// A port that scrolls a view of its own around the target, which fades in
+/// and lights up as it comes in from below and fades out as it leaves.
+const Mounted = struct {
+    pub const Props = struct { renders: *u32 };
+
+    pub fn render(_: *Mounted, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const port = ui.scroll(.{ .id = .named("port"), .classes = examples.classes(&.{"port"}) });
+        defer ui.close(port);
+        _ = ui.mount(Row, .{ .renders = props.renders }, .{ .classes = examples.classes(&.{"slot"}) });
+    }
+
+    const Row = struct {
+        pub const Props = struct { renders: *u32 };
+
+        pub fn render(_: *Row, ui: *Ui, props: Row.Props) !void {
+            props.renders.* += 1;
+            const row = ui.open(.{ .classes = examples.classes(&.{"inner"}) });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .id = .named("target"), .classes = examples.classes(&.{"target"}) }));
+        }
+    };
+
+    /// The target is at 600 of the port, which its scroll comes to at 400.
+    const sheet =
+        \\@property --light { syntax: '<percentage>'; inherits: false; initial-value: 0% }
+        \\@keyframes pass { entry 0% { opacity: 0; transform: translateY(40px); --light: 0% } entry 100% { opacity: 0.8; --light: 100% } exit 0% { opacity: 0.8 } exit 100% { opacity: 0 } }
+        \\.port { width: 200px; height: 200px } .slot { padding: 500px 10px 1000px; flex: none } .inner { padding-top: 100px }
+        \\.target { height: 100px; background-image: radial-gradient(circle 50px at var(--light) 20px, #ffffff, #000000); animation: pass linear both; animation-timeline: view() }
+    ;
+
+    /// The opacity that the target shows, and the one it has with the port
+    /// scrolled to `offset`.
+    fn opacities(core: *const Core, offset: f32) [2]f32 {
+        const tape = &core.views.items(.tape)[Core.root + 1];
+        const target_node: u32 = @intCast(tape.nodes.len - 1);
+        const shown = if (tape.decorOf(target_node)) |at| tape.decors.items[at].opacity else 1;
+        return .{ shown, 0.8 * std.math.clamp(@min(offset - 400, 700 - offset) / 100, 0, 1) };
+    }
+};
+
+test "a scroll that coasts moves an animation of a view it scrolls in each frame, runs no body, and then the window sleeps" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Mounted, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = Mounted.sheet });
+    const at: geometry.Point = .{ .x = 50, .y = 50 };
+    for (0..10) |i| {
+        try driver.act(&.{.{ .scroll_from = .{ .position = at, .delta = .{ .y = 38 }, .source = .finger, .time = @intCast(1000 + (10 * i)) } }});
+        try harness.advance(.fromMilliseconds(10));
+    }
+    try driver.act(&.{.{ .scroll_from = .{ .position = at, .source = .finger, .has_ended = true, .time = 1095 } }});
+    var frames: u32 = 0;
+    while (driver.window.hasFrameTimers()) : (frames += 1) {
+        try harness.advance(.fromMilliseconds(16));
+        const offset = (try driver.scrollOffset(.{ .id = .named("port") })).y;
+        const shown, const expected = Mounted.opacities(&driver.window.core, offset);
+        try testing.expectApproxEqAbs(expected, shown, 0.0005);
+        try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+    }
+    try testing.expect(frames > 20);
+    try testing.expect((try driver.scrollOffset(.{ .id = .named("port") })).y > 700);
+    try testing.expectEqual(2, renders);
+    try harness.advance(.fromSeconds(1));
+    try testing.expectEqual(0, driver.lastFrame().frames);
+}
+
+test "a frame in which a scroll moves an animation, its custom property and its keyframes at a range allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Mounted, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = Mounted.sheet });
+    defer window.deinit();
+    try window.frame();
+    var alone = window.core.styles.?.stats.alone;
+    for (0..32) |i| {
+        const before = failing;
+        const offset: f32 = @floatFromInt(405 + (9 * i));
+        try scrollTo(&window, .named("port"), .{ .y = offset });
+        const shown, const expected = Mounted.opacities(&window.core, offset);
+        try testing.expectApproxEqAbs(expected, shown, 0.0005);
+        if (i < 4) {
+            alone = window.core.styles.?.stats.alone;
+            continue;
+        }
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+        try testing.expectEqual(alone, window.core.styles.?.stats.alone);
+    }
+    // A layout that moves no range places no keyframe again.
+    for (0..8) |i| {
+        const before = failing;
+        inherit.markLayout(&window.core, Core.root);
+        try window.frame();
+        if (i < 2) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+    }
+    try testing.expectEqual(2, renders);
 }

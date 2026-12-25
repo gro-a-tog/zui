@@ -750,6 +750,108 @@ test "animation-timeline takes auto, none, a dashed name or pointer(), whose sou
     }
 }
 
+test "what the properties of a timeline take, as web-platform-tests has it" {
+    const axes = [_][]const u8{ "block", "inline", "y", "x", "block, inline", "block, y, x, inline", "inline, inline, inline, inline", "INLINE" };
+    const no_axes = [_][]const u8{ "abc", "10px", "auto", "none", "block inline", "block / inline", "block,", "" };
+    const names = [_][]const u8{ "none", "--abc", "  --abc", "--aBc", "--foo, --bar", "none, none", "--a, none, --b" };
+    const no_names = [_][]const u8{ "auto", "abc", "default", "10px", "foo bar", "--foo --bar", "\"foo\" \"bar\"", "rgb(1, 2, 3)", "#fefefe" };
+    const pairs = [_][]const u8{ "none block", "none inline", "--abc x", "--inline inline", "--y block", "--a, --b, --c", "--a inline, --b block, --c y", "--auto" };
+    const no_pairs = [_][]const u8{ "", "--abc --abc", "block none", "inline --abc", "default", ",", ",,block,,", "none none", "--abc x y" };
+    const Case = struct { property: []const u8, valid: []const []const u8, invalid: []const []const u8 };
+    // css/animation-timeline-parsing.html, css/animation-range-*parsing.html
+    // and those of the properties that name a timeline
+    for ([_]Case{
+        .{ .property = "scroll-timeline-name", .valid = &names, .invalid = &no_names },
+        .{ .property = "view-timeline-name", .valid = &names, .invalid = &no_names },
+        .{ .property = "pointer-timeline-name", .valid = &names, .invalid = &no_names },
+        .{ .property = "scroll-timeline-axis", .valid = &axes, .invalid = &no_axes },
+        .{ .property = "view-timeline-axis", .valid = &axes, .invalid = &no_axes },
+        .{ .property = "pointer-timeline-axis", .valid = &axes, .invalid = &no_axes },
+        .{ .property = "scroll-timeline", .valid = &pairs, .invalid = &(no_pairs ++ .{ "--abc 1px", "--abc x auto" }) },
+        .{ .property = "pointer-timeline", .valid = &pairs, .invalid = &(no_pairs ++ .{ "--abc 1px", "--abc x auto" }) },
+        .{
+            .property = "view-timeline",
+            .valid = &(pairs ++ .{ "--a block auto", "--a block auto auto", "--a block 1px 2px", "--a 1px 2px inline", "--a auto auto block", "--a auto block", "--a 1px, none x 2em" }),
+            .invalid = &(no_pairs ++ .{ "auto", "auto auto", "--abc 500kg", "--abc #ff0000", "--abc red red", "--abc 1px y 3px", "--abc 1px 2px 3px" }),
+        },
+        .{
+            .property = "view-timeline-inset",
+            .valid = &.{ "1px", "1px 2em", "calc(1em + 1px) 2px", "1px 2px, 3px 4px", "1px auto, auto 4px", "auto auto, auto auto", "10% -3vw", "0" },
+            .invalid = &.{ "none", "foo bar", "\"foo\" \"bar\"", "#fefefe", "1px 2px 3px", "1px 2px auto", "auto 2px 3px", "auto auto auto", "1px / 2px", "1s", "3" },
+        },
+        .{
+            .property = "animation-timeline",
+            .valid = &.{ "auto, none", "--test1, --test2, none, --test3, auto", "scroll()", " scroll() ", "scroll(inline)", "scroll(root)", "scroll(nearest inline)", "scroll(self block)", "scroll(y root)", "view()", "view(x)", "view(y 1px 2px)", "view(y auto)", "view(y auto 1px)", "view(1px 2px y)", "view(auto x)", "view(1px auto)", "view(2em calc(1% + 1em))", "view(auto auto)", "scroll(), view(), pointer()" },
+            .invalid = &.{ "test1", "10px", "auto auto", "none none", "\"test\"", "scroll(abc root)", "scroll(abc)", "scroll(y abc)", "scroll(\"string\")", "scroll(x, root)", "scroll(1px)", "view(y 1px 2px 3px)", "view(1px y 3px)", "view(1px 2px 3px)", "view(abc block)", "view(y abc)", "view(\"string\")", "view(self)", "view(x, 1px)", "view() scroll()", "no-such()" },
+        },
+        .{
+            .property = "animation-range-start",
+            .valid = &.{ "normal", "cover", "cover 0%", "entry 1em", "exit-crossing -10%", "scroll 20%", "calc(10% + 1px)", "normal, entry-crossing 10%, 5px", "0" },
+            .invalid = &.{ "none", "auto", "cover 0% entry 0%", "0% 100%", "50% cover", "cover normal", "peek 50%", "contain 1s", "cover, , 1%" },
+        },
+        .{
+            .property = "animation-range",
+            .valid = &.{ "normal", "normal normal", "cover", "cover cover", "cover 10% contain", "10% entry 20%", "entry 10% 20%", "10px", "0% normal, exit", "calc(1px + 2%) exit calc(3px)" },
+            .invalid = &.{ "none", "cover 0% 0% 0%", "cover contain entry", "1% 2% 3%", "peek", "10% peek", "cover normal normal", "0% ,", "red 10%" },
+        },
+    }) |case| for ([_]struct { []const []const u8, bool }{ .{ case.valid, true }, .{ case.invalid, false }, .{ &.{ "initial", "inherit", "unset", "revert", "var(--a)" }, true }, .{ &.{ "initial initial", "inherit, none" }, false } }) |list| for (list[0]) |source| {
+        errdefer std.debug.print("{s}: {s}\n", .{ case.property, source });
+        var buffer: [256]u8 = undefined;
+        var sheet = try Sheet.parseRecovering(testing.allocator, try std.mem.printSentinel(&buffer, "a {{ width: {s} }}", .{source}, 0));
+        defer sheet.deinit(testing.allocator);
+        // A declaration with no value is one that no parser keeps.
+        const value: Sheet.Range = if (sheet.declarations.len == 1) sheet.declarations[0].value else .empty;
+        try testing.expectEqual(list[1], isSupported(properties.lookup(case.property).?, .{ .tokens = sheet.tokens[value.start..value.end], .source = sheet.source }));
+    };
+}
+
+test "an element names a timeline for each name of its lists, of a scroll before a view and a view before the pointer, the last before the others (scroll-animations-1 §4.2)" {
+    const a: Name = .named("--a");
+    const b: Name = .named("--b");
+    const c: Name = .named("--c");
+    const scrolls = struct {
+        fn along(name: Name, axis: Axis) Definition {
+            return .{ .name = name, .timeline = .{ .scroll = .{ .scroller = .self, .axis = axis } } };
+        }
+    };
+    const views = struct {
+        fn along(name: Name, axis: Axis, inset: Inset) Definition {
+            return .{ .name = name, .timeline = .{ .view = .{ .axis = axis, .inset = inset } } };
+        }
+    };
+    const one: Inset = .{ .start = .pixels(1), .end = .pixels(1) };
+    const two: Inset = .{ .start = .pixels(1), .end = .pixels(2) };
+    for ([_]struct { []const u8, []const Definition }{
+        .{ "scroll-timeline: --a", &.{scrolls.along(a, .block)} },
+        .{ "scroll-timeline: --a x", &.{scrolls.along(a, .x)} },
+        .{ "scroll-timeline: --a y, --b", &.{ scrolls.along(b, .block), scrolls.along(a, .y) } },
+        .{ "scroll-timeline: none inline, --b inline, none", &.{scrolls.along(b, .@"inline")} },
+        // A list of axes repeats, and is cut to the names.
+        .{ "scroll-timeline-name: --a, --b, --c; scroll-timeline-axis: inline, y", &.{ scrolls.along(c, .@"inline"), scrolls.along(b, .y), scrolls.along(a, .@"inline") } },
+        .{ "scroll-timeline-name: --a; scroll-timeline-axis: y, x, inline", &.{scrolls.along(a, .y)} },
+        .{ "scroll-timeline-axis: x; scroll-timeline: --a", &.{scrolls.along(a, .block)} },
+        .{ "scroll-timeline: --a x; scroll-timeline: --b x 1px", &.{scrolls.along(a, .x)} },
+        .{ "scroll-timeline-axis: x", &.{} },
+        .{ "view-timeline: --a", &.{views.along(a, .block, .{})} },
+        .{ "view-timeline: --a 1px 2px inline", &.{views.along(a, .@"inline", two)} },
+        .{ "view-timeline: --a 1px, --b x", &.{ views.along(b, .x, .{}), views.along(a, .block, one) } },
+        .{ "view-timeline: --a x 1px 2px; view-timeline-inset: auto 2px", &.{views.along(a, .x, .{ .end = .pixels(2) })} },
+        .{ "view-timeline-inset: 1px 2px; view-timeline: --a", &.{views.along(a, .block, .{})} },
+        .{ "view-timeline-name: --a, --b, --c; view-timeline-axis: x; view-timeline-inset: 1px, 1px 2px", &.{ views.along(c, .x, one), views.along(b, .x, two), views.along(a, .x, one) } },
+        .{ "view-timeline: --a; scroll-timeline: --a x; pointer-timeline: --a y", &.{ scrolls.along(a, .x), views.along(a, .block, .{}), .{ .name = a, .timeline = .{ .pointer = .{ .axis = .y } } } } },
+        .{ "view-timeline: --a; view-timeline: none", &.{} },
+        .{ "--v: --a x 1px; view-timeline: var(--v)", &.{views.along(a, .x, one)} },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var buffer: [512]u8 = undefined;
+        var window = try examples.open(&card, try std.mem.print(&buffer, ".card {{ {s} }}", .{case[0]}));
+        defer window.deinit();
+        const tape = &window.core.views.items(.tape)[Core.root];
+        const found = window.core.scene.animations.timelines.named.get(tape.nodes.items(.key)[examples.find(&window, .named("card"))]);
+        try testing.expectEqualDeep(case[1], if (found) |named| named.definitions else &.{});
+    }
+}
+
 test "each animation takes its timeline from the list in turn, and the shorthand sets it back to the clock (css-animations-2 §animation-timeline)" {
     const x: Timeline = .{ .pointer = .{ .axis = .x } };
     const y: Timeline = .{ .pointer = .{ .axis = .y } };
