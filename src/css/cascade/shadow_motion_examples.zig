@@ -263,6 +263,26 @@ test "a list takes a variable and the text's color where an item names them, in 
     try expectShadows(&dial.window, card, &.{ cast(0, 0, 4, .rgb(0x800080)), cast(2, 0, 0, .rgb(0x800080)) });
 }
 
+test "a shadow and an outline of a keyframe that name no color take that of each element" {
+    for ([_][]const u8{ "box-shadow: 0 8px", "box-shadow: 0 8px, 0 0 0 4px #00ff00", "outline: 4px solid" }) |sets| {
+        var buffer: [512]u8 = undefined;
+        var dial: Dial = .{};
+        try dial.init(try std.mem.print(&buffer,
+            \\@keyframes glow {{ to {{ {s} }} }}
+            \\.card {{ color: #ff0000; box-shadow: 0 0; outline: 2px solid; animation: glow 1s linear }}
+            \\.inner {{ color: #0000ff; box-shadow: 0 0; outline: 2px solid; animation: glow 1s linear }}
+        , .{sets}));
+        defer dial.window.deinit();
+        try dial.step(500);
+        for ([_]Tape.Id{ .named("card"), .named("inner") }, [_]Color{ .rgb(0xff0000), .rgb(0x0000ff) }) |id, color| {
+            errdefer std.debug.print("{s} of {any}\n", .{ sets, color });
+            const is_outline = std.mem.startsWith(u8, sets, "outline");
+            try expectOutline(&dial.window, id, if (is_outline) 3 else 2, 0, .solid, color);
+            try expectShadow(cast(if (is_outline) 0 else 4, 0, 0, color), decorOf(&dial.window, id).shadow.?);
+        }
+    }
+}
+
 test "a list starts from its starting style and from a look (css-transitions-2 §defining-before-change-style)" {
     var dial: Dial = .{};
     try dial.init(
@@ -451,27 +471,31 @@ test "the text shadows an element moves reach the texts of the views mounted ins
 }
 
 test "the views inside keep the text shadows that an ended animation holds while a transition moves under it" {
-    var is_on = false;
-    var renders: u32 = 0;
-    var window: TestWindow = try .init(testing.allocator, testing.io, Nested, .{ .is_on = &is_on, .renders = &renders }, .{ .sheet =
-        \\@keyframes held { to { text-shadow: 0 10px #ff0000, 0 20px #0000ff } }
-        \\.card { color: #ffffff; text-shadow: 0 2px #ff0000, 0 4px #0000ff; transition: text-shadow 1s linear; animation: held 100ms linear forwards }
-        \\.on { text-shadow: 0 30px #ff0000, 0 40px #0000ff }
-    });
-    defer window.deinit();
-    try window.frame();
-    try stepTo(&window, 200);
-    for ([_]i96{ 200, 500, 700, 1200, 1400 }) |ms| {
-        if (ms == 500) {
-            is_on = true;
-            window.invalidate();
+    // One shadow is handed by value and a list by where it is kept.
+    for ([_][2][]const u8{ .{ "0 10px #ff0000", "" }, .{ "0 20px #0000ff", ", 0 10px #ff0000" } }) |held| {
+        var buffer: [512]u8 = undefined;
+        var is_on = false;
+        var renders: u32 = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Nested, .{ .is_on = &is_on, .renders = &renders }, .{ .sheet = try std.mem.print(&buffer,
+            \\@keyframes held {{ to {{ text-shadow: {s}{s} }} }}
+            \\.card {{ color: #ffffff; text-shadow: 0 2px #ff0000; transition: text-shadow 1s linear; animation: held 100ms linear forwards }}
+            \\.on {{ text-shadow: 0 30px #ff0000 }}
+        , .{ held[0], held[1] }) });
+        defer window.deinit();
+        try window.frame();
+        for ([_]i96{ 200, 500, 700, 1200, 1400, 1600 }) |ms| {
+            if (ms == 500) {
+                is_on = true;
+                window.invalidate();
+            }
+            try stepTo(&window, ms);
+            errdefer std.debug.print("{s}{s} at {d} ms\n", .{ held[0], held[1], ms });
+            var kept: [8]scene.Record = undefined;
+            const glyphs = kept[0..glyphsOf(&window, &kept)];
+            const downs: []const f32 = if (held[1].len == 0) &.{10} else &.{ 10, 20 };
+            try testing.expectEqual(downs.len + 1, glyphs.len);
+            for (glyphs[0..downs.len], downs) |glyph, down| try testing.expectApproxEqAbs(down, glyph.rect.y - glyphs[downs.len].rect.y, 0.5);
         }
-        try stepTo(&window, ms);
-        errdefer std.debug.print("at {d} ms\n", .{ms});
-        var buffer: [8]scene.Record = undefined;
-        const glyphs = buffer[0..glyphsOf(&window, &buffer)];
-        try testing.expectEqual(3, glyphs.len);
-        for (glyphs[0..2], [_]f32{ 20, 10 }) |glyph, down| try testing.expectApproxEqAbs(down, glyph.rect.y - glyphs[2].rect.y, 0.5);
     }
 }
 
@@ -652,6 +676,42 @@ test "a hover and a focus that change only shadows or the outline move them, wit
         }
     }
     try expectShadows(&window, inner, &.{ cast(2, 4, 0, .rgb(0)), cast(0, 0, 0, ring), inset(2, 0, 0, .rgb(0xffffff)) });
+}
+
+/// A box that takes the pointer, whose records a look or a motion may rewrite
+/// in place.
+const Button = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Button, ui: *Ui, _: Props) !void {
+        ui.close(ui.open(.{ .id = .named("button"), .clickable = true, .classes = examples.classes(&.{"button"}) }));
+    }
+};
+
+test "the records of a button follow its outline and each of its shadows in every frame of a motion" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Button, .{}, .{ .has_damage = true, .sheet =
+        \\.button { width: 40px; height: 20px; margin: 20px; background-color: #ffffff; outline: 2px solid #ff0000; box-shadow: 0 0 0 0px #00ff00, 0 0 0 0px #0000ff; transition: outline 1s linear, outline-offset 1s linear, box-shadow 1s linear }
+        \\.button:hover { outline: 6px solid #ff0000; outline-offset: 8px }
+        \\.button:active { box-shadow: 0 0 0 4px #00ff00, 0 0 0 12px #0000ff }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = &window.core.scene.segments.items[window.core.views.items(.segment)[0]].records;
+    try window.dispatch(.{ .pointer_move = .{ .x = 30, .y = 30 } });
+    try window.frame();
+    for ([_]i96{ 250, 500, 1000 }) |ms| {
+        try stepTo(&window, ms);
+        const out = @as(f32, @floatFromInt(ms)) / 1000 * 12 + 2;
+        const outline = records.items[records.items.len - 1];
+        try testing.expectEqual(Color.rgb(0xff0000), outline.border_color);
+        try testing.expectEqual(geometry.Rect{ .x = 20 - out, .y = 20 - out, .w = 40 + 2 * out, .h = 20 + 2 * out }, outline.rect);
+    }
+    try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 30, .y = 30 }, .button = .left, .pressed = true } });
+    try window.frame();
+    try stepTo(&window, 1500);
+    try testing.expectEqual(.shadow, records.items[0].kind);
+    try testing.expectEqual(Color.rgb(0x0000ff), records.items[0].color);
+    try testing.expectEqual(geometry.Rect{ .x = 14, .y = 14, .w = 52, .h = 32 }, scene.drawnRect(records.items[0]));
 }
 
 /// Boxes that move their shadows and their outlines each in another way, over
