@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The names that repeat() gives the lines of a subgrid, which auto-fill
+   repeats for the lines that the other names leave, and the names of a grid
+   that is no subgrid, which name nothing (css-grid-2 §subgrid-listing). */
+.page { padding: 16px; gap: 16px; width: 400px }
+.grid { display: grid; grid-template-columns: repeat(6, 40px); gap: 8px; padding: 8px; background: #e2e8f0 }
+.sub { display: grid; grid-column: span 6; background: #bae6fd }
+.filled { grid-template-columns: subgrid [a] repeat(auto-fill, [b] [c]) [last] [end] }
+.twice { grid-template-columns: subgrid repeat(3, [x] [y]) }
+.full { grid-template-columns: subgrid repeat(100, [last]) repeat(auto-fill, [b]) }
+.b, .c, .last, .end, .second, .to, .first, .named { height: 14px; background: #0f766e }
+.b { grid-column: b 2 }
+.c { grid-column: c; background: #f59e0b }
+.last { grid-column: last / span 2; background: #a855f7 }
+.end { grid-column: span 2 / end; background: #a855f7 }
+.second { grid-column: x 2 / y 3 }
+.to { grid-column: y / x 2; background: #f59e0b }
+.alone { display: grid; grid-template-columns: subgrid [a] [b] [c] [d]; grid-auto-columns: 40px; gap: 8px; padding: 8px; background: #e2e8f0 }
+.first { grid-column: 1 }
+.named { grid-column: a / d; background: #f59e0b }
+</style>
+<div class="page">
+  <div class="grid">
+    <div class="sub filled">
+      <div class="b"></div>
+      <div class="c"></div>
+      <div class="end"></div>
+    </div>
+    <div class="sub twice">
+      <div class="second"></div>
+      <div class="to"></div>
+    </div>
+    <div class="sub full">
+      <div class="b"></div>
+      <div class="last"></div>
+    </div>
+  </div>
+  <div class="alone">
+    <div class="first"></div>
+    <div class="named"></div>
+  </div>
+</div>

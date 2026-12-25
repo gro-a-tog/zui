@@ -7949,14 +7949,16 @@ const Values = struct {
         return true;
     }
 
-    /// One part of a track list: the names of a line, a track, or
-    /// `repeat()`, which holds names and tracks.
-    fn trackPart(v: *Values, takes_repeat: bool) ?grid.TrackPart {
+    /// One part of a track list: the names of a line, a track where it
+    /// `takes_tracks`, or `repeat()`, which holds the same and at least one
+    /// track. `auto-fit` drops tracks, so only a list with tracks takes it
+    /// (css-grid-2 §subgrid-listing).
+    fn trackPart(v: *Values, takes: struct { repeat: bool, tracks: bool }) ?grid.TrackPart {
         if (v.isAt(.l_bracket)) return .{ .names = v.lineNames() orelse return null };
         const token = v.peek() orelse return null;
-        if (takes_repeat and token.tag == .function and tokenizer.eqlKeyword(v.textOf(token), "repeat(")) {
+        if (takes.repeat and token.tag == .function and tokenizer.eqlKeyword(v.textOf(token), "repeat(")) {
             v.index += 1;
-            const count: grid.Repeat.Count = if (v.isKeyword("auto-fill")) .auto_fill else if (v.isKeyword("auto-fit")) .auto_fit else count: {
+            const count: grid.Repeat.Count = if (v.isKeyword("auto-fill")) .auto_fill else if (takes.tracks and v.isKeyword("auto-fit")) .auto_fit else count: {
                 const times = v.integer() orelse return null;
                 if (times < 1) return null;
                 break :count .{ .times = @intCast(times) };
@@ -7966,34 +7968,39 @@ const Values = struct {
             var len: usize = 0;
             while (!v.isClose()) : (len += 1) {
                 if (len == max_parts or v.isEnd()) return null;
-                parts[len] = v.trackPart(false) orelse return null;
+                parts[len] = v.trackPart(.{ .repeat = false, .tracks = takes.tracks }) orelse return null;
             }
-            if (len == 0) return null;
+            if (len == 0 or (takes.tracks and !grid.hasTracks(parts[0..len]))) return null;
             return .{ .repeat = .{ .count = count, .parts = v.builder.keep(grid.TrackPart, parts[0..len]) orelse return null } };
         }
+        if (!takes.tracks) return null;
         return .{ .track = v.trackSize() orelse return null };
     }
 
     /// A value of `grid-template-columns` or `grid-template-rows`, up to a
     /// `/` or the end: `none`, a track list, or, where it takes one,
-    /// `subgrid` with the names of its lines.
+    /// `subgrid` with the names of its lines, of which one `repeat()` may
+    /// fill the lines it spans.
     fn tracks(v: *Values, options: struct { subgrid: bool }) ?Tracks {
         if (v.isKeyword("none")) return .{};
         const is_subgrid = options.subgrid and v.isKeyword("subgrid");
         var parts: [max_parts]grid.TrackPart = undefined;
         var len: usize = 0;
+        var has_fill = false;
         while (!v.isEnd() and !v.isAtSlash()) : (len += 1) {
             if (len == max_parts) return null;
+            parts[len] = v.trackPart(.{ .repeat = true, .tracks = !is_subgrid }) orelse return null;
             if (is_subgrid) {
-                parts[len] = .{ .names = v.lineNames() orelse return null };
+                if (parts[len] != .repeat or parts[len].repeat.count == .times) continue;
+                if (has_fill) return null;
+                has_fill = true;
                 continue;
             }
-            parts[len] = v.trackPart(true) orelse return null;
             // Two lists of names in a row name one line, which CSS writes
             // as one list.
             if (len > 0 and parts[len] == .names and parts[len - 1] == .names) return null;
         }
-        if (len == 0 and !is_subgrid) return null;
+        if (!is_subgrid and !grid.hasTracks(parts[0..len])) return null;
         return .{ .parts = v.builder.keep(grid.TrackPart, parts[0..len]) orelse return null, .is_subgrid = is_subgrid };
     }
 
@@ -9655,6 +9662,25 @@ test "a grid's templates, auto tracks and gutters compose into its template" {
     try expectSome(grid.Axes, .{ .columns = true }, sub.subgrid);
     try std.testing.expectEqualDeep(&[_]grid.TrackPart{ .{ .names = &.{"a"} }, .{ .names = &.{ "b", "c" } } }, sub.grid.?.?.columns);
     try expectReasons(app, &.{});
+}
+
+test "repeat() names the lines of a subgrid, and a track list holds a track (css-grid-2 §subgrid-listing, §track-sizing)" {
+    const app = comptime sheet(
+        \\.sub { display: grid; grid-template-columns: subgrid [a] repeat(auto-fill, [b] [c d]) repeat(2, [z]) }
+        \\.fit { display: grid; grid-template-columns: subgrid repeat(auto-fit, [a]) }
+        \\.twice { display: grid; grid-template-columns: subgrid repeat(auto-fill, [a]) repeat(auto-fill, [b]) }
+        \\.track { display: grid; grid-template-columns: subgrid repeat(2, [a] 10px) }
+        \\.names { display: grid; grid-template-columns: [a] [b] }
+        \\.repeated { display: grid; grid-template-columns: 10px repeat(2, [a]) }
+    );
+    const sub = app.class("sub").box;
+    try expectSome(grid.Axes, .{ .columns = true }, sub.subgrid);
+    try std.testing.expectEqualDeep(&[_]grid.TrackPart{
+        .{ .names = &.{"a"} },
+        .{ .repeat = .{ .count = .auto_fill, .parts = &.{ .{ .names = &.{"b"} }, .{ .names = &.{ "c", "d" } } } } },
+        .{ .repeat = .{ .count = .{ .times = 2 }, .parts = &.{.{ .names = &.{"z"} }} } },
+    }, sub.grid.?.?.columns);
+    try expectReasons(app, &.{ .value, .value, .value, .value, .value });
 }
 
 test "a grid tells normal from a gap of zero, and keeps a length beside a share (css-align-3 §8.1, css-grid-2 §9)" {
