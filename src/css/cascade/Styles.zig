@@ -837,6 +837,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         if (styles.makesBoxes()) runAll(core, Core.root);
         styles.restoreAll(core);
         text_shadows.forgetAll(core);
+        core.scene.animations.keepLists(gpa);
         styles.destroy(gpa);
         core.styles = null;
         core.component_looks.clear(gpa);
@@ -900,6 +901,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.media_open = next_open;
     styles.environment = null;
     styles.flipped = 0;
+    core.scene.animations.keepLists(gpa);
     styles.motions.deinit(gpa);
     styles.motions = next_motions;
     styles.own_keyframes.reset(gpa);
@@ -1054,6 +1056,7 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.resolver.forget(core.gpa);
     styles.own_keyframes.forget(core.gpa);
     styles.own_motions.reset();
+    core.scene.animations.keepLists(core.gpa);
     styles.motions.forgetOwn(core.gpa);
     styles.generated.forget();
     styles.counters.forgetSubstituted();
