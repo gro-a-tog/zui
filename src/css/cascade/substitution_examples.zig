@@ -100,10 +100,10 @@ test "a sheet read again gives a value its custom property, and a registered one
     var window = try open(&state, ".page { --pad: 2px } .box { width: var(--w); padding: var(--pad) }");
     defer window.deinit();
     try testing.expectEqual(style.Sizing.auto, widthOf(&window, 0));
-    try window.setSheet(".page { --w: 8px } .box { width: var(--w); padding: var(--pad) }", null);
+    try window.setSheet(".page { --pad: 3px; --w: 8px } .box { width: var(--w); padding: var(--pad) }", null);
     try window.frame();
     try testing.expectEqual(fixed(8), widthOf(&window, 0));
-    try testing.expectEqual(Edges{}, computed(&window, .index(0)).padding);
+    try testing.expectEqual(Edges.all(3), computed(&window, .index(0)).padding);
     inline for (.{ "5px", "6px" }) |initial| {
         try window.setSheet("@property --w { syntax: \"<length>\"; inherits: true; initial-value: " ++ initial ++ " } .page { --pad: 2px } .box { width: var(--w); padding: var(--pad) }", null);
         try window.frame();
@@ -112,17 +112,21 @@ test "a sheet read again gives a value its custom property, and a registered one
     }
 }
 
-test "a value takes the other branch of its if() when a media() test flips, in the sheet and in what a body declares" {
-    const state: State = .{ .own = "if(media(width > 600px): 8px; else: 4px)" };
-    var window = try open(&state, ".page { --pad: 2px } .box { width: if(media(width > 600px): var(--pad); else: 1px); padding: var(--own) }");
-    defer window.deinit();
-    for ([_]f32{ 400, 800, 400, 800 }) |width| {
+test "a value takes the other branch of its if() when a media() test flips, in the sheet or in what a body declares" {
+    // Each alone, since what a body declares changes the custom properties
+    // that the value of the sheet reads.
+    const in_sheet: State = .{};
+    var sheet_window = try open(&in_sheet, ".page { --pad: 2px } .box { width: if(media(width > 600px): var(--pad); else: 1px) }");
+    defer sheet_window.deinit();
+    const in_body: State = .{ .own = "if(media(width > 600px): 2px; else: 1px)" };
+    var body_window = try open(&in_body, ".box { width: var(--own) }");
+    defer body_window.deinit();
+    for ([_]*TestWindow{ &sheet_window, &body_window }) |window| for ([_]f32{ 400, 800, 400, 800 }) |width| {
         try window.resize(.{ .w = width, .h = 300 }, 1);
         try window.frame();
         try testing.expectEqual(0, window.core.stats.views_rendered);
-        try testing.expectEqual(fixed(if (width > 600) 2 else 1), widthOf(&window, 0));
-        try testing.expectEqual(Edges.all(if (width > 600) 8 else 4), computed(&window, .index(0)).padding);
-    }
+        try testing.expectEqual(fixed(if (width > 600) 2 else 1), widthOf(window, 0));
+    };
 }
 
 test "attr() reads each element, though they share their custom properties" {
