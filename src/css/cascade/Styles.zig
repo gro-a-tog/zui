@@ -1484,14 +1484,13 @@ const Finder = struct {
         const sheet = &finder.styles.rules.sheet;
         const name = sheet.tokenText(feature.name);
         const element = unpack(found.element);
+        const customs = &finder.styles.customs;
         // The container's computed value, with each `var()` in it
         // substituted, once a restyle has reached it.
-        if (computedCustom(finder.styles, element, name)) |computed| {
-            const tokens = computed orelse return false;
-            return !feature.has_value or Customs.eqlTokens(finder.styles.customs.sourceOf(sheet.source), tokens, sheet.tokens[feature.value.start..feature.value.end]);
-        }
-        const value = customValueOf(finder.styles, finder.core, element, name) orelse return false;
-        return !feature.has_value or eqlTokens(sheet, value, feature.value);
+        const held = computedCustom(finder.styles, element, name) orelse
+            if (customValueOf(finder.styles, finder.core, element, name)) |value| sheet.tokens[value.start..value.end] else null;
+        const wanted = if (feature.has_value) sheet.tokens[feature.value.start..feature.value.end] else null;
+        return customs.answersStyle(customs.sourceOf(sheet.source), name, held, wanted);
     }
 };
 
@@ -1578,20 +1577,6 @@ fn customValueOf(styles: *const Styles, core: *const Core, element: tree.Element
         return value;
     }
     return null;
-}
-
-/// Whether two runs of tokens hold the same tokens, whitespace aside.
-fn eqlTokens(sheet: *const Sheet, a: Sheet.Range, b: Sheet.Range) bool {
-    var i = a.start;
-    var k = b.start;
-    while (true) {
-        while (i < a.end and sheet.tokens[i].tag == .whitespace) i += 1;
-        while (k < b.end and sheet.tokens[k].tag == .whitespace) k += 1;
-        if (i == a.end or k == b.end) return i == a.end and k == b.end;
-        if (sheet.tokens[i].tag != sheet.tokens[k].tag or !std.mem.eql(u8, sheet.tokenText(i), sheet.tokenText(k))) return false;
-        i += 1;
-        k += 1;
-    }
 }
 
 fn orderContainer(node: u32, record: QueryContainer) std.math.Order {
@@ -3929,7 +3914,7 @@ fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element
     if (built.customs.len == 0 and built.custom_animations.len == 0 and !motions.hasElement(place.element)) return target;
     const sheet_source = styles.rules.sheet.source;
     const tokens_before = styles.customs.tokens.items;
-    const shown = try motions.follow(gpa, &styles.customs, sheet_source, place, built.customs, built.custom_animations, target, core.scene.animations.now);
+    const shown = try motions.follow(gpa, &styles.customs, sheet_source, place, built.customs, built.custom_animations, outer, target, core.scene.animations.now);
     var map = target;
     if (shown.len != 0) {
         // Keeping the values shown may have moved the tokens of the values
