@@ -59,6 +59,9 @@ OUT = os.path.join(ROOT, ".verify", "compare")
 # What of a commit the build of the benchmark does not read, by the start of
 # its path. Every hidden file is among it.
 UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/baseline", "bench/compare.py", "bench/latency.py", "bench/steady.py")
+# The files that hold tests and what tests share, by the end of the path. The
+# benchmark is built without them.
+TESTS = re.compile(r"(^|[/_])(test|examples)\.zig$")
 # How many binaries are kept.
 KEPT = 20
 # How many release builds of the benchmark run at once over all checkouts,
@@ -106,7 +109,8 @@ def program(sha, compiler, video, mark=""):
     """Where the binary of the commit `sha` is kept. `mark` tells apart one
     built with a patch on top."""
     lines = git("ls-tree", "-r", "--full-tree", sha).split("\n")
-    read = "\n".join(line for line in lines if not line.split("\t", 1)[1].startswith(UNREAD))
+    paths = {line: line.split("\t", 1)[1] for line in lines}
+    read = "\n".join(line for line, path in paths.items() if not path.startswith(UNREAD) and not TESTS.search(path))
     files = hashlib.sha1(read.encode()).hexdigest()
     directory = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "zui-bench"
     return directory / f"{files}.{compiler}{'-video' if video else ''}{mark}"
