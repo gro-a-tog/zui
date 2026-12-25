@@ -3412,7 +3412,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             tape.decors.items[index].opacity = std.math.clamp(v[0], 0, 1);
         },
         inline .width, .height => |size| {
-            if (shown.eql(calculated)) return false;
+            if (shown.class == .discrete and shown.eql(calculated)) return false;
             @field(layout, @tagName(size)) = shownSizing(tape, node, shown);
             // The take-in gave an element whose size has pixels beside its
             // share, or a calculation, lengths of its own.
