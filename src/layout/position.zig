@@ -2877,12 +2877,9 @@ const Planner = struct {
         try planner.step(.copy, pending);
     }
 
-    /// Opens copies of what cuts element `n` between it and `around`, the
-    /// outermost first, and with `with_own` of its own clip, and returns how
-    /// many: the clips that apply to it, and with `has_cuts` every element
-    /// that `clip` cuts, which cuts what it holds wherever its containing
-    /// block is (css-masking-1 §clip-property). Out of line, so that the
-    /// stacked elements of a tape with no clip pay for none of it.
+    /// Opens copies of the clips that apply to element `n` between it and
+    /// `around`, with `with_own` its own too, and with `has_cuts` those of
+    /// each element that `clip` cuts, the outermost first, and returns how many.
     noinline fn copyClips(planner: *Planner, comptime has_cuts: bool, n: u32, around: u32, with_own: bool) Allocator.Error!u32 {
         const scratch = planner.scratch;
         const mark = scratch.pending.items.len;

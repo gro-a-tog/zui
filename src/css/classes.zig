@@ -6328,10 +6328,8 @@ const Values = struct {
     }
 
     /// The images and the colors of a `cross-fade()`, up to its closing
-    /// parenthesis, each with its share of the whole before or after it.
-    /// Those that give none take equal parts of what the others leave, and
-    /// shares of more than the whole shrink to it (css-images-4
-    /// §cross-fade-function).
+    /// parenthesis, with the share of the whole that css-images-4
+    /// §cross-fade-function gives each.
     fn crossFade(v: *Values) ?style.paint.Image {
         var read: [16]style.paint.FadedImage = undefined;
         var is_given: [16]bool = undefined;

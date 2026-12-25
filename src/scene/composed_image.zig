@@ -1,8 +1,6 @@
 //! Images made of other images: `filter()` (filter-effects-1
-//! §FilterCSSImageValue), `cross-fade()` (css-images-4 §cross-fade-function)
-//! and an `image()` with a color to fall back to (css-images-4
-//! §image-notation). The first two draw what they are made of in effect
-//! groups, tile for tile where the layer or the border image places them.
+//! §FilterCSSImageValue), and `cross-fade()` and an `image()` with a color to
+//! fall back to (css-images-4).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

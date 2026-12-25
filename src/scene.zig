@@ -7130,11 +7130,9 @@ fn composeSpan(comptime has_damage: bool, comptime extras: Extras, scene: *Scene
     }
 }
 
-/// Composes run `run` of segment `index`, which `filter_reach.open` opened, inside
-/// `clip`, which reaches past the clip around it. The curves around the run
-/// cut what its group composites, and none of them what the group draws. A
-/// change inside that damaged no pixel may still show through the group's
-/// filter, so it damages all that the group shows.
+/// Composes run `run` of segment `index`, which `filter_reach.open` opened,
+/// inside `clip`, which reaches past the clip around it. No curve around the
+/// run cuts what the group draws, only what it composites.
 fn composeFilterRun(comptime has_damage: bool, comptime extras: Extras, scene: *Scene, index: u32, run: u32, offset: Point, clip: Rect, opacity: f32, is_damaged: Damaged(has_damage)) void {
     const segment = &scene.segments.items[index];
     const opened = segment.clips.items[run];
@@ -7149,7 +7147,8 @@ fn composeFilterRun(comptime has_damage: bool, comptime extras: Extras, scene: *
         .end_clip = opened.end_clip,
     }, offset, clip, opacity, opened.end > opened.first + 1 and clip.w > 0 and clip.h > 0, is_damaged, if (extras.curves) Curve.none else {});
     if (!has_damage) return;
-    // The record before the run opens the group, and holds what it shows.
+    // A change that damaged no pixel may still show through the filter, and
+    // the record before the run, which opens the group, holds what it shows.
     if (scene.damage.passed_over) scene.damageRect(placeRecord(scene, index, opened.first - 1, segment.records.items[opened.first - 1].rect));
     if (passed_over) scene.damage.passed_over = true;
 }
@@ -7933,21 +7932,16 @@ noinline fn paintTabledPlanes(
     return paintPlanes(true, scene, gpa, system, frame, tape, index, segments);
 }
 
-/// Moves clip `clip` of `tape`, an element's inside a plane, which
-/// `paintPlanes` just opened in the view's segment `index` and which cuts to
-/// `rect`, to the view's plane segment. Out of line, as `closeHeldClip` is,
-/// since few planes hold a clip, and in line it would cost every element of
-/// the walk registers.
+/// Moves clip `clip` of `tape`, which `paintPlanes` just opened in the view's
+/// segment `index` for an element inside a plane and which cuts to `rect`, to
+/// the view's plane segment. Out of line, as `closeHeldClip` is.
 noinline fn holdClip(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, clip: u32, rect: Rect) Allocator.Error!void {
     const spatial = &scene.spatial.items[index];
     const view = &scene.segments.items[index];
     const held = &scene.segments.items[spatial.segment];
-    // The clip's records and children go to the plane segment, and its run
-    // in the view's segment holds nothing. That run reaches everywhere, so
-    // that a scroll, which moves it, damages all the view shows: the plane
-    // draws what the clip holds through a matrix that a transition changes
-    // with no paint, and compose passes over a run with no records whatever
-    // it cuts.
+    // The run that stays in the view's segment holds nothing and reaches
+    // everywhere, so that a scroll, which moves it, damages all the view
+    // shows: a transition moves the plane with no paint.
     const kept = &view.clips.items[view.clips.items.len - 1];
     // Only a run of the view's own takes its curve.
     view.records.shrinkRetainingCapacity(kept.first);
