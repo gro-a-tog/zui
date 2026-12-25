@@ -646,6 +646,63 @@ test "an animation that ended or is paused shows over a transition of its elemen
     }
 }
 
+test "the transition of an element's own :hover rule times the way in, and the base rule the way out (css-transitions-1 §3)" {
+    for ([_][]const u8{ "", "transform: perspective(90px) translateZ(0);" }) |plane| {
+        errdefer std.debug.print("plane: {s}\n", .{plane});
+        var buffer: [512]u8 = undefined;
+        var window = try Family.open(try std.mem.print(&buffer,
+            \\.card {{ width: 200px; height: 60px }}
+            \\.inner {{ width: 50px; height: 20px; background-color: #000000; {s} transition: background-color 1s linear }}
+            \\.inner:hover {{ background-color: #ffffff; transition-duration: 100ms }}
+        , .{plane}));
+        defer window.deinit();
+        try Family.hover(&window, 5, 5);
+        for ([_]i96{ 50, 100 }, [_]u8{ 0x80, 0xff }) |ms, level| {
+            try stepTo(&window, ms);
+            try expectGray(&window, level);
+        }
+        try Family.hover(&window, 500, 500);
+        for ([_]i96{ 600, 1100 }, [_]u8{ 0x80, 0 }) |ms, level| {
+            try stepTo(&window, ms);
+            try expectGray(&window, level);
+        }
+    }
+}
+
+test "an animation that a :hover rule names runs while the pointer is over it, where nothing moved before" {
+    for ([_][]const u8{ ".inner:hover", ".card:hover .inner" }) |subject| {
+        errdefer std.debug.print("rule: {s}\n", .{subject});
+        var buffer: [512]u8 = undefined;
+        var window = try Family.open(try std.mem.print(&buffer,
+            \\@keyframes light {{ from {{ background-color: #000000 }} to {{ background-color: #ffffff }} }}
+            \\.card {{ width: 200px; height: 60px }}
+            \\.inner {{ width: 50px; height: 20px; background-color: #202020 }}
+            \\{s} {{ background-color: #404040; animation: light 1s linear }}
+        , .{subject}));
+        defer window.deinit();
+        try expectQuad(&window, 0x20);
+        try Family.hover(&window, 5, 5);
+        try expectQuad(&window, 0);
+        for ([_]i96{ 500, 1500 }, [_]u8{ 0x80, 0x40 }) |ms, level| {
+            try stepTo(&window, ms);
+            try expectQuad(&window, level);
+        }
+        try Family.hover(&window, 500, 500);
+        try expectQuad(&window, 0x20);
+        try testing.expectEqual(0, window.core.scene.animations.entries.count());
+    }
+}
+
+/// Fails unless the first quad 50 pixels wide that the root of `window`
+/// paints is as gray as `level`.
+fn expectQuad(window: *const TestWindow, level: u8) !void {
+    for (window.core.scene.segments.items[window.core.views.items(.segment)[Core.root]].records.items) |record| {
+        if (record.kind != .quad or record.rect.w != 50) continue;
+        return testing.expectEqual([_]u8{ level, level, level }, [_]u8{ record.color.r, record.color.g, record.color.b });
+    }
+    return error.TestExpectedQuad;
+}
+
 test "an animation that ended shows its other end once it runs the other way" {
     var window = try Family.open(
         \\@keyframes tint { from { background-color: #404040 } to { background-color: #808080 } }

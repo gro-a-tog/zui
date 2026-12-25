@@ -189,11 +189,9 @@ moves_customs: bool = false,
 /// The elements whose moving custom properties a frame follows by writing
 /// only what their live values reach.
 live_readers: LiveReaders = .{},
-/// Whether a restyle with no body put back what the transitions and
-/// animations of what it restyles show to what was declared, which a take-in
-/// after it takes in, and whether the caller does that for the whole window,
-/// as `setSheet` does.
-is_motion_restored: bool = false,
+/// Whether the caller of a restyle with no body puts back what the
+/// transitions and animations of the whole window show, and takes them in
+/// again, as `setSheet` does.
 is_motion_bracketed: bool = false,
 /// What the cascade gave the last elements of the view being restyled,
 /// which a sibling that would compute the same takes instead.
@@ -715,6 +713,7 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     errdefer styles.motions.deinit(gpa);
     styles.moves_customs = styles.movesCustoms();
     if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
     styles.sets = try .init(gpa, &styles.rules.index);
     errdefer styles.sets.deinit(gpa);
     styles.media_open = try gpa.alloc(bool, styles.rules.gates.gates.len);
@@ -772,7 +771,6 @@ pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Er
     if (core.styles) |styles| styles.is_motion_bracketed = true;
     defer if (core.styles) |styles| {
         styles.is_motion_bracketed = false;
-        styles.is_motion_restored = false;
     };
     const had_sheet = core.styles != null;
     try replaceSheet(core, source, diagnostics, false);
@@ -798,7 +796,6 @@ noinline fn takeLooks(styles: *Styles, core: *Core) Allocator.Error!void {
 /// `takeInMotions` takes them in again.
 fn restoreMotions(styles: *Styles, core: *Core, row: u32, alone: ?u32) Allocator.Error!void {
     if (styles.is_motion_bracketed or core.scene.animations.entries.count() == 0) return;
-    styles.is_motion_restored = true;
     // `inherit` reads the columns of an element that is not restyled.
     if (styles.rules.hands_down) try animation.restoreMoving(core);
     if (alone) |node| try animation.restoreElement(core, row, node) else try animation.restoreView(core, row);
@@ -809,11 +806,7 @@ fn restoreMotions(styles: *Styles, core: *Core, row: u32, alone: ?u32) Allocator
 /// (css-transitions-1 §3), and writes what moves back into the columns.
 fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.motions.has_widened) try styles.followWidened(core);
-    // A restyle that gave an element a transition it had no entry for kept
-    // what it showed, which the take-in starts from.
-    if (!styles.is_motion_restored and core.scene.animations.before.items.len == 0) return;
-    styles.is_motion_restored = false;
-    try animation.takeDeclared(core, false);
+    if (!styles.is_motion_bracketed and core.scene.animations.isNoted()) try animation.takeDeclared(core, false);
 }
 
 /// Restyles every view once a `var()` in a transition gave the first that
@@ -934,6 +927,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.live_readers.clear();
     styles.moves_customs = styles.movesCustoms();
     if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
     styles.matched.reset();
     styles.seen.reset();
     styles.has_followers = false;
@@ -2580,14 +2574,15 @@ fn styleOne(
     try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, is_look_short, &styles.scratch, styled);
     // A custom property that a state's rule sets reaches what no look
     // rewrites, the `var()` of the element and of what is inside it, and so
-    // does a containment, so the element follows that state and a change of it
-    // restyles it.
+    // does a containment or a motion, so the element follows that state and a
+    // change of it restyles it.
     if (styles.rules.may_state_unlooked) {
         for (entries) |entry| {
             const requires = index.entries[entry].requires;
             if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
         }
         if (styles.rules.has_stated_containment) styled.follows = styled.follows.unionWith(styles.rules.containmentStatesOf(entries));
+        if (styles.motions.has_stated) styled.follows = styled.follows.unionWith(styles.motions.statesOf(&styles.rules, entries));
     }
     // So does a counter or a list style that a state's rule sets, which
     // changes the numbers and the markers that no look rewrites.

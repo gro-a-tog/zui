@@ -182,7 +182,8 @@ trims_margins: bool = false,
 /// only in that state.
 has_stated_containment: bool = false,
 /// Whether a rule may set in a user action state what no look stands for: a
-/// custom property, or a property of `container_applications`.
+/// custom property, a property of `container_applications`, or how its
+/// element moves, for which `Styles` sets it.
 may_state_unlooked: bool = false,
 /// Whether a rule may change `color` in a user action state in a sheet
 /// where a box may draw in the color of an element around it, which no look
