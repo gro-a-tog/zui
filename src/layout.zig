@@ -7678,16 +7678,53 @@ fn placeParagraphs(
             const shift = context.shiftOf(kept.shift);
             if (!shift.eql(.{})) kept.corner = shiftedCorner(kept.corner, shift);
         }
+        // The content box goes on a device pixel too, with what the padding
+        // has of one in the corner.
+        const Pair = @Vector(2, f32);
+        const off = if (comptime keepsCorners(@TypeOf(context))) kept.corner.offset() else geometry.Point{};
+        const stands = Pair{ off.x, off.y } + Pair{ padding.left, padding.top } * @as(Pair, @splat(scale));
+        const whole = @floor(stands + @as(Pair, @splat(0.5)));
+        if (comptime keepsCorners(@TypeOf(context))) kept.corner = .fromParts(@floatCast(stands - whole));
+        const x = rect.x + whole[0] / scale;
+        const y = rect.y + whole[1] / scale;
+        kept.inset = .{ .x = x - rects[n].x, .y = y - rects[n].y };
         if (!kept.is_shaped or kept.limit != kept.limitFor(width * scale) or !kept.placed_corner.eql(kept.corner)) _ = try leafSize(context, @fromBackingInt(n + 1), width);
-        const x = rect.x + padding.left;
-        const y = rect.y + padding.top;
         const inside = rects[n + 1 .. ends[n]];
         const placed = kept.placed.items[0..@min(kept.placed.items.len, inside.len)];
         for (inside[0..placed.len], placed) |*to, from| {
             to.* = .{ .x = x + from.x, .y = y + from.y, .w = from.w, .h = from.h };
         }
         @memset(inside[placed.len..], .{ .x = x, .y = y });
-        if (kept.lines.rubies.items.len != 0) ruby.noteCorners(tape, kept, n);
+        if (comptime keepsCorners(@TypeOf(context))) if (kept.shifts.items.len != 0) shiftTexts(paragraphs, tape, kept, n, context);
+    }
+}
+
+/// Moves the corner of each text inside a float or an atomic inline of `kept`,
+/// the paragraph at element `n`, as far as the lines put that box from its
+/// device pixel. A paragraph inside the box moves by its own `Kept.shift`.
+noinline fn shiftTexts(paragraphs: *const inline_layout.Scratch, tape: *const Tape, kept: *const inline_layout.Kept, n: u32, context: anytype) void {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const ends = nodes.items(.end);
+    for ([_][]const u32{ kept.atomics.items, kept.floats.items }) |offsets| {
+        for (offsets) |offset| {
+            const shift = kept.shifts.items[offset - 1];
+            // `placeOut` of position.zig leaves a marker on its device pixel
+            // too, so markers stand alike before every item.
+            if (shift.eql(.{}) or Tape.generatedOf(nodes, n + offset) == .marker) continue;
+            const end = ends[n + offset];
+            var c = n + offset;
+            while (c < end) {
+                if (kinds[c] == .text) {
+                    const corner = leafCorner(context, @fromBackingInt(c));
+                    corner.* = shiftedCorner(corner.*, shift);
+                } else if (c + 1 < end and kinds[c + 1] == .text and paragraphs.paragraphOfAnchor(nodes.items(.payload)[c + 1]) != null) {
+                    c = ends[c];
+                    continue;
+                }
+                c += 1;
+            }
+        }
     }
 }
 

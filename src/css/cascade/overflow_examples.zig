@@ -88,7 +88,7 @@ test "each side of `overflow-clip-margin` has its own edge, an inline one follow
     try testing.expectEqual(geometry.Edges.all(-8), insetsOf(&window, "taker"));
 }
 
-test "a table and its rows scroll nowhere, and a table still clips (css-tables-3 §global-style-overrides)" {
+test "a table and its rows scroll nowhere, and a table clips where its rows do not (css-tables-3 §global-style-overrides)" {
     const table = struct {
         fn of(comptime name: []const u8, comptime rows: []const u8) Element {
             return box(name, &.{box(rows, &.{.{ .box = .{ .classes = examples.classes(&.{"cell"}) } }})});
@@ -102,10 +102,10 @@ test "a table and its rows scroll nowhere, and a table still clips (css-tables-3
         \\.cell { display: table-cell; width: 10px; height: 10px }
         \\.auto { overflow: auto }
         \\.scroll, .row { overflow: scroll }
-        \\.hidden { overflow: hidden }
+        \\.hidden, .last { overflow: hidden }
     );
     defer window.deinit();
-    inline for (.{ "auto", "scroll", "row" }) |name| {
+    inline for (.{ "auto", "scroll", "row", "last" }) |name| {
         try testing.expectEqual(null, tapeOf(&window).clipOf(examples.find(&window, .named(name))));
     }
     try testing.expectEqual(geometry.Edges{}, insetsOf(&window, "hidden"));

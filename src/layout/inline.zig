@@ -607,15 +607,23 @@ pub const Content = struct {
     }
 
     /// Whether glyph `g` is a space that leaves no room at the end of a line,
-    /// in the inline boxes around it either, as a collapsible one goes there
-    /// (css-text-3 §4.1.2), or the placeholder of a float or of a forced break.
+    /// in the inline boxes around it either, as a collapsible one and an ogham
+    /// space mark beside it go there (css-text-3 §4.1.2), or the placeholder of
+    /// a float or of a forced break.
     inline fn isRemovable(content: Content, g: u32) bool {
         const cluster = content.glyphs[g].cluster;
         if (cluster >= content.text.len) return false;
-        if (content.text[cluster] == '\n') return true;
-        if (content.text[cluster] != ' ') return isFloat(content.text, content.glyphs, content.units, content.owners, g);
+        if (content.text[cluster] != ' ') {
+            // The first bytes of the two others start few characters.
+            if (content.text[cluster] < white_space.ogham[0]) return content.text[cluster] == '\n';
+            if (!content.isOgham(g)) return isFloat(content.text, content.glyphs, content.units, content.owners, g);
+        }
         const unit = content.units[content.owners[g]];
         return !unit.keeps_spaces and !unit.holds_spaces;
+    }
+
+    fn isOgham(content: Content, g: u32) bool {
+        return std.mem.startsWith(u8, content.text[content.glyphs[g].cluster..], white_space.ogham);
     }
 
     /// The first of the glyphs right before `glyph` that `isRemovable` holds
@@ -863,6 +871,11 @@ pub const Lines = struct {
     /// Whether the content holds ideographs and `justify` spreads it, which
     /// `text-justify: auto` does beside each of them.
     has_ideographs: bool = false,
+    /// Whether `justify` spreads content that holds a preserved tab, whose
+    /// stop no room before it may move.
+    has_tabs: bool = false,
+    /// Whether the content holds an ogham space mark.
+    has_ogham: bool = false,
     /// For each unit, which places its `text-justify` spreads, where one of a
     /// paragraph that `justify` spreads differs from the paragraph's own, or
     /// nothing.
@@ -891,12 +904,12 @@ pub const Lines = struct {
     /// Keeps what of the content just shaped, whose breaks are `tailored`,
     /// takes the lines down the rare path at any width: a break after a
     /// solidus, a first line whose look changes the metrics of its boxes, a
-    /// mark that hangs, a box that avoids a break inside, and one whose edges
-    /// every line repeats.
+    /// mark that hangs, a box that avoids a break inside, one whose edges every
+    /// line repeats, and an ogham space mark.
     pub fn noteRare(lines: *Lines, tailored: Tailored) void {
         lines.has_after_solidus = tailored.after_solidus;
         lines.is_content_rare = tailored.after_solidus or lines.first_boxes.items.len != 0 or lines.hangs.items.len != 0 or
-            lines.start_hang != 0 or lines.avoids.items.len != 0 or lines.clones.items.len != 0;
+            lines.start_hang != 0 or lines.avoids.items.len != 0 or lines.clones.items.len != 0 or lines.has_ogham;
     }
 
     pub fn deinit(lines: *Lines, gpa: Allocator) void {
@@ -992,8 +1005,22 @@ pub const Lines = struct {
         // A line clamp can leave a paragraph no line.
         if (lines.first_boxes.items.len != 0 and lines.lines.items.len != 0) lines.fitFirst(content.boxes);
         if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
+        if (lines.has_ogham) try lines.hideOgham(gpa, content);
         if (!lines.trim.isNone()) lines.trimEdges();
         if (lines.is_phantom) lines.flatten(content.boxes[0]);
+    }
+
+    /// Hides the ogham space marks that go at the end of a line, the one space
+    /// with a stroke to draw (css-text-3 §4.1.2).
+    noinline fn hideOgham(lines: *Lines, gpa: Allocator, content: Content) Allocator.Error!void {
+        for (lines.lines.items) |*line| {
+            for (removedFrom(content, line.*)..line.end) |g| {
+                if (!content.isOgham(@intCast(g)) or lines.isHidden(@intCast(g))) continue;
+                line.hides_glyphs = true;
+                const at = std.sort.lowerBound(u32, lines.hidden.items, @as(u32, @intCast(g)), orderGlyph);
+                try lines.hidden.insert(gpa, at, @intCast(g));
+            }
+        }
     }
 
     /// Makes the lines phantoms, with no height (css-inline-3 §2.1), and so
@@ -1156,7 +1183,7 @@ pub const Lines = struct {
             .auto => if (lines.has_ideographs) .ideographs else .separators,
             .none, .inter_word => .separators,
         };
-        const spreads = reach != .separators or (side == .justify and lines.reaches.items.len != 0 and (!is_last_like or wrapping.align_last == .justify));
+        const spreads = reach != .separators or (side == .justify and (lines.has_tabs or lines.reaches.items.len != 0) and (!is_last_like or wrapping.align_last == .justify));
         if (spreads) line.stretch = 0;
         const first_fragment = lines.fragments.items.len;
         if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
@@ -1683,7 +1710,7 @@ pub const Lines = struct {
     /// it reads the lines `above` it, and the first one takes `first_boxes`,
     /// which only the paths a paragraph with either takes look at.
     fn stack(lines: *Lines, content: Content, line: *Line, above: []const Line, is_last: bool, on: OnLine, comptime is_rare: bool) void {
-        const boxes = if (is_rare and line.first == 0 and lines.first_boxes.items.len != 0) lines.first_boxes.items else content.boxes;
+        const boxes = if (is_rare and above.len == 0 and lines.first_boxes.items.len != 0) lines.first_boxes.items else content.boxes;
         const units = content.units[on.first..on.end];
         const shifts = lines.shifts.items;
         const roots = lines.roots.items;
@@ -1897,7 +1924,7 @@ pub const Lines = struct {
                 const x = glyphs[g].x - line.x + line.offset + added;
                 const top = baseline + lines.shiftOf(boxes + unit_index) - unit.ascent;
                 positions[g] = .{ .x = x, .y = top };
-                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = top, .w = glyphs[g].advance, .h = unit.height });
+                cover(&lines.unit_rects.items[unit_index], .{ .x = x, .y = top, .w = @max(0, glyphs[g].advance), .h = unit.height });
                 if (content.isSeparator(g)) added += line.stretch;
                 continue;
             }
@@ -1997,11 +2024,13 @@ pub const Lines = struct {
             if (part.right) |beside| gaps[beside.glyph][beside.side] += part.edges[1];
         }
         if (lines.gaps.items.len != 0) autospace.openRow(lines.gaps.items, line.first, line.end, levels, gaps);
+        const broken = if (line.mark.hasHyphen()) brokenAgainst(content, line) else null;
+        if (broken) |g| gaps[g - line.first][if (content.isRightToLeft(line.first)) 1 else 0] += lines.hyphen_width;
         // The white space that hangs at the end of a line that reads right to
         // left goes past its left, and the line's mark stands at its left.
         var pen = line.offset;
         if (content.isRightToLeft(line.first)) {
-            pen += lines.markWidth(line.mark);
+            pen += lines.markWidth(line.mark) - if (broken != null) lines.hyphen_width else 0;
             if (!line.hides_glyphs) pen -= hangOf(content, line) - advancesIn(content.glyphs, shown, line.end);
             pen -= lines.hungBy(content, line);
         }
@@ -2022,7 +2051,7 @@ pub const Lines = struct {
             if (unit.is_atomic) {
                 const y = baseline + lines.shiftOf(boxes + unit_index) - unit.ascent;
                 positions[first].y = y;
-                cover(&lines.unit_rects.items[unit_index], .{ .x = positions[first].x, .y = y, .w = content.glyphs[first].advance, .h = unit.height });
+                cover(&lines.unit_rects.items[unit_index], .{ .x = positions[first].x, .y = y, .w = @max(0, content.glyphs[first].advance), .h = unit.height });
                 continue;
             }
             const y = baseline + lines.shiftOf(unit.box);
@@ -2054,6 +2083,27 @@ pub const Lines = struct {
         }
         if (has_ended) lines.placeEnded(content, line, shown, is_last, 0, first_fragment);
         std.mem.reverse(Fragment, lines.fragments.items[first_fragment..]);
+    }
+
+    /// The last glyph of `line`, which ends in a hyphen, where the word that the
+    /// hyphen breaks reads against the line. The hyphen is a letter of the word,
+    /// and stands after it and not at the line's edge (css-text-4 §5.3).
+    fn brokenAgainst(content: Content, line: Line) ?u32 {
+        if (content.levels.len == 0) return null;
+        var end = removedFrom(content, line);
+        while (end > line.first and std.mem.startsWith(u8, content.text[content.glyphs[end - 1].cluster..], soft_hyphen)) end -= 1;
+        if (end == line.first) return null;
+        const is_right_to_left = content.levels[end - 1] & 1 == 1;
+        return if (is_right_to_left != content.isRightToLeft(line.first)) end - 1 else null;
+    }
+
+    /// Where the pen of the hyphen that `line` ends in stands where
+    /// `brokenAgainst` finds its word, once the glyphs are placed.
+    pub fn hyphenWithin(lines: *const Lines, content: Content, line: Line) ?f32 {
+        const g = brokenAgainst(content, line) orelse return null;
+        const x = lines.positions.items[g].x;
+        if (content.isRightToLeft(line.first)) return x - content.offsets[g] + content.glyphs[g].advance;
+        return x + content.offsets[g] - lines.hyphen_width;
     }
 
     /// Returns the fragment of box `b`, which is `part` of `line`, and gives
@@ -3724,6 +3774,10 @@ pub const Kept = struct {
     /// The rectangles of `placed`, the fragments and the glyphs round from
     /// it, as WebKit rounds each from its place on the page.
     corner: LineCache.Corner = .{},
+    /// That device pixel from the corner of the paragraph's border box, in
+    /// logical pixels: the borders and the padding, but for the part of a
+    /// pixel that `corner` counts.
+    inset: geometry.Point = .{},
     /// The corner the rectangles of `placed` were made for.
     placed_corner: LineCache.Corner = .{},
     /// The glyph records of the lines, in the order of the glyphs, from
@@ -3787,6 +3841,10 @@ pub const Kept = struct {
     /// box, the size of its margin box. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(PartSize) = .empty,
+    /// For each element inside the paragraph, by its offset less one: how far
+    /// the lines put a float or an atomic inline from the device pixel it
+    /// stands on. Zero elsewhere.
+    shifts: std.ArrayList(LineCache.Corner) = .empty,
     /// Whether layout met a float of the paragraph as it sized floats in
     /// the layout running now.
     is_float_met: bool = false,
@@ -3854,6 +3912,14 @@ pub const Kept = struct {
     /// device pixels.
     pub fn limitFor(kept: *const Kept, width: f32) f32 {
         return if (@abs(width - kept.box_width) <= wrap.tolerance) kept.exact_width else width;
+    }
+
+    /// The width to cut the lines at in the content box that layout gave the
+    /// paragraph, `width` device pixels wide with its edges on them. An atomic
+    /// inline or a float around it that layout placed at another fraction of a
+    /// pixel may have moved an edge since layout noted `box_width`.
+    pub fn placedLimit(kept: *const Kept, width: f32) f32 {
+        return if (@abs(width - kept.exact_width) < 1) kept.exact_width else width;
     }
 
     /// Puts each element of each atomic inline among the runs where the
@@ -3950,6 +4016,7 @@ pub const Kept = struct {
         kept.fragment_records.deinit(gpa);
         kept.float_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
+        kept.shifts.deinit(gpa);
         kept.records.deinit(gpa);
         kept.unit_records.deinit(gpa);
         kept.glyph_records.deinit(gpa);
@@ -4518,6 +4585,7 @@ pub const Scratch = struct {
                 .box = @intCast(b),
                 .direction = box.direction,
                 .paragraph = paragraph,
+                .inset = kept.inset,
                 .at = kept.corner.offset(),
                 .records = records,
                 .is_open = kept.isOpen(box),
@@ -4812,6 +4880,8 @@ pub const Fragments = struct {
     direction: bidi.Direction,
     /// The paragraph's element.
     paragraph: u32,
+    /// `Kept.inset` of the paragraph.
+    inset: geometry.Point = .{},
     /// How far the corner of the paragraph's content box stood from its
     /// device pixel, in device pixels, which `rectOf` rounds each edge
     /// from.
@@ -5739,6 +5809,26 @@ test "an inline block and its text round once, from where its margin puts it on 
     try testing.expectEqual(103, glyphs[1].x);
 }
 
+fn declarePulled(ui: *Ui, _: TestProps) void {
+    ui.write("ab", .{});
+    const part = ui.openParagraph(.{ .display = .inline_block, .width = .{ .fixed = 10 }, .margin = .{ .left = .{ .fixed = -14 } } }, .{});
+    ui.write("c", .{});
+    ui.closeParagraph(part);
+    ui.write("d", .{});
+}
+
+test "an inline block whose negative margin is wider than it stands left of its place, and pulls the text after it (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declarePulled), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(4, glyphs.len);
+    // The box is 10 wide after a margin of -14, so it takes -4 on its line.
+    try testing.expectEqual(16 - 14, glyphs[2].x);
+    try testing.expectEqual(16 - 4, glyphs[3].x);
+}
+
 fn declareLeastChild(ui: *Ui, _: TestProps) void {
     const part = ui.open(.{ .display = .inline_block });
     const child = ui.open(.{ .display = .block, .min_width = .min_content });
@@ -6518,6 +6608,67 @@ test "an inline block that starts between two device pixels draws its text from 
     try testing.expectEqual(23, glyphs[3].x);
     try testing.expectEqual(31, glyphs[4].x);
     try testing.expectEqual(38, glyphs[5].x);
+}
+
+fn declarePlainBetweenPixels(ui: *Ui, _: TestProps) void {
+    ui.styleText(.{ .size = 15.5 });
+    ui.write("abc", .{});
+    const block = ui.open(.{ .display = .inline_block });
+    ui.write("de", .{});
+    ui.close(block);
+    ui.write("f", .{});
+}
+
+test "a text that is no paragraph draws from where its inline block starts, between two device pixels, in each layout (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declarePlainBetweenPixels), .{ .width = 200 }, .{});
+    defer window.deinit();
+    for (0..3) |_| {
+        window.invalidate();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(6, glyphs.len);
+        // From a box put on pixel 23 the second pen would stand at 30.75.
+        try testing.expectEqual(23, glyphs[3].x);
+        try testing.expectEqual(31, glyphs[4].x);
+        try testing.expectEqual(38, glyphs[5].x);
+    }
+}
+
+/// A paragraph whose padding ends between two device pixels.
+const PaddedBetweenPixels = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *PaddedBetweenPixels, ui: *Ui, _: Props) !void {
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 200 }, .padding = .{ .left = 3.25, .top = 2.5 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 15.5 });
+        ui.write("ab", .{});
+        const box = ui.open(.{ .background = blue });
+        ui.write("cd", .{});
+        ui.close(box);
+    }
+};
+
+test "a paragraph whose padding ends between two device pixels draws its glyphs and its boxes on whole ones" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, PaddedBetweenPixels, .{}, .{});
+    defer window.deinit();
+    for (0..2) |_| {
+        window.invalidate();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(4, glyphs.len);
+        // The pens stand at 3.25, 11, 18.75 and 26.5. From the pixel the
+        // content box is on, 3, the second would stand at 10.75.
+        for ([_]f32{ 3, 11, 18, 26 }, glyphs) |x, glyph| try testing.expectEqual(x, glyph.x);
+        for (glyphs) |glyph| try testing.expectEqual(@round(glyph.y), glyph.y);
+        // The box runs from 18.75 to 34.25.
+        const box = rectsOf(&window)[3];
+        try testing.expectEqual(19, box.x);
+        try testing.expectEqual(15, box.w);
+        try testing.expectEqual(@round(box.y), box.y);
+    }
 }
 
 fn declareStackBetweenPixels(ui: *Ui, _: TestProps) void {

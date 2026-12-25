@@ -259,6 +259,26 @@ test "the sheet's rules for the pseudo-elements replace the cross-fade and the t
     try shown.expect(140, 20, blue, 0);
 }
 
+test "the times of the pseudo-elements take the custom properties of the root (css-variables-1 §using-variables)" {
+    var state: State = .{};
+    var shown: Shown = try .init(testing.allocator, &state, named ++
+        \\:root { --time: 1s }
+        \\::view-transition-group(card) { animation-duration: var(--time); animation-timing-function: var(--none, linear(0, 1)) }
+        \\::view-transition-image-pair(card) { animation-delay: calc(var(--time) * 0) }
+        \\::view-transition-old(card) { display: none }
+        \\::view-transition-new(card) { animation: none }
+    );
+    defer shown.deinit();
+
+    try shown.click();
+    try shown.advance(500);
+    try shown.expect(90, 20, blue, 2);
+    try testing.expect(shown.isPlaying());
+    try shown.advance(500);
+    try testing.expect(!shown.isPlaying());
+    try shown.expect(140, 20, blue, 0);
+}
+
 test "a rule with :only-child gives its animation to the picture of an element that enters, and to no picture of a pair" {
     var state: State = .{ .change = .hide, .is_shown = false };
     var shown: Shown = try .init(testing.allocator, &state, named ++
