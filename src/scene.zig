@@ -1543,7 +1543,7 @@ pub const Effects = struct {
 /// §mix-blend-mode give the order.
 pub const Group = struct {
     /// The element that opened it, as an index into the nodes of the tape
-    /// that its segment draws, or null for a group that no element's own.
+    /// that its segment draws, or null for one that no element opened.
     node: ?u32 = null,
     /// The element's border box and its corners, in the segment's
     /// coordinates: what a backdrop filter reads and is cut to, and what a
@@ -3290,7 +3290,7 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
 }
 
 /// Whether the element of decor `found` of `tape` opens a group for an effect
-/// or to fade as one picture.
+/// or to fade as one picture. Its decor says `apart` until the group opens.
 inline fn isWholeStep(tape: *const Tape, found: u32) bool {
     const decor = &tape.decors.items[found];
     if (decor.opacity == 1 and !decor.isGroup()) return false;
