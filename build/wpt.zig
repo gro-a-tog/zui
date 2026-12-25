@@ -101,7 +101,16 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     fetch.addFileArg(b.path("tests/wpt/fetch.sh"));
     fetch.has_side_effects = true;
 
+    // The Japanese font of the suite, which Fontconfig reads unwrapped.
+    const fonts = b.addRunArtifact(exe);
+    fonts.addArg("fonts");
+    fonts.addFileArg(b.path("tests/wpt/upstream/fonts/mplus-1p-regular.woff"));
+    const fonts_dir = fonts.addOutputDirectoryArg("fonts");
+    fonts.step.dependOn(&fetch.step);
+
     const run = b.addRunArtifact(exe);
+    run.addArg("--fonts");
+    run.addDirectoryArg(fonts_dir);
     run.addArg("run");
     run.addDirectoryArg(b.path("tests/wpt/upstream"));
     run.addDirectoryArg(b.graph.path(.install_prefix, "wpt"));
@@ -132,6 +141,8 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
 
     // One page drawn as zui draws it, for a person to look at.
     const draw = b.addRunArtifact(exe);
+    draw.addArg("--fonts");
+    draw.addDirectoryArg(fonts_dir);
     draw.addArg("draw");
     draw.addDirectoryArg(b.path("tests/wpt/upstream"));
     draw.addPassthruArgs();

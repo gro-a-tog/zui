@@ -1,8 +1,9 @@
-//! The program behind `zig build wpt`, in three modes:
+//! The program behind `zig build wpt`, in four modes:
 //!
-//!     wpt run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
-//!     wpt worker <root> <test>...
-//!     wpt draw <root> <page> <out.png> [<root of the page>]
+//!     wpt [--fonts <dir>] run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
+//!     wpt [--fonts <dir>] worker <root> <test>...
+//!     wpt [--fonts <dir>] draw <root> <page> <out.png> [<root of the page>]
+//!     wpt fonts <woff> <dir>
 //!
 //! `run` finds the reference tests under `css/` of the checkout at `<root>`
 //! (`manifest.zig`), runs them in worker processes, writes `results.tsv`
@@ -14,7 +15,9 @@
 //!
 //! A worker prints one line per test as it finishes, so the driver knows
 //! which test crashed or hung and starts a worker for the rest. `draw`
-//! writes zui's picture of one page.
+//! writes zui's picture of one page. `fonts` writes the suite's Japanese font
+//! to `<dir>`, which `--fonts` names for the text of the other modes
+//! (`fonts.zig`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -22,6 +25,7 @@ const Io = std.Io;
 const zui = @import("zui");
 const NativeText = @import("text");
 const Document = @import("Document.zig");
+const fonts = @import("fonts.zig");
 const html = @import("html.zig");
 const xhtml = @import("xhtml.zig");
 const manifest = @import("manifest.zig");
@@ -51,6 +55,14 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     if (args.len < 3) usage(args[0]);
     const cwd = Io.Dir.cwd();
+    if (std.mem.eql(u8, args[1], "--fonts")) return withFonts(init, args);
+    if (std.mem.eql(u8, args[1], "fonts")) {
+        if (args.len != 4) usage(args[0]);
+        const woff = try cwd.readFileAlloc(io, args[2], init.arena.allocator(), .limited(64 << 20));
+        var dir = try cwd.createDirPathOpen(io, args[3], .{});
+        defer dir.close(io);
+        return fonts.write(gpa, io, woff, dir);
+    }
     // `draw` takes a root of its own after its page and picture, for a
     // page outside the checkout.
     const root_path = if (std.mem.eql(u8, args[1], "draw") and args.len == 6) args[5] else args[2];
@@ -85,10 +97,26 @@ pub fn main(init: std.process.Init) !void {
 
 fn usage(name: []const u8) noreturn {
     std.process.fatal(
-        \\usage: {s} run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
-        \\       {s} worker <root> <test>...
-        \\       {s} draw <root> <page> <out.png> [<root of the page>]
-    , .{ name, name, name });
+        \\usage: {s} [--fonts <dir>] run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
+        \\       {s} [--fonts <dir>] worker <root> <test>...
+        \\       {s} [--fonts <dir>] draw <root> <page> <out.png> [<root of the page>]
+        \\       {s} fonts <woff> <dir>
+    , .{ name, name, name, name });
+}
+
+/// Runs the command after `--fonts <dir>` with the fonts that `fonts.write` put
+/// into the directory. Fontconfig finds its configuration by the environment of
+/// its process alone, so the process starts over.
+fn withFonts(init: std.process.Init, args: []const [:0]const u8) !void {
+    const arena = init.arena.allocator();
+    if (args.len < 5) usage(args[0]);
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.append(arena, try std.process.executablePathAlloc(init.io, arena));
+    for (args[3..]) |arg| try argv.append(arena, arg);
+    var environ = try init.environ_map.clone(arena);
+    const config = try std.Io.Dir.path.join(arena, &.{ args[2], fonts.config_name });
+    try environ.put("FONTCONFIG_FILE", try Io.Dir.cwd().realPathFileAlloc(init.io, config, arena));
+    return std.process.replace(init.io, .{ .argv = argv.items, .environ_map = &environ });
 }
 
 /// Reads a page into a document by its extension.
