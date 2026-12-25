@@ -7699,6 +7699,7 @@ css/css-color/oklch-l-almost-0.html
 css/css-color/oklch-l-almost-1.html
 css/css-color/oklch-l-over-1-1.html
 css/css-color/oklch-l-over-1-2.html
+css/css-color/opacity-overlapping-letters.html
 css/css-color/out-of-gamut-legacy-rgb.html
 css/css-color/predefined-001.html
 css/css-color/predefined-002.html
