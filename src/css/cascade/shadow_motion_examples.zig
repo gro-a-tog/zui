@@ -728,7 +728,7 @@ const Neighbors = struct {
 
 test "an outline that only a motion shows draws over the elements after its own, and one with no style asks for no step of its own" {
     for ([_]struct { []const u8, bool }{
-        .{ "outline-offset: 2px; outline-width: 4px", false },
+        .{ "outline: 4px none #ff0000; outline-offset: 2px", false },
         .{ "animation: line 1s linear infinite", true },
         .{ "animation: line 1s linear infinite; outline-style: none", true },
     }) |case| {
