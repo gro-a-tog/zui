@@ -1540,8 +1540,9 @@ const Walk = struct {
             .percent => |fraction| blk: {
                 const parent = walk.parents[n];
                 const padding = walk.layouts[parent].padding;
-                const offset = if (walk.tape.lengthsOf(record)) |lengths| @field(lengths.margin, @tagName(side)) else 0;
-                break :blk fraction * @max(walk.rects[parent].w - padding.left - padding.right, 0) + offset;
+                const width = @max(walk.rects[parent].w - padding.left - padding.right, 0);
+                const offset = if (walk.tape.lengthsOf(record)) |lengths| @field(lengths.marginIn(width), @tagName(side)) else 0;
+                break :blk fraction * width + offset;
             },
             else => 0,
         };

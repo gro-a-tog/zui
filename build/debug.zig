@@ -2,7 +2,8 @@
 //! check that every view a frame skipped would declare what the window
 //! shows, and `-Dhang-monitor` turns the monitor of a hung main loop on or
 //! off. `src/debug/root.zig` says what each does. Every copy of the core
-//! shares one `debug_options` import.
+//! shares one `debug_options` import but the one that runs
+//! web-platform-tests.
 
 const std = @import("std");
 
@@ -10,6 +11,16 @@ const std = @import("std");
 /// calls this for every copy.
 pub fn import(b: *std.Build, zui: *std.Build.Module) void {
     zui.addImport("debug_options", optionsModule(b));
+}
+
+/// Gives `zui`, the copy of the core that runs web-platform-tests, options
+/// of its own: no check, and the anonymous boxes of `src/css/tree.zig`.
+pub fn importForPages(b: *std.Build, zui: *std.Build.Module) void {
+    const options = b.addOptions();
+    options.addOption(bool, "stale_check", false);
+    options.addOption(?bool, "hang_monitor", null);
+    options.addOption(bool, "anonymous_boxes", true);
+    zui.addImport("debug_options", options.createModule());
 }
 
 /// Returns the module of the options, which the first call declares.
@@ -20,6 +31,7 @@ fn optionsModule(b: *std.Build) *std.Build.Module {
     const options = b.addOptions();
     options.addOption(bool, "stale_check", stale_check);
     options.addOption(?bool, "hang_monitor", hang_monitor);
+    options.addOption(bool, "anonymous_boxes", false);
     const module = options.createModule();
     b.package.modules.put(b.graph.arena, "debug_options", module) catch @panic("OOM");
     return module;

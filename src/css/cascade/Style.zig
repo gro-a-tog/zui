@@ -353,6 +353,11 @@ pub const Placement = struct {
         return .{ .top = p.inset_top.offset, .right = p.inset_right.offset, .bottom = p.inset_bottom.offset, .left = p.inset_left.offset };
     }
 
+    /// What gives each inset in the place of its percentage.
+    fn calculations(p: *const Placement) style.CalculatedSides {
+        return .{ .top = p.inset_top.calculation, .right = p.inset_right.calculation, .bottom = p.inset_bottom.calculation, .left = p.inset_left.calculation };
+    }
+
     /// Whether an inset is not `auto`.
     fn hasInset(p: *const Placement) bool {
         return p.inset_top.length != .auto or p.inset_right.length != .auto or p.inset_bottom.length != .auto or p.inset_left.length != .auto;
@@ -500,6 +505,16 @@ pub fn FieldOf(comptime property: Property) type {
 pub const Padding = struct {
     px: geometry.Edges = .{},
     share: geometry.Edges = .{},
+    /// What gives a side in place of the two, or null where nothing does.
+    calculations: ?*const style.CalculatedSides = null,
+
+    /// The padding of the lengths `px` and of what `lengths` hold beside
+    /// them, which it points into.
+    pub fn init(px: geometry.Edges, lengths: ?*const style.Lengths) Padding {
+        const held = lengths orelse return .{ .px = px };
+        const sides = &held.calculations.padding;
+        return .{ .px = px, .share = held.padding, .calculations = if (sides.isAny()) sides else null };
+    }
 };
 
 /// The rare group `name` of this style, at zui's defaults where the style
@@ -767,6 +782,8 @@ pub const Property = enum(u16) {
     text_autospace,
     text_autospace_size,
     hanging_punctuation,
+    ruby_position,
+    ruby_align,
     text_indent,
     tab_size,
     text_transform,
@@ -901,7 +918,7 @@ pub const Property = enum(u16) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .border_collapse, .border_spacing, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .visibility => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .visibility => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => true,
             .scrollbar_color => true,
@@ -1296,6 +1313,8 @@ pub const Value = union(enum) {
     word_spacing: ?style.Distance,
     text_autospace: ?text.autospace.Autospace,
     hanging_punctuation: ?style.text_spacing.Hanging,
+    ruby_position: ?style.text_spacing.Ruby.Position,
+    ruby_align: ?style.text_spacing.Ruby.Align,
     text_indent: ?style.text_spacing.Indent,
     tab_size: ?style.text_spacing.TabSize,
     text_transform: ?style.text_spacing.Transform,
@@ -1401,7 +1420,26 @@ pub const Value = union(enum) {
         };
     }
 
-    /// The calculation that gives this value of a size, or null.
+    /// The value of `side` alone of the padding of the lengths `px` and of
+    /// what `lengths` hold beside them. One that a calculation gives is a
+    /// `mixed` one.
+    pub inline fn ofPadding(comptime side: enum { top, right, bottom, left }, px: geometry.Edges, lengths: ?*const style.Lengths) Value {
+        const name = @tagName(side);
+        const share = if (lengths) |held| @field(held.padding, name) else 0;
+        if (share != 0) {
+            @branchHint(.unlikely);
+            if (@field(lengths.?.calculations.padding, name)) |found| return .{ .mixed = .{ .length = .{ .percent = 0 }, .offset = @field(px, name), .calculation = found } };
+        }
+        return .{ .gap = .{ .px = @field(px, name), .percent = share } };
+    }
+
+    /// Whether a calculation gives this value of a size, of a side, or of a
+    /// side of the padding.
+    pub fn isCalculated(value: Value) bool {
+        return value.calculation() != null or (value == .padding and value.padding.calculations != null);
+    }
+
+    /// The calculation that gives this value of a size or of a side, or null.
     pub fn calculation(value: Value) ?*const style.Calculation {
         return switch (value) {
             inline .extent, .calc_size, .mixed, .mixed_basis => |held| held.calculation,
@@ -1500,7 +1538,8 @@ pub const Value = union(enum) {
             .{ style.columns.Inside, .break_inside },                           .{ style.columns.Decoration, .decoration_break },
             .{ ?text.emphasis.Skip, .text_emphasis_skip },                      .{ ?text_wrap.Inside, .wrap_inside },
             .{ ?text_wrap.Continue, .continues },                               .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },
-            .{ ?style.text_spacing.Hanging, .hanging_punctuation },             .{ style.WillChange, .will_change },
+            .{ ?style.text_spacing.Hanging, .hanging_punctuation },             .{ ?style.text_spacing.Ruby.Position, .ruby_position },
+            .{ ?style.text_spacing.Ruby.Align, .ruby_align },                   .{ style.WillChange, .will_change },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -2076,7 +2115,7 @@ pub const Records = struct {
         const x = a orelse return b == null;
         const y = b orelse return false;
         return x.template == y.template and std.meta.eql(x.subgrid, y.subgrid) and std.meta.eql(x.column, y.column) and
-            std.meta.eql(x.row, y.row) and x.justify_self == y.justify_self;
+            std.meta.eql(x.row, y.row) and x.justify_self == y.justify_self and x.justify_items == y.justify_items;
     }
 
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
@@ -2168,6 +2207,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
         if (records.lengths) |found| {
             var lengths = found.*;
             lengths.inset = .{};
+            lengths.calculations.inset = .{};
             lengths.contained = .{};
             lengths.clip_margin = .{};
             try result.setLengths(arena, lengths);
@@ -2218,6 +2258,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .grid_row_end = record.row.end,
         });
         result.justify_self = record.justify_self;
+        if (record.justify_items != .auto) result.justify_items = record.justify_items;
     }
     if (records.transform) |transform| {
         try result.setRare(arena, .transforms, .{
@@ -2242,12 +2283,13 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     }
     if (records.position) |record| {
         const offsets: geometry.Edges = if (records.lengths) |found| found.inset else .{};
+        const calculations: style.CalculatedSides = if (records.lengths) |found| found.calculations.inset else .{};
         try result.setRare(arena, .placement, .{
             .position = record.position,
-            .inset_top = .{ .length = record.inset.top, .offset = offsets.top },
-            .inset_right = .{ .length = record.inset.right, .offset = offsets.right },
-            .inset_bottom = .{ .length = record.inset.bottom, .offset = offsets.bottom },
-            .inset_left = .{ .length = record.inset.left, .offset = offsets.left },
+            .inset_top = .{ .length = record.inset.top, .offset = offsets.top, .calculation = calculations.top },
+            .inset_right = .{ .length = record.inset.right, .offset = offsets.right, .calculation = calculations.right },
+            .inset_bottom = .{ .length = record.inset.bottom, .offset = offsets.bottom, .calculation = calculations.bottom },
+            .inset_left = .{ .length = record.inset.left, .offset = offsets.left, .calculation = calculations.left },
             .z_index = record.z_index,
         });
     }
@@ -2292,13 +2334,18 @@ fn distanceOf(length: grid.Length) style.Distance {
 }
 
 /// The value of `property`, a property of the text's spacing group, of its
-/// wrapping group or `padding`. Each is built on the stack, so `get`
-/// reaches them through this one call: two such arms in `get` made LLVM set
-/// up a frame in `get`, six instructions for every property compared.
+/// wrapping group, `padding` or a side of it with a calculation. Each is
+/// built on the stack, so `get` reaches them through this one call: two such
+/// arms in `get` made LLVM set up a frame in `get`, six instructions for every
+/// property compared.
 noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => s.getText(property),
+        .padding_top => .ofPadding(.top, s.padding, s.lengths),
+        .padding_right => .ofPadding(.right, s.padding, s.lengths),
+        .padding_bottom => .ofPadding(.bottom, s.padding, s.lengths),
+        .padding_left => .ofPadding(.left, s.padding, s.lengths),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => s.getText(property),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => s.getWrap(property),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => s.getEmphasis(property),
         else => unreachable,
@@ -2310,7 +2357,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
 fn getText(s: *const Style, property: Property) Value {
     const group = s.text_spacing orelse return .inherit;
     return switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2377,7 +2424,7 @@ noinline fn setEmphasis(s: *Style, arena: Allocator, property: Property, value: 
 /// as `set` does. Out of line, so that its arms add nothing to `set`.
 noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => |tag| {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (s.text_spacing == null and field == null) return;
             var group = s.rare(.text_spacing).*;
@@ -2397,14 +2444,19 @@ inline fn getLength(s: *const Style, comptime property: Property) Value {
     return switch (property) {
         .width, .height => .{ .extent = .{ .sizing = @field(s, @tagName(property)), .offset = @field(lengths, @tagName(property)), .calculation = @field(lengths.calculations, @tagName(property)) } },
         .flex_basis => .{ .mixed_basis = .{ .length = s.flex_basis, .offset = lengths.basis, .calculation = lengths.calculations.basis } },
-        .padding => .{ .padding = .{ .px = s.padding, .share = lengths.padding } },
+        .padding => .{ .padding = .init(s.padding, s.lengths) },
         .aspect_ratio => .{ .ratio = .{ .ratio = s.aspect_ratio, .is_auto = lengths.is_ratio_auto } },
         .min_width, .max_width, .min_height, .max_height => .{ .mixed = .{
             .length = @field(s, @tagName(property)),
             .offset = @field(lengths, @tagName(property)),
             .calculation = @field(lengths.calculations, @tagName(property)),
         } },
-        .margin_top, .margin_right, .margin_bottom, .margin_left => .{ .mixed = .{ .length = @field(s, @tagName(property)), .offset = @field(lengths.margin, sideOf(property)) } },
+        .margin_top, .margin_right, .margin_bottom, .margin_left => .{ .mixed = .{
+            .length = @field(s, @tagName(property)),
+            .offset = @field(lengths.margin, sideOf(property)),
+            .calculation = @field(lengths.calculations.margin, sideOf(property)),
+        } },
+        // `get` reads a side with a calculation through `getWide`.
         .padding_top, .padding_right, .padding_bottom, .padding_left => .{ .gap = .{ .px = @field(s.padding, sideOf(property)), .percent = @field(lengths.padding, sideOf(property)) } },
         else => comptime unreachable,
     };
@@ -2447,6 +2499,11 @@ inline fn setLengthField(s: *Style, comptime property: Property, value: Value) b
             break :adds value.mixed.offset != 0;
         },
         .padding_top, .padding_right, .padding_bottom, .padding_left => adds: {
+            if (value == .mixed) {
+                @branchHint(.unlikely);
+                @field(s.padding, sideOf(property)) = value.mixed.offset;
+                break :adds true;
+            }
             @field(s.padding, sideOf(property)) = value.gap.px;
             break :adds value.gap.percent != 0;
         },
@@ -2482,14 +2539,23 @@ noinline fn setOffset(s: *Style, arena: Allocator, property: Property, value: Va
             lengths.basis = value.mixed_basis.offset;
             lengths.calculations.basis = value.mixed_basis.calculation;
         },
-        .padding => lengths.padding = value.padding.share,
+        .padding => {
+            lengths.padding = value.padding.share;
+            lengths.calculations.padding = if (value.padding.calculations) |sides| sides.* else .{};
+        },
         .aspect_ratio => lengths.is_ratio_auto = value.ratio.is_auto,
         inline .min_width, .max_width, .min_height, .max_height => |tag| {
             @field(lengths, @tagName(tag)) = value.mixed.offset;
             @field(lengths.calculations, @tagName(tag)) = value.mixed.calculation;
         },
-        inline .margin_top, .margin_right, .margin_bottom, .margin_left => |tag| @field(lengths.margin, sideOf(tag)) = value.mixed.offset,
-        inline .padding_top, .padding_right, .padding_bottom, .padding_left => |tag| @field(lengths.padding, sideOf(tag)) = value.gap.percent,
+        inline .margin_top, .margin_right, .margin_bottom, .margin_left => |tag| {
+            @field(lengths.margin, sideOf(tag)) = value.mixed.offset;
+            @field(lengths.calculations.margin, sideOf(tag)) = value.mixed.calculation;
+        },
+        inline .padding_top, .padding_right, .padding_bottom, .padding_left => |tag| {
+            @field(lengths.padding, sideOf(tag)) = if (value == .mixed) style.Calculation.placeholder else value.gap.percent;
+            @field(lengths.calculations.padding, sideOf(tag)) = value.calculation();
+        },
         else => unreachable,
     }
     try s.setLengths(arena, lengths);
@@ -2529,7 +2595,7 @@ fn setLengths(s: *Style, arena: Allocator, lengths: style.Lengths) Allocator.Err
 
 /// The value of `property` in this style.
 pub fn get(s: *const Style, property: Property) Value {
-    return switch (property) {
+    return read: switch (property) {
         // An inherited property no sheet set reads as what it inherits.
         .color => if (s.color) |color| .{ .color = color } else .inherit,
         .font_size => if (s.font_size) |size| .{ .length = size } else .inherit,
@@ -2543,14 +2609,18 @@ pub fn get(s: *const Style, property: Property) Value {
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         inline .orphans, .widows => |tag| if (@field(s.rare(.columns), @tagName(tag))) |count| .{ .level = count } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .hanging_punctuation, .block_ellipsis, .continues, .wrap_inside, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .padding => s.getWide(property),
+        .hanging_punctuation, .block_ellipsis, .continues, .wrap_inside, .ruby_position, .ruby_align, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .padding => s.getWide(property),
         .transform => {
             const transforms = s.rare(.transforms);
             if (transforms.transform != null) if (transforms.sized_transform) |sized| return .{ .sized_transform = sized };
             return .{ .matrix = transforms.transform };
         },
         inline .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => |tag| s.getLength(tag),
-        inline .width, .height, .flex_basis, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => |tag| s.getLength(tag),
+        inline .width, .height, .flex_basis, .aspect_ratio => |tag| s.getLength(tag),
+        inline .padding_top, .padding_right, .padding_bottom, .padding_left => |tag| {
+            if (s.lengths) |lengths| if (@field(lengths.calculations.padding, sideOf(tag)) != null) continue :read .padding;
+            return s.getLength(tag);
+        },
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -2615,7 +2685,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => try s.setText(arena, property, value),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => try s.setText(arena, property, value),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => try s.setWrap(arena, property, value),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => try s.setEmphasis(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
@@ -2718,6 +2788,8 @@ const agent_values: [Property.count]Value = values: {
 /// so that a list a sheet read equals the same list declared in Zig.
 pub fn eqlDeep(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
+    // Two sheets, and an element and its parent, keep calculations apart.
+    if (T == *const style.Calculation or T == *const style.CalculatedSides) return a == b or eqlDeep(a.*, b.*);
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             inline for (info.field_names) |name| {
@@ -2853,6 +2925,7 @@ noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const P
     const result = try arena.create(style.Lengths);
     result.* = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
+    result.calculations.inset = placement.calculations();
     if (s.table) |table| {
         result.contained = s.containedSize();
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
@@ -2957,7 +3030,7 @@ pub fn nextRecords(
     }
 
     // Most elements are no grid and name no line or area of one.
-    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto) {
+    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto or s.justify_items != .normal) {
         const lines = s.rare(.grid_lines);
         var record: Tape.Grid = .{
             .node = node,
@@ -2965,6 +3038,7 @@ pub fn nextRecords(
             .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
             .justify_self = s.justify_self,
         };
+        if (s.justify_items != .normal and s.display.box().isBlockOrPart()) record.justify_items = s.justify_items;
         if (s.display.isGrid()) {
             const l = s.gridLonghands();
             const template = l.template();
@@ -2978,7 +3052,7 @@ pub fn nextRecords(
             record.first = held.first;
             record.last = held.last;
         }
-        const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or
+        const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or record.justify_items != .auto or
             record.column.start != .auto or record.column.end != .auto or record.row.start != .auto or record.row.end != .auto;
         if (declared_records.grid != null or is_grid) result.grid = try Records.copyOne(arena, record);
     }
@@ -3142,7 +3216,8 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     // A table and what is inside one keep the size their cells give them,
     // and only a cell and a caption are boxes that hold a formatting context.
     if (display.isTableKind() and display != .table_caption) record.contain.size = .none;
-    const has_no_box = display == .contents or (display.isTablePart() and !display.isBlockContainer());
+    // Nor does containment change an annotation, an internal ruby box.
+    const has_no_box = display == .contents or display == .ruby_text or (display.isTablePart() and !display.isBlockContainer());
     if (has_no_box or isInlineBox(tape, node, records)) {
         record.contain = .{ .style = contain.style and display != .contents };
         return;
@@ -3177,7 +3252,7 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
 /// inline box of a paragraph that lines may split.
 fn isInlineBox(tape: *const Tape, node: u32, records: *const Records) bool {
     const record = records.flexbox orelse return false;
-    if (record.display != .@"inline" or record.float != .none) return false;
+    if (!record.display.isInlineBox() or record.float != .none) return false;
     if (records.position) |placed| if (placed.position.isOutOfFlow()) return false;
     const paragraphs = tape.paragraphScratch() orelse return false;
     const parents = tape.nodes.items(.parent);
@@ -3187,7 +3262,7 @@ fn isInlineBox(tape: *const Tape, node: u32, records: *const Records) bool {
         if (find(Tape.Paragraph, paragraphs.declared.items, at) != null) return true;
         const around = find(Tape.RareLayout, tape.rare_layouts.items, at) orelse return false;
         const display = tape.rare_layouts.items[around].display;
-        if (display != .@"inline" and display != .contents) return false;
+        if (!display.isInlineBox() and display != .contents) return false;
     }
     return false;
 }

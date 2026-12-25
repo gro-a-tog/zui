@@ -59,6 +59,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .optimize = .safe,
     });
     @import("core.zig").addImports(b, zui_safe);
+    @import("debug.zig").importForPages(b, zui_safe);
     const compare_safe = b.createModule(.{
         .root_source_file = b.path("tests/reftest/compare.zig"),
         .target = target,

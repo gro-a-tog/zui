@@ -11,6 +11,10 @@ const Sheet = @import("Sheet.zig");
 const properties = @import("properties.zig");
 const tokenizer = @import("tokenizer.zig");
 const Token = tokenizer.Token;
+const Custom = @import("values.zig").Custom;
+const Substitution = @import("values.zig").Substitution;
+const eqlCustomName = @import("values.zig").eqlCustomName;
+const isVar = @import("values.zig").isVar;
 const Features = text.Features;
 
 /// The tokens of one value, read in order past the whitespace between
@@ -909,9 +913,11 @@ pub const Found = struct {
 /// `font-feature-settings`, `font-variant-alternates` or `font-variant`
 /// names, once for each list, and each name of an `@font-feature-values`
 /// rule for each family it names. A list of one generic family needs no
-/// telling, and neither does an empty list of features.
+/// telling, and neither does an empty list of features. A list of families
+/// that a `var()` gives is found as `findSubstituted` says.
 pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
     const arena = found.arena.allocator();
+    var has_substituted = false;
     for (sheet.rules, 0..) |rule, index| {
         if (rule.kind == .at) switch (rule.at) {
             .font_face => {
@@ -939,23 +945,92 @@ pub fn find(sheet: *const Sheet, found: *Found) Allocator.Error!void {
                 }
                 // The families of `font` follow its other parts, and a
                 // system font names none of a sheet's.
-                const shorthand = readShorthand(&value) orelse continue;
+                const shorthand = readShorthand(&value) orelse {
+                    has_substituted = has_substituted or holdsVar(sheet, declaration);
+                    continue;
+                };
                 if (shorthand == .system) continue;
             }
-            var r = value;
-            var list: FamilyList = .{};
-            if (!readFamilies(&r, &list)) continue;
-            const family = list.family();
-            if (!family.isList()) continue;
-            const known = for (found.lists.items) |held| {
-                if (held.family == family) break true;
-            } else false;
-            if (known) continue;
-            r = value;
-            _ = try readFamiliesInto(arena, &r, &list);
-            try found.lists.append(arena, .{ .family = family, .entries = list.slice() });
+            if (!try findFamilies(arena, value, &found.lists)) has_substituted = has_substituted or holdsVar(sheet, declaration);
         }
     }
+    if (has_substituted) try findSubstituted(sheet, found);
+}
+
+/// Adds to `lists` the list of families that `value` reads as, unless they
+/// hold it, and returns whether it reads as one.
+fn findFamilies(arena: Allocator, value: Reader, lists: *std.ArrayList(Found.List)) Allocator.Error!bool {
+    var r = value;
+    var list: FamilyList = .{};
+    if (!readFamilies(&r, &list)) return false;
+    const family = list.family();
+    if (!family.isList()) return true;
+    for (lists.items) |held| if (held.family == family) return true;
+    r = value;
+    _ = try readFamiliesInto(arena, &r, &list);
+    try lists.append(arena, .{ .family = family, .entries = list.slice() });
+    return true;
+}
+
+fn holdsVar(sheet: *const Sheet, declaration: Sheet.Declaration) bool {
+    for (sheet.tokens[declaration.value.start..declaration.value.end]) |token| {
+        if (token.tag == .function and isVar(token.loc.slice(sheet.source))) return true;
+    }
+    return false;
+}
+
+/// Adds to `found` the lists that each `font-family` and `font` of `sheet`
+/// with a `var()` comes to over the custom properties the sheet declares,
+/// so that a text stack knows them before an element asks. Of a property
+/// declared more than once, as themes do, each value is taken in turn with
+/// the last of every other. A list that only an element's place gives is
+/// left for the cascade to find.
+noinline fn findSubstituted(sheet: *const Sheet, found: *Found) Allocator.Error!void {
+    const arena = found.arena.allocator();
+    var customs: std.ArrayList(Custom) = .empty;
+    for (sheet.declarations) |declaration| {
+        const name = sheet.propertyName(declaration);
+        if (!std.mem.startsWith(u8, name, "--")) continue;
+        try customs.append(arena, .{ .name = name, .value = sheet.tokens[declaration.value.start..declaration.value.end] });
+    }
+    const count = customs.items.len;
+    // Room for the value that is taken in turn, which wins as the last.
+    try customs.append(arena, .{ .name = "", .value = null });
+    const read = try arena.alloc(Substitution.Memo, count);
+    const memo = try arena.alloc(Substitution.Memo, count + 1);
+    const buffer = try arena.alloc(Token, 1024);
+    for (sheet.declarations) |declaration| {
+        if (declaration.property != comptime properties.lookup("font-family").?) {
+            if (declaration.property != comptime properties.lookup("font").?) continue;
+        }
+        if (!holdsVar(sheet, declaration)) continue;
+        try findSubstitutedIn(sheet, declaration, customs.items[0..count], read, buffer, found);
+        for (customs.items[0..count], read, 0..) |custom, state, last| {
+            if (state.state == .unvisited) continue;
+            for (customs.items[0..last]) |earlier| {
+                if (!eqlCustomName(earlier.name, custom.name)) continue;
+                customs.items[count] = earlier;
+                try findSubstitutedIn(sheet, declaration, customs.items, memo, buffer, found);
+            }
+        }
+    }
+}
+
+/// Adds to `found` the list that `declaration` comes to with the custom
+/// properties `customs`, if any, and marks in `memo` those it read.
+fn findSubstitutedIn(sheet: *const Sheet, declaration: Sheet.Declaration, customs: []const Custom, memo: []Substitution.Memo, buffer: []Token, found: *Found) Allocator.Error!void {
+    @memset(memo, .{});
+    var substitution: Substitution = .{ .source = sheet.source, .properties = customs, .memo = memo, .buffer = buffer };
+    const tokens = switch (substitution.substitute(sheet.tokens[declaration.value.start..declaration.value.end])) {
+        .tokens => |tokens| tokens,
+        .invalid, .context => return,
+    };
+    var value: Reader = .{ .tokens = tokens, .source = sheet.source, .index = 0, .end = @intCast(tokens.len) };
+    if (declaration.property == comptime properties.lookup("font").?) {
+        const shorthand = readShorthand(&value) orelse return;
+        if (shorthand == .system) return;
+    }
+    _ = try findFamilies(found.arena.allocator(), value, &found.lists);
 }
 
 /// Adds to `lists` the list of features a declaration of `property` with
@@ -1627,4 +1702,30 @@ test readFaceStyle {
 
 test {
     _ = @import("cascade/font_shorthand_examples.zig");
+}
+
+test "find tells the families that a var() gives, with each value that the sheet declares for it" {
+    const gpa = std.testing.allocator;
+    var sheet = try Sheet.parse(gpa,
+        \\:root { --ui: Inter, var(--base); --base: Lato; --code: Hack; --size: 12px; --hole: var(--hole) }
+        \\.dark { --base: "Noto Sans"; --size: 14px }
+        \\.a { font-family: var(--ui) }
+        \\.b { font: bold var(--size)/1.5 var(--code), monospace }
+        \\.c { font-family: var(--none, Arial, serif) }
+        \\.d { font-family: var(--hole), serif; font: var(--none) }
+    , null);
+    defer sheet.deinit(gpa);
+    var found: Found = .init(gpa);
+    defer found.deinit();
+    try find(&sheet, &found);
+    const expected = [_][]const u8{ "Inter|Noto Sans", "Inter|Lato", "Hack|mono", "Arial|serif" };
+    try std.testing.expectEqual(expected.len, found.lists.items.len);
+    for (expected, found.lists.items) |names, list| {
+        var parts = std.mem.splitScalar(u8, names, '|');
+        for (list.entries) |entry| switch (entry) {
+            .name => |name| try std.testing.expectEqualStrings(parts.next().?, name),
+            .generic => |generic| try std.testing.expectEqual(std.meta.stringToEnum(text.Family, parts.next().?), generic),
+        };
+        try std.testing.expectEqual(null, parts.next());
+    }
 }

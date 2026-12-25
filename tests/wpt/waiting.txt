@@ -40,13 +40,6 @@ css/css-multicol/multicol-span-all-rule-002.html
 css/css-masking/mask-image/mask-image-ib-split.html
 css/css-masking/mask-image/mask-image-ib-split-2.html
 
-# Wait for ruby (css-ruby-1). (rt-text-indent-001 PPP, the others FFP.)
-css/css-ruby/rt-text-indent-001.html
-css/css-ruby/ruby-base-container-abs.html
-css/css-ruby/ruby-base-container-float.html
-css/css-ruby/ruby-intrinsic-isize-001.html
-css/css-ruby/ruby-intrinsic-isize-003.html
-
 # Wait for a vertical writing mode (css-writing-modes-4). The five of css-grid are grids that are now real inline grids, with an item or a subgrid in `vertical-lr` or `vertical-rl`. (PPP)
 css/css-writing-modes/float-vlr-005.xht
 css/css-sizing/vert-block-size-small-or-larger-than-container-with-min-or-max-content-2a.html
@@ -169,9 +162,6 @@ css/css-break/table/repeated-section/image.tentative.html
 # Waits for vertical writing modes (css-writing-modes-4).
 css/css-multicol/column-fill-balance-orthog-block-001.html
 
-# Waits for ruby (css-ruby-1).
-css/css-multicol/multicol-fill-balance-031.html
-
 # Waits for `display: layout()` (css-layout-api-1), without which the box makes no columns.
 css/css-multicol/with-custom-layout-on-same-element.https.html
 
@@ -186,6 +176,11 @@ css/css-writing-modes/float-vrl-004.xht
 
 # Contradicts Unicode: the test wants `İ` in lowercase as `i` alone, where SpecialCasing.txt keeps the dot above it (U+0307), as text-transform-lowercase-102 asserts. No browser passes.
 css/css-text/text-transform/text-transform-upperlower-006.html
+
+# Wait for `display: grid-lanes` (css-grid-3), which zui draws as blocks. The test aligns its items by `flow-start` or `flow-end`, which only grid lanes know, and the reference by `end` or `flex-end`, which move a block too (css-align-3 §6.1). Each passed while zui aligned no block by either.
+css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-001.tentative.html
+css/css-grid/grid-lanes/alignment/row-justify-items-016.tentative.html
+css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-justify-properties.html
 
 # Waits for a darkened letter to carry its weight on both sides of its stems. FreeType's auto-hinter widens each stem on its right side alone, by about a third of a pixel for this font at 20 pixels, so the last letter of a line that reads right to left and ends at the edge of its box leaves a trace of ink in the pixel column past it.
 css/css-overflow/text-overflow-string-005.html

@@ -222,6 +222,9 @@ pub const Grid = struct {
     column: grid.Placement = .{},
     row: grid.Placement = .{},
     justify_self: grid.SelfAlignment = .auto,
+    /// The `justify-items` of a block container, which a child out of flow
+    /// takes at its static position, or `auto` for `normal`.
+    justify_items: grid.SelfAlignment = .auto,
     /// Written by layout: whether the element lays out a grid of its own, is a
     /// subgrid, or is only an item.
     role: Role = .item,
@@ -2260,7 +2263,10 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
         if (value.is_width_natural) scratch.has_natural_width = true;
-        if (value.calculations.isAny()) scratch.has_calculation = true;
+        if (value.calculations.isAny()) {
+            scratch.has_calculation = true;
+            if (value.calculations.margin.isAny()) scratch.may_overlap = true;
+        }
         has_columns = value.columns.isContainer();
     }
     if (flexbox.margin.mayOverlap()) scratch.may_overlap = true;

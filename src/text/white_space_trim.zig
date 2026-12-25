@@ -215,7 +215,7 @@ const breaks = "\n\r";
 fn levelOf(tape: *const Tape, n: u32) enum { box, atomic, none, out } {
     if (inline_layout.floatOf(tape, n) != .none or inline_layout.isOutOfFlow(tape, n)) return .out;
     return switch (inline_layout.levelOf(tape, n)) {
-        .box => .box,
+        .box, .ruby => .box,
         .atomic => .atomic,
         .none => .none,
         .hidden => .out,
