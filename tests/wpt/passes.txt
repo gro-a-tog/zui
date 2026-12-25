@@ -6160,6 +6160,7 @@ css/css-backgrounds/background-clip/clip-text-composited-descendant-with-bg-colo
 css/css-backgrounds/background-clip/clip-text-descendants.html
 css/css-backgrounds/background-clip/clip-text-ellipsis.html
 css/css-backgrounds/background-clip/clip-text-flex.html
+css/css-backgrounds/background-clip/clip-text-fragmentation.html
 css/css-backgrounds/background-clip/clip-text-inline-block-child.html
 css/css-backgrounds/background-clip/clip-text-inline.html
 css/css-backgrounds/background-clip/clip-text-multi-line.html
@@ -11724,6 +11725,9 @@ css/css-multicol/spanner-in-child-after-parallel-flow-003.html
 css/css-multicol/spanner-in-child-after-parallel-flow-004.html
 css/css-multicol/spanner-in-opacity.html
 css/css-multicol/subpixel-column-rule-width.tentative.html
+css/css-multicol/table/multicol-table-cell-001.xht
+css/css-multicol/table/multicol-table-cell-height-001.xht
+css/css-multicol/table/multicol-table-cell-height-002.xht
 css/css-multicol/table/multicol-table-cell-vertical-align-001.xht
 css/css-multicol/table/table-cell-as-multicol.html
 css/css-multicol/table/table-cell-multicol-nested-001.html
@@ -12474,6 +12478,7 @@ css/css-ruby/ruby-overhang-spaces-016.html
 css/css-ruby/ruby-overhang-spaces-017.html
 css/css-ruby/ruby-overhang-spaces-018.html
 css/css-ruby/ruby-overhang-spaces-019.html
+css/css-ruby/ruby-overhang-spaces-021.html
 css/css-ruby/ruby-overhang-spaces-022.html
 css/css-ruby/ruby-overhang-spaces-align-001.html
 css/css-ruby/ruby-overhang-spaces-align-002.html
