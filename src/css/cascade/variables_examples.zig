@@ -11,7 +11,9 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const text = @import("../../text.zig");
 const Ui = @import("../../Ui.zig");
+const Backend = @import("../../testing.zig").Backend;
 const TestWindow = @import("../../testing.zig").Window;
+const Core = @import("../../Window.zig");
 const classes_compiled = @import("../classes.zig");
 const examples = @import("examples.zig");
 const Style = @import("Style.zig");
@@ -360,4 +362,67 @@ test "the window tells its text stack the families and features that a var() nam
     try testing.expectEqual(text.Family.serif, lists[0].entries[1].generic);
     try testing.expectEqual(1, lists[1].entries.len);
     try testing.expectEqual(1, resolver.named.?.feature_lists.items.len);
+}
+
+/// The testing stack, which keeps the families it is told, as a stack of
+/// fonts does.
+const NamedText = struct {
+    pub const Options = Backend.Text.Options;
+
+    inner: Backend.Text,
+    told: [4]text.Family = undefined,
+    len: usize = 0,
+
+    pub fn init(gpa: std.mem.Allocator, io: std.Io, options: Options) !NamedText {
+        return .{ .inner = try .init(gpa, io, options) };
+    }
+
+    pub fn deinit(stack: *NamedText) void {
+        stack.inner.deinit();
+    }
+
+    pub fn matchFont(stack: *NamedText, font: text.Font) !text.FontId {
+        return stack.inner.matchFont(font);
+    }
+
+    pub fn metrics(stack: *NamedText, font: text.FontId, px: f32) text.Metrics {
+        return stack.inner.metrics(font, px);
+    }
+
+    pub fn shape(stack: *NamedText, gpa: std.mem.Allocator, bytes: []const u8, font: text.FontId, px: f32, direction: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) !void {
+        return stack.inner.shape(gpa, bytes, font, px, direction, out);
+    }
+
+    pub fn rasterize(stack: *NamedText, gpa: std.mem.Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) !text.GlyphImage {
+        return stack.inner.rasterize(gpa, key, out);
+    }
+
+    pub fn addFamily(stack: *NamedText, family: text.Family, _: []const text.Family.Entry) !bool {
+        if (std.mem.findScalar(text.Family, stack.told[0..stack.len], family) != null) return false;
+        stack.told[stack.len] = family;
+        stack.len += 1;
+        return true;
+    }
+};
+
+test "a list of families that a var() names costs the first frame no layout more than one written out" {
+    const NamedBackend = struct {
+        pub const Platform = Backend.Platform;
+        pub const Renderer = Backend.Renderer;
+        pub const Text = NamedText;
+    };
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = classes(&.{"a"}) }, .text = "a" },
+        .{ .box = .{ .classes = classes(&.{"b"}) }, .text = "b" },
+    } };
+    for ([_][]const u8{
+        ".a { font-family: Lato, serif } .b { font: 10px Lato }",
+        ":root { --family: Lato } .a { font-family: var(--family), serif } .b { font: 10px var(--family) }",
+    }) |sheet| {
+        var window: Core.Window(NamedBackend) = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &root }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(2, window.text.stack.len);
+        try testing.expectEqual(1, window.core.stats.layouts);
+    }
 }

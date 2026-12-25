@@ -2070,8 +2070,8 @@ fn isHiding(tape: *const Tape) bool {
 /// `isHiding`, or whether `tape` has no plane and an element declares a
 /// float or an `order`: what takes a tape with no list of transforms out of
 /// the walk that `paint` inlines. A tape with no rare layout record pays what
-/// it paid for `isHiding` alone.
-fn isReordered(tape: *const Tape) bool {
+/// it paid for `isHiding` alone. Inline, as every view painted asks.
+inline fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.rare_layouts.items.len == 0 or tape.declaredTransforms().len != 0) return false;
     return scratch.block.hidden.items.len != 0 or position.isLayeredInFlow(tape) or position.isOrdered(tape);
@@ -7470,7 +7470,7 @@ pub fn intersect(a: Rect, b: Rect) Rect {
 /// renderer uploads nothing, and the next `compose` places the run anew.
 pub inline fn moveClip(scene: *Scene, view: u32, index: u32, placed: Point) void {
     const segment = &scene.segments.items[view];
-    if (segment.stacking.sources.items.len != 0) return moveStackedView(scene, view, index, placed);
+    if (segment.stacking.sources.items.len != 0) return moveStackedView(scene, view, index, placed.x, placed.y);
     // A paint that failed may have left the run out.
     if (index >= segment.clips.items.len) return;
     segment.clips.items[index].origin = .{ .x = -placed.x, .y = -placed.y };
@@ -7478,8 +7478,10 @@ pub inline fn moveClip(scene: *Scene, view: u32, index: u32, placed: Point) void
 
 /// `moveClip` for the segment of view `view` painted in the order of
 /// stacking contexts, and for each segment of what the view hands to the
-/// view around it, whose runs of the view's clips a scroll moves too.
-noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, placed: Point) void {
+/// view around it, whose runs of the view's clips a scroll moves too. Two
+/// numbers for the place cross the call in registers.
+noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, x: f32, y: f32) void {
+    const placed: Point = .{ .x = x, .y = y };
     moveStacked(&scene.segments.items[view], index, placed);
     if (view >= scene.lifted.items.len) return;
     for (scene.lifted.items[view].segments.items) |lift| moveStacked(&scene.segments.items[lift], index, placed);
@@ -7889,16 +7891,13 @@ fn isAfterPlane(transforms: []const Tape.Transform, joined: u32, around: u32) bo
 }
 
 /// Whether no transform applies to the element at `node`: an inline box of
-/// a paragraph (css-transforms-1 §terminology), or an element that makes no
-/// box, whose `display` is `contents`.
+/// a paragraph or a ruby annotation (css-transforms-1 §terminology), or an
+/// element that makes no box, whose `display` is `contents`.
 fn isUntransformable(tape: *const Tape, node: u32) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (!scratch.lacks_boxes and tape.declaredParagraphs().len == 0) return false;
-    return switch (displayOf(tape, node)) {
-        .@"inline" => lineHolderOf(tape, node) == .paragraph,
-        .contents => true,
-        else => false,
-    };
+    const display = displayOf(tape, node);
+    return display == .contents or display == .ruby_text or (display.isInlineBox() and lineHolderOf(tape, node) == .paragraph);
 }
 
 fn displayOf(tape: *const Tape, node: u32) style.Display {

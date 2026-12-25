@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const xml = @import("xml");
 const Document = @import("Document.zig");
+const Encoding = @import("encoding.zig").Encoding;
 const entities = @import("entities.zig");
 
 pub const ParseError = Allocator.Error || error{MalformedXml};
@@ -106,7 +107,9 @@ pub fn parse(gpa: Allocator, source: []const u8, failure: ?*Failure) ParseError!
             .xml_declaration, .comment => {},
         }
     }
-    return b.finish(true);
+    var document = try b.finish(true);
+    if (declaredEncoding(source)) |label| document.encoding = Encoding.of(source[label.start..label.end]) orelse .utf_8;
+    return document;
 }
 
 /// Why the reader refused a page: its code and the line it was on.
@@ -133,6 +136,17 @@ fn pseudoAttribute(data: []const u8, name: []const u8) ?[]const u8 {
     return null;
 }
 
+/// Where the XML declaration of `source` names an encoding: the start of the
+/// word `encoding`, and the bounds of the label.
+fn declaredEncoding(source: []const u8) ?struct { name: usize, start: usize, end: usize } {
+    if (!std.mem.startsWith(u8, source, "<?xml")) return null;
+    const declaration = source[0 .. std.mem.find(u8, source, "?>") orelse return null];
+    const name = std.mem.find(u8, declaration, "encoding") orelse return null;
+    const open = std.mem.findAnyPos(u8, declaration, name, "\"'") orelse return null;
+    const close = std.mem.findScalarPos(u8, declaration, open + 1, declaration[open]) orelse return null;
+    return .{ .name = name, .start = open + 1, .end = close };
+}
+
 /// `source` with its doctype blanked and each HTML name of `entities.zig`
 /// outside a comment or a CDATA section written as a numeric reference,
 /// every other byte where it was.
@@ -142,18 +156,11 @@ fn prepare(gpa: Allocator, source: []const u8) Allocator.Error![]u8 {
     var i: usize = 0;
     // The reader takes UTF-8 alone. A page that declares another encoding
     // and holds only UTF-8, as one in ASCII does, reads the same in it.
-    if (std.mem.startsWith(u8, source, "<?xml") and std.unicode.utf8ValidateSlice(source)) {
-        const end = std.mem.find(u8, source, "?>") orelse 0;
-        if (std.mem.find(u8, source[0..end], "encoding")) |at| {
-            const open = std.mem.findAnyPos(u8, source[0..end], at, "\"'") orelse end;
-            const close = if (open < end) std.mem.findScalarPos(u8, source[0..end], open + 1, source[open]) orelse end else end;
-            if (close < end) {
-                try out.appendSlice(gpa, source[0..at]);
-                try out.appendNTimes(gpa, ' ', close + 1 - at);
-                i = close + 1;
-            }
-        }
-    }
+    if (declaredEncoding(source)) |label| if (std.unicode.utf8ValidateSlice(source)) {
+        try out.appendSlice(gpa, source[0..label.name]);
+        try out.appendNTimes(gpa, ' ', label.end + 1 - label.name);
+        i = label.end + 1;
+    };
     while (i < source.len) {
         const c = source[i];
         if (c == '<') {
@@ -232,6 +239,7 @@ test "an XHTML page with a doctype and HTML's names" {
     , null);
     defer document.deinit(testing.allocator);
     try testing.expect(document.is_xml);
+    try testing.expectEqual(.utf_8, document.encoding);
     try testing.expectEqualStrings("html", document.name(0));
     try testing.expectEqualStrings("en", document.attribute(0, "lang").?);
     try testing.expectEqualStrings("stylesheet", document.attribute(1, "rel").?);

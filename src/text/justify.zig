@@ -66,7 +66,7 @@ pub noinline fn noteRuns(tape: *const Tape, declared: Tape.Paragraph, kept: *inl
 
 /// Whether room may go between the glyphs of clusters `before` and `after`
 /// of `bytes`, which stand side by side in runs that spread `reaches`.
-fn opens(bytes: []const u8, before: u32, after: u32, reaches: [2]Reach) bool {
+pub fn opens(bytes: []const u8, before: u32, after: u32, reaches: [2]Reach) bool {
     if (before == after or reaches[0] == .none) return false;
     if (inline_layout.startsSeparator(bytes, before)) return true;
     return switch (reaches[1]) {
@@ -97,8 +97,7 @@ pub noinline fn spread(
     const shifts = lines.row_xs.items;
     // `placeReordered` left the visual order of a line with levels.
     const order: ?[]const u32 = if (content.levels.len != 0) lines.row_order.items else null;
-    var places: u32 = 0;
-    for (1..@max(count, 1)) |rank| places += @intFromBool(opensAt(lines, content, line, order, rank, end, reach));
+    const places = countPlaces(lines, content, line, order, end, reach);
     if (places == 0) return;
     const each = (limit - line.width) / @as(f32, @floatFromInt(places));
     var shift = -start;
@@ -124,6 +123,18 @@ pub noinline fn spread(
         rect.w += shifts[sides[1]] - if (is_whole) shifts[sides[0]] else 0;
     }
     for (positions, shifts) |*position, by| position.x += by;
+}
+
+/// How many places of `reach` a `line` with no levels has between the glyphs
+/// up to `end`.
+pub fn placesOn(lines: *const inline_layout.Lines, content: *const inline_layout.Content, line: inline_layout.Line, end: u32, reach: Reach) u32 {
+    return countPlaces(lines, content, line, null, end, reach);
+}
+
+fn countPlaces(lines: *const inline_layout.Lines, content: *const inline_layout.Content, line: inline_layout.Line, order: ?[]const u32, end: u32, reach: Reach) u32 {
+    var places: u32 = 0;
+    for (1..@max(line.end - line.first, 1)) |rank| places += @intFromBool(opensAt(lines, content, line, order, rank, end, reach));
+    return places;
 }
 
 /// Whether room goes before the glyph at `rank` of `line` in `order`, or in
