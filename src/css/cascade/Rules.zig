@@ -87,9 +87,9 @@ has_control_colors: bool = false,
 /// custom property, so that a container's new size restyles its element.
 has_container_units: bool = false,
 /// Whether a value measures the element's own font with `ex`, `cap`, `ch`,
-/// `ic` or `lh`, or the root's with `rex`, `rch` or `ric`, so that the
-/// cascade computes the element's font family and weight before its other
-/// values.
+/// `ic` or `lh`, or the root's with `rex`, `rcap`, `rch`, `ric` or `rlh`, so
+/// that the cascade computes the element's font family and weight before its
+/// other values.
 has_font_metrics: bool = false,
 /// Whether one of those is `ic` or `ric`, which measures "水", a character
 /// that may open a face only to be measured.
@@ -1608,15 +1608,14 @@ pub fn isInitial(rules: *const Rules, value: u32) bool {
 }
 
 /// Adds to `units` what each font-relative unit of `tokens` measures. `em`
-/// needs only a size, and the root's font is the window's, whose `rcap` and
-/// `rlh` need no measure of their own.
+/// and `rem` need only a size.
 fn noteFontUnits(units: *std.EnumSet(FontUnit), tokens: []const Token, source: []const u8) void {
     for (tokens) |token| {
         if (token.tag != .dimension) continue;
         const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
         switch (unit) {
             .ic, .ric => units.insert(.water),
-            .ex, .rex, .cap, .ch, .rch, .lh => units.insert(.other),
+            .ex, .rex, .cap, .rcap, .ch, .rch, .lh, .rlh => units.insert(.other),
             else => {},
         }
     }

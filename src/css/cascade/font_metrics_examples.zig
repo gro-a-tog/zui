@@ -56,6 +56,21 @@ test "an element's ch measures the 0 of its own font, and rch the root's" {
     try testing.expectEqual(window.core.font_proportions.?.zero_advance, styles.fonts.list.items[0].proportions.?.zero_advance);
 }
 
+test "rcap and rlh measure the font that the root's rule gives it" {
+    const root: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"plain"}) } }} };
+    for ([_][:0]const u8{
+        ":root { font-family: monospace } .plain { width: 2rcap }",
+        ":root { font-family: monospace } .plain { width: 2rlh }",
+    }) |sheet| {
+        var window = try open(&root, sheet);
+        defer window.deinit();
+        const measured = window.core.styles.?.fonts.list.items;
+        try testing.expectEqual(1, measured.len);
+        try testing.expectEqual(text.Font{ .family = .mono }, measured[0].font);
+        try testing.expect(measured[0].is_measured);
+    }
+}
+
 test "an element's ex and ic measure its own font, and only ic has the window measure a 水" {
     const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("mono"), .classes = classes(&.{"mono"}) } }} };
     var window = try open(&root, ".mono { font: 20px monospace; width: 2ex }");
