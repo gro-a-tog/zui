@@ -336,6 +336,10 @@ pub const CustomAnimation = struct {
     /// The easing of each keyframe that names none.
     easing: motion.Easing,
     play_state: style.Animation.PlayState,
+    /// What it follows in place of the clock.
+    timeline: ?*const Attachment = null,
+    /// Which animation of the element it is for `animation.Table.progressOn`.
+    index: u8,
 };
 
 /// An item of an element's transition that moves custom properties.
@@ -1031,16 +1035,18 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         var last: ?*style.Animation = null;
         const followed: []const css_timelines.Item = if (key.timeline == none) &.{.{ .timeline = null }} else motions.timelines.listOf(key.timeline);
         var custom_animations: std.ArrayList(CustomAnimation) = .empty;
+        var count: u8 = 0;
         for (names, 0..) |name, i| {
             // `none`, or a name that no `@keyframes` rule has, animates
             // nothing and keeps its place in the lists.
             const index = motions.appliedKeyframes(name.keyframes orelse continue) orelse continue;
             const item = try arena.create(style.Animation);
             const duration = durationOf(durations[i % durations.len]);
-            const timeline = followed[i % followed.len].timeline;
+            const timeline = if (followed[i % followed.len].timeline) |found| try attach(arena, found, durations[i % durations.len]) else null;
             const run = motions.custom_runs[index];
             const size_run = motions.size_runs[index];
-            if (timeline == null and (run.len() != 0 or size_run.len() != 0)) try custom_animations.append(arena, .{
+            count +%= 1;
+            if (run.len() != 0 or size_run.len() != 0) try custom_animations.append(arena, .{
                 .place = @intCast(i),
                 .name = motions.keyframes[index].name,
                 .frames = try timedFrames(CustomFrame, arena, motions.custom_frames[run.start..run.end], duration),
@@ -1054,6 +1060,8 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 },
                 .easing = timed(easings[i % easings.len].easing, duration),
                 .play_state = states[i % states.len].play_state,
+                .timeline = timeline,
+                .index = count,
             });
             item.* = .{
                 .keyframes = try heldKeyframes(arena, try timedKeyframes(arena, &motions.keyframes[index], duration), key.fixed),
@@ -1065,7 +1073,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 .fill = fills[i % fills.len].fill,
                 .play_state = states[i % states.len].play_state,
                 .composition = compositions[i % compositions.len].composition,
-                .timeline = if (timeline) |found| try attach(arena, found, durations[i % durations.len]) else null,
+                .timeline = timeline,
             };
             if (motions.waiting_rules.len != 0 and motions.waiting_rules[index] != none) try motions.waiting.put(gpa, item, .{ .rule = motions.waiting_rules[index], .fixed = key.fixed });
             if (last) |previous| previous.next = item else first = item;

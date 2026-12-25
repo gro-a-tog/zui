@@ -144,7 +144,7 @@ pub const Follower = struct {
     /// How far the timeline is, from 0 at the start of the box to 1 at its
     /// end and past them outside it, or null while it is inactive.
     progress: ?f64 = null,
-    /// Whether the timeline moved since the last step of the animation.
+    /// Whether the timeline moved the animation since its last step.
     has_moved: bool = false,
 };
 
@@ -195,25 +195,24 @@ fn keyOf(core: *const Core, element: tree.Element) Tape.Key {
 /// `motion.css.sample` reads: so long that a nanosecond is no step that shows.
 const run_seconds = 1e6;
 
-/// The timing of `item` with its delay and its iterations together as long as
-/// its timeline (web-animations-2 §2.3). Iterations without end, and those
+/// The timing `declared` with its delay and its iterations together as long
+/// as its timeline (web-animations-2 §2.3). Iterations without end, and those
 /// that take no time, are over at once.
-fn timingOf(item: *const style.Animation, attachment: *const Attachment) motion.css.Iterations {
-    const is_endless = std.math.isInf(item.iterations);
-    var timing: motion.css.Iterations = .{
-        .duration = .zero,
-        .count = if (is_endless) 1 else item.iterations,
-        .direction = item.direction,
-        .fill = item.fill,
-    };
-    if (is_endless) return timing;
-    if (attachment.is_duration_auto) {
-        if (item.iterations > 0) timing.duration = secondsToDuration(run_seconds / @as(f64, item.iterations));
+pub fn timingOf(declared: motion.css.Iterations, attachment: *const Attachment) motion.css.Iterations {
+    var timing = declared;
+    timing.duration = .zero;
+    timing.delay = .zero;
+    if (std.math.isInf(declared.count)) {
+        timing.count = 1;
         return timing;
     }
-    const duration: f64 = @floatFromInt(item.duration.nanoseconds);
-    const delay: f64 = @floatFromInt(item.delay.nanoseconds);
-    const total = delay + duration * item.iterations;
+    if (attachment.is_duration_auto) {
+        if (declared.count > 0) timing.duration = secondsToDuration(run_seconds / @as(f64, declared.count));
+        return timing;
+    }
+    const duration: f64 = @floatFromInt(declared.duration.nanoseconds);
+    const delay: f64 = @floatFromInt(declared.delay.nanoseconds);
+    const total = delay + duration * declared.count;
     if (total <= 0) return timing;
     timing.duration = secondsToDuration(duration / total * run_seconds);
     timing.delay = secondsToDuration(delay / total * run_seconds);
@@ -234,41 +233,44 @@ pub const Followed = enum {
     timeline,
 };
 
-/// Has `keyframed`, whose element declares `item`, follow the timeline of
-/// `attachment`, from where it stands when it follows it already.
-pub fn follow(keyframed: *animation.Keyframed, item: *const style.Animation, attachment: *const Attachment) Followed {
+/// Has `keyframed`, whose element declares it with `declared` and
+/// `play_state`, follow the timeline of `attachment`, from where it stands
+/// when it follows it already.
+pub fn follow(keyframed: *animation.Keyframed, declared: motion.css.Iterations, play_state: style.Animation.PlayState, attachment: *const Attachment) Followed {
     const is_same = if (keyframed.timeline) |*found| std.meta.eql(found.attachment, attachment.*) else false;
     const was = keyframed.timing;
     var follower: Follower = if (is_same) keyframed.timeline.? else .{ .attachment = attachment.*, .fill = undefined, .is_paused = false };
-    const runs_on = follower.is_paused and item.play_state == .running;
-    follower.fill = item.fill;
-    follower.is_paused = item.play_state == .paused;
+    const runs_on = follower.is_paused and play_state == .running;
+    follower.fill = declared.fill;
+    follower.is_paused = play_state == .paused;
     keyframed.timeline = follower;
-    keyframed.timing = timingOf(item, attachment);
-    hold(keyframed);
+    keyframed.timing = timingOf(declared, attachment);
+    _ = hold(&keyframed.timing, &keyframed.paused, follower.fill, follower.progress);
     if (!is_same or runs_on) return .timeline;
     return if (std.meta.eql(was, keyframed.timing)) .nothing else .timing;
 }
 
-/// Holds `keyframed` where its timeline stands.
-fn hold(keyframed: *animation.Keyframed) void {
-    const follower = &keyframed.timeline.?;
-    const progress = follower.progress orelse {
-        // Before its start with no fill, an animation gives no value.
-        keyframed.timing.fill = .none;
-        keyframed.paused = .fromNanoseconds(-1);
-        return;
-    };
-    keyframed.timing.fill = follower.fill;
-    var elapsed = secondsToDuration(progress * run_seconds);
+/// Holds an animation that declares the fill `fill` where its timeline is at
+/// `progress`: writes to `paused` how far it has run there, on the `timing`
+/// that `timingOf` made. Returns whether it shows another value there than
+/// where it was, or came to another phase.
+pub fn hold(timing: *motion.css.Iterations, paused: *?std.Io.Duration, fill: motion.css.Fill, progress: ?f64) bool {
+    const was_timing = timing.*;
+    const was = paused.*;
+    // Before its start with no fill, an animation gives no value.
+    timing.fill = if (progress == null) .none else fill;
+    var elapsed: std.Io.Duration = if (progress) |at| secondsToDuration(at * run_seconds) else .fromNanoseconds(-1);
     // At the end of its timeline an animation is not over yet
     // (web-animations-2 §2.4.4).
     if (progress == 1) elapsed.nanoseconds -= 1;
-    keyframed.paused = elapsed;
+    paused.* = elapsed;
+    const before = was orelse return true;
+    return was_timing.phaseOf(before) != timing.phaseOf(elapsed) or
+        !std.meta.eql(motion.css.sample(was_timing, before), motion.css.sample(timing.*, elapsed));
 }
 
 /// Reads the timeline of `keyframed` before a frame. The step that follows
-/// moves the animation when it moved.
+/// shows the animation where that moved it.
 pub fn sample(core: *Core, keyframed: *animation.Keyframed) void {
     if (read(core, keyframed)) keyframed.timeline.?.has_moved = true;
 }
@@ -292,8 +294,7 @@ fn read(core: *Core, keyframed: *animation.Keyframed) bool {
     const progress = if (follower.box) |*box| if (store.pointer) |point| box.progressAt(core, point) else null else null;
     if (std.meta.eql(progress, follower.progress)) return false;
     follower.progress = progress;
-    hold(keyframed);
-    return true;
+    return hold(&keyframed.timing, &keyframed.paused, follower.fill, progress);
 }
 
 /// The box that `timeline` measures for an animation of `element`, or null
@@ -722,6 +723,30 @@ test "two animations of one element follow the pointer along an axis each, and t
     try testing.expect(!std.meta.eql(second[1], third[1]));
     try testing.expectEqual(1, renders);
     try testing.expectEqual(0, window.core.stats.layouts);
+}
+
+test "keyframes whose transform has a perspective() lean a card toward the pointer as a still one at that angle leans" {
+    const base = ".card { width: 200px; height: 100px; background-color: #0000ff }";
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Tilted, .{ .renders = &renders }, .{ .sheet = base ++
+        \\@keyframes lean { from { transform: perspective(600px) rotateY(-12deg) } to { transform: perspective(600px) rotateY(12deg) } }
+        \\.card { animation: lean linear both; animation-timeline: pointer(x) }
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_][2]f32{ .{ 50, -6 }, .{ 0, -12 }, .{ 150, 6 }, .{ 260, 12 } }) |case| {
+        errdefer std.debug.print("at {d}\n", .{case[0]});
+        try testing.expect(try movePointer(&window, .{ .x = case[0], .y = 50 }));
+        var buffer: [256]u8 = undefined;
+        var still: TestWindow = try .init(testing.allocator, testing.io, Tilted, .{ .renders = &renders }, .{
+            .sheet = try std.mem.print(&buffer, "{s} .card {{ transform: perspective(600px) rotateY({d}deg) }}", .{ base, case[1] }),
+        });
+        defer still.deinit();
+        try still.frame();
+        const leaning = std.mem.toBytes((try drawnCard(&window))[1]);
+        const expected = std.mem.toBytes((try drawnCard(&still))[1]);
+        for (std.mem.bytesToValue([16]f32, &expected), std.mem.bytesToValue([16]f32, &leaning)) |a, b| try testing.expectApproxEqAbs(a, b, 0.0001);
+    }
 }
 
 test "a pointer that moves many times between two frames is read once, and one that rests asks for no frame" {

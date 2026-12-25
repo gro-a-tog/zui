@@ -12,6 +12,7 @@ const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const values = @import("../values.zig");
+const animation = @import("../../animation.zig");
 const motion = @import("../../motion.zig");
 const Tape = @import("../../Tape.zig");
 const Customs = @import("Customs.zig");
@@ -127,15 +128,32 @@ pub const Animated = struct {
     is_over: bool = false,
     /// When a step last gave its values or ended them, if one did.
     moved: ?Io.Timestamp = null,
+    /// The timeline it follows in place of the clock, which holds it as a
+    /// pause does.
+    timeline: ?Follower = null,
+
+    /// How an animation follows its timeline: by the one of zui's own
+    /// properties that the same item of the element's list makes, which reads
+    /// the timeline for both.
+    pub const Follower = struct {
+        /// The animation of `animation.Table.progressOn`.
+        index: u8,
+        /// The fill the item declares.
+        fill: motion.css.Fill,
+        progress: ?f64,
+        /// Whether the timeline moved since the last step.
+        has_moved: bool = false,
+    };
 
     /// How far it has run at `now`, its pauses left out.
     pub fn elapsed(animated: *const Animated, now: Io.Timestamp) Io.Duration {
         return animated.paused orelse animated.start.durationTo(now);
     }
 
-    /// Whether frames move it: it runs and has not ended, or it ended since
-    /// the last step, which its element shows at the next.
+    /// Whether the next step moves it: it runs and has not ended, or it ended
+    /// since the last step, or its timeline moved.
     pub fn isMoving(animated: *const Animated) bool {
+        if (animated.timeline) |*timeline| return timeline.has_moved;
         return animated.paused == null and !animated.is_over;
     }
 
@@ -214,6 +232,8 @@ pub const Place = struct {
     view: Tape.Key,
     node: u32,
     stamp: u32,
+    /// The motions of the window's own properties.
+    table: *const animation.Table,
 };
 
 /// The value a property under way shows, as a run of the tokens that
@@ -287,6 +307,22 @@ pub fn transitionsOf(motions: *const CustomMotions, element: Tape.Key) []const R
     return motions.running.items[span.start..span.end];
 }
 
+/// Reads the timelines that animations follow from `table`, and returns
+/// whether one moved since the last step of its animation.
+pub fn readTimelines(motions: *CustomMotions, table: *const animation.Table) bool {
+    var has_moved = false;
+    for (motions.animated.items) |*animated| {
+        const timeline = if (animated.timeline) |*found| found else continue;
+        const progress = table.progressOn(animated.element, timeline.index, animated.name);
+        if (!std.meta.eql(progress, timeline.progress)) {
+            timeline.progress = progress;
+            if (animation.timelines.hold(&animated.timing, &animated.paused, timeline.fill, progress)) timeline.has_moved = true;
+        }
+        has_moved = has_moved or timeline.has_moved;
+    }
+    return has_moved;
+}
+
 /// The live value that shows the custom property `name` of `element`, or
 /// null when no motion shows it in one.
 pub fn slotOf(motions: *const CustomMotions, element: Tape.Key, name: []const u8) ?Customs.Slot {
@@ -336,6 +372,7 @@ pub fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape.Key, n
         if (!animated.is_live or animated.applied != (animated.progressAt(now) != null)) return false;
         animated.stamp = stamp;
         animated.is_over = animated.isPast(now);
+        if (animated.timeline) |*timeline| timeline.has_moved = false;
     }
     for (motions.animating.items) |*animating| {
         if (animating.element != element) continue;
@@ -729,18 +766,30 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, customs: *Customs
         animated.view = place.view;
         animated.node = place.node;
         animated.stamp = place.stamp;
-        animated.timing = item.timing;
         animated.moves_customs = item.frames.len != 0;
-        // A pause holds the time it has run, and running again goes on from
-        // there (css-animations-1 §4.8, `animation-play-state`).
-        switch (item.play_state) {
-            .paused => if (animated.paused == null) {
-                animated.paused = animated.start.durationTo(now);
-            },
-            .running => if (animated.paused) |held| {
-                animated.start = now.subDuration(held);
+        if (item.timeline) |attachment| {
+            const progress = place.table.progressOn(place.element, item.index, animated.name);
+            animated.timeline = .{ .index = item.index, .fill = item.timing.fill, .progress = progress };
+            animated.timing = animation.timelines.timingOf(item.timing, attachment);
+            _ = animation.timelines.hold(&animated.timing, &animated.paused, item.timing.fill, progress);
+        } else {
+            if (animated.timeline != null) {
+                animated.timeline = null;
+                animated.start = now;
                 animated.paused = null;
-            },
+            }
+            animated.timing = item.timing;
+            // A pause holds the time it has run, and running again goes on
+            // from there (css-animations-1 §4.8, `animation-play-state`).
+            switch (item.play_state) {
+                .paused => if (animated.paused == null) {
+                    animated.paused = animated.start.durationTo(now);
+                },
+                .running => if (animated.paused) |held| {
+                    animated.start = now.subDuration(held);
+                    animated.paused = null;
+                },
+            }
         }
         animated.applied_before = animated.applied;
         animated.applied = animated.progressAt(now) != null;

@@ -832,11 +832,13 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 }
 
 /// Starts the transitions of a size to a keyword that wait for the size
-/// layout found, and lays out again, so that the frame shows where each
-/// starts. Out of line, so that a frame with none pays only the check
-/// before the call.
+/// layout found, moves the animations whose timelines it placed, and lays
+/// out again, so that the frame shows where each is. Out of line, so that a
+/// frame with none pays only the check before the call.
 noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    if (!try animation.measure(core)) return;
+    const is_measured = try animation.measure(core);
+    const is_followed = if (core.styles) |styles| try styles.followTimelines(core) else false;
+    if (!is_measured and !is_followed) return;
     _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 

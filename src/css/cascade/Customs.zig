@@ -1425,6 +1425,7 @@ test {
     _ = @import("custom_examples.zig");
     _ = @import("kept_customs_examples.zig");
     _ = @import("holes_examples.zig");
+    _ = @import("light_examples.zig");
     _ = @import("live_examples.zig");
 }
 

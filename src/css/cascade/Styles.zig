@@ -1086,6 +1086,7 @@ pub fn isMovingCustoms(styles: *const Styles) bool {
 /// views for what that changed. An element that went ends its motions.
 pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const motions = &styles.custom_motions;
+    if (motions.animated.items.len != 0) _ = motions.readTimelines(&core.scene.animations);
     if (!motions.isMoving()) return;
     const gpa = core.gpa;
     styles.pass +%= 1;
@@ -1125,6 +1126,15 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.settle(core);
     try styles.takeInMotions(core);
     try styles.walkCounters(core);
+}
+
+/// Steps the custom properties and font sizes that follow a timeline which
+/// the last layout moved. Returns whether one did, so that the window lays
+/// out again what that changed.
+pub fn followTimelines(styles: *Styles, core: *Core) Allocator.Error!bool {
+    if (!styles.custom_motions.readTimelines(&core.scene.animations)) return false;
+    try styles.stepCustomMotions(core);
+    return true;
 }
 
 /// Follows each transition of a custom property that `followLive` can, and
@@ -4168,6 +4178,7 @@ pub fn placeOf(styles: *const Styles, core: *const Core, element: tree.Element) 
         .view = core.views.items(.key)[element.view],
         .node = element.node,
         .stamp = styles.pass,
+        .table = &core.scene.animations,
     };
 }
 

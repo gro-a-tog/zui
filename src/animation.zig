@@ -518,6 +518,17 @@ pub const Table = struct {
         return table.declared.items.len != 0 or table.touched.items.len != 0;
     }
 
+    /// How far the timeline is that animation `index` of the element with
+    /// `key` follows, through keyframes whose name has the hash `name`. Null
+    /// while the timeline is inactive and before the take-in of such an
+    /// animation.
+    pub fn progressOn(table: *const Table, key: Tape.Key, index: u8, name: u64) ?f64 {
+        const entry = table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index }) orelse return null;
+        const keyframed = &entry.value.keyframes;
+        if (keyframed.name != name) return null;
+        return if (keyframed.timeline) |*timeline| timeline.progress else null;
+    }
+
     /// The entry of `key`, for the view whose segment is `segment`. A new one
     /// is counted, and the caller gives it its value.
     fn put(table: *Table, gpa: Allocator, key: Key, segment: u32) Allocator.Error!std.array_hash_map.Auto(Key, Entry).GetOrPutResult {
@@ -1134,7 +1145,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.base = fresh;
         keyframed.composition = item.composition;
         if (item.timeline) |attachment| {
-            try followTimeline(core, row, keyframed, item, attachment);
+            try followTimeline(core, row, keyframed, item, timing, attachment);
             continue;
         }
         if (keyframed.timeline != null) {
@@ -1170,8 +1181,8 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
 /// Has `keyframed`, an animation of the view at row `row` that declares
 /// `item`, follow the timeline of `attachment`, and marks the view for what
 /// that changes. Out of line, as few animations have a timeline.
-noinline fn followTimeline(core: *Core, row: u32, keyframed: *Keyframed, item: *const style.Animation, attachment: *const timelines.Attachment) Allocator.Error!void {
-    switch (timelines.follow(keyframed, item, attachment)) {
+noinline fn followTimeline(core: *Core, row: u32, keyframed: *Keyframed, item: *const style.Animation, declared: css.Iterations, attachment: *const timelines.Attachment) Allocator.Error!void {
+    switch (timelines.follow(keyframed, declared, item.play_state, attachment)) {
         .nothing => {},
         .timing => try markShown(core, row, item.keyframes),
         .timeline => {
