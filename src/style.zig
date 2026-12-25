@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
+const timelines = @import("animation/timelines.zig");
 const motion = @import("motion.zig");
 const space = @import("space.zig");
 const Tape = @import("Tape.zig");
@@ -1737,6 +1738,9 @@ pub const Animation = struct {
     /// How its value goes with what is under it: CSS's
     /// `animation-composition`.
     composition: Composition = .replace,
+    /// The timeline it follows in place of the clock, or null for the clock:
+    /// CSS's `animation-timeline`.
+    timeline: ?*const timelines.Attachment = null,
     /// The next item of an `animation` list. Where two set a property, the
     /// later one wins.
     next: ?*const Animation = null,

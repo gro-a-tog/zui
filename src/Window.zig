@@ -836,7 +836,7 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 /// starts. Out of line, so that a frame with none pays only the check
 /// before the call.
 noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    if (!animation.measure(core)) return;
+    if (!try animation.measure(core)) return;
     _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
@@ -2606,11 +2606,13 @@ pub fn Window(comptime Backend: type) type {
         /// platform takes a frame, before `frame`.
         pub fn runFrameTimers(window: *@This()) !void {
             try timer.runFrame(&window.core);
-            try animation.step(&window.core);
+            // An animation that follows a timeline reads where a scroll put
+            // its box.
             if (scroll.isMoving(&window.core)) {
                 @branchHint(.unlikely);
                 scroll.step(&window.core);
             }
+            try animation.step(&window.core);
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
             if (window.core.scene.images.playing.items.len != 0) {
                 @branchHint(.unlikely);

@@ -17,6 +17,7 @@ const Style = @import("cascade/Style.zig");
 const zooming = @import("cascade/zoom.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
+const css_timelines = @import("timelines.zig");
 const values = @import("values.zig");
 const animation = @import("../animation.zig");
 const geometry = @import("../geometry.zig");
@@ -24,6 +25,8 @@ const motion = @import("../motion.zig");
 const style = @import("../style.zig");
 const tree = @import("tree.zig");
 const Token = tokenizer.Token;
+const Attachment = animation.timelines.Attachment;
+const Timeline = animation.timelines.Timeline;
 const Motions = @This();
 
 /// The keyframes of the sheet's `@keyframes` rules that apply.
@@ -94,8 +97,12 @@ sizing: []bool = &.{},
 /// The transitions of the font size that `built` names.
 size_transitions: std.ArrayList(SizeTransition) = .empty,
 /// Whether the sheet has keyframes and an important declaration of a
-/// property they may move, which holds against them.
-has_fixed: bool = false,
+/// property they may move, which holds against them, or a declaration of
+/// `animation-timeline`, so that `weighAnimation` has work.
+weighs_animations: bool = false,
+/// What animations follow in place of the clock, and the timelines that
+/// elements name.
+timelines: css_timelines.Declarations,
 /// Whether a transition moves `color` and not every property, in a sheet
 /// where an element may draw in its color, as `inkedBy` finds.
 moves_ink: bool = false,
@@ -165,6 +172,9 @@ pub const Item = union(enum) {
     /// discretely: `allow-discrete` of `transition-behavior`.
     allows_discrete: bool,
     time: std.Io.Duration,
+    /// The duration of an animation that is as long as its timeline: `auto`
+    /// of `animation-duration`.
+    auto,
     easing: motion.Easing,
     /// An index into `keyframes`, or null for `none` or a name no rule has.
     keyframes: ?u32,
@@ -202,6 +212,9 @@ pub const Key = struct {
     /// The properties that the element draws in its `color`, and that a
     /// transition of the color moves.
     inked: style.Animatable.Set = .empty,
+    /// What the element's animations follow, as
+    /// `css_timelines.Declarations.listOf` reads it, or `none` for the clock.
+    timeline: u32 = none,
     has_more: bool = false,
 
     /// Hashes and compares the winners, and the rest of a key that has more,
@@ -210,7 +223,7 @@ pub const Key = struct {
         pub fn hash(_: Context, key: Key) u64 {
             const winners = std.hash.Wyhash.hash(0, std.mem.asBytes(&key.winners));
             if (!key.has_more) return winners;
-            return std.hash.Wyhash.hash(winners ^ key.fixed.bits.mask ^ @bitReverse(@as(u64, key.inked.bits.mask)), std.mem.asBytes(&key.starting));
+            return std.hash.Wyhash.hash(winners ^ key.fixed.bits.mask ^ @bitReverse(@as(u64, key.inked.bits.mask)) ^ std.hash.int(@as(u64, key.timeline)), std.mem.asBytes(&key.starting));
         }
 
         /// Compares the winners as one vector of their known length, with no
@@ -218,7 +231,7 @@ pub const Key = struct {
         pub fn eql(_: Context, a: Key, b: Key) bool {
             const Lanes = @Vector(longhand_count, u32);
             if (a.has_more != b.has_more or @reduce(.Or, @as(Lanes, a.winners) != @as(Lanes, b.winners))) return false;
-            return !a.has_more or (std.mem.eql(u32, &a.starting, &b.starting) and a.fixed.eql(b.fixed) and a.inked.eql(b.inked));
+            return !a.has_more or (std.mem.eql(u32, &a.starting, &b.starting) and a.fixed.eql(b.fixed) and a.inked.eql(b.inked) and a.timeline == b.timeline);
         }
     };
 };
@@ -388,6 +401,8 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
     const keyframe_rules = try builder.keyframe_rules.toOwnedSlice(gpa);
     errdefer gpa.free(keyframe_rules);
     const reads = builder.reads.items;
+    var timeline_declarations: css_timelines.Declarations = try .init(gpa, rules, reads, builder.runs);
+    errdefer timeline_declarations.deinit(gpa);
     const sizing = try sizingOf(gpa, rules, builder.runs, reads, builder.items.items, size_frames.len != 0);
     return .{
         .keyframes = keyframes,
@@ -407,7 +422,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         .sets_sizes = builder.sets_sizes,
         .asks_element = for (reads) |read| {
             if (read.inherits.count() != 0 or read.needs.count() != 0) break true;
-        } else false,
+        } else timeline_declarations.asksElement(),
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
         .size_frames = size_frames,
@@ -416,9 +431,10 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         .waiting_rules = waiting_rules,
         .gated = gated,
         .moves_ink = movesColorAlone(reads, builder.items.items) and rules.drawsInColor(),
-        .has_fixed = keyframes.len != 0 and for (rules.applications) |application| {
+        .weighs_animations = keyframes.len != 0 and for (rules.applications) |application| {
             if (application.is_important and animatableOf(application.property) != null) break true;
-        } else false,
+        } else timeline_declarations.runs.len != 0,
+        .timelines = timeline_declarations,
     };
 }
 
@@ -439,6 +455,7 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     motions.size_transitions.deinit(gpa);
     gpa.free(motions.waiting_rules);
     motions.waiting.deinit(gpa);
+    motions.timelines.deinit(gpa);
     motions.built.deinit(gpa);
     var before = motions.built_before.valueIterator();
     while (before.next()) |built| built.deinit(gpa);
@@ -489,13 +506,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         key.starting = @splat(none);
         key.has_more = motions.startingWinners(rules, entries, subject, &key.starting);
     }
-    if (motions.has_fixed and winners[@backingInt(Longhand.animation_name)] != none) {
-        key.fixed = fixedBy(rules, entries);
-        if (key.fixed.count() != 0) {
-            if (!key.has_more) key.starting = @splat(none);
-            key.has_more = true;
-        }
-    }
+    if (motions.weighs_animations and winners[@backingInt(Longhand.animation_name)] != none) try motions.weighAnimation(gpa, rules, entries, subject, &key);
     if (motions.moves_ink and winners[@backingInt(Longhand.transition_property)] != none) {
         key.inked = inkedBy(rules, entries, subject);
         if (key.inked.count() != 0) {
@@ -509,6 +520,16 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         found.value_ptr.* = try motions.build(gpa, key);
     }
     return found.value_ptr.*;
+}
+
+/// Adds to `key`, that of the element `subject` which has an animation, the
+/// properties that hold against it and what it follows.
+noinline fn weighAnimation(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, key: *Key) Allocator.Error!void {
+    key.fixed = fixedBy(rules, entries);
+    key.timeline = try motions.timelines.timelineOf(gpa, rules, entries, subject);
+    if (key.fixed.count() == 0 and key.timeline == none) return;
+    if (!key.has_more) key.starting = @splat(none);
+    key.has_more = true;
 }
 
 /// Puts in the place of each of `winners` that waits for the element
@@ -997,7 +1018,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
     const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
     if (has_animation) {
         const names = motions.listOf(winners, .animation_name, &.{.{ .keyframes = null }});
-        const durations = motions.listOf(winners, .animation_duration, &.{.{ .time = .zero }});
+        const durations = motions.listOf(winners, .animation_duration, &.{.auto});
         const easings = motions.listOf(winners, .animation_timing_function, &.{.{ .easing = .ease }});
         const delays = motions.listOf(winners, .animation_delay, &.{.{ .time = .zero }});
         const counts = motions.listOf(winners, .animation_iteration_count, &.{.{ .count = 1 }});
@@ -1007,16 +1028,18 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         const compositions = motions.listOf(winners, .animation_composition, &.{.{ .composition = .replace }});
         var first: ?*style.Animation = null;
         var last: ?*style.Animation = null;
+        const followed: []const css_timelines.Item = if (key.timeline == none) &.{.{ .timeline = null }} else motions.timelines.listOf(key.timeline);
         var custom_animations: std.ArrayList(CustomAnimation) = .empty;
         for (names, 0..) |name, i| {
             // `none`, or a name that no `@keyframes` rule has, animates
             // nothing and keeps its place in the lists.
             const index = motions.appliedKeyframes(name.keyframes orelse continue) orelse continue;
             const item = try arena.create(style.Animation);
-            const duration = durations[i % durations.len].time;
+            const duration = durationOf(durations[i % durations.len]);
+            const timeline = followed[i % followed.len].timeline;
             const run = motions.custom_runs[index];
             const size_run = motions.size_runs[index];
-            if (run.len() != 0 or size_run.len() != 0) try custom_animations.append(arena, .{
+            if (timeline == null and (run.len() != 0 or size_run.len() != 0)) try custom_animations.append(arena, .{
                 .place = @intCast(i),
                 .name = motions.keyframes[index].name,
                 .frames = try timedFrames(CustomFrame, arena, motions.custom_frames[run.start..run.end], duration),
@@ -1041,6 +1064,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 .fill = fills[i % fills.len].fill,
                 .play_state = states[i % states.len].play_state,
                 .composition = compositions[i % compositions.len].composition,
+                .timeline = if (timeline) |found| try attach(arena, found, durations[i % durations.len]) else null,
             };
             if (motions.waiting_rules.len != 0 and motions.waiting_rules[index] != none) try motions.waiting.put(gpa, item, .{ .rule = motions.waiting_rules[index], .fixed = key.fixed });
             if (last) |previous| previous.next = item else first = item;
@@ -1050,6 +1074,18 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         built.custom_animations = custom_animations.items;
     }
     return built;
+}
+
+/// The duration that an item of `animation-duration` is on the clock.
+fn durationOf(item: Item) std.Io.Duration {
+    return if (item == .auto) .zero else item.time;
+}
+
+/// How an animation whose duration is the item `duration` follows `timeline`.
+fn attach(arena: Allocator, timeline: Timeline, duration: Item) Allocator.Error!*const Attachment {
+    const attachment = try arena.create(Attachment);
+    attachment.* = .{ .timeline = timeline, .is_duration_auto = duration == .auto };
+    return attachment;
 }
 
 /// A rule that applies to a pseudo-element of a view transition, with the
@@ -1120,7 +1156,7 @@ pub fn pseudoAnimations(motions: ?*const Motions, arena: Allocator, winners: Win
         // `none`, or a name that no `@keyframes` rule has, animates nothing and
         // keeps its place in the lists.
         const keyframes: *const style.Keyframes = if (is_named) &motions.?.keyframes[motions.?.appliedKeyframes(names[i].keyframes orelse continue) orelse continue] else agent.?;
-        const duration = durations[i % durations.len].time;
+        const duration = durationOf(durations[i % durations.len]);
         const item = try arena.create(style.Animation);
         item.* = .{
             .keyframes = try timedKeyframes(arena, keyframes, duration),
@@ -2163,7 +2199,8 @@ const Builder = struct {
     fn initialOf(longhand: Longhand) Item {
         return switch (longhand) {
             .transition_property => .{ .properties = .full },
-            .transition_duration, .transition_delay, .animation_duration, .animation_delay => .{ .time = .zero },
+            .transition_duration, .transition_delay, .animation_delay => .{ .time = .zero },
+            .animation_duration => .auto,
             .transition_timing_function, .animation_timing_function => .{ .easing = .ease },
             .transition_behavior => .{ .allows_discrete = false },
             .animation_name => .{ .keyframes = null },
@@ -2201,7 +2238,8 @@ const Builder = struct {
                 const part = cursor.next() orelse return false;
                 const item: Item = switch (longhand) {
                     .transition_property => unreachable,
-                    .transition_duration, .animation_duration => .{ .time = timeOf(cursor, part, values.Accepts.time.nonNegative()) orelse return false },
+                    .transition_duration => .{ .time = timeOf(cursor, part, values.Accepts.time.nonNegative()) orelse return false },
+                    .animation_duration => if (cursor.isIdent(part, "auto")) .auto else .{ .time = timeOf(cursor, part, values.Accepts.time.nonNegative()) orelse return false },
                     .transition_delay, .animation_delay => .{ .time = timeOf(cursor, part, .time) orelse return false },
                     .transition_timing_function, .animation_timing_function => .{ .easing = (try easingOf(b.gpa, b.points, cursor, part)) orelse return false },
                     .transition_behavior => .{ .allows_discrete = keywordOf(bool, cursor, part, &behavior_names) orelse return false },
@@ -2348,6 +2386,8 @@ const Builder = struct {
                     if (item[1] == null) item[1] = .{ .time = found } else if (item[3] == null) item[3] = .{ .time = found } else return false;
                 } else if (easing) |found| {
                     item[2] = .{ .easing = found };
+                } else if (item[1] == null and cursor.isIdent(part, "auto")) {
+                    item[1] = .auto;
                 } else if (count) |found| {
                     item[4] = .{ .count = found };
                 } else if (item[5] == null and keywordOf(motion.css.Direction, cursor, part, &direction_names) != null) {

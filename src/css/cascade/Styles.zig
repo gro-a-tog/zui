@@ -41,6 +41,7 @@ const zooming = @import("zoom.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
+const timelines = @import("../../animation/timelines.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const scene = @import("../../scene.zig");
@@ -839,6 +840,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         if (styles.makesBoxes()) runAll(core, Core.root);
         styles.restoreAll(core);
         text_shadows.forgetAll(core);
+        timelines.forgetNamed(core);
         styles.destroy(gpa);
         core.styles = null;
         core.component_looks.clear(gpa);
@@ -911,6 +913,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     // The custom properties and contextual values point into the sheet, and
     // so do the texts' shadows.
     text_shadows.forgetAll(core);
+    timelines.forgetNamed(core);
     styles.customs.reset(gpa);
     styles.resolver.reset(gpa);
     for (styles.views.items) |*view| {
@@ -1987,6 +1990,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // that rank, as no element inherits a declaration's importance.
     const marks_mode = features.contains(.important_wrap_mode);
     const hyphenates = features.contains(.hyphenation);
+    const names_timelines = features.contains(.timelines);
     // The language of the texts, from the `lang` of their elements.
     const reads_languages = extended and tape.hasLanguage();
     const groups = core.restyles.groups.items;
@@ -2138,6 +2142,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
             if (writes_scrollbars) try scrollbar.noteStyled(core, row, node, computed.rare(.scrollbars).scrollbar_color);
             if (writes_scrolling) try scroll.noteStyled(core, row, node, if (computed.hasRare(.scrolling)) computed.rare(.scrolling) else null);
+            if (names_timelines) try timelines.noteNamed(core, row, node, try styles.motions.timelines.definitionsOf(gpa, &styles.rules, if (is_styled) shared.applicable.items else &.{}, &subject));
             // A record the sheet's direction added for this element goes
             // where the next one was to be read.
             next_record += tape.inherited.items.len - directions;
@@ -3138,6 +3143,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     const has_new_shadows = text_shadows.isWriting(&styles.rules) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
     if (styles.rules.sets.contains(.scrollbar_color)) try scrollbar.noteStyled(core, row, node, styled.computed.rare(.scrollbars).scrollbar_color);
     if (styles.rules.features.contains(.scrolling)) try scroll.noteStyled(core, row, node, if (styled.computed.hasRare(.scrolling)) styled.computed.rare(.scrolling) else null);
+    if (styles.rules.features.contains(.timelines)) try timelines.noteNamed(core, row, node, try styles.motions.timelines.definitionsOf(gpa, &styles.rules, applicable, &subject));
     // The whole restyle finds them as it left them, so the view is marked
     // here.
     if (has_new_shadows and hasViewInside(core, element)) {

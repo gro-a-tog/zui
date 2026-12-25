@@ -34,6 +34,7 @@ const color_scheme = @import("../color_scheme.zig");
 const hyphenation = @import("../hyphenation.zig");
 const css_color = @import("../color.zig");
 const logical = @import("../logical.zig");
+const timelines = @import("../timelines.zig");
 const css_values = @import("../values.zig");
 const user_select = @import("../../selection/user_select.zig");
 const Token = tokenizer.Token;
@@ -1030,12 +1031,14 @@ fn errorOf(sheet: *const Sheet, skipped: Skipped) ?Diagnostics.Error {
 /// Whether another part of zui reads `property` from the sheet itself,
 /// though the cascade maps no field from it: the transitions and
 /// animations that `Motions` reads, the content and quotes that
-/// `Generated` reads, and the counters and markers that `Counters` reads.
+/// `Generated` reads, the counters and markers that `Counters` reads, and
+/// the timelines that `css/timelines.zig` reads.
 fn isReadElsewhere(property: properties.Name) bool {
     const name = property.text() orelse return false;
     for ([_][]const u8{ "transition", "animation", "counter-", "list-style" }) |prefix| {
         if (std.mem.startsWith(u8, name, prefix)) return true;
     }
+    if (timelines.isRead(property)) return true;
     return std.mem.eql(u8, name, "content") or std.mem.eql(u8, name, "quotes");
 }
 
@@ -1108,6 +1111,9 @@ pub const Feature = enum {
     /// `Motions.movesFontSize` says. `Styles` adds it, since `Motions` reads
     /// the rules.
     font_sizes,
+    /// A rule gives its elements' timelines names, which the window keeps for
+    /// an animation to follow.
+    timelines,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1139,6 +1145,9 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .font_sizes => false,
+        .timelines => for (rules.sheet.declarations) |declaration| {
+            if (timelines.isNaming(declaration.property)) break true;
+        } else false,
     });
     return features;
 }
@@ -3215,8 +3224,8 @@ const SupportsDecider = struct {
         }
         const declared: Sheet.Declaration = .{ .property = property, .name = name, .value = value, .important = false };
         if (containerOf(sheet, declared)) |plan| return plan == .container;
-        if (properties.mapping(property) == null) return false;
         const tokens = sheet.tokens[value.start..value.end];
+        if (properties.mapping(property) == null) return timelines.isSupported(property, .{ .tokens = tokens, .source = sheet.source });
         if (tokens.len == 1 and tokens[0].tag == .ident and Style.Value.keyword(tokens[0].loc.slice(sheet.source)) != null) return true;
         // Only an element decides what a `var()` stands for.
         if (css_values.hasVar(tokens, sheet.source)) return decider.parses(raw, sheet.rangeText(value));
