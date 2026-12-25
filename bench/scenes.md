@@ -252,6 +252,35 @@ gpui has no style sheets and no transitions, so the scene has no gpui side,
 and `run.sh` does not run it. `zig-out/bin/zui-bench sizes <width|font>
 <frames> <warmup>` runs it, and `zig build bench-check` counts each variant.
 
+## The hovers scene
+
+A page of 200 elements that a sheet gives a transition, all of them at rest,
+and the pointer that goes back and forth between two elements. The window is
+800 by 1300 and works out what each frame changed.
+
+| Element | Count | What it is |
+|---|---|---|
+| Page | 1 | A column that fills the window, with a gap of 4 and padding of 8. |
+| Note | 2 | A box 32 high whose background a `:hover` rule sets, with no transition. |
+| Mark | 1 in each note | A box of 16 by 16 that shows while the pointer is over its note, by its `opacity`. |
+| Row | 40 | A row with a transition of its background, which nothing changes. Each is a view. |
+| Button | 4 in each row | A box of 96 by 20 with a transition of its background and its opacity, which a `:hover` rule sets. |
+
+| Variant | What a sample is | What it shows |
+|---|---|---|
+| `rest` | The pointer moves from one note to the other, and its frame. | What the restyles of a hover cost beside elements that could move and do not. |
+| `fade` | The pointer moves from a button to the one in the next row, its frame, and the 10 frames of a sixtieth of a second each in which both fade over 150 ms. | What a hover costs that starts two transitions, to the last frame of them. |
+
+No body and no layout runs. The scene checks that nothing moves at the end of
+a sample and that the element under the pointer alone has the color of its
+`:hover` rule.
+
+gpui has no transitions that a change of state starts, so the scene has no
+gpui side, and `run.sh` does not run it. zui's side is
+`bench/zui/hovers.zig`. `zig-out/bin/zui-bench hovers <rest|fade> <frames>
+<warmup>` runs it, where a frame is one sample, and `zig build bench-check`
+counts each variant.
+
 ## The gradients scene
 
 A hundred dots whose backgrounds are gradients sized by a radius that moves
@@ -444,9 +473,9 @@ counts zui's as `blocks resize`.
 
 A page of another scene in a window that works out what each frame changed,
 which is the damage a renderer draws. The windows of the other scenes work
-out no damage, and those of every renderer do, so only this scene counts
-what it costs a frame: comparing what a view painted with what it was drawn
-with, and knowing how far its texts draw.
+out no damage, and those of every renderer do, so only this scene and the
+messages scene count what it costs a frame: comparing what a view painted
+with what it was drawn with, and knowing how far its texts draw.
 
 The view's body runs again at every frame. The window is 800 by 1200.
 
@@ -464,3 +493,24 @@ has no gpui side, and `run.sh` does not run it. After each frame zui's side,
 `bench/zui/damage.zig`, checks that the damage is what the table says, and
 prints `damage_matches`. `zig-out/bin/zui-bench damage <rows|paragraph>
 <frames> <warmup>` runs it, and `zig build bench-check` counts each variant.
+
+## The messages scene
+
+A list of 12 messages on a surface with a `backdrop-filter`, in a window of
+800 by 1300 that works out what each frame changed. Each message is a view
+with a paragraph of 60 words, the paragraph scene's words cut short, and a
+bar of 6 tools on its corner. The sheet hides the bar and shows it, and
+colors the message, by `:hover`. Each tool holds an icon and has a
+`perspective()` transform, so that it is a plane of its own.
+
+Every frame moves the pointer from one of two messages next to each other to
+the other. It restyles both, paints both again with their paragraphs, and
+runs no body and no layout. The window holds an effect group, the surface's,
+and 72 planes, none with a group in it.
+
+gpui keeps no damage, as the damage scene says, so the scene has no gpui
+side, and `run.sh` does not run it. zui's side, `bench/zui/messages.zig`,
+checks that each frame damages both messages and that the last shows one
+bar, at the message under the pointer, and prints `frames_match`.
+`zig-out/bin/zui-bench messages <frames> <warmup>` runs it, and `zig build
+bench-check` counts it as `messages hover`.

@@ -258,7 +258,7 @@ fn holdsLength(comptime T: type) bool {
         geometry.Edges, geometry.Corners, geometry.Point, style.Distance, style.Offset.Point, grid.TrackPart, space.Mat4 => true,
         style.Length, style.Sizing, style.Basis, grid.Breadth, grid.Length => true,
         style.text_decoration.Thickness, style.text_decoration.Offset, style.text_spacing.TabSize => true,
-        style.BorderSpacing, style.Filter, style.Transforms, grid.Length.Mixed => true,
+        style.BorderSpacing, style.Filter, style.Transforms, grid.Length.Mixed, *const style.Calculation => true,
         // A slice counts the pixels of its image.
         style.Gradient, classes.Slice => false,
         else => switch (@typeInfo(T)) {
@@ -306,6 +306,7 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
     var scaled = value;
     switch (T) {
         style.Distance, grid.Length.Mixed => scaled.px *= factor,
+        *const style.Calculation => scaled = (try scaleCalculation(arena, value, factor)).?,
         Style.Size => {
             scaled.sizing = try scale(style.Sizing, arena, value.sizing, factor);
             scaled.offset *= factor;
@@ -315,6 +316,20 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             scaled.length = try scale(@TypeOf(value.length), arena, value.length, factor);
             scaled.offset *= factor;
             scaled.calculation = try scaleCalculation(arena, value.calculation, factor);
+        },
+        // The pixels of a picture grow too, so fewer of them make a length.
+        []const style.paint.Image => {
+            const held = try arena.alloc(style.paint.Image, value.len);
+            for (held, value) |*to, from| to.* = switch (from) {
+                .url, .picture => .{ .set = try arena.dupe(style.paint.SetOption, &.{.{ .image = from, .resolution = 1 / factor }}) },
+                .set => |options| set: {
+                    const zoomed = try arena.dupe(style.paint.SetOption, options);
+                    for (zoomed) |*option| option.* = .{ .image = try scale(style.paint.Image, arena, option.image, factor), .resolution = option.resolution / factor };
+                    break :set .{ .set = zoomed };
+                },
+                else => try scale(style.paint.Image, arena, from, factor),
+            };
+            scaled = held;
         },
         // The numbers along a conic gradient are degrees.
         style.Conic => scaled.center = try scale(@TypeOf(value.center), arena, value.center, factor),
@@ -332,6 +347,10 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
         },
         style.text_spacing.TabSize => if (value.is_length) {
             scaled.amount *= factor;
+        },
+        style.TransformFunction => switch (scaled) {
+            .perspective => |*inverse| inverse.* /= factor,
+            inline else => |*held| held.* = try scale(@TypeOf(held.*), arena, held.*, factor),
         },
         // A translation grows with the lengths it moves, and what a
         // perspective divides by them shrinks.

@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const c = @import("text_c");
+const harfbuzz = @import("harfbuzz.zig");
 
 /// One FreeType instance. Close every face opened from it before it.
 pub const Library = struct {
@@ -206,21 +207,17 @@ pub const Face = struct {
 
     pub const VariationError = error{ OutOfMemory, AxisNotFound };
 
-    /// One setting of a variable font's axis, such as `wght` at 600.
-    pub const Variation = struct {
-        tag: [4]u8,
-        value: f32,
-    };
-
     /// Moves a variable font along the axis the font names `tag`, such as
-    /// `wght`. Every other axis goes to its default.
+    /// `wght`. Every other axis stays where it is.
     pub fn setVariation(face: Face, tag: [4]u8, value: f32) VariationError!void {
-        return face.setVariations(&.{.{ .tag = tag, .value = value }});
+        return face.setVariations(&.{.of(tag, value)});
     }
 
-    /// Moves a variable font along each axis `variations` names, and every
-    /// other axis to its default. Fails when the font has none of them.
-    pub fn setVariations(face: Face, variations: []const Variation) VariationError!void {
+    /// Moves a variable font along each axis `variations` names, to the
+    /// nearest value the axis has. Every other axis stays where it is, and the
+    /// last of two settings of one axis wins. Fails when the font has none of
+    /// the axes.
+    pub fn setVariations(face: Face, variations: []const harfbuzz.Font.Variation) VariationError!void {
         var handle: [*c]c.FT_MM_Var = null;
         switch (c.FT_Get_MM_Var(face.handle, &handle)) {
             c.FT_Err_Ok => {},
@@ -232,22 +229,23 @@ pub const Face = struct {
         const slot: *c.struct_FT_GlyphSlotRec_ = face.handle.glyph;
         defer _ = c.FT_Done_MM_Var(slot.library, axes);
 
-        // FreeType takes the axes in the font's order, as far as the last
-        // one that leaves its default.
-        var coordinates: [16]c.FT_Fixed = undefined;
+        // FreeType takes the axes in the font's order.
+        var coordinates: [32]c.FT_Fixed = undefined;
         const count = @min(axes.num_axis, coordinates.len);
-        var used: usize = 0;
-        for (axes.axis[0..count], coordinates[0..count], 0..) |axis, *coordinate, index| {
-            coordinate.* = axis.def;
+        if (c.FT_Get_Var_Design_Coordinates(face.handle, @intCast(count), &coordinates) != c.FT_Err_Ok) return error.AxisNotFound;
+        var is_found = false;
+        for (axes.axis[0..count], coordinates[0..count]) |axis, *coordinate| {
             for (variations) |variation| {
-                if (axis.tag != std.mem.readInt(u32, &variation.tag, .big)) continue;
+                if (axis.tag != variation.tag) continue;
                 // Sixteen bits of fraction.
-                coordinate.* = @round(variation.value * 65536);
-                used = index + 1;
+                const low = @as(f32, @floatFromInt(axis.minimum)) / 65536;
+                const high = @as(f32, @floatFromInt(axis.maximum)) / 65536;
+                coordinate.* = @round(std.math.clamp(variation.value, low, high) * 65536);
+                is_found = true;
             }
         }
-        if (used == 0) return error.AxisNotFound;
-        return switch (c.FT_Set_Var_Design_Coordinates(face.handle, @intCast(used), &coordinates)) {
+        if (!is_found) return error.AxisNotFound;
+        return switch (c.FT_Set_Var_Design_Coordinates(face.handle, @intCast(count), &coordinates)) {
             c.FT_Err_Ok => {},
             c.FT_Err_Out_Of_Memory => error.OutOfMemory,
             else => error.AxisNotFound,

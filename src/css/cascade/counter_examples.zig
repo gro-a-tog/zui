@@ -101,6 +101,32 @@ test "a list item counts list-item and its marker shows the count in its list-st
     try testing.expectEqual(.@"inline", styleAt(core, Core.root, inside).display);
 }
 
+test "a bullet is the same shape in a view that transforms an element, and inside the element" {
+    const items: []const Element = &.{ item("b1", &.{"li"}), item("b2", &.{ "li", "circle" }) };
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = examples.classes(&.{"list"}) }, .children = items },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "moved" }) }, .children = items },
+    } };
+    // The second sheet positions the items, whose view then paints the steps
+    // of its positions.
+    for ([_][:0]const u8{ "", ".li { position: relative }" }) |more| {
+        var counts: [2]usize = undefined;
+        for (&counts, [_][]const u8{ "none", "translate(30px, 0)" }) |*count, transform| {
+            const sheet = try testing.allocator.printSentinel(".list {{ margin-left: 30px }} .li {{ display: list-item; list-style-type: disc }} .circle {{ list-style-type: circle }} .moved {{ transform: {s} }} {s}", .{ transform, more }, 0);
+            defer testing.allocator.free(sheet);
+            var window = try examples.open(&root, sheet);
+            defer window.deinit();
+            count.* = 0;
+            for (window.core.scene.segments.items) |segment| {
+                for (segment.records.items) |record| {
+                    if (record.kind == .quad and record.rect.w > 0 and record.rect.w == record.rect.h) count.* += 1;
+                }
+            }
+        }
+        try testing.expectEqual([2]usize{ 4, 4 }, counts);
+    }
+}
+
 test "an element that is no list item has no marker box, and one whose display is list-item lays out as a block" {
     const root: Element = .{ .children = &.{
         item("item", &.{"li"}),

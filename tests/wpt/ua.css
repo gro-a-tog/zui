@@ -38,6 +38,7 @@ noframes, param, rp, script, style, template, title {
 slot { display: contents; }
 [hidden] { display: none; }
 embed[hidden] { display: inline; height: 0; width: 0; }
+audio { display: none !important; }
 
 /* 15.3.2 The page */
 html, body { display: block; }
@@ -212,6 +213,9 @@ details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 /* 15.3.3: center aligns its content */
 center { text-align: center; }
 
+/* 15.4.1 Embedded content */
+video { object-fit: contain; }
+
 /* The parts of an inline box that a block breaks (CSS 2.2 section 9.2.1.1),
    each with both edges under box-decoration-break: clone */
 [zui-wpt-part=later] { text-indent: 0; }
@@ -225,9 +229,15 @@ center { text-align: center; }
   border-inline-start-width: 0 !important;
   padding-inline-start: 0 !important;
 }
-[zui-wpt-part=start]::after, [zui-wpt-part=middle]::after, [zui-wpt-part=blocks]::after,
-[zui-wpt-part=end]::before, [zui-wpt-part=middle]::before, [zui-wpt-part=blocks]::before {
+[zui-wpt-part=start]::after, [zui-wpt-part=middle]::after,
+[zui-wpt-part=blocks]::after, [zui-wpt-part=contents]::after,
+[zui-wpt-part=end]::before, [zui-wpt-part=middle]::before,
+[zui-wpt-part=blocks]::before, [zui-wpt-part=contents]::before {
   content: none !important;
 }
+
+/* A block whose parent box is an inline box, to which justify-items does not
+   apply, takes none from the block around it (css-align-3 section 6.1) */
+[zui-wpt-part=blocks] > * { justify-self: normal; }
 
 }
