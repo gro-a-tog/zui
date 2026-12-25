@@ -156,6 +156,13 @@ pub const Outline = struct {
     /// How far outside the border box the line starts, in logical pixels.
     /// A negative offset draws it inside.
     offset: f32 = 0,
+
+    /// How far outside a border box of `extent` along one axis the line ends,
+    /// which leaves its outer edges at least twice its width apart, as
+    /// css-ui-4 §outline-offset asks.
+    pub fn reach(outline: Outline, extent: f32) f32 {
+        return @max(outline.offset, -extent / 2) + outline.width;
+    }
 };
 
 /// A length that may be a share of something else, as CSS's

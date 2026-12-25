@@ -141,6 +141,8 @@ test "shadows, an outline and a clip follow the corners" {
     try expectPixels(".box { box-shadow: 0 0 0 4px red; border-radius: 10px; corner-shape: notch }", &.{ .{ 20, -2, red }, .{ 20, 2, white }, .{ 7, 7, red }, .{ 4, 4, white } });
     try expectPixels(".box { box-shadow: inset 0 0 0 4px red; border-radius: 10px; corner-shape: notch }", &.{ .{ 20, 2, red }, .{ 20, 6, white }, .{ 12, 12, red }, .{ 9, 9, white } });
     try expectPixels(".box { outline: 2px solid red; border-radius: 10px; corner-shape: notch }", &.{ .{ 20, -1, red }, .{ 9, 9, red }, .{ 5, 5, white }, .{ 20, 1, white } });
+    // An offset past the middle leaves twice the width of the line.
+    try expectPixels(".box { outline: 4px solid red; outline-offset: -90px; border-radius: 4px; corner-shape: bevel }", &.{ .{ 16, 16, red }, .{ 23, 23, red }, .{ 15, 20, white }, .{ 24, 20, white }, .{ 20, 15, white } });
     const clipped = ".box { overflow: hidden; border-radius: 10px; corner-shape: notch } .child { background: blue }";
     try expectPixels(clipped, &.{ .{ 9, 9, white }, .{ 10, 9, blue }, .{ 20, 20, blue } });
 }

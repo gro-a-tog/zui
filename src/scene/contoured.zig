@@ -520,7 +520,9 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     if (effect.outline) |outline| if (outline.width > 0 and !outline.style.isNone() and outline.color.a != 0) {
         // css-ui-4 §outline-props: the outline follows the border's edge,
         // out by its offset.
-        _ = try painter.border(.all(-outline.offset - outline.width), .all(outline.width), .{ .border_styles = .all(outline.style), .images = effect.images }, outline.color);
+        const across = -outline.reach(painter.corners.rect.w);
+        const down = -outline.reach(painter.corners.rect.h);
+        _ = try painter.border(.{ .top = down, .right = across, .bottom = down, .left = across }, .all(outline.width), .{ .border_styles = .all(outline.style), .images = effect.images }, outline.color);
     };
     painted.drawn = painter.drawn;
     return painted;
