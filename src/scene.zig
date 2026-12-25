@@ -2608,6 +2608,7 @@ noinline fn paintBorders(gpa: Allocator, tape: *const Tape, segment: *Segment, n
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + borders.len);
     var drawn: ?Rect = null;
     for (borders) |border| {
+        if (!css_fragments.isShown(tape, border.rect)) continue;
         segment.records.appendAssumeCapacity(collapsedBorder(border).faded(alpha));
         drawn = if (drawn) |inside| hull(inside, border.rect) else border.rect;
     }

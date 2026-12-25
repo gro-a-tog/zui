@@ -1167,3 +1167,80 @@ test "a cell whose borders collapse shows its background and its hover look in e
         try driver.act(&.{.{ .pointer_move = .{ .x = 150, .y = 20 } }});
     }
 }
+
+/// A table of two cells, one under the other, whose borders collapse, in the
+/// columns of `Broken`, where a header 12 tall may stand again in each.
+const CollapsedRows = struct {
+    pub const Props = struct { first: f32, second: f32, has_header: bool = false };
+
+    pub fn render(_: *CollapsedRows, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 }, .border_collapse = .collapse });
+        defer ui.close(table);
+        if (props.has_header) {
+            const header = ui.open(.{ .display = .table_header_group, .lengths = &.{ .columns = .{ .break_inside = .avoid } } });
+            defer ui.close(header);
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = 12 }, .border = .{ .color = at_rest, .widths = .all(4) } }));
+        }
+        for ([_]f32{ props.first, props.second }) |height| {
+            const row = ui.open(.{ .display = .table_row });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = height }, .border = .{ .color = black, .widths = .all(4) } }));
+        }
+    }
+};
+
+fn expectColored(props: CollapsedRows.Props, color: geometry.Color, expected: []const Rect) !void {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(CollapsedRows, props, .{ .size = .{ .w = 300, .h = 200 } });
+    const records = try driver.window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var shown: std.ArrayList(Rect) = .empty;
+    defer shown.deinit(testing.allocator);
+    // The rule between the columns stands in the gap.
+    for (records) |record| if (std.meta.eql(record.color, color) and record.rect.x != 99) try shown.append(testing.allocator, record.rect);
+    try testing.expectEqualSlices(Rect, expected, shown.items);
+}
+
+test "the collapsed borders of a table go on in each column that it stands in, css-tables-3 §fragmentation" {
+    // A column breaks the second row.
+    try expectColored(.{ .first = 40, .second = 40 }, black, &.{
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 40, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 20, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 44 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 44 },
+        .{ .x = 0, .y = 40, .w = 4, .h = 20 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 24 },
+        .{ .x = 86, .y = 40, .w = 4, .h = 20 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 24 },
+    });
+    // A column ends between the rows and takes half of the border there.
+    try expectColored(.{ .first = 58, .second = 40 }, black, &.{
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 58, .w = 90, .h = 2 },
+        .{ .x = 110, .y = 0, .w = 90, .h = 2 },
+        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 60 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 60 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
+    });
+}
+
+test "the borders around a header that stands again stand again with it, css-tables-3 §repeated-headers" {
+    try expectColored(.{ .first = 60, .second = 10, .has_header = true }, at_rest, &.{
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 12, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 16 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 16 },
+        .{ .x = 110, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 12, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 16 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 16 },
+    });
+}

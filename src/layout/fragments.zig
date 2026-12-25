@@ -293,6 +293,97 @@ pub fn placeOf(tape: *const Tape, n: u32) Place {
     return places[at];
 }
 
+/// The columns that break element `node`, for what paint places by lines
+/// through the whole of it, as the collapsed borders of a table.
+pub const Breaks = struct {
+    columns: *const css_columns.Scratch,
+    rects: []const Rect,
+    flow: u32,
+    first: u32,
+    last: u32,
+    /// How far down a relative position moved the element after the cut.
+    moved: f32,
+    scale: f32,
+
+    /// Null for an element that no column breaks.
+    pub fn of(tape: *const Tape, node: u32, scale: f32) ?Breaks {
+        const columns = tape.columnScratch() orelse return null;
+        const fragments = columns.cut.fragmentsOf(node);
+        if (fragments.len == 0) return null;
+        const place = columns.cut.places.items[node];
+        const by = columns.all()[place.flow].columns.items[place.first].by;
+        return .{
+            .columns = columns,
+            .rects = tape.nodes.items(.rect),
+            .flow = place.flow,
+            .first = place.first,
+            .last = place.last,
+            .moved = fragments[0].rect.y - snapped(place.top + by.y, scale),
+            .scale = scale,
+        };
+    }
+
+    /// Where element `n` stands in the flow, which is one tall column.
+    pub fn rectInFlow(breaks: *const Breaks, n: u32) Rect {
+        const place = breaks.columns.cut.places.items[n];
+        const fragments = breaks.columns.cut.fragmentsOf(n);
+        const rect = if (fragments.len != 0) fragments[0].rect else breaks.rects[n];
+        if (!place.isSet() or place.flow != breaks.flow) return rect;
+        return .{ .x = rect.x - breaks.all()[place.first].by.x, .y = place.top, .w = rect.w, .h = place.bottom - place.top };
+    }
+
+    /// Whether a column ends between what ends at `end` and what starts at
+    /// `start` under it.
+    pub fn areApart(breaks: *const Breaks, end: f32, start: f32) bool {
+        for (breaks.all()[breaks.first + 1 .. breaks.last + 1]) |column| {
+            if (column.start >= end - tolerance and column.start <= start + tolerance) return true;
+        }
+        return false;
+    }
+
+    /// The parts of `rect`, which is in the flow, in the columns. With
+    /// `inside`, none covers what the boxes around that element take at the top
+    /// and the bottom of each column.
+    pub fn parts(breaks: *const Breaks, rect: Rect, inside: ?u32) Parts {
+        return .{ .breaks = breaks, .rect = rect, .place = if (inside) |n| breaks.columns.cut.places.items[n] else .{}, .k = breaks.first };
+    }
+
+    pub const Parts = struct {
+        breaks: *const Breaks,
+        rect: Rect,
+        place: Place,
+        k: u32,
+
+        pub fn next(it: *Parts) ?Rect {
+            const breaks = it.breaks;
+            const rect = it.rect;
+            while (it.k <= breaks.last) {
+                const k = it.k;
+                it.k += 1;
+                const column = breaks.all()[k];
+                const over = if (k <= it.place.until) it.place.over else 0;
+                const under = if (k < it.place.until) it.place.under else 0;
+                const top = if (k == breaks.first) rect.y else @max(rect.y, column.start + over);
+                const bottom = if (k == breaks.last) rect.y + rect.h else @min(rect.y + rect.h, column.start + column.height - under);
+                if (bottom - top <= tolerance) continue;
+                const x = snapped(rect.x + column.by.x, breaks.scale);
+                const y = snapped(top + column.by.y, breaks.scale);
+                return .{
+                    .x = x,
+                    .y = y + breaks.moved,
+                    .w = snapped(rect.x + rect.w + column.by.x, breaks.scale) - x,
+                    .h = snapped(bottom + column.by.y, breaks.scale) - y,
+                };
+            }
+            return null;
+        }
+    };
+
+    fn all(breaks: *const Breaks) []const Column {
+        return breaks.columns.all()[breaks.flow].columns.items;
+    }
+};
+
 fn orderFragment(n: u32, fragment: Fragment) std.math.Order {
     return std.math.order(n, fragment.node);
 }
@@ -2244,8 +2335,9 @@ const Walk = struct {
     }
 
     /// What the header and the footer of table `n` take of each column that it
-    /// goes through from `k` on, with the space between each and the rows: 0
-    /// for one that is not repeated.
+    /// goes through from `k` on, with the space between each and the rows, and
+    /// the outer half of its border where borders collapse: 0 for one that is
+    /// not repeated.
     fn headsOf(walk: *const Walk, n: u32, k: u32) [2]f32 {
         const room = walk.container().columns.items[k].room;
         var heads: [2]?u32 = .{ null, null };
@@ -2264,10 +2356,11 @@ const Walk = struct {
                 },
             }
         }
-        if (top > bottom) return .{ 0, 0 };
+        if (top > bottom or (heads[0] == null and heads[1] == null)) return .{ 0, 0 };
+        const outer: geometry.Edges = if (TableValues.of(walk.tape, n).collapse == .collapse) walk.layouts[n].padding else .{};
         return .{
-            if (heads[0]) |head| top - walk.rects[head].y else 0,
-            if (heads[1]) |foot| walk.rects[foot].y + walk.rects[foot].h - bottom else 0,
+            if (heads[0]) |head| top - walk.rects[head].y + outer.top else 0,
+            if (heads[1]) |foot| walk.rects[foot].y + walk.rects[foot].h - bottom + outer.bottom else 0,
         };
     }
 
@@ -3890,7 +3983,7 @@ noinline fn repeatHeads(tape: *Tape) Allocator.Error!void {
         }
         const range = rows orelse continue;
         const is_header = record.display == .table_header_group;
-        const spacing = rowSpacing(tape, table);
+        const spacing = TableValues.of(tape, table).rowSpacing();
         for (if (is_header) own.first + 1 else range[0]..if (is_header) range[1] + 1 else @min(range[1] + 1, own.first)) |k| {
             const column = &columns[k];
             const top = if (is_header) column.start + room[0] - height - spacing else @min(column.start + column.heightFor(n, ends) - room[1], column.stop) + spacing;
@@ -3900,25 +3993,35 @@ noinline fn repeatHeads(tape: *Tape) Allocator.Error!void {
     }
 }
 
-/// The space between the rows of table `n`, which takes what it does not
-/// declare from the elements around it (css-tables-3 §3.4).
-fn rowSpacing(tape: *const Tape, n: u32) f32 {
-    const parents = tape.nodes.items(.parent);
-    const records = tape.layout_scratch.?.columns.?.records.items;
-    var collapse: ?style.BorderCollapse = null;
-    var spacing: ?style.BorderSpacing = null;
-    var at = n;
-    while (true) : (at = parents[at]) {
-        if (records[at] != none) {
-            const record = &tape.rare_layouts.items[records[at]];
-            if (collapse == null and record.table.has_border_collapse) collapse = record.table.border_collapse;
-            if (spacing == null and record.table.has_border_spacing) spacing = record.border_spacing;
+/// How the borders of a table lie, which takes what it does not declare from
+/// the elements around it (css-tables-3 §3.4).
+const TableValues = struct {
+    collapse: style.BorderCollapse = .separate,
+    spacing: style.BorderSpacing = .{},
+
+    /// Those of table `n`.
+    fn of(tape: *const Tape, n: u32) TableValues {
+        const parents = tape.nodes.items(.parent);
+        const records = tape.layout_scratch.?.columns.?.records.items;
+        var collapse: ?style.BorderCollapse = null;
+        var spacing: ?style.BorderSpacing = null;
+        var at = n;
+        while (true) : (at = parents[at]) {
+            if (records[at] != none) {
+                const record = &tape.rare_layouts.items[records[at]];
+                if (collapse == null and record.table.has_border_collapse) collapse = record.table.border_collapse;
+                if (spacing == null and record.table.has_border_spacing) spacing = record.border_spacing;
+            }
+            if (at == 0) break;
         }
-        if (at == 0) break;
+        return .{ .collapse = collapse orelse .separate, .spacing = spacing orelse .{} };
     }
-    if (collapse == .collapse) return 0;
-    return @max((spacing orelse return 0).vertical, 0);
-}
+
+    /// The space between two rows.
+    fn rowSpacing(values: TableValues) f32 {
+        return if (values.collapse == .collapse) 0 else @max(values.spacing.vertical, 0);
+    }
+};
 
 fn isPieceBefore(_: void, a: Piece, b: Piece) bool {
     return a.node < b.node or (a.node == b.node and a.first < b.first);
@@ -3983,6 +4086,18 @@ pub fn isIn(tape: *const Tape, n: u32, spot: Spot) bool {
     if (place.flow == none) return true;
     for (place.first..place.last + 1) |k| if (spot.holds(tape.columnScratch().?, place.flow, @intCast(k))) return true;
     return false;
+}
+
+/// Whether paint shows what is in `rect` now, which stands in one column:
+/// inside the plane of a fragment it shows one column alone.
+pub fn isShown(tape: *const Tape, rect: Rect) bool {
+    const columns = tape.columnScratch() orelse return true;
+    const spot = columns.cut.shown orelse return true;
+    const container = &columns.all()[spot.flow];
+    const column = container.columns.items[spot.column];
+    const x = rect.x + rect.w / 2 - column.at.x;
+    const y = rect.y + rect.h / 2 - column.at.y;
+    return x >= 0 and x <= container.width and y >= 0 and y <= column.height;
 }
 
 /// The fragment of element `n` in column `spot`, or null where the element is
