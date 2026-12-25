@@ -161,7 +161,7 @@ fn write(moving: *MovingLayers, gpa: Allocator, index: u32, layers: []const Back
     const list = &pair.lists[next];
     while (true) {
         var room: std.heap.FixedBufferAllocator = .init(list.room);
-        if (Holes.copy(.cascade, room.allocator(), layers)) |copied| {
+        if (Holes.copy(.moving, room.allocator(), layers)) |copied| {
             list.layers = copied;
             break;
         } else |_| {}
