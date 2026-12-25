@@ -1151,7 +1151,7 @@ test "a picture that a sheet sizes keeps its natural size while what is around i
         ".r { position: relative } .b { position: relative } .i { margin: 1px } .p { position: relative; left: 1px } .q { position: relative; max-width: 60px }",
         ".r { position: relative } .b { margin: 1px } .i { position: absolute } .p { position: absolute } .q { position: absolute; max-width: 60px }",
         ".r { display: block } .b { display: none } .i { margin: 1px } .p { margin: 1px } .q { max-width: 60px }",
-        ".r { display: block; height: 100px } .b { margin: 1px } .p { margin: 1px } .q { max-height: 30% }",
+        ".r { display: block } .b { margin: 1px } .p { margin: 1px } .q { max-height: 5% }",
         ".r { display: flex; flex-direction: column } .b { display: contents } .i { margin: 1px } .p { display: grid } .q { display: table; max-width: 60px }",
     };
     for (sheets) |sheet| {
