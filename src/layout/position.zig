@@ -1199,10 +1199,9 @@ pub fn Whole(comptime Error: type, comptime Outer: type) type {
 
         pub const Around = Outer.Around;
         const Context = Outer.Context;
-        const leafSize = Outer.size;
 
         pub fn size(whole: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
-            return leafSize(whole.context, node, width);
+            return Outer.size(whole.context, node, width);
         }
 
         pub fn baseline(whole: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
@@ -1238,10 +1237,9 @@ pub fn Part(comptime Error: type, comptime Outer: type) type {
 
         pub const Around = Outer.Around;
         const Context = Outer.Context;
-        const leafSize = Outer.size;
 
         pub fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
-            return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
+            return Outer.size(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
         }
 
         pub const keeps_rects = true;

@@ -38,7 +38,7 @@ fn Program(
     comptime leafSize: fn (ProgramContext, node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) type {
     return struct {
-        pub const Context = ProgramContext;
+        pub const Context: type = ProgramContext;
         pub const size = leafSize;
         pub const Around = Nested(Error, @This());
 

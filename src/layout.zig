@@ -7049,7 +7049,7 @@ fn sizePartIn(
     try part.copyDirections(gpa, tape, if (is_block) .{ .under = .{ .root = block_item.containerOf(tape, n), .first = base } } else .{ .first = base });
     const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
     const own: FloatLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .first = base };
-    const Leaf = Outer.Around;
+    const Leaf: type = Outer.Around;
     const leaf: Leaf = .hold(&own);
     if (std.math.isFinite(kept.part_height)) holdPart(part, n - base, tape.layout_scratch.?, kept.part_height);
     const space: Space = .{ .width = limit, .height = std.math.inf(f32), .scale = scale };
@@ -7192,10 +7192,9 @@ pub fn FloatLeaf(comptime Error: type, comptime Outer: type) type {
 
         pub const Around = Outer.Around;
         const Context = Outer.Context;
-        const leafSize = Outer.size;
 
         pub fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
-            return leafSize(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);
+            return Outer.size(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);
         }
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
@@ -7394,12 +7393,11 @@ pub fn ParagraphLeaf(comptime Error: type, comptime Outer: type) type {
 
         pub const Around = Outer.Around;
         const Context = Outer.Context;
-        const leafSize = Outer.size;
 
         pub fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             const at = leaf.nodes[@backingInt(node)];
             // A box is a leaf of the copy only when it is a paragraph.
-            if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
+            if (leaf.kinds[at] != .box) return Outer.size(leaf.context, @fromBackingInt(at), width);
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
             const kept = &leaf.scratch.paragraphs.?.kept.items[leaf.payloads[@backingInt(node)]];
@@ -7407,7 +7405,7 @@ pub fn ParagraphLeaf(comptime Error: type, comptime Outer: type) type {
             // out its width before its paragraph asks.
             const i = @backingInt(node);
             const columns = if (i != 0 and leaf.nodes[i - 1] == at) null else leaf.scratch.columns;
-            var held = try leafSize(leaf.context, @fromBackingInt(at + 1), if (columns) |cut| columnWidth(cut, kept, leaf.keys[at], width) else width);
+            var held = try Outer.size(leaf.context, @fromBackingInt(at + 1), if (columns) |cut| columnWidth(cut, kept, leaf.keys[at], width) else width);
             if (leaf.has_parts) {
                 if ((width orelse 0) == 0) held.w = extremeWidth(kept, held.w, if (width == null) .largest else .least);
                 if (kept.held_height) |height| held.h = height;
@@ -8088,10 +8086,9 @@ pub fn BoxLeaf(comptime Error: type, comptime Outer: type) type {
 
         pub const Around = Outer.Around;
         const Context = Outer.Context;
-        const leafSize = Outer.size;
 
         pub fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
-            return leafSize(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width);
+            return Outer.size(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width);
         }
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
