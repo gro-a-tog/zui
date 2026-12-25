@@ -3496,7 +3496,11 @@ fn Pass(
                         const most = if (flexbox.flex.grow > 0) std.math.inf(f32) else base;
                         size = @max(@min(own, most), least);
                     }
-                    if (size < own and axis.minimum(flexbox) == .auto) size = @max(size, pass.automaticMinimum(axis, c, size, own) orelse try pass.contentMinimum(axis, c, std.math.inf(f32), own));
+                    // The width that the ratio makes of a definite height is
+                    // the least of its content (css-flexbox-1 §4.5).
+                    const by_ratio = if (axis == .horizontal and columns.layout[c].width == .fit) pass.transferred(axis, c) else null;
+                    const measured = by_ratio orelse own;
+                    if (size < measured and axis.minimum(flexbox) == .auto) size = @max(size, pass.automaticMinimum(axis, c, size, measured) orelse by_ratio orelse try pass.contentMinimum(axis, c, std.math.inf(f32), own));
                     break :basis size;
                 },
                 // A basis of `content` is the size the ratio gives, where
@@ -9933,6 +9937,21 @@ test "a basis of content adds the size an aspect ratio gives to its container's 
         .{ .w = 300, .h = 100 },
         .{ .w = 100, .h = 100 },
     }, tape);
+}
+
+test "an item of a basis below its automatic minimum adds the width its ratio makes to its row (css-flexbox-1 §4.5, §9.9.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .width = .{ .fixed = 300 } });
+    const least = try append(&tape, .box, root, .{ .display = .flex, .direction = .row });
+    _ = try append(&tape, .box, least, .{ .height = .{ .fixed = 50 }, .aspect_ratio = 2, .flex = .{ .basis = .{ .fixed = 0 } } });
+    const none = try append(&tape, .box, root, .{ .display = .flex, .direction = .row });
+    _ = try append(&tape, .box, none, .{ .height = .{ .fixed = 50 }, .aspect_ratio = 2, .min_width = .zero, .flex = .{ .basis = .{ .fixed = 0 } } });
+
+    _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+    const rects = tape.nodes.items(.rect);
+    for ([_]f32{ 300, 100, 100, 0, 0 }, rects) |width, rect| try std.testing.expectEqual(width, rect.w);
 }
 
 test "a height that is a share of a definite height goes through an aspect ratio (css-sizing-4 §5.1)" {
