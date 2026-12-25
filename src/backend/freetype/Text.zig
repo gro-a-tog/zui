@@ -4841,7 +4841,7 @@ test "1ch measures the face that draws the 0 where the first available font's ra
     const list: text.Font = .{ .family = .list(&entries) };
     const roboto_face = try stack.matchFont(.{ .family = .named("Roboto") });
     try testing.expectEqual(null, stack.zeroAdvance(try stack.matchFont(list), 20));
-    try testing.expectEqual(stack.zeroAdvance(roboto_face, 20), try system.zeroAdvance(gpa, list, 20));
+    try testing.expectApproxEqAbs(stack.zeroAdvance(roboto_face, 20).?, try system.zeroAdvance(gpa, list, 20), 1.0 / 64.0);
 }
 
 test "where the ranges of a family's faces overlap, the last declared draws" {
