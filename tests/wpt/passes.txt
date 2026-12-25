@@ -13027,6 +13027,7 @@ css/css-values/calc-background-image-gradient-1.html
 css/css-values/calc-background-linear-gradient-1.html
 css/css-values/calc-background-position-1.html
 css/css-values/calc-background-size-1.html
+css/css-values/calc-background-size-round-percentage.html
 css/css-values/calc-border-radius-1.html
 css/css-values/calc-ch-ex-lang.html
 css/css-values/calc-height-block-1.html
@@ -13318,6 +13319,7 @@ css/css-view-transitions/view-transition-name-is-backdrop-filter-root.html
 css/css-viewport/zoom/abspos-static-position.html
 css/css-viewport/zoom/aspect-ratio-height-with-automatic-minimum-size-tall.html
 css/css-viewport/zoom/aspect-ratio-height-with-automatic-minimum-size.html
+css/css-viewport/zoom/background-image.html
 css/css-viewport/zoom/background-size.html
 css/css-viewport/zoom/basic.html
 css/css-viewport/zoom/border-image-outset.html
