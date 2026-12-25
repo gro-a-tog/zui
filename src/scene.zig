@@ -7375,6 +7375,8 @@ noinline fn paintSpatial(
     // that `Tape.markStepped` marked. The rest walk in declaration order,
     // where a scroll moves this segment's runs by their indices again.
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
+    // Before `isLayered`, which reads what the tables of this paint need.
+    const tabled = try prepareTables(tape, scene.scale);
     const is_layered = !broken and position.isLayered(tape);
     const is_stacked = broken or is_layered or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
     if (is_stacked) {
@@ -7385,7 +7387,6 @@ noinline fn paintSpatial(
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
-    const tabled = try prepareTables(tape, scene.scale);
     placePlanes(tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
     if (scene.spatial.items[index].segment == Plane.none) {

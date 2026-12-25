@@ -100,7 +100,7 @@ const Table = struct {
 };
 
 /// One row of the table: its number and four more cells, each of which
-/// takes the focus.
+/// takes the focus. Its height is fixed, so no text of it wraps.
 const Row = struct {
     pub const Props = struct { row: u32, selected: bool };
 
@@ -111,9 +111,9 @@ const Row = struct {
             const box = ui.open(.{ .id = .index(cell), .width = .fill, .height = .fill, .padding = .symmetric(6, 6), .border = .{ .widths = .all(2) }, .radius = .all(3), .focusable = true, .focus = .{ .border_color = look.ring } });
             defer ui.close(box);
             if (cell == 0) {
-                ui.print("Row {d}", .{props.row + 1}, .{ .size = 15, .color = ink });
+                ui.print("Row {d}", .{props.row + 1}, .{ .size = 15, .color = ink, .wrap = .none });
             } else {
-                ui.print("{d}", .{valueOf(props.row, cell)}, .{ .size = 15, .color = muted });
+                ui.print("{d}", .{valueOf(props.row, cell)}, .{ .size = 15, .color = muted, .wrap = .none });
             }
         }
     }

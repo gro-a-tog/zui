@@ -259,6 +259,8 @@ pub const Table = struct {
     /// after each take of the grid's least and largest width.
     collapsed_min: f32 = 0,
     collapsed_max: f32 = 0,
+    /// Written by `preparePaint`: whether `Scratch.late` has it.
+    has_late_columns: bool = false,
     /// Filled in by the caller before it places the cells: whether the table
     /// has a definite height.
     is_height_definite: bool = false,
@@ -302,6 +304,7 @@ pub const Table = struct {
         table.down.clearRetainingCapacity();
         table.used = .{};
         table.is_height_definite = false;
+        table.has_late_columns = false;
         table.min = 0;
         table.max = 0;
         table.height = 0;
@@ -1663,6 +1666,19 @@ pub const Substitute = struct {
     }
 };
 
+/// Table `table` of `Scratch.tables`, whose columns and groups of columns
+/// paint before element `before`, the first of its children that is no column
+/// and no caption, since columns lie under rows and cells wherever they come
+/// (CSS 2.2 §17.5.1).
+pub const LateColumns = struct {
+    before: u32,
+    table: u32,
+
+    fn isBefore(_: void, a: LateColumns, b: LateColumns) bool {
+        return a.before < b.before;
+    }
+};
+
 /// A collapsed border of one edge of a grid, or a part of one, as the
 /// rectangle it fills.
 pub const Segment = struct {
@@ -1736,6 +1752,9 @@ pub const Scratch = struct {
     /// column beside one that shows, which cut what they hold at their boxes,
     /// in the order of the tape.
     cut: std.ArrayList(u32) = .empty,
+    /// Written by `preparePaint`: the tables with a column that paints and
+    /// comes after a row or a cell on the tape, in the order of `before`.
+    late: std.ArrayList(LateColumns) = .empty,
     /// Written by `preparePaint`: the cells under which the substitutes of
     /// kind `cells` paint their backgrounds.
     pieces: std.ArrayList(geometry.Rect) = .empty,
@@ -1773,6 +1792,7 @@ pub const Scratch = struct {
         scratch.unseen.deinit(gpa);
         scratch.collapsed.deinit(gpa);
         scratch.cut.deinit(gpa);
+        scratch.late.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -1920,6 +1940,55 @@ pub const Scratch = struct {
         }.order) != null;
     }
 
+    /// The table whose columns paint before element `n`, or null when none do,
+    /// once `preparePaint` has run.
+    pub fn columnsBefore(scratch: *const Scratch, n: u32) ?*const Table {
+        const index = std.sort.binarySearch(LateColumns, scratch.late.items, n, struct {
+            fn order(key: u32, late: LateColumns) std.math.Order {
+                return std.math.order(key, late.before);
+            }
+        }.order) orelse return null;
+        return &scratch.tables.items[scratch.late.items[index].table];
+    }
+
+    /// Whether element `n` is a column or a group of columns that paints where
+    /// `late` says, once `preparePaint` has run.
+    pub fn isLateColumn(scratch: *const Scratch, n: u32) bool {
+        const place = scratch.places.items[n];
+        return switch (place.role) {
+            .column, .column_group => scratch.tables.items[place.table].has_late_columns,
+            else => false,
+        };
+    }
+
+    /// Adds table `index` to `late` when one of `painted`, what its columns
+    /// paint, comes after the first of its rows, its cells and the boxes that
+    /// a cell of CSS's making holds.
+    noinline fn findLate(scratch: *Scratch, source: *const Source, index: u32, painted: []const Substitute) Allocator.Error!void {
+        const table = &scratch.tables.items[index];
+        var before: u32 = none;
+        if (table.node != none) {
+            var children: Children = .init(source, table.node);
+            while (children.next(source)) |c| switch (source.displayOf(c)) {
+                .table_caption, .table_column_group, .table_column => {},
+                else => {
+                    before = c;
+                    break;
+                },
+            };
+        } else {
+            // A table that CSS makes holds only parts of a table.
+            for (table.row_groups.items) |group| before = @min(before, group.node);
+            for (table.rows.items) |row| before = @min(before, row.node);
+            for (table.cells.items) |cell| before = @min(before, cell.node);
+        }
+        for (painted) |substitute| {
+            if (substitute.node < before) continue;
+            table.has_late_columns = true;
+            return scratch.late.append(scratch.gpa, .{ .before = before, .table = index });
+        }
+    }
+
     /// Whether a block inside a cell of `table` reaches over the collapsed
     /// borders around the cell.
     fn coversBorders(tape: *const Tape, table: *const Table) bool {
@@ -1957,6 +2026,7 @@ pub const Scratch = struct {
         scratch.pieces.clearRetainingCapacity();
         scratch.collapsed.clearRetainingCapacity();
         scratch.cut.clearRetainingCapacity();
+        scratch.late.clearRetainingCapacity();
         const nodes = tape.nodes.slice();
         try scratch.indexRecords(tape);
         try scratch.places.resize(gpa, nodes.len);
@@ -1978,7 +2048,7 @@ pub const Scratch = struct {
         try scratch.findMissingOf(&source);
         if (!try gather(scratch, source, scratch.missing.items)) return false;
         const rects = nodes.items(.rect);
-        for (scratch.tables.items[0..scratch.count]) |*table| {
+        for (scratch.tables.items[0..scratch.count], 0..) |*table, index| {
             try scratch.placeCells(table, rects);
             if (table.collapsed_columns + table.collapsed_rows != 0) {
                 for (table.cells.items) |*cell| {
@@ -1996,10 +2066,12 @@ pub const Scratch = struct {
             // (CSS 2.2 sections 17.6.1 and 17.6.2).
             for (table.rows.items, 0..) |row, r| try scratch.underCells(tape, table, row.node, .{ .row = @intCast(r) });
             for (table.row_groups.items, 0..) |group, g| try scratch.underCells(tape, table, group.node, .{ .row_group = @intCast(g) });
+            const painted = scratch.substitutes.items.len;
             for (table.column_groups.items, 0..) |group, g| try scratch.underCells(tape, table, group.node, .{ .column_group = @intCast(g) });
             for (table.columns.items, 0..) |column, c| {
                 if (c == 0 or table.columns.items[c - 1].node != column.node) try scratch.underCells(tape, table, column.node, .{ .column = @intCast(c) });
             }
+            if (scratch.substitutes.items.len != painted) try scratch.findLate(&source, @intCast(index), scratch.substitutes.items[painted..]);
             if (table.options.is_collapsed) {
                 const first: u32 = @intCast(scratch.segments.items.len);
                 try scratch.collapsedSubstitutes(table, rects);
@@ -2022,6 +2094,7 @@ pub const Scratch = struct {
         }.lessThan);
         if (scratch.collapsed.items.len != 0) try scratch.hideCollapsed(tape);
         std.mem.sort(u32, scratch.cut.items, {}, std.sort.asc(u32));
+        if (scratch.late.items.len > 1) std.mem.sort(LateColumns, scratch.late.items, {}, LateColumns.isBefore);
         return scratch.substitutes.items.len != 0;
     }
 
@@ -4564,6 +4637,100 @@ test "collapsed borders paint over the backgrounds of the blocks in their cells 
     defer testing.allocator.free(records);
     try testing.expectEqual(2, records.len);
     try testing.expectEqual([2]Color{ red, green }, .{ records[0].color, records[1].color });
+}
+
+/// Tables whose columns come after what they lie under: a row with a group of
+/// columns after it, a cell in no table, whose table CSS makes, a block beside
+/// a cell, whose own cell CSS makes, and a row that paints above what is in
+/// flow. A last one has its group of columns first.
+const LateColumnTables = struct {
+    pub const Props = struct { only: ?Kind = null, is_turned: bool = false };
+
+    const Kind = enum { row, made_table, made_cell, stacked, first };
+
+    const red: Color = .rgb(0xff0000);
+    const blue: Color = .rgb(0x0000ff);
+
+    pub fn render(_: *LateColumnTables, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill, .transform = if (props.is_turned) .rotationY(0.3) else null });
+        defer ui.close(root);
+        inline for (comptime std.enums.values(Kind)) |kind| {
+            if (props.only == null or props.only == kind) declare(ui, kind);
+        }
+    }
+
+    fn declare(ui: *Ui, comptime kind: Kind) void {
+        const table = ui.open(.{ .display = if (kind == .made_table) .block else .table });
+        defer ui.close(table);
+        const column: style.Box = .{ .display = .table_column, .background = red, .hover = .{ .background = .rgb(0xffffff) } };
+        if (kind == .first) declareGroup(ui, column);
+        {
+            const row = ui.open(.{
+                .display = if (kind == .made_table or kind == .made_cell) .contents else .table_row,
+                .position = if (kind == .stacked) .relative else .static,
+            });
+            defer ui.close(row);
+            ui.close(ui.open(.{
+                .id = .named(@tagName(kind)),
+                .display = if (kind == .made_cell) .block else .table_cell,
+                .width = .{ .fixed = 20 },
+                .height = .{ .fixed = 10 },
+                .background = .rgb(0x008000),
+                .hover = .{ .background = blue },
+            }));
+            if (kind == .made_cell) ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 5 } }));
+        }
+        if (kind == .row) declareGroup(ui, column);
+        if (kind != .row and kind != .first) ui.close(ui.open(column));
+    }
+
+    fn declareGroup(ui: *Ui, column: style.Box) void {
+        const group = ui.open(.{ .display = .table_column_group });
+        defer ui.close(group);
+        ui.close(ui.open(column));
+    }
+};
+
+test "a column that comes after its cells paints under them and takes no hover from them (CSS 2.2 §17.5.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(LateColumnTables, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    inline for (comptime std.enums.values(LateColumnTables.Kind)) |kind| {
+        const cell = (try driver.find(.{ .id = .named(@tagName(kind)) })).rect;
+        try driver.hover(.{ .id = .named(@tagName(kind)) });
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var under: ?usize = null;
+        var over: ?usize = null;
+        for (records, 0..) |record, i| {
+            if (!std.meta.eql(record.rect, cell) or record.color.a == 0) continue;
+            if (std.meta.eql(record.color, LateColumnTables.red)) under = i else over = i;
+        }
+        try testing.expect(under.? < over.?);
+        try testing.expectEqual(LateColumnTables.blue, records[over.?].color);
+    }
+}
+
+test "the first frame of a table in a plane paints a column that comes after its cells under them" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(LateColumnTables, .{ .only = .row, .is_turned = true }, .{ .size = .{ .w = 100, .h = 100 } });
+    const tape = &driver.window.core.views.items(.tape)[0];
+    const positions = tape.positionScratch() orelse return error.TestUnexpectedResult;
+    const tables = tape.layout_scratch.?.tables.?;
+    const late = tables.late.items[0];
+    const column = tables.tables.items[late.table].columns.items[0].node;
+    try testing.expect(positions.rank.items[column] < positions.rank.items[late.before]);
+}
+
+test "a table whose columns come first paints in tree order" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    for (std.enums.values(LateColumnTables.Kind)) |kind| {
+        const driver = try harness.openWindow(LateColumnTables, .{ .only = kind }, .{ .size = .{ .w = 100, .h = 100 } });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        try testing.expectEqual(kind != .first, @import("position.zig").isLayered(tape));
+    }
 }
 
 test "in the collapsing model a row paints its background under every cell, an empty one too" {

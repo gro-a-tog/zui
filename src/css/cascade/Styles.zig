@@ -1064,30 +1064,8 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         try styles.takeInMotions(core);
         return styles.walkCounters(core);
     }
+    try styles.followRunning(core);
     var i: usize = 0;
-    var followed: ?Tape.Key = null;
-    while (i < motions.running.items.len) {
-        const running = motions.running.items[i];
-        if (followed) |key| if (key == running.element) {
-            i += 1;
-            continue;
-        };
-        const hint = if (motions.showed.get(running.element)) |showed| showed.node else null;
-        const element = movingElement(core, running.element, running.view, hint) orelse {
-            motions.dropElement(gpa, &styles.customs, running.element);
-            i = 0;
-            continue;
-        };
-        i += 1;
-        if (try styles.followLive(core, element, running.element)) {
-            followed = running.element;
-            continue;
-        }
-        const last = styles.stated.items.len;
-        if (last != 0 and std.meta.eql(styles.stated.items[last - 1], element)) continue;
-        try styles.stated.append(gpa, element);
-    }
-    i = 0;
     while (i < motions.animated.items.len) {
         const animated = motions.animated.items[i];
         if (!animated.isMoving(now)) {
@@ -1111,6 +1089,45 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.settle(core);
     try styles.takeInMotions(core);
     try styles.walkCounters(core);
+}
+
+/// Follows each transition of a custom property that `followLive` can, and
+/// gathers the elements of the others in `stated`. Out of line, as a frame
+/// calls it once, so that the registers of its loop do not depend on what
+/// else the frame does.
+noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
+    const motions = &styles.custom_motions;
+    const gpa = core.gpa;
+    var i: usize = 0;
+    var followed: ?Tape.Key = null;
+    // The elements of a view follow one another, so its row is found once.
+    var view: Tape.Key = undefined;
+    var row: ?u32 = null;
+    while (i < motions.running.items.len) {
+        const running = motions.running.items[i];
+        if (followed) |key| if (key == running.element) {
+            i += 1;
+            continue;
+        };
+        if (row == null or view != running.view) {
+            view = running.view;
+            row = core.by_key.get(view);
+        }
+        const hint = styles.live_readers.nextNode(running.element) orelse if (motions.showed.get(running.element)) |showed| showed.node else null;
+        const element = movedIn(core, row, running.element, hint) orelse {
+            motions.dropElement(gpa, &styles.customs, running.element);
+            i = 0;
+            continue;
+        };
+        i += 1;
+        if (try styles.followLive(core, element, running.element)) {
+            followed = running.element;
+            continue;
+        }
+        const last = styles.stated.items.len;
+        if (last != 0 and std.meta.eql(styles.stated.items[last - 1], element)) continue;
+        try styles.stated.append(gpa, element);
+    }
 }
 
 /// Follows the custom properties of `element`, of key `key`, that its
@@ -1146,7 +1163,12 @@ fn followLive(styles: *Styles, core: *Core, element: tree.Element, key: Tape.Key
 /// gone. `hint` is where it was last, which a body that ran since may have
 /// moved.
 fn movingElement(core: *const Core, key: Tape.Key, view: Tape.Key, hint: ?u32) ?tree.Element {
-    const row = core.by_key.get(view) orelse return null;
+    return movedIn(core, core.by_key.get(view), key, hint);
+}
+
+/// `movingElement` in the view at row `found`.
+inline fn movedIn(core: *const Core, found: ?u32, key: Tape.Key, hint: ?u32) ?tree.Element {
+    const row = found orelse return null;
     const keys = core.views.items(.tape)[row].nodes.items(.key);
     if (hint) |node| {
         if (node < keys.len and keys[node] == key) return .{ .view = row, .node = node };
@@ -1987,7 +2009,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         // A paragraph that no rule names takes the alignment around it
         // where it declared none.
         const takes_align = tracks_align and entries.len == 0 and outer_align != .start and isParagraph(tape, node);
-        const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
+        // Asked here, so that an element of a sheet with none calls nothing.
+        const own_customs = if (styles.steps_customs) try styles.stepCustoms(core, element, entries, outer_customs) else outer_customs;
         view.customs.items[node] = own_customs;
         const subject: Rules.Subject = .{ .core = core, .element = element };
         const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &subject);
@@ -2976,7 +2999,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     try setQueried(gpa, view, node, if (opened.isQueried()) queryHash(core, element, opened) else null);
     const outer_customs = if (parent == node) view.handed_customs else view.customs.items[parent];
     styles.steps_customs = stepsCustoms(&styles.rules, tape);
-    const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
+    const own_customs = if (styles.steps_customs) try styles.stepCustoms(core, element, entries, outer_customs) else outer_customs;
     // A custom property inherits, so a change of the element's reaches
     // every element inside it.
     if (own_customs != view.customs.items[node]) return styles.restyleView(core, row);
@@ -3885,13 +3908,13 @@ fn handedCustoms(styles: *const Styles, core: *const Core, row: u32) Customs.Map
     return if (slot < list.len) list[slot] else .empty;
 }
 
-/// The custom properties of `element`, whose parent has `outer` and whose
-/// open entries are `entries`: the declaration of the largest rank for
-/// each name among the entries that apply in the element's states, over
-/// its parent's (css-variables-1 §defining-variables), and in motion what
+/// The custom properties of `element`, where `steps_customs` says that it
+/// may declare some, whose parent has `outer` and whose open entries are
+/// `entries`: the declaration of the largest rank for each name among the
+/// entries that apply in the element's states, over its parent's
+/// (css-variables-1 §defining-variables), and in motion what
 /// `followCustomMotions` shows in the place of those.
 fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
-    if (!styles.steps_customs) return outer;
     const target = try styles.computeCustoms(core, element, entries, outer);
     if (!styles.moves_customs) return target;
     return styles.followCustomMotions(core, element, entries, outer, target);

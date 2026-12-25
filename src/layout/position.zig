@@ -11,6 +11,7 @@ const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Strut = @import("block.zig").Strut;
+const css_float = @import("float.zig");
 const css_table = @import("table.zig");
 const inline_layout = @import("inline.zig");
 const clamp = @import("clamp.zig");
@@ -564,11 +565,11 @@ pub fn isBlockContainer(tape: *const Tape, n: u32) bool {
 }
 
 /// Whether what is inside element `n` paints with the blocks around it and
-/// not whole: `n` lays out blocks, or is a table, a group of rows or a row,
-/// whose parts paint in step 4 of CSS 2.2 Appendix E.
+/// not whole: `n` lays out blocks, or is a table, a group of rows or of
+/// columns or a row, whose parts paint in step 4 of CSS 2.2 Appendix E.
 fn holdsBlocks(tape: *const Tape, n: u32) bool {
     return switch (rareLayoutOf(tape, n).display) {
-        .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row => true,
+        .table, .inline_table, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group => true,
         else => isBlockContainer(tape, n),
     };
 }
@@ -1111,6 +1112,10 @@ fn Whole(
             return layout.leafBaselines(whole.context, node, width);
         }
 
+        pub fn leastWidth(whole: @This(), node: Tape.Node) Error!?f32 {
+            return layout.slotLeastWidth(Error, whole.context, node);
+        }
+
         pub fn sizeAround(whole: @This(), node: Tape.Node, width: f32, around: []const layout.FloatArea) Error!?geometry.Size {
             return layout.leafSizeAround(Error, whole.context, node, width, around);
         }
@@ -1161,6 +1166,10 @@ fn Part(
 
         pub fn baseline(part: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
             return layout.leafBaselines(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
+        }
+
+        pub fn leastWidth(part: @This(), node: Tape.Node) Error!?f32 {
+            return layout.slotLeastWidth(Error, part.context, @fromBackingInt(part.nodes[@backingInt(node)]));
         }
 
         pub fn sizeAround(part: @This(), node: Tape.Node, width: f32, around: []const layout.FloatArea) Error!?geometry.Size {
@@ -1901,13 +1910,22 @@ fn passBlocks(scratch: *const Scratch, tape: *const Tape, begin: u32, end: u32, 
         const is_open = flexbox.isInContext(own.scroll) and own.height != .fixed and own.height != .percent;
         const inner: Passed = if (is_open and own.padding.bottom == 0) passBlocks(scratch, tape, c + 1, ends[c], inside(rect, own.padding).w) else .{};
         var margins: Strut = .of(resolveLength(flexbox.margin.bottom, offsets.bottom, width) orelse 0);
-        margins.join(inner.margins);
+        if (!isHeldFrom(&flexbox, own, rect.y + rect.h, inner.bottom orelse rect.y)) margins.join(inner.margins);
         if (rect.h == 0 and inner.bottom == null and flexbox.display.isPlainBlock()) {
             margins.add(resolveLength(flexbox.margin.top, offsets.top, width) orelse 0);
             passed.margins.join(margins);
         } else passed = .{ .bottom = rect.y + rect.h, .margins = margins };
     }
     return passed;
+}
+
+/// Whether a limit of a box puts its bottom edge, at `bottom`, elsewhere than
+/// at `content`, the bottom of what is inside it, and so keeps the margins at
+/// its end inside.
+fn isHeldFrom(flexbox: *const Tape.RareLayout, own: *const Tape.Layout, bottom: f32, content: f32) bool {
+    const is_limited = flexbox.min_height != .auto or flexbox.max_height != .auto or
+        !std.meta.eql(own.height, style.Sizing.auto);
+    return is_limited and !std.math.approxEqAbs(f32, bottom, content, css_float.tolerance);
 }
 
 /// Where a line at `y` before element `n` of block container `parent`
@@ -2655,7 +2673,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -2859,6 +2877,8 @@ const Planner = struct {
     has_order: bool,
     /// Whether a block of the tape has a `line-clamp`.
     has_clamp: bool,
+    /// Whether a table of the tape has columns that come after its cells.
+    has_late_columns: bool,
     /// The next element's place in paint order.
     next_rank: u32 = 0,
     /// Where the stacked elements of the root's stacking context start in
@@ -3193,6 +3213,7 @@ const Planner = struct {
         const kinds = nodes.items(.kind);
         var c = n + 1;
         while (c < ends[n]) : (c = ends[c]) {
+            if (planner.has_late_columns and try planner.lateColumns(c, alpha)) continue;
             if (planner.isSkipped(c)) continue;
             if (isFloating(tape, c)) {
                 try scratch.floats.append(scratch.gpa, c);
@@ -3214,6 +3235,26 @@ const Planner = struct {
         if (tables.bordersOf(n) == null) return;
         tables.has_border_steps = true;
         try scratch.steps.append(scratch.gpa, .{ .kind = .borders, .index = n, .alpha = alpha });
+    }
+
+    /// Paints the columns of the table whose cells start at element `c`, where
+    /// some come after them, first the groups and then the columns (CSS 2.2
+    /// §17.5.1). Returns whether `c` is such a column, which has painted.
+    noinline fn lateColumns(planner: *Planner, c: u32, alpha: f32) Allocator.Error!bool {
+        const tables = planner.tape.layout_scratch.?.tables.?;
+        if (tables.isLateColumn(c)) return true;
+        const table = tables.columnsBefore(c) orelse return false;
+        for (table.column_groups.items) |group| {
+            if (!planner.isSkipped(group.node)) try planner.own(group.node, alpha);
+        }
+        var last: u32 = none;
+        for (table.columns.items) |column| {
+            // A column that spans several stands here once for each.
+            if (column.node == none or column.node == last) continue;
+            last = column.node;
+            if (!planner.isSkipped(last)) try planner.own(last, alpha);
+        }
+        return false;
     }
 
     /// Sets aside the floats among the runs of paragraph `n`.
@@ -3315,6 +3356,13 @@ fn cutCells(tape: *const Tape) []const u32 {
     return if (scratch.tables) |tables| tables.cut.items else &.{};
 }
 
+/// Whether a table of `tape` has columns that paint and come after its cells,
+/// by its last paint.
+fn hasLateColumns(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return if (scratch.tables) |tables| tables.late.items.len != 0 else false;
+}
+
 /// Whether `plan` may write a step of kind `cell` or `borders` for `tape`, by
 /// its last paint.
 pub fn hasTableSteps(tape: *const Tape) bool {
@@ -3325,7 +3373,8 @@ pub fn hasTableSteps(tape: *const Tape) bool {
 
 /// Whether paint takes the elements in flow of `tape` in the layers of CSS
 /// 2.2 Appendix E, by `plan`: as `isLayeredInFlow` says, or a block reaches
-/// over the collapsed borders around it, or a cell cuts what it holds.
+/// over the collapsed borders around it, a cell cuts what it holds, or a
+/// column comes after the cells it lies under.
 pub fn isLayered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.has_tables and isTableLayered(scratch)) return true;
@@ -3348,7 +3397,7 @@ pub fn isLayeredInFlow(tape: *const Tape) bool {
 /// layers.
 noinline fn isTableLayered(scratch: *const Tape.LayoutScratch) bool {
     const tables = scratch.tables orelse return false;
-    return tables.has_covered_borders or tables.cut.items.len != 0;
+    return tables.has_covered_borders or tables.cut.items.len != 0 or tables.late.items.len != 0;
 }
 
 fn hasFloat(tape: *const Tape) bool {
@@ -4099,6 +4148,50 @@ test "a width that shrinks to fit is never narrower than the content's least wid
     });
 }
 
+/// Boxes that fit their content, each absolute and 20 out of the left of a
+/// holder 60 wide: a row of two items that wraps, one of three, and a plain
+/// box whose content of 70 may shrink.
+const Hanging = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Hanging, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .{ .left = 20 } });
+        defer ui.close(root);
+        for ([_]usize{ 2, 3 }) |count| {
+            const holder = ui.open(sized(60, 20, gray, .{ .position = .relative }));
+            defer ui.close(holder);
+            const hanging = ui.open(.{ .direction = .row, .wrap = .wrap, .position = .absolute, .inset = &.{ .left = fixed(-20), .top = fixed(0) } });
+            defer ui.close(hanging);
+            for (0..count) |_| declare(ui, sized(35, 5, blue, .{}));
+        }
+        const holder = ui.open(sized(60, 20, gray, .{ .position = .relative }));
+        defer ui.close(holder);
+        const plain = ui.open(.{ .position = .absolute, .inset = &.{ .left = fixed(-20), .top = fixed(0) }, .background = green });
+        defer ui.close(plain);
+        const share = ui.open(.{ .width = .{ .percent = 1 } });
+        defer ui.close(share);
+        declare(ui, sized(70, 5, blue, .{}));
+    }
+};
+
+test "a box that stands out to the left of its containing block has that much more room (CSS 2.2 10.3.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Hanging, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .x = 20, .w = 60, .h = 20 } },
+        .{ blue, .{ .w = 35, .h = 5 } },
+        .{ blue, .{ .x = 35, .w = 35, .h = 5 } },
+        .{ gray, .{ .x = 20, .y = 20, .w = 60, .h = 20 } },
+        .{ blue, .{ .y = 20, .w = 35, .h = 5 } },
+        .{ blue, .{ .x = 35, .y = 20, .w = 35, .h = 5 } },
+        .{ blue, .{ .y = 25, .w = 35, .h = 5 } },
+        .{ gray, .{ .x = 20, .y = 40, .w = 60, .h = 20 } },
+        .{ green, .{ .y = 40, .w = 70, .h = 5 } },
+        .{ blue, .{ .y = 40, .w = 70, .h = 5 } },
+    });
+}
+
 const Static = struct {
     pub const Props = struct {};
 
@@ -4226,6 +4319,49 @@ test "a static position is under the margins that collapse before it, past no fl
         .{ red, .{ .x = 80, .y = 30, .w = 10, .h = 10 } },
         .{ red, .{ .x = 120, .w = 10, .h = 10 } },
         .{ green, .{ .x = 135, .w = 10, .h = 10 } },
+    });
+}
+
+/// Block containers side by side, each with a block that holds a child 10
+/// high over a margin of 20 and a red absolute box after it: a block cut by
+/// a length, one by a percent, one that a minimum raises, one that fits.
+const StaticAfterLimit = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *StaticAfterLimit, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        for ([_]style.Box{
+            .{ .display = .block, .max_height = fixed(6) },
+            .{ .display = .block, .max_height = .{ .percent = 0.08 } },
+            .{ .display = .block, .min_height = fixed(15) },
+            .{ .display = .block, .max_height = fixed(50) },
+        }) |held| {
+            const blocks = ui.open(.{ .display = .block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 100 } });
+            defer ui.close(blocks);
+            {
+                const holder = ui.open(held);
+                defer ui.close(holder);
+                declare(ui, sized(40, 10, blue, .{ .display = .block, .margin = .{ .bottom = fixed(20) } }));
+            }
+            declare(ui, sized(10, 10, red, .{ .position = .absolute }));
+        }
+    }
+};
+
+test "a static position is under no margin that a limit keeps inside the box before it (CSS 2.2 8.3.1, 10.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, StaticAfterLimit, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ blue, .{ .w = 40, .h = 10 } },
+        .{ blue, .{ .x = 40, .w = 40, .h = 10 } },
+        .{ blue, .{ .x = 80, .w = 40, .h = 10 } },
+        .{ blue, .{ .x = 120, .w = 40, .h = 10 } },
+        .{ red, .{ .y = 6, .w = 10, .h = 10 } },
+        .{ red, .{ .x = 40, .y = 8, .w = 10, .h = 10 } },
+        .{ red, .{ .x = 80, .y = 15, .w = 10, .h = 10 } },
+        .{ red, .{ .x = 120, .y = 30, .w = 10, .h = 10 } },
     });
 }
 
@@ -5188,6 +5324,37 @@ test "a transformed element is the containing block of an absolute element insid
     const rects = driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
     // Against the box from 40,20 to 140,80, and not the positioned root.
     try testing.expectEqual(Rect{ .x = 65, .y = 50, .w = 50, .h = 15 }, rects[2]);
+}
+
+/// Two boxes out of flow, sized by percentages, whose sizes leave out their
+/// padding and borders.
+const ContentBoxed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ContentBoxed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
+        defer ui.close(root);
+        for ([_]style.Position{ .absolute, .fixed }) |position| declare(ui, .{
+            .position = position,
+            .inset = &.{ .left = fixed(0), .top = fixed(0) },
+            .width = .{ .percent = 0.5 },
+            .height = .{ .percent = 0.25 },
+            .padding = .all(3),
+            .border = .{ .widths = .all(2) },
+            .box_sizing = .content_box,
+            .background = red,
+        });
+    }
+};
+
+test "a percentage sizes the content box of an element out of flow where box-sizing says so (css-sizing-3 §3.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(ContentBoxed, .{}, .{ .size = .{ .w = 200, .h = 120 } });
+    const rects = driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
+    // Half of 200 and a quarter of 120, and 5 more on each side.
+    const expected: Rect = .{ .x = 0, .y = 0, .w = 110, .h = 40 };
+    try testing.expectEqualSlices(Rect, &.{ expected, expected }, rects[1..3]);
 }
 
 /// A page that scrolls, with a box 20 from its top left corner moved 10
