@@ -313,6 +313,8 @@ pub fn markPaint(core: *Core, row: u32) Allocator.Error!void {
 /// `caption-side` (CSS 2.2 §17.4.1) and `empty-cells` (§17.6.1.1). Each
 /// field's default is CSS's initial value.
 pub const TableValues = struct {
+    border_collapse: style.BorderCollapse = .separate,
+    border_spacing: style.BorderSpacing = .{},
     caption_side: style.CaptionSide = .top,
     empty_cells: style.EmptyCells = .show,
 };
@@ -331,12 +333,13 @@ pub fn handDownTable(ends: []const u32, index: []const u32, rare_layouts: []cons
         while (depth > 0 and open[depth - 1].end <= i) depth -= 1;
         var values: TableValues = if (depth > 0) open[depth - 1].values else .{};
         if (index[i] != Tape.RareLayout.none) {
-            const record = rare_layouts[index[i]];
-            if (record.caption_side != null or record.empty_cells != null) {
-                values = .{
-                    .caption_side = record.caption_side orelse values.caption_side,
-                    .empty_cells = record.empty_cells orelse values.empty_cells,
-                };
+            const record = &rare_layouts[index[i]];
+            const own = record.table;
+            if (own.has_border_collapse or own.has_border_spacing or own.has_caption_side or own.has_empty_cells) {
+                if (own.has_border_collapse) values.border_collapse = own.border_collapse;
+                if (own.has_border_spacing) values.border_spacing = record.border_spacing;
+                if (own.has_caption_side) values.caption_side = own.caption_side;
+                if (own.has_empty_cells) values.empty_cells = own.empty_cells;
                 // Past the room, the deepest stays as it was declared.
                 if (depth == open.len) depth -= 1;
                 open[depth] = .{ .end = ends[i], .values = values };

@@ -1224,7 +1224,7 @@ pub fn System(comptime Stack: type) type {
             var end: u32 = @intCast(out.items.len);
             defer out.items.len = end;
             const flags = system.coverageFlags();
-            for (glyphs, pens, firsts) |shaped, pen, *first| {
+            for (glyphs, pens, firsts) |*shaped, *pen, *first| {
                 first.* = end;
                 const quarters = quartersOf(pen.x);
                 const glyph = try system.atlas.get(gpa, &system.stack, .{

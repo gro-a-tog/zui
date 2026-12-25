@@ -14,6 +14,8 @@ const Background = style.Background;
 const MovingLayers = @This();
 
 pairs: std.ArrayList(Pair) = .empty,
+/// The address of the list that each pair's element paints, by pair.
+painted: std.ArrayList(usize) = .empty,
 /// The pairs handed back, by index, which `take` gives again.
 free: std.ArrayList(u32) = .empty,
 /// The pair and the list of each list's room, in the order of its address.
@@ -52,6 +54,7 @@ pub fn deinit(moving: *MovingLayers, gpa: Allocator) void {
         for (pair.lists) |list| gpa.free(list.room);
     }
     moving.pairs.deinit(gpa);
+    moving.painted.deinit(gpa);
     moving.free.deinit(gpa);
     moving.owners.deinit(gpa);
     moving.kept.promote(gpa).deinit();
@@ -103,9 +106,9 @@ pub fn isOwned(moving: *MovingLayers, layers: []const Background) bool {
 
 /// The pair of the list whose room is at `at`, or null when none is there.
 fn pairOf(moving: *MovingLayers, at: usize) ?u32 {
-    const pairs = moving.pairs.items;
+    const painted = moving.painted.items;
     const hint = moving.hint;
-    const index = if (hint < pairs.len and @intFromPtr(pairs[hint].lists[pairs[hint].current].room.ptr) == at) hint else index: {
+    const index = if (hint < painted.len and painted[hint] == at) hint else index: {
         const owner = std.sort.binarySearch(Owner, moving.owners.items, at, orderOwner) orelse return null;
         break :index moving.owners.items[owner].pair;
     };
@@ -137,9 +140,11 @@ fn isPainted(rules: *const Rules, layers: []const Background) bool {
 fn take(moving: *MovingLayers, gpa: Allocator) Allocator.Error!u32 {
     if (moving.free.pop()) |index| return index;
     try moving.pairs.ensureUnusedCapacity(gpa, 1);
+    try moving.painted.ensureUnusedCapacity(gpa, 1);
     // Room to hand each pair back, so that `intern` never allocates for it.
     try moving.free.ensureTotalCapacity(gpa, moving.pairs.items.len + 1);
     moving.pairs.appendAssumeCapacity(.{});
+    moving.painted.appendAssumeCapacity(0);
     return @intCast(moving.pairs.items.len - 1);
 }
 
@@ -172,6 +177,7 @@ fn write(moving: *MovingLayers, gpa: Allocator, index: u32, layers: []const Back
     }
     std.safety.assert(@intFromPtr(list.layers.ptr) == @intFromPtr(list.room.ptr));
     pair.current = next;
+    moving.painted.items[index] = @intFromPtr(list.room.ptr);
     return list.layers;
 }
 

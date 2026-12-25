@@ -359,14 +359,14 @@ pub const Placement = struct {
 
 /// What a table, a part of one or a caption reads, as the fields of
 /// `style.Box` of the same names say. A cell takes `vertical_align` for
-/// where its content sits. `caption_side` and `empty_cells` are null where
-/// the element takes what the element around it hands down, as CSS
-/// inherits them. As rare, and so here too, is the size that a box whose
-/// size is contained takes for its content, or null for none.
+/// where its content sits. A field that CSS inherits is null where the
+/// element takes what the element around it hands down. As rare, and so here
+/// too, is the size that a box whose size is contained takes for its
+/// content, or null for none.
 pub const Table = struct {
     table_layout: style.TableLayout = .auto,
-    border_collapse: style.BorderCollapse = .separate,
-    border_spacing: style.BorderSpacing = .{},
+    border_collapse: ?style.BorderCollapse = null,
+    border_spacing: ?style.BorderSpacing = null,
     caption_side: ?style.CaptionSide = null,
     empty_cells: ?style.EmptyCells = null,
     contain_intrinsic_width: ?f32 = null,
@@ -898,7 +898,7 @@ pub const Property = enum(u16) {
     /// (css-cascade-5 §inherit-initial).
     pub fn isInherited(property: Property) bool {
         return switch (property) {
-            .color, .font_size, .font_weight, .line_height, .text_direction, .caption_side, .empty_cells => true,
+            .color, .font_size, .font_weight, .line_height, .text_direction, .border_collapse, .border_spacing, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
             .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .visibility => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
@@ -1514,7 +1514,7 @@ pub const agent: Style = .{};
 /// width computes to 0 (css-backgrounds-3 §border-width). `display` keeps
 /// zui's default in place of `inline`.
 pub const initial: Style = .{
-    .table = &.{ .caption_side = .top, .empty_cells = .show, .columns = &.{ .orphans = 2, .widows = 2 } },
+    .table = &.{ .border_collapse = .separate, .border_spacing = .{}, .caption_side = .top, .empty_cells = .show, .columns = &.{ .orphans = 2, .widows = 2 } },
     .lengths = &.{},
     .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .scrollbars = &.{ .scrollbar_color = .{} } },
     .text_spacing = &Spacing.initial,
@@ -2164,12 +2164,13 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             try result.setLengths(arena, lengths);
             if (found.clip_margin.isSet()) try result.setClipMargin(arena, found.clip_margin);
         } else result.lengths = null;
+        const own = flexbox.table;
         try result.setRare(arena, .table, .{
-            .table_layout = flexbox.table_layout,
-            .border_collapse = flexbox.border_collapse,
-            .border_spacing = flexbox.border_spacing,
-            .caption_side = flexbox.caption_side,
-            .empty_cells = flexbox.empty_cells,
+            .table_layout = own.layout,
+            .border_collapse = if (own.has_border_collapse) own.border_collapse else null,
+            .border_spacing = if (own.has_border_spacing) flexbox.border_spacing else null,
+            .caption_side = if (own.has_caption_side) own.caption_side else null,
+            .empty_cells = if (own.has_empty_cells) own.empty_cells else null,
             .contain_intrinsic_width = contained.w,
             .contain_intrinsic_height = contained.h,
         });
@@ -2527,6 +2528,8 @@ pub fn get(s: *const Style, property: Property) Value {
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .visibility => if (s.rare(.layers).visibility) |visibility| .{ .visibility = visibility } else .inherit,
+        .border_collapse => if (s.rare(.table).border_collapse) |model| .{ .border_collapse = model } else .inherit,
+        .border_spacing => if (s.rare(.table).border_spacing) |spacing| .{ .spacing = spacing } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         inline .orphans, .widows => |tag| if (@field(s.rare(.columns), @tagName(tag))) |count| .{ .level = count } else .inherit,
@@ -2589,8 +2592,8 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
         .text_direction => s.text_direction = if (value == .inherit) null else value.text_direction,
-        inline .caption_side, .empty_cells => |tag| {
-            const field: FieldOf(tag) = if (value == .inherit) null else @field(value, @tagName(tag));
+        inline .border_collapse, .border_spacing, .caption_side, .empty_cells => |tag| {
+            const field: FieldOf(tag) = if (value == .inherit) null else @field(value, if (tag == .border_spacing) "spacing" else @tagName(tag));
             if (s.table == null and field == null) return;
             var group = s.rare(.table).*;
             @field(group, @tagName(tag)) = field;
@@ -2608,6 +2611,11 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => try s.setEmphasis(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
         .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
+        // `display` comes before these in the order the cascade sets a style.
+        inline .overflow_x, .overflow_y => |tag| {
+            const scrolls = value.overflow == .auto or value.overflow == .scroll;
+            @field(s, @tagName(tag)) = if (scrolls and s.display.isTableBox()) .visible else value.overflow;
+        },
         .transform => try s.setTransform(arena, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color, .orphans, .widows => |tag| {
             const name = comptime rareOf(tag).?;
@@ -2878,7 +2886,6 @@ pub fn nextRecords(
     outer_align: inline_layout.TextAlign,
 ) Allocator.Error!Records {
     var result: Records = .{};
-    const table = s.rare(.table);
     const transforms = s.rare(.transforms);
     const placement = s.rare(.placement);
     const clamp = s.clampOf();
@@ -2911,11 +2918,8 @@ pub fn nextRecords(
         .clear = s.clear,
         .marks = .{ .is_clamped = clamp.is_set },
         .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (clamp.isCutting()) .own else .around,
-        .table_layout = table.table_layout,
-        .border_collapse = table.border_collapse,
-        .border_spacing = table.border_spacing,
-        .caption_side = table.caption_side,
-        .empty_cells = table.empty_cells,
+        .table = if (s.table) |table| .init(table.*) else .{},
+        .border_spacing = if (s.table) |table| table.border_spacing orelse .{} else .{},
         .column_span = if (declared_records.flexbox) |own| own.column_span else 1,
         .row_span = if (declared_records.flexbox) |own| own.row_span else 1,
         // Only a cell reads where its content sits, so no other element
@@ -3130,7 +3134,7 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     // and only a cell and a caption are boxes that hold a formatting context.
     if (display.isTableKind() and display != .table_caption) record.contain.size = .none;
     // Nor does containment change an annotation, an internal ruby box.
-    const has_no_box = display == .contents or display == .ruby_text or @backingInt(display) >= @backingInt(style.Display.table_row_group);
+    const has_no_box = display == .contents or display == .ruby_text or (display.isTablePart() and !display.isBlockContainer());
     if (has_no_box or isInlineBox(tape, node, records)) {
         record.contain = .{ .style = contain.style and display != .contents };
         return;
@@ -3192,11 +3196,11 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
             tape.rare_layouts.items[i] = record;
             tape.rare_layouts.items[i].lengths = held;
             try tape.putLengths(gpa, i, next.lengths);
+            if (record.display.isTableKind()) try tape.noteTable(gpa);
         } else {
             try tape.appendRareLayout(gpa, record, next.lengths);
             moveIntoPlace(Tape.RareLayout, tape.rare_layouts.items);
         }
-        if (record.display.isTable()) try tape.markTable(gpa);
     } else if (current.flexbox != null) _ = tape.rare_layouts.orderedRemove(find(Tape.RareLayout, tape.rare_layouts.items, node).?);
 
     if (next.grid) |record| {
@@ -3610,8 +3614,7 @@ test "two rules that each set part of a rare group give an element both parts, a
     try testing.expectEqual(3, placed.z_index.?);
     const table = Records.of(actual, 3).flexbox.?;
     try testing.expectEqual(style.BorderSpacing.all(3), table.border_spacing);
-    try testing.expectEqual(style.BorderCollapse.collapse, table.border_collapse);
-    try testing.expectEqual(style.TableLayout.fixed, table.table_layout);
+    try testing.expectEqual(Tape.RareLayout.Table{ .layout = .fixed, .has_border_collapse = true, .border_collapse = .collapse, .has_border_spacing = true }, table.table);
     const lines = Records.of(actual, 5).grid.?;
     try testing.expectEqual(grid.Line{ .nth = .{ .index = 2 } }, lines.row.start);
     try testing.expectEqual(grid.Line{ .nth = .{ .index = 3 } }, lines.column.end);
