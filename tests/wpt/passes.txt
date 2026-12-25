@@ -13092,6 +13092,7 @@ css/css-values/calc-width-table-fixed-1.html
 css/css-values/cap-unit-001.html
 css/css-values/ch-unit-008.html
 css/css-values/ch-unit-016.html
+css/css-values/ch-unit-018.html
 css/css-values/ex-calc-expression-001.html
 css/css-values/ex-unit-001.html
 css/css-values/ex-unit-002.html

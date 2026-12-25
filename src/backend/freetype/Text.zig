@@ -1870,12 +1870,14 @@ pub fn xHeight(stack: *Text, font: FontId, px: f32) f32 {
 }
 
 /// The advance of "0" in `font` at `px` device pixels, which css-values-4
-/// takes as `1ch`, or null for a face that has no "0".
+/// takes as `1ch`, or null for a face that draws no "0": its font has none,
+/// or its `unicode-range` leaves it to another face of the list.
 pub fn zeroAdvance(stack: *Text, font: FontId, px: f32) ?f32 {
-    const face = stack.faces.items[@backingInt(font)].font;
-    const zero = face.glyph('0') orelse return null;
-    face.setSize(text.GlyphKey.sizeFromPixels(px));
-    return pixels(face.advance(zero));
+    const face = &stack.faces.items[@backingInt(font)];
+    if (face.ranged) |list| if (!Range.holds(list.members[list.primary].ranges, '0')) return null;
+    const zero = face.font.glyph('0') orelse return null;
+    face.font.setSize(text.GlyphKey.sizeFromPixels(px));
+    return pixels(face.font.advance(zero));
 }
 
 /// The height of the capitals of `font` at `px` device pixels: the
@@ -4825,6 +4827,21 @@ test "the first available font is the first face whose range holds a space, and 
     _ = try stack.addFamily(.named("Letter A"), &.{.{ .name = "Letter A" }});
     const lone = try stack.matchFont(.{ .family = .named("Letter A") });
     try testing.expectEqual(try stack.matchFont(.{ .family = .sans }), stack.ownerOf(lone));
+}
+
+test "1ch measures the face that draws the 0 where the first available font's range leaves it out (css-values-4 §ch)" {
+    const gpa = testing.allocator;
+    var system: text.System(Text) = try .init(gpa, testing.io, .{ .stack = .{ .system_fonts = false, .files = &.{roboto} } });
+    defer system.deinit(gpa);
+    const stack = &system.stack;
+    _ = try stack.addFamily(.named("Roboto"), &.{.{ .name = "Roboto" }});
+    _ = try stack.addFaceRule(.{ .family = "Digitless", .sources = &.{.{ .url = .{ .name = "InterVariable.ttf" } }}, .ranges = &.{ .{ .first = 0, .last = '0' - 1 }, .{ .first = '9' + 1, .last = Range.max } } });
+    const entries = [_]text.Family.Entry{ .{ .name = "Digitless" }, .{ .name = "Roboto" }, .{ .generic = .mono } };
+    _ = try stack.addFamily(.list(&entries), &entries);
+    const list: text.Font = .{ .family = .list(&entries) };
+    const roboto_face = try stack.matchFont(.{ .family = .named("Roboto") });
+    try testing.expectEqual(null, stack.zeroAdvance(try stack.matchFont(list), 20));
+    try testing.expectEqual(stack.zeroAdvance(roboto_face, 20), try system.zeroAdvance(gpa, list, 20));
 }
 
 test "where the ranges of a family's faces overlap, the last declared draws" {
