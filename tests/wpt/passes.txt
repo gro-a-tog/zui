@@ -7115,6 +7115,18 @@ css/css-flexbox/abspos/abspos-autopos-vlr-rtl.html
 css/css-flexbox/abspos/abspos-autopos-vrl-ltr.html
 css/css-flexbox/abspos/abspos-autopos-vrl-rtl.html
 css/css-flexbox/abspos/flex-abspos-staticpos-align-content-001.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-001.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-002.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-003.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-004.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-005.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-006.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-007.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-008.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-001.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-002.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-003.html # positions
+css/css-flexbox/abspos/flex-abspos-staticpos-align-self-rtl-004.html # positions
 css/css-flexbox/abspos/flex-abspos-staticpos-align-self-safe-001.html
 css/css-flexbox/abspos/flex-abspos-staticpos-align-self-safe-002.html
 css/css-flexbox/abspos/flex-abspos-staticpos-align-self-safe-003.html
@@ -7194,9 +7206,13 @@ css/css-flexbox/align-self-014.html # positions
 css/css-flexbox/align-self-015.html
 css/css-flexbox/align-self-baseline-with-flex-wrap.html # positions
 css/css-flexbox/alignment/flex-align-baseline-column-rtl-direction.html
+css/css-flexbox/alignment/flex-align-baseline-flex-001.html # positions
 css/css-flexbox/alignment/flex-align-baseline-flex-003.html # positions
+css/css-flexbox/alignment/flex-align-baseline-grid-001.html # positions
 css/css-flexbox/alignment/flex-align-baseline-line-clamp-001.tentative.html # positions
 css/css-flexbox/alignment/flex-align-baseline-multicol-001.html # positions
+css/css-flexbox/alignment/flex-align-baseline-overflow-001.html # positions
+css/css-flexbox/alignment/flex-align-baseline-table-001.html # positions
 css/css-flexbox/anonymous-block.html
 css/css-flexbox/anonymous-flex-item-002.html
 css/css-flexbox/anonymous-flex-item-004.html
@@ -7775,6 +7791,7 @@ css/css-flexbox/intrinsic-size/col-wrap-017.html
 css/css-flexbox/intrinsic-size/col-wrap-018.html # positions
 css/css-flexbox/intrinsic-size/col-wrap-019.html # positions
 css/css-flexbox/intrinsic-size/col-wrap-020.html
+css/css-flexbox/intrinsic-size/col-wrap-baseline-001.html # positions
 css/css-flexbox/intrinsic-size/col-wrap-calc-size-001.html # positions
 css/css-flexbox/intrinsic-size/col-wrap-grid-item-001.html # positions
 css/css-flexbox/intrinsic-size/row-001.html
@@ -7842,7 +7859,9 @@ css/css-flexbox/percentage-max-width-cross-axis.html # positions
 css/css-flexbox/percentage-padding-002.html
 css/css-flexbox/percentage-padding-005.html
 css/css-flexbox/percentage-size-quirks-003.html
+css/css-flexbox/percentage-size-quirks.html # positions
 css/css-flexbox/percentage-size-subitems-001.html
+css/css-flexbox/percentage-size.html # positions
 css/css-flexbox/percentage-widths-001.html
 css/css-flexbox/position-fixed-001.html
 css/css-flexbox/position-relative-percentage-top-001.html # positions
@@ -8243,9 +8262,13 @@ css/css-grid/abspos/positioned-grid-items-should-not-take-up-space-001.html # po
 css/css-grid/abspos/positioned-grid-items-sizing-001.html
 css/css-grid/alignment/grid-align-baseline-004.html # positions
 css/css-grid/alignment/grid-align-baseline-explicit-placement.html
+css/css-grid/alignment/grid-align-baseline-flex-001.html # positions
 css/css-grid/alignment/grid-align-baseline-flex-003.html # positions
+css/css-grid/alignment/grid-align-baseline-grid-001.html # positions
 css/css-grid/alignment/grid-align-baseline-line-clamp-001.tentative.html # positions
 css/css-grid/alignment/grid-align-baseline-multicol-001.html # positions
+css/css-grid/alignment/grid-align-baseline-overflow-001.html # positions
+css/css-grid/alignment/grid-align-baseline-table-001.html # positions
 css/css-grid/alignment/grid-align-content-distribution.html # positions
 css/css-grid/alignment/grid-align-content-end-001.html
 css/css-grid/alignment/grid-align-content-space-between-001.html
@@ -8254,6 +8277,7 @@ css/css-grid/alignment/grid-align-justify-margin-border-padding.html # positions
 css/css-grid/alignment/grid-align-justify-overflow.html # positions
 css/css-grid/alignment/grid-baseline-002.html
 css/css-grid/alignment/grid-baseline-003.html
+css/css-grid/alignment/grid-baseline-004.html # positions
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-008.html
 css/css-grid/alignment/grid-block-axis-alignment-auto-margins-explicit-row.html
 css/css-grid/alignment/grid-calc-margins-explicit-row.html
@@ -8508,6 +8532,7 @@ css/css-grid/grid-items/grid-item-fixed-max-height-001.html # positions
 css/css-grid/grid-items/grid-item-fixed-max-width-001.html # positions
 css/css-grid/grid-items/grid-item-margins-and-writing-modes-001.html
 css/css-grid/grid-items/grid-item-min-contribution-behaves-as-auto-001.html # positions
+css/css-grid/grid-items/grid-item-min-contribution-fit-content-001.html # positions
 css/css-grid/grid-items/grid-item-min-height-border-box-001.html # positions
 css/css-grid/grid-items/grid-item-min-height-overrides-fixed-height-001.html
 css/css-grid/grid-items/grid-item-min-max-width-contribution-001.html # positions
@@ -8781,6 +8806,7 @@ css/css-grid/implicit-grids/grid-support-grid-auto-columns-rows-002.html
 css/css-grid/layout-algorithm/auto-margins-ignored-during-track-sizing-001.html
 css/css-grid/layout-algorithm/flex-and-intrinsic-sizes-001.html # positions
 css/css-grid/layout-algorithm/flex-and-intrinsic-sizes-002.html
+css/css-grid/layout-algorithm/flex-sizing-columns-min-max-width-001.html # positions
 css/css-grid/layout-algorithm/flex-sizing-rows-indefinite-height-002.html
 css/css-grid/layout-algorithm/flex-sizing-rows-indefinite-height-explicit-columns.html
 css/css-grid/layout-algorithm/flex-sizing-rows-indefinite-height-row-gap.html
@@ -8818,6 +8844,7 @@ css/css-grid/layout-algorithm/grid-item-margin-auto-columns-rows-001.html # posi
 css/css-grid/layout-algorithm/grid-item-spanning-flexible-tracks-padding-001.html
 css/css-grid/layout-algorithm/grid-layout-free-space-unit.html
 css/css-grid/layout-algorithm/grid-max-content-tracks-items-with-paddings-001.html
+css/css-grid/layout-algorithm/grid-minimum-contribution-baseline-shim.html # positions
 css/css-grid/layout-algorithm/grid-minmax-content-tracks-multiple-items-001.html # positions
 css/css-grid/layout-algorithm/grid-minmax-spanning-items-rows-001.html # positions
 css/css-grid/layout-algorithm/grid-percent-cols-filled-shrinkwrap-001.html
@@ -8936,6 +8963,8 @@ css/css-grid/subgrid/subgrid-baseline-001.html
 css/css-grid/subgrid/subgrid-baseline-003.html
 css/css-grid/subgrid/subgrid-baseline-005.html # positions
 css/css-grid/subgrid/subgrid-baseline-007.html # positions
+css/css-grid/subgrid/subgrid-baseline-010.html # positions
+css/css-grid/subgrid/subgrid-baseline-011.html # positions
 css/css-grid/subgrid/subgrid-baseline-012.html
 css/css-grid/subgrid/subgrid-baseline-013.html # positions
 css/css-grid/subgrid/subgrid-baseline-014.html # positions
@@ -10138,7 +10167,17 @@ css/css-overflow/scroll-markers/nested-scroll-markers-under-content-visibility-a
 css/css-overflow/scroll-markers/scroll-marker-group-006.html
 css/css-overflow/scroll-markers/scroll-marker-group-010.html
 css/css-overflow/scroll-markers/scroll-markers-under-content-visibility-auto.html
+css/css-overflow/scrollable-overflow-float.html # positions
+css/css-overflow/scrollable-overflow-self-collapsing.html # positions
+css/css-overflow/scrollable-overflow-transform-001.html # positions
+css/css-overflow/scrollable-overflow-transform-002.html # positions
+css/css-overflow/scrollable-overflow-transform-003.html # positions
+css/css-overflow/scrollable-overflow-transform-004.html # positions
+css/css-overflow/scrollable-overflow-transform-006.html # positions
+css/css-overflow/scrollable-overflow-transform-007.html # positions
+css/css-overflow/scrollable-overflow-transform-008.html # positions
 css/css-overflow/scrollable-overflow-transform-009.html # positions
+css/css-overflow/scrollable-overflow-transform-010.tentative.html # positions
 css/css-overflow/scrollable-overflow-zero-one-axis.html # positions
 css/css-overflow/scrollbar-empty-001.html
 css/css-overflow/scrollbar-gutter-fixedpos-001.html
@@ -10794,6 +10833,11 @@ css/css-sizing/intrinsic-percent-non-replaced-007.html
 css/css-sizing/intrinsic-percent-non-replaced-008.html
 css/css-sizing/intrinsic-size-min-content-box-sizing.html
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html # positions
+css/css-sizing/keyword-sizes-for-intrinsic-contributions.html # positions
+css/css-sizing/keyword-sizes-on-flex-item-001.html # positions
+css/css-sizing/keyword-sizes-on-flex-item-002.html # positions
+css/css-sizing/keyword-sizes-on-floated-element.html # positions
+css/css-sizing/keyword-sizes-on-inline-block.html # positions
 css/css-sizing/margin-collapse-with-indefinite-block-size-001.html
 css/css-sizing/margin-collapse-with-indefinite-block-size-002.html
 css/css-sizing/margin-collapse-with-indefinite-block-size-003.html
@@ -10830,6 +10874,10 @@ css/css-sizing/stretch/flex-basis-1.html # positions
 css/css-sizing/stretch/flex-item-height-001.html # positions
 css/css-sizing/stretch/flex-item-height-002.html # positions
 css/css-sizing/stretch/flex-line-001.html # positions
+css/css-sizing/stretch/flex-line-002.html # positions
+css/css-sizing/stretch/flex-line-003.html # positions
+css/css-sizing/stretch/flex-line-004.html # positions
+css/css-sizing/stretch/flex-line-005.html # positions
 css/css-sizing/stretch/flex-stretch-min-max-cross-001.html # positions
 css/css-sizing/stretch/flexbox-stretch-minimum-001.html
 css/css-sizing/stretch/flexbox-stretch-minimum-002.html
@@ -10837,6 +10885,7 @@ css/css-sizing/stretch/grid-item-height-001.html # positions
 css/css-sizing/stretch/indefinite-1.html # positions
 css/css-sizing/stretch/indefinite-2.html # positions
 css/css-sizing/stretch/indefinite-3.html # positions
+css/css-sizing/stretch/indefinite-4.html # positions
 css/css-sizing/stretch/indefinite-5.html # positions
 css/css-sizing/stretch/indefinite-6.html # positions
 css/css-sizing/stretch/min-width-1.html
