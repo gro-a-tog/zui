@@ -195,3 +195,13 @@ css/css-overflow/text-overflow-string-005.html
 
 # Waits for an inline block to round its edges from where its line puts it on the page, as a float does: one that stands at 11.2 pixels and is 136.4 wide ends at 147 where the float ends at 148. It passed while zui read no `border: thin solid`, which both pages draw. (PPP)
 css/CSS2/floats-clear/floats-141.xht
+
+# The owner parked the eight below on 2026-12-25. They contradict css-fonts-4 §2.1.5 and §5.2 on a system without the fonts of macOS: each wants a family that only macOS has, such as `'ui-serif'` or `'AppleSystemUIRounded'`, to look unlike the page's initial font, which a list with no font here falls back to. They passed while such a list fell back to zui's own font. WebKitGTK, Chrome and Firefox fail all eight on wpt.fyi.
+css/css-fonts/standard-font-family-11.html
+css/css-fonts/standard-font-family-12.html
+css/css-fonts/standard-font-family-13.html
+css/css-fonts/standard-font-family-14.html
+css/css-fonts/standard-font-family-15.html
+css/css-fonts/standard-font-family-16.html
+css/css-fonts/standard-font-family-19.html
+css/css-fonts/standard-font-family-20.html
