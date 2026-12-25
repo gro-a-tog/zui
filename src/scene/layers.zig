@@ -1269,6 +1269,25 @@ test "a layer tiles its whole box however small its tiles are" {
     }
 }
 
+test "a layer that rounds its tiles draws a whole number of them (css-backgrounds-3 2.9)" {
+    const gpa = testing.allocator;
+    var target: scene.Scene = .{};
+    var records: std.ArrayList(Record) = .empty;
+    defer records.deinit(gpa);
+    const stops = [_]style.Stop{ .{ .color = .rgb(0x008000) }, .{ .color = .rgb(0x008000) } };
+    const boxes: Boxes = .of(.{ .x = 10, .y = 20, .w = 100, .h = 100 }, .{}, .{}, .{});
+    const size: style.paint.LayerSize = .{ .size = .{ .width = .{ .length = .pixels(24) }, .height = .{ .length = .pixels(60) } } };
+    const layer: Background = .{ .image = .{ .linear = .{ .stops = &stops } }, .size = size, .repeat_x = .round, .repeat_y = .round };
+    const drawn = try appendLayer(gpa, &records, .{ .target = &target, .atlas = undefined }, boxes, layer);
+    try testing.expectEqual(Rect{ .x = 10, .y = 20, .w = 100, .h = 100 }, drawn);
+    try testing.expectEqual(8, records.items.len);
+    for (records.items, 0..) |record, i| {
+        const column: f32 = @floatFromInt(i % 4);
+        const row: f32 = @floatFromInt(i / 4);
+        try testing.expectEqual(Rect{ .x = 10 + 25 * column, .y = 20 + 50 * row, .w = 25, .h = 50 }, record.rect);
+    }
+}
+
 test tilesAlong {
     // A layer that repeats starts a whole number of tiles before its
     // position, at or before the box it paints in.
