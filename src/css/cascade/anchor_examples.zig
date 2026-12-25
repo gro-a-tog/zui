@@ -467,9 +467,9 @@ test "an anchor in columns is unbroken to a box in them and the box around its f
     try testing.expect(!isHidden(&window, "outside"));
 }
 
-/// A paragraph of four lines in columns that are two lines high, with an
+/// A paragraph of four lines in what a sheet may give columns, with an
 /// inline box from its second line to its third and one on its fourth, and
-/// boxes in the columns and after them that stand against the two.
+/// boxes in that and after it that stand against the two.
 const BrokenLines = struct {
     pub const Props = struct {};
 
@@ -499,19 +499,34 @@ const BrokenLines = struct {
     }
 };
 
+const lines_sheet =
+    \\.columns { display: block }
+    \\.held { display: block; position: relative }
+    \\.lines { display: block; line-height: 20px; orphans: 1; widows: 1 }
+    \\.word { display: inline }
+    \\.broken { anchor-name: --broken }
+    \\.last { anchor-name: --last }
+    \\.beside { display: block; position: absolute; left: 0; top: anchor(--broken top); width: 7px; height: anchor-size(--broken height) }
+    \\.by-last { top: anchor(--last top); height: anchor-size(--last height) }
+;
+
+test "an anchor that lines break is the box around its parts (css-anchor-position-1 §3.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(BrokenLines, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet = page ++ lines_sheet });
+    const height = heightOf(driver.window, "inside-last");
+    const over = @floor((20 - height) / 2 + 0.5);
+    inline for (.{ "inside", "outside" }) |name| try expectRect(driver.window, name, .{ 0, 20 + over, 7, 20 + height });
+    inline for (.{ "inside-last", "outside-last" }) |name| try expectRect(driver.window, name, .{ 0, 60 + over, 7, height });
+}
+
 test "an inline anchor in columns stands where they take its lines (css-anchor-position-1 §3.2)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const driver = try harness.openWindow(BrokenLines, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet = page ++
-        \\.columns { display: block; columns: 3; column-gap: 10px; column-fill: auto; width: 320px; height: 40px }
-        \\.held { display: block; position: relative }
-        \\.lines { display: block; line-height: 20px; orphans: 1; widows: 1 }
-        \\.word { display: inline }
-        \\.broken { anchor-name: --broken }
-        \\.last { anchor-name: --last }
-        \\.beside { display: block; position: absolute; left: 0; top: anchor(--broken top); width: 7px; height: anchor-size(--broken height) }
-        \\.by-last { top: anchor(--last top); height: anchor-size(--last height) }
-    });
+        \\.columns { columns: 3; column-gap: 10px; column-fill: auto; width: 320px; height: 40px }
+        \\
+    ++ lines_sheet });
     const window = driver.window;
     const height = heightOf(window, "outside-last");
     // The glyphs' box is centered on its line.

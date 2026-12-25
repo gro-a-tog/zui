@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* Each row is a view of its own, and a box outside them stands against what one
+   of them holds, also where the list around them has scrolled
+   (css-anchor-position-1 §2.3, §3.3). */
+.page { display: block; position: relative; width: 400px; height: 300px }
+.list { display: block; width: 240px; height: 180px; margin: 20px 0 0 20px; overflow-y: scroll; scrollbar-width: none; background: #e2e8f0 }
+.row { display: block; position: relative; height: 60px; margin: 10px; background: #bfdbfe }
+.inner { display: block; width: 100%; height: 60px }
+.button { display: block; position: absolute; right: 10px; top: 15px; width: 40px; height: 30px; background: #60a5fa }
+.badge { display: block; position: absolute; position-anchor: --button; position-area: top left; width: 10px; height: 10px; background: #a855f7 }
+.first .button { anchor-name: --button, --first }
+.second .button { anchor-name: --button, --second }
+.third .button { anchor-name: --button, --third }
+.menu { display: block; position: absolute; position-anchor: --second; position-area: bottom span-right; width: 120px; height: 60px; margin-top: 4px; background: #16a34a }
+.tip { display: block; position: absolute; position-anchor: --third; left: anchor(right); top: anchor(center); width: 60px; height: 16px; background: #f97316 }
+</style>
+<div class="page">
+  <div class="list" data-scroll="30">
+    <div class="row first"><div class="inner"><div class="button"></div><div class="badge"></div></div></div>
+    <div class="row second"><div class="inner"><div class="button"></div><div class="badge"></div></div></div>
+    <div class="row third"><div class="inner"><div class="button"></div><div class="badge"></div></div></div>
+    <div class="row fourth"></div>
+  </div>
+  <div class="menu"></div>
+  <div class="tip"></div>
+</div>
+<script>
+for (const box of document.querySelectorAll("[data-scroll]")) box.scrollTop = box.dataset.scroll;
+</script>

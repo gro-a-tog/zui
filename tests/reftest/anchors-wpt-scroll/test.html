@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* A box follows its anchor through a scroll, and takes another place once that
+   leaves it no room (css-anchor-position-1 §3.3, §6.5). */
+.page { display: block; position: relative; width: 400px; height: 300px }
+.list { display: block; width: 200px; height: 200px; margin: 20px 0 0 20px; overflow-y: scroll; scrollbar-width: none; background: #e2e8f0 }
+.row { display: block; height: 50px; margin: 10px; background: #bfdbfe }
+.anchor { anchor-name: --row; background: #60a5fa }
+.beside { display: block; position: absolute; position-anchor: --row; position-area: right; width: 60px; height: 20px; background: #16a34a }
+.line { display: block; position: absolute; position-anchor: --row; left: 260px; right: 0; top: anchor(--row bottom); height: 3px; background: #dc2626 }
+.over { display: block; position: absolute; position-anchor: --row; position-area: top; width: 80px; height: 70px; position-try-fallbacks: flip-block; background: #f97316 }
+</style>
+<div class="page">
+  <div class="list" data-scroll="90">
+    <div class="row"></div>
+    <div class="row"></div>
+    <div class="row anchor"></div>
+    <div class="row"></div>
+    <div class="row"></div>
+    <div class="row"></div>
+    <div class="row"></div>
+  </div>
+  <div class="beside"></div>
+  <div class="line"></div>
+  <div class="over"></div>
+</div>
+<script>
+for (const box of document.querySelectorAll("[data-scroll]")) box.scrollTop = box.dataset.scroll;
+</script>
