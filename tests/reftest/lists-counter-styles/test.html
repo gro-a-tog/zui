@@ -13,7 +13,9 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 <style id="sheet">
 /* @counter-style rules of each system, with a prefix, a suffix, a pad, a
    negative sign, a range whose fallback writes the values past it, and a
-   rule that extends another (css-counter-styles-3 sections 3 and 4). */
+   rule that extends another (css-counter-styles-3 sections 3 and 4). The
+   markers are in the font Whole for the reason that marker-ordered gives. */
+@font-face { font-family: Whole; src: url("Inter-Whole-Subset.ttf"); }
 @counter-style paren { system: extends lower-roman; prefix: "("; suffix: ") " }
 @counter-style few { system: fixed; symbols: one two; suffix: ": "; fallback: upper-alpha }
 @counter-style ab { system: alphabetic; symbols: a b; suffix: ") " }
@@ -27,7 +29,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .row { flex-direction: row; gap: 4px }
 .ol { display: block; counter-reset: list-item; padding-left: 40px; width: 124px }
 .li { display: list-item }
-.li::marker { font-variant-numeric: normal }
+.li::marker { font-family: Whole; font-variant-numeric: normal }
 .paren .li { list-style-type: paren }
 .few .li { list-style-type: few }
 .ab .li { list-style-type: ab }

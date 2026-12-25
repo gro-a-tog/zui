@@ -14,6 +14,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const grid = @import("layout/grid.zig");
 const grid_area = @import("layout/grid_area.zig");
+const css_baseline = @import("layout/baseline.zig");
 const block = @import("layout/block.zig");
 const float = @import("layout/float.zig");
 const css_columns = @import("layout/columns.zig");
@@ -234,6 +235,9 @@ pub const Grid = struct {
     /// Written by layout: the first of the boxes out of flow with an area in
     /// its grid, as an index into the `areas` of its scratch, or `none`.
     outs: u32 = none,
+    /// Written by layout: the items that give its grid its baselines, as an
+    /// index into the `edges` of `LayoutScratch.grid_edges`, or `none`.
+    edges: u32 = none,
 
     pub const Role = enum(u2) { item, root, subgrid };
 
@@ -2023,6 +2027,8 @@ pub const LayoutScratch = struct {
     /// Written by layout: the areas of the boxes out of flow whose containing
     /// block a grid container makes.
     grid_areas: grid_area.Scratch = .{},
+    /// The items that give the grids of the tape their baselines.
+    grid_edges: css_baseline.GridEdges = .{},
     /// Scratch of layout: a grid with no items, which sizes the tracks of a
     /// container whose size is contained.
     bare_grid: grid.Layout = .empty,
@@ -2062,6 +2068,12 @@ pub const LayoutScratch = struct {
     /// limit that is a size of content, so that a flex container looks
     /// for maxima to note only on a tape that has one.
     has_content_limit: bool = false,
+    /// Written by layout: `has_content_limit` or `has_height_share`, which a
+    /// flex container asks in one test.
+    has_late_limit: bool = false,
+    /// Written by layout: whether an element of the tape aligns itself by a
+    /// baseline, for which a column looks only on a tape that has one.
+    has_baseline_item: bool = false,
     /// Written by layout: which flex container has an item whose main size
     /// its aspect ratio has a say in, so that no other looks for the sizes a
     /// ratio gives its items.
@@ -2131,6 +2143,10 @@ pub const LayoutScratch = struct {
     /// one whose `display` is `contents` or `none`, for which paint looks only
     /// on a tape that has had one.
     lacks_boxes: bool = false,
+    /// Written by paint: the longest margin that an element of the tape has to
+    /// its right or below it, as `scene/scrollable_overflow.zig` finds it when
+    /// a scroll container first asks. Null since the last layout.
+    end_margin: ?f32 = null,
     /// Whether the last layout met a container that is no flex container, such
     /// as a block container. Only such a one has blocks to stand over one
     /// another.
@@ -2149,6 +2165,9 @@ pub const LayoutScratch = struct {
     /// for which `position.containerAround` looks only on a tape that has had
     /// one.
     has_filter: bool = false,
+    /// Whether an element of the tape ever had an outline, which paint looks
+    /// for only on a tape that has had one.
+    has_outline: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -2210,6 +2229,7 @@ pub const LayoutScratch = struct {
         scratch.grid_nodes.deinit(gpa);
         scratch.grid_subgrids.deinit(gpa);
         scratch.grid_areas.deinit(gpa);
+        scratch.grid_edges.deinit(gpa);
         scratch.bare_grid.deinit(gpa);
         scratch.block.deinit(gpa);
         if (scratch.position) |positions| {
@@ -2419,8 +2439,8 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 /// `position.plan` whether or not it positions one: one with an element that
 /// has a `style.paint.Contour`, that lines cut or that has a layer attached
 /// to something else or a filter that spreads, which takes runs of its own,
-/// or with one that blends or isolates, whose stacking context draws into a
-/// texture.
+/// with one that blends or isolates, whose stacking context draws into a
+/// texture, or with an outline, which goes over the elements in flow.
 pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.markRoundClip(gpa);
     tape.layout_scratch.?.is_stepped = true;
@@ -2433,6 +2453,20 @@ pub noinline fn markFilter(tape: *Tape, gpa: Allocator, effect: Effect) Allocato
     try tape.ensureLayoutScratch(gpa);
     tape.layout_scratch.?.has_filter = true;
     if (style.Filter.spreads(effect.filter)) try tape.markStepped(gpa);
+}
+
+/// Notes that an element of `tape` has an outline, which paint draws in a
+/// step of its own over the elements in flow. Out of line, as few elements
+/// have one.
+pub noinline fn markOutline(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.markStepped(gpa);
+    tape.layout_scratch.?.has_outline = true;
+}
+
+/// Whether `markOutline` marked the tape.
+pub fn hasOutline(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_outline;
 }
 
 /// Whether `markFilter` marked the tape.

@@ -159,6 +159,9 @@ pub const Plan = struct {
     /// Whether the viewport has taken the `overflow` of the root or the body,
     /// if one gives it any, and the plan knows whether the root is placed.
     is_viewport_known: bool = false,
+    /// Whether the last frame laid something out in columns, which hold a block
+    /// among a paragraph's runs whole.
+    has_columns: bool = false,
     /// The font size of a page's root that has a width or a place of its own
     /// and stands inside the window's, and null where it is the window's.
     placed_root_size: ?f32 = null,
@@ -308,13 +311,16 @@ pub const Plan = struct {
             const collapse = spacing.wrapping.collapse;
             if (collapse != plan.collapses[i] and holdsSpace(&plan.page.document, @intCast(i))) is_changed = true;
             plan.collapses[i] = collapse;
-            const parts = try partsOf(arena, core, tape_node);
+            var parts = try partsOf(arena, core, tape_node);
+            // The library lays a block in a ruby out as an inline block.
+            if (parts.has_block and (kind != .none or (now.outer == .inline_box and plan.isInRuby(@intCast(i))))) parts = .{ .has_inline = true };
             if (parts.has_block != plan.has_block_part[i] or parts.has_inline != plan.has_inline_part[i]) is_changed = true;
             plan.has_block_part[i] = parts.has_block;
             plan.has_inline_part[i] = parts.has_inline;
             if (parts.starts_with_block != plan.starts_with_block[i]) is_changed = true;
             plan.starts_with_block[i] = parts.starts_with_block;
         }
+        if (core.views.items(.tape)[0].columnScratch() != null) plan.has_columns = true;
         // An inline box that holds a block was declared as a box, and is
         // declared again as none now that the cascade has said it is one
         // and whether it is positioned.
@@ -466,7 +472,34 @@ pub const Plan = struct {
     pub fn isBroken(plan: *const Plan, node: Document.Index) bool {
         const display = plan.displays[node];
         if (!plan.is_known[node] or display.is_out_of_flow) return false;
-        return (display.outer == .inline_box or display.outer == .contents) and plan.hasBlockInside(node);
+        return (display.outer == .inline_box or display.outer == .contents) and plan.hasBlockInside(node) and !plan.isUnbroken(node);
+    }
+
+    /// Whether `node` is a positioned inline box whose blocks the library
+    /// breaks the lines of its paragraph around, since the box stays the one
+    /// containing block of what is out of flow in it (CSS 2.2 §10.1).
+    fn isUnbroken(plan: *const Plan, node: Document.Index) bool {
+        const display = plan.displays[node];
+        return display.is_offset and display.outer == .inline_box and !plan.has_columns and plan.hasPlainBlocks(node);
+    }
+
+    /// Whether every block in the inline boxes from `node` in is a block
+    /// container or a table, which clears no float.
+    fn hasPlainBlocks(plan: *const Plan, node: Document.Index) bool {
+        if (plan.has_block_part[node]) return false;
+        var children = plan.page.document.children(node);
+        while (children.next()) |child| {
+            if (plan.page.document.kind(child) != .element) continue;
+            const display = plan.displays[child];
+            if (display.outer == .none or display.is_out_of_flow) continue;
+            if (display.is_part or plan.clears[child] != .none) return false;
+            switch (display.outer) {
+                .block => if (display.inner == .direct) return false,
+                .inline_box, .contents => if (!plan.hasPlainBlocks(child)) return false,
+                .none, .atomic => {},
+            }
+        }
+        return true;
     }
 
     /// Whether `node` is an inline box, also where it holds a block and so is
@@ -491,7 +524,7 @@ pub const Plan = struct {
             if (display.outer == .none or display.is_out_of_flow) continue;
             switch (display.outer) {
                 .block => if (!is_inline or !display.is_part) return true,
-                .inline_box, .contents => if (plan.hasBlockAmong(child, is_inline or plan.isInlineBox(child))) return true,
+                .inline_box, .contents => if (plan.hasBlockAmong(child, is_inline or plan.isInlineBox(child)) and !plan.isUnbroken(child)) return true,
                 .none, .atomic => {},
             }
         }
@@ -1360,7 +1393,7 @@ const Walk = struct {
             .none => .neutral,
             .block => if (display.is_part and walk.plan.isAnnotation(document.parent(node).?)) .inline_level else .block_level,
             .atomic => .inline_level,
-            .inline_box, .contents => if (walk.plan.hasBlockInside(node)) .block_level else .inline_level,
+            .inline_box, .contents => if (walk.plan.hasBlockInside(node) and !walk.plan.isUnbroken(node)) .block_level else .inline_level,
         };
     }
 };

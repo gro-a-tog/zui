@@ -157,11 +157,13 @@ pub const Outline = struct {
     /// A negative offset draws it inside.
     offset: f32 = 0,
 
-    /// How far outside a border box of `extent` along one axis the line ends,
-    /// which leaves its outer edges at least twice its width apart, as
-    /// css-ui-4 §outline-offset asks.
-    pub fn reach(outline: Outline, extent: f32) f32 {
-        return @max(outline.offset, -extent / 2) + outline.width;
+    /// How far the line's outer edge stands from the edges of a box of
+    /// `size`, across and down: out by its offset and its width, and no
+    /// farther in than leaves it twice its width long on each axis (css-ui-4
+    /// §outline-offset).
+    pub fn reach(outline: Outline, size: geometry.Size) geometry.Size {
+        const out = outline.offset + outline.width;
+        return .{ .w = @max(out, outline.width - size.w / 2), .h = @max(out, outline.width - size.h / 2) };
     }
 };
 
