@@ -1444,43 +1444,43 @@ fn viewSize(core: *Self, system: anytype, noalias views: *const Rows.Slice, inde
     const marks = views.items(.dirty)[index];
     if (width) |given| {
         if (marks.has_measured and views.items(.measured_width)[index] == given) return views.items(.measured)[index];
-    } else if (marks.has_content) return views.items(.content)[index].size;
-    return core.measureView(system, views, index, width);
+        return core.measureView(true, system, views, index, given);
+    }
+    if (marks.has_content) return views.items(.content)[index].size;
+    return core.measureView(false, system, views, index, std.math.inf(f32));
 }
 
-/// `viewSize` for a view that is not known at `width`. Out of line, since a
-/// frame asks for the size of every slot and measures few views.
-noinline fn measureView(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
-    if (!views.items(.dirty)[index].layout) return core.measureClean(system, views, index, width);
-    const unbounded = std.math.inf(f32);
-    const size = try core.layoutView(system, views, index, width orelse unbounded, unbounded);
-    keepMeasure(views, index, width, size);
+/// `viewSize` for a view that is not known at `width`, which is unbounded for
+/// the size of its content. Out of line, since a frame asks for the size of
+/// every slot and measures few views.
+noinline fn measureView(core: *Self, comptime has_width: bool, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32) @TypeOf(system.*).Error!geometry.Size {
+    assert(views.capacity != 0);
+    if (!views.items(.dirty)[index].layout) return core.measureClean(has_width, system, views, index, width);
+    const size = try core.layoutView(system, views, index, width, std.math.inf(f32));
+    keepMeasure(has_width, views, index, width, size);
     return size;
 }
 
 /// `measureView` for a view that has not changed, whose last measure or last
 /// layout may hold at `width` too. Out of line, as a view that changed has
 /// neither, and saves no register for them.
-noinline fn measureClean(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
+noinline fn measureClean(core: *Self, comptime has_width: bool, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32) @TypeOf(system.*).Error!geometry.Size {
     const marks = views.items(.dirty)[index];
     const measured = views.items(.measured)[index];
-    const unbounded = std.math.inf(f32);
-    const holds = if (width) |given|
-        marks.has_measured and !marks.takes_width and core.keepsWidth(views.items(.measured_width)[index], given, measured.w)
-    else
-        false;
-    const size = if (holds) measured else try core.layoutIfNeeded(system, views, index, width orelse unbounded, unbounded);
-    keepMeasure(views, index, width, size);
+    const holds = has_width and marks.has_measured and !marks.takes_width and
+        core.keepsWidth(views.items(.measured_width)[index], width, measured.w);
+    const size = if (holds) measured else try core.layoutIfNeeded(system, views, index, width, std.math.inf(f32));
+    keepMeasure(has_width, views, index, width, size);
     return size;
 }
 
 /// Keeps `size` as what view `index` measures at `width`, or as the size of
 /// its content.
-fn keepMeasure(views: *const Rows.Slice, index: u32, width: ?f32, size: geometry.Size) void {
+fn keepMeasure(comptime has_width: bool, views: *const Rows.Slice, index: u32, width: f32, size: geometry.Size) void {
     const marks = &views.items(.dirty)[index];
-    if (width) |given| {
+    if (has_width) {
         views.items(.measured)[index] = size;
-        views.items(.measured_width)[index] = given;
+        views.items(.measured_width)[index] = width;
         marks.has_measured = true;
     } else {
         views.items(.content)[index] = .{ .size = size };
@@ -1562,6 +1562,8 @@ fn layoutIfNeeded(core: *Self, system: anytype, noalias views: *const Rows.Slice
 /// the loop over a view's slots.
 fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
+    // `items` then tests for no list without memory at each slot.
+    assert(views.capacity != 0);
     const marks = &views.items(.dirty)[index];
     if (!marks.paint) {
         if (core.repaint.items.len == core.repaint.capacity) try core.reserveRepaint();
