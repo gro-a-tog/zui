@@ -1699,7 +1699,9 @@ fn Pass(
                 // Only here does a scroll container's content count, since
                 // the others are no smaller where they scroll.
                 .grow => if (axis.scrolls(layout.scroll)) padding else padded,
-                .fixed => |length| @max(length, 0),
+                // A negative zero is an operand in memory. A positive one LLVM
+                // makes in a register again after each call in the loop.
+                .fixed => |length| @max(length, -0.0),
                 // A share of what the content decides counts as `auto`
                 // (css-sizing-3 §5.2.1). A table takes the least of its
                 // columns, which `tableExtent` gives it.
