@@ -34,9 +34,8 @@ blocker: ?Blocker,
 /// The page's own sheets, then the rules of its `style` attributes, as
 /// the page wrote them, each ended where its own text ends.
 sheet: [:0]const u8,
-/// The font files the sheet names in a `url()`, as paths from the root,
-/// which are also the names the sheet gives them.
-fonts: []const []const u8,
+/// The font files the sheet names in a `url()`.
+fonts: []const Font,
 /// How many of the page's sheets and `style` attributes the end cut off
 /// inside a comment, a string, a block or a rule, which was closed there.
 closed: u32,
@@ -46,6 +45,15 @@ has_namespaces: bool,
 /// The language of a root that declares none: the one a `meta` names, or
 /// else the one the page is served with (HTML §3.2.6.2).
 language: ?[]const u8,
+
+/// A font file, by the name the sheet gives it.
+pub const Font = struct {
+    /// Its path from the root, or a name of its own for the font of a `data:`
+    /// url.
+    name: []const u8,
+    /// The font of a `data:` url, or null for a file to read.
+    bytes: ?[]const u8 = null,
+};
 
 pub const Relation = enum { match, mismatch };
 
@@ -167,7 +175,7 @@ const Loader = struct {
     /// The sheets and attribute rules.
     css: std.ArrayList(u8) = .empty,
     sheet: [:0]const u8 = "",
-    fonts: std.ArrayList([]const u8) = .empty,
+    fonts: std.ArrayList(Font) = .empty,
     closed: u32 = 0,
     has_namespaces: bool = false,
     /// The language that a `meta` of the page names.
@@ -472,20 +480,41 @@ const Loader = struct {
     /// Appends the sheet in `url` when it is a `data:` url of one
     /// (RFC 2397).
     fn appendData(loader: *Loader, url: []const u8, depth: u32) InitError!void {
+        const data = try loader.dataOf(url) orelse return;
+        if (std.ascii.eqlIgnoreCase(data.type, "text/css")) try loader.appendSheet("", data.bytes, depth);
+    }
+
+    /// What a `data:` url holds (RFC 2397): its media type without the
+    /// parameters, and its bytes. Null for any other url and for one that does
+    /// not decode.
+    fn dataOf(loader: *Loader, url: []const u8) Allocator.Error!?struct { type: []const u8, bytes: []const u8 } {
         const trimmed = std.mem.trim(u8, url, " \t\n\r\x0c");
-        if (!std.ascii.startsWithIgnoreCase(trimmed, "data:")) return;
+        if (!std.ascii.startsWithIgnoreCase(trimmed, "data:")) return null;
         const whole, _ = std.mem.cutScalar(u8, trimmed["data:".len..], '#') orelse .{ trimmed["data:".len..], "" };
-        const head, const data = std.mem.cutScalar(u8, whole, ',') orelse return;
+        const head, const data = std.mem.cutScalar(u8, whole, ',') orelse return null;
         var parts = std.mem.splitScalar(u8, head, ';');
-        if (!std.ascii.eqlIgnoreCase(parts.first(), "text/css")) return;
+        const kind = parts.first();
         var bytes: []const u8 = std.Uri.percentDecodeInPlace(try loader.arena.dupe(u8, data));
         while (parts.next()) |part| if (std.ascii.eqlIgnoreCase(std.mem.trim(u8, part, " "), "base64")) {
             const decoder = std.base64.standard.Decoder;
-            const out = try loader.arena.alloc(u8, decoder.calcSizeForSlice(bytes) catch return);
-            decoder.decode(out, bytes) catch return;
+            const out = try loader.arena.alloc(u8, decoder.calcSizeForSlice(bytes) catch return null);
+            decoder.decode(out, bytes) catch return null;
             bytes = out;
         };
-        try loader.appendSheet("", bytes, depth);
+        return .{ .type = kind, .bytes = bytes };
+    }
+
+    /// Keeps the font that the `data:` url `url` holds and returns the name it
+    /// goes by, or null when the url holds none. The name comes from the bytes,
+    /// since the renderer keeps the fonts of every page by their names.
+    fn keepFont(loader: *Loader, url: []const u8) Allocator.Error!?[]const u8 {
+        const data = try loader.dataOf(url) orelse return null;
+        for (font_signatures) |signature| {
+            if (std.mem.startsWith(u8, data.bytes, signature)) break;
+        } else return null;
+        const name = try loader.arena.print("data-{x}", .{std.hash.Wyhash.hash(0, data.bytes)});
+        try loader.fonts.append(loader.arena, .{ .name = name, .bytes = data.bytes });
+        return name;
     }
 
     /// The media type and the `charset` that a server of the tests gives the
@@ -616,10 +645,12 @@ const Loader = struct {
             const resolved = try loader.resolve(dir, found.value);
             switch (resolved) {
                 .path => |path| {
-                    if (isFont(path)) try loader.fonts.append(arena, path);
+                    if (isFont(path)) try loader.fonts.append(arena, .{ .name = path });
                     if (token.tag == .url) try out.print(arena, "url(\"{s}\")", .{path}) else try out.print(arena, "\"{s}\"", .{path});
                 },
-                .kept => try out.appendSlice(arena, found.loc.slice(source)),
+                .kept => if (try loader.keepFont(found.value)) |name| {
+                    if (token.tag == .url) try out.print(arena, "url(\"{s}\")", .{name}) else try out.print(arena, "\"{s}\"", .{name});
+                } else try out.appendSlice(arena, found.loc.slice(source)),
                 // A font that does not load leaves the text in a fallback
                 // font, as a browser does (css-fonts-4 §src-desc), so the
                 // test runs with that fallback.
@@ -693,6 +724,10 @@ fn between(text: []const u8, open_len: usize, close: u8) []const u8 {
     const inside = text[@min(open_len, text.len)..];
     return if (inside.len != 0 and inside[inside.len - 1] == close) inside[0 .. inside.len - 1] else inside;
 }
+
+/// The first bytes of a font file: TrueType's two (OpenType "Organization of
+/// an OpenType Font"), CFF's, a collection's, and those of WOFF and WOFF2.
+const font_signatures = [_]*const [4]u8{ "\x00\x01\x00\x00", "true", "OTTO", "ttcf", "wOFF", "wOF2" };
 
 fn isFont(path: []const u8) bool {
     const extension = std.Io.Dir.path.extension(path);

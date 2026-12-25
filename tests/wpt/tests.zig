@@ -422,6 +422,34 @@ test "a sheet comes from a data url, and a style attribute drops a declaration w
     try testing.expectEqual(null, std.mem.find(u8, page.sheet, "b{}"));
 }
 
+test "a font comes from a data url, whatever type the url gives it" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const source =
+        \\<!DOCTYPE html>
+        \\<link rel="match" href="ref.html">
+        \\<style>
+        \\@font-face { font-family: a; src: url(data:font/otf;base64,T1RUTwA=) }
+        \\@font-face { font-family: b; src: url("data:;charset=utf-8,wOF2%00") }
+        \\@font-face { font-family: c; src: url("data:font/ttf,none") }
+        \\</style>
+    ;
+    const document = try html.parse(gpa, source);
+    var page: Page = try .init(gpa, testing.io, tmp.dir, "test.html", document);
+    defer page.deinit();
+    try testing.expect(page.blocker == null);
+    try testing.expectEqual(2, page.fonts.len);
+    try testing.expectEqualStrings("OTTO\x00", page.fonts[0].bytes.?);
+    try testing.expectEqualStrings("wOF2\x00", page.fonts[1].bytes.?);
+    for (page.fonts) |font| {
+        const src = try gpa.print("src: url(\"{s}\")", .{font.name});
+        defer gpa.free(src);
+        try testing.expect(std.mem.find(u8, page.sheet, src) != null);
+    }
+    try testing.expect(std.mem.find(u8, page.sheet, "url(\"data:font/ttf,none\")") != null);
+}
+
 test "a page takes the language of its meta, or else of its header, and the charset of a link decodes its sheet" {
     const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
