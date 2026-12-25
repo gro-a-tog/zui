@@ -2872,9 +2872,8 @@ pub fn paintRun(
     const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];
     const records = kept.records.items[range[0]..range[1]];
-    // Neither `addManyAsSlice` nor `ensureUnusedCapacity`, which paint
-    // calls on the path of every text: a second caller kept LLVM from
-    // inlining them there.
+    // Not `addManyAsSlice`, which paint calls on the path of every text: a
+    // second caller kept LLVM from inlining it there.
     try out.ensureTotalCapacity(gpa, out.items.len + records.len);
     text_system.placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
     run.end_record = @intCast(out.items.len);

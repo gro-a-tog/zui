@@ -217,11 +217,8 @@ pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment:
     for (shadows) |shadow| room += copied + if (isBlurred(shadow) and index != null) @as(u32, 2) else 0;
     if (index) |at| if (target.effects.items.len <= at) try target.effects.appendNTimes(gpa, .{}, at + 1 - target.effects.items.len);
     // The text and its lines move up past the shadows, whose copies fill below.
-    // `ensureTotalCapacity` makes the room, since a second caller of
-    // `ensureUnusedCapacity` cost the benchmark's text scene 26 instructions a
-    // text.
     const len = records.items.len;
-    try records.ensureTotalCapacity(gpa, len + room);
+    try records.ensureUnusedCapacity(gpa, room);
     records.items.len += room;
     std.mem.copyBackwards(Record, records.items[first + room .. len + room], records.items[first..len]);
     const moved = records.items[first + room .. end + room];

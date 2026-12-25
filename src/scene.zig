@@ -4467,9 +4467,7 @@ pub noinline fn appendBlended(
     const box = boxes.border;
     try groups.append(gpa, .{ .box = box, .radii = .{} });
     const outer: u32 = @intCast(groups.items.len - 1);
-    // Not `ensureUnusedCapacity`, which `paintText` calls for every text:
-    // a second caller keeps LLVM from inlining it there.
-    try records.ensureTotalCapacity(gpa, records.items.len + 2);
+    try records.ensureUnusedCapacity(gpa, 2);
     records.appendAssumeCapacity(.group(outer, box, .open));
     var drawn: ?Rect = null;
     const bottom = backgrounds[backgrounds.len - 1].clip;
@@ -5638,7 +5636,10 @@ noinline fn paintText(
     const run = &tape.texts.items[index];
     run.first_record = @intCast(first);
     run.end_record = @intCast(segment.records.items.len);
-    try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
+    // `ensureUnusedCapacity` asks this too, but LLVM calls it once a second
+    // function does.
+    const room = nodes.len - n + tape.decors.items.len;
+    if (segment.records.capacity - segment.records.items.len < room) try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
     return .{ .x = rect.x, .y = rect.y, .w = @max(rect.w, size.w), .h = @max(rect.h, size.h) };
 }
 
@@ -5859,9 +5860,7 @@ noinline fn paintInlineText(
     const inset = tape.paragraphScratch().?.kept.items[p].inset;
     const origin: Point = .{ .x = box.x + inset.x, .y = box.y + inset.y };
     try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
-    // Not `ensureUnusedCapacity`, which `paintText` calls for every text: a
-    // second caller keeps LLVM from inlining it there.
-    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
+    try segment.records.ensureUnusedCapacity(gpa, nodes.len - n + tape.decors.items.len);
     return rect;
 }
 
