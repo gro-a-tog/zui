@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A percentage sizes the content box of an absolute or a fixed box, to which
+   its padding and borders add, as they do to a length (css-sizing-3 §3.3).
+   The blue bar in each box is as large as the content box. */
+.page { position: relative; width: 400px; height: 300px; background-color: #e2e8f0 }
+.box { position: absolute; box-sizing: content-box; padding: 4px 10px 8px 6px; border: 3px solid #475569; background-color: #fde047 }
+.in { width: 100%; height: 100%; background-color: #4338ca }
+.corner { left: 8px; top: 8px; width: 25%; height: 10% }
+.far { right: 8px; bottom: 8px; width: 20%; height: 15% }
+.fixed { position: fixed; left: 8px; top: 72px; width: 30%; height: 10% }
+.sum { left: 8px; top: 136px; width: calc(25% + 12px); height: calc(10% - 6px) }
+.most { left: 8px; bottom: 8px; width: 50%; height: 20%; max-width: 35%; max-height: 36px }
+.least { left: 176px; top: 8px; width: 5%; height: 5%; min-width: 20%; min-height: 10% }
+.between { left: 176px; right: 8px; top: 72px; bottom: 8px; width: 25%; height: 12%; margin: auto }
+.level { left: 300px; top: 8px; width: 20%; height: 15%; box-sizing: border-box }
+</style>
+<div class="page">
+  <div class="box corner"><div class="in"></div></div>
+  <div class="box far"><div class="in"></div></div>
+  <div class="box fixed"><div class="in"></div></div>
+  <div class="box sum"><div class="in"></div></div>
+  <div class="box most"><div class="in"></div></div>
+  <div class="box least"><div class="in"></div></div>
+  <div class="box between"><div class="in"></div></div>
+  <div class="box level"><div class="in"></div></div>
+</div>

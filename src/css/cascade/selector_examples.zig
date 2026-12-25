@@ -208,3 +208,24 @@ test "no selector sees an anonymous box, whose children stand in its place (CSS 
     }
     try testing.expectEqual(style.Length{ .fixed = 4 }, examples.computed(&window, .named("a")).margin_right);
 }
+
+test "the root is the element inside an anonymous box around it (CSS 2.2 §10.1, selectors-4 §the-root-pseudo)" {
+    const child: Element = .{ .box = .{ .id = .named("child"), .classes = examples.classes(&.{"child"}) } };
+    const page: Element = .{ .box = .{ .id = .named("page"), .classes = examples.classes(&.{"page"}) }, .children = &.{child} };
+    const around: Element = .{ .box = .{ .id = .named("around"), .tag = tree.anonymous }, .children = &.{page} };
+    var window = try examples.open(&around,
+        \\:root { gap: 1px }
+        \\:scope { padding: 2px }
+        \\:root > .child { gap: 3px }
+        \\* > .page { margin-left: 4px }
+        \\@scope { :scope > .child { padding: 5px } }
+    );
+    defer window.deinit();
+    inline for (.{ "around", "page", "child" }, .{ 0, 1, 3 }, .{ 0, 2, 5 }) |name, gap, padding| {
+        const computed = examples.computed(&window, .named(name));
+        try testing.expectEqual(gap, computed.row_gap.px);
+        try testing.expectEqual(Edges.all(padding), computed.padding);
+    }
+    // No element is around the root.
+    try testing.expectEqual(style.Length{ .fixed = 0 }, examples.computed(&window, .named("page")).margin_left);
+}

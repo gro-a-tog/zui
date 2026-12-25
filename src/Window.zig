@@ -729,7 +729,7 @@ noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     }
     if (!has_learned) return;
     core.relayoutText();
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Marks the end of `stage` on `stages`, as `updateMarked` takes them.
@@ -794,7 +794,7 @@ noinline fn finishPaint(core: *Self, system: anytype, stages: anytype) @TypeOf(s
 fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).Error!void {
     try core.render();
     markStage(stages, .declare);
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     if (core.overlays.is_active) try Layer.sync(core);
     markStage(stages, .layout);
     try core.paint(system);
@@ -809,7 +809,7 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (core.scene.has_damage) core.damageLooks(core.pending.records_patched);
     core.is_stale = true;
     if (core.views.items(.dirty)[root].render) try core.render();
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
@@ -825,7 +825,7 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const views = core.views.slice();
     const width = core.scene.viewport.w;
     const height = core.scene.viewport.h;
-    if (isLaidOut(&views, root, width, height)) return;
+    if (core.isLaidOut(&views, root, width, height)) return;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
@@ -837,8 +837,7 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 /// before the call.
 noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (!animation.measure(core)) return;
-    _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
-    if (core.styles) |styles| if (styles.rules.features.contains(.line_clamp)) try core.settleClamps(system);
+    _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Measures the fonts that a restyle met where `cap` or `lh` measure them,
@@ -852,44 +851,12 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     // frame lays out again with the element's own.
     if (styles.fonts.is_wanting) {
         try core.measureFonts(system);
-        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     }
     for (0..3) |_| {
         if (!try styles.requery(core)) break;
-        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
+        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     }
-    if (styles.rules.features.contains(.line_clamp)) try core.settleClamps(system);
-}
-
-/// Lays out again each view in which a block's `line-clamp` left a text
-/// another height than layout gave it, which happens where layout sized
-/// the text before it placed the texts before it, whose rows the clamp
-/// counts first. The second layout finds them where the first left them. Then
-/// lays out again each view whose clamps hide boxes, without those.
-noinline fn settleClamps(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    try core.settleRows(system);
-    defer for (core.views.items(.tape)) |*tape| css_clamp.restore(tape);
-    while (true) {
-        var is_settled = true;
-        for (core.views.items(.tape), 0..) |*tape, row| {
-            if (!try css_clamp.settle(system, core.gpa, tape, core.scene.scale, core.frame)) continue;
-            inherit.markLayout(core, @intCast(row));
-            is_settled = false;
-        }
-        if (is_settled) return;
-        _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
-        try core.settleRows(system);
-    }
-}
-
-fn settleRows(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    var is_settled = true;
-    for (core.views.items(.tape), 0..) |*tape, row| {
-        if (try text_element.isClampSettled(system, core.gpa, tape, core.scene.scale, core.frame)) continue;
-        inherit.markLayout(core, @intCast(row));
-        is_settled = false;
-    }
-    if (!is_settled) _ = try core.layoutView(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Whether a view has work to do or the scene is behind the views, which is
@@ -1404,8 +1371,7 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
         /// null when that layout was at another width.
         fn viewBaselines(leaf: @This(), index: u32, width: f32) ?layout.Baselines {
             const views = leaf.views;
-            const marks = views.items(.dirty)[index];
-            if (marks.layout or (marks.takes_width and views.items(.space)[index].width != width)) return null;
+            if (views.items(.dirty)[index].layout or (views.items(.space)[index].width != width and !leaf.core.keepsLayout(views, index, width))) return null;
             const tape = &views.items(.tape)[index];
             const nodes = tape.nodes.slice();
             const inner: @This() = .{
@@ -1417,6 +1383,14 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
                 .payloads = nodes.items(.payload),
             };
             return layout.laidOutBaselines(tape, inner);
+        }
+
+        /// The least width of the view a slot mounts, as `layout.run` asks
+        /// a context for it.
+        pub fn leastWidth(leaf: @This(), node: Tape.Node) System.Error!?f32 {
+            const n = @backingInt(node);
+            if (leaf.kinds[n] != .slot) return null;
+            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], standing_in and isStandIn(leaf.tape, n));
         }
 
         /// What a `fixed` element of the view is placed against: the
@@ -1434,35 +1408,118 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
 /// at that width. A view that is clean answers from what its last layout
 /// left.
 fn viewSize(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: ?f32) @TypeOf(system.*).Error!geometry.Size {
-    const marks = &views.items(.dirty)[index];
-    const measured = &views.items(.measured)[index];
-    const measured_width = &views.items(.measured_width)[index];
-    const content = &views.items(.content)[index];
+    const marks = views.items(.dirty)[index];
     if (width) |given| {
-        if (marks.has_measured and (!marks.takes_width or measured_width.* == given)) return measured.*;
-    } else if (marks.has_content) return content.*;
-    const unbounded = std.math.inf(f32);
-    const size = try core.layoutView(system, views, index, width orelse unbounded, unbounded);
-    if (width) |given| {
-        measured.* = size;
-        measured_width.* = given;
-        marks.has_measured = true;
-    } else {
-        content.* = size;
-        marks.has_content = true;
+        if (marks.has_measured and views.items(.measured_width)[index] == given) return views.items(.measured)[index];
+        return core.measureView(true, system, views, index, given);
     }
+    if (marks.has_content) return views.items(.content)[index].size;
+    return core.measureView(false, system, views, index, std.math.inf(f32));
+}
+
+/// `viewSize` for a view that is not known at `width`, which is unbounded for
+/// the size of its content. Out of line, since a frame asks for the size of
+/// every slot and measures few views.
+noinline fn measureView(core: *Self, comptime has_width: bool, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32) @TypeOf(system.*).Error!geometry.Size {
+    assert(views.capacity != 0);
+    if (!views.items(.dirty)[index].layout) return core.measureClean(has_width, system, views, index, width);
+    const size = try core.layoutView(system, views, index, width, std.math.inf(f32));
+    keepMeasure(has_width, views, index, width, size);
     return size;
 }
 
+/// `measureView` for a view that has not changed, whose last measure or last
+/// layout may hold at `width` too. Out of line, as a view that changed has
+/// neither, and saves no register for them.
+noinline fn measureClean(core: *Self, comptime has_width: bool, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32) @TypeOf(system.*).Error!geometry.Size {
+    const marks = views.items(.dirty)[index];
+    const measured = views.items(.measured)[index];
+    const holds = has_width and marks.has_measured and !marks.takes_width and
+        core.keepsWidth(views.items(.measured_width)[index], width, measured.w);
+    const size = if (holds) measured else try core.layoutIfNeeded(system, views, index, width, std.math.inf(f32));
+    keepMeasure(has_width, views, index, width, size);
+    return size;
+}
+
+/// Keeps `size` as what view `index` measures at `width`, or as the size of
+/// its content.
+fn keepMeasure(comptime has_width: bool, views: *const Rows.Slice, index: u32, width: f32, size: geometry.Size) void {
+    const marks = &views.items(.dirty)[index];
+    if (has_width) {
+        views.items(.measured)[index] = size;
+        views.items(.measured_width)[index] = width;
+        marks.has_measured = true;
+    } else {
+        views.items(.content)[index] = .{ .size = size };
+        marks.has_content = true;
+    }
+}
+
+/// The least width of view `index` in a slot that fits its content
+/// (css-sizing-3 section 5.2), which is what it takes with no room, kept until
+/// the view changes. With `is_filling`, the slot's `display` is `contents`.
+noinline fn viewLeastWidth(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, is_filling: bool) @TypeOf(system.*).Error!f32 {
+    const marks = &views.items(.dirty)[index];
+    const content = &views.items(.content)[index];
+    const is_kept = marks.has_content and !is_filling;
+    if (is_kept and !std.math.isNan(content.least_width)) return content.least_width;
+    const tape = &views.items(.tape)[index];
+    if (tape.nodes.len == 0) return 0;
+    const filling: ?Filling = if (is_filling) .begin(tape) else null;
+    defer if (filling) |kept| kept.end(tape);
+    const first = &tape.nodes.items(.layout)[0];
+    const declared = first.width;
+    defer first.width = declared;
+    const is_fitted = declared == .grow and !first.scroll.isHorizontal();
+    if (is_fitted) {
+        first.width = .auto;
+        marks.layout = true;
+    }
+    const size = try core.layoutIfNeeded(system, views, index, 0, std.math.inf(f32));
+    // These rectangles are at no slot's width, so the view's next measure lays
+    // it out again.
+    if (is_fitted) marks.layout = true;
+    marks.has_measured = false;
+    if (is_kept) content.least_width = size.w;
+    return size.w;
+}
+
 /// Whether the rectangles of view `index` are those of its tape as it is
-/// now, laid out in `width` by `height`. A space differs only along an axis
-/// the view takes its size from.
-fn isLaidOut(views: *const Rows.Slice, index: u32, width: f32, height: f32) bool {
+/// now, laid out in `width` by `height`. A height differs only for a view
+/// that takes it from its space.
+fn isLaidOut(core: *const Self, views: *const Rows.Slice, index: u32, width: f32, height: f32) bool {
     const marks = views.items(.dirty)[index];
     const space = views.items(.space)[index];
     return !marks.layout and
-        (!marks.takes_width or space.width == width) and
+        (space.width == width or core.keepsLayout(views, index, width)) and
         (!marks.takes_height or space.height == height);
+}
+
+/// Whether the last layout of view `index` is also its layout in `width`,
+/// another than its space has, which its space then becomes. Out of line,
+/// since a frame that resizes no slot has the widths of the last one.
+noinline fn keepsLayout(core: *const Self, views: *const Rows.Slice, index: u32, width: f32) bool {
+    const space = &views.items(.space)[index];
+    if (views.items(.dirty)[index].takes_width or !core.keepsWidth(space.width, width, views.items(.size)[index].w)) return false;
+    space.width = width;
+    return true;
+}
+
+/// Whether a view that fits its content and took `taken` in `before` takes it
+/// in `width` too: both have room for the content, or both are under the least
+/// width. In a `before` about as wide as `taken`, it may have been either.
+fn keepsWidth(core: *const Self, before: f32, width: f32, taken: f32) bool {
+    const scale = core.scene.scale;
+    const has_room = layout.hasRoom(taken, width, scale);
+    if (!layout.hasRoom(before, taken, scale)) return has_room;
+    return !has_room and !layout.hasRoom(taken, before, scale);
+}
+
+/// The size of view `index` in `width` by `height`, which lays it out where
+/// it is not laid out so.
+fn layoutIfNeeded(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
+    if (core.isLaidOut(views, index, width, height)) return views.items(.size)[index];
+    return core.layoutView(system, views, index, width, height);
 }
 
 /// Lays out the tape of view `index` in `width` by `height`, and then the
@@ -1472,7 +1529,8 @@ fn isLaidOut(views: *const Rows.Slice, index: u32, width: f32, height: f32) bool
 /// the loop over a view's slots.
 fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
-    if (isLaidOut(views, index, width, height)) return views.items(.size)[index];
+    // `items` then tests for no list without memory at each slot.
+    assert(views.capacity != 0);
     const marks = &views.items(.dirty)[index];
     if (!marks.paint) {
         if (core.repaint.items.len == core.repaint.capacity) try core.reserveRepaint();
@@ -1510,7 +1568,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         const padding = layouts[slot].padding;
         const child_width = @max(rect.w - padding.left - padding.right, 0);
         const child_height = @max(rect.h - padding.top - padding.bottom, 0);
-        if (isLaidOut(views, child, child_width, child_height)) continue;
+        if (core.isLaidOut(views, child, child_width, child_height)) continue;
         _ = try core.layoutView(system, views, child, child_width, child_height);
     }
     return size;
@@ -1518,8 +1576,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 
 /// Readies view `index`, whose tape declares a rare layout record, for its
 /// layout, marking it to lay out again when its slot's size changes where it
-/// takes that size, and returns whether a slot of its tape has a `display` of
-/// `contents`. Out of line, so a view with no rare layout record pays one test.
+/// takes that size, and returns whether `layoutStandingIn` lays it out: a slot
+/// of its tape has a `display` of `contents`, or an element has a clamp. Out of
+/// line, so a view with no rare layout record pays one test.
 noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const tape = &views.items(.tape)[index];
     const rare_layouts = tape.rare_layouts.items;
@@ -1528,12 +1587,13 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
         if (rare_layouts[0].flex.grow > 0 or rare_layouts[0].flex.shrink > 0) dirty.takes_height = true;
         markFractions(dirty, &rare_layouts[0]);
     }
-    return standIn(views, tape);
+    return standIn(views, tape) or tape.layout_scratch.?.has_clamp;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
-/// `contents`. Out of line, through a leaf of its own type, so that the
-/// passes `layoutView` runs keep the one caller LLVM inlines them into.
+/// `contents`, or with a clamp, which it lays out until the clamp is settled.
+/// Out of line, through a leaf of its own type, so that the passes `layoutView`
+/// runs keep the one caller LLVM inlines them into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     const tape = &views.items(.tape)[index];
@@ -1546,12 +1606,23 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, true).size);
+    const scale = core.scene.scale;
+    const has_clamp = tape.layout_scratch.?.has_clamp;
+    const size = settled: {
+        // The views around this one ask only for its settled size, so that a
+        // clamp lays none of them out again.
+        defer if (has_clamp) css_clamp.restore(tape);
+        var rounds: css_clamp.Rounds = .{};
+        while (true) {
+            const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System, true).size);
+            core.stats.layouts += 1;
+            core.stats.elements_laid_out += @intCast(nodes.len);
+            if (!has_clamp or !try rounds.next(system, core.gpa, tape, scale, core.frame)) break :settled size;
+        }
+    };
     views.items(.dirty)[index].layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
-    core.stats.layouts += 1;
-    core.stats.elements_laid_out += @intCast(nodes.len);
 
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
@@ -1562,7 +1633,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         const padding = layouts[slot].padding;
         const child_width = @max(rect.w - padding.left - padding.right, 0);
         const child_height = @max(rect.h - padding.top - padding.bottom, 0);
-        if (isLaidOut(views, child, child_width, child_height)) continue;
+        if (core.isLaidOut(views, child, child_width, child_height)) continue;
         if (isStandIn(tape, slot)) {
             _ = try core.layoutFilling(system, views, child, child_width, child_height);
         } else {
@@ -1609,7 +1680,11 @@ fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
             scratch.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
             if (scratch.lengths.items[record.lengths].calculations.isAny()) scratch.has_calculation = true;
         } else stand.has_padding_share = false;
-        if (first.width == .grow) growStandIn(nodes.items(.layout)[nodes.items(.parent)[slot]].direction, layouts, &stand);
+        const direction = nodes.items(.layout)[nodes.items(.parent)[slot]].direction;
+        if (first.width == .grow) growStandIn(direction, layouts, &stand);
+        // The slot has a record where the element has none, and a row shrinks
+        // a child without one that fits its content.
+        if (own == null and first.width == .fit and direction == .row) stand.flex.shrink = 1;
         record.* = stand;
         const marks = &views.items(.dirty)[child];
         marks.takes_width = true;
@@ -1678,14 +1753,14 @@ fn viewSizeFilling(core: *Self, system: anytype, noalias views: *const Rows.Slic
     return core.layoutFilling(system, views, index, width orelse unbounded, unbounded);
 }
 
-/// `layoutView` for view `index`, whose slot's `display` is `contents`, as
+/// `layoutIfNeeded` for view `index`, whose slot's `display` is `contents`, as
 /// `Filling` lays it out.
 fn layoutFilling(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const tape = &views.items(.tape)[index];
-    if (tape.nodes.len == 0) return core.layoutView(system, views, index, width, height);
+    if (tape.nodes.len == 0) return core.layoutIfNeeded(system, views, index, width, height);
     const kept: Filling = .begin(tape);
     defer kept.end(tape);
-    return core.layoutView(system, views, index, width, height);
+    return core.layoutIfNeeded(system, views, index, width, height);
 }
 
 /// Makes room for one more view to paint. Out of line, so that `layoutView`
@@ -3521,6 +3596,338 @@ test "a view whose slot fits it is sized by its content" {
     try testing.expectEqual(2, records.len);
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 30, .h = 12 }, records[0].rect);
     try testing.expectEqual(Rect{ .x = 33, .y = 0, .w = 50, .h = 12 }, records[1].rect);
+}
+
+/// A note in one of several places, as a mounted view or as the same boxes
+/// declared where its slot stands, which CSS sizes alike.
+const Placed = struct {
+    pub const Props = struct { place: Place, root: Root, is_mounted: bool };
+
+    const style = @import("style.zig");
+
+    /// Where the note stands.
+    const Place = enum {
+        /// In a row, beside a box.
+        row,
+        /// In a column of a row that takes the room a box leaves.
+        filling_column,
+        /// In a column.
+        column,
+        /// In a column that stretches it.
+        stretching_column,
+        /// In a slot that fills a column narrower than the note.
+        filling_slot,
+        /// In a slot with a width of its own.
+        fixed_slot,
+        /// In a slot whose padding does not end on a device pixel.
+        padded_slot,
+        /// An item of a flex row that shrinks, and one that grows from
+        /// nothing.
+        shrinking_item,
+        weighted_item,
+        /// An item of a flex row that wraps.
+        wrapping_item,
+        /// In a box of a flex row that shrinks.
+        nested_item,
+        /// In a grid of two columns that share the room.
+        grid,
+        /// A cell of a table.
+        table,
+        /// Out of flow, against the right edge.
+        absolute,
+        /// In a block container.
+        block,
+        /// In a slot that makes no box.
+        contents,
+        /// In a view that is in a row beside a box.
+        nested_view,
+    };
+
+    const Root = enum { fits, fills, fixed, bounded, margined, padded, row, positioned };
+
+    pub fn render(_: *Placed, ui: *Ui, props: Props) !void {
+        // An eighth of the window, so that what runs out of it still paints.
+        const page = ui.open(.{ .width = .{ .percent = 0.125 }, .height = .fill, .align_cross = if (props.place == .stretching_column) .stretch else .start });
+        defer ui.close(page);
+        switch (props.place) {
+            .column, .stretching_column => return place(ui, props, .{}),
+            .filling_slot => {
+                const column = ui.open(.{ .width = .{ .percent = 0.25 } });
+                defer ui.close(column);
+                return place(ui, props, .{ .width = .fill });
+            },
+            .fixed_slot => return place(ui, props, .{ .width = .{ .percent = 0.4 } }),
+            .padded_slot => return place(ui, props, .{ .padding = .{ .left = 3.3, .right = 0.4 } }),
+            .block => {
+                const container = ui.open(.{ .display = .block, .width = .fill });
+                defer ui.close(container);
+                return place(ui, props, .{});
+            },
+            .absolute => {
+                const container = ui.open(.{ .position = .relative, .width = .fill, .height = .{ .fixed = 100 } });
+                defer ui.close(container);
+                return place(ui, props, .{ .position = .absolute, .inset = &.{ .right = .{ .fixed = 10 } } });
+            },
+            .grid => {
+                const template: @import("layout/grid.zig").Template = .{ .columns = &.{ .{ .track = .fr(1) }, .{ .track = .fr(1) } } };
+                const container = ui.open(.{ .width = .fill, .grid = &template });
+                defer ui.close(container);
+                place(ui, props, .{});
+                return aside(ui, 10);
+            },
+            .table => {
+                const table = ui.open(.{ .display = .table });
+                defer ui.close(table);
+                const row = ui.open(.{ .display = .table_row });
+                defer ui.close(row);
+                const cell = ui.open(.{ .display = .table_cell, .vertical_align = .top });
+                place(ui, props, .{});
+                ui.close(cell);
+                const other = ui.open(.{ .display = .table_cell, .vertical_align = .top });
+                defer ui.close(other);
+                return aside(ui, 80);
+            },
+            else => {},
+        }
+        const row = ui.open(.{ .direction = .row, .width = .fill, .wrap = if (props.place == .wrapping_item) .wrap else .nowrap });
+        defer ui.close(row);
+        switch (props.place) {
+            .row => place(ui, props, .{}),
+            .filling_column => {
+                const column = ui.open(.{ .width = .fill });
+                defer ui.close(column);
+                place(ui, props, .{});
+            },
+            .shrinking_item, .wrapping_item => place(ui, props, .{ .flex = .initial }),
+            .weighted_item => place(ui, props, .{ .flex = .weight(1) }),
+            .nested_item => {
+                const box = ui.open(.{ .flex = .initial, .padding = .all(3) });
+                defer ui.close(box);
+                place(ui, props, .{});
+            },
+            .contents => place(ui, props, .{ .display = .contents }),
+            .nested_view => if (props.is_mounted) {
+                _ = ui.mount(Around, .{ .root = props.root }, .{});
+            } else {
+                const slot = ui.open(.{});
+                defer ui.close(slot);
+                Around.declare(ui, props);
+            },
+            else => unreachable,
+        }
+        aside(ui, 80);
+    }
+
+    fn aside(ui: *Ui, width: f32) void {
+        ui.close(ui.open(.{ .width = .{ .fixed = width }, .height = .{ .fixed = 12 }, .background = .rgb(0xb) }));
+    }
+
+    fn place(ui: *Ui, props: Props, slot: style.Box) void {
+        if (props.is_mounted) {
+            _ = ui.mount(Note, .{ .root = props.root }, slot);
+            return;
+        }
+        const box = ui.open(slot);
+        defer ui.close(box);
+        Note.declare(ui, props.root);
+    }
+
+    /// A view that mounts the note in a row of its own.
+    const Around = struct {
+        pub const Props = struct { root: Root };
+
+        pub fn render(_: *Around, ui: *Ui, props: Around.Props) !void {
+            declare(ui, .{ .place = .row, .root = props.root, .is_mounted = true });
+        }
+
+        fn declare(ui: *Ui, props: Placed.Props) void {
+            const row = ui.open(.{ .direction = .row, .background = .rgb(0xd) });
+            defer ui.close(row);
+            place(ui, props, .{});
+            aside(ui, 20);
+        }
+    };
+
+    const Note = struct {
+        pub const Props = struct { root: Root };
+
+        pub fn render(_: *Note, ui: *Ui, props: Note.Props) !void {
+            declare(ui, props.root);
+        }
+
+        fn declare(ui: *Ui, kind: Root) void {
+            var box: style.Box = .{ .background = .rgb(0xa) };
+            switch (kind) {
+                .fits => {},
+                .fills => box.width = .fill,
+                .fixed => box.width = .{ .fixed = 120 },
+                .bounded => box.width = .{ .fit = .{ .min = 90, .max = 150 } },
+                .margined => box.margin = .{ .left = .{ .fixed = 5.5 }, .right = .{ .fixed = 4 } },
+                .padded => box.padding = .{ .left = 7.25, .right = 3.5 },
+                .row => {
+                    box.direction = .row;
+                    box.gap = 6;
+                },
+                .positioned => box.position = .relative,
+            }
+            const note = ui.open(box);
+            defer ui.close(note);
+            ui.write("filling shrinks to the least", .{});
+            if (kind == .row) ui.write("and more", .{});
+            if (kind == .positioned) ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .right = .{ .fixed = 0 } }, .width = .{ .fixed = 9 }, .height = .{ .fixed = 9 }, .background = .rgb(0xc) }));
+        }
+    };
+};
+
+/// The rectangles that `window` paints with a background, in the order of their
+/// colors, since a view paints its elements out of flow before the boxes that
+/// follow its slot.
+fn placedQuads(gpa: Allocator, window: *const TestWindow) ![]Rect {
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    var rects: std.ArrayList(Rect) = .empty;
+    errdefer rects.deinit(gpa);
+    for ([_]Color{ .rgb(0xa), .rgb(0xb), .rgb(0xc), .rgb(0xd) }) |color| {
+        for (records) |record| if (record.kind == .quad and std.meta.eql(record.color, color)) try rects.append(gpa, record.rect);
+    }
+    return rects.toOwnedSlice(gpa);
+}
+
+test "a mounted view takes the width its boxes would take in its place, at every width of the window (css-flexbox-1 4.5, css-sizing-3 5.1)" {
+    const gpa = testing.allocator;
+    for (std.enums.values(Placed.Place)) |place| {
+        // A track and a column still take a view's content for its least width.
+        if (place == .grid or place == .table) continue;
+        for (std.enums.values(Placed.Root)) |kind| {
+            var window: TestWindow = try .init(gpa, testing.io, Placed, .{ .place = place, .root = kind, .is_mounted = true }, .{ .size = .{ .w = 8 * 500, .h = 300 } });
+            defer window.deinit();
+            // Each fraction of these that a slot takes is a whole number of pixels.
+            for ([_]f32{ 500, 300, 200, 160, 120, 40, 140, 220, 420, 500 }) |width| {
+                try window.dispatch(.{ .resize = .{ .size = .{ .w = 8 * width, .h = 300 }, .scale = 1 } });
+                try window.frame();
+                const mounted = try placedQuads(gpa, &window);
+                defer gpa.free(mounted);
+
+                var plain: TestWindow = try .init(gpa, testing.io, Placed, .{ .place = place, .root = kind, .is_mounted = false }, .{ .size = .{ .w = 8 * width, .h = 300 } });
+                defer plain.deinit();
+                try plain.frame();
+                const declared = try placedQuads(gpa, &plain);
+                defer gpa.free(declared);
+
+                // A view starts where the content box of its slot does, which
+                // may be between two pixels, where a box starts on one.
+                const tolerance: f32 = if (place == .padded_slot) 1 else 0;
+                errdefer std.debug.print("{t}, {t}, {d} wide: declared {any}, mounted {any}\n", .{ place, kind, width, declared, mounted });
+                try testing.expectEqual(declared.len, mounted.len);
+                for (declared, mounted) |expected, actual| {
+                    try testing.expectApproxEqAbs(expected.x, actual.x, tolerance);
+                    try testing.expectApproxEqAbs(expected.w, actual.w, tolerance);
+                    try testing.expectEqual(expected.y, actual.y);
+                    try testing.expectEqual(expected.h, actual.h);
+                }
+            }
+        }
+    }
+}
+
+test "a resized window draws a mounted view as a new window of its size does" {
+    const gpa = testing.allocator;
+    var prng: std.Random.DefaultPrng = .init(0);
+    const random = prng.random();
+    for ([_]f32{ 1, 1.25 }) |scale| for (std.enums.values(Placed.Place)) |place| for (std.enums.values(Placed.Root)) |kind| {
+        const props: Placed.Props = .{ .place = place, .root = kind, .is_mounted = true };
+        var window: TestWindow = try .init(gpa, testing.io, Placed, props, .{ .size = .{ .w = 8 * 350, .h = 300 }, .scale = scale });
+        defer window.deinit();
+        try window.frame();
+        for (0..6) |_| {
+            const size: geometry.Size = .{ .w = 8 * (30 + (random.float(f32) * 330)), .h = 300 };
+            try window.dispatch(.{ .resize = .{ .size = size, .scale = scale } });
+            try window.frame();
+            const kept = try placedQuads(gpa, &window);
+            defer gpa.free(kept);
+
+            var fresh: TestWindow = try .init(gpa, testing.io, Placed, props, .{ .size = size, .scale = scale });
+            defer fresh.deinit();
+            try fresh.frame();
+            const made = try placedQuads(gpa, &fresh);
+            defer gpa.free(made);
+
+            errdefer std.debug.print("{t}, {t}, {d} wide at {d}\n", .{ place, kind, size.w, scale });
+            try testing.expectEqualSlices(Rect, made, kept);
+        }
+    };
+}
+
+test "a view with room for its content lays out once, wherever its slot is" {
+    for (std.enums.values(Placed.Place)) |place| {
+        // A view that stands in for its slot has no layout of its own to keep.
+        if (place == .contents) continue;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Placed, .{ .place = place, .root = .fits, .is_mounted = true }, .{ .size = .{ .w = 8 * 900, .h = 300 } });
+        defer window.deinit();
+        try window.frame();
+        errdefer std.debug.print("{t}\n", .{place});
+        try testing.expectEqual(window.core.stats.views_rendered, window.core.stats.layouts);
+        try window.dispatch(.{ .resize = .{ .size = .{ .w = 8 * 1000, .h = 300 }, .scale = 1 } });
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.layouts);
+    }
+}
+
+/// Two views that fit their content in a row, of which each is 196 wide and
+/// 49 at the least, on a page an eighth as wide as the window.
+const Pair = struct {
+    pub const Props = struct { is_flexbox: bool };
+
+    pub fn render(_: *Pair, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .{ .percent = 0.125 }, .height = .fill });
+        defer ui.close(page);
+        const row = ui.open(.{ .direction = .row, .width = .fill });
+        defer ui.close(row);
+        for (0..2) |index| _ = ui.mount(Placed.Note, .{ .root = .fits }, .{ .id = .index(index), .flex = if (props.is_flexbox) .initial else .{} });
+    }
+};
+
+test "a row asks its views for their least width only without room for their content, and once until they change" {
+    for ([_]bool{ false, true }) |is_flexbox| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Pair, .{ .is_flexbox = is_flexbox }, .{ .size = .{ .w = 8 * 400, .h = 100 } });
+        defer window.deinit();
+        try window.frame();
+        // The page, and each view at its content.
+        try testing.expectEqual(3, window.core.stats.layouts);
+
+        const Step = struct { width: f32, layouts: u32, view_width: f32 };
+        for ([_]Step{
+            // With room, no view lays out again, down to where both just fit.
+            .{ .width = 500, .layouts = 1, .view_width = 196 },
+            .{ .width = 392, .layouts = 1, .view_width = 196 },
+            // The page, each view for its least width, and each in its share.
+            .{ .width = 300, .layouts = 5, .view_width = 150 },
+            .{ .width = 200, .layouts = 3, .view_width = 100 },
+            .{ .width = 90, .layouts = 3, .view_width = 49 },
+            // Under the least, the width of the slot changes nothing.
+            .{ .width = 60, .layouts = 1, .view_width = 49 },
+            .{ .width = 300, .layouts = 3, .view_width = 150 },
+            .{ .width = 500, .layouts = 3, .view_width = 196 },
+            .{ .width = 600, .layouts = 1, .view_width = 196 },
+        }) |step| {
+            try window.dispatch(.{ .resize = .{ .size = .{ .w = 8 * step.width, .h = 100 }, .scale = 1 } });
+            try window.frame();
+            errdefer std.debug.print("{d} wide, flexbox: {}\n", .{ step.width, is_flexbox });
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+            try testing.expectEqual(step.layouts, window.core.stats.layouts);
+            const quads = try placedQuads(testing.allocator, &window);
+            defer testing.allocator.free(quads);
+            for (quads) |quad| try testing.expectEqual(step.view_width, quad.w);
+        }
+
+        try window.dispatch(.{ .resize = .{ .size = .{ .w = 8 * 300, .h = 100 }, .scale = 1 } });
+        try window.frame();
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(1, window.core.stats.views_rendered);
+        // The views did not change, so they keep the width they answered.
+        try testing.expectEqual(1, window.core.stats.layouts);
+    }
 }
 
 test "a view below the window's edge is not placed" {

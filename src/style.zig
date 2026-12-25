@@ -1647,6 +1647,28 @@ pub const Keyframe = struct {
     text_decoration_color: ?Color = null,
     text_shadow: ?TextShadow = null,
     visibility: ?Visibility = null,
+    /// What its sizes and sides hold past their fields, or null for nothing.
+    lengths: ?*const Keyframe.Lengths = null,
+
+    /// The pixels that a percentage of each property adds, as `calc(100% -
+    /// 20px)` holds both, and the calculations that stand in for its sizes,
+    /// as `style.Lengths` holds them for an element.
+    pub const Lengths = struct {
+        width: f32 = 0,
+        height: f32 = 0,
+        min_width: f32 = 0,
+        max_width: f32 = 0,
+        min_height: f32 = 0,
+        max_height: f32 = 0,
+        margin: geometry.Edges = .{},
+        inset: geometry.Edges = .{},
+        calculations: Calculations = .{},
+    };
+
+    /// `lengths`, or those that hold nothing.
+    pub fn lengthsOf(keyframe: *const Keyframe) *const Keyframe.Lengths {
+        return keyframe.lengths orelse &.{};
+    }
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {
@@ -1858,8 +1880,7 @@ pub const Box = struct {
     /// `align_cross`.
     align_self: AlignSelf = .auto,
     /// How it grows and shrinks along its parent's direction. A `grow`
-    /// size along the direction is `.weight` of its weight with no shrink,
-    /// and it never gets smaller than its content.
+    /// size along the direction is `.weight` of its weight with no shrink.
     flex: Flex = .{},
     /// Where it goes among its siblings, which go in ascending order and,
     /// within one, in declaration order: CSS's `order`. Paint and hit
@@ -1869,7 +1890,8 @@ pub const Box = struct {
     /// Bounds on its size, which win over the size and, where they
     /// disagree, the minimum wins: CSS's `min-width` and its kin. `auto` is
     /// no maximum, and as a minimum, the content of a child that shrinks or
-    /// grows from a basis below it, and nothing otherwise.
+    /// grows from a basis below it, which across a row is its min-content
+    /// width unless it scrolls, and nothing otherwise.
     min_width: Length = .auto,
     max_width: Length = .auto,
     min_height: Length = .auto,

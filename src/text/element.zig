@@ -12,6 +12,7 @@ const css_clamp = @import("../layout/clamp.zig");
 const float = @import("../layout/float.zig");
 const inline_layout = @import("../layout/inline.zig");
 const phantom = @import("../layout/phantom.zig");
+const position = @import("../layout/position.zig");
 const ruby = @import("../layout/ruby.zig");
 const Baselines = @import("../layout.zig").Baselines;
 const scene = @import("../scene.zig");
@@ -891,12 +892,35 @@ fn clampOf(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32,
 pub fn isClampSettled(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) @TypeOf(system.*).Error!bool {
     const spacings = tape.spacings orelse return true;
     const nodes = tape.nodes.slice();
-    for (nodes.items(.kind), nodes.items(.payload), nodes.items(.rect)) |kind, payload, rect| {
+    for (nodes.items(.kind), nodes.items(.payload), nodes.items(.rect), 0..) |kind, payload, rect, n| {
         if (kind != .text) continue;
         const run = tape.texts.items[payload];
         if (run.spacing == .none or !spacings.get(run.spacing).wrapping.isClamped()) continue;
-        const size = try measure(system, gpa, tape, payload, scale, frame, rect.w);
+        const is_anchor = run.max_lines == Tape.paragraph_lines;
+        if (!is_anchor and isRun(tape, @intCast(n))) continue;
+        const width = if (is_anchor) placedWidth(tape, payload, rect.w, scale) else rect.w;
+        const size = try measure(system, gpa, tape, payload, scale, frame, width);
         if (@abs(size.h - rect.h) > 1 / scale) return false;
+    }
+    return true;
+}
+
+/// The width that the lines of the paragraph that text `index` of `tape`
+/// anchors are cut at in the box layout gave it, `width` wide.
+fn placedWidth(tape: *const Tape, index: u32, width: f32, scale: f32) f32 {
+    const paragraphs = tape.paragraphScratch() orelse return width;
+    const p = paragraphs.paragraphOfAnchor(index) orelse return width;
+    return paragraphs.kept.items[p].placedLimit(width * scale) / scale;
+}
+
+/// Whether text `n` of `tape`, which is no anchor, is a run of a paragraph,
+/// whose rows are lines of the paragraph's anchor.
+fn isRun(tape: *const Tape, n: u32) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    const parents = tape.nodes.items(.parent);
+    var around = parents[n];
+    while (paragraphs.paragraphOfNode(around) == null) : (around = parents[around]) {
+        if (around == parents[around] or position.hasOwnLines(tape, around)) return false;
     }
     return true;
 }
@@ -922,7 +946,7 @@ pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, 
         const paragraphs = tape.paragraphScratch() orelse return 0;
         const p = paragraphs.paragraphOfAnchor(index) orelse return 0;
         const kept = &paragraphs.kept.items[p];
-        const limit = kept.limitFor(width * scale);
+        const limit = kept.placedLimit(width * scale);
         if (may_shape and kept.limit != limit) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale, limit);
             try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
@@ -1659,6 +1683,10 @@ fn buildParagraph(
         if (item_end > unit.text_start) {
             const levels = if (byte_levels.len == 0) byte_levels else byte_levels[unit.text_start..item_end];
             const bytes = shaped.text.items[unit.text_start..item_end];
+            if (bytes[0] == '\n') {
+                @branchHint(.unlikely);
+                if (unit.box != 0) try holdEdges(system, gpa, own_gpa, &builder, unit, run, scale);
+            }
             // In line, as `find` calls `line`: `shapeSpaced` calls `item`
             // too, and with a second caller LLVM kept it out of line here,
             // which cost a paragraph shaped again about 90 instructions an
@@ -1815,6 +1843,19 @@ noinline fn addBreaks(gpa: Allocator, shaped: *inline_layout.Shaped, edges: []co
         // Its own bounds are those of a box on the line.
         try shaped.fallbacks.append(gpa, breakOf(bytes, at, box.first, edge.box, .{ std.math.inf(f32), -std.math.inf(f32) }));
     }
+}
+
+/// Appends a placeholder for the forced break that `unit`, a text of `run`,
+/// starts with, where a start edge comes right before it: the glyph of a space
+/// with no advance. Out of line, as few boxes start at a break.
+noinline fn holdEdges(system: anytype, gpa: Allocator, own_gpa: Allocator, builder: *inline_layout.Builder, unit: inline_layout.Unit, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!void {
+    if (!try builder.endsAtEdge(own_gpa, unit.text_start, unit.box)) return;
+    const spaces = system.lines.at(try system.item(gpa, " ", run.font, run.size * scale, &.{}, 0, &.{})).glyphs;
+    if (spaces.len == 0) return;
+    var placeholder = spaces[0];
+    placeholder.advance = 0;
+    placeholder.cluster = 0;
+    try builder.addItem(own_gpa, unit.text_start, &.{placeholder});
 }
 
 /// Whether an inline box that takes room along the line comes after the forced

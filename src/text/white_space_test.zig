@@ -1056,7 +1056,7 @@ test "a forced break in an inline box gives the line it ends the height of the b
     }
 }
 
-test "an inline box that holds a forced break alone stands on the line the break ends, and one with text after the break on the next" {
+test "an inline box that holds a forced break alone stands on the line the break ends, and one with text after the break on that line and the next" {
     const sheet = ".p { white-space: pre } .i { padding: 0 2px 0 3px }";
     var alone = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .text = "b" } }, sheet);
     defer alone.deinit();
@@ -1065,13 +1065,14 @@ test "an inline box that holds a forced break alone stands on the line the break
     try testing.expectEqual(8, keptOf(&alone).lines.lines.items[1].width);
     var before = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .text = "\nb" }, .close }, sheet);
     defer before.deinit();
-    try testing.expectEqual(1, keptOf(&before).lines.fragments.items.len);
-    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 16, .w = 13, .h = 16 }, keptOf(&before).lines.box_rects.items[1]);
+    try testing.expectEqual(2, keptOf(&before).lines.fragments.items.len);
+    try testing.expectEqual(geometry.Rect{ .x = 8, .y = 0, .w = 3, .h = 16 }, keptOf(&before).lines.box_rects.items[1]);
+    try testing.expectEqual(geometry.Rect{ .x = 0, .y = 16, .w = 10, .h = 16 }, keptOf(&before).lines.fragments.items[1].rect);
     var inside = try open(&.{ .{ .text = "a" }, .{ .open = "i" }, .{ .open = "i" }, .{ .text = "\n" }, .close, .{ .text = "b" }, .close }, sheet ++ " .p { direction: rtl }");
     defer inside.deinit();
     const fragments = keptOf(&inside).lines.fragments.items;
-    try testing.expectEqual(2, fragments.len);
-    for ([_]u32{ 2, 1 }, [_]f32{ 0, 16 }, fragments) |box, y, fragment| {
+    try testing.expectEqual(3, fragments.len);
+    for ([_]u32{ 1, 2, 1 }, [_]f32{ 0, 0, 16 }, fragments) |box, y, fragment| {
         try testing.expectEqual(box, fragment.box);
         try testing.expectEqual(y, fragment.rect.y);
     }

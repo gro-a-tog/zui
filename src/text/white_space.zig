@@ -163,8 +163,8 @@ pub const ogham = "\u{1680}";
 
 /// Whether the character that starts at byte `at` of `bytes` hangs at the
 /// end of a line where nothing keeps its room: a space, a tab, one of the
-/// other space separators of css-text-3 §4, or a zero width space, which has
-/// no room to keep. False past the end.
+/// other space separators of css-text-3 §4, a zero width space, which has
+/// no room to keep, or the line feed that ends the line. False past the end.
 pub inline fn isHanging(bytes: []const u8, at: usize) bool {
     if (at >= bytes.len) return false;
     const byte = bytes[at];
@@ -175,7 +175,10 @@ pub inline fn isHanging(bytes: []const u8, at: usize) bool {
         @branchHint(.unlikely);
         return isOtherSeparator(bytes[at..]);
     }
-    return byte == ' ' or byte == '\t';
+    return switch (byte) {
+        ' ', '\t', '\n' => true,
+        else => false,
+    };
 }
 
 /// Whether `bytes` starts with a character of the general category Zs that
@@ -238,8 +241,8 @@ test "a segment break between two texts of Chinese goes with the spaces around i
 }
 
 test isHanging {
-    for ([_][]const u8{ " ", "\t", "\u{1680}", "\u{2003}", "\u{200b}", "\u{202f}", "\u{205f}", "\u{3000}" }) |space| try std.testing.expect(isHanging(space, 0));
-    for ([_][]const u8{ "", "a", "\u{a0}", "\u{2010}", "\u{3001}", "\xe3" }) |other| try std.testing.expect(!isHanging(other, 0));
+    for ([_][]const u8{ " ", "\t", "\n", "\u{1680}", "\u{2003}", "\u{200b}", "\u{202f}", "\u{205f}", "\u{3000}" }) |space| try std.testing.expect(isHanging(space, 0));
+    for ([_][]const u8{ "", "a", "\r", "\x08", "\u{a0}", "\u{2010}", "\u{3001}", "\xe3" }) |other| try std.testing.expect(!isHanging(other, 0));
 }
 
 test shownOffset {

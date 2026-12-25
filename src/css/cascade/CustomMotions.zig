@@ -26,12 +26,18 @@ running: std.ArrayList(Running) = .empty,
 /// `follow` reached begin, so that `spanOf` finds them with no search when
 /// the cascade reaches elements in the order of `running`.
 cursor: usize = 0,
-/// The animations through keyframes that declare custom properties, of
-/// each element that declares one.
+/// How many transitions are under way: those of `running` and those of
+/// `sizes`.
+under_way: usize = 0,
+/// The animations through keyframes that declare custom properties or a
+/// font size, of each element that declares one.
 animated: std.ArrayList(Animated) = .empty,
 /// What each element whose transition moves custom properties showed the
 /// last time the cascade reached it, by the element's key.
 showed: std.array_hash_map.Auto(Tape.Key, Showed) = .empty,
+/// The font size of each element whose transition moves it, by the
+/// element's key, which `font_sizes.zig` steps.
+sizes: std.array_hash_map.Auto(Tape.Key, Size) = .empty,
 /// Room for `follow`: the values it hands back, and their text.
 shown: std.ArrayList(Shown) = .empty,
 text: std.ArrayList(u8) = .empty,
@@ -86,7 +92,7 @@ pub const Running = struct {
 };
 
 /// An item of an element's animation whose keyframes declare custom
-/// properties, as `animation.Keyframed` is one of zui's own properties.
+/// properties or a font size, as `animation.Keyframed` is one of zui's own properties.
 pub const Animated = struct {
     element: Tape.Key,
     /// The key of the view that declares the element.
@@ -110,6 +116,10 @@ pub const Animated = struct {
     /// step before, so that the step after it ends starts no transition.
     applied: bool = false,
     applied_before: bool = false,
+    /// Whether its keyframes declare custom properties.
+    moves_customs: bool = false,
+    /// When a step last gave its values or ended them, if one did.
+    moved: ?Io.Timestamp = null,
 
     /// How far it has run at `now`, its pauses left out.
     pub fn elapsed(animated: *const Animated, now: Io.Timestamp) Io.Duration {
@@ -135,6 +145,23 @@ pub const Showed = struct {
     node: u32,
     /// The pass of the cascade that reached it last.
     stamp: u32,
+    /// When a transition last moved what it showed, or ended, if one did.
+    moved: ?Io.Timestamp = null,
+};
+
+/// The font size of an element whose transition moves it.
+pub const Size = struct {
+    view: Tape.Key,
+    /// The element's place in its view's tape, which a body that ran since
+    /// may have moved.
+    node: u32,
+    /// The pass of the cascade that reached it last.
+    stamp: u32,
+    /// What its declarations made of it last, in pixels.
+    end: f32,
+    transition: ?motion.css.Transition = null,
+    /// When a transition last moved it, or ended, if one did.
+    moved: ?Io.Timestamp = null,
 };
 
 /// Where the transitions of one element lie in `running`.
@@ -163,6 +190,7 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.running.deinit(gpa);
     motions.animated.deinit(gpa);
     motions.showed.deinit(gpa);
+    motions.sizes.deinit(gpa);
     motions.shown.deinit(gpa);
     motions.text.deinit(gpa);
     motions.* = undefined;
@@ -173,8 +201,10 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
 pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
     for (motions.running.items) |running| gpa.free(running.text);
     motions.running.clearRetainingCapacity();
+    motions.under_way = 0;
     motions.animated.clearRetainingCapacity();
     motions.showed.clearRetainingCapacity();
+    motions.sizes.clearRetainingCapacity();
 }
 
 /// Forgets what every element showed, whose maps `Customs.forget` forgot.
@@ -186,7 +216,7 @@ pub fn forgetMaps(motions: *CustomMotions) void {
 /// Whether a transition is under way or an animation moves, at `now`,
 /// which the window moves at each frame.
 pub fn isMoving(motions: *const CustomMotions, now: Io.Timestamp) bool {
-    if (motions.running.items.len != 0) return true;
+    if (motions.under_way != 0) return true;
     for (motions.animated.items) |*animated| {
         if (animated.isMoving(now)) return true;
     }
@@ -252,11 +282,23 @@ pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, e
         if (motions.animated.items[i].element == element) _ = motions.animated.orderedRemove(i);
     }
     _ = motions.showed.swapRemove(element);
+    motions.dropSize(element);
 }
 
-/// Keeps `map` as what the element at `place` showed.
-pub fn noteShowed(motions: *CustomMotions, gpa: Allocator, place: Place, map: Customs.Map) Allocator.Error!void {
-    try motions.showed.put(gpa, place.element, .{ .map = map, .view = place.view, .node = place.node, .stamp = place.stamp });
+/// Ends the transition of the font size of element `element` and forgets
+/// the size.
+pub fn dropSize(motions: *CustomMotions, element: Tape.Key) void {
+    const dropped = motions.sizes.fetchSwapRemove(element) orelse return;
+    if (dropped.value.transition != null) motions.under_way -= 1;
+}
+
+/// Keeps `map` as what the element at `place` showed, which a transition
+/// moved at `moved`, or null where none did since the element was last
+/// followed.
+pub fn noteShowed(motions: *CustomMotions, gpa: Allocator, place: Place, map: Customs.Map, moved: ?Io.Timestamp) Allocator.Error!void {
+    const found = try motions.showed.getOrPut(gpa, place.element);
+    const before = if (found.found_existing) found.value_ptr.moved else null;
+    found.value_ptr.* = .{ .map = map, .view = place.view, .node = place.node, .stamp = place.stamp, .moved = moved orelse before };
 }
 
 /// Whether the table holds anything of an element that a restyle of its
@@ -284,12 +326,24 @@ pub fn sweep(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
     }
 }
 
+/// Forgets the font size of each element of view `view` that pass `stamp`,
+/// which restyled every element of the view, did not reach.
+pub fn sweepSizes(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
+    var i = motions.sizes.count();
+    while (i > 0) {
+        i -= 1;
+        const size = motions.sizes.values()[i];
+        if (size.view == view and size.stamp != stamp) motions.dropSize(motions.sizes.keys()[i]);
+    }
+}
+
 /// Follows the custom properties of the element at `place` from what it
 /// showed to `target`, the map its declarations make over its parent's
-/// `outer`, at `now`: starts, changes and ends the transitions of `list`, steps the animations of
-/// `animations`, and returns the value each moving property shows, valid
-/// until the next call. The animations' values come first, so that a
-/// transition of the same property wins. `sheet_source` is the sheet's text.
+/// `outer`, at `now`: starts, changes and ends the transitions of `list`,
+/// steps the animations of `animations`, and returns the value each moving
+/// property shows, valid until the next call. The animations' values come
+/// first, so that a transition of the same property wins. `sheet_source` is
+/// the sheet's text.
 pub fn follow(
     motions: *CustomMotions,
     gpa: Allocator,
@@ -360,6 +414,7 @@ fn remove(motions: *CustomMotions, gpa: Allocator, customs: *Customs, i: usize) 
     gpa.free(running.text);
     if (running.slot) |slot| customs.closeLive(slot);
     _ = motions.running.orderedRemove(i);
+    motions.under_way -= 1;
 }
 
 /// Changes the transition `running` of an element whose declarations now
@@ -458,6 +513,7 @@ fn start(
             .name_len = @intCast(name.len),
             .way = .{ .typed = .{ .syntax = syntax, .transition = transition } },
         });
+        motions.under_way += 1;
         return;
     }
     const run = motion.css.Run.init(now, item.timing, item.delay) orelse return;
@@ -475,13 +531,12 @@ fn start(
         .from_len = @intCast(from_text.len),
         .way = .{ .discrete = run },
     });
+    motions.under_way += 1;
 }
 
-/// Steps each item of `animations`, the animation of the element at `place`
-/// whose keyframes declare custom properties, at `now`, and adds to `shown`
-/// the value each property its keyframes declare shows over `target`, the
-/// map the element's declarations make. An item the element no longer
-/// declares goes, and one it declares again starts again.
+/// Adds to `shown` the value that each custom property of the keyframes of
+/// `animations`, those of the element at `place`, shows at `now` over
+/// `target`, the map the element's declarations make.
 fn animate(
     motions: *CustomMotions,
     gpa: Allocator,
@@ -493,6 +548,24 @@ fn animate(
     target: Customs.Map,
     now: Io.Timestamp,
 ) Allocator.Error!void {
+    try motions.stepAnimations(gpa, place, animations, now);
+    for (animations) |*item| {
+        const at = motions.progressOf(place.element, item, now) orelse continue;
+        for (item.frames, 0..) |frame, f| {
+            const is_first = for (item.frames[0..f]) |earlier| {
+                if (Customs.eqlName(earlier.name, frame.name)) break false;
+            } else true;
+            if (!is_first) continue;
+            const run = try motions.animatedValue(gpa, customs, sheet_source, item, frame.name, outer, target, at);
+            try motions.shown.append(gpa, .{ .name = frame.name, .run = run, .is_animated = true });
+        }
+    }
+}
+
+/// Steps each item of `animations`, the animation of the element at `place`,
+/// to `now`. An item the element no longer declares goes, and one it
+/// declares again starts again.
+pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, place: Place, animations: []const Motions.CustomAnimation, now: Io.Timestamp) Allocator.Error!void {
     var i = motions.animated.items.len;
     while (i > 0) {
         i -= 1;
@@ -504,16 +577,13 @@ fn animate(
         if (!is_declared) _ = motions.animated.orderedRemove(i);
     }
     for (animations) |*item| {
-        const name = std.hash.Wyhash.hash(0, item.name);
-        const animated = for (motions.animated.items) |*animated| {
-            if (animated.element == place.element and animated.place == item.place and animated.name == name) break animated;
-        } else added: {
+        const animated = motions.animatedOf(place.element, item) orelse added: {
             try motions.animated.append(gpa, .{
                 .element = place.element,
                 .view = place.view,
                 .node = place.node,
                 .place = item.place,
-                .name = name,
+                .name = std.hash.Wyhash.hash(0, item.name),
                 .timing = item.timing,
                 .start = now,
                 .paused = if (item.play_state == .paused) .zero else null,
@@ -525,6 +595,7 @@ fn animate(
         animated.node = place.node;
         animated.stamp = place.stamp;
         animated.timing = item.timing;
+        animated.moves_customs = item.frames.len != 0;
         // A pause holds the time it has run, and running again goes on from
         // there (css-animations-1 §4.8, `animation-play-state`).
         switch (item.play_state) {
@@ -537,20 +608,25 @@ fn animate(
             },
         }
         animated.applied_before = animated.applied;
-        const at = motion.css.sample(item.timing, animated.elapsed(now)) orelse {
-            animated.applied = false;
-            continue;
-        };
-        animated.applied = true;
-        for (item.frames, 0..) |frame, f| {
-            const is_first = for (item.frames[0..f]) |earlier| {
-                if (Customs.eqlName(earlier.name, frame.name)) break false;
-            } else true;
-            if (!is_first) continue;
-            const run = try motions.animatedValue(gpa, customs, sheet_source, item, frame.name, outer, target, at);
-            try motions.shown.append(gpa, .{ .name = frame.name, .run = run, .is_animated = true });
-        }
+        animated.applied = motion.css.sample(item.timing, animated.elapsed(now)) != null;
+        if (animated.applied or animated.applied_before) animated.moved = now;
     }
+}
+
+/// How far through its keyframes `item`, an animation of element `element`
+/// that `stepAnimations` stepped, is at `now`, or null while it applies
+/// nothing.
+pub fn progressOf(motions: *const CustomMotions, element: Tape.Key, item: *const Motions.CustomAnimation, now: Io.Timestamp) ?f32 {
+    const animated = motions.animatedOf(element, item) orelse return null;
+    return motion.css.sample(item.timing, animated.elapsed(now));
+}
+
+/// The animation of `animated` that runs `item` for element `element`.
+fn animatedOf(motions: *const CustomMotions, element: Tape.Key, item: *const Motions.CustomAnimation) ?*Animated {
+    const name = std.hash.Wyhash.hash(0, item.name);
+    return for (motions.animated.items) |*animated| {
+        if (animated.element == element and animated.place == item.place and animated.name == name) break animated;
+    } else null;
 }
 
 /// Whether an item of `animations`, those of element `element`, applies a
@@ -573,7 +649,7 @@ fn animates(motions: *const CustomMotions, element: Tape.Key, animations: []cons
 
 /// The most keyframes of one property that an animation reads, with the
 /// two it adds at 0 and at 1, as `animation.zig` reads those of zui's own.
-const max_stops = 32;
+pub const max_stops = 32;
 
 /// The value of the property `name` that the animation `item` shows at
 /// progress `at`, kept in `customs`, or null for the guaranteed-invalid

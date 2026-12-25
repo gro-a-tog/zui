@@ -13,6 +13,7 @@ const Page = @import("Page.zig");
 
 test {
     _ = @import("Document.zig");
+    _ = @import("calls.zig");
     _ = @import("encoding.zig");
     _ = @import("entities.zig");
     _ = @import("fonts.zig");
@@ -20,6 +21,7 @@ test {
     _ = @import("hints.zig");
     _ = @import("html.zig");
     _ = @import("manifest.zig");
+    _ = @import("query.zig");
     _ = @import("rewrite.zig");
     _ = @import("shadow.zig");
     _ = @import("waiting.zig");
@@ -72,6 +74,11 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "viewport-both.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { overflow: hidden } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "viewport-contain.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { contain: paint } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
+    .{ .name = "placed.html", .bytes = "<!DOCTYPE html><link rel=match href=placed-ref.html><style>html { position: absolute; right: 0; bottom: 0; width: 25%; height: 50% }" ++ filled },
+    .{ .name = "placed-ref.html", .bytes = "<!DOCTYPE html><body><div style='position: fixed; right: 0; bottom: 0; width: 25%; height: 50%; background: green'></div>" },
+    .{ .name = "wide.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>:root { width: 50px; height: 2rem; font-size: 25px }" ++ filled },
+    .{ .name = "wide-table.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>html { display: table; height: 50px } div { padding-left: 50px }" ++ filled },
+    .{ .name = "wide-ref.html", .bytes = "<!DOCTYPE html><body style='margin: 0'>" ++ square },
     .{ .name = "split.html", .bytes = "<!DOCTYPE html><link rel=match href=split-ref.html>" ++ edged ++ "<style>span { padding: 0 20px 0 50px }</style><body><span>" ++ square ++ "</span>" },
     .{ .name = "split-ref.html", .bytes = "<!DOCTYPE html>" ++ edged ++ "<body><div><span style='padding-left: 50px'></span></div>" ++ square ++ "<div><span style='padding-right: 20px'></span></div>" },
     .{ .name = "indented.html", .bytes = "<!DOCTYPE html><link rel=match href=indented-ref.html><style>body { text-indent: 50px } b::before { content: ''; display: block } b { display: block; font-weight: 400 }</style><body>a<div>b</div>c<b>d</b>" },
@@ -87,6 +94,9 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "auto.html", .bytes = "<!DOCTYPE html><link rel=match href=auto-ref.html>" ++ hebrew ++ "<body><div dir=auto>\u{5d0}<b></b></div>" },
     .{ .name = "auto-ref.html", .bytes = "<!DOCTYPE html>" ++ hebrew ++ "<body><div style='direction: rtl'>\u{5d0}<b></b></div>" },
 };
+
+/// The end of a sheet and a body that is as large as its root and green.
+const filled = " body { margin: 0; height: 100% } div { height: 100%; background: green }</style><body><div></div>";
 
 /// The style of a green inline box.
 const edged = "<style>span { font: 50px/50px serif; background: green }</style>";
@@ -229,6 +239,15 @@ test "the overflow of the root, or else of the body, is the viewport's (css-over
     }
 }
 
+test "a root that has a width or a place of its own stands in the initial containing block (CSS 2.2 §10.1)" {
+    for ([_][]const u8{ "placed.html", "wide.html", "wide-table.html" }) |name| {
+        errdefer std.debug.print("{s}\n", .{name});
+        const outcome = try runPage(name);
+        defer outcome.deinit(testing.allocator);
+        try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+    }
+}
+
 test "a positioned inline box that holds a block carries the block in its place of the stacking order (CSS 2.2 §9.2.1.1, §9.9.1)" {
     const outcome = try runPage("stacked.html");
     defer outcome.deinit(testing.allocator);
@@ -249,6 +268,87 @@ test "a page that runs a script is not run" {
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.not_run, std.meta.activeTag(outcome));
     try testing.expectEqual(Page.Reason.script, outcome.not_run.reason);
+}
+
+/// The scripts of a test of positions.
+const compares = "<!DOCTYPE html><script src=/resources/testharness.js></script><script src=/resources/testharnessreport.js></script><script src=/resources/check-layout-th.js></script>";
+
+/// Runs `page` alone, a test of positions.
+fn runPositions(page: []const u8) !run.Outcome {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "test.html", .data = page });
+    var renderer: run.Renderer(Backend) = try .init(testing.allocator, testing.io, tmp.dir, load, .{});
+    defer renderer.deinit();
+    return renderer.runTest("test.html", null);
+}
+
+test "a test of positions passes when each number in it holds (cssom-view-1 §extensions-to-the-htmlelement-interface)" {
+    for ([_][]const u8{
+        // From the corner of the page, and from the padding edge of a
+        // positioned element, whatever the parent.
+        "<body onload=\"checkLayout('.a')\"><div class=a data-offset-x=8 data-offset-y=8 data-expected-width=106 data-expected-client-width=100 style='position: relative; width: 100px; border: 3px solid'><div><p data-offset-x=5 data-offset-y=7 data-total-x=7 data-expected-height=14 style='margin: 7px 0 0 5px; height: 10px; border: 2px solid'></p></div></div>",
+        // A static cell is what the offsets inside it count from, and no
+        // offset of a positioned element counts from it.
+        "<body><table style='border-spacing: 10px'><td class=a data-offset-x=10 style='padding: 6px'><div data-offset-x=6 style='width: 20px; height: 20px'></div><div data-offset-x=24 style='position: absolute'></div></table><script>checkLayout('.a');</script>",
+        // The caption is in the box of the table.
+        "<body><table class=a data-expected-height=30 style='border-spacing: 0'><caption style='height: 20px'></caption><td style='padding: 0; height: 10px' data-offset-y=20></table><script>window.onload = function() { checkLayout('.a', false); done(); }</script>",
+        // An inline box is as large as its lines, and starts where its first
+        // one does.
+        "<body style='margin: 0; width: 60px'><p style='margin: 0; font: 16px/20px monospace'>ab <span class=a data-offset-x=24 data-offset-y=2 data-expected-width=40 data-expected-height=36 data-expected-client-width=0>cd efgh</span></p><script>document.fonts.ready.then(() => checkLayout('.a'));</script>",
+        // An element with no box reads 0, and a number may be off by less
+        // than one.
+        "<body><p class=a style='display: none' data-expected-width=0 data-offset-x=0></p><p class=a style='width: 20px' data-expected-width=20.9></p><script>checkLayout('.a')</script>",
+        "<body><div style='overflow: auto; width: 50px; height: 40px' class=a data-expected-scroll-width=70 data-expected-scroll-height=90><div style='width: 70px; height: 90px'></div></div><script>checkLayout('body > .a')</script>",
+        // The 12 pixels of a stable gutter are no padding, and a percent of the
+        // padding is as wide as layout made it.
+        "<body><div style='width: 200px'><div class=a data-expected-width=126 data-expected-client-width=100 data-expected-scroll-width=100 data-expected-padding-left=10 style='box-sizing: border-box; width: 126px; padding: 0 5%; border: 1px solid; position: relative; overflow: auto; scrollbar-gutter: stable both-edges'><p data-offset-x=10 data-expected-width=80></p></div></div><script>checkLayout('.a')</script>",
+    }) |body| {
+        const page = try std.mem.concat(testing.allocator, u8, &.{ compares, body });
+        defer testing.allocator.free(page);
+        const outcome = try runPositions(page);
+        defer outcome.deinit(testing.allocator);
+        errdefer std.debug.print("{s}: {any}\n", .{ body, outcome });
+        try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+    }
+}
+
+test "a test of positions fails with the first number that does not hold" {
+    const outcome = try runPositions(compares ++ "<body><p class='a b' data-offset-x=9 data-expected-width=50 style='width: 20px'><b data-expected-width=1px>x</b></p><script>checkLayout('.a')</script>");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.misplaced, std.meta.activeTag(outcome));
+    try testing.expectEqual(3, outcome.misplaced.failed);
+    try testing.expectEqual(3, outcome.misplaced.count);
+    try testing.expectEqualStrings("offset-x 8 not 9 of p.a b", outcome.misplaced.first());
+    try testing.expectEqualStrings("offset-x 8 not 9 of p.a b\nexpected-width 20 not 50 of p.a b\nexpected-width 8 not 1px of b\n", outcome.misplaced.differences);
+}
+
+test "a test of positions that asks or holds more than was compared is not run, and says why" {
+    const Case = struct { []const u8, Page.Reason, []const u8 };
+    const held = "<p class=a style='width: 20px' data-expected-width=20></p>";
+    for ([_]Case{
+        .{ "<body>" ++ held ++ "<script>checkLayout('.a'); document.body.remove();</script>", .script, "document.body.remove();" },
+        .{ "<body onload=\"checkLayout('.a')\">" ++ held ++ "<script src=support/change.js></script>", .script, "support/change.js" },
+        .{ "<body>" ++ held ++ "<script>checkLayout('.a')</script>" ++ held, .script, "checkLayout('.a')" },
+        .{ "<body>" ++ held ++ "<p onclick='go()'></p><script>checkLayout('.a')</script>", .script, "onclick" },
+        .{ "<body><img>" ++ held ++ "<script>checkLayout('.a')</script>", .element, "img" },
+        .{ "<body>" ++ held ++ "<script>checkLayout('.a:first-child')</script>", .unmeasured, "selector .a:first-child" },
+        .{ "<body>" ++ held ++ "<p><b data-offset-x=8></b></p><script>checkLayout('.a')</script>", .unmeasured, "data-offset-x that no selector picks" },
+        .{ "<body><div class=a data-expected-heigth=0>" ++ held ++ "</div><script>checkLayout('.a')</script>", .unmeasured, "data-expected-heigth" },
+        .{ "<body><div class=a data-expected-margin-left=0>" ++ held ++ "</div><script>checkLayout('.a')</script>", .unmeasured, "data-expected-margin-left of a used margin" },
+        .{ "<body>" ++ held ++ "<script>checkLayout('.b')</script>", .unmeasured, "data-expected-width that no selector picks" },
+        .{ "<body><p class=a></p><script>checkLayout('.a')</script>", .unmeasured, "no number" },
+    }) |case| {
+        const body, const reason, const detail = case;
+        const page = try std.mem.concat(testing.allocator, u8, &.{ compares, body });
+        defer testing.allocator.free(page);
+        const outcome = try runPositions(page);
+        defer outcome.deinit(testing.allocator);
+        errdefer std.debug.print("{s}: {any}\n", .{ body, outcome });
+        try testing.expectEqual(.not_run, std.meta.activeTag(outcome));
+        try testing.expectEqual(reason, outcome.not_run.reason);
+        try testing.expectEqualStrings(detail, outcome.not_run.detail);
+    }
 }
 
 test "a page's sheets, style attributes and references" {

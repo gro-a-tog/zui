@@ -253,6 +253,21 @@ pub const Grid = struct {
     }
 };
 
+/// How many bytes a `RareLayout` holds on a 64-bit target. Every block,
+/// flex item and part of a table under a sheet keeps one, which each restyle
+/// copies and compares, so a field kept inline costs each of them whether it
+/// sets the field or not. A group that most elements leave unset goes out of
+/// line, as `lengths` does. A commit that changes the size sets this number
+/// and says why.
+const rare_layout_size = 152;
+
+comptime {
+    if (@sizeOf(usize) == 8 and @sizeOf(RareLayout) != rare_layout_size) @compileError(std.fmt.comptimePrint(
+        "Tape.RareLayout is {d} bytes, and rare_layout_size in src/Tape.zig records {d}. Keep a group that most elements leave unset out of line, as RareLayout.lengths is, since a feature costs nothing where it is not used (AGENTS.md, \"Speed is the point\"). If the size must change, set rare_layout_size to {d} in the commit that changes it, and say why in its message.",
+        .{ @sizeOf(RareLayout), rare_layout_size, @sizeOf(RareLayout) },
+    ));
+}
+
 /// What an element declares of its layout past `Layout`: flexbox, box sizing,
 /// `display`, floats, tables and `vertical-align`. Few elements declare any,
 /// so it lives in `rare_layouts`. One with every field at its default lays
@@ -2015,6 +2030,9 @@ pub const LayoutScratch = struct {
     /// What layout keeps for the blocks whose lines a `line-clamp` cuts, or
     /// null for a tape that never had one.
     clamp: ?*css_clamp.Scratch = null,
+    /// Whether an element of the tape ever had a `line-clamp` or a `max-lines`,
+    /// which `clamp.Rounds` then settles in each layout.
+    has_clamp: bool = false,
     /// What layout and paint keep for the containers of columns, or null for a
     /// tape that never laid one out.
     columns: ?*css_columns.Scratch = null,
@@ -2033,6 +2051,12 @@ pub const LayoutScratch = struct {
     /// its aspect ratio has a say in, so that no other looks for the sizes a
     /// ratio gives its items.
     ratio_container: OneOrSeveral = .none,
+    /// Scratch of layout: whether what asks for a least width wants that of
+    /// the slots in it, whose views lay out to answer.
+    asks_slots: bool = false,
+    /// Written by layout: whether a slot held its content as its least width
+    /// while a row prepared its items.
+    has_held_slot: bool = false,
     /// Written by layout: whether an element measured in this layout has a
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
@@ -2334,6 +2358,13 @@ pub fn declaredLengths(tape: *const Tape) []style.Lengths {
 pub noinline fn noteTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     tape.layout_scratch.?.has_tables = true;
     try tape.markTable(gpa);
+}
+
+/// Notes that an element of the tape has a `line-clamp` or a `max-lines`. Out
+/// of line, as only a sheet that sets one asks.
+pub noinline fn noteClamp(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    tape.layout_scratch.?.has_clamp = true;
 }
 
 /// Gives a tape that declares a table or a part of one a list of transforms, as
