@@ -1335,19 +1335,22 @@ pub const Table = struct {
         if (table.collapsed_rows != 0) table.placeRows();
     }
 
-    /// How far below the top of the grid its baseline is: that of its first
-    /// row, or the bottom of the content of the row's cells where none of
-    /// them aligns its baseline (CSS 2.2 §17.5.3), or null with no cell.
-    /// `sizeRows` has run.
-    pub fn baseline(table: *const Table) ?f32 {
-        if (table.rows.items.len == 0) return null;
-        const row = &table.rows.items[0];
+    /// How far below the top of the grid its first baseline is, or its last
+    /// where `is_first` is false: that of its first or its last row, or where
+    /// no cell of the row aligns its baseline, the bottom of the lowest
+    /// content edge of a cell as high as the row (CSS 2.2 §17.5.3). Null with
+    /// no cell in the row. `sizeRows` has run.
+    pub fn baseline(table: *const Table, is_first: bool) ?f32 {
+        const rows = table.rows.items;
+        if (rows.len == 0) return null;
+        const r = if (is_first) 0 else rows.len - 1;
+        const row = &rows[r];
         if (row.baseline > 0) return row.offset + row.baseline;
-        var bottom: ?f32 = null;
+        var inset: ?f32 = null;
         for (table.cells.items) |cell| {
-            if (cell.row == 0) bottom = @max(bottom orelse 0, cell.content - cell.used.bottom);
+            if (cell.row == r) inset = @min(inset orelse cell.used.bottom, cell.used.bottom);
         }
-        return row.offset + (bottom orelse return null);
+        return row.offset + @max(row.size - (inset orelse return null), 0);
     }
 
     /// Writes where each row starts and the height of the grid from the

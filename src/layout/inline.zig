@@ -4752,6 +4752,13 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                         continue;
                     }
                 }
+                if (!takes_last and c != n and css_baseline.isScroller(tape, c)) {
+                    baseline = heldInside(rect, scale, try baselineWithin(system, gpa, tape, scratch, kept, paragraph, c, false, scale) orelse {
+                        c = ends[c];
+                        continue;
+                    });
+                    break;
+                }
                 const q = scratch.paragraphOfNode(c) orelse {
                     if (!css_baseline.hasItems(tape, c)) {
                         c += 1;
@@ -4761,8 +4768,9 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     // item, whose bottom edge stands in for one it has not
                     // (css-align-3 section 9.1).
                     if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, !takes_last)) |item| {
-                        const own = kept.float_rects.items[item - paragraph - 1];
-                        baseline = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item, takes_last, scale) orelse ((own.y + own.h) * scale);
+                        const own = kept.float_rects.items[item.node - paragraph - 1];
+                        baseline = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, !item.takes_first, scale) orelse ((own.y + own.h) * scale);
+                        if (css_baseline.isScroller(tape, c)) baseline = heldInside(rect, scale, baseline.?);
                         if (!takes_last) break;
                     }
                     c = ends[c];
@@ -4797,6 +4805,12 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
         }
     }
     return baseline;
+}
+
+/// `baseline`, in device pixels, no farther up or down than the border edges
+/// of a scroll container at `rect`, as css-align-3 §9.1 keeps it.
+fn heldInside(rect: geometry.Rect, scale: f32, baseline: f32) f32 {
+    return std.math.clamp(baseline, rect.y * scale, (rect.y + rect.h) * scale);
 }
 
 /// Whether layout adds to the padding of element `n`.
@@ -5894,6 +5908,28 @@ fn declareFlexColumns(ui: *Ui, props: TestProps) void {
 test "an inline-flex column that wraps stands on the baseline of its line at the start, which wrap-reverse makes its last (css-flexbox-1 §8.5)" {
     for ([_]f32{ 30, 20 }, [_]text.Font.Weight{ .regular, .bold }) |bottom, second| {
         var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareFlexColumns), .{ .width = 200, .second = second }, .{});
+        defer window.deinit();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        // "ab" stands on the bottom edge of the item, 12 above it.
+        try testing.expectEqual(bottom - 12, glyphs[0].y);
+    }
+}
+
+fn declareInlineGrid(ui: *Ui, props: TestProps) void {
+    const template = &@import("grid.zig").Template{ .columns = &.{ .{ .track = .auto }, .{ .track = .auto } }, .align_items = .start };
+    ui.write("ab", .{});
+    const grid = ui.open(.{ .display = .inline_flex, .grid = template, .scroll = if (props.second == .bold) .both else .none, .height = if (props.second == .bold) .{ .fixed = 25 } else .auto });
+    defer ui.close(grid);
+    for ([_]f32{ 20, 30, 40 }, 0..) |height, index| {
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = height }, .align_self = if (index == 1) .baseline else .auto }));
+    }
+}
+
+test "an inline grid stands on the baseline that an item of its first row shares, and one that scrolls on none past its edges (css-grid-2 §10.7, css-align-3 §9.1)" {
+    for ([_]f32{ 30, 25 }, [_]text.Font.Weight{ .regular, .bold }) |bottom, second| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareInlineGrid), .{ .width = 200, .second = second }, .{});
         defer window.deinit();
         try window.frame();
         const glyphs = try glyphRects(&window, testing.allocator);

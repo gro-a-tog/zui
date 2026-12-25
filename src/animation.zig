@@ -1660,6 +1660,14 @@ pub fn shownOf(table: *const Table, tape: *const Tape, declared: Tape.Transform)
     return individualMatrix(tape, declared).times(transform);
 }
 
+/// The transform that the element whose 3D record of `tape` is `declared`
+/// declares, where it rests once no animation and no transition moves it.
+pub fn restOf(tape: *const Tape, declared: Tape.Transform) Mat4 {
+    const transform = declaredMatrix(tape, declared);
+    if (!declared.individual.isSet()) return transform;
+    return individualMatrix(tape, declared).times(transform);
+}
+
 /// The matrix of the individual transforms of the element whose 3D record
 /// of `tape` is `declared`, with their shares of its reference box.
 fn individualMatrix(tape: *const Tape, declared: Tape.Transform) Mat4 {

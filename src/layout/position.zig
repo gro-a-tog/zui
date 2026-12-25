@@ -437,6 +437,19 @@ fn resolveLength(length: style.Length, offset: f32, basis: f32) ?f32 {
     };
 }
 
+/// The used margins of the element of `record` in a containing block `width`
+/// wide, of which an `auto` one is zero.
+pub fn marginOf(tape: *const Tape, record: *const Tape.RareLayout, width: f32) geometry.Edges {
+    const added = marginsIn(tape, record, width);
+    const margin = record.margin;
+    return .{
+        .top = resolveLength(margin.top, added.top, width) orelse 0,
+        .right = resolveLength(margin.right, added.right, width) orelse 0,
+        .bottom = resolveLength(margin.bottom, added.bottom, width) orelse 0,
+        .left = resolveLength(margin.left, added.left, width) orelse 0,
+    };
+}
+
 /// The box inside `rect` less `edges`.
 fn inside(rect: Rect, edges: geometry.Edges) Rect {
     return .{ .x = rect.x + edges.left, .y = rect.y + edges.top, .w = @max(rect.w - edges.left - edges.right, 0), .h = @max(rect.h - edges.top - edges.bottom, 0) };
@@ -738,29 +751,6 @@ fn positionedAround(scratch: *const Scratch, parents: []const u32, n: u32) ?u32 
     }
 }
 
-/// The far corner of the border boxes of the `absolute` elements whose
-/// containing block is element `n` or inside it, by the last layout, which
-/// add to the scrollable overflow of `n` (css-overflow-3 section 2.2), or
-/// null when there are none. A `fixed` or anchored element, or an absolute
-/// one placed against an element around `n`, scrolls with none of it.
-pub fn farCornerOut(scratch: *const Scratch, tape: *const Tape, n: u32) ?Point {
-    const nodes = tape.nodes.slice();
-    const ends = nodes.items(.end);
-    const rects = nodes.items(.rect);
-    const outs = scratch.outs.items;
-    var corner: ?Point = null;
-    for (outs[std.sort.upperBound(u32, outs, n, orderU32)..]) |out| {
-        if (out >= ends[n]) break;
-        if (scratch.positionOf(out) != .absolute) continue;
-        const around = containerAround(scratch, tape, out, .absolute) orelse continue;
-        if (around < n or isInContained(tape, out, n)) continue;
-        const rect = rects[out];
-        const far: Point = .{ .x = rect.x + rect.w, .y = rect.y + rect.h };
-        corner = if (corner) |known| .{ .x = @max(known.x, far.x), .y = @max(known.y, far.y) } else far;
-    }
-    return corner;
-}
-
 /// Whether layout containment makes what stands past the edges of element
 /// `n` of `tape` ink (css-contain-2 §containment-layout).
 pub fn isLayoutContained(tape: *const Tape, n: u32) bool {
@@ -768,7 +758,7 @@ pub fn isLayoutContained(tape: *const Tape, n: u32) bool {
 }
 
 /// Whether an element between `n` and `around` has layout containment.
-fn isInContained(tape: *const Tape, n: u32, around: u32) bool {
+pub fn isInContained(tape: *const Tape, n: u32, around: u32) bool {
     if (tape.declaredTransforms().len == 0) return false;
     const parents = tape.nodes.items(.parent);
     var at = parents[n];
@@ -2057,7 +2047,15 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
         .is_reversed = flexbox.reverse,
         .is_leftward = if (is_row) is_main_mirrored else null,
     }).offset(free[if (is_row) 0 else 1]);
-    const cross = alignment.ofCross(item.align_self.over(own.align_cross), .{
+    // It shares its baseline with nothing, and falls back to the start or the
+    // end of its container (css-align-3 §9.3), as browsers have it, and not to
+    // its own.
+    const align_cross: style.AlignCross = switch (item.align_self.over(own.align_cross)) {
+        .baseline => .flow_start,
+        .last_baseline => .flow_end_unsafe,
+        else => |declared| declared,
+    };
+    const cross = alignment.ofCross(align_cross, .{
         .is_reversed = flexbox.wrap == .wrap_reverse,
         .is_self_reversed = (!is_row and item.is_rtl) != is_cross_mirrored,
     }).offset(free[if (is_row) 1 else 0]);
@@ -2242,6 +2240,15 @@ inline fn relativeShift(scratch: *const Scratch, tape: *const Tape, record: *con
         .whole = .{ .x = whole[0] / space.scale, .y = whole[1] / space.scale },
         .rest = .fromParts(@floatCast(@select(f32, is_whole, @as(Pair, @splat(0)), rest))),
     };
+}
+
+/// How far the last layout moved element `n`, which is not the root, from
+/// where the flow puts it: by its insets where it is `relative`. `scale` is
+/// how many device pixels make one pixel of layout.
+pub noinline fn insetShiftOf(scratch: *const Scratch, tape: *const Tape, n: u32, scale: f32) Point {
+    const record = scratch.recordOf(n) orelse return .{};
+    if (record.position != .relative) return .{};
+    return relativeShift(scratch, tape, record, .{ .width = 0, .height = 0, .scale = scale });
 }
 
 /// The height that a percentage down is of for a child of element `n`: of
