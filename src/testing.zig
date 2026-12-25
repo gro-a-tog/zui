@@ -11,6 +11,14 @@ pub const Backend = struct {
     pub const Text = @import("testing/Text.zig");
 };
 
+/// The testing backend with fallback faces, named families and a shade for
+/// each glyph.
+pub const FallbackBackend = struct {
+    pub const Platform = Backend.Platform;
+    pub const Renderer = Backend.Renderer;
+    pub const Text = @import("testing/FallbackText.zig");
+};
+
 /// A window on the testing backend.
 pub const Window = @import("Window.zig").Window(Backend);
 
@@ -31,6 +39,7 @@ pub const random_trees = @import("testing/random_trees.zig");
 
 test Backend {
     comptime backend.check(Backend);
+    comptime backend.check(FallbackBackend);
     std.testing.refAllDecls(Backend.Platform);
     std.testing.refAllDecls(Backend.Renderer);
 }

@@ -1,7 +1,8 @@
 //! Every color of CSS Color Level 4, with `color-mix()`, relative colors,
-//! `light-dark()` and `contrast-color()` of Level 5, converted to sRGB in f64
-//! by the matrices of css-color-4's sample code. Sections cited are
-//! css-color-4's unless css-color-5 is named. A color that needs the element
+//! `light-dark()` and `contrast-color()` of Level 5, and the spaces of
+//! `color()` that css-color-hdr adds, converted to sRGB in f64 by the
+//! matrices of css-color-4's sample code. Sections cited are css-color-4's
+//! unless css-color-5 is named. A color that needs the element
 //! parses as `Parsed.context` until a `Context` gives it.
 
 const std = @import("std");
@@ -22,6 +23,9 @@ pub const Space = enum(u8) {
     a98_rgb,
     prophoto_rgb,
     rec2020,
+    rec2100_pq,
+    rec2100_hlg,
+    rec2100_linear,
     xyz_d50,
     xyz_d65,
     lab,
@@ -1247,6 +1251,53 @@ fn encode2020(v: f64) f64 {
     return gammaDecode(v, 1.0 / 2.4);
 }
 
+/// The luminance of white in the high dynamic range spaces, which
+/// css-color-hdr §hdr-color takes from ITU-R BT.2408: 203 cd/m², at three
+/// quarters of the HLG signal.
+const pq_white = 203.0 / 10000.0;
+const hlg_white = 0.26496256042100724;
+
+/// The constants of SMPTE ST 2084, the perceptual quantizer.
+const pq = struct {
+    const m1 = 2610.0 / 16384.0;
+    const m2 = 2523.0 / 32.0;
+    const c1 = 3424.0 / 4096.0;
+    const c2 = 2413.0 / 128.0;
+    const c3 = 2392.0 / 128.0;
+};
+
+/// From a signal of the perceptual quantizer to linear light in which white
+/// is 1. A signal past 1 stands for no light, and counts as 1.
+fn decodePq(v: f64) f64 {
+    const powered = std.math.pow(f64, @min(@abs(v), 1), 1.0 / pq.m2);
+    const linear = std.math.pow(f64, @max(powered - pq.c1, 0) / (pq.c2 - pq.c3 * powered), 1.0 / pq.m1);
+    return std.math.copysign(linear / pq_white, v);
+}
+
+fn encodePq(v: f64) f64 {
+    const powered = std.math.pow(f64, @abs(v) * pq_white, pq.m1);
+    return std.math.copysign(std.math.pow(f64, (pq.c1 + pq.c2 * powered) / (1 + pq.c3 * powered), pq.m2), v);
+}
+
+/// The constants of the hybrid log-gamma of ITU-R BT.2100.
+const hlg = struct {
+    const a = 0.17883277;
+    const b = 1 - 4 * a;
+    const c = 0.55991072952956202;
+};
+
+/// From a signal of the hybrid log-gamma to linear light in which white is 1.
+fn decodeHlg(v: f64) f64 {
+    const signal = @abs(v);
+    const linear = if (signal <= 0.5) signal * signal / 3 else (@exp((signal - hlg.c) / hlg.a) + hlg.b) / 12;
+    return std.math.copysign(linear / hlg_white, v);
+}
+
+fn encodeHlg(v: f64) f64 {
+    const linear = @abs(v) * hlg_white;
+    return std.math.copysign(if (linear <= 1.0 / 12.0) @sqrt(3 * linear) else hlg.a * @log(12 * linear - hlg.b) + hlg.c, v);
+}
+
 /// A color's components in CIE XYZ with the D65 white point.
 fn toXyz(space: Space, c: [3]f64) [3]f64 {
     return switch (space) {
@@ -1257,6 +1308,9 @@ fn toXyz(space: Space, c: [3]f64) [3]f64 {
         .a98_rgb => multiply(linear_a98_to_xyz, map3(c, decodeA98)),
         .prophoto_rgb => multiply(d50_to_d65, multiply(linear_prophoto_to_xyz_d50, map3(c, prophotoDecode))),
         .rec2020 => multiply(linear_rec2020_to_xyz, map3(c, decode2020)),
+        .rec2100_pq => multiply(linear_rec2020_to_xyz, map3(c, decodePq)),
+        .rec2100_hlg => multiply(linear_rec2020_to_xyz, map3(c, decodeHlg)),
+        .rec2100_linear => multiply(linear_rec2020_to_xyz, c),
         .xyz_d50 => multiply(d50_to_d65, c),
         .xyz_d65 => c,
         .lab => multiply(d50_to_d65, labToXyz(c)),
@@ -1279,6 +1333,9 @@ fn fromXyz(space: Space, xyz: [3]f64) [3]f64 {
         .a98_rgb => map3(multiply(xyz_to_linear_a98, xyz), encodeA98),
         .prophoto_rgb => map3(multiply(xyz_d50_to_linear_prophoto, multiply(d65_to_d50, xyz)), prophotoEncode),
         .rec2020 => map3(multiply(xyz_to_linear_rec2020, xyz), encode2020),
+        .rec2100_pq => map3(multiply(xyz_to_linear_rec2020, xyz), encodePq),
+        .rec2100_hlg => map3(multiply(xyz_to_linear_rec2020, xyz), encodeHlg),
+        .rec2100_linear => multiply(xyz_to_linear_rec2020, xyz),
         .xyz_d50 => multiply(d65_to_d50, xyz),
         .xyz_d65 => xyz,
         .lab => xyzToLab(multiply(d65_to_d50, xyz)),
@@ -1562,6 +1619,15 @@ test "color() takes the predefined spaces of §predefined" {
     for ([_][:0]const u8{ "color(display-p3 1 1 1)", "color(display-p3-linear 1 1 1)", "color(a98-rgb 1 1 1)", "color(prophoto-rgb 1 1 1)", "color(rec2020 1 1 1)" }) |source| {
         try std.testing.expectEqual(Color.rgb(0xffffff), try testColor(source));
     }
+    // The same green in each space of css-color-hdr, and its white.
+    for ([_][:0]const u8{ "color(rec2100-pq 0.329364 0.419966 0.229904)", "color(rec2100-hlg 0.237692 0.397205 0.122886)", "color(rec2100-linear 0.071079 0.198492 0.018999)" }) |source| {
+        try std.testing.expectEqual(Color.rgb(0x008000), try testColor(source));
+    }
+    for ([_][:0]const u8{ "color(rec2100-pq 0.580689 0.580689 0.580689)", "color(rec2100-hlg 0.75 0.75 0.75)", "color(rec2100-linear 1 1 1)", "color(rec2100-pq 1 1 1)" }) |source| {
+        try std.testing.expectEqual(Color.rgb(0xffffff), try testColor(source));
+    }
+    try std.testing.expectEqual(Color.rgb(0x008000), try testColor("color-mix(in rec2100-pq, #008000, #008000)"));
+    try std.testing.expectEqual(Color.rgb(0x008000), try testColor("color-mix(in rec2100-hlg, #008000, #008000)"));
     // The examples of §resolving-color-function-values, which sRGB shows;
     // the percentages are those the sample code's matrices give.
     try expectPercent("color(display-p3 0.823 0.6554 0.2537)", 85.498, 64.708, 12.547, 1);

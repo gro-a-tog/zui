@@ -105,6 +105,49 @@ test "a box whose paint is contained cuts what is inside it at its padding edge,
     try testing.expectEqual(geometry.Rect{ .x = pane.x + 5, .y = pane.y + 5, .w = pane.w - 10, .h = pane.h - 10 }, clip.rect);
 }
 
+test "a sheet's filter makes the element the containing block of what is positioned inside it, and a transform of an inline box makes none (filter-effects-1 §FilterProperty, css-transforms-1 §transformable-element)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = examples.classes(&.{"root"}) });
+            defer ui.close(root);
+            const line = ui.openParagraph(.{ .classes = examples.classes(&.{"line"}) }, .{});
+            defer ui.closeParagraph(line);
+            const holder = ui.open(.{ .classes = examples.classes(&.{"holder"}) });
+            defer ui.close(holder);
+            ui.close(ui.open(.{ .id = .named("part"), .classes = examples.classes(&.{"part"}) }));
+            ui.close(ui.open(.{ .id = .named("badge"), .classes = examples.classes(&.{"badge"}) }));
+        }
+    };
+    const plain =
+        \\.root { display: block; position: relative; width: 100px; height: 80px; padding: 10px }
+        \\.line { display: block }
+        \\.holder { display: inline; margin-left: 30px }
+        \\.part { display: inline-block; width: 40px; height: 20px }
+        \\.badge { position: absolute; top: 0; left: 0; width: 4px; height: 4px }
+        \\
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
+    defer window.deinit();
+    for ([_]struct { []const u8, bool }{
+        .{ "", false },
+        .{ ".holder { filter: brightness(0.5) }", true },
+        .{ ".holder { backdrop-filter: brightness(0.5) }", true },
+        .{ ".holder { transform: translate(3px); perspective: 9px; transform-style: preserve-3d }", false },
+        .{ ".holder { display: inline-block; transform: translate(3px) }", true },
+    }) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
+        defer testing.allocator.free(sheet);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        errdefer std.log.err("{s}", .{case[0]});
+        const part = examples.rect(&window, .named("part"));
+        try testing.expectEqual(40, part.x);
+        try testing.expectEqual(if (case[1]) part.x else 0, examples.rect(&window, .named("badge")).x);
+    }
+}
+
 test "a table whose paint is contained cuts at the box around it and its captions (css-contain-2 §containment-paint, CSS 2.2 §17.4)" {
     const root = box("root", &.{box("table", &.{ box("caption", &.{box("wide", &.{})}), box("cell", &.{}) })});
     var window = try examples.open(&root,

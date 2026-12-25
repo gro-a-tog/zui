@@ -250,3 +250,50 @@ test "a thousand frames of a moving registered custom property forget nothing an
     // The transition moves the radius in `f32`.
     for (0..4) |n| try testing.expectApproxEqAbs(4 + 1001, radiusOf(&window, @intCast(n)), 0.001);
 }
+
+test "an element that a preference leaves no layers paints none and hands its pair back" {
+    // `background` gives a clip too, so `none` is a list of no layers. The
+    // first dots paint a list that the rules keep, and the second ones a list
+    // of a pair, since their radius moves.
+    const sheets = [_]struct { [:0]const u8, usize }{
+        .{
+            \\.page { width: 400px; height: 100px; flex-direction: row }
+            \\.dot { width: 40px; height: 40px; background: radial-gradient(circle 4px at 50% 50%, #ff0000, transparent) }
+            \\@media (prefers-color-scheme: dark) { .dot { background-image: none; opacity: 0.5 } }
+            ,
+            0,
+        },
+        .{
+            \\@property --r { syntax: "<length>"; inherits: false; initial-value: 4px }
+            \\.page { width: 400px; height: 100px; flex-direction: row }
+            \\.dot { width: 40px; height: 40px; --r: 4px; transition: --r 2000s linear; background: radial-gradient(circle var(--r) at 50% 50%, #ff0000, transparent) }
+            \\.on .dot { --r: 2004px }
+            \\@media (prefers-color-scheme: dark) { .dot { background-image: none; opacity: 0.5 } }
+            ,
+            3,
+        },
+    };
+    for (sheets) |entry| {
+        const sheet, const moving = entry;
+        var is_on = false;
+        var runs: u32 = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Dots, .{ .is_on = &is_on, .count = 3, .runs = &runs }, .{ .sheet = sheet });
+        defer window.deinit();
+        window.setPreferences(.{ .color_scheme = .light });
+        try window.frame();
+        is_on = true;
+        window.invalidate();
+        try window.frame();
+        for (1..4) |second| try frameAt(&window, @floatFromInt(second));
+        const pairs = &window.core.styles.?.rules.moving;
+        try testing.expectEqual(moving, pairs.count());
+        window.setPreferences(.{ .color_scheme = .dark });
+        for (4..7) |second| try frameAt(&window, @floatFromInt(second));
+        const tape = &window.core.views.items(.tape)[0];
+        for (0..3) |n| {
+            const decor = tape.decors.items[tape.decorOf(@intCast(1 + n)).?];
+            try testing.expectEqual(0, decor.effect.backgrounds.len);
+        }
+        try testing.expectEqual(0, pairs.count());
+    }
+}

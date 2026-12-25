@@ -478,6 +478,8 @@ pub const Item = struct {
     /// Whether it has an aspect ratio, which leaves `normal` less to
     /// stretch and may make its width depend on its height.
     has_ratio: bool = false,
+    /// Whether it is a picture, which `normal` stretches along neither axis.
+    is_replaced: bool = false,
     /// Whether its own columns and text, and those of the grid or subgrid
     /// it is in, run from right to left.
     is_rtl: bool = false,
@@ -519,7 +521,7 @@ pub const Item = struct {
     /// (§grid-item-sizing): it stretches across unless its height gives its
     /// width, and down it takes the height its width gives it.
     noinline fn ratioAlignment(item: *const Item, axis: Axis, template: *const Template) SelfAlignment {
-        if (axis == .vertical) return .start;
+        if (axis == .vertical or item.is_replaced) return .start;
         return switch (item.height) {
             .fixed, .percent, .mixed => .start,
             .auto => if (item.isStretchedDown(template)) .start else .stretch,
@@ -2459,7 +2461,12 @@ pub const Layout = struct {
         };
         const least, const most = contentLimits(axis, item, content, content[0]);
         const least_wide, const most_wide = contentLimits(axis, item, content, content[1]);
-        const min_content = clampSize(preferred orelse content[0], least, most) + margins;
+        const min_content = margins + if (axis == .horizontal and item.is_replaced)
+            // A share of an area not known yet is of zero for a picture
+            // (css-sizing-3 §5.2.2).
+            clampSize(item.size(axis).resolve(0) orelse preferred orelse content[0], least, item.maximum(axis).resolve(0) orelse most)
+        else
+            clampSize(preferred orelse content[0], least, most);
         const max_content = clampSize(preferred orelse content[1], least_wide, most_wide) + margins;
         // `fit-content` is neither `auto` nor a share of the area, so its
         // minimum contribution is its min-content one
@@ -2523,6 +2530,7 @@ pub const Layout = struct {
             rows.items[row][side] = @max(rows.items[row][side], reach);
         }
         for (items, layout.view) |*item, *placed| {
+            placed.shim = 0;
             const side = layout.baselineSide(template, items, item, placed) orelse continue;
             const row = if (side == 0) placed.outer[1].start else placed.outer[1].end - 1;
             placed.shim = rows.items[row][side] - baselineReach(item, placed, side);
@@ -2543,6 +2551,13 @@ pub const Layout = struct {
     /// for its last, or null when it shares none.
     fn baselineSide(layout: *const Layout, template: *const Template, items: []const Item, item: *const Item, placed: *const Placed) ?u1 {
         if (!layout.isSizing(placed, .vertical)) return null;
+        // A share of rows that their content sizes leaves the item its
+        // fallback alignment (§row-align).
+        if (item.height == .percent or item.height == .mixed) {
+            for (layout.tracks[1].items[placed.outer[1].start..placed.outer[1].end]) |track| {
+                if (track.max.isIntrinsic() or (track.min.isIntrinsic() and track.max != .fr)) return null;
+            }
+        }
         return sharedSide(item, layout.ownerTemplate(template, items, placed));
     }
 
@@ -2700,14 +2715,17 @@ pub const Layout = struct {
     /// which is as definite as the content by then.
     fn suggestedMinimum(axis: Axis, item: *const Item, placed: *const Placed, area: ?f32, fixed: ?f32) f32 {
         const index = @backingInt(axis);
-        var suggestion = item.size(axis).resolve(area) orelse placed.content[index][0];
+        // A share that nothing resolves yet is of zero for a picture, which it
+        // may then make as small as its track.
+        const basis: ?f32 = area orelse if (item.is_replaced) 0 else null;
+        var suggestion = item.size(axis).resolve(basis) orelse placed.content[index][0];
         const margins = marginSum(axis, item, placed, area == null) + placed.extra[index][0] + placed.extra[index][1];
         if (fixed) |room| suggestion = @min(suggestion, @max(room - margins - if (axis == .vertical) placed.shim else 0, 0));
         const maximum = item.maximum(axis);
         if (maximum != .auto) {
             const content = placed.content[index];
             const room = if (area) |known| known - margins else content[0];
-            suggestion = @min(suggestion, maximum.resolve(area) orelse maximum.ofContent(content, area, room) orelse inf);
+            suggestion = @min(suggestion, maximum.resolve(basis) orelse maximum.ofContent(content, area, room) orelse inf);
         }
         return @max(suggestion, 0);
     }
@@ -4452,6 +4470,22 @@ test "§algo-baseline-shims: the items that end in a row line up their last base
     try expectRect(&layout, 1, .{ .x = 10, .y = 20, .w = 10, .h = 30 });
 }
 
+test "§row-align: an item whose height is a share of rows that their content sizes aligns by no baseline" {
+    const items = [_]Item{ .{ .height = .{ .percent = 1 } }, .{} };
+    const lettered: Lettered = .{
+        .heights = &.{ 10, 40 },
+        .baselines = &.{ .{ .first = 10 }, .{ .first = 30 } },
+    };
+    inline for (comptime .{ trackList(&.{.auto}), trackList(&.{.fixed(40)}) }, [_]f32{ 0, 20 }) |rows, y| {
+        const template: Template = .{ .columns = trackList(&.{ .auto, .auto }), .rows = rows, .align_items = .baseline };
+        var layout: Layout = .empty;
+        defer layout.deinit(testing.allocator);
+        _ = try layout.layOut(testing.allocator, &template, &items, fitting, lettered);
+        try expectRect(&layout, 0, .{ .x = 0, .y = y, .w = 10, .h = 40 });
+        try expectRect(&layout, 1, .{ .x = 10, .y = 0, .w = 10, .h = 40 });
+    }
+}
+
 test "§grid-item-sizing: an item that fits its content in a narrow area" {
     const boxes: Boxes = .{ .contents = &.{.{ .min = 20, .max = 40, .height = 10 }} };
     var layout: Layout = .empty;
@@ -4542,6 +4576,11 @@ test "§min-size-auto: the automatic minimum size of an item" {
     const open: Template = .{ .columns = trackList(&.{.auto}) };
     _ = try layout.layOut(testing.allocator, &open, &.{.{}}, .{ .definite(10), .max_content }, wide);
     try expectTracks(&layout, .horizontal, &.{100});
+    // A picture whose size or maximum is a share of its area gives way.
+    for ([_]Item{ .{ .is_replaced = true, .width = .{ .percent = 1 } }, .{ .is_replaced = true, .max_width = .{ .percent = 1 } } }) |picture| {
+        _ = try layout.layOut(testing.allocator, &open, &.{picture}, .{ .definite(10), .max_content }, wide);
+        try expectTracks(&layout, .horizontal, &.{10});
+    }
 
     const flexible: Template = .{ .columns = trackList(&.{.fr(1)}) };
     const huge: Boxes = .{ .contents = &.{.{ .min = 200, .max = 250 }} };

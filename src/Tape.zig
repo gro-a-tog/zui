@@ -484,6 +484,9 @@ pub const RareLayout = struct {
             /// The horizontal axis, which text runs along here.
             inline_size,
             size,
+            /// Not contained: the element is a picture, whose natural size
+            /// `Lengths.contained` holds.
+            replaced,
         };
 
         /// Whether it gives the element a formatting context of its own,
@@ -492,6 +495,11 @@ pub const RareLayout = struct {
             return contain.layout or contain.paint or contain.context;
         }
     };
+
+    /// Whether the element is a picture that layout sizes.
+    pub fn isReplaced(record: *const RareLayout) bool {
+        return record.contain.size == .replaced;
+    }
 
     /// Whether the children of a block container with this record, which
     /// scrolls as `scroll` says, lay out in the block formatting context
@@ -724,6 +732,8 @@ pub const Paragraph = struct {
     /// The `unicode-bidi` of the paragraph as a block: `plaintext` or an
     /// override, or `normal`.
     unicode_bidi: text.bidi.UnicodeBidi = .normal,
+    /// `inline_layout.Look.is_anonymous`.
+    is_anonymous: bool = false,
 };
 
 /// What an element inside a paragraph declared of its place on the line, or
@@ -1030,6 +1040,11 @@ pub const Effect = struct {
 
     pub fn isGroup(effect: Effect) bool {
         return (effect.clip_path != null and !effect.clip_path.?.isClip()) or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
+    }
+
+    /// Whether it filters the element or what is behind it.
+    pub fn isFilter(effect: *const Effect) bool {
+        return effect.filter.len != 0 or effect.backdrop_filter.len != 0;
     }
 
     /// Whether it makes the element a stacking context, as an effect that
@@ -2080,9 +2095,9 @@ pub const LayoutScratch = struct {
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
     has_height_share: bool = false,
-    /// Whether a rare layout record is of a picture whose
-    /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
-    /// looks only on a tape that has one.
+    /// Whether a rare layout record is of a picture whose `Lengths` sets
+    /// `is_width_natural` or `is_height_share`, for which `runHeld` of
+    /// layout.zig looks only on a tape that has one.
     has_natural_width: bool = false,
     /// Whether an element of the tape ever had a size that is a calculation,
     /// which layout resolves only on a tape that has had one.
@@ -2096,6 +2111,10 @@ pub const LayoutScratch = struct {
     /// Scratch of layout: what those pictures declared, while it lays them
     /// out in sizes of its own.
     natural_widths: std.ArrayList(NaturalWidth) = .empty,
+    /// The heights of the content boxes around those pictures that the first
+    /// of two layouts made definite, by element, for the second to size widths
+    /// by. NaN for one that is not definite, and empty outside the second.
+    held_heights: std.ArrayList(f32) = .empty,
     /// Written by layout: what each column that wraps and each of its items
     /// has across before its edges move to device pixels, by its element.
     wrapped: std.ArrayList(Wrapped) = .empty,
@@ -2127,6 +2146,10 @@ pub const LayoutScratch = struct {
     /// Whether an element of the tape ever had a negative margin above or below,
     /// for which `position.isLayered` looks only on a tape that has had one.
     may_overlap: bool = false,
+    /// Written by layout: whether an element of the tape ever made no box, as
+    /// one whose `display` is `contents` or `none`, for which paint looks only
+    /// on a tape that has had one.
+    lacks_boxes: bool = false,
     /// Written by paint: the longest margin that an element of the tape has to
     /// its right or below it, as `scene/scrollable_overflow.zig` finds it when
     /// a scroll container first asks. Null since the last layout.
@@ -2145,6 +2168,13 @@ pub const LayoutScratch = struct {
     /// Whether paint takes the tape through the steps of `position.plan`
     /// whatever it positions, as `markStepped` says.
     is_stepped: bool = false,
+    /// Whether an element of the tape ever had a filter or a backdrop filter,
+    /// for which `position.containerAround` looks only on a tape that has had
+    /// one.
+    has_filter: bool = false,
+    /// Whether an element of the tape ever had an outline, which paint looks
+    /// for only on a tape that has had one.
+    has_outline: bool = false,
     /// Written by layout: whether an element of the tape it laid out last
     /// has a share of its containing block's width in its padding, which a
     /// copy of a tape then hands back with its rectangles.
@@ -2193,6 +2223,7 @@ pub const LayoutScratch = struct {
         const gpa = scratch.gpa;
         scratch.content_maxima.deinit(gpa);
         scratch.natural_widths.deinit(gpa);
+        scratch.held_heights.deinit(gpa);
         scratch.wrapped.deinit(gpa);
         scratch.corners.deinit(gpa);
         scratch.flexbox_index.deinit(gpa);
@@ -2307,7 +2338,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         const value = found.*;
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
-        if (value.is_width_natural) scratch.has_natural_width = true;
+        if (value.is_width_natural or value.is_height_share) scratch.has_natural_width = true;
         if (value.calculations.isAny()) {
             scratch.has_calculation = true;
             if (value.calculations.margin.isAny()) scratch.may_overlap = true;
@@ -2349,7 +2380,7 @@ pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.
     const record = &tape.rare_layouts.items[i];
     const list = &tape.layout_scratch.?.lengths;
     if (lengths) |found| {
-        if (found.is_width_natural) tape.layout_scratch.?.has_natural_width = true;
+        if (found.is_width_natural or found.is_height_share) tape.layout_scratch.?.has_natural_width = true;
         if (found.calculations.isAny()) tape.layout_scratch.?.has_calculation = true;
     }
     if (record.lengths != RareLayout.none) {
@@ -2414,11 +2445,41 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 /// `markRoundClip` for a tape that paints an element in the steps of
 /// `position.plan` whether or not it positions one: one with an element that
 /// has a `style.paint.Contour`, that lines cut or that has a layer attached
-/// to something else, which takes runs of its own, or with one that blends
-/// or isolates, whose stacking context draws into a texture.
+/// to something else or a filter that spreads, which takes runs of its own,
+/// with one that blends or isolates, whose stacking context draws into a
+/// texture, or with an outline, which goes over the elements in flow.
 pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.markRoundClip(gpa);
     tape.layout_scratch.?.is_stepped = true;
+}
+
+/// Notes that an element of `tape` has the filters of `effect`, which make
+/// it the containing block of what is positioned inside it, and marks a tape
+/// with one that spreads. Out of line, as few elements have any.
+pub noinline fn markFilter(tape: *Tape, gpa: Allocator, effect: Effect) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    tape.layout_scratch.?.has_filter = true;
+    if (style.Filter.spreads(effect.filter)) try tape.markStepped(gpa);
+}
+
+/// Notes that an element of `tape` has an outline, which paint draws in a
+/// step of its own over the elements in flow. Out of line, as few elements
+/// have one.
+pub noinline fn markOutline(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.markStepped(gpa);
+    tape.layout_scratch.?.has_outline = true;
+}
+
+/// Whether `markOutline` marked the tape.
+pub fn hasOutline(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_outline;
+}
+
+/// Whether `markFilter` marked the tape.
+pub fn hasFilter(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_filter;
 }
 
 /// Whether `markStepped` marked the tape.
@@ -2709,6 +2770,60 @@ fn orderClip(node: u32, clip: Clip) std.math.Order {
     return std.math.order(node, clip.node);
 }
 
+/// Whether the element at `node`, or one around it, has a `display` of
+/// `none`, so that it makes no box. Each such element has a clip.
+pub fn isUndisplayed(tape: *const Tape, node: u32) bool {
+    if (tape.clips.items.len == 0) return false;
+    if (tape.hasNoDisplay(node)) return true;
+    var at = tape.clipAround(node);
+    while (at != Clip.none) : (at = tape.clips.items[at].parent) {
+        if (tape.hasNoDisplay(tape.clips.items[at].node)) return true;
+    }
+    return false;
+}
+
+fn hasNoDisplay(tape: *const Tape, node: u32) bool {
+    const found = std.sort.binarySearch(RareLayout, tape.rare_layouts.items, node, orderRareLayout) orelse return false;
+    return tape.rare_layouts.items[found].display == .none;
+}
+
+fn orderRareLayout(node: u32, record: RareLayout) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
+/// Passes over the elements that make no box in a walk of a tape from first
+/// to last.
+pub const DisplayedWalk = struct {
+    /// Those that no call has passed yet.
+    records: []const RareLayout,
+    ends: []const u32,
+
+    pub fn init(tape: *const Tape) DisplayedWalk {
+        return .{ .records = tape.rare_layouts.items, .ends = tape.nodes.items(.end) };
+    }
+
+    /// `node`, or the first element after it that is outside each element
+    /// with a `display` of `none`, which may be the end of the tape. A later
+    /// call names a later element.
+    pub fn from(walk: *DisplayedWalk, node: u32) u32 {
+        var at = node;
+        while (walk.records.len != 0 and walk.records[0].node <= at) {
+            const record = walk.records[0];
+            walk.records = walk.records[1..];
+            if (record.node == at and record.display == .none) at = walk.ends[at];
+        }
+        return at;
+    }
+};
+
+/// Whether the element at `node`, of a view whose key is `view_key`, was
+/// declared with `id`.
+pub fn hasId(tape: *const Tape, view_key: Key, node: u32, id: Id) bool {
+    const keys = tape.nodes.items(.key);
+    const parent = tape.nodes.items(.parent)[node];
+    return keys[node] == hashKey(if (parent == node) view_key else keys[parent], id, 0);
+}
+
 /// The target of the element at `node`, as an index into `targets`, or null
 /// when the element has none.
 pub fn targetOf(tape: *const Tape, node: u32) ?u32 {
@@ -2924,11 +3039,15 @@ pub const Sources = union(enum) {
     first: u32,
     /// Element `i` from element `nodes[i]`.
     nodes: []const u32,
+    /// The root from element `root`, and element `i` from the `i`th after
+    /// `first`.
+    under: struct { root: u32, first: u32 },
 
     fn of(sources: Sources, i: usize) u32 {
         return switch (sources) {
             .first => |first| first + @as(u32, @intCast(i)),
             .nodes => |nodes| nodes[i],
+            .under => |under| if (i == 0) under.root else under.first + @as(u32, @intCast(i)),
         };
     }
 };

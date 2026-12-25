@@ -201,7 +201,7 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
         const place = if (ranks) |rank| rank[target.node] else target.node;
         if (place == position.none or (own != null and place < best)) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
-        if (isOn(true, tape, target.node, at, scale)) {
+        if (isOn(true, tape, target.node, at, scale, null)) {
             own = @intCast(i);
             best = place;
         }
@@ -431,7 +431,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         if (!targets[i].flags.hasAny(flags)) continue;
         if (hiding and kept.leavesOut(targets[i])) continue;
         const at = reacher.reach(curves, targets[i].node) orelse continue;
-        if (if (is_common) contains(rects[targets[i].node], at) else isOn(inlined, tape, targets[i].node, at, scale)) {
+        if (if (is_common) contains(rects[targets[i].node], at) else isOn(inlined, tape, targets[i].node, at, scale, null)) {
             own = @intCast(i);
             break;
         }
@@ -486,11 +486,12 @@ noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u3
 }
 
 /// Whether `point`, in the coordinates of `tape`, is on element `n`, in each
-/// column where the element is broken, and with `inlined`, on each line.
-fn isOn(comptime inlined: bool, tape: *const Tape, n: u32, point: Point, scale: f32) bool {
-    if (contains(tape.nodes.items(.rect)[n], point)) return tape.columnScratch() == null or css_fragments.isOn(tape, n, point, scale);
+/// column where the element is broken, or in that of `spot` alone, and with
+/// `inlined`, on each line.
+fn isOn(comptime inlined: bool, tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?css_fragments.Spot) bool {
+    if (contains(tape.nodes.items(.rect)[n], point)) return tape.columnScratch() == null or css_fragments.isOn(tape, n, point, scale, spot);
     if (!inlined) return false;
-    return if (tape.columnScratch() == null) isOnFragment(tape, n, point, scale) else css_fragments.isOn(tape, n, point, scale);
+    return if (tape.columnScratch() == null) isOnFragment(tape, n, point, scale) else css_fragments.isOn(tape, n, point, scale, spot);
 }
 
 /// Whether `point`, in the coordinates of `tape`, is on a line that element
@@ -584,7 +585,7 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
         if (has_lifts and scratch.liftOf(ends, target.node) != lift) continue;
         if (hiding.leavesOut(target)) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
-        if (isOn(true, tape, target.node, at, scale)) {
+        if (isOn(true, tape, target.node, at, scale, null)) {
             own = @intCast(i);
             best = place;
         }
@@ -706,7 +707,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
         if (!targets[i].flags.hasAny(hiding.flags) or position.planeAround(declared, ends, node) != Tape.Transform.none) continue;
         if (hiding.leavesOut(targets[i])) continue;
         const at = reacher.reach(true, node) orelse continue;
-        if (isOn(true, tape, node, at, scale)) {
+        if (isOn(true, tape, node, at, scale, null)) {
             best = hiding.takerOf(views, index, node, .{ .view = index, .target = @intCast(i) });
             best_node = node;
             break;
@@ -718,7 +719,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
     var context = spatial.contexts.items.len;
     while (context != 0) {
         context -= 1;
-        const root = nodeOfPlane(declared, spatial.contexts.items[context].root) orelse continue;
+        const root = nodeOfPlane(spatial, declared, spatial.contexts.items[context].root) orelse continue;
         if (best != null and root < best_node) break;
         // The scroll containers around the root move what the context
         // draws, and their clips cut it.
@@ -775,13 +776,13 @@ fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32
         if (position.planeAround(declared, ends, target.node) != none) continue;
         if (hiding.leavesOut(target)) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
-        if (isOn(true, tape, target.node, at, scale)) {
+        if (isOn(true, tape, target.node, at, scale, null)) {
             best = hiding.takerOf(views, index, target.node, .{ .view = index, .target = @intCast(i) });
             best_place = place;
         }
     }
     for (spatial.contexts.items, 0..) |context, c| {
-        const root = nodeOfPlane(declared, context.root) orelse continue;
+        const root = nodeOfPlane(spatial, declared, context.root) orelse continue;
         const place = rank[root];
         if (place == position.none or (best != null and place < best_place)) continue;
         // The clips that apply to the root move what the context draws, and
@@ -873,7 +874,7 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
     const declared = tape.declaredTransforms();
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
-    const element = nodeOfPlane(declared, plane) orelse return null;
+    const element = nodeOfPlane(spatial, declared, plane) orelse return null;
     const targets = tape.targets.items;
     const hiding: Hiding = .of(views, drawn, index, wanted);
     var own: ?u32 = null;
@@ -885,9 +886,9 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
         if (node >= ends[element]) continue;
         if (node < element) break;
         if (!targets[i].flags.hasAny(hiding.flags) or hiding.leavesOut(targets[i])) continue;
-        const at = pointIn(spatial.planes.items, declared, ends, plane, node, device, local) orelse continue;
+        const at = pointIn(spatial, tape, plane, node, device, local) orelse continue;
         const reached = reachWithin(tape, node, at.point, scale, at.element) orelse continue;
-        if (isOn(true, tape, node, reached, scale)) {
+        if (isOn(true, tape, node, reached, scale, at.spot)) {
             own = @intCast(i);
             lowest_slot = node;
             break;
@@ -897,7 +898,7 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
     for (views.children[index].items) |child| {
         const slot = views.slot[child];
         if (slot < lowest_slot or slot >= ends[element]) continue;
-        const at = pointIn(spatial.planes.items, declared, ends, plane, slot, device, local) orelse continue;
+        const at = pointIn(spatial, tape, plane, slot, device, local) orelse continue;
         const inside = slotPoint(tape, slot, reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
         if (findMounted(true, &hiding, views, drawn, index, child, inside, scale)) |hit| {
             under = hit;
@@ -920,10 +921,9 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
     const scratch = tape.positionScratch().?;
     const rank = scratch.rank.items;
     const declared = tape.declaredTransforms();
-    const planes = spatial.planes.items;
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
-    const element = nodeOfPlane(declared, plane) orelse return null;
+    const element = nodeOfPlane(spatial, declared, plane) orelse return null;
     const hiding: Hiding = .of(views, drawn, index, wanted);
     var best: ?Hit = null;
     var best_place: u32 = 0;
@@ -934,9 +934,9 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
         const place = rank[target.node];
         if (place == position.none or (best != null and place < best_place)) continue;
         if (hiding.leavesOut(target)) continue;
-        const at = pointIn(planes, declared, ends, plane, target.node, device, local) orelse continue;
+        const at = pointIn(spatial, tape, plane, target.node, device, local) orelse continue;
         const reached = position.reachWithin(tape, target.node, at.point, scale, at.element) orelse continue;
-        if (isOn(true, tape, target.node, reached, scale)) {
+        if (isOn(true, tape, target.node, reached, scale, at.spot)) {
             best = hiding.takerOf(views, index, target.node, .{ .view = index, .target = @intCast(i) });
             best_place = place;
         }
@@ -946,7 +946,7 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
         if (slot < element or slot >= ends[element]) continue;
         const place = rank[slot];
         if (place == position.none or (best != null and place < best_place)) continue;
-        const at = pointIn(planes, declared, ends, plane, slot, device, local) orelse continue;
+        const at = pointIn(spatial, tape, plane, slot, device, local) orelse continue;
         const inside = slotPoint(tape, slot, position.reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
         if (findMounted(true, &hiding, views, drawn, index, child, inside, scale)) |found| {
             best = found;
@@ -956,7 +956,7 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
     for (scratch.proxy_rank.items, scratch.proxies.items) |place, proxy| {
         if (proxy.is_fixed or proxy.node < element or proxy.node >= ends[element]) continue;
         if (place == position.none or (best != null and place < best_place)) continue;
-        const at = pointIn(planes, declared, ends, plane, proxy.node, device, local) orelse continue;
+        const at = pointIn(spatial, tape, plane, proxy.node, device, local) orelse continue;
         const reached = position.reachWithin(tape, proxy.node, at.point, scale, at.element) orelse continue;
         const in_slot = slotPoint(tape, proxy.node, reached) orelse continue;
         if (findHanded(&hiding, views, drawn, index, proxy, .{ .x = in_slot.x - proxy.origin.x, .y = in_slot.y - proxy.origin.y }, scale)) |found| {
@@ -973,27 +973,50 @@ const InPlane = struct {
     /// The element of the plane, from which the clips inward cut what the
     /// plane draws in its own coordinates.
     element: u32,
+    /// The column that the plane draws, or null for all of them.
+    spot: ?css_fragments.Spot = null,
 };
 
 /// Where the point `device` of the screen falls in the plane of the
 /// element at `node`, when sorted plane `plane` draws that element: in
 /// `plane` itself, whose point it is `local`, or in a plane drawn flat into
 /// it that shows. Null when the element is drawn in a piece of its own, or
-/// in a plane that hides its back while it shows it.
-fn pointIn(planes: []const scene.Plane, declared: []const Tape.Transform, ends: []const u32, plane: u32, node: u32, device: Point, local: Point) ?InPlane {
-    const inner = position.planeAround(declared, ends, node);
+/// in a plane that hides its back while it shows it, or in none of the
+/// columns that `plane` draws.
+fn pointIn(spatial: *const scene.Spatial, tape: *const Tape, plane: u32, node: u32, device: Point, local: Point) ?InPlane {
+    const planes = spatial.planes.items;
+    const declared = tape.declaredTransforms();
+    const inner = position.planeAround(declared, tape.nodes.items(.end), node);
     if (inner == Tape.Transform.none) return null;
     var record = inner;
-    while (declared[record].plane != plane) {
-        const held = declared[record].plane;
+    while (!isPlaneOf(spatial, declared[record], plane)) {
+        var fragments = scene.PlaneFragment.of(spatial.fragments.items, declared[record].plane);
+        const held = fragments.next() orelse return null;
         // A plane its context sorts draws in pieces of its own.
         if (planes[held].context != scene.Plane.none or showsHiddenBack(planes, held)) return null;
         record = declared[record].outer;
         if (record == Tape.Transform.none) return null;
     }
     const element = declared[inner].node;
-    if (inner == record) return .{ .point = local, .element = element };
-    return .{ .point = into(planes[declared[inner].plane].placed, device) orelse return null, .element = element };
+    if (inner == record) {
+        const spot = spotOf(spatial, plane);
+        if (spot) |shown| if (!css_fragments.isIn(tape, node, shown)) return null;
+        return .{ .point = local, .element = element, .spot = spot };
+    }
+    var fragments = scene.PlaneFragment.of(spatial.fragments.items, declared[inner].plane);
+    while (fragments.next()) |at| {
+        const spot = spotOf(spatial, at);
+        const point = into(planes[at].placed, device) orelse continue;
+        if (spot) |shown| {
+            var around = at;
+            while (around != plane and around != scene.Plane.none) around = planes[around].outer;
+            if (around != plane or !css_fragments.isIn(tape, node, shown)) continue;
+            const fragment = css_fragments.fragmentIn(tape, node, shown);
+            if (fragment) |rect| if (!contains(rect, point)) continue;
+        }
+        return .{ .point = point, .element = element, .spot = spot };
+    }
+    return null;
 }
 
 /// `reach` for an element inside the plane whose element is at `outermost`:
@@ -1039,11 +1062,24 @@ fn showsHiddenBack(planes: []const scene.Plane, plane: u32) bool {
 
 /// The element whose plane is `plane`, as its view's last paint numbered
 /// the planes.
-fn nodeOfPlane(declared: []const Tape.Transform, plane: u32) ?u32 {
+fn nodeOfPlane(spatial: *const scene.Spatial, declared: []const Tape.Transform, plane: u32) ?u32 {
     for (declared) |record| {
-        if (record.role != .none and record.plane == plane) return record.node;
+        if (record.role != .none and isPlaneOf(spatial, record, plane)) return record.node;
     }
     return null;
+}
+
+/// Whether `plane` is the plane of the element of `record`, or that of one of
+/// its fragments.
+fn isPlaneOf(spatial: *const scene.Spatial, record: Tape.Transform, plane: u32) bool {
+    var planes = scene.PlaneFragment.of(spatial.fragments.items, record.plane);
+    while (planes.next()) |at| if (at == plane) return true;
+    return false;
+}
+
+/// The column that plane `plane` draws, or null for all of them.
+fn spotOf(spatial: *const scene.Spatial, plane: u32) ?css_fragments.Spot {
+    return if (plane < spatial.fragments.items.len) spatial.fragments.items[plane].spot else null;
 }
 
 /// Where the point `device`, in device pixels from the view's origin,
@@ -1193,12 +1229,15 @@ fn pointAmongRects(views: *const Views, drawn: *const scene.Scene, index: u32, n
         const ends = tape.nodes.items(.end);
         const record = position.planeAround(declared, ends, node);
         if (record != Tape.Transform.none) {
-            const planes = drawn.spatial.items[segment].planes.items;
-            const plane = declared[record].plane;
+            const spatial = &drawn.spatial.items[segment];
+            const planes = spatial.planes.items;
+            // The last fragment stands for an element that is broken.
+            var fragments = scene.PlaneFragment.of(spatial.fragments.items, declared[record].plane);
+            const plane = fragments.next() orelse return null;
             if (plane >= planes.len) return null;
             var outermost = plane;
             while (planes[outermost].outer != scene.Plane.none) outermost = planes[outermost].outer;
-            const root = nodeOfPlane(declared, outermost) orelse return null;
+            const root = nodeOfPlane(spatial, declared, outermost) orelse return null;
             const moved = shift(tape, root, scale);
             const device: Point = .{ .x = (point.x + moved.x) * scale, .y = (point.y + moved.y) * scale };
             const local = into(planes[plane].placed, device) orelse return null;
@@ -1326,14 +1365,14 @@ const Panel = struct {
 
 /// A box that takes clicks, 100 tall, in two columns 100 wide and 60 tall.
 const Columned = struct {
-    pub const Props = struct {};
+    pub const Props = struct { transform: ?Mat4 = null };
 
     const lengths: style.Lengths = .{ .columns = .{ .column_count = 2, .column_fill = .auto } };
 
-    pub fn render(_: *Columned, ui: *Ui, _: Props) !void {
+    pub fn render(_: *Columned, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &lengths });
         defer ui.close(page);
-        const box = ui.open(.{ .id = .named("broken"), .display = .block, .height = .{ .fixed = 100 }, .clickable = true });
+        const box = ui.open(.{ .id = .named("broken"), .display = .block, .height = .{ .fixed = 100 }, .clickable = true, .transform = props.transform });
         defer ui.close(box);
     }
 };
@@ -1348,6 +1387,47 @@ test "a box that is broken across columns is hit on its fragments and not betwee
     try testing.expectEqual(key, keyAt(core, 150, 30));
     try testing.expectEqual(null, keyAt(core, 150, 50));
     try testing.expectEqual(null, keyAt(core, 50, 70));
+}
+
+/// An inline box in two columns 100 wide and 60 tall, which holds an absolute
+/// box that takes clicks, 40 by 50.
+const OutInColumns = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutInColumns, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Columned.lengths });
+        defer ui.close(page);
+        const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(paragraph);
+        const span = ui.open(.{ .display = .@"inline", .position = .relative });
+        defer ui.close(span);
+        ui.close(ui.open(.{ .id = .named("out"), .display = .block, .position = .absolute, .width = .{ .fixed = 40 }, .height = .{ .fixed = 50 }, .clickable = true }));
+        ui.write("aa", .{ .size = 20, .line_height = 20 });
+    }
+};
+
+test "a box out of flow in an inline box is hit on all of it in a tape with columns" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(OutInColumns, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    const key = (try w.find(.{ .id = .named("out") })).key;
+    const core = &w.window.core;
+    try testing.expectEqual(key, keyAt(core, 35, 45));
+    try testing.expectEqual(null, keyAt(core, 45, 45));
+}
+
+test "a turned box that is broken is hit where each of its fragments shows (css-break-3 §5.4.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Columned, .{ .transform = .rotationZ(std.math.pi / 2.0) }, .{ .size = .{ .w = 300, .h = 200 } });
+    const key = (try w.find(.{ .id = .named("broken") })).key;
+    const core = &w.window.core;
+    // The first is 100 by 60 about (50, 30), the second 100 by 40 about
+    // (150, 20).
+    try testing.expectEqual(key, keyAt(core, 50, 75));
+    try testing.expectEqual(null, keyAt(core, 10, 30));
+    try testing.expectEqual(key, keyAt(core, 150, 65));
+    try testing.expectEqual(null, keyAt(core, 110, 20));
 }
 
 test "the element under a point is the innermost one that takes the pointer" {

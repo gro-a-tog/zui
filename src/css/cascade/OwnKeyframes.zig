@@ -231,7 +231,7 @@ test "zoom multiplies the lengths of a keyframe and what calc() and matrix() mov
         const frames = declared.animation.?.keyframes.frames;
         const from = frames[0].transform.?;
         try testing.expectEqual([4]f32{ 2 * zoom, 4 * zoom, 0.5, 0 }, .{ from.translate.x, from.translate.y, from.translate_fraction.x, from.translate_fraction.y });
-        const to = frames[1].transform.?;
-        try testing.expectEqual([5]f32{ 10 * zoom, 20 * zoom, 90, 2, 2 }, .{ to.translate.x, to.translate.y, to.rotate.z, to.scale.x, to.scale.y });
+        const to = frames[1].functions.?[0].matrix;
+        try testing.expectEqual([6]f32{ 10 * zoom, 20 * zoom, 0, -2, 2, 0 }, .{ to.r0.w, to.r1.w, to.r0.x, to.r0.y, to.r1.x, to.r1.y });
     }
 }

@@ -102,9 +102,9 @@ const tag_displays = std.StaticStringMap(ComputedDisplay).initComptime(.{
     .{ "colgroup", .table_column_group }, .{ "col", .table_column },         .{ "thead", .table_header_group },
     .{ "tbody", .table_row_group },       .{ "tfoot", .table_footer_group }, .{ "tr", .table_row },
     .{ "td", .table_cell },               .{ "th", .table_cell },            .{ "details", .block },
-    .{ "summary", .list_item },           .{ "search", .block },             .{ "ruby", .ruby },
-    .{ "rb", .ruby_base },                .{ "rt", .ruby_text },             .{ "rtc", .ruby_text_container },
-    .{ "rp", .none },                     .{ "slot", .contents },
+    .{ "summary", .list_item },           .{ "search", .block },             .{ "img", .inline_block },
+    .{ "ruby", .ruby },                   .{ "rb", .ruby_base },             .{ "rt", .ruby_text },
+    .{ "rtc", .ruby_text_container },     .{ "rp", .none },                  .{ "slot", .contents },
 });
 
 /// The elements of a page as zui declares them, and what the walk takes
@@ -243,6 +243,8 @@ pub const Plan = struct {
             if (page.has_namespaces) try namespaces.declare(arena, document, node, box);
             display.* = guess(document, node);
         }
+        // What an element holds shows only where its picture does not.
+        for (page.pictures.keys()) |node| @memset(displays[node + 1 .. document.end(node)], .{ .outer = .none });
         if (page.language) |language| if (document.attribute(0, "lang") == null) {
             boxes[0].attributes = try std.mem.concat(arena, style.Attribute, &.{ boxes[0].attributes, &.{.{ .name = .fromName("lang"), .value = language }} });
         };
@@ -796,6 +798,7 @@ const anonymous: style.Box = (style.Box{}).with(.{
     .float = .none,
     .clear = .none,
     .position = .static,
+    .justify_self = .normal,
 });
 
 /// `anonymous` for a paragraph after another block, which the sheet of the
@@ -858,8 +861,9 @@ const Around = struct {
 };
 
 /// Which part of a broken inline box an element stands for, or that it holds
-/// the blocks between two of them.
-const Part = enum { start, middle, end, blocks };
+/// the blocks between two of them, whose parent box is an inline box or, for
+/// an element of `display: contents` in none, the box around it.
+const Part = enum { start, middle, end, blocks, contents };
 
 /// The attribute that the user agent sheet reads a `Part` from.
 const part_attribute = "zui-wpt-part";
@@ -913,6 +917,7 @@ const Walk = struct {
     fn block(walk: *Walk, node: Document.Index) void {
         const display = walk.plan.displays[node];
         if (display.outer == .none or walk.isHidden(node)) return walk.unboxed(node);
+        if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
         switch (display.inner) {
             .flow => walk.flow(node),
             .direct, .table => {
@@ -921,6 +926,14 @@ const Walk = struct {
                 if (display.inner == .direct) walk.items(node) else walk.tableParts(node);
             },
         }
+    }
+
+    /// Declares element `node` as the picture that `bytes` hold, and nothing
+    /// when they do not decode.
+    fn picture(walk: *Walk, node: Document.Index, bytes: []const u8) void {
+        const tape_node = walk.ui.nodes.len;
+        const shown = walk.ui.image(.{ .bytes = bytes }, walk.plan.boxes[node], .{});
+        if (shown == .shown) walk.plan.tape_nodes[node] = @intCast(tape_node);
     }
 
     /// Declares element `node`, which makes no box, and the elements inside
@@ -1021,7 +1034,10 @@ const Walk = struct {
 
         fn open(holders: *Holders, walk: *Walk, node: Document.Index) void {
             holders.nodes[holders.len] = node;
-            holders.opened[holders.len] = walk.openBroken(node, .blocks);
+            const is_inline = for (holders.nodes[0 .. holders.len + 1]) |holder| {
+                if (walk.plan.isInlineBox(holder)) break true;
+            } else false;
+            holders.opened[holders.len] = walk.openBroken(node, if (is_inline) .blocks else .contents);
             holders.len += 1;
         }
 
@@ -1110,7 +1126,7 @@ const Walk = struct {
             walk.blockAround(step.item, around.*, holders);
         } else steps.len;
         holders.keep(walk, 0);
-        const paragraph = walk.ui.openParagraph(if (is_first) anonymous else later_anonymous, .{});
+        const paragraph = walk.ui.openParagraph(if (is_first) anonymous else later_anonymous, .{ .is_anonymous = true });
         defer walk.ui.closeParagraph(paragraph);
         var opened: [Around.max]Tape.Node = undefined;
         for (around.slice(), 0..) |node, depth| opened[depth] = walk.openPart(node, if (leavesIn(steps, node)) .end else .middle);
@@ -1187,7 +1203,7 @@ const Walk = struct {
                 next = children.next();
                 continue;
             }
-            const opened = walk.ui.openParagraph(anonymous, .{});
+            const opened = walk.ui.openParagraph(anonymous, .{ .is_anonymous = true });
             defer walk.ui.closeParagraph(opened);
             while (next) |part| : (next = children.next()) switch (walk.classOf(part)) {
                 .inline_level, .space => walk.inlineItem(part),
@@ -1255,7 +1271,7 @@ const Walk = struct {
     fn itemRun(walk: *Walk, start: Document.Index, stop: Document.Index, has_text: bool) void {
         var child = start;
         if (has_text) {
-            const opened = walk.ui.openParagraph(anonymous, .{});
+            const opened = walk.ui.openParagraph(anonymous, .{ .is_anonymous = true });
             defer walk.ui.closeParagraph(opened);
             while (child < stop) : (child = walk.document.end(child)) walk.inlineItem(child);
             return;
@@ -1278,6 +1294,7 @@ const Walk = struct {
             walk.block(node);
             return;
         }
+        if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
         // An inline box, or an element with no box of its own.
         const opened = walk.open(node);
         defer walk.ui.close(opened);

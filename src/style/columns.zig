@@ -44,9 +44,10 @@ pub const Columns = struct {
     pub const medium: f32 = 3;
 
     /// Whether a box that declares `columns` lays its content out in
-    /// columns: whether it sets a width or a count (css-multicol-1 §3).
+    /// columns: whether it sets a width, a count or a height (css-multicol-2
+    /// §3).
     pub fn isContainer(columns: *const Columns) bool {
-        return columns.column_width != null or columns.column_count > 0;
+        return columns.column_width != null or columns.column_count > 0 or columns.column_height != null;
     }
 
     /// How wide each column is and how many stand in a content box `inner`
@@ -120,6 +121,7 @@ test "a width and a count give the columns of the pseudo-algorithm" {
         .{ .columns = .{ .column_width = 100 }, .inner = 340, .gap = 20, .count = 3, .width = 100 },
         .{ .columns = .{ .column_width = 100 }, .inner = 339, .gap = 20, .count = 2, .width = 159.5 },
         .{ .columns = .{ .column_width = 100, .column_count = 2 }, .inner = 340, .gap = 20, .count = 2, .width = 160 },
+        .{ .columns = .{ .column_height = 50 }, .inner = 340, .gap = 20, .count = 1, .width = 340 },
         .{ .columns = .{ .column_width = 500 }, .inner = 340, .gap = 20, .count = 1, .width = 340 },
     };
     for (cases) |case| {
