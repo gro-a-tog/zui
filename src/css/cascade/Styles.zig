@@ -21,6 +21,7 @@ const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
 const LinearPoints = @import("../LinearPoints.zig");
 const OwnKeyframes = @import("OwnKeyframes.zig");
+const OwnMotions = @import("OwnMotions.zig");
 const query = @import("../query.zig");
 const tree = @import("../tree.zig");
 const Sheet = @import("../Sheet.zig");
@@ -80,6 +81,8 @@ afters: std.ArrayList(After) = .empty,
 motions: Motions,
 /// The keyframes read for the elements whose values they need.
 own_keyframes: OwnKeyframes = .{},
+/// The declarations of motion that need the element.
+own_motions: OwnMotions = .{},
 /// The points of the `linear()` easings of every sheet so far.
 linear_points: LinearPoints = .{},
 matched: Matched = .{},
@@ -718,6 +721,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.matched.deinit(gpa);
     styles.motions.deinit(gpa);
     styles.own_keyframes.deinit(gpa);
+    styles.own_motions.deinit(gpa);
     styles.linear_points.deinit(gpa);
     styles.sets.deinit(gpa);
     styles.seen.deinit(gpa);
@@ -796,6 +800,7 @@ fn restoreMotions(styles: *Styles, core: *Core) void {
 /// as a body's change does (css-transitions-1 §3), and writes what moves
 /// back into the columns.
 fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (styles.motions.has_widened) try styles.followWidened(core);
     if (!styles.is_motion_restored) {
         // A restyle that gave an element a transition it had no entry for
         // kept what it showed, which the take-in starts from.
@@ -804,6 +809,17 @@ fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     }
     styles.is_motion_restored = false;
     try animation.takeDeclared(core, true);
+}
+
+/// Restyles every view once a `var()` in a transition gave the first that
+/// moves a custom property or a font size, whose values the cascade kept for
+/// no element.
+noinline fn followWidened(styles: *Styles, core: *Core) Allocator.Error!void {
+    styles.motions.has_widened = false;
+    styles.moves_customs = styles.movesCustoms();
+    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    styles.pass +%= 1;
+    try styles.restyleAll(core);
 }
 
 /// Styles `core` from `source` as `setSheet` says. With `keeps_text` the
@@ -882,6 +898,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.motions.deinit(gpa);
     styles.motions = next_motions;
     styles.own_keyframes.reset(gpa);
+    styles.own_motions.reset();
     styles.sets.deinit(gpa);
     styles.sets = next_sets;
     // The custom properties and contextual values point into the sheet, and
@@ -1019,7 +1036,7 @@ fn walkCounters(styles: *Styles, core: *Core) Allocator.Error!void {
 /// Whether the values kept of custom properties, or of the substitutions they
 /// went into, are more than one of their holders allows.
 fn isFull(styles: *const Styles) bool {
-    return styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull() or styles.generated.isFull() or styles.counters.isFull();
+    return styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull() or styles.own_motions.isFull() or styles.generated.isFull() or styles.counters.isFull();
 }
 
 /// Forgets the custom properties of every element and the contextual
@@ -1031,6 +1048,8 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.customs.forget(core.gpa, &styles.rules.sheet);
     try styles.resolver.forget(core.gpa);
     styles.own_keyframes.forget(core.gpa);
+    styles.own_motions.reset();
+    styles.motions.forgetOwn(core.gpa);
     styles.generated.forget();
     styles.counters.forgetSubstituted();
     styles.custom_motions.forgetMaps();
@@ -1197,6 +1216,7 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
     styles.environment = environment;
     if (styles.rules.evaluateTests(environment)) {
         styles.resolver.forgetSubstitutions();
+        styles.own_motions.by_customs.clearRetainingCapacity();
         styles.customs.forgetKept();
     }
     // A test that flipped in a value an app declared changes what every
@@ -1204,6 +1224,7 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
     const declared: u64 = if (styles.customs.evaluateTests(environment)) 1 else 0;
     if (declared != 0) {
         styles.is_reordered = true;
+        styles.own_motions.by_customs.clearRetainingCapacity();
         styles.customs.forgetKept();
     }
     if (!styles.rules.gates.has_media) return declared;
@@ -4116,12 +4137,21 @@ pub fn placeOf(styles: *const Styles, core: *const Core, element: tree.Element) 
 fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map, target: Customs.Map) Allocator.Error!Customs.Map {
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
-    const built = try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = element });
+    const tokens_before = styles.customs.tokens.items;
+    const built = built: {
+        // A declaration of motion reads the properties as declared, as no
+        // animation of one may time itself (css-variables-1
+        // §animation-tainted).
+        const shown = &styles.views.items[element.view].customs.items[element.node];
+        const before = shown.*;
+        if (styles.motions.asks_element) shown.* = target;
+        defer shown.* = before;
+        break :built try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = element });
+    };
     const place = styles.placeOf(core, element);
     if (built.customs.len == 0 and built.custom_animations.len == 0 and !motions.hasElement(place.element)) return target;
     const was_moving = motions.transitionsOf(place.element).len != 0;
     const sheet_source = styles.rules.sheet.source;
-    const tokens_before = styles.customs.tokens.items;
     const shown = try motions.follow(gpa, &styles.customs, sheet_source, place, built.customs, built.custom_animations, outer, target, core.scene.animations.now);
     var map = target;
     if (shown.len != 0) {
@@ -5564,5 +5594,6 @@ test "a cell takes what a sibling that declared the same computed, and one that 
 test {
     _ = @import("plain_examples.zig");
     _ = OwnKeyframes;
+    _ = OwnMotions;
     _ = LinearPoints;
 }
