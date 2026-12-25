@@ -10,7 +10,6 @@ const hit = @import("../../hit.zig");
 const Core = @import("../../Window.zig");
 const anchor = @import("../../layout/anchor.zig");
 const style = @import("../../style.zig");
-const Tape = @import("../../Tape.zig");
 const visibility = @import("../../visibility.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
