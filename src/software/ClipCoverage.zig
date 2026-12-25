@@ -12,7 +12,9 @@ const Vec2 = @Vector(2, f32);
 
 const ClipCoverage = @This();
 
-form: Form = .{ .lines = .nonzero },
+/// Aligned as a pointer, and not as its vectors, so that the app's window,
+/// which holds the renderer, keeps the alignment of its wake.
+form: Form align(@alignOf(usize)) = .{ .lines = .nonzero },
 /// The outline of `form.lines`, in device pixels.
 lines: std.ArrayList([2]Vec2) = .empty,
 crossings: std.ArrayList(Crossing) = .empty,
