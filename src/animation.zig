@@ -254,7 +254,7 @@ pub const Moving = struct {
         const running = moving.running orelse return false;
         if (moving.calculations[0] != null) return true;
         const either = @abs(running.from) + @abs(running.to);
-        return either[0] != 0 and either[1] != 0;
+        return either[0] != 0 and (either[1] != 0 or moving.target.class == .percent);
     }
 };
 
@@ -938,18 +938,20 @@ fn showsContentSize(animated: ?*const style.Animation, starting: ?*const Startin
 fn mixesSizes(animated: ?*const style.Animation, fresh: *const [property_count]Shown) bool {
     if (animated == null) return false;
     inline for (.{ Property.width, Property.height }) |property| {
-        var either: Vector = @splat(0);
+        var has_pixels = false;
+        var has_share = false;
         var at = animated;
         while (at) |item| : (at = item.next) {
             for (item.keyframes.frames) |*frame| {
                 if (!frame.sets(property)) continue;
                 inline for (.{ keyframeSize(frame, property), fresh[@backingInt(property)] }) |shown| {
                     if (shown.calculations[0] != null) return true;
-                    if (shown.isLength()) either += @abs(shown.vector);
+                    if (shown.isLength() and shown.vector[0] != 0) has_pixels = true;
+                    if (shown.class == .percent) has_share = true;
                 }
             }
         }
-        if (either[0] != 0 and either[1] != 0) return true;
+        if (has_pixels and has_share) return true;
     }
     return false;
 }

@@ -86,6 +86,23 @@ test "a transition moves a size between pixels, a share and their sum (css-value
     try expectInner(&dial, 200, 180);
 }
 
+test "a size moves between pixels and a share of nothing" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\@keyframes open { from { width: 0% } to { width: 200px } }
+        \\.card { width: 400px; height: 200px }
+        \\.inner { width: 100px; height: 40px; animation: open 1s linear; transition: height 1s linear }
+        \\.on .inner { height: 0% }
+    );
+    defer dial.window.deinit();
+    try dial.turn(true);
+    try dial.step(500);
+    try expectInner(&dial, 100, 20);
+    try dial.turn(false);
+    try dial.step(750);
+    try expectInner(&dial, 150, 30);
+}
+
 test "a frame of a size with a share or a calculation runs no body and allocates nothing" {
     var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
     var is_on = false;
