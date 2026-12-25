@@ -1299,6 +1299,7 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "filter", &.{.filter} },
         .{ "backdrop-filter", &.{.backdrop_filter} },
         .{ "clip-path", &.{.clip_path} },
+        .{ "offset", &.{ .offset_distance, .offset_rotate } },
         .{ "offset-distance", &.{.offset_distance} },
         .{ "offset-rotate", &.{.offset_rotate} },
         .{ "visibility", &.{.visibility} },
@@ -1923,11 +1924,7 @@ const Builder = struct {
                     frame.backdrop_filter = try arena.dupe(style.Filter, filters);
                 },
                 .clip_path => if (box.clip_path) |found| {
-                    if (found) |shape| {
-                        var kept = shape.*;
-                        if (kept == .polygon) kept.polygon = try arena.dupe(style.ClipPath.Point, kept.polygon);
-                        frame.clip_path = kept;
-                    } else frame.clip_path = .{ .inset = .{} };
+                    frame.clip_path = if (found) |clip| try clip.dupe(arena) else .{ .shape = .{ .inset = .{} } };
                 },
                 .offset_distance => frame.offset_distance = longhands.offset_distance orelse frame.offset_distance,
                 .offset_rotate => frame.offset_rotate = longhands.offset_rotate orelse frame.offset_rotate,

@@ -7,6 +7,7 @@ const style = @import("../../style.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
 const hit = @import("../../hit.zig");
+const Point = @import("../../geometry.zig").Point;
 const Rect = @import("../../geometry.zig").Rect;
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
@@ -23,10 +24,10 @@ fn boxes(comptime names: []const []const u8) Element {
 }
 
 /// The shape that cuts the element named `id`, or null for none.
-fn shapeOf(window: *const TestWindow, id: Tape.Id) ?style.ClipPath {
+fn shapeOf(window: *const TestWindow, id: Tape.Id) ?style.Shape {
     const tape = &window.core.views.items(.tape)[Core.root];
     const decor = tape.decors.items[tape.decorOf(examples.find(window, id)) orelse return null];
-    return (decor.effect.clip_path orelse return null).*;
+    return (decor.effect.clip_path orelse return null).shape;
 }
 
 test "clip cuts an absolutely positioned element to the rectangle from its top left corner (css-masking-1 §clip-property)" {
@@ -145,4 +146,38 @@ test "clip cuts an element that a level makes a stacking context, and a fixed on
         defer window.deinit();
         try expectPile(&window, &.{ "cut", "held", "over" }, .{ .w = 50, .h = 100 });
     }
+}
+
+/// Two boxes over each other, the second with a box inside it.
+const covered: Element = .{ .children = &.{
+    .{ .box = .{ .id = .named("under"), .clickable = true, .classes = classes(&.{"under"}) } },
+    .{ .box = .{ .id = .named("cut"), .clickable = true, .classes = classes(&.{"cut"}) }, .children = &.{
+        .{ .box = .{ .id = .named("held"), .clickable = true, .classes = classes(&.{"held"}) } },
+    } },
+} };
+
+test "a clip path lets the pointer through where it cuts an element and what is inside it (css-masking-1 §the-clip-path)" {
+    const Case = struct { []const u8, Tape.Id, Point };
+    const cases = [_]Case{
+        .{ "", .named("held"), .{ .x = 15, .y = 15 } },
+        .{ ".cut { clip-path: circle(40px) }", .named("under"), .{ .x = 15, .y = 15 } },
+        .{ ".cut { clip-path: circle(40px) }", .named("held"), .{ .x = 35, .y = 35 } },
+        .{ ".cut { clip-path: circle(40px) }", .named("cut"), .{ .x = 75, .y = 75 } },
+        .{ ".cut { clip-path: polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, 30px 30px, 70px 30px, 70px 70px, 30px 70px, 30px 30px) }", .named("under"), .{ .x = 40, .y = 40 } },
+        .{ ".cut { border: 10px solid; box-sizing: border-box; border-radius: 40px; clip-path: padding-box }", .named("under"), .{ .x = 5, .y = 50 } },
+        .{ ".held { clip-path: inset(20px) }", .named("cut"), .{ .x = 15, .y = 15 } },
+        .{ ".cut { transform: translate(20px, 0); clip-path: inset(10px) }", .named("under"), .{ .x = 25, .y = 50 } },
+        .{ ".cut { transform: translate(20px, 0); clip-path: inset(10px) }", .named("held"), .{ .x = 35, .y = 50 } },
+        .{ ".cut { clip-path: inset(10px) } .held { transform: translate(-9px, 0) }", .named("under"), .{ .x = 5, .y = 50 } },
+    };
+    for (cases) |case| for ([_][]const u8{ "", " .cut { position: relative }" }) |position| {
+        const sheet, const id, const point = case;
+        errdefer std.debug.print("{s}{s}\n", .{ sheet, position });
+        var buffer: [600]u8 = undefined;
+        var window = try open(&covered, try std.fmt.bufPrint(&buffer, ".under, .cut {{ width: 100px; height: 100px }} .cut {{ margin-top: -100px }} .held {{ width: 60px; height: 60px }} {s}{s}", .{ sheet, position }));
+        defer window.deinit();
+        const targets = window.core.views.items(.tape)[Core.root].targets.items;
+        const found = hit.find(&window.core, point, .{ .clickable = true }).?;
+        try testing.expectEqual(examples.find(&window, id), targets[found.target].node);
+    };
 }

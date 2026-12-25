@@ -431,6 +431,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "object-position", .target = .box, .fields = &.{} },
     // The motion path, which no field of the box holds and the cascade
     // composes into the element's 3D record.
+    .{ .property = "offset", .target = .box, .fields = &.{} },
     .{ .property = "offset-anchor", .target = .box, .fields = &.{} },
     .{ .property = "offset-distance", .target = .box, .fields = &.{} },
     .{ .property = "offset-path", .target = .box, .fields = &.{} },

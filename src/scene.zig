@@ -25,6 +25,7 @@ const css_clamp = @import("layout/clamp.zig");
 const css_table = @import("layout/table.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
+const Figure = style.shape.Figure;
 const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
 const scene_fragments = @import("scene/fragments.zig");
@@ -1498,16 +1499,17 @@ pub const Effects = struct {
 /// §mix-blend-mode give the order.
 pub const Group = struct {
     /// The element's border box and its corners, in the segment's
-    /// coordinates: what a backdrop filter reads and is cut to, and what a
-    /// clip path's shape is measured in.
+    /// coordinates: what a backdrop filter reads and is cut to.
     box: Rect,
     radii: geometry.Corners,
     filter: []const style.Filter = &.{},
     backdrop_filter: []const style.Filter = &.{},
-    /// The shape in `box` that cuts the backdrop filter in place of `radii`,
-    /// for a group in a plane that turns or stretches its box.
-    backdrop_path: ?*const style.ClipPath = null,
-    clip_path: ?*const style.ClipPath = null,
+    /// What cuts the backdrop filter in place of `radii`, for a group in a
+    /// plane that turns or stretches its box.
+    backdrop_path: ?*const Figure = null,
+    /// Where the clip path cuts what the group draws, in the segment's
+    /// coordinates.
+    clip_path: ?Figure = null,
     blend: style.Blend = .normal,
     /// How the group shows its texture when it is a picture, as `Picture`
     /// says, or null for a group that composites its texture where its
@@ -2102,8 +2104,8 @@ inline fn paintOrdered(
 /// Appendix E, as `paintFloated` paints, by the copy of the walk that cuts
 /// what a clip holds by the curve of its padding edge. The hit test then
 /// takes the tape to that order, where it cuts by the curves too, but for
-/// a tape with a paragraph, which `hit.findInline` hits line by line. Out
-/// of line, as most tapes have no curve.
+/// a tape with a paragraph and no clip path, which `hit.findInline` hits
+/// line by line. Out of line, as most tapes have no curve.
 noinline fn paintRounded(
     scene: *Scene,
     gpa: Allocator,
@@ -2117,7 +2119,7 @@ noinline fn paintRounded(
     try paintStacked(false, true, false, scene, gpa, system, frame, tape, index, segments);
     // `position.plan` says that the paint followed its order only for a
     // tape that floats an element or orders an item.
-    if (tape.declaredParagraphs().len == 0) positions.is_planned = true;
+    if (positions.cuts_pointer or tape.declaredParagraphs().len == 0) positions.is_planned = true;
 }
 
 /// `paint` for a tape that lays content out in columns, in the order of CSS
@@ -4981,7 +4983,7 @@ noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segm
         .radii = radii,
         .filter = effect.filter,
         .backdrop_filter = backdrop_filter,
-        .clip_path = effect.clip_path,
+        .clip_path = if (effect.clip_path) |clip| clipOf(tape, decor.node, clip) else null,
         .blend = if (effect.blend.mixes()) effect.blend else .normal,
         .backdrop_alpha = alpha,
         .has_mask = if (effect.images) |images| images.hasMask() else false,
@@ -5011,7 +5013,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const mask: ?*const style.Images = if (effect.images) |images| (if (images.hasMask()) images else null) else null;
     // A clip path paints nothing outside its shape, nor does a mask outside
     // the border box unless a layer of it paints past it.
-    if (effect.clip_path) |shape| bounds = intersect(bounds, clipReach(shape, rect));
+    if (scene.effects.items[index].groups.items[group].clip_path) |*figure| bounds = intersect(bounds, figure.bounds());
     if (mask) |images| {
         var reached = maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds);
         if (inline_fragments.iterate(tape, n, scene.scale)) |pieces| {
@@ -5091,37 +5093,9 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     try records.ensureTotalCapacity(gpa, records.items.len + room);
 }
 
-/// A box around the shape a clip path cuts an element to, whose border box
-/// is `rect` and which the shape may reach past.
-fn clipReach(shape: *const style.ClipPath, rect: Rect) Rect {
-    switch (shape.*) {
-        .inset => |inset| return inset.within(rect),
-        .circle => |circle| return aroundCenter(rect, circle.center, circle.radius, circle.radius, @sqrt((rect.w * rect.w + rect.h * rect.h) / 2), null),
-        .ellipse => |ellipse| return aroundCenter(rect, ellipse.center, ellipse.x, ellipse.y, rect.w, rect.h),
-        .polygon => |points| {
-            var low: Point = .{ .x = std.math.inf(f32), .y = std.math.inf(f32) };
-            var high: Point = .{ .x = -std.math.inf(f32), .y = -std.math.inf(f32) };
-            for (points) |point| {
-                const x = rect.x + point.x.resolve(rect.w);
-                const y = rect.y + point.y.resolve(rect.h);
-                low = .{ .x = @min(low.x, x), .y = @min(low.y, y) };
-                high = .{ .x = @max(high.x, x), .y = @max(high.y, y) };
-            }
-            if (points.len == 0) return .{ .x = rect.x, .y = rect.y };
-            return .{ .x = low.x, .y = low.y, .w = high.x - low.x, .h = high.y - low.y };
-        },
-    }
-}
-
-/// A box around a circle or an ellipse of `rect` about `center`, a share of
-/// whose radii is of `width` and `height`, or of `width` alone for both. A
-/// side's keyword reaches no further than the farthest side of any axis.
-fn aroundCenter(rect: Rect, center: style.paint.Position, x: style.paint.ShapeRadius, y: style.paint.ShapeRadius, width: f32, height: ?f32) Rect {
-    const at: Point = .{ .x = center.x.resolve(rect.w), .y = center.y.resolve(rect.h) };
-    const farthest = @max(@max(@abs(at.x), @abs(rect.w - at.x)), @max(@abs(at.y), @abs(rect.h - at.y)));
-    const across = @max(if (x == .length) x.length.resolve(width) else farthest, 0);
-    const down = @max(if (y == .length) y.length.resolve(height orelse width) else farthest, 0);
-    return .{ .x = rect.x + at.x - across, .y = rect.y + at.y - down, .w = 2 * across, .h = 2 * down };
+/// Where `clip` cuts element `n`.
+noinline fn clipOf(tape: *const Tape, n: u32, clip: *const style.ClipPath) Figure {
+    return clip.figureIn(position.boxesOf(tape, n));
 }
 
 /// Paints one image of the mask of element `n` where its rectangle is.
@@ -7414,7 +7388,10 @@ noinline fn paintSpatial(
         try paintStacked(true, true, true, scene, gpa, system, frame, tape, index, segments);
         positions.is_planned = true;
     } else if (is_stacked) {
+        const positions = tape.positionScratch().?;
         try paintStacked(true, true, false, scene, gpa, system, frame, tape, index, segments);
+        // As `paintRounded` says.
+        if (positions.cuts_pointer) positions.is_planned = true;
     } else if (tabled) {
         try paintTabledPlanes(scene, gpa, system, frame, tape, index, segments);
     } else {

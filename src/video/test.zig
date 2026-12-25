@@ -487,7 +487,7 @@ test "a playing video keeps the screen awake, and a paused or ended one lets it 
 
 const frost = [_]style.Filter{.{ .blur = 4 }};
 const kept_colors = [_]style.Filter{.{ .opacity = 1 }};
-const whole: style.ClipPath = .{ .inset = .{} };
+const whole: style.ClipPath = .{ .shape = .{ .inset = .{} } };
 
 /// A video inside an element whose look makes an effect group.
 const Grouped = struct {

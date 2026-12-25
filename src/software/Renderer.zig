@@ -54,6 +54,7 @@ const atlas_page_size = @import("../scene.zig").atlas_page_size;
 const intersect = @import("../scene.zig").intersect;
 const style = @import("../style.zig");
 const effects = @import("effects.zig");
+const ClipCoverage = @import("ClipCoverage.zig");
 
 gpa: Allocator,
 /// The width and the height of the image, in device pixels.
@@ -91,6 +92,10 @@ cut_stop: u32 = Curve.none,
 /// Room for the filters and for a backdrop's rows, kept for its capacity.
 scratch: std.ArrayList(effects.Color) = .empty,
 kernel: std.ArrayList(f32) = .empty,
+/// The clip path of the group that draws, and the path its backdrop is cut
+/// by.
+clip_cut: ClipCoverage = .{},
+backdrop_cut: ClipCoverage = .{},
 /// How many groups the last draw drew into their textures, and how many it
 /// took from what it kept.
 groups_drawn: u32 = 0,
@@ -137,6 +142,8 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.cuts.deinit(renderer.gpa);
     renderer.scratch.deinit(renderer.gpa);
     renderer.kernel.deinit(renderer.gpa);
+    renderer.clip_cut.deinit(renderer.gpa);
+    renderer.backdrop_cut.deinit(renderer.gpa);
     renderer.gpa.free(renderer.image);
     renderer.* = undefined;
 }
@@ -544,13 +551,13 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
         const has_mask = open.is_masking;
         if (has_mask and open.mask_look.is_folded) try renderer.foldMask(&open);
         if (group.clip_path != null or has_mask) {
-            const box = effectBox(group.box, open.placement, scene.scale);
+            if (group.clip_path) |figure| try renderer.clip_cut.set(renderer.gpa, figure.placed(open.placement.offset, scene.scale), kept.layer.x, kept.layer.width);
             for (0..kept.layer.height) |row| {
                 for (0..kept.layer.width) |column| {
                     const pixel = &kept.layer.pixels[row * kept.layer.width + column];
                     const center: Vec2 = .{ @as(f32, @floatFromInt(kept.layer.x + @as(i32, @intCast(column)))) + 0.5, @as(f32, @floatFromInt(kept.layer.y + @as(i32, @intCast(row)))) + 0.5 };
                     var factor: f32 = 1;
-                    if (group.clip_path) |shape| factor *= effects.clipCoverage(shape, box, scene.scale, center);
+                    if (group.clip_path != null) factor *= renderer.clip_cut.coverage(center);
                     if (has_mask) factor *= if (open.has_total) kept.total_pixels.items[row * kept.layer.width + column] else kept.mask.pixels[row * kept.layer.width + column][3];
                     pixel.* *= @splat(factor);
                 }
@@ -672,11 +679,14 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     try effects.filter(&layer, group.backdrop_filter, filters, .mirror, scale, renderer.scratch.items[count..], &renderer.kernel, renderer.gpa);
     // A path covers part of a pixel whose center its bounds leave out.
     const margin: f32 = if (group.backdrop_path != null) 0.5 else 0;
+    // A clip path cuts the texture that a target is after its filters.
+    const clip = if (target == null) group.clip_path else null;
+    if (clip) |figure| try renderer.clip_cut.set(renderer.gpa, figure.placed(placement.offset, scale), 0, renderer.size[0]);
+    if (group.backdrop_path) |figure| try renderer.backdrop_cut.set(renderer.gpa, figure.placed(placement.offset, scale), 0, renderer.size[0]);
     var it = renderer.pixelsInside((Box{ .min = box.min, .max = box.max }).grown(margin), cut);
     while (it.next()) |pixel| {
-        const inside = if (group.backdrop_path) |shape| effects.clipCoverage(shape, .{ .min = box.min, .max = box.max }, scale, pixel.center) else quad.coverageAt(pixel.center)[0];
-        // A clip path cuts the texture that a target is after its filters.
-        const clipped = if (target == null and group.clip_path != null) effects.clipCoverage(group.clip_path.?, .{ .min = box.min, .max = box.max }, scale, pixel.center) else 1;
+        const inside = if (group.backdrop_path != null) renderer.backdrop_cut.coverage(pixel.center) else quad.coverageAt(pixel.center)[0];
+        const clipped = if (clip != null) renderer.clip_cut.coverage(pixel.center) else 1;
         renderer.storeBackdrop(target, pixel, layer.sample(@intCast(pixel.x), @intCast(pixel.y)), inside * clipped * alpha);
     }
 }
@@ -3890,7 +3900,7 @@ fn listBytes(renderer: *const Renderer) usize {
         renderer.kept.capacity * @sizeOf(Kept) +
         renderer.cuts.capacity * @sizeOf(ClipCurve) +
         renderer.scratch.capacity * @sizeOf(effects.Color) +
-        renderer.kernel.capacity * @sizeOf(f32);
+        renderer.kernel.capacity * @sizeOf(f32) + renderer.clip_cut.capacityBytes() + renderer.backdrop_cut.capacityBytes();
     for (renderer.kept.items) |kept| {
         bytes += (kept.pixels.capacity + kept.mask_pixels.capacity) * @sizeOf(effects.Color) + kept.total_pixels.capacity * @sizeOf(f32);
     }

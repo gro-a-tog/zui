@@ -133,6 +133,10 @@ const Step = struct {
     change: Change,
 };
 
+fn corners(radius: f32) [4]style.Shape.CornerRadius {
+    return @splat(.{ .x = .pixels(radius), .y = .pixels(radius) });
+}
+
 const steps = [_]Step{
     .{ .name = "hover a row", .hovered = 1, .change = .inside },
     .{ .name = "hover another row", .hovered = 4, .change = .inside },
@@ -141,8 +145,8 @@ const steps = [_]Step{
     .{ .name = "move the glass", .top = 30, .change = .glass },
     .{ .name = "hover after the move", .hovered = 5, .change = .inside },
     .{ .name = "recolor after the move", .swatch = 0, .change = .behind },
-    .{ .name = "clip the glass's corners", .clip = .{ .inset = .{ .radius = .all(40) } }, .change = .glass },
-    .{ .name = "clip the glass closer", .clip = .{ .inset = .{ .top = .pixels(10), .left = .pixels(20), .radius = .all(40) } }, .change = .glass },
+    .{ .name = "clip the glass's corners", .clip = .{ .shape = .{ .inset = .{ .radii = corners(40) } } }, .change = .glass },
+    .{ .name = "clip the glass closer", .clip = .{ .shape = .{ .inset = .{ .top = .pixels(10), .left = .pixels(20), .radii = corners(40) } } }, .change = .glass },
     .{ .name = "hover inside the clip", .hovered = 3, .change = .inside },
 };
 
@@ -167,7 +171,7 @@ const window_size: zui.geometry.Size = .{ .w = 640, .h = 420 };
 /// drew.
 fn walk(scale: f32, look: State.Look, check: *const fn (Step, f32, Drawn) anyerror!void) !void {
     const io = testing.io;
-    var state: State = .{ .look = look, .clip = if (look == .clip) .{ .inset = .{ .radius = .all(14) } } else null };
+    var state: State = .{ .look = look, .clip = if (look == .clip) .{ .shape = .{ .inset = .{ .radii = corners(14) } } } else null };
     var window: zui.testing.Window = try .init(gpa, io, Glass, .{ .state = &state }, .{ .size = window_size, .scale = scale, .background = .rgb(0xffffff), .has_damage = true });
     defer window.deinit();
     try window.frame();

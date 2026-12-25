@@ -1022,7 +1022,7 @@ pub const Effect = struct {
     }
 
     pub fn isGroup(effect: Effect) bool {
-        return (effect.clip_path != null and !effect.clip_path.?.isClip()) or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
+        return (effect.clip_path != null and !effect.clip_path.?.is_clip) or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
     }
 
     /// Whether it makes the element a stacking context, as an effect that
@@ -2407,8 +2407,8 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 /// `markRoundClip` for a tape that paints an element in the steps of
 /// `position.plan` whether or not it positions one: one with an element that
 /// has a `style.paint.Contour`, that lines cut or that has a layer attached
-/// to something else, which takes runs of its own, or with one that blends
-/// or isolates, whose stacking context draws into a texture.
+/// to something else, which takes runs of its own, or with one that blends,
+/// isolates or has a clip path, whose stacking context draws into a texture.
 pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.markRoundClip(gpa);
     tape.layout_scratch.?.is_stepped = true;

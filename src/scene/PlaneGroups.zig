@@ -10,6 +10,7 @@ const PlaneGroups = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const contour = @import("contour.zig");
 const scenes = @import("../scene.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
@@ -17,7 +18,8 @@ const Point = geometry.Point;
 const Rect = geometry.Rect;
 const Record = scenes.Record;
 const Scene = scenes.Scene;
-const ClipPath = style.ClipPath;
+const Figure = style.shape.Figure;
+const Shape = style.Shape;
 const Filter = style.Filter;
 
 /// The segment that holds the marks and the records of the parts, which the
@@ -391,6 +393,7 @@ const Map = struct {
         if (map.shift()) |by| {
             placed.box.x += by.x;
             placed.box.y += by.y;
+            if (given.clip_path) |figure| placed.clip_path = figure.placed(by, 1);
             return placed;
         }
         placed.box = map.bounds(given.box);
@@ -398,8 +401,12 @@ const Map = struct {
         placed.filter = try lengths.filters(arena, given.filter, elements);
         placed.backdrop_filter = try lengths.filters(arena, given.backdrop_filter, elements);
         const most = lengths.across * map.scale;
-        if (given.clip_path) |shape| placed.clip_path = try map.outline(arena, shape.*, given.box, placed.box, most);
-        if (given.backdrop_filter.len != 0) placed.backdrop_path = try map.outline(arena, .{ .inset = .{ .radius = given.radii } }, given.box, placed.box, most);
+        if (given.clip_path) |*figure| placed.clip_path = try map.outline(arena, figure, most);
+        if (given.backdrop_filter.len != 0) {
+            const made = try arena.create(Figure);
+            made.* = try map.outline(arena, &.{ .box = .{ .corners = .init(given.box, .{}, given.radii) } }, most);
+            placed.backdrop_path = made;
+        }
         return placed;
     }
 
@@ -472,18 +479,22 @@ const Map = struct {
         return .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] };
     }
 
-    /// `shape` in `box` as the polygon the map makes of it, measured from
-    /// `placed`, with sides short enough where a pixel is `across` of the
-    /// plane's.
-    fn outline(map: Map, arena: Allocator, shape: ClipPath, box: Rect, placed: Rect, across: f32) Allocator.Error!*const ClipPath {
+    /// The lines that the map makes of the outline of `figure`, short enough
+    /// where a pixel is `across` of the plane's.
+    fn outline(map: Map, arena: Allocator, figure: *const Figure, across: f32) Allocator.Error!Figure {
+        var commands: std.ArrayList(Shape.Command) = .empty;
+        var contours: Contours = .{ .figure = figure, .walk = figure.lines(.closed, 0.05 / @max(across, 0.01)) };
         var traced: std.ArrayList(Point) = .empty;
-        try trace(&traced, arena, shape, box, across);
-        var points: std.ArrayList(ClipPath.Point) = .empty;
-        var it: Projection = .{ .map = map, .points = traced.items };
-        while (it.next()) |point| try points.append(arena, .{ .x = .pixels(point.x - placed.x), .y = .pixels(point.y - placed.y) });
-        const made = try arena.create(ClipPath);
-        made.* = .{ .polygon = points.items };
-        return made;
+        while (try contours.next(&traced, arena, across)) {
+            const first = commands.items.len;
+            var it: Projection = .{ .map = map, .points = traced.items };
+            while (it.next()) |point| {
+                const to: style.paint.Position = .{ .x = .pixels(point.x), .y = .pixels(point.y) };
+                try commands.append(arena, if (commands.items.len == first) .{ .move = to } else .{ .line = to });
+            }
+            if (commands.items.len != first) try commands.append(arena, .close);
+        }
+        return .{ .path = .{ .shape = .{ .commands = commands.items, .rule = figure.rule() }, .on = .{ .origin = .{}, .size = .{} } } };
     }
 };
 
@@ -580,41 +591,59 @@ const Lengths = struct {
     }
 };
 
-/// Appends to `points` a polygon of the edge of `shape` in `box`, where
-/// each length is `across` device pixels long.
-fn trace(points: *std.ArrayList(Point), arena: Allocator, shape: ClipPath, box: Rect, across: f32) Allocator.Error!void {
-    switch (shape) {
-        .inset => |inset| {
-            const left = box.x + inset.left.resolve(box.w);
-            const top = box.y + inset.top.resolve(box.h);
-            const right = box.x + box.w - inset.right.resolve(box.w);
-            const bottom = box.y + box.h - inset.bottom.resolve(box.h);
-            if (!(right > left and bottom > top)) return;
-            const most = @min(right - left, bottom - top) / 2;
-            const given = [4]f32{ inset.radius.top_left, inset.radius.top_right, inset.radius.bottom_right, inset.radius.bottom_left };
-            for (given, 0..) |radius, corner| {
-                const r = @min(radius, most);
-                const center: Point = .{
-                    .x = if (corner == 0 or corner == 3) left + r else right - r,
-                    .y = if (corner < 2) top + r else bottom - r,
-                };
-                try appendArc(points, arena, center, .{ r, r }, @floatFromInt((corner + 2) % 4), across);
-            }
-        },
-        .circle => |circle| {
-            const center: Point = .{ .x = circle.center.x.resolve(box.w), .y = circle.center.y.resolve(box.h) };
-            const radius = circle.radius.ofCircle(center, .{ .w = box.w, .h = box.h });
-            for (0..4) |quarter| try appendArc(points, arena, .{ .x = box.x + center.x, .y = box.y + center.y }, .{ radius, radius }, @floatFromInt(quarter), across);
-        },
-        .ellipse => |ellipse| {
-            const center: Point = .{ .x = ellipse.center.x.resolve(box.w), .y = ellipse.center.y.resolve(box.h) };
-            const size: geometry.Size = .{ .w = box.w, .h = box.h };
-            const radii: [2]f32 = .{ ellipse.x.ofEllipse(false, center, size), ellipse.y.ofEllipse(true, center, size) };
-            for (0..4) |quarter| try appendArc(points, arena, .{ .x = box.x + center.x, .y = box.y + center.y }, radii, @floatFromInt(quarter), across);
-        },
-        .polygon => |given| for (given) |point| {
-            try points.append(arena, .{ .x = box.x + point.x.resolve(box.w), .y = box.y + point.y.resolve(box.h) });
-        },
+/// The contours of a figure, each as the points of a polygon.
+const Contours = struct {
+    figure: *const Figure,
+    walk: style.shape.Lines,
+    /// The first line of the next contour.
+    pending: ?[2]Point = null,
+    is_done: bool = false,
+
+    /// Fills `points` with the next contour, where each length is `across`
+    /// device pixels long, or says that there is none.
+    fn next(contours: *Contours, points: *std.ArrayList(Point), arena: Allocator, across: f32) Allocator.Error!bool {
+        points.clearRetainingCapacity();
+        if (contours.is_done) return false;
+        switch (contours.figure.*) {
+            .box => |*box| if (contours.figure.plain() != null) {
+                contours.is_done = true;
+                try traceBox(points, arena, &box.corners, across);
+                return points.items.len != 0;
+            },
+            .oval => |oval| {
+                contours.is_done = true;
+                for (0..4) |quarter| try appendArc(points, arena, oval.center, .{ oval.radii.w, oval.radii.h }, @floatFromInt(quarter), across);
+                return true;
+            },
+            .polygon, .path => {},
+        }
+        var line = contours.pending orelse contours.walk.next() orelse return false;
+        while (true) {
+            try points.append(arena, line[0]);
+            const following = contours.walk.next() orelse {
+                contours.is_done = true;
+                break;
+            };
+            contours.pending = following;
+            if (!std.meta.eql(following[0], line[1])) break;
+            line = following;
+        }
+        return true;
+    }
+};
+
+/// Appends the edge of a box whose corners are round, clockwise from its
+/// top left corner.
+fn traceBox(points: *std.ArrayList(Point), arena: Allocator, corners: *const contour.Corners, across: f32) Allocator.Error!void {
+    const box = corners.rect;
+    if (!(box.w > 0 and box.h > 0)) return;
+    const radii = corners.plain().?;
+    for ([4]f32{ radii.top_left, radii.top_right, radii.bottom_right, radii.bottom_left }, 0..) |r, corner| {
+        const center: Point = .{
+            .x = if (contour.isLeft(corner)) box.x + r else box.x + box.w - r,
+            .y = if (contour.isTop(corner)) box.y + r else box.y + box.h - r,
+        };
+        try appendArc(points, arena, center, .{ r, r }, @floatFromInt((corner + 2) % 4), across);
     }
 }
 
@@ -647,13 +676,31 @@ test Projection {
     try std.testing.expect(bounds.w > 0 and bounds.h > 0 and std.math.isFinite(bounds.w));
 }
 
-test trace {
+test Contours {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
     var points: std.ArrayList(Point) = .empty;
-    try trace(&points, arena.allocator(), .{ .circle = .{} }, .{ .x = 10, .y = 20, .w = 100, .h = 60 }, 1);
+    const circle: Figure = .of(.{ .circle = .{} }, .{ .x = 10, .y = 20, .w = 100, .h = 60 });
+    var one: Contours = .{ .figure = &circle, .walk = circle.lines(.closed, 0.05) };
+    try std.testing.expect(try one.next(&points, arena.allocator(), 1));
     for (points.items) |point| try std.testing.expectApproxEqAbs(30, std.math.hypot(point.x - 60, point.y - 50), 0.03);
-    points.clearRetainingCapacity();
-    try trace(&points, arena.allocator(), .{ .inset = .{} }, .{ .w = 100, .h = 60 }, 1);
+    const box: Figure = .of(.{ .inset = .{} }, .{ .w = 100, .h = 60 });
+    one = .{ .figure = &box, .walk = box.lines(.closed, 0.05) };
+    try std.testing.expect(try one.next(&points, arena.allocator(), 1));
     try std.testing.expectEqualSlices(Point, &.{ .{}, .{ .x = 100 }, .{ .x = 100, .y = 60 }, .{ .y = 60 } }, points.items);
+    try std.testing.expect(!try one.next(&points, arena.allocator(), 1));
+    // Two contours of a path stay two, each closed.
+    const pair = [_]Shape.Command{
+        .{ .move = .{ .x = .{}, .y = .{} } },               .{ .line = .{ .x = .pixels(9), .y = .{} } },
+        .{ .line = .{ .x = .pixels(9), .y = .pixels(9) } }, .{ .move = .{ .x = .pixels(20), .y = .{} } },
+        .{ .line = .{ .x = .pixels(29), .y = .{} } },       .{ .line = .{ .x = .pixels(29), .y = .pixels(9) } },
+        .close,
+    };
+    const both: Figure = .of(.{ .path = .{ .commands = &pair } }, .{});
+    one = .{ .figure = &both, .walk = both.lines(.closed, 0.05) };
+    for ([_]f32{ 0, 20 }) |x| {
+        try std.testing.expect(try one.next(&points, arena.allocator(), 1));
+        try std.testing.expectEqualSlices(Point, &.{ .{ .x = x }, .{ .x = x + 9 }, .{ .x = x + 9, .y = 9 } }, points.items);
+    }
+    try std.testing.expect(!try one.next(&points, arena.allocator(), 1));
 }

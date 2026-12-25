@@ -1493,6 +1493,68 @@ fn ellipseDistance(from_center: Vec2, radii: Vec2) f32 {
     return k0 * (k0 - 1.0) / k1;
 }
 
+/// Whether `p` is inside the outline of the `n` lines at `first` in
+/// `planes`, by the even-odd rule or the nonzero one.
+fn isInsideLines(first: u32, n: u32, is_even_odd: bool, p: Vec2) bool {
+    var winding: i32 = 0;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const line = planes.data[first + i];
+        if ((line[1] <= p[1]) == (line[3] <= p[1])) continue;
+        const side = (line[2] - line[0]) * (p[1] - line[1]) - (line[3] - line[1]) * (p[0] - line[0]);
+        if (line[1] <= p[1]) {
+            if (side > 0.0) winding += 1;
+        } else if (side < 0.0) {
+            winding -= 1;
+        }
+    }
+    return if (is_even_odd) (winding & 1) != 0 else winding != 0;
+}
+
+/// How much of the pixel centered on `p` the outline of the `n` lines at
+/// `first` in `planes` covers, as `record.frag` measures it.
+fn linesCoverage(first: u32, n: u32, is_even_odd: bool, p: Vec2) f32 {
+    var nearest: f32 = 1e30;
+    var on_line = p;
+    var way: Vec2 = .{ 1.0, 0.0 };
+    var passing: u32 = 0;
+    var last: Vec4 = @splat(0);
+    var is_joined = true;
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        const line = planes.data[first + i];
+        const from: Vec2 = .{ line[0], line[1] };
+        const edge = Vec2{ line[2], line[3] } - from;
+        const t = clamp(std.spirv.dot(p - from, edge) / @max(std.spirv.dot(edge, edge), 1e-12), 0.0, 1.0);
+        const to = from + edge * vec2(t) - p;
+        const d = glslLength(to);
+        if (d < nearest) {
+            nearest = d;
+            on_line = p + to;
+            way = if (d > 1e-3) to / vec2(d) else Vec2{ -edge[1], edge[0] } / vec2(@max(glslLength(edge), 1e-6));
+        }
+        if (d >= 0.75) continue;
+        passing += 1;
+        const follows = line[0] == last[2] and line[1] == last[3];
+        const leads = line[2] == last[0] and line[3] == last[1];
+        if (passing > 1 and !follows and !leads) is_joined = false;
+        last = line;
+    }
+    if (passing == 0) return if (isInsideLines(first, n, is_even_odd, p)) 1.0 else 0.0;
+    if (passing <= 2 and is_joined) {
+        const is_inside = isInsideLines(first, n, is_even_odd, on_line - way * vec2(0.01));
+        if (passing == 1 and is_inside == isInsideLines(first, n, is_even_odd, on_line + way * vec2(0.01))) return if (is_inside) 1.0 else 0.0;
+        return clamp(0.5 + (if (is_inside) nearest else -nearest), 0.0, 1.0);
+    }
+    var inside: f32 = 0.0;
+    i = 0;
+    while (i < 16) : (i += 1) {
+        const at = p + Vec2{ @as(f32, @floatFromInt(i & 3)) - 1.5, @as(f32, @floatFromInt(i >> 2)) - 1.5 } * vec2(0.25);
+        if (isInsideLines(first, n, is_even_odd, at)) inside += 1.0 / 16.0;
+    }
+    return inside;
+}
+
 /// How much of the pixel centered on `p` the shape at `index` in `planes`
 /// covers, as `record.frag` measures a clip path's shapes.
 fn shapeCoverage(index: u32, p: Vec2) f32 {
@@ -1520,26 +1582,7 @@ fn shapeCoverage(index: u32, p: Vec2) f32 {
         return clamp(c[2] - glslLength(p - Vec2{ c[0], c[1] }) + 0.5, 0.0, 1.0);
     }
     if (shape == 3) {
-        const n: u32 = @intFromFloat(head[1] + 0.5);
-        var winding: i32 = 0;
-        var nearest: f32 = 1e30;
-        var i: u32 = 0;
-        while (i < n) : (i += 1) {
-            const from = planes.data[index + 1 + i];
-            const to = planes.data[index + 1 + (i + 1) % n];
-            const a: Vec2 = .{ from[0], from[1] };
-            const b: Vec2 = .{ to[0], to[1] };
-            const edge = b - a;
-            const t = clamp(std.spirv.dot(p - a, edge) / @max(std.spirv.dot(edge, edge), 1e-12), 0.0, 1.0);
-            nearest = @min(nearest, glslLength(p - (a + edge * vec2(t))));
-            const cross_z = edge[0] * (p[1] - a[1]) - edge[1] * (p[0] - a[0]);
-            if (a[1] <= p[1]) {
-                if (b[1] > p[1] and cross_z > 0.0) winding += 1;
-            } else if (b[1] <= p[1] and cross_z < 0.0) {
-                winding -= 1;
-            }
-        }
-        return clamp(0.5 + (if (winding != 0) nearest else -nearest), 0.0, 1.0);
+        return linesCoverage(index + 1, @intFromFloat(head[1] + 0.5), head[2] > 0.5, p);
     }
     return 1.0;
 }
