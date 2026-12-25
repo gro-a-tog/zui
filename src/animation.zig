@@ -280,8 +280,6 @@ pub const Keyframed = struct {
     /// The element's own value of each property, by property, which a
     /// keyframe that the keyframes leave out at 0 or at 1 takes.
     base: [property_count]Shown,
-    /// The element's own transform.
-    base_transform: Mat4,
     /// How each keyframe's value goes with the element's own.
     composition: style.Animation.Composition = .replace,
     /// The element's plane, as the last paint numbered them, for an
@@ -671,7 +669,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 rest = before.?.transform;
                 rest_functions = null;
             } else if (starting) |found| if (found.values.transform) |transforms| if (!is_hidden) {
-                rest = transforms.matrix();
+                rest = if (found.values.functions) |functions_shown| style.transform_function.matrixOf(functions_shown, .{}) else transforms.matrix();
                 rest_functions = found.transform;
             };
         }
@@ -793,7 +791,6 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             .start = now,
             .paused = if (item.play_state == .paused) .zero else null,
             .base = undefined,
-            .base_transform = undefined,
         } } };
         const entry = found.value_ptr;
         entry.segment = segment;
@@ -807,7 +804,6 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         keyframed.easing = item.easing;
         keyframed.timing = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
         keyframed.base = fresh;
-        keyframed.base_transform = ownTransform(tape, node);
         keyframed.composition = item.composition;
         // A pause holds the time it has run, and running again goes on from
         // there (css-animations-1 §4.8, `animation-play-state`).
@@ -1562,12 +1558,25 @@ fn composeTurns(first: Vector, second: Vector) Shown {
 /// own transform, a matrix.
 const Turn = union(enum) {
     functions: style.Transforms,
+    /// Functions that no `Transforms` holds, or that stand beside such.
+    list: []const style.TransformFunction,
     matrix: Mat4,
 
-    fn toMatrix(turn: Turn) Mat4 {
+    fn toMatrix(turn: Turn, size: geometry.Size) Mat4 {
         return switch (turn) {
             .functions => |functions| functions.matrix(),
+            .list => |list| style.transform_function.matrixOf(list, size),
             .matrix => |matrix| matrix,
+        };
+    }
+
+    /// The functions of a list, none for those of a `Transforms`, which
+    /// beside a list is the identity, or null for a matrix.
+    fn listOf(turn: Turn) ?[]const style.TransformFunction {
+        return switch (turn) {
+            .functions => &.{},
+            .list => |list| list,
+            .matrix => null,
         };
     }
 };
@@ -1582,7 +1591,7 @@ fn inBox(transforms: style.Transforms, size: geometry.Size) style.Transforms {
     return resolved;
 }
 
-/// The transform that `keyframed` gives at `at` to an element whose border
+/// The transform that `keyframed` gives at `at` to an element whose reference
 /// box is of `size`, over `under`. Two lists of functions move function by
 /// function, and a list and a matrix as css-transforms-2 interpolates
 /// matrices.
@@ -1601,11 +1610,11 @@ fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size, 
         }
         if (len == max_stops - 1) break;
         stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse keyframed.easing };
-        const turn = inBox(functions, size);
+        const turn: Turn = if (frame.functions) |list| .{ .list = list } else .{ .functions = inBox(functions, size) };
         // A keyframe that adds goes after the element's own transform
         // (css-transforms-2 §combining-transform-lists). zui accumulates a
         // matrix as it adds one.
-        values[len] = if (keyframed.composition == .replace or base == .functions) .{ .functions = turn } else .{ .matrix = own.times(turn.matrix()) };
+        values[len] = if (keyframed.composition == .replace or base == .functions) turn else .{ .matrix = own.times(turn.toMatrix(size)) };
         len += 1;
     }
     if (len == 0) return own;
@@ -1614,7 +1623,7 @@ fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size, 
         values[len] = base;
         len += 1;
     }
-    if (len == 1) return values[0].toMatrix();
+    if (len == 1) return values[0].toMatrix(size);
     const interval = css.between(stops[0..len], at);
     const from = values[interval.first];
     const to = values[interval.second];
@@ -1629,16 +1638,19 @@ fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size, 
             .scale = lerp(space.Vec3, a.scale, b.scale, t),
         }).matrix();
     }
+    if (from == .list or to == .list) if (from.listOf()) |a| if (to.listOf()) |b| return style.transform_function.between(a, b, size, t);
     const matrix = motion.matrix;
-    const a = matrix.decompose(from.toMatrix()) orelse return (if (t < 0.5) from else to).toMatrix();
-    const b = matrix.decompose(to.toMatrix()) orelse return (if (t < 0.5) from else to).toMatrix();
+    const start = from.toMatrix(size);
+    const end = to.toMatrix(size);
+    const a = matrix.decompose(start) orelse return if (t < 0.5) start else end;
+    const b = matrix.decompose(end) orelse return if (t < 0.5) start else end;
     return matrix.recompose(matrix.interpolate(a, b, t));
 }
 
-/// The transform of the element with `key`, whose border box is of `size`,
-/// that an animation of its transform gives it at the table's clock, or
-/// null when none applies.
-fn animatedTransform(table: *const Table, key: Tape.Key, size: geometry.Size) ?Mat4 {
+/// The transform of the element with `key`, whose own is `own` and whose
+/// reference box is of `size`, that an animation of its transform gives it at
+/// the table's clock, or null when none applies.
+fn animatedTransform(table: *const Table, key: Tape.Key, own: Mat4, size: geometry.Size) ?Mat4 {
     var shown: ?Mat4 = null;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
@@ -1646,7 +1658,7 @@ fn animatedTransform(table: *const Table, key: Tape.Key, size: geometry.Size) ?M
         const keyframed = &entry.value.keyframes;
         if (!keyframed.keyframes.properties().contains(.transform)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(table.now)) orelse continue;
-        shown = keyframeTransform(keyframed, at, size, shown orelse keyframed.base_transform);
+        shown = keyframeTransform(keyframed, at, size, shown orelse own);
     }
     return shown;
 }
@@ -1801,8 +1813,8 @@ fn transformShown(table: *const Table, tape: *const Tape, declared: Tape.Transfo
     const own = declaredMatrix(tape, declared);
     if (declared.transition == null and table.entries.count() == 0) return own;
     const key = tape.nodes.items(.key)[declared.node];
-    const rect = tape.nodes.items(.rect)[declared.node];
-    if (animatedTransform(table, key, .{ .w = rect.w, .h = rect.h })) |matrix| return matrix;
+    const box = referenceBox(tape, declared);
+    if (animatedTransform(table, key, own, .{ .w = box.w, .h = box.h })) |matrix| return matrix;
     const transition = declared.transition orelse return own;
     if (!transition.moves(.transform)) return own;
     const entry = table.entries.getPtr(.{ .element = key, .property = .transform }) orelse return own;
@@ -4719,6 +4731,66 @@ test "a sheet's animation of the transform gives an element with none a plane, a
     try harness.advance(.fromMilliseconds(250));
     try expectNear(.translation(.{ .x = 37.5, .y = 7.5, .z = 0 }), try swatchPlane(driver));
     try testing.expectEqual(1, renders);
+}
+
+test "a sheet's keyframes take transform functions in any order: an orbit keeps its distance, a flip its perspective, and a lean its share of the box" {
+    const turned = struct {
+        fn y(angle: f32) Mat4 {
+            return .rotationY(std.math.degreesToRadians(angle));
+        }
+        fn leaning(angle: f32) Mat4 {
+            var m: Mat4 = .identity;
+            m.r0.y = @tan(std.math.degreesToRadians(angle));
+            return m;
+        }
+    };
+    const cases = [_]struct { []const u8, Mat4, Mat4 }{
+        .{ "from { transform: rotate(0deg) translateX(40px) rotate(0deg); } to { transform: rotate(360deg) translateX(40px) rotate(-360deg); }", .translation(.{ .x = 40, .y = 0, .z = 0 }), .translation(.{ .x = 0, .y = 40, .z = 0 }) },
+        .{ "from { transform: PERSPECTIVE(400px); } to { transform: perspective(400px) rotateY(180deg); }", .perspective(400), Mat4.perspective(400).times(turned.y(45)) },
+        .{ "from { transform: none; } to { transform: skewX(40deg) translate(80%, 20px); }", .identity, turned.leaning(10).times(.translation(.{ .x = 20, .y = 5, .z = 0 })) },
+        .{ "from { transform: matrix(1, 0, 0, 1, 8, 0); } to { transform: matrix(1, 0, 0, 1, 24, 8); }", .translation(.{ .x = 8, .y = 0, .z = 0 }), .translation(.{ .x = 12, .y = 2, .z = 0 }) },
+        // Lists that differ in a kind move as matrices, whose whole turn is none.
+        .{ "from { transform: translateX(8px); } to { transform: rotate(360deg); }", .translation(.{ .x = 8, .y = 0, .z = 0 }), .translation(.{ .x = 6, .y = 0, .z = 0 }) },
+    };
+    for (cases) |case| {
+        const frames, const first, const quarter = case;
+        var on = false;
+        var renders: u32 = 0;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const sheet = try testing.allocator.print("@keyframes move {{ {s} }} .swatch {{ width: 100px; height: 50px; background-color: #ff0000; animation: move 1s linear; }}", .{frames});
+        defer testing.allocator.free(sheet);
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        try expectNear(first, try swatchPlane(driver));
+        try harness.advance(.fromMilliseconds(250));
+        try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+        try expectNear(quarter, try swatchPlane(driver));
+        try testing.expectEqual(1, renders);
+    }
+}
+
+test "a transform that starts from a list in any order, one that adds to the element's own, and one under zoom" {
+    const cases = [_]struct { []const u8, Mat4 }{
+        .{ "@starting-style { .swatch { transform: matrix(1, 0, 0, 1, 40, 0); } } .swatch { transition: transform 1s linear; }", .translation(.{ .x = 30, .y = 0, .z = 0 }) },
+        .{ "@keyframes move { from, to { transform: matrix(1, 0, 0, 1, 25, 50); } } .swatch { transform: translateX(20px); animation: move 1s linear; animation-composition: accumulate; }", .translation(.{ .x = 45, .y = 50, .z = 0 }) },
+        .{ "@keyframes move { from, to { transform: matrix(1, 0, 0, 1, 25, 50); } } .swatch { transform: translateX(calc(20px + 50%)); animation: move 1s linear; animation-composition: add; }", .translation(.{ .x = 95, .y = 50, .z = 0 }) },
+        .{ "@keyframes move { from { transform: translate(-50%, 50%) scale(3); } } .swatch { transform: translate(-50%, 50%); animation: move 1s linear; }", Mat4.translation(.{ .x = -50, .y = 25, .z = 0 }).times(.scaling(.{ .x = 2.5, .y = 2.5, .z = 1 })) },
+        .{ "@keyframes move { from, to { transform: translateX(50%); } } .swatch { padding: 0px 10px; transform-box: content-box; animation: move 1s linear; }", .translation(.{ .x = 40, .y = 0, .z = 0 }) },
+        .{ "@keyframes move { from, to { transform: scale(2) translate(3px, 10%); } } .swatch { zoom: 2; animation: move 1s linear; }", Mat4.scaling(.{ .x = 2, .y = 2, .z = 1 }).times(.translation(.{ .x = 6, .y = 10, .z = 0 })) },
+        .{ "@keyframes move { from, to { transform: perspective(200px) translateZ(20px); } } .swatch { zoom: 2; animation: move 1s linear; }", Mat4.perspective(400).times(.translation(.{ .x = 0, .y = 0, .z = 40 })) },
+    };
+    for (cases) |case| {
+        const rules, const quarter = case;
+        var on = false;
+        var renders: u32 = 0;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const sheet = try testing.allocator.print("{s} .swatch {{ width: 100px; height: 50px; background-color: #ff0000; }}", .{rules});
+        defer testing.allocator.free(sheet);
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        try harness.advance(.fromMilliseconds(250));
+        try expectNear(quarter, try swatchPlane(driver));
+    }
 }
 
 test "a percentage of a transform is of the element's box: another percentage moves in the transition, and another size of the box at once" {

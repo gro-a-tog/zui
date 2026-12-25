@@ -13395,6 +13395,7 @@ css/css-viewport/zoom/transform-matrix-2d.html
 css/css-viewport/zoom/transform-matrix-3d.html
 css/css-viewport/zoom/transform-perspective.html
 css/css-viewport/zoom/transform-translate.html
+css/css-viewport/zoom/translate-matrix-zoom-anim-accumulate.html
 css/css-viewport/zoom/translate-zoom-anim-calc.html
 css/css-viewport/zoom/translate-zoom-anim.html
 css/css-viewport/zoom/translate.html

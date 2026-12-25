@@ -335,6 +335,10 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
         style.text_spacing.TabSize => if (value.is_length) {
             scaled.amount *= factor;
         },
+        style.TransformFunction => switch (scaled) {
+            .perspective => |*inverse| inverse.* /= factor,
+            inline else => |*held| held.* = try scale(@TypeOf(held.*), arena, held.*, factor),
+        },
         // A translation grows with the lengths it moves, and what a
         // perspective divides by them shrinks.
         space.Mat4 => {

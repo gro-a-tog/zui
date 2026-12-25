@@ -1298,6 +1298,10 @@ pub const Transition = struct {
     }
 };
 
+/// Lists of transform functions in any order.
+pub const transform_function = @import("style/transform_function.zig");
+pub const TransformFunction = transform_function.TransformFunction;
+
 /// A transform as CSS's `translate3d()`, `rotateX()`, `rotateY()`,
 /// `rotateZ()` and `scale3d()` in that order, which a keyframe holds instead
 /// of a matrix so that its angles keep their turns. Two of them interpolate
@@ -1619,6 +1623,10 @@ pub const Keyframe = struct {
     /// animation's own.
     easing: ?motion.Easing = null,
     transform: ?Transforms = null,
+    /// The functions of the transform in their order, where `transform`
+    /// cannot hold them or those of another keyframe, which it then stands
+    /// for as the identity.
+    functions: ?[]const TransformFunction = null,
     background: ?Color = null,
     border_color: ?Color = null,
     radius: ?geometry.Corners = null,

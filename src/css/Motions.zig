@@ -21,6 +21,7 @@ const values = @import("values.zig");
 const animation = @import("../animation.zig");
 const geometry = @import("../geometry.zig");
 const motion = @import("../motion.zig");
+const space = @import("../space.zig");
 const style = @import("../style.zig");
 const tree = @import("tree.zig");
 const Token = tokenizer.Token;
@@ -958,7 +959,10 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         switch (@as(style.Animatable, @fromBackingInt(@intCast(at)))) {
             inline else => |property| @field(kept.values, @tagName(property)) = @field(read.values, @tagName(property)),
         }
-        if (at == @backingInt(style.Animatable.transform)) kept.transform = read.transform;
+        if (at == @backingInt(style.Animatable.transform)) {
+            kept.transform = read.transform;
+            kept.values.functions = read.values.functions;
+        }
     };
     built.starting = starting;
     if (winners[@backingInt(Longhand.interpolate_size)] != none) built.sizes = motions.listOf(winners, .interpolate_size, &.{.{ .sizes = .numeric_only }})[0].sizes;
@@ -1737,6 +1741,7 @@ const Builder = struct {
                 }
             }
             b.frames.shrinkRetainingCapacity(kept);
+            forgetFunctions(b.frames.items[start..kept]);
             // A later declaration of one property at one offset wins, which
             // the sort keeps after the earlier.
             std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, customOffsetBefore);
@@ -1822,7 +1827,11 @@ const Builder = struct {
             return;
         }
         if (std.ascii.eqlIgnoreCase(name, "transform")) {
-            if (transformsOf(&cursor)) |transforms| frame.transform = transforms;
+            var functions: std.ArrayList(style.TransformFunction) = .empty;
+            defer functions.deinit(b.gpa);
+            if (!try readFunctions(b.gpa, &cursor, &functions)) return;
+            frame.transform = if (transformListOf(functions.items)) |list| list.functions else .identity;
+            frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
             return;
         }
         const set = animatedBy(name);
@@ -2026,14 +2035,12 @@ const Builder = struct {
             var frame: style.Keyframe = .{ .offset = 0 };
             try b.readKeyframeValue(&frame, @intCast(frames.items.len), declaration, text, targets);
             var list: ?*const style.TransformList = null;
-            if (frame.transform != null) {
-                var cursor: Cursor = .{ .sheet = b.sheet, .at = declaration.value.start, .end = declaration.value.end };
-                if (transformListOf(&cursor)) |read| {
-                    const kept = try b.arena.allocator().create(style.TransformList);
-                    kept.* = read;
-                    list = kept;
-                }
-            }
+            if (frame.functions) |functions| if (transformListOf(functions)) |read| {
+                const kept = try b.arena.allocator().create(style.TransformList);
+                kept.* = read;
+                list = kept;
+                frame.functions = null;
+            };
             try frames.append(b.gpa, frame);
             try b.startings.append(b.gpa, .{ .declaration = @intCast(d), .important = declaration.important, .values = frame, .transform = list });
         }
@@ -2253,21 +2260,21 @@ const Builder = struct {
     /// Reads a declaration of `transform` as its list of functions, in a
     /// sheet that declares a transition and when the cascade applies it.
     /// A value the cascade applies that no `style.TransformList` holds,
-    /// such as `matrix()`, or a list with two scales, which the list would
-    /// merge, still wins over the declarations below it, with no list.
+    /// such as `matrix()`, still wins over the declarations below it, with no
+    /// list.
     /// Returns whether it is read.
     fn readTransform(b: *Builder, d: u32, read: *Read) Allocator.Error!bool {
         if (!b.reads_transforms or b.isSkipped(d)) return false;
         const value = b.sheet.declarations[d].value;
         var list: ?*const style.TransformList = null;
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
-        if (transformListOf(&cursor)) |found| {
-            if (std.mem.count(style.TransformList.Kind, found.kindsOf(), &.{.scale}) < 2) {
-                const kept = try b.arena.allocator().create(style.TransformList);
-                kept.* = found;
-                list = kept;
-            }
-        }
+        var functions: std.ArrayList(style.TransformFunction) = .empty;
+        defer functions.deinit(b.gpa);
+        if (try readFunctions(b.gpa, &cursor, &functions)) if (transformListOf(functions.items)) |found| {
+            const kept = try b.arena.allocator().create(style.TransformList);
+            kept.* = found;
+            list = kept;
+        };
         const start: u32 = @intCast(b.items.items.len);
         try b.items.append(b.gpa, .{ .transform = list });
         read.sets.insert(.transform);
@@ -2412,88 +2419,152 @@ fn merge(earlier: *style.Keyframe, later: style.Keyframe) void {
     }
 }
 
-/// A transform of functions in the order `style.Transforms` holds them:
-/// translations, then rotations about x, y and z, then scales, each
-/// rotation at most once, in pixels and in angles, and a translation along
-/// x or y in percentages of the border box too (css-transforms-1 §7.1,
-/// `translate()`), with the kind of each function in its order. `none` is
-/// the list of no function. Null for a list that does not fit.
-fn transformListOf(cursor: *Cursor) ?style.TransformList {
-    var list: style.TransformList = .none;
-    // How far along the order the list has come.
-    var stage: u8 = 0;
-    var parts: u32 = 0;
-    while (cursor.next()) |part| : (parts += 1) {
-        if (cursor.isIdent(part, "none")) {
-            if (parts != 0) return null;
-            continue;
-        }
-        if (cursor.tag(part.start) != .function) return null;
-        const name = cursor.text(part.start);
-        const function = name[0 .. name.len - 1];
-        var buffer: [3]Amount = undefined;
-        const args = cursor.amounts(part, &buffer) orelse return null;
-        const Stage = struct { order: u8, apply: *const fn (*style.Transforms, []const Amount) bool };
-        const table = [_]struct { []const u8, Stage }{
-            .{ "translate", .{ .order = 1, .apply = translate2 } },
-            .{ "translatex", .{ .order = 1, .apply = translateX } },
-            .{ "translatey", .{ .order = 1, .apply = translateY } },
-            .{ "translatez", .{ .order = 1, .apply = translateZ } },
-            .{ "translate3d", .{ .order = 1, .apply = translate3 } },
-            .{ "rotatex", .{ .order = 2, .apply = rotateX } },
-            .{ "rotatey", .{ .order = 3, .apply = rotateY } },
-            .{ "rotate", .{ .order = 4, .apply = rotateZ } },
-            .{ "rotatez", .{ .order = 4, .apply = rotateZ } },
-            .{ "scale", .{ .order = 5, .apply = scale2 } },
-            .{ "scalex", .{ .order = 5, .apply = scaleX } },
-            .{ "scaley", .{ .order = 5, .apply = scaleY } },
-            .{ "scalez", .{ .order = 5, .apply = scaleZ } },
-            .{ "scale3d", .{ .order = 5, .apply = scale3 } },
-        };
-        const entry = for (table) |entry| {
-            if (std.ascii.eqlIgnoreCase(entry[0], function)) break entry[1];
-        } else return null;
-        if (entry.order <= stage and entry.order != 1 and entry.order != 5) return null;
-        if (entry.order < stage) return null;
-        stage = entry.order;
-        if (!entry.apply(&list.functions, args)) return null;
-        if (!list.append(@fromBackingInt(entry.order - 1))) return null;
+/// Forgets the lists of functions of `frames` where each fits its
+/// `Transforms` and no two differ in the kind of a function, since the
+/// numbers of `Transforms` then move as the lists do.
+fn forgetFunctions(frames: []style.Keyframe) void {
+    var longest: style.TransformList = .none;
+    for (frames) |*frame| {
+        const list = transformListOf(frame.functions orelse continue) orelse return;
+        if (!longest.isPaired(&list)) return;
+        if (list.len > longest.len) longest = list;
     }
-    if (parts == 0) return null;
+    for (frames) |*frame| frame.functions = null;
+}
+
+/// `functions` as a `style.TransformList` holds them: translations, then a
+/// rotation about each of x, y and z, then a scale. Null for a list that does
+/// not fit.
+fn transformListOf(functions: []const style.TransformFunction) ?style.TransformList {
+    var list: style.TransformList = .none;
+    const sum = &list.functions;
+    for (functions) |function| {
+        const kind: style.TransformList.Kind = switch (function) {
+            .translate => |by| translate: {
+                sum.translate = sum.translate.plus(.{ .x = by.x.px, .y = by.y.px, .z = by.z });
+                sum.translate_fraction.x += by.x.percent;
+                sum.translate_fraction.y += by.y.percent;
+                break :translate .translate;
+            },
+            .rotate => |turn| rotate: {
+                inline for (.{ "x", "y", "z" }, .{ .rotate_x, .rotate_y, .rotate_z }) |axis, kind| {
+                    var unit: space.Vec3 = .zero;
+                    @field(unit, axis) = 1;
+                    if (std.meta.eql(turn.axis, unit)) {
+                        @field(sum.rotate, axis) = turn.angle;
+                        break :rotate kind;
+                    }
+                }
+                return null;
+            },
+            .scale => |by| scale: {
+                sum.scale = .{ .x = by.x, .y = by.y, .z = by.z };
+                break :scale .scale;
+            },
+            .skew, .skew_x, .skew_y, .perspective, .matrix => return null,
+        };
+        if (list.len != 0) switch (std.math.order(@backingInt(list.kinds[list.len - 1]), @backingInt(kind))) {
+            .lt => {},
+            .eq => if (kind != .translate) return null,
+            .gt => return null,
+        };
+        if (!list.append(kind)) return null;
+    }
     return list;
 }
 
-/// The functions of a transform as `transformListOf` reads them, or a
-/// `matrix()` alone as the functions it decomposes into.
-fn transformsOf(cursor: *Cursor) ?style.Transforms {
-    const start = cursor.at;
-    if (transformListOf(cursor)) |list| return list.functions;
-    cursor.at = start;
-    return matrixOf(cursor);
+/// Reads the functions of a transform into `functions`, in order, none for
+/// `none`. Returns whether the value is one.
+fn readFunctions(gpa: Allocator, cursor: *Cursor, functions: *std.ArrayList(style.TransformFunction)) Allocator.Error!bool {
+    while (cursor.next()) |part| {
+        if (cursor.isIdent(part, "none")) return functions.items.len == 0 and cursor.next() == null;
+        if (cursor.tag(part.start) != .function) return false;
+        try functions.append(gpa, functionOf(cursor.*, part) orelse return false);
+    }
+    return functions.items.len != 0;
 }
 
-/// The translation, the turn and the scale that a `matrix()` alone
-/// decomposes into (css-transforms-1 §decomposing-a-2d-matrix), or null for
-/// one that skews, which `style.Transforms` does not hold.
-fn matrixOf(cursor: *Cursor) ?style.Transforms {
-    const part = cursor.next() orelse return null;
-    if (cursor.next() != null or !std.ascii.eqlIgnoreCase(cursor.text(part.start), "matrix(")) return null;
-    var buffer: [6]Amount = undefined;
-    const args = cursor.amounts(part, &buffer) orelse return null;
-    if (args.len != buffer.len) return null;
-    var m: [6]f32 = undefined;
-    for (args, &m) |argument, *slot| {
-        if (argument.numeric.unit != .number) return null;
-        slot.* = @floatCast(argument.numeric.value);
+/// The transform function of `part` (css-transforms-1 §transform-functions,
+/// css-transforms-2 §transform-functions), or null for a value that is none.
+fn functionOf(cursor: Cursor, part: Cursor.Part) ?style.TransformFunction {
+    const Name = enum { matrix, matrix3d, translate, translatex, translatey, translatez, translate3d, scale, scalex, scaley, scalez, scale3d, rotate, rotatex, rotatey, rotatez, rotate3d, skew, skewx, skewy, perspective };
+    const raw = cursor.text(part.start);
+    const name = classes.keywordEnum(Name, raw[0 .. raw.len - 1]) orelse return null;
+    if (name == .perspective and part.end == part.start + 3 and cursor.tag(part.start + 1) == .ident) {
+        return if (std.ascii.eqlIgnoreCase(cursor.text(part.start + 1), "none")) .{ .perspective = 0 } else null;
     }
-    const a, const b, const c, const d, const x, const y = m;
-    const width = std.math.hypot(a, b);
-    if (width == 0 or @abs(a * c + b * d) > 1e-4 * width * std.math.hypot(c, d)) return null;
-    return .{
-        .translate = .{ .x = x, .y = y, .z = 0 },
-        .rotate = .{ .x = 0, .y = 0, .z = std.math.radiansToDegrees(std.math.atan2(b, a)) },
-        .scale = .{ .x = width, .y = (a * d - b * c) / width, .z = 1 },
+    var buffer: [16]Amount = undefined;
+    const args = cursor.amounts(part, &buffer) orelse return null;
+    const most: usize, const least: usize = switch (name) {
+        .matrix => .{ 6, 6 },
+        .matrix3d => .{ 16, 16 },
+        .translate, .scale, .skew => .{ 2, 1 },
+        .translate3d, .scale3d => .{ 3, 3 },
+        .rotate3d => .{ 4, 4 },
+        else => .{ 1, 1 },
     };
+    if (args.len < least or args.len > most) return null;
+    switch (name) {
+        .matrix, .matrix3d => {
+            var numbers: [16]f32 = undefined;
+            for (args, numbers[0..args.len]) |argument, *number| number.* = plainNumber(argument) orelse return null;
+            const n = &numbers;
+            // The arguments go down each column in turn.
+            if (name == .matrix) return .{ .matrix = .{
+                .r0 = .{ .x = n[0], .y = n[2], .z = 0, .w = n[4] },
+                .r1 = .{ .x = n[1], .y = n[3], .z = 0, .w = n[5] },
+                .r2 = space.Mat4.identity.r2,
+                .r3 = space.Mat4.identity.r3,
+            } };
+            return .{ .matrix = .{
+                .r0 = .{ .x = n[0], .y = n[4], .z = n[8], .w = n[12] },
+                .r1 = .{ .x = n[1], .y = n[5], .z = n[9], .w = n[13] },
+                .r2 = .{ .x = n[2], .y = n[6], .z = n[10], .w = n[14] },
+                .r3 = .{ .x = n[3], .y = n[7], .z = n[11], .w = n[15] },
+            } };
+        },
+        .translate, .translate3d => return .{ .translate = .{
+            .x = distance(args[0]) orelse return null,
+            .y = if (args.len > 1) distance(args[1]) orelse return null else .{},
+            .z = if (args.len > 2) pixels(args[2]) orelse return null else 0,
+        } },
+        .translatex => return .{ .translate = .{ .x = distance(args[0]) orelse return null } },
+        .translatey => return .{ .translate = .{ .y = distance(args[0]) orelse return null } },
+        .translatez => return .{ .translate = .{ .z = pixels(args[0]) orelse return null } },
+        .scale => {
+            const x = fraction(args[0]) orelse return null;
+            return .{ .scale = .{ .x = x, .y = if (args.len > 1) fraction(args[1]) orelse return null else x } };
+        },
+        .scalex => return .{ .scale = .{ .x = fraction(args[0]) orelse return null } },
+        .scaley => return .{ .scale = .{ .y = fraction(args[0]) orelse return null } },
+        .scalez => return .{ .scale = .{ .z = fraction(args[0]) orelse return null } },
+        .scale3d => return .{ .scale = .{ .x = fraction(args[0]) orelse return null, .y = fraction(args[1]) orelse return null, .z = fraction(args[2]) orelse return null } },
+        .rotate, .rotatez => return .{ .rotate = .{ .angle = degrees(args[0]) orelse return null } },
+        .rotatex => return .{ .rotate = .{ .axis = .{ .x = 1, .y = 0, .z = 0 }, .angle = degrees(args[0]) orelse return null } },
+        .rotatey => return .{ .rotate = .{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = degrees(args[0]) orelse return null } },
+        .rotate3d => return .{ .rotate = .{
+            .axis = .{ .x = plainNumber(args[0]) orelse return null, .y = plainNumber(args[1]) orelse return null, .z = plainNumber(args[2]) orelse return null },
+            .angle = degrees(args[3]) orelse return null,
+        } },
+        .skew => return .{ .skew = .{ .along_x = degrees(args[0]) orelse return null, .along_y = if (args.len > 1) degrees(args[1]) orelse return null else 0 } },
+        .skewx => return .{ .skew_x = .{ .along_x = degrees(args[0]) orelse return null } },
+        .skewy => return .{ .skew_y = .{ .along_y = degrees(args[0]) orelse return null } },
+        .perspective => {
+            const away = pixels(args[0]) orelse return null;
+            // Nearer than a pixel counts as one (css-transforms-2).
+            return if (away < 0) null else .{ .perspective = 1 / @max(away, 1) };
+        },
+    }
+}
+
+fn plainNumber(amount: Amount) ?f32 {
+    return if (amount.numeric.unit == .number) @floatCast(amount.numeric.value) else null;
+}
+
+/// A length, a percentage of the border box, or a sum of both.
+fn distance(amount: Amount) ?style.Distance {
+    if (amount.numeric.unit == .percent) return .share(@floatCast(amount.numeric.value / 100));
+    return .{ .px = pixels(amount) orelse return null, .percent = @floatCast(amount.fraction) };
 }
 
 fn pixels(amount: Amount) ?f32 {
@@ -2519,98 +2590,6 @@ fn fraction(amount: Amount) ?f32 {
         .percent => @floatCast(numeric.value / 100),
         else => null,
     };
-}
-
-/// Sets the translation along x, or along y, to a length, a percentage
-/// of the border box, or a sum of both. Returns whether it is one.
-fn translateAlong(t: *style.Transforms, comptime axis: []const u8, amount: Amount) bool {
-    if (amount.numeric.unit == .percent) {
-        @field(t.translate_fraction, axis) = @floatCast(amount.numeric.value / 100);
-        @field(t.translate, axis) = 0;
-        return true;
-    }
-    @field(t.translate, axis) = pixels(amount) orelse return false;
-    @field(t.translate_fraction, axis) = @floatCast(amount.fraction);
-    return true;
-}
-
-fn translate2(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len < 1 or args.len > 2) return false;
-    if (!translateAlong(t, "x", args[0])) return false;
-    if (args.len == 2 and !translateAlong(t, "y", args[1])) return false;
-    return true;
-}
-
-fn translateX(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    return translateAlong(t, "x", args[0]);
-}
-
-fn translateY(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    return translateAlong(t, "y", args[0]);
-}
-
-fn translateZ(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.translate.z = pixels(args[0]) orelse return false;
-    return true;
-}
-
-fn translate3(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 3) return false;
-    if (!translateAlong(t, "x", args[0]) or !translateAlong(t, "y", args[1])) return false;
-    t.translate.z = pixels(args[2]) orelse return false;
-    return true;
-}
-
-fn rotateX(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.rotate.x = degrees(args[0]) orelse return false;
-    return true;
-}
-
-fn rotateY(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.rotate.y = degrees(args[0]) orelse return false;
-    return true;
-}
-
-fn rotateZ(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.rotate.z = degrees(args[0]) orelse return false;
-    return true;
-}
-
-fn scale2(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len < 1 or args.len > 2) return false;
-    t.scale.x = fraction(args[0]) orelse return false;
-    t.scale.y = if (args.len == 2) fraction(args[1]) orelse return false else t.scale.x;
-    return true;
-}
-
-fn scaleX(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.scale.x = fraction(args[0]) orelse return false;
-    return true;
-}
-
-fn scaleY(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.scale.y = fraction(args[0]) orelse return false;
-    return true;
-}
-
-fn scaleZ(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.scale.z = fraction(args[0]) orelse return false;
-    return true;
-}
-
-fn scale3(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 3) return false;
-    t.scale = .{ .x = fraction(args[0]) orelse return false, .y = fraction(args[1]) orelse return false, .z = fraction(args[2]) orelse return false };
-    return true;
 }
 
 const testing = std.testing;

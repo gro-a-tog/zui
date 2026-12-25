@@ -4737,7 +4737,9 @@ fn borderStyleOf(raw: []const u8) ?style.BorderStyle {
     return null;
 }
 
-fn keywordEnum(comptime T: type, raw: []const u8) ?T {
+/// The member of `T` that the keyword `raw` names in any case, with `_` for
+/// each `-`, or null.
+pub fn keywordEnum(comptime T: type, raw: []const u8) ?T {
     var buffer: [32]u8 = undefined;
     if (raw.len > buffer.len) return null;
     for (raw, buffer[0..raw.len]) |c, *slot| slot.* = if (c == '-') '_' else std.ascii.toLower(c);
