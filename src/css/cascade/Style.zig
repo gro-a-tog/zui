@@ -767,6 +767,8 @@ pub const Property = enum(u16) {
     text_autospace,
     text_autospace_size,
     hanging_punctuation,
+    ruby_position,
+    ruby_align,
     text_indent,
     tab_size,
     text_transform,
@@ -901,7 +903,7 @@ pub const Property = enum(u16) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .border_collapse, .border_spacing, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .visibility => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .visibility => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => true,
             .scrollbar_color => true,
@@ -1296,6 +1298,8 @@ pub const Value = union(enum) {
     word_spacing: ?style.Distance,
     text_autospace: ?text.autospace.Autospace,
     hanging_punctuation: ?style.text_spacing.Hanging,
+    ruby_position: ?style.text_spacing.Ruby.Position,
+    ruby_align: ?style.text_spacing.Ruby.Align,
     text_indent: ?style.text_spacing.Indent,
     tab_size: ?style.text_spacing.TabSize,
     text_transform: ?style.text_spacing.Transform,
@@ -1500,7 +1504,8 @@ pub const Value = union(enum) {
             .{ style.columns.Inside, .break_inside },                           .{ style.columns.Decoration, .decoration_break },
             .{ ?text.emphasis.Skip, .text_emphasis_skip },                      .{ ?text_wrap.Inside, .wrap_inside },
             .{ ?text_wrap.Continue, .continues },                               .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },
-            .{ ?style.text_spacing.Hanging, .hanging_punctuation },             .{ style.WillChange, .will_change },
+            .{ ?style.text_spacing.Hanging, .hanging_punctuation },             .{ ?style.text_spacing.Ruby.Position, .ruby_position },
+            .{ ?style.text_spacing.Ruby.Align, .ruby_align },                   .{ style.WillChange, .will_change },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -2076,7 +2081,7 @@ pub const Records = struct {
         const x = a orelse return b == null;
         const y = b orelse return false;
         return x.template == y.template and std.meta.eql(x.subgrid, y.subgrid) and std.meta.eql(x.column, y.column) and
-            std.meta.eql(x.row, y.row) and x.justify_self == y.justify_self;
+            std.meta.eql(x.row, y.row) and x.justify_self == y.justify_self and x.justify_items == y.justify_items;
     }
 
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
@@ -2218,6 +2223,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .grid_row_end = record.row.end,
         });
         result.justify_self = record.justify_self;
+        if (record.justify_items != .auto) result.justify_items = record.justify_items;
     }
     if (records.transform) |transform| {
         try result.setRare(arena, .transforms, .{
@@ -2298,7 +2304,7 @@ fn distanceOf(length: grid.Length) style.Distance {
 noinline fn getWide(s: *const Style, property: Property) Value {
     return switch (property) {
         .padding => s.getLength(.padding),
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => s.getText(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => s.getText(property),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => s.getWrap(property),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => s.getEmphasis(property),
         else => unreachable,
@@ -2310,7 +2316,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
 fn getText(s: *const Style, property: Property) Value {
     const group = s.text_spacing orelse return .inherit;
     return switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2377,7 +2383,7 @@ noinline fn setEmphasis(s: *Style, arena: Allocator, property: Property, value: 
 /// as `set` does. Out of line, so that its arms add nothing to `set`.
 noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => |tag| {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (s.text_spacing == null and field == null) return;
             var group = s.rare(.text_spacing).*;
@@ -2543,7 +2549,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         inline .orphans, .widows => |tag| if (@field(s.rare(.columns), @tagName(tag))) |count| .{ .level = count } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .hanging_punctuation, .block_ellipsis, .continues, .wrap_inside, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .padding => s.getWide(property),
+        .hanging_punctuation, .block_ellipsis, .continues, .wrap_inside, .ruby_position, .ruby_align, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .padding => s.getWide(property),
         .transform => {
             const transforms = s.rare(.transforms);
             if (transforms.transform != null) if (transforms.sized_transform) |sized| return .{ .sized_transform = sized };
@@ -2615,7 +2621,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation => try s.setText(arena, property, value),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => try s.setText(arena, property, value),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => try s.setWrap(arena, property, value),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => try s.setEmphasis(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
@@ -2963,7 +2969,7 @@ pub fn nextRecords(
     }
 
     // Most elements are no grid and name no line or area of one.
-    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto) {
+    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto or s.justify_items != .normal) {
         const lines = s.rare(.grid_lines);
         var record: Tape.Grid = .{
             .node = node,
@@ -2971,6 +2977,7 @@ pub fn nextRecords(
             .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
             .justify_self = s.justify_self,
         };
+        if (s.justify_items != .normal and s.display.box().isBlockOrPart()) record.justify_items = s.justify_items;
         if (s.display.isGrid()) {
             const l = s.gridLonghands();
             const template = l.template();
@@ -2984,7 +2991,7 @@ pub fn nextRecords(
             record.first = held.first;
             record.last = held.last;
         }
-        const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or
+        const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or record.justify_items != .auto or
             record.column.start != .auto or record.column.end != .auto or record.row.start != .auto or record.row.end != .auto;
         if (declared_records.grid != null or is_grid) result.grid = try Records.copyOne(arena, record);
     }
@@ -3150,7 +3157,8 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     // A table and what is inside one keep the size their cells give them,
     // and only a cell and a caption are boxes that hold a formatting context.
     if (display.isTableKind() and display != .table_caption) record.contain.size = .none;
-    const has_no_box = display == .contents or (display.isTablePart() and !display.isBlockContainer());
+    // Nor does containment change an annotation, an internal ruby box.
+    const has_no_box = display == .contents or display == .ruby_text or (display.isTablePart() and !display.isBlockContainer());
     if (has_no_box or isInlineBox(tape, node, records)) {
         record.contain = .{ .style = contain.style and display != .contents };
         return;
@@ -3185,7 +3193,7 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
 /// inline box of a paragraph that lines may split.
 fn isInlineBox(tape: *const Tape, node: u32, records: *const Records) bool {
     const record = records.flexbox orelse return false;
-    if (record.display != .@"inline" or record.float != .none) return false;
+    if (!record.display.isInlineBox() or record.float != .none) return false;
     if (records.position) |placed| if (placed.position.isOutOfFlow()) return false;
     const paragraphs = tape.paragraphScratch() orelse return false;
     const parents = tape.nodes.items(.parent);
@@ -3195,7 +3203,7 @@ fn isInlineBox(tape: *const Tape, node: u32, records: *const Records) bool {
         if (find(Tape.Paragraph, paragraphs.declared.items, at) != null) return true;
         const around = find(Tape.RareLayout, tape.rare_layouts.items, at) orelse return false;
         const display = tape.rare_layouts.items[around].display;
-        if (display != .@"inline" and display != .contents) return false;
+        if (!display.isInlineBox() and display != .contents) return false;
     }
     return false;
 }

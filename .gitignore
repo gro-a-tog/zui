@@ -1,13 +1,13 @@
-.zig-cache/
-zig-pkg/
-zig-out/
+.zig-cache
+zig-pkg
+zig-out
 target/
-.verify/
-/tests/wpt/upstream/
+.verify
+/tests/wpt/upstream
 __pycache__/
 
 # Local notes and tools, kept out of the published repository.
-.audit/
-.claude/
-.githooks/
-/docs/research/
+.audit
+.claude
+.githooks
+/docs/research

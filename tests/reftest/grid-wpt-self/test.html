@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The justify-self of blocks and of boxes out of flow (css-align-3 §6.1): a
+   block that it moves fits its content, gives way to margins that are auto,
+   and starts by the direction of its container; a box out of flow is
+   aligned between its insets, inside its containing block where it fits, or
+   in the width of its parent where it has none across. */
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; gap: 14px; padding: 14px; width: 400px }
+.block { display: block; position: relative; width: 114px; height: 84px; background: #e2e8f0 }
+.rtl { direction: rtl }
+.item { display: block; height: 14px; background: #0d9488 }
+.dot { display: block; width: 24px; height: 14px; background: #0f766e }
+.half { width: 50% }
+.wide { width: 130px; height: 14px }
+.right { justify-self: right }
+.left { justify-self: left }
+.center { justify-self: center }
+.end { justify-self: end }
+.fill { justify-self: stretch }
+.safe { justify-self: safe center }
+.selfend { justify-self: self-end }
+.apart { margin: 2px 9px }
+.auto { margin: 0 auto }
+.side { float: left; width: 26px; height: 30px; background: #be123c }
+.out { position: absolute; background: #ea580c }
+.all { inset: 4px }
+.down { align-self: center }
+.low { align-self: end }
+.off { left: 60px; right: 0; top: 0; width: 80px; height: 14px }
+.lower { top: 20px }
+.from { left: 10px; bottom: 4px }
+.still { top: 0; width: 30px; height: 12px }
+.next { top: 16px }
+.last { top: 32px }
+</style>
+<div class="page">
+  <div class="block"><div class="item right"><div class="dot"></div></div><div class="item center"><div class="dot"></div></div><div class="item end half"></div><div class="item fill"></div><div class="item left"><div class="dot"></div></div><div class="item auto right"><div class="dot"></div></div></div>
+  <div class="block rtl"><div class="item right"><div class="dot"></div></div><div class="item center"><div class="dot"></div></div><div class="item end half"></div><div class="item left"><div class="dot"></div></div><div class="item selfend half"></div></div>
+  <div class="block"><div class="item wide center"></div><div class="item wide safe"></div><div class="item apart end"><div class="dot"></div></div><div class="item apart center half"></div></div>
+  <div class="block"><div class="side"></div><div class="item end"><div class="dot"></div></div><div class="item right half"></div></div>
+  <div class="block"><div class="out all center down"><div class="dot"></div></div></div>
+  <div class="block"><div class="out all end low"><div class="dot"></div></div></div>
+  <div class="block"><div class="out off center"></div><div class="out off lower safe"></div><div class="out from end low"><div class="dot"></div></div></div>
+  <div class="block"><div class="out still center"></div><div class="out still next end"></div><div class="out still last right"></div></div>
+  <div class="block rtl"><div class="out still center"></div><div class="out still next end"></div><div class="out still last right"></div></div>
+</div>
