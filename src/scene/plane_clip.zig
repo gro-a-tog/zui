@@ -19,10 +19,8 @@ const Segment = scenes.Segment;
 pub const none = std.math.maxInt(u32);
 
 /// Opens the group that cuts by the curve of `clip` what comes next in
-/// `held`, the plane segment `index` of the view that `tape` declares, and
-/// returns its index for `close`, or `none` for a clip that does not curve.
-/// With `is_slot`, the clip holds the child just added to `held`. Out of
-/// line, so that the walk over a plane's elements keeps its registers.
+/// `held`, the plane segment `index`, and returns its index for `close`, or
+/// `none`. With `is_slot`, the clip holds the child just added to `held`.
 pub noinline fn open(target: *Scene, gpa: Allocator, tape: *const Tape, held: *Segment, index: u32, clip: *const Tape.Clip, is_slot: bool) Allocator.Error!u32 {
     const shape: scenes.ClipShape = .of(tape, clip);
     if (shape.edge == null and !scenes.hasPaddingCurve(shape.radii, shape.widths)) return none;

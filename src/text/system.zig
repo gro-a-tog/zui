@@ -39,6 +39,10 @@ pub fn System(comptime Stack: type) type {
         /// The embedding level of each glyph the last miss shaped, or
         /// nothing when all are 0, and the level of its paragraph.
         glyph_levels: std.ArrayList(bidi.Level) = .empty,
+        /// The farthest that the glyphs of a text it made records of for a scene
+        /// that keeps damage reach out of the text's rectangle, in whole logical
+        /// pixels.
+        overhang: f32 = 0,
         base_level: bidi.Level = 0,
         /// Where UAX #9 works, and the level of each byte of the segment it
         /// resolved last.
@@ -1073,9 +1077,16 @@ pub fn System(comptime Stack: type) type {
                 cached.records_scale = scale;
                 cached.records_corner = corner;
                 cached.records_generation = generation;
+                if (target.has_damage) system.noteOverhang(cached.records[0..count], .{ .w = cached.wrapped.w / scale, .h = cached.wrapped.h / scale });
                 return;
             }
             return error.AtlasFull;
+        }
+
+        /// Takes how far `records`, the glyphs of a text, reach out of `rect`, which
+        /// its paint reports, into `overhang`.
+        pub noinline fn noteOverhang(system: *Self, records: []const scene.Record, rect: geometry.Rect) void {
+            system.overhang = @max(system.overhang, @ceil(scene.overhangOf(records, rect)));
         }
 
         /// Puts in the records of `cached` from `count` on those of `row`, which shows
@@ -1213,7 +1224,7 @@ pub fn System(comptime Stack: type) type {
             var end: u32 = @intCast(out.items.len);
             defer out.items.len = end;
             const flags = system.coverageFlags();
-            for (glyphs, pens, firsts) |shaped, pen, *first| {
+            for (glyphs, pens, firsts) |*shaped, *pen, *first| {
                 first.* = end;
                 const quarters = quartersOf(pen.x);
                 const glyph = try system.atlas.get(gpa, &system.stack, .{
@@ -2120,8 +2131,8 @@ test "one line cut two ways at one width gives each cut its own rows" {
     const ref = try system.line(gpa, .none, "aaaa bbbb", .{}, 16, null, .{});
     try system.shapeEllipsis(gpa, ref);
     const ellipsis: wrap.Cut = .{ .wrap = false, .ellipsis = .end };
-    try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(ref, 48, ellipsis));
+    try std.testing.expectEqual(geometry.Size{ .w = 48, .h = 16 }, system.measure(ref, 48, ellipsis));
     try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 32 }, system.measure(ref, 48, .{}));
-    try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 16 }, system.measure(ref, 48, ellipsis));
+    try std.testing.expectEqual(geometry.Size{ .w = 48, .h = 16 }, system.measure(ref, 48, ellipsis));
     try std.testing.expectEqual(geometry.Size{ .w = 32, .h = 16 }, system.measure(ref, 48, .{ .max_rows = 1 }));
 }

@@ -652,10 +652,8 @@ const Loader = struct {
         var copied: usize = 0;
         var pending_function = false;
         // How many parentheses are open since the one of an `image-set()`, an
-        // `image()` or a `filter()`, whose own strings are urls (css-images-4
-        // §image-set-notation, filter-effects-1 §FilterCSSImageValue), and
-        // whether an `image()` opened it, which has a color for a picture that
-        // does not load.
+        // `image()` or a `filter()`, whose own strings are urls, and whether
+        // it was an `image()`, which has a color for a picture that is missing.
         var set_depth: usize = 0;
         var has_fallback = false;
         while (true) {

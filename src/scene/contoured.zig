@@ -367,10 +367,8 @@ fn shadeOf(look: style.BorderStyle) ?style.paint.Shade {
 }
 
 /// `effect` with every side of the border as a border shape draws it: in
-/// the color of the shape's one side, the first of the top, the left, the
-/// bottom and the right that has a style (css-borders-4
+/// the color of the shape's relevant side (css-borders-4
 /// §relevant-side-for-border-shape), and in its style along a single shape.
-/// Two shapes have the area between them filled.
 pub fn borderOf(effect: Tape.Effect) Tape.Effect {
     const shape = shapeOf(effect) orelse return effect;
     var result = effect;

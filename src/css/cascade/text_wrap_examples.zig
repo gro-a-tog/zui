@@ -10,6 +10,7 @@ const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
+const Harness = @import("../../testing/Harness.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
@@ -107,6 +108,9 @@ test "word-wrap is overflow-wrap, and max-lines is line-clamp" {
         .overflow = .ellipsis,
         .clamp = .of(2, true),
     }, wrapping(&window, .named("p")));
+    try window.setSheet(".p { word-break: manual }", null);
+    try window.frame();
+    try testing.expectEqual(Wrapping{ .word_break = .manual }, wrapping(&window, .named("p")));
     try window.setSheet(".p { max-lines: 4 }", null);
     try window.frame();
     try testing.expectEqual(Wrapping{ .clamp = .of(4, false) }, wrapping(&window, .named("p")));
@@ -186,7 +190,7 @@ test "line-clamp shows that many rows" {
 }
 
 /// How many glyphs the paragraph of `words`, 80 wide in a block styled
-/// by `sheet`, draws, and where the last one starts across.
+/// by `sheet`, draws, and where the last one of its last line starts across.
 fn lastGlyph(words: []const u8, comptime sheet: []const u8) !struct { usize, f32 } {
     var window: TestWindow = try .init(testing.allocator, testing.io, Prose, .{ .words = words }, .{ .sheet = block ++ ".p { width: 80px }\n" ++ sheet });
     defer window.deinit();
@@ -194,13 +198,13 @@ fn lastGlyph(words: []const u8, comptime sheet: []const u8) !struct { usize, f32
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     var count: usize = 0;
-    var x: f32 = 0;
+    var last: geometry.Rect = .{ .y = -1 };
     for (records) |record| {
         if (record.kind != .glyph) continue;
         count += 1;
-        x = record.rect.x;
+        if (record.rect.y > last.y or (record.rect.y == last.y and record.rect.x > last.x)) last = record.rect;
     }
-    return .{ count, x };
+    return .{ count, last.x };
 }
 
 test "line-clamp's ellipsis ends the last row shown at its last soft wrap opportunity that leaves room, and overflow-wrap adds none (css-overflow-4 4.2)" {
@@ -388,12 +392,71 @@ test "text-overflow hides the glyphs at the end edge of a line in two directions
     const nowrap = ".p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; ";
     // The line reads "ab", bet, alef, "cd", 64 wide. In 40 its last 32
     // give way to the ellipsis, and alef is among them.
-    try testing.expectEqual(Mixed.Lefts{ .bet = 24, .others = .{ 0, 8, 32, -1, -1, -1 } }, try Mixed.Lefts.of(nowrap ++ "width: 40px }"));
+    try testing.expectEqual(Mixed.Lefts{ .bet = 24, .others = .{ 32, 0, 8, -1, -1, -1 } }, try Mixed.Lefts.of(nowrap ++ "width: 40px }"));
     // Right to left it reads "cd", bet, alef, "ab", and ends at its left,
     // where the ellipsis stands.
-    try testing.expectEqual(Mixed.Lefts{ .alef = 8, .others = .{ 24, 32, 0, -1, -1, -1 } }, try Mixed.Lefts.of(nowrap ++ "width: 40px; direction: rtl }"));
+    try testing.expectEqual(Mixed.Lefts{ .alef = 8, .others = .{ 0, 24, 32, -1, -1, -1 } }, try Mixed.Lefts.of(nowrap ++ "width: 40px; direction: rtl }"));
     // The first glyph of a line stays where no room is left for it.
-    try testing.expectEqual(Mixed.Lefts{ .others = .{ 0, 8, -1, -1, -1, -1 } }, try Mixed.Lefts.of(nowrap ++ "width: 4px }"));
+    try testing.expectEqual(Mixed.Lefts{ .others = .{ 8, 0, -1, -1, -1, -1 } }, try Mixed.Lefts.of(nowrap ++ "width: 4px }"));
+}
+
+/// A paragraph that can be hovered, of a letter, a run of its own class and an
+/// atomic inline.
+const Cut = struct {
+    pub const Props = struct { before: []const u8 = "a", words: []const u8 = "bbbbbbbb" };
+
+    pub fn render(_: *Cut, ui: *Ui, props: Props) !void {
+        const p = ui.openParagraph(.{ .classes = classes(&.{"p"}), .id = .named("p"), .clickable = true }, .{});
+        defer ui.closeParagraph(p);
+        ui.write(props.before, .{});
+        if (props.words.len != 0) {
+            const run = ui.open(.{ .classes = classes(&.{"run"}) });
+            defer ui.close(run);
+            ui.write(props.words, .{});
+        }
+        const atomic = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 80 } });
+        defer ui.close(atomic);
+        ui.write("cc", .{});
+    }
+
+    /// The glyphs of `window`, each where it starts across and its red.
+    fn glyphs(window: anytype, buffer: *[8][2]f32) ![]const [2]f32 {
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var count: usize = 0;
+        for (records) |record| {
+            if (record.kind != .glyph or record.rect.w == 0) continue;
+            buffer[count] = .{ record.rect.x, @floatFromInt(record.color.r) };
+            count += 1;
+        }
+        return buffer[0..count];
+    }
+};
+
+test "the ellipsis has the look of its block, whatever run or atomic inline it cuts (css-overflow-4 4.1)" {
+    const sheet = block ++ ".p { width: 40px; white-space: pre; overflow: hidden; text-overflow: ellipsis; color: #010000 } .run { color: #020000 } ";
+    var buffer: [8][2]f32 = undefined;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Cut, .{}, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet ++ ".p:hover { color: #030000 }" });
+    try testing.expectEqualSlices([2]f32, &.{ .{ 32, 1 }, .{ 0, 1 }, .{ 8, 2 }, .{ 16, 2 }, .{ 24, 2 } }, try Cut.glyphs(&driver.window, &buffer));
+    try driver.moveTo(.{ .x = 4, .y = 4 });
+    try harness.advance(.zero);
+    try testing.expectEqualSlices([2]f32, &.{ .{ 32, 3 }, .{ 0, 3 }, .{ 8, 2 }, .{ 16, 2 }, .{ 24, 2 } }, try Cut.glyphs(&driver.window, &buffer));
+
+    // The white space before what gives way stays, and a line of nothing else
+    // still ends in the ellipsis. An atomic inline that gives way is not shown.
+    inline for (.{
+        .{ Cut.Props{ .before = "aaaa " }, &[_][2]f32{ .{ 32, 1 }, .{ 0, 1 }, .{ 8, 1 }, .{ 16, 1 }, .{ 24, 1 } } },
+        .{ Cut.Props{ .before = "aaa " }, &[_][2]f32{ .{ 32, 1 }, .{ 0, 1 }, .{ 8, 1 }, .{ 16, 1 } } },
+        .{ Cut.Props{ .before = "    " }, &[_][2]f32{.{ 32, 1 }} },
+        .{ Cut.Props{ .words = "" }, &[_][2]f32{ .{ 8, 1 }, .{ 0, 1 } } },
+    }) |case| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Cut, case[0], .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqualSlices([2]f32, case[1], try Cut.glyphs(&window, &buffer));
+    }
 }
 
 test "a text whose sheet stops wrapping it goes back to what it declared" {

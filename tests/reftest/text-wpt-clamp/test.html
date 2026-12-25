@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  .block { display: block }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.column { padding: 8px; gap: 8px; font-family: Inter; font-size: 15px }
+.block { width: 260px; line-height: 20px; background: #dcfce7; border-left: 4px solid #15803d; padding: 2px 6px }
+.words { line-height: 20px }
+.two { line-clamp: 2 }
+.string { line-clamp: 2 " (more)" }
+.none { line-clamp: 2 no-ellipsis }
+.auto { line-clamp: auto; max-height: 64px }
+.margin { margin-bottom: 8px }
+</style>
+<div class="column">
+<div class="block two"><p class="words">Words that go on for longer than the two lines which their block shows of them, and then on again past the clamp.</p></div>
+<div class="block string"><p class="words">Words that go on for longer than the two lines which their block shows of them, and then on again past the clamp.</p></div>
+<div class="block none"><p class="words">Words that go on for longer than the two lines which their block shows of them, and then on again past the clamp.</p></div>
+<div class="block auto"><p class="words margin">A first block of one line.</p><p class="words margin">Words that go on for longer than the two lines which their block shows of them, and then on again past the clamp.</p></div>
+<div class="block two"><p class="words margin">A first block of one line.</p><p class="words margin">Words that go on for longer than the two lines which their block shows of them, and then on again past the clamp.</p></div>
+</div>
