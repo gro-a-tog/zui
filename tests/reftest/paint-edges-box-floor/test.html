@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A border box whose size is less than its borders and padding is as large as
+   they are (css-sizing-3 3.3): a length, a share, a maximum and a basis, of a
+   block, a flex item, a float, a grid item and a box out of flow. */
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; padding: 16px; gap: 16px; width: 400px; height: 300px; background: #ffffff }
+.cell { display: block; position: relative; width: 80px; height: 76px; background: #e2e8f0 }
+.one { display: block; box-sizing: border-box; width: 10px; height: 10px; padding: 6px 9px; border: 8px solid #2563eb; background: #f59e0b }
+.two { display: block; box-sizing: border-box; width: 24px; height: 12px; padding: 4px; background: #16a34a }
+.share .one { width: 10%; height: 10% }
+.most .one { width: 60px; height: 60px; max-width: 12px; max-height: 12px }
+.row { display: flex; flex-direction: row }
+.across { display: flex; flex-direction: row; align-items: center }
+.across .one { width: 5%; height: 5%; flex-shrink: 0 }
+.basis { display: flex; flex-direction: row }
+.basis .one, .basis .two { flex: 1 1 0px; min-width: 0; width: auto }
+.portion { display: flex; flex-direction: row }
+.portion .one, .portion .two { flex: 1; min-width: 0; width: auto }
+.down { display: flex; flex-direction: column }
+.down .one, .down .two { flex: 1 1 0px; min-height: 0; height: auto }
+.floats .one, .floats .two { float: left }
+.grid { display: grid; grid-template-columns: 20px 40px; justify-items: start; align-items: start }
+.cross { display: flex; flex-direction: row }
+.cross .one, .cross .two { height: auto; max-height: 5px }
+.out .one { position: absolute; left: 20px; top: 12px }
+.out .two { position: absolute; right: 4px; bottom: 4px; width: 5%; height: 5% }
+</style>
+<div class="page">
+  <div class="cell block"><div class="one"></div><div class="two"></div></div>
+  <div class="cell share"><div class="one"></div><div class="two"></div></div>
+  <div class="cell most"><div class="one"></div><div class="two"></div></div>
+  <div class="cell row"><div class="one"></div><div class="two"></div></div>
+  <div class="cell across"><div class="one"></div><div class="two"></div></div>
+  <div class="cell basis"><div class="one"></div><div class="two"></div></div>
+  <div class="cell portion"><div class="one"></div><div class="two"></div></div>
+  <div class="cell down"><div class="one"></div><div class="two"></div></div>
+  <div class="cell floats"><div class="one"></div><div class="two"></div></div>
+  <div class="cell grid"><div class="one"></div><div class="two"></div></div>
+  <div class="cell cross"><div class="one"></div><div class="two"></div></div>
+  <div class="cell out"><div class="one"></div><div class="two"></div></div>
+</div>

@@ -1820,14 +1820,15 @@ fn isPlainLeaf(tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice,
 }
 
 /// The size of a leaf with no content along one axis, from the sizing and
-/// the space that `along` gives: its padding where it fits its content, and
-/// the whole space where it grows.
+/// the space that `along` gives: its padding where it fits its content, the
+/// whole space where it grows, and a length or a share that is no less than
+/// its padding.
 fn leafExtent(sizing: style.Sizing, space: f32, padding: f32) f32 {
     return switch (sizing) {
         .fit => |fit| @max(@min(padding, fit.max), fit.min),
         .grow => @max(space, 0),
-        .fixed => |length| @max(length, 0),
-        .percent => |fraction| @max(fraction * space, 0),
+        .fixed => |length| layout.atLeast(length, padding),
+        .percent => |fraction| layout.atLeast(fraction * space, padding),
         .min_content, .max_content, .fit_content => padding,
     };
 }
