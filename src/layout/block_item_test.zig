@@ -208,6 +208,144 @@ test "a warm frame of a block inside an inline box allocates nothing" {
     try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
 }
 
+/// A paragraph that starts and ends with a block, between two blocks.
+fn declareEnds(comptime outer: style.Box) fn (ui: *Ui) void {
+    return struct {
+        fn declare(ui: *Ui) void {
+            ui.close(ui.open(block(5, .{ .margin = .{ .bottom = .{ .fixed = 6 } } })));
+            {
+                const p = ui.openParagraph(outer, .{});
+                defer ui.closeParagraph(p);
+                ui.close(ui.open(block(10, .{ .margin = .{ .top = .{ .fixed = 20 }, .bottom = .{ .fixed = 7 } } })));
+                ui.write("aa", .{});
+                ui.close(ui.open(block(10, .{ .margin = .{ .bottom = .{ .fixed = 30 } } })));
+            }
+            ui.close(ui.open(block(5, .{ .margin = .{ .top = .{ .fixed = 9 } } })));
+        }
+    }.declare;
+}
+
+test "the margins of the first and the last block of a paragraph collapse with its own (CSS 2.2 8.3.1)" {
+    try expectRects(declareEnds(.{ .display = .block }), &.{
+        .{ .w = 100, .h = 5 },
+        .{ .y = 5 + 20, .w = 100, .h = 10 + 7 + 16 + 10 },
+        null,
+        .{ .y = 25, .w = 100, .h = 10 },
+        .{ .y = 25 + 17, .w = 16, .h = 16 },
+        .{ .y = 25 + 33, .w = 100, .h = 10 },
+        .{ .y = 68 + 30, .w = 100, .h = 5 },
+    });
+    // A padding, a formatting context and a height each keep them inside.
+    try expectRects(declareEnds(.{ .display = .block, .padding = .{ .top = 1 } }), &.{
+        .{ .w = 100, .h = 5 },
+        .{ .y = 5 + 6, .w = 100, .h = 1 + 20 + 43 },
+        null,
+        .{ .y = 32, .w = 100, .h = 10 },
+        .{ .y = 32 + 17, .w = 16, .h = 16 },
+        .{ .y = 32 + 33, .w = 100, .h = 10 },
+        .{ .y = 75 + 30, .w = 100, .h = 5 },
+    });
+    try expectRects(declareEnds(.{ .display = .flow_root }), &.{
+        .{ .w = 100, .h = 5 },
+        .{ .y = 5 + 6, .w = 100, .h = 20 + 43 + 30 },
+        null,
+        .{ .y = 31, .w = 100, .h = 10 },
+        .{ .y = 31 + 17, .w = 16, .h = 16 },
+        .{ .y = 31 + 33, .w = 100, .h = 10 },
+        .{ .y = 104 + 9, .w = 100, .h = 5 },
+    });
+    try expectRects(declareEnds(.{ .display = .block, .height = .{ .fixed = 40 } }), &.{
+        .{ .w = 100, .h = 5 },
+        .{ .y = 5 + 20, .w = 100, .h = 40 },
+        null,
+        .{ .y = 25, .w = 100, .h = 10 },
+        .{ .y = 25 + 17, .w = 16, .h = 16 },
+        .{ .y = 25 + 33, .w = 100, .h = 10 },
+        .{ .y = 65 + 9, .w = 100, .h = 5 },
+    });
+}
+
+/// Boxes with no height, alone in a paragraph or around a box with one.
+fn declareThrough(ui: *Ui) void {
+    const empty: style.Box = .{ .display = .block, .margin = .{ .top = .{ .fixed = 10 }, .bottom = .{ .fixed = 20 } } };
+    ui.close(ui.open(block(5, .{ .margin = .{ .bottom = .{ .fixed = 6 } } })));
+    {
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(empty));
+        ui.close(ui.open(empty));
+    }
+    ui.close(ui.open(block(5, .{ .margin = .{ .top = .{ .fixed = -4 }, .bottom = .{ .fixed = 3 } } })));
+    const p = ui.openParagraph(.{ .display = .block }, .{});
+    defer ui.closeParagraph(p);
+    ui.close(ui.open(empty));
+    ui.close(ui.open(block(10, .{ .margin = .{ .top = .{ .fixed = -5 } } })));
+    ui.close(ui.open(empty));
+    ui.write("aa", .{});
+}
+
+test "margins collapse through the empty blocks of a paragraph, and through one that holds nothing else (CSS 2.2 8.3.1)" {
+    try expectRects(declareThrough, &.{
+        .{ .w = 100, .h = 5 },
+        .{ .y = 5 + 20, .w = 100 },
+        null,
+        .{ .y = 25, .w = 100 },
+        .{ .y = 25, .w = 100 },
+        .{ .y = 5 + 20 - 4, .w = 100, .h = 5 },
+        .{ .y = 26 + 20 - 5, .w = 100, .h = 10 + 20 + 16 },
+        null,
+        .{ .y = 41, .w = 100 },
+        .{ .y = 41, .w = 100, .h = 10 },
+        .{ .y = 51 + 10, .w = 100 },
+        .{ .y = 51 + 20, .w = 16, .h = 16 },
+    });
+}
+
+/// `declareEnds` beside a float, whose formatting context layout walks.
+fn declareEndsAfterFloat(ui: *Ui) void {
+    ui.close(ui.open(.{ .display = .block, .float = .right, .width = .{ .fixed = 20 }, .height = .{ .fixed = 4 } }));
+    declareEnds(.{ .display = .block })(ui);
+}
+
+test "the margins of a paragraph's blocks collapse with its own in a context with a float (CSS 2.2 8.3.1)" {
+    try expectRects(declareEndsAfterFloat, &.{
+        .{ .x = 80, .w = 20, .h = 4 },
+        .{ .w = 100, .h = 5 },
+        .{ .y = 25, .w = 100, .h = 43 },
+        null,
+        .{ .y = 25, .w = 100, .h = 10 },
+        .{ .y = 42, .w = 16, .h = 16 },
+        .{ .y = 58, .w = 100, .h = 10 },
+        .{ .y = 98, .w = 100, .h = 5 },
+    });
+}
+
+/// An empty block that clears a float and one with a height, each before text.
+fn declareCleared(ui: *Ui) void {
+    for ([_]f32{ 0, 5 }) |height| {
+        const p = ui.openParagraph(.{ .display = .block, .clear = .left }, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 20 }, .height = .{ .fixed = 50 } }));
+        ui.close(ui.open(block(height, .{ .clear = .left, .margin = .{ .top = .{ .fixed = 30 } } })));
+        ui.write("aa", .{});
+    }
+}
+
+test "a block that clears a float in its paragraph keeps its margin from the paragraph's (CSS 2.2 8.3.1, 9.5.2)" {
+    try expectRects(declareCleared, &.{
+        .{ .w = 100, .h = 50 + 16 },
+        null,
+        .{ .w = 20, .h = 50 },
+        .{ .y = 50, .w = 100 },
+        .{ .y = 50, .w = 16, .h = 16 },
+        .{ .y = 66, .w = 100, .h = 50 + 5 + 16 },
+        null,
+        .{ .y = 66, .w = 20, .h = 50 },
+        .{ .y = 66 + 50, .w = 100, .h = 5 },
+        .{ .y = 66 + 55, .w = 16, .h = 16 },
+    });
+}
+
 fn declareIndented(ui: *Ui) void {
     ui.styleText(.{ .size = 16, .spacing = &.{ .text_indent = .{ .length = .pixels(8) } } });
     const p = ui.openParagraph(.{}, .{});

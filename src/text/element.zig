@@ -1185,7 +1185,7 @@ fn shapeParagraph(
 }
 
 /// Whether each atomic inline of paragraph `p` has its baseline, and each
-/// block-level box its margins, as the paragraph was built with them. What moves
+/// block-level box its place, as the paragraph was built with them. What moves
 /// inside one may leave its size as it was, which is all that layout compares.
 /// Out of line, as few paragraphs hold one.
 noinline fn keepsBaselines(
@@ -1209,7 +1209,7 @@ noinline fn keepsBaselines(
         const ascent = try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, first + unit.element, scale) orelse unit.height;
         if (ascent != unit.ascent) return false;
     }
-    return block_item.keepsMargins(kept, scale);
+    return block_item.keepsPlaces(kept, scale);
 }
 
 /// Hands `sink` everything that building the content of paragraph `p` reads,

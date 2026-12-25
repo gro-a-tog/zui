@@ -407,7 +407,11 @@ pub const RareLayout = struct {
         /// Written by layout: whether the element is a paragraph with a float
         /// among its runs.
         holds_float: bool = false,
-        _: u6 = 0,
+        /// Written by layout: whether a `margin-trim` around the paragraph cuts
+        /// the margins at its start and at its end that collapse with its own.
+        trims_lines_start: bool = false,
+        trims_lines_end: bool = false,
+        _: u4 = 0,
     };
 
     /// The aspect ratio of an element that has none and a `calc-size()`
@@ -2918,12 +2922,15 @@ pub fn hasRightToLeft(tape: *const Tape) bool {
 pub const Sources = union(enum) {
     /// Element `i` from the `i`th after this one.
     first: u32,
+    /// Element 0 from `root`, and element `i` from the `i`th after `first`.
+    boxed: struct { root: u32, first: u32 },
     /// Element `i` from element `nodes[i]`.
     nodes: []const u32,
 
     fn of(sources: Sources, i: usize) u32 {
         return switch (sources) {
             .first => |first| first + @as(u32, @intCast(i)),
+            .boxed => |boxed| if (i == 0) boxed.root else boxed.first + @as(u32, @intCast(i)),
             .nodes => |nodes| nodes[i],
         };
     }

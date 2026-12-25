@@ -900,8 +900,9 @@ pub const Lines = struct {
     /// The bases of the paragraph with their annotations, and what the last two
     /// lines that `ruby.makeRoom` grew have below them.
     rubies: std.ArrayList(ruby.Column) = .empty,
-    /// The block-level boxes among the runs, in order.
+    /// The block-level boxes among the runs, in order, and their margins.
     blocks: std.ArrayList(block_item.Item) = .empty,
+    block_flow: block_item.Flow = .{},
     ruby_below: [2]ruby.Below = @splat(.{}),
     /// How many lines the paragraph had before a clamp cut them, which the
     /// texts after it inside a clamped block count against the clamp.
@@ -1012,7 +1013,10 @@ pub const Lines = struct {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
         if (lines.rubies.items.len != 0) ruby.growLast(lines, content.boxes);
-        if (lines.blocks.items.len != 0) block_item.coverBoxes(lines, content);
+        if (lines.blocks.items.len != 0) {
+            block_item.finish(lines);
+            block_item.coverBoxes(lines, content);
+        }
         // A line clamp can leave a paragraph no line.
         if (lines.first_boxes.items.len != 0 and lines.lines.items.len != 0) lines.fitFirst(content.boxes);
         if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
@@ -3878,8 +3882,10 @@ pub const Kept = struct {
     /// box, the size of its margin box. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(PartSize) = .empty,
-    /// The floats that each block-level box among the runs was laid out around.
+    /// The floats that each block-level box among the runs was laid out around,
+    /// and by the box's offset less one, where it stands in its part.
     beside: block_item.Beside = .{},
+    block_places: std.ArrayList(block_item.Place) = .empty,
     /// For each element inside the paragraph, by its offset less one: how far
     /// the lines put a float or an atomic inline from the device pixel it
     /// stands on. Zero elsewhere.
@@ -4100,6 +4106,7 @@ pub const Kept = struct {
         kept.float_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
         kept.beside.deinit(gpa);
+        kept.block_places.deinit(gpa);
         kept.shifts.deinit(gpa);
         kept.records.deinit(gpa);
         kept.unit_records.deinit(gpa);

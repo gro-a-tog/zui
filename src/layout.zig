@@ -3151,9 +3151,14 @@ fn Pass(
                 const shared = columns.rect[c].h;
                 const padding = columns.layout[c].padding;
                 var frame: css_flow.Frame = undefined;
-                walk.begin(&frame, columns.marginOn(flexbox, .top, width, 0), clearance, padding.top, is_text);
+                // The margins of a paragraph's first block may be its own.
+                const inside: block.Margins = if (is_text) pass.scratch.block.entries.items[c].margins else .{};
+                const is_open = inside.is_through or !std.meta.eql(inside.top, .empty);
+                walk.begin(&frame, columns.marginOn(flexbox, .top, width, 0), clearance, padding.top, is_text and !is_open);
+                if (is_open) walk.beginLines(inside);
                 if (!walk.isOpen()) try pass.settleWaiting(walk, floats);
                 if (is_text) try pass.walkText(c, walk, floats) else try pass.walkBlocks(c, walk, floats);
+                if (is_text) walk.margins.join(pass.scratch.block.entries.items[c].margins.bottom);
                 const content = walk.content(padding.bottom);
                 columns.rect[c].h = if (is_share) shared else pass.flowExtent(c, content);
                 if (held) |inner| pass.holdHeight(c, inner);
@@ -3218,10 +3223,10 @@ fn Pass(
         /// Lays out the lines of text `c`, the innermost box of `walk`,
         /// around the floats beside them.
         fn walkText(pass: *const Self, c: usize, walk: *css_flow.Walk, floats: *css_float.Scratch) Error!void {
-            const top = walk.edge;
+            const top = if (walk.isOpen()) walk.probe() else walk.edge;
             const lines = try pass.linesAround(c, top, floats);
             if (floats.is_heard) {
-                walk.edge = top + lines;
+                if (!walk.isOpen()) walk.edge = top + lines;
                 return pass.joinOwnFloats(c, top, floats);
             }
             const above = walk.frame.above;
@@ -6645,7 +6650,7 @@ fn sizeFloats(
         counted.* += 1;
         if (record.display == .ruby_text) paragraphs.noteRuby();
         const has_extremes = !is_float and kept.is_least_asked;
-        const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, n, kept, scale, context, leafSize) else null;
+        const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, n, at, kept, scale, context, leafSize) else null;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
         const extent = kept.float_extents.items[offset - 1];
         if (has_extremes) try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(extent.w));
@@ -6796,11 +6801,11 @@ fn sizeFloat(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
-    kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, kept, kept.beside.of(n - paragraph), kept.part_limit, scale, context, leafSize);
+    kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, paragraph, kept, kept.beside.of(n - paragraph), kept.part_limit, scale, context, leafSize);
     const is_block = paragraphs.has_blocks and block_item.isInPart(tape, n);
     for (paragraphs.float_part.nodes.items(.rect)[@intFromBool(is_block)..], n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
     // The root of its part stands at the corner of its margin box.
-    if (is_block) return;
+    if (is_block) return block_item.keepPlace(kept, paragraphs.gpa, n - paragraph, &paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
     // `Kept.placePart` rounds the box's edge once, from where it stands.
     kept.float_rects.items[n - paragraph - 1].x = leadingMargin(&paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
 }
@@ -6814,6 +6819,7 @@ noinline fn extremesOf(
     paragraphs: *inline_layout.Scratch,
     tape: *Tape,
     n: u32,
+    paragraph: u32,
     kept: *const inline_layout.Kept,
     scale: f32,
     context: anytype,
@@ -6827,22 +6833,22 @@ noinline fn extremesOf(
             const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return null;
             const record = &tape.rare_layouts.items[found];
             if (record.margin.left != .percent and record.margin.right != .percent and !record.has_padding_share) return null;
-            return .initFill((try sizePartIn(Error, paragraphs, tape, n, kept, &.{}, unbounded, scale, context, leafSize)).w);
+            return .initFill((try sizePartIn(Error, paragraphs, tape, n, paragraph, kept, &.{}, unbounded, scale, context, leafSize)).w);
         },
         else => return null,
     };
     var extremes: inline_layout.Extremes = .initUndefined();
     for (std.enums.values(Extreme)) |extreme| {
-        const size = try sizePartIn(Error, paragraphs, tape, n, kept, &.{}, extreme.room() orelse unbounded, scale, context, leafSize);
+        const size = try sizePartIn(Error, paragraphs, tape, n, paragraph, kept, &.{}, extreme.room() orelse unbounded, scale, context, leafSize);
         extremes.set(extreme, size.w);
     }
     return extremes;
 }
 
 /// Fills in `Kept.atomic_extremes` of each paragraph asked for its least width
-/// that does not have them, and returns whether one of its atomic inlines goes
-/// narrower or wider than it was sized. The parts share the layout scratch of
-/// the tape, so the copy lays out again after that.
+/// that does not have them, and returns whether it sized any atomic inline. The
+/// parts share the layout scratch of the tape, so the copy lays out again after
+/// that.
 fn findExtremes(
     comptime Error: type,
     paragraphs: *inline_layout.Scratch,
@@ -6851,7 +6857,7 @@ fn findExtremes(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!bool {
-    var has_changed = false;
+    var is_sized = false;
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
         if (!kept.lacksExtremes()) continue;
@@ -6859,14 +6865,14 @@ fn findExtremes(
         for (kept.atomics.items) |offset| {
             const n = found.node + offset;
             const own = kept.sizes.items[offset - 1].w;
-            const extremes = try extremesOf(Error, paragraphs, tape, n, kept, scale, context, leafSize);
+            const extremes = try extremesOf(Error, paragraphs, tape, n, found.node, kept, scale, context, leafSize);
             try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(own));
-            const both = extremes orelse continue;
+            if (extremes == null) continue;
             try sizeFloat(Error, paragraphs, tape, n, found.node, kept, scale, context, leafSize);
-            if (both.get(.least) != own or both.get(.largest) != own) has_changed = true;
+            is_sized = true;
         }
     }
-    return has_changed;
+    return is_sized;
 }
 
 /// Lays out float or atomic inline `n` of a paragraph as a part of its own, in
@@ -6881,6 +6887,7 @@ fn sizePartIn(
     paragraphs: *inline_layout.Scratch,
     tape: *Tape,
     n: u32,
+    paragraph: u32,
     kept: *const inline_layout.Kept,
     floats: []const css_float.Area,
     limit: f32,
@@ -6941,7 +6948,7 @@ fn sizePartIn(
         record.node -= base;
         try part.grids.append(gpa, record);
     }
-    try part.copyDirections(gpa, tape, .{ .first = base });
+    try part.copyDirections(gpa, tape, if (is_block) .{ .boxed = .{ .root = paragraph, .first = base } } else .{ .first = base });
     const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
     const leaf: Leaf = floatLeaf(Error, context, leafSize, base);
     if (std.math.isFinite(kept.part_height)) holdPart(part, n - base, tape.layout_scratch.?, kept.part_height);
@@ -7321,9 +7328,12 @@ fn ParagraphLeaf(
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
             const kept = &leaf.scratch.paragraphs.?.kept.items[leaf.payloads[@backingInt(node)]];
             const columns = leaf.scratch.columns;
+            const has_blocks = leaf.scratch.paragraphs.?.has_blocks;
+            if (has_blocks) block_item.noteJoins(kept, leaf.copy, leaf.scratch, @backingInt(node));
             var held = try leafSize(leaf.context, @fromBackingInt(at + 1), if (columns) |cut| columnWidth(cut, kept, leaf.keys[at], width) else width);
             if (leaf.has_parts and (width orelse 0) == 0) held.w = extremeWidth(kept, held.w, if (width == null) .largest else .least);
             if (held.h == 0 and kept.shaped.is_phantom) phantom.markThrough(leaf.copy, &leaf.scratch.block, @backingInt(node));
+            if (has_blocks and kept.lines.blocks.items.len != 0) block_item.shareMargins(kept, leaf.copy, &leaf.scratch.block, @backingInt(node), held.h);
             return if (columns) |cut| cut.paragraphSize(leaf.keys[at], width, held) else held;
         }
 
