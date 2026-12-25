@@ -1133,8 +1133,11 @@ fn shapeParagraph(
         var same: Compare = .{ .noted = kept.inputs.items };
         // In line, as LLVM took it before `measureParagraph` asked for a
         // clamp, after which it left it out of line.
-        @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, limit, &same });
-        if (same.isSame() and (kept.atomics.items.len == 0 or try keepsBaselines(system, gpa, tape, paragraphs, p, scale))) return;
+        if (@call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, limit, &same })) {
+            if (same.isAtEnd() and (kept.atomics.items.len == 0 or try keepsBaselines(system, gpa, tape, paragraphs, p, scale))) return;
+        } else |err| switch (err) {
+            error.InputChanged => {},
+        }
     }
     kept.is_shaped = false;
     kept.limit = std.math.nan(f32);
@@ -1144,8 +1147,7 @@ fn shapeParagraph(
     try @call(.never_inline, buildParagraph, .{ system, gpa, tape, paragraphs, p, scale, limit });
     kept.inputs.clearRetainingCapacity();
     var note: Note = .{ .gpa = paragraphs.gpa, .inputs = &kept.inputs };
-    @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, limit, &note });
-    try note.check();
+    try @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, limit, &note });
     kept.contents +%= 1;
     kept.is_shaped = true;
 }
@@ -1180,9 +1182,10 @@ noinline fn keepsBaselines(
 /// as bytes: the scale, and for each element inside it its kind, place in the
 /// tree, and what shaping and line layout read. Colors are left out, since
 /// they change no glyph. A sink declares `update`, as `std.hash.Wyhash` does,
-/// so the same walk notes the inputs once and compares them every render
-/// after, which cost a sixth of hashing every byte.
-fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32, limit: f32, sink: anytype) void {
+/// and the `Error` with which it ends the walk, so the same walk notes the
+/// inputs once and compares them every render after, which cost a sixth of
+/// hashing every byte.
+fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32, limit: f32, sink: anytype) @TypeOf(sink.*).Error!void {
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
     const nodes = tape.nodes.slice();
@@ -1195,44 +1198,44 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     // the anchor does.
     if (declaresDirection(tape)) {
         for (declared.node + 1..ends[declared.node]) |n| {
-            if (kinds[n] == .text) sinkValue(sink, @as(u8, @bitCast(tape.texts.items[payloads[n]].bidi)));
+            if (kinds[n] == .text) try sinkValue(sink, @as(u8, @bitCast(tape.texts.items[payloads[n]].bidi)));
         }
     }
-    if (paragraphs.is_trimming) sinkValue(sink, paragraphs.placeOf(declared.node));
-    sinkValue(sink, scale);
-    sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
+    if (paragraphs.is_trimming) try sinkValue(sink, paragraphs.placeOf(declared.node));
+    try sinkValue(sink, scale);
+    try sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
     for (declared.node + 1..ends[declared.node]) |n| {
         const kind = @backingInt(kinds[n]);
         const place: [2]u32 = .{ ends[n] - @as(u32, @intCast(n)), paragraphs.placeOf(@intCast(n)) };
         // A text, which most elements are, is one value of at most 32 bytes,
         // the longest that `std.mem.eql` compares in line.
-        if (kinds[n] != .text) sinkValue(sink, place ++ [_]u32{kind});
+        if (kinds[n] != .text) try sinkValue(sink, place ++ [_]u32{kind});
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
-                sinkValue(sink, place ++ [_]u32{
+                try sinkValue(sink, place ++ [_]u32{
                     @bitCast([_]u8{ kind, @backingInt(run.font.weight), @intFromBool(run.font.italic), 0 }),
                     @backingInt(run.font.family),
                     @bitCast(run.size),
                     @bitCast(run.line_height),
                     run.len,
                 });
-                sink.update(tape.textBytes(run));
+                try sink.update(tape.textBytes(run));
             },
             .box => {
                 const edges = inlineEdges(tape, @intCast(n), layouts[n].padding, scale, limit);
-                sinkValue(sink, [6]f32{ edges.padding.top, edges.padding.right, edges.padding.bottom, edges.padding.left, edges.margin[0], edges.margin[1] });
+                try sinkValue(sink, [6]f32{ edges.padding.top, edges.padding.right, edges.padding.bottom, edges.padding.left, edges.margin[0], edges.margin[1] });
             },
-            .icon => sinkValue(sink, iconSize(layouts[n])),
+            .icon => try sinkValue(sink, iconSize(layouts[n])),
             .slot => {
                 const offset = n - declared.node - 1;
                 const size: geometry.Size = if (offset < kept.sizes.items.len) kept.sizes.items[offset] else .{};
-                sinkValue(sink, size);
+                try sinkValue(sink, size);
             },
         }
     }
-    if (tape.spacings != null) visitSpacings(tape, declared, sink);
-    if (paragraphs.firsts.items.len != 0) typographic.visitInputs(paragraphs, p, sink);
+    if (tape.spacings != null) try visitSpacings(tape, declared, sink);
+    if (paragraphs.firsts.items.len != 0) try typographic.visitInputs(paragraphs, p, sink);
 }
 
 /// Hands `sink` the spacing of each run of the paragraph `declared`, as the
@@ -1240,57 +1243,48 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
 /// every run, it cost a paragraph that did not change about ten instructions a
 /// run. A table made after the paragraph was noted makes it build once more.
 /// Out of line, as few windows set a spacing.
-noinline fn visitSpacings(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) void {
+noinline fn visitSpacings(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) @TypeOf(sink.*).Error!void {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const payloads = nodes.items(.payload);
     for (declared.node + 1..nodes.items(.end)[declared.node]) |n| {
-        if (kinds[n] == .text) sinkValue(sink, tape.texts.items[payloads[n]].spacing);
+        if (kinds[n] == .text) try sinkValue(sink, tape.texts.items[payloads[n]].spacing);
     }
 }
 
-fn sinkValue(sink: anytype, value: anytype) void {
-    sink.update(std.mem.asBytes(&value));
+fn sinkValue(sink: anytype, value: anytype) @TypeOf(sink.*).Error!void {
+    return sink.update(std.mem.asBytes(&value));
 }
 
-/// A sink of `visitInputs` that tells whether the inputs are those noted.
+/// A sink of `visitInputs` that ends the walk at the first input that is not
+/// the one noted.
 const Compare = struct {
     noted: []const u8,
     at: usize = 0,
-    is_different: bool = false,
 
-    pub fn update(compare: *Compare, bytes: []const u8) void {
-        if (compare.is_different) return;
+    pub const Error = error{InputChanged};
+
+    pub fn update(compare: *Compare, bytes: []const u8) Error!void {
         const end = compare.at + bytes.len;
-        if (end > compare.noted.len or !std.mem.eql(u8, compare.noted[compare.at..end], bytes)) {
-            compare.is_different = true;
-            return;
-        }
+        if (end > compare.noted.len or !std.mem.eql(u8, compare.noted[compare.at..end], bytes)) return error.InputChanged;
         compare.at = end;
     }
 
-    fn isSame(compare: *const Compare) bool {
-        return !compare.is_different and compare.at == compare.noted.len;
+    /// Whether the walk met all that is noted.
+    fn isAtEnd(compare: *const Compare) bool {
+        return compare.at == compare.noted.len;
     }
 };
 
-/// A sink of `visitInputs` that notes the inputs, for `Compare` to read. It
-/// keeps the first failure to grow, since `update` returns nothing, as a
-/// `std.Io.Writer` keeps its sink's error for the flush.
+/// A sink of `visitInputs` that notes the inputs, for `Compare` to read.
 const Note = struct {
     gpa: Allocator,
     inputs: *std.ArrayList(u8),
-    failure: ?Allocator.Error = null,
 
-    pub fn update(note: *Note, bytes: []const u8) void {
-        if (note.failure != null) return;
-        note.inputs.appendSlice(note.gpa, bytes) catch |err| {
-            note.failure = err;
-        };
-    }
+    pub const Error = Allocator.Error;
 
-    fn check(note: *const Note) Allocator.Error!void {
-        if (note.failure) |err| return err;
+    pub fn update(note: *Note, bytes: []const u8) Error!void {
+        return note.inputs.appendSlice(note.gpa, bytes);
     }
 };
 

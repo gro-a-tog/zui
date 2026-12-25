@@ -1754,29 +1754,36 @@ fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: s
     const cb = containingBlock(against, scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
     const own = nodes.items(.layout)[n];
-    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
-    const left = resolveLength(record.inset.left, offsets.left, cb.w);
-    const right = resolveLength(record.inset.right, offsets.right, cb.w);
-    const top = resolveLength(record.inset.top, offsets.top, cb.h);
-    const bottom = resolveLength(record.inset.bottom, offsets.bottom, cb.h);
-    const parent = boxParent(tape, n);
+    // With no record of its layout, it has no `calc()` that adds a length to
+    // a percent.
+    const left = resolveLength(record.inset.left, 0, cb.w);
+    const right = resolveLength(record.inset.right, 0, cb.w);
+    const top = resolveLength(record.inset.top, 0, cb.h);
+    const bottom = resolveLength(record.inset.bottom, 0, cb.h);
+    const across_static = left == null and right == null;
+    const down_static = top == null and bottom == null;
+    // A box that its insets place along both axes reads nothing of the box it
+    // stands in, which would cost each such box about forty instructions.
+    const is_static = across_static or down_static;
+    const parent = if (is_static) boxParent(tape, n) else 0;
     // The box of `staticBox`, from the columns that are at hand here.
-    const content = if (against.hasGrid(tape)) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
-    const across = along(own.width, cb.w, left, right, left orelse if (right == null) content.x - cb.x else 0, 0, true);
+    const content: Rect = if (!is_static)
+        .{}
+    else if (against.hasGrid(tape))
+        staticBox(scratch, tape, nodes, n, parent, record.position, cb)
+    else
+        inside(rects[parent], nodes.items(.layout)[parent].padding);
+    const across = along(own.width, cb.w, left, right, if (across_static) content.x - cb.x else left orelse 0, 0, true);
     const down = along(own.height, cb.h, top, bottom, 0, 0, false);
     var w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);
     // Its least width is its padding, which shrinking to fit never goes
     // below (CSS 2.2 section 10.3.7).
     if (own.width == .fit) w = @max(w, @min(own.padding.left + own.padding.right, own.width.fit.max));
     const h = leafExtent(down.sizing, down.space, own.padding.top + own.padding.bottom);
-    const across_static = left == null and right == null;
-    const down_static = top == null and bottom == null;
-    // A box its insets place along both axes reads no static position, and the
-    // call alone costs each such box about forty instructions.
-    const static: Point = if (across_static or down_static)
+    const static: Point = if (is_static)
         lineStatic(scratch, tape, n, .{ .w = w, .h = h }, space) orelse staticPosition(against, scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
-        .{ .x = content.x, .y = content.y };
+        .{};
     const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position));
     const y = cb.y + placeAlong(cb.h, top, bottom, h, 0, 0, static.y - cb.y, false, false);
     const scale = space.scale;
@@ -2045,7 +2052,7 @@ noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, paren
 /// `bottom`. A percent is of the parent's content box, and `auto` down where
 /// the parent's height comes from its content (CSS 2.2 §9.3.2). An outer
 /// element moves first, so an inner one moves from where the outer one took
-/// aligned in it.
+/// it.
 fn moveRelative(scratch: *Scratch, tape: *Tape, begin: u32, end: u32, space: layout.Space) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
