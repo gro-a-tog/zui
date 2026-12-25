@@ -2168,7 +2168,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
             if (writes_scrollbars) try scrollbar.noteStyled(core, row, node, computed.rare(.scrollbars).scrollbar_color);
             if (writes_scrolling) try scroll.noteStyled(core, row, node, if (computed.hasRare(.scrolling)) computed.rare(.scrolling) else null);
-            if (names_timelines) try timelines.noteNamed(core, row, node, try styles.motions.timelines.definitionsOf(gpa, &styles.rules, if (is_styled) shared.applicable.items else &.{}, &subject));
+            if (names_timelines) try timelines.noteNamed(core, row, node, try styles.motions.timelines.namesOf(gpa, &styles.rules, if (is_styled) shared.applicable.items else &.{}, &subject));
             // A record the sheet's direction added for this element goes
             // where the next one was to be read.
             next_record += tape.inherited.items.len - directions;
@@ -3185,7 +3185,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     const has_new_shadows = text_shadows.isWriting(&styles.rules) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
     if (styles.rules.sets.contains(.scrollbar_color)) try scrollbar.noteStyled(core, row, node, styled.computed.rare(.scrollbars).scrollbar_color);
     if (styles.rules.features.contains(.scrolling)) try scroll.noteStyled(core, row, node, if (styled.computed.hasRare(.scrolling)) styled.computed.rare(.scrolling) else null);
-    if (styles.rules.features.contains(.timelines)) try timelines.noteNamed(core, row, node, try styles.motions.timelines.definitionsOf(gpa, &styles.rules, applicable, &subject));
+    if (styles.rules.features.contains(.timelines)) try timelines.noteNamed(core, row, node, try styles.motions.timelines.namesOf(gpa, &styles.rules, applicable, &subject));
     // The whole restyle finds them as it left them, so the view is marked
     // here.
     if (has_new_shadows and hasViewInside(core, element)) {

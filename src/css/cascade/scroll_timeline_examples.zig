@@ -509,6 +509,126 @@ test "a name is a timeline of the element itself, of the nearest around it or of
     }
 }
 
+/// Three containers that scroll by 1000 each, the second inside the first:
+/// `target` stands beside the first, and `leaf` beside the second in `inner`,
+/// which has an animation of its own.
+const scoped = block("page", &.{
+    block("first", &.{ target, block("one", &.{ block("inner", &.{ block("leaf", &.{}), block("two", &.{block("tall", &.{})}) }), block("tall", &.{}) }) }),
+    block("second", &.{block("three", &.{block("tall", &.{})})}),
+});
+
+const scoped_sheet =
+    \\.page, .first, .second { display: block } .one, .two, .three { display: block; width: 200px; height: 100px; overflow: scroll; border: none }
+    \\.tall { height: 1100px } .one .tall { height: 900px } .two .tall { height: 1100px } .inner { display: block; height: 200px }
+    \\.target, .leaf, .inner { animation: fade linear; animation-timeline: --t } .leaf { display: block; height: 100px }
+;
+
+/// Opens `scoped` with the containers scrolled by a tenth, two and three.
+fn openScoped(sheet: []const u8) !TestWindow {
+    var buffer: [2048]u8 = undefined;
+    var window = try open(&scoped, try std.mem.print(&buffer, "{s} {s}", .{ scoped_sheet, sheet }));
+    errdefer window.deinit();
+    inline for (.{ "one", "two", "three" }, 1..) |name, i| try scrollTo(&window, .named(name), .{ .y = 100 * i });
+    return window;
+}
+
+test "timeline-scope keeps a name inside an element, for a timeline in it and for an animation in it (§4.2)" {
+    // css/timeline-scope.html and the pages beside it. What `target`, `leaf`
+    // and `inner` show.
+    for ([_]struct { []const u8, [3]?f32 }{
+        .{ ".three { scroll-timeline: --t }", @splat(0.3) },
+        .{ ".first { timeline-scope: --t } .one { scroll-timeline: --t }", @splat(0.1) },
+        .{ ".first { timeline-scope: --t } .three { scroll-timeline: --t }", @splat(null) },
+        .{ ".first { timeline-scope: --u } .three { scroll-timeline: --t }", @splat(0.3) },
+        .{ ".first { timeline-scope: --u, --t } .three { scroll-timeline: --t }", @splat(null) },
+        .{ ".first { timeline-scope: --t; timeline-scope: none } .three { scroll-timeline: --t }", @splat(0.3) },
+        .{ ".first { --s: --t; timeline-scope: var(--s) } .three { scroll-timeline: --t }", @splat(null) },
+        // It does not inherit, and with `inherit` the parent's stands.
+        .{ ".page { timeline-scope: --t } .three { scroll-timeline: --t }", @splat(0.3) },
+        .{ ".page { timeline-scope: --t } .first { timeline-scope: inherit } .three { scroll-timeline: --t }", @splat(null) },
+        // One in the scope of another element, or of its own, is not found.
+        .{ ".one, .three { scroll-timeline: --t } .second { timeline-scope: --t }", @splat(0.1) },
+        .{ ".one, .three { scroll-timeline: --t } .three { timeline-scope: --t }", @splat(0.1) },
+        .{ ".one { scroll-timeline: --t; timeline-scope: --t } .first { timeline-scope: --t }", .{ null, 0.1, 0.1 } },
+        // The last in tree order, and the nearest around before it.
+        .{ ".first { timeline-scope: --t } .two, .three { scroll-timeline: --t }", @splat(0.2) },
+        .{ ".first { timeline-scope: --t } .one, .two, .three { scroll-timeline: --t }", .{ 0.2, 0.1, 0.1 } },
+        // An element is in its own scope.
+        .{ ".inner { timeline-scope: --t } .one, .two { scroll-timeline: --t }", .{ 0.1, 0.2, 0.2 } },
+        .{ ".inner { timeline-scope: --t } .one, .three { scroll-timeline: --t }", .{ 0.3, null, null } },
+        .{ ".first { timeline-scope: all } .three { scroll-timeline: --t }", @splat(null) },
+        .{ ".first, .inner { timeline-scope: all } .one, .two { scroll-timeline: --t }", .{ 0.1, 0.2, 0.2 } },
+        // One with nothing to scroll is found, whatever is around and inside
+        // it (css/timeline-scope-nested-self-declared.html).
+        .{ ".page { timeline-scope: --t } .inner { timeline-scope: --t; scroll-timeline: --t; overflow: auto } .two { view-timeline: --t }", @splat(null) },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var window = try openScoped(case[0]);
+        defer window.deinit();
+        inline for (.{ "target", "leaf", "inner" }, case[1]) |name, expected| {
+            errdefer std.debug.print("{s}: ", .{name});
+            try expectProgress(expected, &window, .named(name));
+        }
+    }
+}
+
+test "a scope that comes and goes moves an animation to another timeline in the same frame" {
+    var window = try openScoped(".one, .three { scroll-timeline: --t } @media (width > 1000px) { .second { timeline-scope: --t } }");
+    defer window.deinit();
+    try expectProgress(0.3, &window, .named("target"));
+    for ([_][2]f32{ .{ 1200, 0.1 }, .{ 900, 0.3 }, .{ 1300, 0.1 } }) |step| {
+        try window.dispatch(.{ .resize = .{ .size = .{ .w = step[0], .h = 600 }, .scale = 1 } });
+        try window.frame();
+        try expectProgress(step[1], &window, .named("target"));
+        try testing.expectEqual(0, window.core.stats.views_rendered);
+    }
+}
+
+/// How far through `fade` the box is that `which` generates for the element
+/// named `id`.
+fn generatedProgress(window: *const TestWindow, id: Tape.Id, which: Tape.Generated) ?f32 {
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const box = Tape.generatedBoxes(tape.nodes.slice(), examples.find(window, id))[@backingInt(which)].?;
+    const opacity = if (tape.decorOf(box)) |at| tape.decors.items[at].opacity else 1;
+    return if (opacity == 1) null else opacity / 0.8;
+}
+
+test "a generated box names a timeline, scopes a name for itself alone, and follows its element's scroll" {
+    for ([_]struct { []const u8, ?f32 }{
+        // css/timeline-scope-on-pseudo.html
+        .{ ".one { scroll-timeline: --t } .one::before { content: ''; timeline-scope: --t }", 0.1 },
+        .{ ".one { scroll-timeline: --t; timeline-scope: --t } .one::before { content: ''; timeline-scope: --u }", null },
+        // css/scroll-timeline-on-pseudo-002.html and
+        // css/view-timeline-pseudo-on-scroller-002.html
+        .{ ".second { timeline-scope: --u } .second::after { display: block; width: 20px; height: 20px; overflow: hidden; content: 'a a a a a a a a'; scroll-timeline: --t }", 0 },
+        .{ ".second::after { display: block; width: 20px; height: 200px; overflow: hidden; content: 'a a a a a a a a'; scroll-timeline: --t }", null },
+        .{ ".three::before { display: block; height: 150px; content: ''; view-timeline: --t }", null },
+        .{ ".three::before { display: block; height: 400px; content: ''; view-timeline: --t }", 0.8 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var window = try openScoped(case[0]);
+        defer window.deinit();
+        try expectProgress(case[1], &window, .named("target"));
+    }
+    for ([_]struct { []const u8, ?f32 }{
+        // css/pseudo-on-scroller.html and those beside it. Three is at 300,
+        // and its box makes what it scrolls 100 longer.
+        .{ "display: block; height: 100px; animation-timeline: scroll()", 300.0 / 1100.0 },
+        .{ "display: block; height: 100px; animation-timeline: --t", 300.0 / 1100.0 },
+        .{ "display: block; height: 400px; animation-timeline: view()", 0.8 },
+        .{ "display: block; height: 100px; animation-timeline: --t; timeline-scope: --t", null },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var buffer: [512]u8 = undefined;
+        var window = try openScoped(try std.mem.print(&buffer, ".three {{ scroll-timeline: --t }} .three::before {{ content: ''; animation: fade linear; {s} }}", .{case[0]}));
+        defer window.deinit();
+        const found = generatedProgress(&window, .named("three"), .before);
+        errdefer std.debug.print("expected {?d}, found {?d}\n", .{ case[1], found });
+        try testing.expectEqual(case[1] == null, found == null);
+        if (case[1]) |expected| try testing.expectApproxEqAbs(expected, found.?, 0.0005);
+    }
+}
+
 test "an animation with no fill shows at both ends of its range where the scroll goes no further, and before the end where it does (web-animations-2 §2.4.4)" {
     // view-timelines/range-boundary.tentative.html, whose animation follows
     // the entry of one subject and the time that the other is contained.

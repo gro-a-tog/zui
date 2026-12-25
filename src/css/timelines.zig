@@ -24,10 +24,12 @@ const Definition = timelines.Definition;
 const Inset = timelines.Inset;
 const Length = timelines.Length;
 const Name = timelines.Name;
+const Names = timelines.Names;
 const Pointer = timelines.Pointer;
 const Range = timelines.Range;
 const RangeName = timelines.RangeName;
 const RangePoint = timelines.RangePoint;
+const Scope = timelines.Scope;
 const Scroll = timelines.Scroll;
 const Source = timelines.Source;
 const Timeline = timelines.Timeline;
@@ -45,6 +47,7 @@ const Longhand = enum {
     view_timeline_inset,
     pointer_timeline_name,
     pointer_timeline_axis,
+    timeline_scope,
 };
 
 /// A property that a sheet declares: a longhand, or a shorthand of some.
@@ -63,6 +66,7 @@ const Property = enum {
     pointer_timeline,
     pointer_timeline_name,
     pointer_timeline_axis,
+    timeline_scope,
 
     /// The property a declaration sets, or null for one of another part of
     /// CSS.
@@ -81,6 +85,11 @@ const Property = enum {
             .pointer_timeline => &.{ .pointer_timeline_name, .pointer_timeline_axis },
             inline else => |longhand| &.{@field(Longhand, @tagName(longhand))},
         };
+    }
+
+    /// Whether its value is a list of items.
+    fn isList(property: Property) bool {
+        return property != .timeline_scope;
     }
 };
 
@@ -103,6 +112,8 @@ pub const Item = union(enum) {
     name: ?Name,
     axis: Axis,
     inset: Inset,
+    /// The whole of a `timeline-scope`.
+    scope: Scope,
 };
 
 /// The initial value of `longhand`.
@@ -115,6 +126,7 @@ fn initialOf(longhand: Longhand) Item {
         .scroll_timeline_name, .view_timeline_name, .pointer_timeline_name => .{ .name = null },
         .scroll_timeline_axis, .view_timeline_axis, .pointer_timeline_axis => .{ .axis = .block },
         .view_timeline_inset => .{ .inset = .{} },
+        .timeline_scope => .{ .scope = .none },
     };
 }
 
@@ -149,8 +161,8 @@ pub const Declarations = struct {
     /// What each set of winners has an element's animations follow, which an
     /// index into it stands for.
     followed: std.array_hash_map.Auto(Followed, void) = .empty,
-    /// The timelines that each set of winners names.
-    named: std.hash_map.Auto(NamedKey, []const Definition) = .empty,
+    /// What each set of winners says of names, or null for nothing.
+    named: std.hash_map.Auto(NamedKey, ?*const Names) = .empty,
     /// What `named` and the lengths of `items` hold.
     arena: std.heap.ArenaAllocator.State = .init,
 
@@ -261,7 +273,7 @@ pub const Declarations = struct {
                     return false;
                 };
                 try declarations.items.append(gpa, item);
-                if (!reader.isComma()) break;
+                if (!property.isList() or !reader.isComma()) break;
             }
             if (!reader.isEnd()) {
                 declarations.items.shrinkRetainingCapacity(mark);
@@ -316,18 +328,18 @@ pub const Declarations = struct {
         return declarations.items.items[range.start..range.end];
     }
 
-    /// The timelines that the rules whose index entries are `entries` have
-    /// the element `subject`, which they match, name. They live as long as
-    /// the sheet.
-    pub fn definitionsOf(declarations: *Declarations, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) Allocator.Error![]const Definition {
-        if (declarations.runs.len == 0) return &.{};
+    /// What the rules whose index entries are `entries` have the element
+    /// `subject`, which they match, say of the names of timelines, or null for
+    /// nothing. It lives as long as the sheet.
+    pub fn namesOf(declarations: *Declarations, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) Allocator.Error!?*const Names {
+        if (declarations.runs.len == 0) return null;
         var key: NamedKey = .{};
         var is_any = false;
         inline for (@typeInfo(NamedKey).@"struct".field_names) |name| {
             @field(key, name) = try declarations.winnerFor(gpa, rules, @field(Longhand, name), entries, subject);
             is_any = is_any or @field(key, name) != none;
         }
-        if (!is_any) return &.{};
+        if (!is_any) return null;
         const found = try declarations.named.getOrPut(gpa, key);
         if (!found.found_existing) {
             errdefer declarations.named.removeByPtr(found.key_ptr);
@@ -336,11 +348,10 @@ pub const Declarations = struct {
         return found.value_ptr.*;
     }
 
-    /// The timelines that the lists of `key` define. One that wins a name over
-    /// another comes first: those of a scroll, of a view and then of the
-    /// pointer, the last of a list before the others (scroll-animations-1
-    /// §4.2).
-    fn define(declarations: *Declarations, gpa: Allocator, key: *const NamedKey) Allocator.Error![]const Definition {
+    /// What the lists of `key` say. A timeline that wins a name over another
+    /// comes first: those of a scroll, of a view and then of the pointer, the
+    /// last of a list before the others (scroll-animations-1 §4.2).
+    fn define(declarations: *Declarations, gpa: Allocator, key: *const NamedKey) Allocator.Error!?*const Names {
         var arena = declarations.arena.promote(gpa);
         defer declarations.arena = arena.state;
         var definitions: std.ArrayList(Definition) = .empty;
@@ -363,7 +374,11 @@ pub const Declarations = struct {
                     .{ .pointer = .{ .source = .self, .axis = axis } } });
             }
         }
-        return definitions.items;
+        const scope = declarations.itemsOf(key.timeline_scope, .timeline_scope)[0].scope;
+        if (definitions.items.len == 0 and scope == .none) return null;
+        const names = try arena.allocator().create(Names);
+        names.* = .{ .definitions = definitions.items, .scope = scope };
+        return names;
     }
 
     /// The read that gives `longhand` to the element `subject`, which the
@@ -455,7 +470,8 @@ pub const Declarations = struct {
     }
 };
 
-/// A property that names a timeline of an element, or says what one is.
+/// A property that names a timeline of an element, says what one is, or says
+/// where a name is found.
 const Naming = enum {
     scroll_timeline_name,
     scroll_timeline_axis,
@@ -464,10 +480,11 @@ const Naming = enum {
     view_timeline_inset,
     pointer_timeline_name,
     pointer_timeline_axis,
+    timeline_scope,
 };
 
 /// Whether a sheet that declares `property` may give an element a timeline
-/// with a name.
+/// with a name, or scope one.
 pub fn isNaming(property: properties.Name) bool {
     const found = Property.of(property) orelse return false;
     return std.meta.stringToEnum(Naming, @tagName(found.longhands()[0])) != null;
@@ -485,7 +502,7 @@ pub fn isSupported(property: properties.Name, value: values.Reader) bool {
     var reader = value;
     while (true) {
         _ = (itemOf(null, &reader, found, found.longhands()[0]) catch unreachable) orelse return false;
-        if (!reader.isComma()) return reader.isEnd();
+        if (!found.isList() or !reader.isComma()) return reader.isEnd();
     }
 }
 
@@ -518,6 +535,7 @@ fn itemOf(arena: ?Allocator, reader: *values.Reader, property: Property, longhan
         .scroll_timeline_name, .view_timeline_name, .pointer_timeline_name => return .{ .name = if (reader.isKeyword("none")) null else nameOf(reader) orelse return null },
         .scroll_timeline_axis, .view_timeline_axis, .pointer_timeline_axis => return .{ .axis = keywordOf(Axis, reader) orelse return null },
         .view_timeline_inset => return .{ .inset = try insetOf(arena, reader) orelse return null },
+        .timeline_scope => return .{ .scope = try scopeOf(arena, reader) orelse return null },
         .scroll_timeline, .pointer_timeline => {
             const name = try itemOf(arena, reader, .scroll_timeline_name, longhand) orelse return null;
             const axis: Axis = keywordOf(Axis, reader) orelse .block;
@@ -670,6 +688,18 @@ pub fn isRangeName(word: []const u8) bool {
     return false;
 }
 
+/// Reads the whole value of `timeline-scope`, or null where it is invalid.
+fn scopeOf(arena: ?Allocator, reader: *values.Reader) Allocator.Error!?Scope {
+    if (reader.isKeyword("none")) return .none;
+    if (reader.isKeyword("all")) return .all;
+    var names: std.ArrayList(Name) = .empty;
+    while (true) {
+        const name = nameOf(reader) orelse return null;
+        if (arena) |gpa| try names.append(gpa, name);
+        if (!reader.isComma()) return .{ .names = names.items };
+    }
+}
+
 /// Reads a `<dashed-ident>` if one is next.
 fn nameOf(reader: *values.Reader) ?Name {
     const token = reader.peek() orelse return null;
@@ -780,6 +810,11 @@ test "what the properties of a timeline take, as web-platform-tests has it" {
             .invalid = &.{ "none", "foo bar", "\"foo\" \"bar\"", "#fefefe", "1px 2px 3px", "1px 2px auto", "auto 2px 3px", "auto auto auto", "1px / 2px", "1s", "3" },
         },
         .{
+            .property = "timeline-scope",
+            .valid = &.{ "none", "all", "--abc", "  --abc", "--aBc", "--foo, --bar", "--auto", "NONE" },
+            .invalid = &.{ "none, abc", "all, abc", "none, --abc", "all, --abc", "--abc, none", "--abc, all", "--foo --bar", "--foo,", "10px", "foo bar", "\"foo\" \"bar\"", "rgb(1, 2, 3)", "#fefefe", "abc", "foo, bar", "auto" },
+        },
+        .{
             .property = "animation-timeline",
             .valid = &.{ "auto, none", "--test1, --test2, none, --test3, auto", "scroll()", " scroll() ", "scroll(inline)", "scroll(root)", "scroll(nearest inline)", "scroll(self block)", "scroll(y root)", "view()", "view(x)", "view(y 1px 2px)", "view(y auto)", "view(y auto 1px)", "view(1px 2px y)", "view(auto x)", "view(1px auto)", "view(2em calc(1% + 1em))", "view(auto auto)", "scroll(), view(), pointer()" },
             .invalid = &.{ "test1", "10px", "auto auto", "none none", "\"test\"", "scroll(abc root)", "scroll(abc)", "scroll(y abc)", "scroll(\"string\")", "scroll(x, root)", "scroll(1px)", "view(y 1px 2px 3px)", "view(1px y 3px)", "view(1px 2px 3px)", "view(abc block)", "view(y abc)", "view(\"string\")", "view(self)", "view(x, 1px)", "view() scroll()", "no-such()" },
@@ -848,7 +883,7 @@ test "an element names a timeline for each name of its lists, of a scroll before
         defer window.deinit();
         const tape = &window.core.views.items(.tape)[Core.root];
         const found = window.core.scene.animations.timelines.named.get(tape.nodes.items(.key)[examples.find(&window, .named("card"))]);
-        try testing.expectEqualDeep(case[1], if (found) |named| named.definitions else &.{});
+        try testing.expectEqualDeep(case[1], if (found) |named| named.names.definitions else &.{});
     }
 }
 

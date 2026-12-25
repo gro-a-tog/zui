@@ -122,9 +122,40 @@ pub const Definition = struct {
     timeline: Timeline,
 };
 
+/// What an element says of the names of timelines.
+pub const Names = struct {
+    /// The timelines it names. The first of a name is the one it names.
+    definitions: []const Definition = &.{},
+    scope: Scope = .none,
+
+    fn find(names: *const Names, name: Name) ?*const Definition {
+        for (names.definitions) |*definition| {
+            if (definition.name == name) return definition;
+        }
+        return null;
+    }
+};
+
+/// The names that an element scopes, CSS's `timeline-scope`: a timeline of one
+/// inside the element is found only from inside it, and one outside it never
+/// from there (scroll-animations-1 §4.2).
+pub const Scope = union(enum) {
+    none,
+    all,
+    names: []const Name,
+
+    fn holds(scope: Scope, name: Name) bool {
+        return switch (scope) {
+            .none => false,
+            .all => true,
+            .names => |names| std.mem.findScalar(Name, names, name) != null,
+        };
+    }
+};
+
 /// What a window keeps of its timelines.
 pub const Store = struct {
-    /// The elements that name a timeline, by key.
+    /// The elements that name a timeline or scope a name, by key.
     named: std.array_hash_map.Auto(Tape.Key, Named) = .empty,
     /// How many elements `named` holds before `noteNamed` next forgets those
     /// that are gone.
@@ -149,11 +180,10 @@ pub const Store = struct {
     }
 };
 
-/// The timelines one element names.
+/// An element that names a timeline or scopes a name.
 const Named = struct {
-    /// The first of a name is the one it names. They live as long as the
-    /// sheet.
-    definitions: []const Definition,
+    /// They live as long as the sheet.
+    names: *const Names,
     view: u32,
     node: u32,
     /// The view's `renders` when the cascade last styled the element.
@@ -166,13 +196,6 @@ const Named = struct {
         if (named.view >= views.len or named.renders != views.items(.renders)[named.view]) return false;
         const keys = views.items(.tape)[named.view].nodes.items(.key);
         return named.node < keys.len and keys[named.node] == key;
-    }
-
-    fn find(named: Named, name: Name) ?*const Definition {
-        for (named.definitions) |*definition| {
-            if (definition.name == name) return definition;
-        }
-        return null;
     }
 };
 
@@ -450,7 +473,8 @@ fn measure(core: *Core, source: tree.Element, timeline: *const Timeline) ?struct
         .view => |*view| {
             if (!hasBox(core, source)) return null;
             const container = containerOf(core, source, .nearest, view.axis);
-            const spans = subjectOf(core, source, container, view).spans();
+            const subject = subjectOf(core, source, container, view);
+            const spans = subject.spans();
             if (spans.whole.end - spans.whole.start <= 0) return null;
             return .{ if (container) |port| .{ .port = portOf(core, port, view.axis) } else .window, spans };
         },
@@ -613,25 +637,41 @@ fn parentWithBox(core: *const Core, element: tree.Element) ?tree.Element {
 
 /// The element whose timeline `name` is for `element`: its own, or the
 /// nearest one's around it that names it, or else the last one's in tree
-/// order (scroll-animations-1 §4.2).
+/// order inside the nearest that scopes the name (scroll-animations-1 §4.2).
 fn find(core: *const Core, element: tree.Element, name: Name) ?struct { tree.Element, *const Definition } {
+    var around: ?tree.Element = element;
+    const scope = while (around) |at| : (around = tree.parent(core, at)) {
+        const names = namesOf(core, at) orelse continue;
+        if (names.find(name)) |definition| return .{ at, definition };
+        if (names.scope.holds(name)) break at;
+    } else null;
     const named = &core.scene.animations.timelines.named;
-    var at = element;
-    while (true) {
-        const key = keyOf(core, at);
-        if (named.get(key)) |found| {
-            if (found.isCurrent(core, key)) if (found.find(name)) |definition| return .{ at, definition };
-        }
-        at = tree.parent(core, at) orelse break;
-    }
     var last: ?struct { tree.Element, *const Definition } = null;
     for (named.keys(), named.values()) |key, found| {
         if (!found.isCurrent(core, key)) continue;
-        const definition = found.find(name) orelse continue;
+        const definition = found.names.find(name) orelse continue;
         const source: tree.Element = .{ .view = found.view, .node = found.node };
-        if (last == null or isBefore(core, last.?[0], source)) last = .{ source, definition };
+        if (last != null and !isBefore(core, last.?[0], source)) continue;
+        if (std.meta.eql(scopeAround(core, source, name), scope)) last = .{ source, definition };
     }
     return last;
+}
+
+/// The nearest element that scopes `name`, `element` itself or one around it,
+/// or null where none does.
+fn scopeAround(core: *const Core, element: tree.Element, name: Name) ?tree.Element {
+    var around: ?tree.Element = element;
+    return while (around) |at| : (around = tree.parent(core, at)) {
+        const names = namesOf(core, at) orelse continue;
+        if (names.scope.holds(name)) break at;
+    } else null;
+}
+
+/// What the sheet has `element` say of names, or null for nothing.
+fn namesOf(core: *const Core, element: tree.Element) ?*const Names {
+    const key = keyOf(core, element);
+    const found = core.scene.animations.timelines.named.get(key) orelse return null;
+    return if (found.isCurrent(core, key)) found.names else null;
 }
 
 /// Whether `a` comes before `b`, another element, in tree order.
@@ -668,24 +708,24 @@ fn slotOf(core: *const Core, row: u32) tree.Element {
     return .{ .view = core.views.items(.parent)[row], .node = core.views.items(.slot)[row] };
 }
 
-/// Keeps `definitions`, the timelines that a sheet has element `node` of the
-/// view at row `row` name, for as long as the sheet lives. The cascade calls
-/// it for each element it restyles while the sheet names one.
-pub fn noteNamed(core: *Core, row: u32, node: u32, definitions: []const Definition) Allocator.Error!void {
+/// Keeps `declared`, what a sheet has element `node` of the view at row `row`
+/// say of names, for as long as the sheet lives. The cascade calls it for each
+/// element it restyles while the sheet names a timeline.
+pub fn noteNamed(core: *Core, row: u32, node: u32, declared: ?*const Names) Allocator.Error!void {
     const store = &core.scene.animations.timelines;
     const key = keyOf(core, .{ .view = row, .node = node });
-    if (definitions.len == 0) {
+    const names = declared orelse {
         if (store.named.count() != 0 and store.named.swapRemove(key)) inherit.markLayout(core, row);
         return;
-    }
+    };
     if (store.named.count() >= store.sweep_at) {
         sweep(core);
         store.sweep_at = @max(64, 2 * @as(u32, @intCast(store.named.count())));
     }
     const found = try store.named.getOrPut(core.gpa, key);
     // An animation finds what its timeline measures after a layout.
-    if (!found.found_existing or found.value_ptr.definitions.ptr != definitions.ptr) inherit.markLayout(core, row);
-    found.value_ptr.* = .{ .definitions = definitions, .view = row, .node = node, .renders = core.views.items(.renders)[row] };
+    if (!found.found_existing or found.value_ptr.names != names) inherit.markLayout(core, row);
+    found.value_ptr.* = .{ .names = names, .view = row, .node = node, .renders = core.views.items(.renders)[row] };
 }
 
 /// Forgets the timelines of elements that the last render of their view did
