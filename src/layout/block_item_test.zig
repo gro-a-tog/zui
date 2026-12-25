@@ -346,7 +346,7 @@ fn declareThrough(ui: *Ui) void {
         ui.close(ui.open(empty));
         ui.close(ui.open(empty));
     }
-    ui.close(ui.open(block(5, .{ .margin = .{ .top = .{ .fixed = -4 }, .bottom = .{ .fixed = 3 } } })));
+    ui.close(ui.open(block(5, .{ .margin = .{ .top = .{ .fixed = 8 }, .bottom = .{ .fixed = 3 } } })));
     const p = ui.openParagraph(.{ .display = .block }, .{});
     defer ui.closeParagraph(p);
     ui.close(ui.open(empty));
@@ -362,13 +362,13 @@ test "margins collapse through the empty blocks of a paragraph, and through one 
         null,
         .{ .y = 25, .w = 100 },
         .{ .y = 25, .w = 100 },
-        .{ .y = 5 + 20 - 4, .w = 100, .h = 5 },
-        .{ .y = 26 + 20 - 5, .w = 100, .h = 10 + 20 + 16 },
+        .{ .y = 5 + 20, .w = 100, .h = 5 },
+        .{ .y = 30 + 20 - 5, .w = 100, .h = 10 + 20 + 16 },
         null,
-        .{ .y = 41, .w = 100 },
-        .{ .y = 41, .w = 100, .h = 10 },
-        .{ .y = 51 + 10, .w = 100 },
-        .{ .y = 51 + 20, .w = 16, .h = 16 },
+        .{ .y = 45, .w = 100 },
+        .{ .y = 45, .w = 100, .h = 10 },
+        .{ .y = 55 + 10, .w = 100 },
+        .{ .y = 55 + 20, .w = 16, .h = 16 },
     });
 }
 
