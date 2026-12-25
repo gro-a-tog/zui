@@ -608,7 +608,7 @@ noinline fn runHeld(
         if (columns.isContainerDefinite(scratch, flexbox.node)) continue;
         // A share of a height that is not definite is no height and no
         // limit (CSS 2.2 §10.5 and §10.7).
-        if (layout.height == .percent) layout.height = if (flexbox.isReplaced()) .auto else .max_content;
+        if (layout.height == .percent) layout.height = .max_content;
         if (flexbox.min_height == .percent) flexbox.min_height = .zero;
         if (flexbox.max_height == .percent) flexbox.max_height = .auto;
     }
@@ -3598,11 +3598,13 @@ fn Pass(
                         const most = if (flexbox.flex.grow > 0) std.math.inf(f32) else base;
                         size = @max(@min(own, most), least);
                     }
-                    // The width that the ratio makes of a definite height is
-                    // the least of its content (css-flexbox-1 §4.5).
-                    const by_ratio = if (axis == .horizontal and columns.layout[c].width == .fit) pass.transferred(axis, c) else null;
-                    const measured = by_ratio orelse own;
-                    if (size < measured and axis.minimum(flexbox) == .auto) size = @max(size, pass.automaticMinimum(axis, c, size, measured) orelse by_ratio orelse try pass.contentMinimum(axis, c, std.math.inf(f32), own));
+                    if (size < own and axis.minimum(flexbox) == .auto) {
+                        // The width that the ratio makes of a definite height
+                        // is the least of its content (css-flexbox-1 §4.5).
+                        const has_ratio_width = axis == .horizontal and columns.layout[c].width == .fit;
+                        const by_ratio = if (has_ratio_width) pass.transferred(axis, c) else null;
+                        size = @max(size, pass.automaticMinimum(axis, c, size, own) orelse by_ratio orelse try pass.contentMinimum(axis, c, std.math.inf(f32), own));
+                    }
                     break :basis size;
                 },
                 // A basis of `content` is the size the ratio gives, where

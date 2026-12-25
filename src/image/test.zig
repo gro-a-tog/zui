@@ -1244,8 +1244,10 @@ test "a picture in a line follows the height of its grid area, and never makes t
         const records = try imageRecords(gpa, &window);
         defer gpa.free(records);
         try testing.expectEqual([2]f32{ 2 * height, height }, [2]f32{ records[0].rect.w, records[0].rect.h });
-        // The other column stands beside the picture.
-        try testing.expectEqual(2 * height, window.core.views.items(.tape)[0].nodes.items(.rect)[1].w);
+        // The other column stands beside the picture, and the row is as
+        // high as what is in it, though the line has room below the picture.
+        const rects = window.core.views.items(.tape)[0].nodes.items(.rect);
+        try testing.expectEqual([2]f32{ 2 * height, height }, [2]f32{ rects[1].w, rects[1].h });
     }
 }
 
@@ -1257,8 +1259,14 @@ test "a share of the height of a table cell is of what the cell declares, and no
         .{ .text = ".o { display: table-cell; height: 50px; padding: 10px; box-sizing: border-box } .c { display: block; height: 100% }", .size = .{ 60, 30 } },
     };
     for (sheets) |sheet| {
-        errdefer std.debug.print("{s}\n", .{sheet.text});
-        try testing.expectEqual(sheet.size, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, sheet.text));
+        for ([_][]const u8{ "", ".r { display: table-row; height: 120px }" }) |row| for ([_]bool{ false, true }) |is_in_line| {
+            const text = try testing.allocator.printSentinel("{s} {s}", .{ sheet.text, row }, 0);
+            defer testing.allocator.free(text);
+            errdefer std.debug.print("{s}\nin a line: {}\n", .{ text, is_in_line });
+            const cell: style.Box = .{ .classes = &.{.named("o")} };
+            const picture: style.Box = .{ .classes = &.{.named("c")} };
+            try testing.expectEqual(sheet.size, try drawnSizeIn(.{ .source = undefined, .parent = &cell, .picture = &picture, .is_in_line = is_in_line }, text));
+        };
     }
 }
 
@@ -1293,6 +1301,7 @@ test "a picture that is a block stands beside a float, and below one it does not
         .{ .text = ".f { float: left; width: 50px; height: 30px } .c { display: block; width: 100px }", .at = .{ 50, 0 } },
         .{ .text = ".f { float: left; width: 50px; height: 30px } .c { display: block; width: 180px }", .at = .{ 0, 30 } },
         .{ .text = ".f { float: left; width: 50px; height: 30px } .c { display: block }", .at = .{ 50, 0 } },
+        .{ .text = ".f { float: left; width: 100px; height: 30px } .c { display: block }", .at = .{ 0, 30 } },
     };
     for (sheets) |sheet| {
         errdefer std.debug.print("{s}\n", .{sheet.text});
