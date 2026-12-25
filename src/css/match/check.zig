@@ -207,7 +207,7 @@ pub const Context = struct {
         const around = context.scope_root;
         defer context.scope_root = around;
         context.scope_root = outer;
-        const is_root = if (scoped.start.len() == 0) context.parentOf(root) == null else context.matchesList(scoped.start, root, .{ .rule = scoped.rule, .anchor = null });
+        const is_root = if (scoped.start.len() == 0) context.isRoot(root) else context.matchesList(scoped.start, root, .{ .rule = scoped.rule, .anchor = null });
         if (!is_root) return false;
         if (scoped.limit.len() == 0) return true;
         context.scope_root = root;
@@ -279,6 +279,12 @@ pub const Context = struct {
         if (up != element.node) return .{ .view = element.view, .node = up };
         if (element.view == Core.root) return null;
         return .{ .view = context.views.items(.parent)[element.view], .node = context.views.items(.slot)[element.view] };
+    }
+
+    /// Whether `element` is the root of the tree. An anonymous box around the
+    /// root is not.
+    fn isRoot(context: *const Context, element: tree.Element) bool {
+        return context.parentOf(element) == null and !tree.isAnonymous(&context.views.items(.tape)[element.view], element.node);
     }
 
     /// Where `&` and `:has()` point while a selector is matched: the style
@@ -370,7 +376,7 @@ pub const Context = struct {
     /// Whether `element` is what `:scope` names: the scoping root of the
     /// rule inside `@scope` being matched, or else the root element.
     fn isScopeRoot(context: *const Context, element: tree.Element) bool {
-        const root = context.scope_root orelse return context.parentOf(element) == null;
+        const root = context.scope_root orelse return context.isRoot(element);
         return std.meta.eql(element, root);
     }
 
@@ -501,7 +507,7 @@ pub const Context = struct {
             .is, .where => context.matchesList(arguments, element, scope),
             .not => !context.matchesList(arguments, element, scope),
             .has => context.matchesHas(arguments, element, scope),
-            .root => context.parentOf(element) == null,
+            .root => context.isRoot(element),
             .scope => context.isScopeRoot(element),
             .empty => context.isEmpty(element),
             .defined => true,

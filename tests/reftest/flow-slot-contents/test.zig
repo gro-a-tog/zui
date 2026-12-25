@@ -1,6 +1,6 @@
 //! A view mounted in a slot whose `display` is `contents`: its first element
 //! stands in the slot's place as an item of the pane (css-display-3 section
-//! 2.5), so the pane grows to its content.
+//! 2.5), so the pane is no narrower than its text, which does not wrap.
 
 const zui = @import("zui");
 
@@ -20,6 +20,6 @@ const Note = struct {
     pub fn render(_: *Note, ui: *zui.Ui, _: Props) !void {
         const page = ui.open(.{ .width = .fill, .flex = .{ .grow = 1 }, .margin = .all(8), .padding = .all(6), .background = .rgb(0xfde68a) });
         defer ui.close(page);
-        ui.write("The note fills the pane below the bar.", .{});
+        ui.write("The note fills the pane below the bar.", .{ .wrap = .none });
     }
 };

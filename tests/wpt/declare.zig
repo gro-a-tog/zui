@@ -13,7 +13,8 @@ const Document = @import("Document.zig");
 const Page = @import("Page.zig");
 const namespaces = @import("namespaces.zig");
 
-const ComputedDisplay = @FieldType(zui.css.cascade.Style, "display");
+const Computed = zui.css.cascade.Style;
+const ComputedDisplay = @FieldType(Computed, "display");
 
 /// How the walk treats an element: what it is to its parent, how its
 /// children lay out, and whether it is out of flow.
@@ -156,8 +157,14 @@ pub const Plan = struct {
     /// from the cascade whether they float.
     trials: []Trial,
     /// Whether the viewport has taken the `overflow` of the root or the body,
-    /// if one gives it any.
+    /// if one gives it any, and the plan knows whether the root is placed.
     is_viewport_known: bool = false,
+    /// The font size of a page's root that has a width or a place of its own
+    /// and stands inside the window's, and null where it is the window's.
+    placed_root_size: ?f32 = null,
+    /// Whether the page's source may give its root a width, which the first
+    /// cascade then reads.
+    may_have_width: bool,
     /// Whether the page's sheet names `:empty`, which white space that no
     /// line shows keeps from matching.
     asks_empty: bool,
@@ -235,9 +242,10 @@ pub const Plan = struct {
         };
         // CSS gives the root the viewport's width less its margins (CSS 2.2
         // §10.3.3), and no value of a sheet fills the window, so the root
-        // declares it over a sheet's width.
-        boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null };
+        // declares it, over a sheet's width.
+        const may_have_width = mayDeclareWidth(page);
+        if (!may_have_width) boxes[0].width = .fill;
+        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -325,12 +333,52 @@ pub const Plan = struct {
         }
         if (!plan.is_viewport_known) {
             plan.is_viewport_known = true;
+            if (try plan.placeRoot(arena, core)) is_changed = true;
             if (try plan.overflowSource(arena, core)) |node| {
                 plan.boxes[node] = plan.boxes[node].with(.{ .clip = false, .scroll = .none });
                 is_changed = true;
             }
         }
         return is_changed;
+    }
+
+    /// Puts the page's root inside the window's, by what the cascade of
+    /// `core`'s last frame computed, where it has a width or a place of its own
+    /// in the initial containing block, which the window's root always fills.
+    /// Returns whether the page must be declared again.
+    fn placeRoot(plan: *Plan, arena: Allocator, core: anytype) Allocator.Error!bool {
+        const root = plan.tape_nodes[0];
+        if (root == no_node) return false;
+        const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = root });
+        const position: style.Position = if (computed.placement) |placement| placement.position else .static;
+        const has_width = plan.may_have_width and computed.width != .fit;
+        const is_table = computed.display == .table or computed.display == .inline_table;
+        const has_place = has_width or is_table or position != .static or computed.float != .none;
+        // The images of a root belong to the canvas (css-backgrounds-3
+        // §2.11.1), and zui paints them in its box, so such a root stays the
+        // window's.
+        if (computed.display == .none or computed.display == .contents or !has_place or hasImages(computed)) {
+            plan.boxes[0].width = .fill;
+            return plan.may_have_width;
+        }
+        plan.placed_root_size = computed.font_size.?;
+        plan.boxes[0].width = .auto;
+        // The root makes a stacking context (CSS 2.2 §9.9.1) and a block
+        // formatting context (css-display-3 §root).
+        plan.boxes[0] = plan.boxes[0].with(.{ .blend = .isolate });
+        if (computed.display == .block) plan.boxes[0] = plan.boxes[0].with(.{ .display = .flow_root });
+        return true;
+    }
+
+    /// Whether `page` may give its root a width, by its source.
+    fn mayDeclareWidth(page: *const Page) bool {
+        if (page.document.attribute(0, "style")) |declarations| if (setsWidth(declarations)) return true;
+        return hasRuleOfRoots(page.sheet, setsWidth);
+    }
+
+    /// Whether `declarations` sets the width of a box.
+    fn setsWidth(declarations: []const u8) bool {
+        return std.ascii.findIgnoreCase(declarations, "width") != null or std.ascii.findIgnoreCase(declarations, "inline-size") != null;
     }
 
     /// The element whose `overflow` applies to the viewport and not to the
@@ -350,22 +398,22 @@ pub const Plan = struct {
             for ([_]Document.Index{ 0, child }) |node| {
                 if (document.attribute(node, "style")) |declarations| if (setsContain(declarations)) return null;
             }
-            if (containsRoots(plan.page.sheet)) return null;
+            if (hasRuleOfRoots(plan.page.sheet, setsContain)) return null;
             return if (try plan.isClipping(arena, core, child)) child else null;
         }
         return null;
     }
 
-    /// Whether a rule of `sheet` whose selector names the root or the body
-    /// gives it containment. Read from the source, since zui computes no
-    /// containment but that of size.
-    fn containsRoots(sheet: []const u8) bool {
+    /// Whether `sets` holds for the declarations of a rule of `sheet` whose
+    /// selector names the root or the body. Read from the source, since zui
+    /// computes no containment but that of size.
+    fn hasRuleOfRoots(sheet: []const u8, comptime sets: fn ([]const u8) bool) bool {
         var at: usize = 0;
         while (std.mem.findScalarPos(u8, sheet, at, '{')) |open| {
             const close = std.mem.findAnyPos(u8, sheet, open + 1, "{}") orelse sheet.len;
             const start = if (std.mem.findLastAny(u8, sheet[0..open], "{}")) |i| i + 1 else 0;
             at = open + 1;
-            if (!setsContain(sheet[open + 1 .. close])) continue;
+            if (!sets(sheet[open + 1 .. close])) continue;
             var names = std.mem.tokenizeAny(u8, sheet[start..open], " \t\n\r\x0c,>+~*/");
             while (names.next()) |name| {
                 for ([_][]const u8{ "html", ":root", "body" }) |root| if (std.ascii.eqlIgnoreCase(name, root)) return true;
@@ -410,7 +458,7 @@ pub const Plan = struct {
 
     /// Whether `node` is an inline box in flow, or an element of `display:
     /// contents`, that holds a block, by what the cascade said.
-    fn isBroken(plan: *const Plan, node: Document.Index) bool {
+    pub fn isBroken(plan: *const Plan, node: Document.Index) bool {
         const display = plan.displays[node];
         if (!plan.is_known[node] or display.is_out_of_flow) return false;
         return (display.outer == .inline_box or display.outer == .contents) and plan.hasBlockInside(node);
@@ -691,6 +739,14 @@ const display_names = std.StaticStringMap(ComputedDisplay).initComptime(.{
     .{ "ruby-text-container", .ruby_text_container },
 });
 
+/// Whether an element of the style `computed` has an image behind it.
+fn hasImages(computed: Computed) bool {
+    if (computed.gradient != null) return true;
+    const layers = computed.layers orelse return false;
+    for (layers.backgrounds) |layer| if (layer.image != .none) return true;
+    return false;
+}
+
 /// The box of an anonymous paragraph, which no selector counts: a block
 /// whose box properties are their initial values, set so that they beat a
 /// sheet's `*` rule.
@@ -712,6 +768,10 @@ const later_anonymous: style.Box = anonymous.with(.{
     .attributes = &.{.{ .name = .named(part_attribute), .value = "later" }},
 });
 
+/// The window's root around a page's root that has a width or a place of its
+/// own (CSS 2.2 §10.1).
+const initial_containing_block: style.Box = anonymous.with(.{ .display = .flow_root, .width = .fill, .height = .fill });
+
 /// The root view of a test's window: the page's root element and all
 /// inside it.
 pub const Root = struct {
@@ -720,6 +780,11 @@ pub const Root = struct {
     pub fn render(_: *Root, ui: *zui.Ui, props: Props) !void {
         @memset(props.plan.tape_nodes, Plan.no_node);
         var walk: Walk = .{ .ui = ui, .plan = props.plan, .document = &props.plan.page.document };
+        const size = props.plan.placed_root_size orelse return walk.block(0);
+        const around = ui.open(initial_containing_block);
+        defer ui.close(around);
+        // `rem` measures the first element of the window.
+        ui.styleText(.{ .size = size });
         walk.block(0);
     }
 };

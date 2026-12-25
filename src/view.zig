@@ -199,6 +199,15 @@ pub const Watches = bitpack struct(u8) {
 /// The width and height a view was laid out in.
 pub const Space = struct { width: f32 = 0, height: f32 = 0 };
 
+/// The size of a view's content, as the slot that mounts it asks for it.
+pub const Content = struct {
+    /// The size the tape takes when nothing bounds it.
+    size: geometry.Size = .{},
+    /// The least width it takes, or NaN until a slot with too little room
+    /// asks.
+    least_width: f32 = std.math.nan(f32),
+};
+
 /// What a window keeps for each mounted view, one row for each.
 pub const Record = struct {
     header: *align(max_align) Header,
@@ -229,8 +238,8 @@ pub const Record = struct {
     /// The space the tape was last laid out in, and the size that gave.
     space: Space,
     size: geometry.Size,
-    /// The size the tape takes when nothing bounds it.
-    content: geometry.Size,
+    /// What the tape takes for its content.
+    content: Content,
     /// The size the tape takes in `measured_width` when nothing bounds its
     /// height.
     measured: geometry.Size,

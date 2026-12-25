@@ -1858,8 +1858,7 @@ pub const Box = struct {
     /// `align_cross`.
     align_self: AlignSelf = .auto,
     /// How it grows and shrinks along its parent's direction. A `grow`
-    /// size along the direction is `.weight` of its weight with no shrink,
-    /// and it never gets smaller than its content.
+    /// size along the direction is `.weight` of its weight with no shrink.
     flex: Flex = .{},
     /// Where it goes among its siblings, which go in ascending order and,
     /// within one, in declaration order: CSS's `order`. Paint and hit
@@ -1869,7 +1868,8 @@ pub const Box = struct {
     /// Bounds on its size, which win over the size and, where they
     /// disagree, the minimum wins: CSS's `min-width` and its kin. `auto` is
     /// no maximum, and as a minimum, the content of a child that shrinks or
-    /// grows from a basis below it, and nothing otherwise.
+    /// grows from a basis below it, which across a row is its min-content
+    /// width unless it scrolls, and nothing otherwise.
     min_width: Length = .auto,
     max_width: Length = .auto,
     min_height: Length = .auto,
