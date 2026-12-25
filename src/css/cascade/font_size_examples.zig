@@ -37,7 +37,7 @@ const Pair = struct {
 };
 
 /// Draws the frame of `window` `ms` milliseconds after it opened.
-fn stepTo(window: *TestWindow, ms: i96) !void {
+pub fn stepTo(window: *TestWindow, ms: i96) !void {
     try window.runTimers(.fromNanoseconds(ms * std.time.ns_per_ms));
     try window.runFrameTimers();
     try window.frame();

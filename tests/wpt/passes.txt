@@ -12607,6 +12607,7 @@ css/css-values/max-20-arguments.html
 css/css-values/max-length-percent-001.html
 css/css-values/max-unitless-zero-invalid.html
 css/css-values/min-length-percent-001.html
+css/css-values/min-max-percentage-length-interpolation.html
 css/css-values/negative-calc-to-non-negative-integer.html
 css/css-values/percentage-rem-low.html
 css/css-values/q-unit-case-insensitivity-001.html

@@ -1728,12 +1728,14 @@ const Builder = struct {
                 .opacity => frame.opacity = box.opacity orelse frame.opacity,
                 inline .width, .height, .min_width, .max_width, .min_height, .max_height => |property| {
                     const name = @tagName(property);
-                    // A keyframe has no place for a calculation that only
-                    // layout works out, and sets nothing by one.
-                    if (@field(classes.lengthsOf(box).calculations, name) == null) {
-                        @field(frame, name) = @field(box, name) orelse continue;
-                        try setOffset(arena, frame, name, @field(classes.lengthsOf(box), name));
-                    }
+                    const lengths = classes.lengthsOf(box);
+                    const calculation = @field(lengths.calculations, name);
+                    // A keyframe has no place for a size of content or of
+                    // the room left, and sets nothing by one.
+                    if (calculation) |found| if (found.* != .nodes) continue;
+                    @field(frame, name) = @field(box, name) orelse continue;
+                    try setOffset(arena, frame, name, @field(lengths, name));
+                    try setCalculation(arena, frame, name, calculation);
                 },
                 .padding => frame.padding = box.padding orelse frame.padding,
                 .gap => frame.gap = box.gap orelse frame.gap,
@@ -1794,12 +1796,27 @@ const Builder = struct {
 
     /// Sets what the percentage of the size or the sides `name` of `frame` adds
     /// to `offset`, in `arena` where that is something.
-    fn setOffset(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, offset: @FieldType(style.Keyframe.Offsets, name)) Allocator.Error!void {
-        if (std.meta.eql(@field(frame.offsetsOf(), name), offset)) return;
-        const offsets = try arena.create(style.Keyframe.Offsets);
-        offsets.* = frame.offsetsOf().*;
-        @field(offsets, name) = offset;
-        frame.offsets = offsets;
+    fn setOffset(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, offset: @FieldType(style.Keyframe.Lengths, name)) Allocator.Error!void {
+        if (std.meta.eql(@field(frame.lengthsOf(), name), offset)) return;
+        const lengths = try arena.create(style.Keyframe.Lengths);
+        lengths.* = frame.lengthsOf().*;
+        @field(lengths, name) = offset;
+        frame.lengths = lengths;
+    }
+
+    /// Sets the calculation of the size `name` of `frame` to a copy of
+    /// `calculation` in `arena`, since what the compiled sheet holds goes with
+    /// it, or to none.
+    fn setCalculation(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, calculation: ?*const style.Calculation) Allocator.Error!void {
+        if (calculation == null and @field(frame.lengthsOf().calculations, name) == null) return;
+        const lengths = try arena.create(style.Keyframe.Lengths);
+        lengths.* = frame.lengthsOf().*;
+        @field(lengths.calculations, name) = if (calculation) |found| kept: {
+            const kept = try arena.create(style.Calculation);
+            kept.* = .{ .nodes = try arena.dupe(values.Node, found.nodes) };
+            break :kept kept;
+        } else null;
+        frame.lengths = lengths;
     }
 
     /// Reads every declaration of motion in a rule that applies: those inside
