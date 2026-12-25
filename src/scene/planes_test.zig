@@ -136,3 +136,97 @@ test "no transform applies to an inline box, and one does to an atomic inline" {
         try testing.expectEqual(ends[1], at(&window, 45, 17));
     }
 }
+
+/// A blue box moved 20 to the right, in an element of a paragraph that
+/// would share its 3D space and turn it if it could be transformed.
+const Held = struct {
+    pub const Props = struct { display: style.Display };
+
+    pub fn render(_: *Held, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(20) });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(p);
+        const holder = ui.open(.{ .display = props.display, .transform_style = .preserve_3d, .transform = .rotationX(std.math.pi / 2.0), .perspective = 10 });
+        defer ui.close(holder);
+        ui.close(ui.open(sized(.{ .display = .inline_block, .transform = .translation(.{ .x = 20, .y = 0, .z = -10 }) })));
+    }
+};
+
+test "an inline box and an element that makes no box share no 3D space and no perspective with what they hold" {
+    for ([_]style.Display{ .@"inline", .contents }) |display| {
+        var window = try open(Held, .{ .display = display });
+        defer window.deinit();
+        try testing.expectEqual(white, at(&window, 30, 30));
+        try testing.expectEqual(blue, at(&window, 41, 30));
+        try testing.expectEqual(blue, at(&window, 59, 30));
+    }
+}
+
+/// Two boxes in flow at one place beside a box with a plane, which share a
+/// 3D space: the blue one paints on top by the order of CSS 2.2 Appendix E,
+/// though it comes first.
+const Reordered = struct {
+    pub const Props = struct { how: enum { layers, float, order } };
+
+    pub fn render(_: *Reordered, ui: *Ui, props: Props) !void {
+        const is_items = props.how == .order;
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(20), .display = if (is_items) .flex else .block, .direction = .column, .transform_style = .preserve_3d });
+        defer ui.close(root);
+        const pulled: style.Margin = .{ .top = .{ .fixed = if (is_items) -40 else -20 } };
+        if (props.how == .layers) {
+            const line = ui.openParagraph(sized(.{ .display = .block }).with(.{ .background = red }), .{});
+            defer ui.closeParagraph(line);
+            ui.close(ui.open(sized(.{ .display = .inline_block })));
+        } else {
+            ui.close(ui.open(sized(.{ .display = .block, .order = if (is_items) 1 else 0, .margin = if (is_items) pulled else .{}, .float = if (props.how == .float) .left else .none })));
+        }
+        ui.close(ui.open(sized(.{ .display = .block, .margin = if (props.how == .layers) pulled else .{} }).with(.{ .background = red })));
+        ui.close(ui.open(sized(.{ .display = .block, .transform = .translation(.{ .x = 40, .y = 0, .z = -10 }) })));
+    }
+};
+
+test "a view with a plane paints what is in flow in the order that it has with none" {
+    for ([_]@FieldType(Reordered.Props, "how"){ .layers, .float, .order }) |how| {
+        var window = try open(Reordered, .{ .how = how });
+        defer window.deinit();
+        errdefer std.log.err("{t}", .{how});
+        try testing.expectEqual(blue, at(&window, 30, 30));
+    }
+}
+
+/// Boxes of one size at one place in one 3D space, the last on top.
+const Stacked = struct {
+    pub const Props = struct { boxes: []const style.Box };
+
+    pub fn render(_: *Stacked, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(20) });
+        defer ui.close(root);
+        const space = ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .position = .relative, .transform_style = .preserve_3d });
+        defer ui.close(space);
+        for (props.boxes) |box| ui.close(ui.open(sized(box).with(.{ .position = .absolute, .inset = &style.Inset.zero, .background = box.background })));
+    }
+};
+
+test "a 3D element with no transform goes over the planes painted before it at the same depth" {
+    const plain: style.Box = .{ .background = red };
+    const flat: style.Box = .{ .background = red, .transform = .translation(.{ .x = 0, .y = 0, .z = 0 }) };
+    const spatial: style.Box = .{ .background = red, .transform_style = .preserve_3d };
+    const cases = [_][]const style.Box{
+        &.{ flat, spatial.with(.{ .background = blue }) },
+        &.{ spatial, flat, spatial.with(.{ .background = blue }) },
+        &.{ spatial, flat, spatial, flat.with(.{ .background = blue }) },
+        // Without a plane before it, it stays in the plane around it, where
+        // an element of no 3D space goes over it.
+        &.{ spatial, plain.with(.{ .background = blue }) },
+    };
+    for (cases) |boxes| {
+        var window = try open(Stacked, .{ .boxes = boxes });
+        defer window.deinit();
+        try testing.expectEqual(blue, at(&window, 30, 30));
+    }
+    // One further from the viewer stays behind.
+    var window = try open(Stacked, .{ .boxes = &.{ flat.with(.{ .background = blue, .transform = .translation(.{ .x = 0, .y = 0, .z = 5 }) }), spatial } });
+    defer window.deinit();
+    try testing.expectEqual(blue, at(&window, 30, 30));
+}

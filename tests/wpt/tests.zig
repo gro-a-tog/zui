@@ -93,6 +93,9 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "space-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
     .{ .name = "auto.html", .bytes = "<!DOCTYPE html><link rel=match href=auto-ref.html>" ++ hebrew ++ "<body><div dir=auto>\u{5d0}<b></b></div>" },
     .{ .name = "auto-ref.html", .bytes = "<!DOCTYPE html>" ++ hebrew ++ "<body><div style='direction: rtl'>\u{5d0}<b></b></div>" },
+    .{ .name = "picture.html", .bytes = "<!DOCTYPE html><link rel=match href=picture-ref.html><style>body { font: 50px/50px serif } img { vertical-align: top } b { display: flex }</style><body><img src=green.png width=50><img src=green.png style='display: block; height: 50px'><b><img src='" ++ green_url ++ "' height=50></b>" },
+    .{ .name = "embedded.html", .bytes = "<!DOCTYPE html><link rel=match href=picture-ref.html><style>body { font: 50px/0 serif } * { vertical-align: top } object, embed, video, canvas { background: green }</style><body><object data=green.png width=50 height=25><p style='width: 500px; height: 500px; background: red'>no</p></object><audio></audio><video poster=green.png style='display: block' width=50 height=25></video><embed src=green.png width=50 height=50><canvas width=20 height=10 style='display: block; width: 50px'></canvas><object><div style='width: 50px; height: 25px; background: green'></div></object><img style='background: red'>" },
+    .{ .name = "picture-ref.html", .bytes = "<!DOCTYPE html><body><div style='width: 50px; height: 150px; background: green'></div>" },
 };
 
 /// The end of a sheet and a body that is as large as its root and green.
@@ -104,6 +107,9 @@ const edged = "<style>span { font: 50px/50px serif; background: green }</style>"
 /// The style of a line of a letter no one sees and a green square after it.
 const hebrew = "<style>div { font: 50px/50px serif; width: 200px; color: transparent } b { display: inline-block; width: 50px; height: 50px; background: green }</style>";
 
+/// A PNG of one green pixel.
+const green_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgaGD4DwAChAGAJVtEDQAAAABJRU5ErkJggg==";
+
 /// Two blocks of 50 by 50 pixels, one after the other.
 const two_squares = square ++ square;
 const square = "<div style='width: 50px; height: 50px; background: green'></div>";
@@ -112,6 +118,9 @@ fn runPage(name: []const u8) !run.Outcome {
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     for (pages) |page| try tmp.dir.writeFile(testing.io, .{ .sub_path = page.name, .data = page.bytes });
+    const green = try zui.image.encodePng(testing.allocator, 1, 1, &.{ 0, 128, 0, 255 });
+    defer testing.allocator.free(green);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "green.png", .data = green });
     var renderer: run.Renderer(Backend) = try .init(testing.allocator, testing.io, tmp.dir, load, .{});
     defer renderer.deinit();
     return renderer.runTest(name, null);
@@ -254,6 +263,18 @@ test "a positioned inline box that holds a block carries the block in its place 
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
+test "an img draws its picture in the box that its attributes and a sheet size, on a line, as a block and as an item" {
+    const outcome = try runPage("picture.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a picture stands for an object, an embed and a video, a clear one for a canvas, an object with no data shows its content and an img that names no picture nothing" {
+    const outcome = try runPage("embedded.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
 test "a difference within what the page allows passes, and one beyond fails" {
     const allowed = try runPage("fuzzy.html");
     defer allowed.deinit(testing.allocator);
@@ -331,7 +352,7 @@ test "a test of positions that asks or holds more than was compared is not run, 
         .{ "<body onload=\"checkLayout('.a')\">" ++ held ++ "<script src=support/change.js></script>", .script, "support/change.js" },
         .{ "<body>" ++ held ++ "<script>checkLayout('.a')</script>" ++ held, .script, "checkLayout('.a')" },
         .{ "<body>" ++ held ++ "<p onclick='go()'></p><script>checkLayout('.a')</script>", .script, "onclick" },
-        .{ "<body><img>" ++ held ++ "<script>checkLayout('.a')</script>", .element, "img" },
+        .{ "<body><iframe></iframe>" ++ held ++ "<script>checkLayout('.a')</script>", .element, "iframe" },
         .{ "<body>" ++ held ++ "<script>checkLayout('.a:first-child')</script>", .unmeasured, "selector .a:first-child" },
         .{ "<body>" ++ held ++ "<p><b data-offset-x=8></b></p><script>checkLayout('.a')</script>", .unmeasured, "data-offset-x that no selector picks" },
         .{ "<body><div class=a data-expected-heigth=0>" ++ held ++ "</div><script>checkLayout('.a')</script>", .unmeasured, "data-expected-heigth" },

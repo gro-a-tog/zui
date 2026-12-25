@@ -837,10 +837,7 @@ pub noinline fn paintRun(
     if (letter_box) |b| {
         for (kept.lines.fragments.items) |fragment| count += @intFromBool(fragment.box == b);
     }
-    // Not `ensureUnusedCapacity`, which paint calls on the path of every
-    // text: a second caller kept LLVM from inlining it there, and cost the
-    // benchmark's text scene 1.8% a frame, as `element.paintRun` says.
-    try out.ensureTotalCapacity(gpa, out.items.len + count);
+    try out.ensureUnusedCapacity(gpa, count);
     if (firsts.letter) |letter| {
         if (is_floating and letter_unit >= start and letter_unit < end and letter.hasBox()) {
             // The box covers whole pixels, as that of a float of text does.

@@ -908,25 +908,35 @@ test "a parent that stretches its children leaves a picture held to a share of i
     }
 }
 
-/// A root around a parent with one picture in it.
+/// A root around a parent with one picture in it, which the parent stacks,
+/// or puts in a line where it is a paragraph.
 const Frame = struct {
-    pub const Props = struct { source: *const ?image.Source, parent: *const style.Box, picture: *const style.Box };
+    pub const Props = struct { source: *const ?image.Source, parent: *const style.Box, picture: *const style.Box, is_in_line: bool = false };
 
     pub fn render(_: *Frame, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .align_cross = .start, .classes = &.{.named("r")} });
         defer ui.close(root);
-        const parent = ui.open(props.parent.*);
-        defer ui.close(parent);
-        if (props.source.*) |source| _ = ui.image(source, props.picture.*, .{});
+        const parent = if (props.is_in_line) ui.openParagraph(props.parent.*, .{}) else ui.open(props.parent.*);
+        defer if (props.is_in_line) ui.closeParagraph(parent) else ui.close(parent);
+        var picture = props.picture.*;
+        if (props.is_in_line) picture.display = .inline_block;
+        if (props.source.*) |source| _ = ui.image(source, picture, .{});
     }
 };
 
 /// The size at which a picture of 120 by 60 in a box of `picture` is drawn
 /// inside a box of `parent`, under `sheet`, in a window of 300 by 200.
 fn drawnSize(parent: style.Box, picture: style.Box, sheet: ?[:0]const u8) ![2]f32 {
+    return drawnSizeIn(.{ .source = undefined, .parent = &parent, .picture = &picture }, sheet);
+}
+
+/// `drawnSize` in the frame that `props` declares, whose source this gives.
+fn drawnSizeIn(props: Frame.Props, sheet: ?[:0]const u8) ![2]f32 {
     const gpa = testing.allocator;
     var source: ?image.Source = null;
-    var window: TestWindow = try .init(gpa, testing.io, Frame, .{ .source = &source, .parent = &parent, .picture = &picture }, .{ .size = .{ .w = 300, .h = 200 } });
+    var frame = props;
+    frame.source = &source;
+    var window: TestWindow = try .init(gpa, testing.io, Frame, frame, .{ .size = .{ .w = 300, .h = 200 } });
     defer window.deinit();
     if (sheet) |text| try window.setSheet(text, null);
     source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
@@ -976,6 +986,32 @@ test "a picture held to a share of its parent's height keeps its proportions (CS
     };
 }
 
+test "a picture in a line takes the width that its share of the height gives it (CSS 2.2 §10.3.2, §10.4)" {
+    const full: style.Length = .{ .percent = 1 };
+    const definite: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 } };
+    const pictures = [_]struct { box: style.Box, size: [2]f32 }{
+        .{ .box = .{ .height = .{ .percent = 1 } }, .size = .{ 80, 40 } },
+        .{ .box = .{ .height = .{ .percent = 0.5 } }, .size = .{ 40, 20 } },
+        .{ .box = .{ .max_height = full }, .size = .{ 80, 40 } },
+        .{ .box = .{ .height = .{ .percent = 0.5 }, .min_height = full }, .size = .{ 80, 40 } },
+        .{ .box = .{ .max_width = .{ .percent = 0.5 }, .max_height = full }, .size = .{ 50, 25 } },
+        .{ .box = .{ .height = .{ .percent = 1 }, .padding = .all(5) }, .size = .{ 60, 30 } },
+        .{ .box = .{ .height = .{ .percent = 0.5 }, .padding = .all(5), .box_sizing = .content_box }, .size = .{ 40, 20 } },
+        .{ .box = .{ .width = .{ .fixed = 30 }, .height = .{ .percent = 1 } }, .size = .{ 30, 40 } },
+        // The line has room for less, and a picture does not shrink to it.
+        .{ .box = .{}, .size = .{ 120, 60 } },
+        .{ .box = .{ .height = .{ .percent = 2 } }, .size = .{ 160, 80 } },
+        .{ .box = .{ .height = .{ .fixed = 80 }, .aspect_ratio = 2 }, .size = .{ 160, 80 } },
+    };
+    for (pictures, 0..) |picture, i| {
+        errdefer std.debug.print("picture {d}\n", .{i});
+        try testing.expectEqual(picture.size, try drawnSizeIn(.{ .source = undefined, .parent = &definite, .picture = &picture.box, .is_in_line = true }, null));
+    }
+    // The content gives this height, so a share of it is no height.
+    const share: style.Box = .{ .height = .{ .percent = 0.5 } };
+    try testing.expectEqual([2]f32{ 120, 60 }, try drawnSizeIn(.{ .source = undefined, .parent = &.{ .width = .{ .fixed = 200 } }, .picture = &share, .is_in_line = true }, null));
+}
+
 test "a share of a height that the content gives does not hold a picture (CSS 2.2 §10.7)" {
     const width: style.Sizing = .{ .fixed = 200 };
     const parents = [_]style.Box{
@@ -988,6 +1024,192 @@ test "a share of a height that the content gives does not hold a picture (CSS 2.
         errdefer std.debug.print("parent {d}, picture {d}\n", .{ i, j });
         try testing.expectEqual([2]f32{ 120, 60 }, try drawnSize(parent, picture, null));
     };
+}
+
+test "an aspect ratio declared without auto takes the place of a picture's (css-sizing-4 §5.1)" {
+    const cases = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".c { width: 100px; aspect-ratio: 1 }", .size = .{ 100, 100 } },
+        .{ .text = ".c { height: 50px; aspect-ratio: 1 }", .size = .{ 50, 50 } },
+        .{ .text = ".c { width: 100px; aspect-ratio: auto 1 }", .size = .{ 100, 50 } },
+        .{ .text = ".c { aspect-ratio: 1 }", .size = .{ 120, 120 } },
+        .{ .text = ".c { aspect-ratio: 1; max-height: 40px }", .size = .{ 40, 40 } },
+        .{ .text = ".o { display: block; width: 100px } .c { aspect-ratio: 1; max-width: 50% }", .size = .{ 50, 50 } },
+        .{ .text = ".o { display: block; width: 100px; height: 40px } .c { height: 100%; aspect-ratio: 1 }", .size = .{ 40, 40 } },
+        // The ratio is of the border box where that is what the size is of, and
+        // `auto` keeps it of the content box.
+        .{ .text = ".c { width: 100px; padding: 10px; box-sizing: border-box; aspect-ratio: 2 }", .size = .{ 80, 30 } },
+        .{ .text = ".c { height: 50px; padding: 10px; box-sizing: border-box; aspect-ratio: 2 }", .size = .{ 80, 30 } },
+        .{ .text = ".c { width: 100px; padding: 10px; box-sizing: border-box; aspect-ratio: auto 1 }", .size = .{ 80, 40 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.text});
+        try testing.expectEqual(case.size, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, case.text));
+    }
+    try testing.expectEqual([2]f32{ 100, 100 }, try drawnSize(.{}, .{ .width = .{ .fixed = 100 }, .aspect_ratio = 1 }, ""));
+}
+
+test "a size of a picture's content is what its other side gives, as a size and as a limit (css-sizing-3 §5.1)" {
+    const cases = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".c { width: min-content; height: 30px }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: max-content; height: 30px }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: fit-content; height: 50px; max-height: 30px }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 500px; height: 30px; max-width: min-content }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 10px; height: 30px; min-width: min-content }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 500px; max-width: max-content }", .size = .{ 120, 60 } },
+        .{ .text = ".c { width: 60px; height: 500px; max-height: min-content }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 60px; height: 10px; min-height: fit-content }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 500px; height: 50px; padding: 10px; box-sizing: border-box; max-width: min-content }", .size = .{ 60, 30 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.text});
+        try testing.expectEqual(case.size, try drawnSize(.{}, .{ .classes = &.{.named("c")} }, case.text));
+    }
+}
+
+test "a picture whose size is contained has no size and no ratio of its own (css-contain-2 §3.1)" {
+    const cases = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 30px 50px }", .size = .{ 30, 50 } },
+        .{ .text = ".o { display: block; width: 200px } .c { display: block; contain: size; contain-intrinsic-size: 30px 50px }", .size = .{ 30, 50 } },
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 30px 50px; width: 80px }", .size = .{ 80, 50 } },
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 30px 50px; max-height: 20px }", .size = .{ 30, 20 } },
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 30px 50px; padding: 5px; box-sizing: border-box; width: min-content }", .size = .{ 30, 50 } },
+        .{ .text = ".c { contain: size; width: 80px; aspect-ratio: 4 }", .size = .{ 80, 20 } },
+        .{ .text = ".c { contain: size; width: 80px; height: 10px }", .size = .{ 80, 10 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.text});
+        try testing.expectEqual(case.size, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, case.text));
+    }
+}
+
+test "a picture whose sides a state changes stays in proportion (CSS 2.2 §10.3.2)" {
+    const gpa = testing.allocator;
+    const cases = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".c:hover { width: 60px }", .size = .{ 60, 30 } },
+        .{ .text = ".c { width: 80px } .c:hover { width: 60px }", .size = .{ 60, 30 } },
+        .{ .text = ".c:hover { max-height: 20px }", .size = .{ 40, 20 } },
+        .{ .text = ".c:hover { opacity: 0.5 }", .size = .{ 120, 60 } },
+        .{ .text = ".c { contain: size; contain-intrinsic-size: 60px } .c:hover { contain-intrinsic-size: 30px 50px }", .size = .{ 30, 50 } },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.text});
+        var source: ?image.Source = null;
+        var window: TestWindow = try .init(gpa, testing.io, Frame, .{ .source = &source, .parent = &.{}, .picture = &.{ .classes = &.{.named("c")} } }, .{ .size = .{ .w = 300, .h = 200 } });
+        defer window.deinit();
+        try window.setSheet(case.text, null);
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        try window.frame();
+        try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+        try window.frame();
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(1, records.len);
+        try testing.expectEqual(case.size, [2]f32{ records[0].rect.w, records[0].rect.h });
+    }
+}
+
+test "a picture that a sheet sizes keeps its natural size while what is around it comes and goes (css-sizing-3 §5.1)" {
+    const Listed = struct {
+        const Self = @This();
+        /// What the view declares: a picture for `p` and `q`, which are the
+        /// classes too, and a box for `b`.
+        pub const Props = struct { source: *const ?image.Source, kinds: *const []const u8 };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill, .align_cross = .start, .classes = &.{.named("r")} });
+            defer ui.close(root);
+            const source = props.source.* orelse return;
+            for (props.kinds.*) |kind| switch (kind) {
+                'p' => _ = ui.image(source, .{ .classes = &.{.named("p")} }, .{}),
+                'q' => _ = ui.image(source, .{ .classes = &.{.named("q")} }, .{}),
+                else => {
+                    const box = ui.open(.{ .classes = &.{.named("b")} });
+                    defer ui.close(box);
+                    ui.close(ui.open(.{ .classes = &.{.named("i")} }));
+                },
+            };
+        }
+    };
+    const gpa = testing.allocator;
+    const natural: [2]f32 = .{ 120, 60 };
+    const half: [2]f32 = .{ 60, 30 };
+    const steps = [_]struct { kinds: []const u8, sizes: []const [2]f32 }{
+        .{ .kinds = "p", .sizes = &.{natural} },
+        .{ .kinds = "bbpbqb", .sizes = &.{ natural, half } },
+        .{ .kinds = "bbpbqb", .sizes = &.{ natural, half } },
+        .{ .kinds = "qbbbbp", .sizes = &.{ half, natural } },
+        .{ .kinds = "bbb", .sizes = &.{} },
+        .{ .kinds = "ppp", .sizes = &.{ natural, natural, natural } },
+        .{ .kinds = "pbq", .sizes = &.{ natural, half } },
+    };
+    // Each lays the pictures out by other passes: as a view's own tape, and
+    // as a copy of it for what is positioned, stands in a line or has no box.
+    const sheets = [_][:0]const u8{
+        ".r { display: flex; flex-direction: column } .b { margin: 1px } .i { margin: 1px } .p { margin: 1px } .q { max-width: 60px }",
+        ".r { display: block } .b { margin: 1px } .i { margin: 1px } .p { display: block } .q { display: block; max-width: 60px }",
+        ".r { display: grid; justify-items: start } .b { margin: 1px } .i { margin: 1px } .p { margin: 1px } .q { max-width: 60px }",
+        ".r { position: relative } .b { position: relative } .i { margin: 1px } .p { position: relative; left: 1px } .q { position: relative; max-width: 60px }",
+        ".r { position: relative } .b { margin: 1px } .i { position: absolute } .p { position: absolute } .q { position: absolute; max-width: 60px }",
+        ".r { display: block } .b { display: none } .i { margin: 1px } .p { margin: 1px } .q { max-width: 60px }",
+        ".r { display: block } .b { margin: 1px } .p { margin: 1px } .q { max-height: 5% }",
+        ".r { display: flex; flex-direction: column } .b { display: contents } .i { margin: 1px } .p { display: grid } .q { display: table; max-width: 60px }",
+    };
+    for (sheets) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet});
+        var source: ?image.Source = null;
+        var kinds: []const u8 = "";
+        var window: TestWindow = try .init(gpa, testing.io, Listed, .{ .source = &source, .kinds = &kinds }, .{ .size = .{ .w = 300, .h = 600 } });
+        defer window.deinit();
+        try window.setSheet(sheet, null);
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        for (steps) |step| {
+            errdefer std.debug.print("{s}\n", .{step.kinds});
+            kinds = step.kinds;
+            window.invalidate();
+            try window.frame();
+            // The second is of a layout alone, which runs no body.
+            for ([_]f32{ 310, 300 }) |width| {
+                const records = try imageRecords(gpa, &window);
+                defer gpa.free(records);
+                try testing.expectEqual(step.sizes.len, records.len);
+                for (records, step.sizes) |record, size| try testing.expectEqual(size, [2]f32{ record.rect.w, record.rect.h });
+                try window.dispatch(.{ .resize = .{ .size = .{ .w = width, .h = 600 }, .scale = 1 } });
+                try window.frame();
+            }
+        }
+    }
+}
+
+test "a slot whose box is its view's is as large as a picture that is the view's first element (css-display-3 §2.5)" {
+    const Alone = struct {
+        const Self = @This();
+        pub const Props = struct { source: *const ?image.Source };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            if (props.source.*) |source| _ = ui.image(source, .{ .classes = &.{.named("c")} }, .{});
+        }
+    };
+    const Around = struct {
+        const Self = @This();
+        pub const Props = Alone.Props;
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .direction = .row, .width = .fill });
+            defer ui.close(root);
+            _ = ui.mount(Alone, .{ .source = props.source }, .{ .display = .contents });
+        }
+    };
+    const gpa = testing.allocator;
+    var source: ?image.Source = null;
+    var window: TestWindow = try .init(gpa, testing.io, Around, .{ .source = &source }, .{ .size = .{ .w = 300, .h = 200 } });
+    defer window.deinit();
+    try window.setSheet(".c { opacity: 0.5 }", null);
+    source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+    try window.frame();
+    const records = try imageRecords(gpa, &window);
+    defer gpa.free(records);
+    try testing.expectEqual(1, records.len);
+    try testing.expectEqual([2]f32{ 120, 60 }, [2]f32{ records[0].rect.w, records[0].rect.h });
 }
 
 test "a sheet holds a picture to a share of its containing block's height in proportion" {
@@ -1020,4 +1242,205 @@ test "a sheet holds a picture to a share of its containing block's height in pro
         .{ .max_height = .{ .percent = 1 }, .max_width = .{ .percent = 1 }, .classes = &.{.named("c")} },
         ".c { width: 100px }",
     ));
+}
+
+test "a sheet's percent width or maximum lets a picture be as narrow as what holds it (css-sizing-3 §5.2.2)" {
+    const containers = [_][]const u8{
+        ".r { display: flex; flex-direction: row; width: 50px !important } .o { display: block; flex: 0 1 auto }",
+        ".r { display: grid; width: 50px !important } .o { display: block }",
+        ".r { display: table; width: 50px !important } .o { display: table-cell }",
+        ".r { display: block; width: 50px !important } .o { display: grid }",
+        ".r { display: block; width: 50px !important } .o { display: block; float: left }",
+    };
+    for (containers) |container| for ([_][]const u8{ "width: 200px; max-width: 100%", "max-width: 100%", "width: 100%" }) |sizes| for ([_][]const u8{ "block", "inline-block" }) |display| {
+        const text = try testing.allocator.printSentinel("{s} .c {{ display: {s}; {s} }}", .{ container, display, sizes }, 0);
+        defer testing.allocator.free(text);
+        errdefer std.debug.print("{s}\n", .{text});
+        try testing.expectEqual([2]f32{ 50, 25 }, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, text));
+    };
+}
+
+test "a picture in a full flex container shrinks no further than the smaller of its sizes (css-flexbox-1 §4.5)" {
+    const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".o { display: flex; flex-direction: row; width: 10px } .c { flex: 0 1 auto; width: 40px; height: 40px }", .size = .{ 40, 40 } },
+        .{ .text = ".o { display: flex; flex-direction: row; width: 10px } .c { flex: 0 1 auto; width: 200px; height: 30px }", .size = .{ 60, 30 } },
+        .{ .text = ".o { display: flex; flex-direction: row; width: 10px } .c { flex: 0 1 auto; width: 40px; height: 40px; min-width: 0 }", .size = .{ 10, 40 } },
+        .{ .text = ".o { display: flex; flex-direction: column; align-items: start; height: 10px } .c { flex: 0 1 auto; width: 40px; height: 40px }", .size = .{ 40, 20 } },
+        .{ .text = ".o { display: flex; flex-direction: row; align-items: start; width: 10px } .c { flex: 0 1 auto; width: 40px }", .size = .{ 40, 20 } },
+        // Its width is the column's, which its content's height goes with.
+        .{ .text = ".o { display: flex; flex-direction: column; align-items: stretch; width: 60px; height: 0 } .c { flex: 0 1 auto; height: 100px; min-height: min-content }", .size = .{ 60, 30 } },
+        // The base is 60 whatever the minimum, and takes half of the 80 left.
+        .{ .text = ".o { display: flex; flex-direction: column; align-items: start; height: 140px } .c { flex: 0.5 0 auto; min-height: 100px }", .size = .{ 200, 100 } },
+    };
+    for (sheets) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet.text});
+        try testing.expectEqual(sheet.size, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, sheet.text));
+    }
+}
+
+test "a box that shrinks to its content fits a picture as wide as a share of its height makes it (CSS 2.2 §10.3.2)" {
+    const Shrunk = struct {
+        const Self = @This();
+        pub const Props = struct { source: *const ?image.Source, is_anonymous: bool };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill, .classes = &.{.named("r")} });
+            defer ui.close(root);
+            const box = ui.open(.{ .classes = &.{.named("o")} });
+            defer ui.close(box);
+            const line = ui.openParagraph(.{ .display = .block }, .{ .is_anonymous = props.is_anonymous });
+            defer ui.closeParagraph(line);
+            if (props.source.*) |source| _ = ui.image(source, .{ .display = .inline_block, .classes = &.{.named("c")} }, .{});
+        }
+    };
+    const gpa = testing.allocator;
+    const displays = [_][:0]const u8{
+        ".r { display: block } .o { display: block; float: left; height: 30px } .c { height: 100% }",
+        ".r { display: block } .o { display: block; width: max-content; height: 30px } .c { height: 100% }",
+        ".r { display: flex; flex-direction: row; height: 30px !important } .o { display: block; align-self: stretch } .c { height: 100% }",
+        // A maximum that is a share of the box is none while the box shrinks.
+        ".r { display: block } .o { display: block; float: left; height: 30px } .c { height: 100%; max-width: 100% }",
+        // The padding is a share of the 300 that the root is wide.
+        ".r { display: block } .o { display: block; width: max-content; box-sizing: border-box; height: 60px; padding-top: 10% } .c { height: 100% }",
+        ".r { display: block } .o { display: block; float: left; box-sizing: border-box; height: 60px; padding-top: 10% } .c { height: 100% }",
+        ".r { display: block } .o { display: table-cell; height: 30px } .c { height: 100% }",
+    };
+    for (displays) |text| for ([_]bool{ true, false }) |is_anonymous| {
+        errdefer std.debug.print("{s}\nanonymous: {}\n", .{ text, is_anonymous });
+        var source: ?image.Source = null;
+        var window: TestWindow = try .init(gpa, testing.io, Shrunk, .{ .source = &source, .is_anonymous = is_anonymous }, .{ .size = .{ .w = 300, .h = 200 } });
+        defer window.deinit();
+        try window.setSheet(text, null);
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        try window.frame();
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        // The box around the line has a height, and the line itself has none.
+        const height: f32 = if (is_anonymous) 30 else 60;
+        try testing.expectEqual([2]f32{ 2 * height, height }, [2]f32{ records[0].rect.w, records[0].rect.h });
+        try testing.expectEqual(2 * height, window.core.views.items(.tape)[0].nodes.items(.rect)[1].w);
+    };
+}
+
+test "a picture in a line follows the height of its grid area, and never makes the rows higher (css-grid-2 §12.1)" {
+    const Rows = struct {
+        const Self = @This();
+        pub const Props = struct { source: *const ?image.Source, beside: *const f32 };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const grid = ui.open(.{ .classes = &.{.named("g")} });
+            defer ui.close(grid);
+            {
+                const line = ui.openParagraph(.{ .display = .block }, .{});
+                defer ui.closeParagraph(line);
+                if (props.source.*) |source| _ = ui.image(source, .{ .display = .inline_block, .height = .{ .percent = 1 } }, .{});
+            }
+            ui.close(ui.open(.{ .height = .{ .fixed = props.beside.* } }));
+        }
+    };
+    const gpa = testing.allocator;
+    var source: ?image.Source = null;
+    var beside: f32 = 100;
+    var window: TestWindow = try .init(gpa, testing.io, Rows, .{ .source = &source, .beside = &beside }, .{ .size = .{ .w = 600, .h = 400 } });
+    defer window.deinit();
+    try window.setSheet(".g { display: grid; grid-template-columns: auto auto; justify-content: start }", null);
+    source = .{ .handle = try window.addImage(try makePicture(gpa, 20, 10, gray)) };
+    for ([_]f32{ 100, 100, 160, 80, 80 }) |height| {
+        beside = height;
+        window.invalidate();
+        try window.frame();
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual([2]f32{ 2 * height, height }, [2]f32{ records[0].rect.w, records[0].rect.h });
+        // The other column stands beside the picture, and the row is as
+        // high as what is in it, though the line has room below the picture.
+        const rects = window.core.views.items(.tape)[0].nodes.items(.rect);
+        try testing.expectEqual([2]f32{ 2 * height, height }, [2]f32{ rects[1].w, rects[1].h });
+    }
+}
+
+test "a share of the height of a table cell is of what the cell declares, and not of its row" {
+    const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".o { display: table-cell; height: 50px } .c { display: block; height: 200% }", .size = .{ 200, 100 } },
+        .{ .text = ".o { display: table-cell; height: 50px } .c { display: block; max-height: 100% }", .size = .{ 100, 50 } },
+        .{ .text = ".o { display: table-cell; height: 50px; padding: 10px; box-sizing: content-box } .c { display: block; height: 100% }", .size = .{ 100, 50 } },
+        .{ .text = ".o { display: table-cell; height: 50px; padding: 10px; box-sizing: border-box } .c { display: block; height: 100% }", .size = .{ 60, 30 } },
+    };
+    for (sheets) |sheet| {
+        for ([_][]const u8{ "", ".r { display: table-row; height: 120px }" }) |row| for ([_]bool{ false, true }) |is_in_line| {
+            const text = try testing.allocator.printSentinel("{s} {s}", .{ sheet.text, row }, 0);
+            defer testing.allocator.free(text);
+            errdefer std.debug.print("{s}\nin a line: {}\n", .{ text, is_in_line });
+            const cell: style.Box = .{ .classes = &.{.named("o")} };
+            const picture: style.Box = .{ .classes = &.{.named("c")} };
+            try testing.expectEqual(sheet.size, try drawnSizeIn(.{ .source = undefined, .parent = &cell, .picture = &picture, .is_in_line = is_in_line }, text));
+        };
+    }
+}
+
+test "a picture whose height is a share of one that only layout gives keeps to its share of the width too (css-flexbox-1 §9.8)" {
+    const row = ".r { display: flex; flex-direction: row; height: 30px !important } .o { display: block; align-self: stretch }";
+    const grid = ".r { display: grid; grid-template-rows: 30px; height: auto !important } .o { display: block; align-self: stretch }";
+    for ([_][]const u8{ row, grid }) |container| for ([_]struct { []const u8, [2]f32 }{
+        .{ ".o { width: 40px } .c { height: 100%; max-width: 100% }", .{ 40, 30 } },
+        .{ ".o { width: 40px } .c { height: 100%; max-width: 50% }", .{ 20, 30 } },
+        .{ ".o { width: 40px } .c { height: 100%; width: 50% }", .{ 20, 30 } },
+        .{ ".o { width: 100px } .c { height: 100%; max-width: 100% }", .{ 60, 30 } },
+        // A box that shrinks to a picture grows with it.
+        .{ ".r { height: 100px !important; grid-template: 100px / auto; justify-content: start } .c { height: 100%; max-width: 100% }", .{ 200, 100 } },
+    }) |case| {
+        const text = try testing.allocator.printSentinel("{s} {s}", .{ container, case[0] }, 0);
+        defer testing.allocator.free(text);
+        errdefer std.debug.print("{s}\n", .{text});
+        const box: style.Box = .{ .classes = &.{.named("o")} };
+        const picture: style.Box = .{ .classes = &.{.named("c")} };
+        try testing.expectEqual(case[1], try drawnSizeIn(.{ .source = undefined, .parent = &box, .picture = &picture, .is_in_line = true }, text));
+    };
+}
+
+test "a share of a height that is not definite leaves a picture's height to its ratio (CSS 2.2 §10.5)" {
+    const containers = [_][]const u8{
+        ".r { display: block } .o { display: block; width: 60px }",
+        ".r { display: block } .o { display: flex; flex-direction: row; width: 60px }",
+        ".r { display: block } .o { display: flex; flex-direction: column; width: 60px }",
+    };
+    for (containers) |container| for ([_][]const u8{ "width: 100%; height: 100%", "width: 60px; height: 50%", "width: 60px; min-height: 100%", "width: 60px; max-height: 10%" }) |sizes| for ([_][]const u8{ "block", "inline-block" }) |display| {
+        const text = try testing.allocator.printSentinel("{s} .c {{ display: {s}; flex: 0 1 auto; {s} }}", .{ container, display, sizes }, 0);
+        defer testing.allocator.free(text);
+        errdefer std.debug.print("{s}\n", .{text});
+        try testing.expectEqual([2]f32{ 60, 30 }, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, text));
+    };
+}
+
+test "a picture that is a block stands beside a float, and below one it does not fit beside (CSS 2.2 §9.5)" {
+    const Floated = struct {
+        const Self = @This();
+        pub const Props = struct { source: *const ?image.Source };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .display = .block, .width = .{ .fixed = 200 } });
+            defer ui.close(root);
+            ui.close(ui.open(.{ .classes = &.{.named("f")} }));
+            if (props.source.*) |source| _ = ui.image(source, .{ .classes = &.{.named("c")} }, .{});
+        }
+    };
+    const gpa = testing.allocator;
+    const sheets = [_]struct { text: [:0]const u8, at: [2]f32 }{
+        .{ .text = ".f { float: left; width: 50px; height: 30px } .c { display: block; width: 100px }", .at = .{ 50, 0 } },
+        .{ .text = ".f { float: left; width: 50px; height: 30px } .c { display: block; width: 180px }", .at = .{ 0, 30 } },
+        .{ .text = ".f { float: left; width: 50px; height: 30px } .c { display: block }", .at = .{ 50, 0 } },
+        .{ .text = ".f { float: left; width: 100px; height: 30px } .c { display: block }", .at = .{ 0, 30 } },
+    };
+    for (sheets) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet.text});
+        var source: ?image.Source = null;
+        var window: TestWindow = try .init(gpa, testing.io, Floated, .{ .source = &source }, .{ .size = .{ .w = 300, .h = 300 } });
+        defer window.deinit();
+        try window.setSheet(sheet.text, null);
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        try window.frame();
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        try testing.expectEqual(sheet.at, [2]f32{ records[0].rect.x, records[0].rect.y });
+    }
 }

@@ -286,8 +286,8 @@ pub const FrameStats = struct {
     segments_painted: u32 = 0,
     /// Segments placed, which is what composing cost.
     placements: u32 = 0,
-    /// How many times a look rewrote a record, in this frame and in the
-    /// events before it.
+    /// How many times a look or a step of a motion rewrote an element's
+    /// records, in this frame and in the events before it.
     records_patched: u32 = 0,
     /// Event passes run since the frame before.
     event_passes: u32 = 0,
@@ -1048,7 +1048,8 @@ pub fn render(core: *Self) Allocator.Error!void {
         if (!core.views.items(.dirty)[root].render) break;
     }
     const animations = &core.scene.animations;
-    if (animations.declared.items.len != 0 or animations.entries.count() != 0) try animation.takeDeclared(core, false);
+    if (core.styles == null and animations.entries.count() != 0) try animation.noteRuns(core);
+    if (animations.isNoted()) try animation.takeDeclared(core, false);
     if (core.kept.items.len != 0 or core.keep_marks != 0) core.keepUnchanged();
     if (core.element_states.entries.count() != 0) element_state.sweep(core);
     // A debug build keeps why each body ran, and any other only while an
@@ -1564,7 +1565,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size);
+    // In line, so that the passes keep the columns of `leaf` in registers, and
+    // not as LLVM weighs the two, which any change to either tips over.
+    const size = try @call(.always_inline, layout.run, .{ System.Error, tape, layout.Space{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size });
     marks.layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
@@ -1696,7 +1699,11 @@ noinline fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
             const scratch = tape.layout_scratch.?;
             scratch.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
             if (scratch.lengths.items[record.lengths].calculations.isAny()) scratch.has_calculation = true;
-        } else stand.has_padding_share = false;
+        } else {
+            stand.has_padding_share = false;
+            // The slot asks its view for what a picture's lengths hold.
+            stand.contain.is_replaced = false;
+        }
         const direction = nodes.items(.layout)[nodes.items(.parent)[slot]].direction;
         if (first.width == .grow) growStandIn(direction, layouts, &stand);
         // The slot has a record where the element has none, and a row shrinks
@@ -1752,7 +1759,7 @@ const Filling = struct {
         const kept: Filling = .{ .layout = first.*, .flexbox = if (record) |found| found.* else null };
         first.width = .fill;
         first.height = .fill;
-        if (record) |found| found.* = .{ .node = 0, .display = found.display, .reverse = found.reverse, .wrap = found.wrap, .line_gap = found.line_gap, .align_content = found.align_content, .contain = found.contain };
+        if (record) |found| found.* = .{ .node = 0, .display = found.display, .reverse = found.reverse, .wrap = found.wrap, .line_gap = found.line_gap, .align_content = found.align_content, .contain = found.contain, .lengths = if (found.isReplaced()) found.lengths else Tape.RareLayout.none };
         return kept;
     }
 
@@ -1886,7 +1893,7 @@ fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!
     core.scene.images.wants.is_rescaled = false;
     const tape = core.tapeOf(index);
     for (tape.decors.items) |decor| {
-        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, decor.effect, core.views.items(.key)[index]);
+        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, &core.views.items(.tape)[index], decor.effect, core.views.items(.key)[index]);
     }
     const segments = core.views.items(.segment);
     if (core.scene.has_damage) core.keepDrawn(segments[index]);

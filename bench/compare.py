@@ -13,8 +13,8 @@ against itself with a change on top that no commit holds.
 
 A scene is named as bench-check names it, such as "sheet hover", "grid
 small one-cell styled", "paragraph cold", "gradients radius", "boxes
-resize", "pictures advance", "seek glide 6", "blocks resize" or "damage rows",
-and "table" for both kinds of the table's frames together. Quote a name of more
+resize", "pictures advance", "seek glide 6", "blocks resize", "damage rows"
+or "messages hover", and "table" for both kinds of the table's frames together. Quote a name of more
 than one word.
 
 The count per frame is the difference between two runs of the same scene
@@ -59,6 +59,9 @@ OUT = os.path.join(ROOT, ".verify", "compare")
 # What of a commit the build of the benchmark does not read, by the start of
 # its path. Every hidden file is among it.
 UNREAD = (".", "docs/", "examples/", "lint/", "tests/", "AGENTS.md", "CLAUDE.md", "README.md", "bench/baseline", "bench/compare.py", "bench/latency.py", "bench/steady.py")
+# The files that hold tests and what tests share, by the end of the path. The
+# benchmark is built without them.
+TESTS = re.compile(r"(^|[/_])(test|examples)\.zig$")
 # How many binaries are kept.
 KEPT = 20
 # How many release builds of the benchmark run at once over all checkouts,
@@ -85,8 +88,10 @@ FRAMES = {
     "seek": (100, 30),
     "blocks": (50, 10),
     "damage": (100, 30),
+    "messages": (300, 30),
     "variables": (50, 10),
     "sizes": (50, 10),
+    "hovers": (50, 10),
 }
 
 # Parts of a function's name that differ from one build to the next: the
@@ -104,7 +109,8 @@ def program(sha, compiler, video, mark=""):
     """Where the binary of the commit `sha` is kept. `mark` tells apart one
     built with a patch on top."""
     lines = git("ls-tree", "-r", "--full-tree", sha).split("\n")
-    read = "\n".join(line for line in lines if not line.split("\t", 1)[1].startswith(UNREAD))
+    paths = {line: line.split("\t", 1)[1] for line in lines}
+    read = "\n".join(line for line, path in paths.items() if not path.startswith(UNREAD) and not TESTS.search(path))
     files = hashlib.sha1(read.encode()).hexdigest()
     directory = pathlib.Path(git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "zui-bench"
     return directory / f"{files}.{compiler}{'-video' if video else ''}{mark}"
@@ -248,7 +254,7 @@ def arguments(scene, frames, warmup):
         return [words[1], words[2], str(frames), str(warmup), words[3]]
     if kind == "table" and len(words) == 1:
         return ["table", str(frames), str(warmup)]
-    if kind in ("paragraph", "sheet", "damage", "variables", "sizes") and len(words) == 2:
+    if kind in ("paragraph", "sheet", "damage", "variables", "sizes", "hovers") and len(words) == 2:
         return [kind, words[1], str(frames), str(warmup)]
     if kind == "gradients" and len(words) <= 2:
         return ["gradients", str(frames), str(warmup)]
@@ -260,6 +266,8 @@ def arguments(scene, frames, warmup):
         return ["seek", words[1], words[2], str(frames), str(warmup)]
     if kind == "blocks" and len(words) <= 2:
         return ["blocks", str(frames), str(warmup)]
+    if kind == "messages" and len(words) <= 2:
+        return ["messages", str(frames), str(warmup)]
     raise SystemExit(f"compare.py: no scene is named {scene!r}")
 
 
