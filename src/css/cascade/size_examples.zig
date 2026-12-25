@@ -477,25 +477,35 @@ test "a fit-content limit fits the content in what its margins leave, over a len
 }
 
 test "a paragraph with a width contributes the size of its content where a limit of it says so (css-sizing-3 §5.2)" {
-    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
-        .{ .box = .{ .id = .named("plain"), .classes = classes(&.{"float"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"least"}) }, .text = "some words" }} },
-        .{ .box = .{ .id = .named("raised"), .classes = classes(&.{"float"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"raised"}) }, .text = "some words" }} },
-        .{ .box = .{ .id = .named("cut"), .classes = classes(&.{"float"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"cut"}) }, .text = "some words" }} },
-    } };
-    const sheet =
-        \\.page { display: block; width: 0 }
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .classes = classes(&.{"page"}) });
+            defer ui.close(root);
+            inline for (.{ "least", "raised", "cut", "plain" }) |name| {
+                const float = ui.open(.{ .id = .named(name), .classes = classes(&.{"float"}) });
+                defer ui.close(float);
+                const p = ui.openParagraph(.{ .classes = classes(&.{name}) }, .{});
+                defer ui.closeParagraph(p);
+                ui.write("some words", .{});
+            }
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet =
+        \\.page { display: block; width: 0; font-size: 10px; line-height: 10px }
         \\.float { display: block; float: left; clear: both }
-        \\.float > * { display: block; white-space: normal }
+        \\.float > * { display: block }
         \\.least { width: min-content }
         \\.raised { width: 0; min-width: min-content }
         \\.cut { width: 300px; max-width: min-content }
-    ;
-    var window = try examples.open(&root, sheet);
+        \\.plain { width: 0 }
+    });
     defer window.deinit();
-    const least = examples.rect(&window, .named("plain"));
-    try testing.expect(least.w > 0);
-    try expectSize(&window, "raised", least.w, least.h);
-    try expectSize(&window, "cut", least.w, least.h);
+    try window.frame();
+    // The longer word has five letters, each half as wide as the font is high.
+    inline for (.{ "least", "raised", "cut" }) |name| try expectSize(&window, name, 25, 20);
+    try expectSize(&window, "plain", 0, 20);
 }
 
 test "a fit-content grid item contributes its min-content size, whatever its track is held to (css-grid-2 §12.5)" {
