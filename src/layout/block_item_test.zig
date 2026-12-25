@@ -192,6 +192,47 @@ test "a paragraph follows a block in it that shrinks, wraps or becomes an inline
     }
 }
 
+/// A float and a box of `display` around a paragraph, after it in another.
+const Turning = struct {
+    pub const Props = struct { display: *const style.Display };
+
+    pub fn render(_: *Turning, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 100 } });
+        defer ui.close(page);
+        ui.styleText(.{ .size = 16 });
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 } }));
+        const outer = ui.open(.{ .display = props.display.* });
+        defer ui.close(outer);
+        const inner = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(inner);
+        ui.write("aa bb", .{});
+    }
+};
+
+test "a block that becomes an inline block is laid out around no float outside it" {
+    var display: style.Display = .block;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Turning, .{ .display = &display }, .{});
+    defer window.deinit();
+    try window.frame();
+    for ([_]style.Display{ .inline_block, .block, .inline_block }) |now| {
+        display = now;
+        window.invalidate();
+        try window.frame();
+        var fresh: TestWindow = try .init(testing.allocator, testing.io, Turning, .{ .display = &display }, .{});
+        defer fresh.deinit();
+        try fresh.frame();
+        const rects = window.core.tapeOf(Core.root).nodes.items(.rect);
+        for (fresh.core.tapeOf(Core.root).nodes.items(.rect), rects, 0..) |expected, rect, n| {
+            // The anchor is as high as the float on each frame but the first.
+            if (n == 2) continue;
+            errdefer std.debug.print("{t}, element {d}\n", .{ now, n });
+            try testing.expectEqual(expected, rect);
+        }
+    }
+}
+
 /// A box of `width` around a paragraph whose inline block holds an element
 /// that no paint draws.
 const Narrowed = struct {

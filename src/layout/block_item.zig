@@ -290,7 +290,7 @@ pub noinline fn endsInBlock(kept: *const Kept) bool {
 }
 
 /// Whether each block-level box of the paragraph at `kept` stands in its part
-/// where its content was built with.
+/// where it stood when the paragraph's content was built.
 pub noinline fn keepsPlaces(kept: *const Kept, scale: f32) bool {
     for (kept.lines.blocks.items) |item| {
         const now: Item = .of(item.unit, kept, kept.shaped.units.items[item.unit].element, scale);

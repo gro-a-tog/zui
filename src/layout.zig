@@ -6801,8 +6801,10 @@ fn sizeFloat(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
-    kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, paragraph, kept, kept.beside.of(n - paragraph), kept.part_limit, scale, context, leafSize);
     const is_block = paragraphs.has_blocks and block_item.isInPart(tape, n);
+    // What the last frame found beside a block that is none now is stale.
+    const beside = if (is_block) kept.beside.of(n - paragraph) else &.{};
+    kept.float_extents.items[n - paragraph - 1] = try sizePartIn(Error, paragraphs, tape, n, paragraph, kept, beside, kept.part_limit, scale, context, leafSize);
     for (paragraphs.float_part.nodes.items(.rect)[@intFromBool(is_block)..], n - paragraph - 1..) |rect, offset| kept.float_rects.items[offset] = rect;
     // The root of its part stands at the corner of its margin box.
     if (is_block) return block_item.keepPlace(kept, paragraphs.gpa, n - paragraph, &paragraphs.float_part, tape.layout_scratch.?, kept.part_limit);
