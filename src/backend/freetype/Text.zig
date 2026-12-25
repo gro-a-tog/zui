@@ -1870,12 +1870,14 @@ pub fn xHeight(stack: *Text, font: FontId, px: f32) f32 {
 }
 
 /// The advance of "0" in `font` at `px` device pixels, which css-values-4
-/// takes as `1ch`, or null for a face that has no "0".
+/// takes as `1ch`, or null for a face that draws no "0": its font has none,
+/// or its `unicode-range` leaves it to another face of the list.
 pub fn zeroAdvance(stack: *Text, font: FontId, px: f32) ?f32 {
-    const face = stack.faces.items[@backingInt(font)].font;
-    const zero = face.glyph('0') orelse return null;
-    face.setSize(text.GlyphKey.sizeFromPixels(px));
-    return pixels(face.advance(zero));
+    const face = &stack.faces.items[@backingInt(font)];
+    if (face.ranged) |list| if (!Range.holds(list.members[list.primary].ranges, '0')) return null;
+    const zero = face.font.glyph('0') orelse return null;
+    face.font.setSize(text.GlyphKey.sizeFromPixels(px));
+    return pixels(face.font.advance(zero));
 }
 
 /// The height of the capitals of `font` at `px` device pixels: the
@@ -2122,6 +2124,7 @@ pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, p
         .options = options,
         .plan = .of(&primary, options.variant),
         .language = languageOf(options.variant),
+        .rare = .of(line),
     };
     stack.guess = null;
     // A run that says no forms of Han, in a face that has Han, draws the
@@ -2163,6 +2166,30 @@ const Run = struct {
     percent: u8 = 100,
     /// The language the run is shaped in, as `languageOf` finds it.
     language: harfbuzz.Language,
+    rare: Rare,
+};
+
+/// The characters a run may hold that few runs do, found in one pass, since
+/// every run is looked through for them.
+const Rare = struct {
+    /// Whether it holds a variation selector of U+FE00 to U+FE0F.
+    has_selector: bool,
+    /// Whether it holds U+00A0 or another character with the same first byte.
+    has_no_break_space: bool,
+
+    fn of(line: []const u8) Rare {
+        var starts_selector: u8 = 0;
+        var starts_space: u8 = 0;
+        for (line) |b| {
+            starts_selector |= @intFromBool(b == 0xef);
+            starts_space |= @intFromBool(b == 0xc2);
+        }
+        return .{
+            // UTF-8 starts every selector with these two bytes.
+            .has_selector = starts_selector != 0 and std.mem.find(u8, line, "\xEF\xB8") != null,
+            .has_no_break_space = starts_space != 0,
+        };
+    }
 };
 
 /// The language HarfBuzz shapes a run of `variant` in: the OpenType system
@@ -2283,11 +2310,11 @@ fn hasPosition(stack: *Text, line: []const u8, face: Face, run: *const Run) Allo
     face.font.setSize(run.size * shape_units);
     const served: Served = .of(stack.faces.items[@backingInt(run.font)]);
     try stack.collectFeatures(run.options, served, run.plan);
-    try stack.buffer.shapeWith(face.font, line, 0, line.len, run.direction, run.language, stack.features.items);
+    try stack.buffer.shapeWith(face.font, line, 0, line.len, run.direction, run.language, stack.features.items, run.rare.has_no_break_space);
     var plain = run.plan;
     plain.position = null;
     try stack.collectFeatures(run.options, served, plain);
-    try stack.fallback_buffer.shapeWith(face.font, line, 0, line.len, run.direction, run.language, stack.features.items);
+    try stack.fallback_buffer.shapeWith(face.font, line, 0, line.len, run.direction, run.language, stack.features.items, run.rare.has_no_break_space);
     const shifted = stack.buffer.glyphs();
     const unshifted = stack.fallback_buffer.glyphs();
     if (shifted.len != unshifted.len) return true;
@@ -2386,15 +2413,14 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
     var served: Served = .of(stack.faces.items[@backingInt(run.font)]);
     try stack.collectFeatures(run.options, served, run.plan);
     primary.font.setSize(size * shape_units);
-    try stack.buffer.shapeWith(primary.font, line, start, end, run.direction, run.language, stack.features.items);
+    try stack.buffer.shapeWith(primary.font, line, start, end, run.direction, run.language, stack.features.items, run.rare.has_no_break_space);
     const glyphs = stack.buffer.glyphs();
     const positions = stack.buffer.positions();
     const drawn = try stack.scaledFace(owner, percent);
-    // A range with no variation selector of U+FE00 to U+FE0F, all of which
-    // UTF-8 starts with these two bytes, and no `font-variant-emoji` looks
-    // at no cluster's presentation.
+    // A run with no variation selector and no `font-variant-emoji` looks at
+    // no cluster's presentation.
     const emoji = run.options.variant.features.emoji;
-    const presentations: ?text.Features.Emoji = if (emoji != .normal or std.mem.find(u8, line[start..end], "\xEF\xB8") != null) emoji else null;
+    const presentations: ?text.Features.Emoji = if (emoji != .normal or run.rare.has_selector) emoji else null;
     const is_color = primary.raster.hasColor();
     if (stack.faces.items[@backingInt(run.font)].ranged) |list| {
         @branchHint(.unlikely);
@@ -2465,7 +2491,7 @@ fn shapeRange(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, s
             try stack.collectFeatures(run.options, served, run.plan);
         }
         face.font.setSize(size * shape_units);
-        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, language.shaping, stack.features.items);
+        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, language.shaping, stack.features.items, run.rare.has_no_break_space);
         try pen.append(gpa, out, try stack.scaledFace(id, percent), stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         stack.fallback_runs +%= 1;
         first = glyph_end;
@@ -2635,7 +2661,7 @@ noinline fn placeMembers(
             try stack.collectFeatures(run.options, served, run.plan);
         }
         face.font.setSize(size * shape_units);
-        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.fallbackLanguage(run, line, bytes).shaping, stack.features.items);
+        try stack.fallback_buffer.shapeWith(face.font, line, from, to, run.direction, stack.fallbackLanguage(run, line, bytes).shaping, stack.features.items, run.rare.has_no_break_space);
         try pen.append(gpa, out, try stack.scaledFace(id, percent), stack.fallback_buffer.glyphs(), stack.fallback_buffer.positions());
         stack.fallback_runs +%= 1;
         first = glyph_end;
@@ -3802,6 +3828,21 @@ test "without the installed fonts every family resolves to Inter" {
     try testing.expectEqual(0, metrics_at_16.line_gap);
 }
 
+test "a no-break space takes the glyph of a space, but not under a mark" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "A T\u{a0}\u{a9}\u{a0}\u{301}", font, 16, .left_to_right, &glyphs);
+    const space = glyphs.items[1].glyph;
+    try testing.expectEqual(space, glyphs.items[3].glyph);
+    try testing.expectEqual(3, glyphs.items[3].cluster);
+    try testing.expect(glyphs.items[5].glyph != space);
+}
+
 test "Latin text shapes and rasterizes from Inter without the installed fonts" {
     const gpa = testing.allocator;
     var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
@@ -4786,6 +4827,21 @@ test "the first available font is the first face whose range holds a space, and 
     _ = try stack.addFamily(.named("Letter A"), &.{.{ .name = "Letter A" }});
     const lone = try stack.matchFont(.{ .family = .named("Letter A") });
     try testing.expectEqual(try stack.matchFont(.{ .family = .sans }), stack.ownerOf(lone));
+}
+
+test "1ch measures the face that draws the 0 where the first available font's range leaves it out (css-values-4 §ch)" {
+    const gpa = testing.allocator;
+    var system: text.System(Text) = try .init(gpa, testing.io, .{ .stack = .{ .system_fonts = false, .files = &.{roboto} } });
+    defer system.deinit(gpa);
+    const stack = &system.stack;
+    _ = try stack.addFamily(.named("Roboto"), &.{.{ .name = "Roboto" }});
+    _ = try stack.addFaceRule(.{ .family = "Digitless", .sources = &.{.{ .url = .{ .name = "InterVariable.ttf" } }}, .ranges = &.{ .{ .first = 0, .last = '0' - 1 }, .{ .first = '9' + 1, .last = Range.max } } });
+    const entries = [_]text.Family.Entry{ .{ .name = "Digitless" }, .{ .name = "Roboto" }, .{ .generic = .mono } };
+    _ = try stack.addFamily(.list(&entries), &entries);
+    const list: text.Font = .{ .family = .list(&entries) };
+    const roboto_face = try stack.matchFont(.{ .family = .named("Roboto") });
+    try testing.expectEqual(null, stack.zeroAdvance(try stack.matchFont(list), 20));
+    try testing.expectApproxEqAbs(stack.zeroAdvance(roboto_face, 20).?, try system.zeroAdvance(gpa, list, 20), 1.0 / 64.0);
 }
 
 test "where the ranges of a family's faces overlap, the last declared draws" {

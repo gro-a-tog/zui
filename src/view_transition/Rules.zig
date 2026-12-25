@@ -154,7 +154,7 @@ pub fn styleOf(rules: *const Rules, arena: Allocator, core: *const Core, which: 
             }
         }
     }
-    styled.winners = styles.motions.pseudoWinners(applying.items);
+    styled.winners = try styles.motions.pseudoWinners(core.gpa, core, .{ .view = Core.root, .node = 0 }, applying.items);
     return styled;
 }
 

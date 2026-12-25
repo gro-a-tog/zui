@@ -43,9 +43,13 @@ limit: usize = 4096,
 /// a `list-style-type` of the sheet names, with its prefix and suffix, or
 /// the longest string one gives.
 marker_room: u32 = 0,
+/// Whether a `list-style-type` holds a `var()`, whose marker may need more.
+is_marker_open: bool = false,
 /// The room a quote of `content` needs: the longest string of the sheet's
 /// `quotes`, or of the quotes of a language.
 quote_room: u32 = 0,
+/// Whether a `quotes` holds a `var()`, whose marks may need more.
+are_quotes_open: bool = false,
 /// The counter styles of the sheet.
 counter_styles: lists.Registry = .empty,
 
@@ -53,10 +57,10 @@ pub const empty: Generated = .{};
 
 /// What `content` computes to on `::before` and `::after`.
 pub const Content = union(enum) {
-    /// No box: `none`, and the CSS-wide keywords.
+    /// No box: `none`.
     none,
     /// No box on `::before` and `::after`, and on `::marker` the marker
-    /// that `list-style-type` gives.
+    /// that `list-style-type` gives. The CSS-wide keywords give it.
     normal,
     /// A box with the text in `bytes`, which may be empty.
     text: Sheet.Range,
@@ -123,6 +127,16 @@ pub const max_room = 1024;
 /// cascade or the walk over counters writes them.
 const blanks: [max_room]u8 = @splat(' ');
 
+/// The room a body declares for a text that a `var()` leaves open, unless a
+/// render before says that the text is longer.
+const open_room = 64;
+
+/// The text a body declares for a box whose text is open: `text`, or blanks
+/// for the `last_len` bytes that the last render ended with in its place.
+pub fn openText(text: []const u8, last_len: u32) []const u8 {
+    return if (last_len > text.len) blanks[0..@min(last_len, max_room)] else text;
+}
+
 /// A declaration of `content` that applies.
 pub const Declaration = struct {
     /// Its index in `Sheet.declarations`, which ranks it within its layer.
@@ -147,6 +161,9 @@ pub const Plan = struct {
         /// record its text child takes in the tape's texts, which `Ui`
         /// puts in when it plans the box, or `no_record`.
         record: u32 = no_record,
+        /// Whether what the text will be is known only once the body has run,
+        /// so that `text` is the least room it takes.
+        is_open: bool = false,
 
         pub const no_record = std.math.maxInt(u32);
     };
@@ -224,7 +241,7 @@ fn readRun(generated: *Generated, gpa: Allocator, rules: *const Rules, range: Sh
         const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
         const has_substitution = css_values.hasVar(tokens, sheet.source);
         if (declaration.property == names.list_style_type or declaration.property == names.list_style) {
-            if (has_substitution) generated.marker_room = max_room;
+            if (has_substitution) generated.is_marker_open = true;
             for (tokens) |token| {
                 const room: usize = if (token.tag == .string)
                     token.loc.end - token.loc.start
@@ -237,7 +254,7 @@ fn readRun(generated: *Generated, gpa: Allocator, rules: *const Rules, range: Sh
             continue;
         }
         if (declaration.property == names.quotes) {
-            if (has_substitution) generated.quote_room = max_room;
+            if (has_substitution) generated.are_quotes_open = true;
             for (tokens) |token| {
                 if (token.tag == .string) generated.quote_room = @max(generated.quote_room, @min(token.loc.end - token.loc.start, max_room));
             }
@@ -295,9 +312,9 @@ const Reader = struct {
         const source = reader.source;
         if (tokens.len == 1 and tokens[0].tag == .ident and Part.Quote.of(tokens[0].loc.slice(source)) == null) {
             const word = tokens[0].loc.slice(source);
-            if (tokenizer.eqlKeyword(word, "normal")) return .normal;
-            for ([_][]const u8{ "none", "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
-                if (tokenizer.eqlKeyword(word, keyword)) return .none;
+            if (tokenizer.eqlKeyword(word, "none")) return .none;
+            for ([_][]const u8{ "normal", "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
+                if (tokenizer.eqlKeyword(word, keyword)) return .normal;
             }
             return null;
         }
@@ -593,6 +610,15 @@ pub fn writeParts(generated: *const Generated, range: Sheet.Range, declared: Tap
     }
 }
 
+/// Whether a `var()` leaves how long the text of `content` is open.
+fn isOpen(generated: *const Generated, content: Content) bool {
+    return switch (content) {
+        .none, .normal, .text => false,
+        .substituted => true,
+        .parts => |range| generated.are_quotes_open and generated.hasQuotes(range),
+    };
+}
+
 /// The room a box's text needs for `content` on an element that declares
 /// `declared`: its text, or what its parts may write, at most `max_room`.
 fn roomOf(generated: *const Generated, content: Content, declared: Tape.Declared) ?usize {
@@ -600,8 +626,8 @@ fn roomOf(generated: *const Generated, content: Content, declared: Tape.Declared
         .none, .normal => return null,
         .text => |text| return text.len(),
         // What the element's custom properties hold is known only once the
-        // body has run.
-        .substituted => return max_room,
+        // body has run, and `writeText` makes more room then.
+        .substituted => return open_room,
         .parts => |range| range,
     };
     var room: usize = 0;
@@ -630,7 +656,8 @@ pub fn plan(generated: *const Generated, index: *const Index, declared: Tape.Dec
         return planner.plan;
     }
     const room = @max(planner.marker_room, generated.marker_room);
-    planner.plan.marker = .{ .text = blanks[0..room] };
+    const is_open = generated.is_marker_open or (if (planner.plan.marker) |marker| marker.is_open else false);
+    planner.plan.marker = .{ .text = blanks[0..if (is_open) @max(room, open_room) else room], .is_open = is_open };
     return planner.plan;
 }
 
@@ -653,6 +680,7 @@ const Planner = struct {
             // A rule that sets no `content`, as a reset of every box does,
             // makes none.
             if (box.* == null) box.* = .{};
+            if (planner.generated.isOpen(declaration.content)) box.*.?.is_open = true;
             if (filing.generated == .marker) planner.marker_room = @max(planner.marker_room, room);
             const longest: usize = if (box.*.?.text) |held| held.len else 0;
             if (room > longest) {
@@ -663,9 +691,10 @@ const Planner = struct {
 };
 
 /// The room of each generated box's text in one view's tape: how many bytes
-/// its text child holds where the body declared it, which the cascade
-/// writes the winner's text into. Kept from the restyle after a run of the
-/// body for the restyles with no body after it, in declaration order.
+/// its text child holds where the body declared it or `writeText` made more,
+/// which the cascade writes the winner's text into. Kept from the restyle
+/// after a run of the body for the restyles with no body after it, in
+/// declaration order.
 pub const Rooms = struct {
     list: std.ArrayList(Room) = .empty,
 
@@ -686,24 +715,48 @@ pub const Rooms = struct {
         return rooms.list.items[at].len;
     }
 
+    /// Makes the room of the text at `node`, which `run` of `tape` holds, at
+    /// least `len` bytes, and twice what it was, so that a text that grows
+    /// from restyle to restyle moves few times. Returns the room it has then,
+    /// which stays 0 for a text whose room is not kept.
+    noinline fn grow(rooms: *Rooms, gpa: Allocator, tape: *Tape, node: u32, run: *Tape.Text, len: u32) Allocator.Error!u32 {
+        const at = std.sort.binarySearch(Room, rooms.list.items, node, orderRoom) orelse return 0;
+        const room = &rooms.list.items[at];
+        const new_len = @min(@max(len, 2 * room.len), max_room);
+        const start: u32 = @intCast(tape.bytes.items.len);
+        try tape.bytes.appendSlice(gpa, blanks[0..new_len]);
+        run.start = start;
+        run.len = 0;
+        room.len = new_len;
+        return new_len;
+    }
+
     fn orderRoom(node: u32, room: Room) std.math.Order {
         return std.math.order(node, room.node);
     }
 };
 
 /// Writes `text` into the text child of the generated box at `node` of
-/// `tape`, within the room `room` that its body declared, and returns
-/// whether the text changed. A box with no text child shows none.
-pub fn writeText(tape: *Tape, node: u32, text: []const u8, room: u32) bool {
+/// `tape`, whose room `rooms` holds and makes larger for a longer text, up to
+/// `max_room`, past which the text is cut. Returns whether the text changed.
+/// A box with no text child shows none.
+pub fn writeText(gpa: Allocator, tape: *Tape, rooms: *Rooms, node: u32, text: []const u8) Allocator.Error!bool {
     const nodes = tape.nodes.slice();
     const child = node + 1;
     if (nodes.items(.end)[node] <= child or nodes.items(.kind)[child] != .text) return false;
     const run = &tape.texts.items[nodes.items(.payload)[child]];
+    var room = rooms.of(child);
+    if (text.len > room and room < max_room) room = try rooms.grow(gpa, tape, child, run, @intCast(@min(text.len, max_room)));
     const len: u32 = @intCast(@min(text.len, room));
     const shown = tape.bytes.items[run.start..][0..len];
-    if (run.len == len and std.mem.eql(u8, shown, text[0..len])) return false;
+    // An empty text makes no line (css-inline-3 §2.1).
+    const max_lines: ?u32 = if (len == 0) 0 else null;
+    const declared_lines = if (run.declared.is_clamped) null else run.max_lines;
+    if (run.len == len and declared_lines == max_lines and std.mem.eql(u8, shown, text[0..len])) return false;
     @memcpy(shown, text[0..len]);
+    run.unwrap();
     run.len = len;
+    run.max_lines = max_lines;
     // The line the text was shaped into and its size are of other bytes.
     run.line = .none;
     run.has_content = false;

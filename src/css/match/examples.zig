@@ -582,6 +582,12 @@ test "a nested rule matches through the rule around it, as CSS Nesting reads it"
     try outline.expect(".card { :is(.list, !&) {} }", &.{"list"});
     try outline.expect(".card { :is(.list, :unknown(div, &)) {} }", &.{"list"});
     try outline.expect(".card { :is(.title, !) {} }", &.{ "child-title", "deep-title" });
+    // `:has()` does not nest (selectors-4 §relational), and `&` brings one
+    // into another only as what never matches.
+    try outline.expect("div:has(.title) { :has(> &) {} }", &.{});
+    try outline.expect("div:has(.title), .card { :has(> &) {} }", &.{ "body", "list" });
+    try outline.expect("div:not(:has(.card)) { :has(> &) {} }", &.{"card"});
+    try outline.expect("div:has(.title) { .card > & {} }", &.{"div"});
     // At the top, `&` is `:scope`.
     try outline.expect("& > .title {}", &.{"loose-title"});
     try outline.expect("& > * > .title {}", &.{"child-title"});

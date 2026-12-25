@@ -1654,6 +1654,28 @@ pub const Keyframe = struct {
     text_decoration_color: ?Color = null,
     text_shadow: ?TextShadow = null,
     visibility: ?Visibility = null,
+    /// What its sizes and sides hold past their fields, or null for nothing.
+    lengths: ?*const Keyframe.Lengths = null,
+
+    /// The pixels that a percentage of each property adds, as `calc(100% -
+    /// 20px)` holds both, and the calculations that stand in for its sizes,
+    /// as `style.Lengths` holds them for an element.
+    pub const Lengths = struct {
+        width: f32 = 0,
+        height: f32 = 0,
+        min_width: f32 = 0,
+        max_width: f32 = 0,
+        min_height: f32 = 0,
+        max_height: f32 = 0,
+        margin: geometry.Edges = .{},
+        inset: geometry.Edges = .{},
+        calculations: Calculations = .{},
+    };
+
+    /// `lengths`, or those that hold nothing.
+    pub fn lengthsOf(keyframe: *const Keyframe) *const Keyframe.Lengths {
+        return keyframe.lengths orelse &.{};
+    }
 
     /// Whether it sets `property`.
     pub fn sets(keyframe: *const Keyframe, property: Animatable) bool {

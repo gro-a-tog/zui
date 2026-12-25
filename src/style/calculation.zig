@@ -19,6 +19,27 @@ pub const Calculation = union(enum) {
     /// content, which stands beside the keyword of that size. A leaf of the
     /// unit `size` is what the keyword alone gives.
     of_content: []const values.Node,
+    /// A size on its way from one of these to another, as a motion shows it.
+    mix: Mix,
+
+    /// Pixels and a share beside a part of each of two trees of nodes, since
+    /// CSS interpolates a math function as the sum of the two ends, each times
+    /// how far it counts (css-values-4 §combine-math).
+    pub const Mix = struct {
+        px: f32,
+        percent: f32,
+        weights: [2]f32,
+        parts: [2][]const values.Node,
+
+        /// Out of line, so that the copies of layout stay small.
+        noinline fn resolve(mix: *const Mix, basis: f32) f32 {
+            var length = mix.px + (mix.percent * basis);
+            for (mix.parts, mix.weights) |nodes, weight| {
+                if (weight != 0) length += weight * @as(f32, @floatCast(values.inLayout(nodes, basis, 0)));
+            }
+            return length;
+        }
+    };
 
     /// What the fields beside a calculation hold: a percentage of nothing
     /// and this, since a length that adds nothing has no `Lengths`.
@@ -38,13 +59,14 @@ pub const Calculation = union(enum) {
         return switch (calculation.*) {
             .stretch => basis - around,
             .nodes, .of_content => |nodes| @floatCast(values.inLayout(nodes, basis, 0)),
+            .mix => |*mix| mix.resolve(basis),
         };
     }
 
     /// Its length in pixels where the size of content comes to `size`.
     pub fn resolveContent(calculation: *const Calculation, basis: f32, size: f32) f32 {
         return switch (calculation.*) {
-            .stretch, .nodes => size,
+            .stretch, .nodes, .mix => size,
             .of_content => |nodes| @floatCast(values.inLayout(nodes, basis, size)),
         };
     }

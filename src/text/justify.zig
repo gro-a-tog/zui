@@ -78,7 +78,8 @@ pub fn opens(bytes: []const u8, before: u32, after: u32, reaches: [2]Reach) bool
 }
 
 /// Spreads the room `line` leaves within `limit` over the places of `reach`
-/// between the glyphs up to `end`, where its hanging white space starts. Moves
+/// between the glyphs up to `end`, where its hanging white space starts, and
+/// past its last tab, whose stop then stays (css-text-3 §7.3). Moves
 /// the glyphs that were placed `start` from the line's edge, the units and the
 /// fragments of inline boxes from `first_fragment` on with them.
 pub noinline fn spread(
@@ -97,12 +98,13 @@ pub noinline fn spread(
     const shifts = lines.row_xs.items;
     // `placeReordered` left the visual order of a line with levels.
     const order: ?[]const u32 = if (content.levels.len != 0) lines.row_order.items else null;
-    const places = countPlaces(lines, content, line, order, end, reach);
-    if (places == 0) return;
-    const each = (limit - line.width) / @as(f32, @floatFromInt(places));
+    const places: Places = .of(lines, content, line, order, end, reach);
+    const place_count = places.count();
+    if (place_count == 0) return;
+    const each = (limit - line.width) / @as(f32, @floatFromInt(place_count));
     var shift = -start;
     for (0..count) |rank| {
-        if (rank != 0 and opensAt(lines, content, line, order, rank, end, reach)) shift += each;
+        if (rank != 0 and places.opensAt(rank)) shift += each;
         shifts[if (order) |visual| visual[rank] else rank] = shift;
     }
     const positions = lines.positions.items[line.first..line.end];
@@ -128,32 +130,68 @@ pub noinline fn spread(
 /// How many places of `reach` a `line` with no levels has between the glyphs
 /// up to `end`.
 pub fn placesOn(lines: *const inline_layout.Lines, content: *const inline_layout.Content, line: inline_layout.Line, end: u32, reach: Reach) u32 {
-    return countPlaces(lines, content, line, null, end, reach);
+    return Places.of(lines, content, line, null, end, reach).count();
 }
 
-fn countPlaces(lines: *const inline_layout.Lines, content: *const inline_layout.Content, line: inline_layout.Line, order: ?[]const u32, end: u32, reach: Reach) u32 {
-    var places: u32 = 0;
-    for (1..@max(line.end - line.first, 1)) |rank| places += @intFromBool(opensAt(lines, content, line, order, rank, end, reach));
-    return places;
-}
+/// Where the glyphs of a line may take room between them.
+const Places = struct {
+    lines: *const inline_layout.Lines,
+    content: *const inline_layout.Content,
+    line: inline_layout.Line,
+    /// The visual order of its glyphs, or null where that is the text's.
+    order: ?[]const u32,
+    /// The glyphs that take room: the first, and the one after the last.
+    first: u32,
+    end: u32,
+    reach: Reach,
 
-/// Whether room goes before the glyph at `rank` of `line` in `order`, or in
-/// the order of the text without one. Only the glyphs up to `end` take room.
-/// A format character, such as a bidirectional control, and an outside marker
-/// take none on either side, and the glyphs around them stand side by side.
-fn opensAt(lines: *const inline_layout.Lines, content: *const inline_layout.Content, line: inline_layout.Line, order: ?[]const u32, rank: usize, end: u32, reach: Reach) bool {
-    const after = line.first + if (order) |visual| visual[rank] else rank;
-    if (after >= end or isPassed(content, after)) return false;
-    var from = rank;
-    const before = while (from > 0) {
-        from -= 1;
-        const g = line.first + if (order) |visual| visual[from] else from;
-        if (!isPassed(content, g)) break g;
-    } else return false;
-    if (before >= end) return false;
-    const reaches: [2]Reach = if (lines.reaches.items.len == 0) @splat(reach) else .{ lines.reaches.items[content.owners[before]], lines.reaches.items[content.owners[after]] };
-    return opens(content.text, content.glyphs[before].cluster, content.glyphs[after].cluster, reaches);
-}
+    fn of(lines: *const inline_layout.Lines, content: *const inline_layout.Content, line: inline_layout.Line, order: ?[]const u32, end: u32, reach: Reach) Places {
+        return .{ .lines = lines, .content = content, .line = line, .order = order, .first = if (lines.has_tabs) tabEnd(content, line) else line.first, .end = end, .reach = reach };
+    }
+
+    /// The glyph after the last tab of `line`, or its first.
+    fn tabEnd(content: *const inline_layout.Content, line: inline_layout.Line) u32 {
+        var g = line.end;
+        while (g > line.first) : (g -= 1) {
+            const at = content.glyphs[g - 1].cluster;
+            if (at < content.text.len and content.text[at] == '\t') break;
+        }
+        return g;
+    }
+
+    fn count(places: *const Places) u32 {
+        var total: u32 = 0;
+        for (1..@max(places.line.end - places.line.first, 1)) |rank| total += @intFromBool(places.opensAt(rank));
+        return total;
+    }
+
+    fn glyphAt(places: *const Places, rank: usize) u32 {
+        return places.line.first + if (places.order) |visual| visual[rank] else @as(u32, @intCast(rank));
+    }
+
+    fn holds(places: *const Places, g: u32) bool {
+        return g >= places.first and g < places.end;
+    }
+
+    /// Whether room goes before the glyph at `rank`. A format character, such
+    /// as a bidirectional control, and an outside marker take none on either
+    /// side, and the glyphs around them stand side by side.
+    fn opensAt(places: *const Places, rank: usize) bool {
+        const content = places.content;
+        const after = places.glyphAt(rank);
+        if (!places.holds(after) or isPassed(content, after)) return false;
+        var from = rank;
+        const before = while (from > 0) {
+            from -= 1;
+            const g = places.glyphAt(from);
+            if (!isPassed(content, g)) break g;
+        } else return false;
+        if (!places.holds(before)) return false;
+        const own = places.lines.reaches.items;
+        const reaches: [2]Reach = if (own.len == 0) @splat(places.reach) else .{ own[content.owners[before]], own[content.owners[after]] };
+        return opens(content.text, content.glyphs[before].cluster, content.glyphs[after].cluster, reaches);
+    }
+};
 
 fn isPassed(content: *const inline_layout.Content, g: usize) bool {
     if (content.units[content.owners[g]].hang != 0) return true;

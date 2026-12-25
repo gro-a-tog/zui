@@ -21,6 +21,7 @@ const paragraph = @import("paragraph.zig");
 const pictures = @import("pictures.zig");
 const seek = @import("seek.zig");
 const sheet = @import("sheet.zig");
+const sizes = @import("sizes.zig");
 const steady = @import("steady.zig");
 const table = @import("table.zig");
 const variables = @import("variables.zig");
@@ -30,6 +31,7 @@ const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <fr
     "       zui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n" ++
     "       zui-bench sheet <apply|class|hover> <frames> <warmup>\n" ++
     "       zui-bench variables <hover|accent|typing> <frames> <warmup>\n" ++
+    "       zui-bench sizes <width|font> <frames> <warmup>\n" ++
     "       zui-bench gradients <frames> <warmup>\n" ++
     "       zui-bench boxes <frames> <warmup>\n" ++
     "       zui-bench blocks <frames> <warmup>\n" ++
@@ -56,12 +58,12 @@ const Args = struct {
 
     fn parse(args: []const []const u8) ParseError!Args {
         if (args.len < 4 or args.len > 5) return error.Usage;
-        const sizes: std.StaticStringMap(grid.Grid) = .initComptime(.{ .{ "small", grid.Grid.small }, .{ "large", grid.Grid.large } });
+        const grids: std.StaticStringMap(grid.Grid) = .initComptime(.{ .{ "small", grid.Grid.small }, .{ "large", grid.Grid.large } });
         const variants: std.StaticStringMap(grid.Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "text", .text }, .{ "scroll", .scroll } });
         const variant = variants.get(args[1]) orelse return error.Usage;
         const frames = std.fmt.parseInt(usize, args[2], 10) catch return error.Usage;
         if (frames == 0) return error.Usage;
-        const size = sizes.get(args[0]) orelse return error.Usage;
+        const size = grids.get(args[0]) orelse return error.Usage;
         // `bench/scenes.md` defines `text` for the small grid only, whose
         // cells are as high as a line.
         if (variant == .text and !std.meta.eql(size, grid.Grid.small)) return error.NotImplemented;
@@ -131,6 +133,14 @@ pub fn main(init: std.process.Init) !void {
         const warmup = std.fmt.parseInt(usize, argv[4], 10) catch fail("{s}", .{usage});
         if (frames == 0) fail("{s}", .{usage});
         return variables.run(gpa, io, variant, frames, warmup, counter);
+    }
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "sizes")) {
+        if (argv.len != 5) fail("{s}", .{usage});
+        const variant = std.meta.stringToEnum(sizes.Variant, argv[2]) orelse fail("{s}", .{usage});
+        const frames = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
+        const warmup = std.fmt.parseInt(usize, argv[4], 10) catch fail("{s}", .{usage});
+        if (frames == 0) fail("{s}", .{usage});
+        return sizes.run(gpa, io, variant, frames, warmup, counter);
     }
     if (argv.len > 1 and std.mem.eql(u8, argv[1], "gradients")) {
         if (argv.len != 4) fail("{s}", .{usage});
@@ -319,7 +329,7 @@ fn measureGrid(gpa: std.mem.Allocator, io: Io, args: Args, meter: Samples.Meter)
 
 /// The frames `check` times of each scene, after a tenth as many to warm
 /// up. The grid's are the ones `bench/run.sh` gives it.
-const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "seek", 300 }, .{ "blocks", 100 }, .{ "damage", 300 }, .{ "messages", 300 }, .{ "variables", 100 } });
+const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "seek", 300 }, .{ "blocks", 100 }, .{ "damage", 300 }, .{ "messages", 300 }, .{ "variables", 100 }, .{ "sizes", 100 } });
 
 /// What `check` writes as the new baseline: every count it measured, for a
 /// cost a commit means, or each scene's lower count, for a gain, so that a
@@ -352,6 +362,7 @@ const check_units: []const []const []const u8 = units: {
     for (.{ "rows", "paragraph" }) |variant| units = units ++ .{&.{ "damage", variant }};
     units = units ++ .{&.{"messages"}};
     for (.{ "hover", "accent", "typing" }) |variant| units = units ++ .{&.{ "variables", variant }};
+    for (.{ "width", "font" }) |variant| units = units ++ .{&.{ "sizes", variant }};
     break :units units;
 };
 
@@ -440,6 +451,11 @@ fn count(gpa: std.mem.Allocator, io: Io, words: []const []const u8) !void {
         const frames = check_frames.get("variables").?;
         const measured = try variables.measure(gpa, io, variant, frames, frames / 10, meter);
         try out.print("{d} variables {t}\n", .{ measured.instructions.?.median, variant });
+    } else if (std.mem.eql(u8, kind, "sizes") and words.len == 2) {
+        const variant = std.meta.stringToEnum(sizes.Variant, words[1]) orelse fail("{s}", .{usage});
+        const frames = check_frames.get("sizes").?;
+        const measured = try sizes.measure(gpa, io, variant, frames, frames / 10, meter);
+        try out.print("{d} sizes {t}\n", .{ measured.instructions.?.median, variant });
     } else fail("{s}", .{usage});
     try out.flush();
 }
@@ -588,6 +604,7 @@ test {
     _ = pictures;
     _ = seek;
     _ = sheet;
+    _ = sizes;
     _ = steady;
     _ = table;
     _ = variables;

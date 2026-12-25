@@ -454,3 +454,27 @@ test "a sum of a length and a percentage resolves along a row, across it, in a b
     try expectNear(190, rect(&window, .named("pinned")).w);
     try expectNear(64, rect(&window, .named("pinned")).h);
 }
+
+test "vertical-align takes a length and a percentage of the element's line height in one calculation (CSS 2.2 §10.8.1)" {
+    const names = [_][]const u8{ "sum", "own", "custom", "alone", "normal", "unit" };
+    var children: [names.len]Element = undefined;
+    inline for (names, &children) |name, *child| child.* = .{ .box = .{ .id = .named(name), .classes = classes(&.{name}) }, .text = "a" };
+    const root: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"tall"}) }, .children = &children }} };
+    var window = try open(&root,
+        \\.tall { line-height: 100px; --length: 25px; --share: 50% }
+        \\.sum { vertical-align: calc(25px + 50%) }
+        \\.own { vertical-align: calc(25px + 50%); font-size: 10px; line-height: 3 }
+        \\.custom { vertical-align: calc(var(--length) - var(--share)) }
+        \\.alone { vertical-align: var(--share) }
+        \\.normal { vertical-align: calc(5px + 100%); line-height: normal }
+        \\.unit { vertical-align: calc(5px + 1lh); line-height: normal }
+    );
+    defer window.deinit();
+    const VerticalAlign = @FieldType(Tape.InlineAlign, "vertical_align");
+    try testing.expectEqual(VerticalAlign.length(75), computed(&window, .named("sum")).vertical_align);
+    try testing.expectEqual(VerticalAlign.length(40), computed(&window, .named("own")).vertical_align);
+    try testing.expectEqual(VerticalAlign.length(-25), computed(&window, .named("custom")).vertical_align);
+    try testing.expectEqual(VerticalAlign.percent(50), computed(&window, .named("alone")).vertical_align);
+    try testing.expectEqual(computed(&window, .named("unit")).vertical_align, computed(&window, .named("normal")).vertical_align);
+    try testing.expect(computed(&window, .named("normal")).vertical_align.amount > VerticalAlign.length(5).amount);
+}

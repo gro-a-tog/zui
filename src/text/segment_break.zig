@@ -8,17 +8,19 @@ const Language = @import("../text.zig").Language;
 
 /// Whether the segment break between `before` and `after` goes: beside a
 /// zero-width space, between two wide characters neither of which is Hangul,
-/// and in a text of Chinese or Japanese beside wide punctuation. The
-/// specification leaves the rule to the implementation, and this is
-/// Firefox's.
+/// and in Chinese or Japanese writing beside wide punctuation and between a
+/// wide character and a mark that is wide in some fonts. The specification
+/// leaves the rule to the implementation, and this is Firefox's but for the
+/// last, which the specification suggests.
 pub fn isRemoved(before: []const u8, after: []const u8, language: Language) bool {
     const left = lastOf(before) orelse return false;
     const right = firstOf(after) orelse return false;
     if (left == .joint or right == .joint) return true;
-    if (left != .other and right != .other) return true;
-    if (left != .punctuation and right != .punctuation) return false;
-    const han = language.han() orelse return false;
-    return han != .korean;
+    if (left.isWide() and right.isWide()) return true;
+    if ((left == .other and right != .punctuation) or (right == .other and left != .punctuation)) return false;
+    if (left == .ambiguous and right == .ambiguous) return false;
+    const writing = language.writing() orelse return false;
+    return writing != .korean;
 }
 
 const Kind = enum {
@@ -26,8 +28,15 @@ const Kind = enum {
     wide,
     /// A wide punctuation mark, or the ideographic space.
     punctuation,
+    /// A punctuation mark or a symbol that is wide only among wide characters,
+    /// such as a curved quotation mark, but no currency symbol.
+    ambiguous,
     /// The zero-width space.
     joint,
+
+    fn isWide(kind: Kind) bool {
+        return kind == .wide or kind == .punctuation;
+    }
 };
 
 fn lastOf(bytes: []const u8) ?Kind {
@@ -63,6 +72,10 @@ fn kindOf(char: u21) Kind {
     if (char == zero_width_space) return .joint;
     switch (uucode.get(.east_asian_width, char)) {
         .fullwidth, .halfwidth, .wide => {},
+        .ambiguous => return switch (uucode.get(.general_category, char)) {
+            .punctuation_connector, .punctuation_dash, .punctuation_open, .punctuation_close, .punctuation_initial_quote, .punctuation_final_quote, .punctuation_other, .symbol_math, .symbol_modifier, .symbol_other => .ambiguous,
+            else => .other,
+        },
         else => return .other,
     }
     if (isHangul(char) or uucode.get(.is_emoji_presentation, char)) return .other;
@@ -97,8 +110,15 @@ test isRemoved {
         .{ "Edge", "・", "", false },
         .{ "Edge", "・", "ko", false },
         .{ "！\u{3000}", "English", "ja", true },
+        .{ "\u{201c}", "ア", "ain-Kana", true },
+        .{ "\u{201c}", "ア", "", false },
+        .{ "\u{201c}", "a", "ja", false },
+        .{ "\u{201d}", "\u{201c}", "ja", false },
+        .{ "\u{201d}", "、", "ja", true },
+        .{ "Edge", "・", "ja-Latn", false },
         // An amount stands apart from the text around it.
         .{ "価格は", "₩1500", "ja", false },
+        .{ "価格は", "€1.00", "ja", false },
         .{ "葛\u{ad}", "\u{200e}葛", "", true },
         .{ "\u{793e}\u{fe00}", "\u{798f}", "", true },
         .{ "", "文", "", false },

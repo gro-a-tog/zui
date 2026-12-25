@@ -7,8 +7,11 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("classes.zig");
+const Core = @import("../Window.zig");
 const Index = @import("match/Index.zig");
+const LinearPoints = @import("LinearPoints.zig");
 const properties = @import("properties.zig");
+const OwnMotions = @import("cascade/OwnMotions.zig");
 const Rules = @import("cascade/Rules.zig");
 const Style = @import("cascade/Style.zig");
 const zooming = @import("cascade/zoom.zig");
@@ -19,6 +22,7 @@ const animation = @import("../animation.zig");
 const geometry = @import("../geometry.zig");
 const motion = @import("../motion.zig");
 const style = @import("../style.zig");
+const tree = @import("tree.zig");
 const Token = tokenizer.Token;
 const Motions = @This();
 
@@ -26,9 +30,12 @@ const Motions = @This();
 keyframes: []style.Keyframes,
 frames: []style.Keyframe,
 /// Every declaration of a longhand or a shorthand of motion that applies,
-/// in the sheet's order, and the items of their lists.
-reads: []const Read,
-items: []const Item,
+/// in the sheet's order, and the items of their lists. What `addOwn` read for
+/// single elements stands after the `sheet_reads` of the sheet.
+reads: std.ArrayList(Read),
+items: std.ArrayList(Item),
+sheet_reads: u32,
+sheet_items: u32,
 /// For each rule of the sheet, its reads in `reads`: those of its own
 /// declarations and of the `nested_declarations` rules inside it.
 runs: []const Sheet.Range,
@@ -46,8 +53,16 @@ gated: []Gated = &.{},
 /// `built` for the other sets of `gated` that applied before, by a hash of
 /// which did.
 built_before: std.hash_map.Auto(u64, BuiltMap) = .empty,
-/// What `built` holds, and the points of each `linear()` easing.
+/// What `built` holds.
 arena: std.heap.ArenaAllocator,
+/// Where the points of each `linear()` easing are kept.
+points: *LinearPoints,
+/// The same of what `addOwn` read, and what `forgetOwn` took from it, which
+/// elements point into until the restyle that follows.
+own_arena: std.heap.ArenaAllocator.State = .init,
+forgotten: std.heap.ArenaAllocator.State = .init,
+/// The rule of each of `keyframes`.
+keyframe_rules: []u32 = &.{},
 /// Whether the sheet declares a longhand of `transition` or the shorthand.
 has_transitions: bool = false,
 /// Whether an item of `transition-property` names a custom property, or
@@ -58,11 +73,26 @@ moves_customs: bool = false,
 /// Whether the sheet declares `interpolate-size`, which the cascade then
 /// hands down.
 sets_sizes: bool = false,
+/// Whether a declaration of `reads` sets a longhand to `inherit`, or waits
+/// for the element it applies to.
+asks_element: bool = false,
+/// Whether what `addOwn` read moves a custom property or a font size where
+/// nothing did before, which the cascade then follows for every element.
+has_widened: bool = false,
 /// Every declaration of a custom property inside a keyframe, and for each
 /// of `keyframes`, its own in `custom_frames`, in the order of their
 /// offsets.
 custom_frames: []const CustomFrame = &.{},
 custom_runs: []const Sheet.Range = &.{},
+/// Every font size that a keyframe declares, and for each of `keyframes`,
+/// its own in `size_frames`, in the order of their offsets.
+size_frames: []const SizeFrame = &.{},
+size_runs: []const Sheet.Range = &.{},
+/// For each rule of the sheet, whether a transition or keyframes it
+/// declares may move the font size of an element. Empty where none does.
+sizing: []bool = &.{},
+/// The transitions of the font size that `built` names.
+size_transitions: std.ArrayList(SizeTransition) = .empty,
 /// Whether the sheet has keyframes and an important declaration of a
 /// property they may move, which holds against them.
 has_fixed: bool = false,
@@ -104,12 +134,22 @@ pub const Longhand = enum(u4) {
 
 const longhand_count = @typeInfo(Longhand).@"enum".field_names.len;
 
+/// What the shorthands `transition` and `animation` set.
+const transition_longhands = [_]Longhand{ .transition_property, .transition_duration, .transition_timing_function, .transition_delay, .transition_behavior };
+const animation_longhands = [_]Longhand{ .animation_name, .animation_duration, .animation_timing_function, .animation_delay, .animation_iteration_count, .animation_direction, .animation_fill_mode, .animation_play_state };
+
 /// What one declaration sets: a list for each longhand it sets.
 pub const Read = struct {
     /// Its index in `Sheet.declarations`.
     declaration: u32,
     important: bool,
     sets: std.EnumSet(Longhand),
+    /// Those of `sets` that it sets to `inherit`, whose list is the initial
+    /// value for an element with no parent.
+    inherits: std.EnumSet(Longhand) = .empty,
+    /// What its value needs of the element. Its lists are then empty, and
+    /// `addOwn` reads it again.
+    needs: Rules.Needs = .empty,
     lists: std.EnumArray(Longhand, Sheet.Range),
 };
 
@@ -119,6 +159,8 @@ pub const Item = union(enum) {
     /// A custom property that `transition-property` names, as the sheet
     /// writes it.
     custom: []const u8,
+    /// `font-size`, or the `font` that sets it, in `transition-property`.
+    font_size,
     /// Whether a transition moves a property whose values interpolate only
     /// discretely: `allow-discrete` of `transition-behavior`.
     allows_discrete: bool,
@@ -222,8 +264,10 @@ pub const Built = struct {
     /// order of its lists.
     customs: []const CustomTransition = &.{},
     /// The items of its animation whose keyframes declare custom
-    /// properties, in the order of its lists.
+    /// properties or a font size, in the order of its lists.
     custom_animations: []const CustomAnimation = &.{},
+    /// The transition of its font size, in `size_transitions`.
+    size_transition: SizeTransition.Index = .none,
     /// The `interpolate-size` the element declares, or null where it
     /// inherits it.
     sizes: ?style.InterpolateSize = null,
@@ -241,8 +285,28 @@ pub const CustomFrame = struct {
     value: []const Token,
 };
 
+/// A declaration of `font-size` or `font` inside a keyframe.
+pub const SizeFrame = struct {
+    /// Where its keyframe stands, from 0 to 1.
+    offset: f32,
+    /// The easing of its keyframe, or null for the animation's own.
+    easing: ?motion.Easing,
+    /// What it computes to for each element, as `Rules.contextual_value`
+    /// names it.
+    value: u32,
+};
+
+/// What times the transition of an element's font size.
+pub const SizeTransition = struct {
+    timing: motion.Timing,
+    delay: std.Io.Duration,
+
+    /// An index into `size_transitions`.
+    pub const Index = enum(u32) { none = std.math.maxInt(u32), _ };
+};
+
 /// An item of an element's animation whose keyframes declare custom
-/// properties.
+/// properties or a font size.
 pub const CustomAnimation = struct {
     /// Its place in the element's `animation` list, which, with the name,
     /// tells it from another item.
@@ -252,6 +316,8 @@ pub const CustomAnimation = struct {
     /// The declarations of custom properties of its keyframes, in the order
     /// of their offsets.
     frames: []const CustomFrame,
+    /// The font sizes that its keyframes declare, in the same order.
+    sizes: []const SizeFrame,
     timing: motion.css.Iterations,
     /// The easing of each keyframe that names none.
     easing: motion.Easing,
@@ -286,9 +352,10 @@ pub const CustomTransition = struct {
 };
 
 /// Reads the keyframes and the motion declarations of `rules`, whose sheet
-/// it keeps pointers into, so `rules` outlives it.
-pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
-    var builder: Builder = .{ .gpa = gpa, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa), .has_zoom = rules.has_zoom };
+/// it keeps pointers into, so `rules` outlives it. The points of each
+/// `linear()` go in `points`, which outlives the transitions they time.
+pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocator.Error!Motions {
+    var builder: Builder = .{ .gpa = gpa, .points = points, .sheet = &rules.sheet, .index = &rules.index, .skipped = rules.skipped, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = .init(gpa), .has_zoom = rules.has_zoom, .contextual = rules.contextual };
     errdefer builder.deinitOutput();
     defer builder.keyframe_rules.deinit(gpa);
     try builder.readKeyframes();
@@ -304,36 +371,51 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
     }
     const keyframes = try builder.keyframes.toOwnedSlice(gpa);
     errdefer gpa.free(keyframes);
-    const reads = try builder.reads.toOwnedSlice(gpa);
-    errdefer gpa.free(reads);
     const startings = try builder.startings.toOwnedSlice(gpa);
     errdefer gpa.free(startings);
     const custom_frames = try builder.custom_frames.toOwnedSlice(gpa);
     errdefer gpa.free(custom_frames);
     const custom_runs = try builder.custom_runs.toOwnedSlice(gpa);
     errdefer gpa.free(custom_runs);
+    const size_frames = try builder.size_frames.toOwnedSlice(gpa);
+    errdefer gpa.free(size_frames);
+    const size_runs = try builder.size_runs.toOwnedSlice(gpa);
+    errdefer gpa.free(size_runs);
     const gated = try gatedOf(gpa, rules, builder.keyframe_rules.items);
     errdefer gpa.free(gated);
     const waiting_rules = try builder.waiting_rules.toOwnedSlice(gpa);
     errdefer gpa.free(waiting_rules);
-    const items = try builder.items.toOwnedSlice(gpa);
+    const keyframe_rules = try builder.keyframe_rules.toOwnedSlice(gpa);
+    errdefer gpa.free(keyframe_rules);
+    const reads = builder.reads.items;
+    const sizing = try sizingOf(gpa, rules, builder.runs, reads, builder.items.items, size_frames.len != 0);
     return .{
         .keyframes = keyframes,
         .frames = frames,
-        .reads = reads,
-        .items = items,
+        .reads = builder.reads,
+        .items = builder.items,
+        .sheet_reads = @intCast(reads.len),
+        .sheet_items = @intCast(builder.items.items.len),
+        .keyframe_rules = keyframe_rules,
         .runs = builder.runs,
         .startings = startings,
         .starting_runs = builder.starting_runs,
         .arena = builder.arena,
+        .points = points,
         .has_transitions = builder.reads_transforms,
         .moves_customs = builder.moves_customs or custom_frames.len != 0,
         .sets_sizes = builder.sets_sizes,
+        .asks_element = for (reads) |read| {
+            if (read.inherits.count() != 0 or read.needs.count() != 0) break true;
+        } else false,
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
+        .size_frames = size_frames,
+        .size_runs = size_runs,
+        .sizing = sizing,
         .waiting_rules = waiting_rules,
         .gated = gated,
-        .moves_ink = movesColorAlone(reads, items) and rules.drawsInColor(),
+        .moves_ink = movesColorAlone(reads, builder.items.items) and rules.drawsInColor(),
         .has_fixed = keyframes.len != 0 and for (rules.applications) |application| {
             if (application.is_important and animatableOf(application.property) != null) break true;
         } else false,
@@ -343,13 +425,18 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
 pub fn deinit(motions: *Motions, gpa: Allocator) void {
     gpa.free(motions.keyframes);
     gpa.free(motions.frames);
-    gpa.free(motions.reads);
-    gpa.free(motions.items);
+    motions.reads.deinit(gpa);
+    motions.items.deinit(gpa);
+    gpa.free(motions.keyframe_rules);
     gpa.free(motions.runs);
     gpa.free(motions.startings);
     gpa.free(motions.starting_runs);
     gpa.free(motions.custom_frames);
     gpa.free(motions.custom_runs);
+    gpa.free(motions.size_frames);
+    gpa.free(motions.size_runs);
+    gpa.free(motions.sizing);
+    motions.size_transitions.deinit(gpa);
     gpa.free(motions.waiting_rules);
     motions.waiting.deinit(gpa);
     motions.built.deinit(gpa);
@@ -357,6 +444,8 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     while (before.next()) |built| built.deinit(gpa);
     motions.built_before.deinit(gpa);
     gpa.free(motions.gated);
+    motions.own_arena.promote(gpa).deinit();
+    motions.forgotten.promote(gpa).deinit();
     motions.arena.deinit();
     motions.* = undefined;
 }
@@ -366,7 +455,7 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
 /// ranks the entries of rules inside `@scope`. Inline, so that in a sheet
 /// that declares no motion an element pays the test alone.
 pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!Built {
-    if (motions.reads.len == 0) return .{};
+    if (motions.reads.items.len == 0) return .{};
     return motions.resolveReads(gpa, rules, entries, subject);
 }
 
@@ -378,7 +467,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
         const rule = rules.index.entries[entry].rule;
         const run = motions.runs[rule];
         const entry_ranks = rules.ranksAt(entry, subject);
-        for (motions.reads[run.start..run.end], run.start..) |read, r| {
+        for (motions.reads.items[run.start..run.end], run.start..) |read, r| {
             var rank = if (read.important) entry_ranks.important else entry_ranks.normal;
             rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
             var longhands = read.sets.iterator();
@@ -390,6 +479,7 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
             }
         }
     }
+    if (motions.asks_element) try motions.settleWinners(gpa, rules, winners, subject);
     // Only a transition moves the functions of a transform or starts from
     // a starting style, so an element with none builds what its other
     // winners make.
@@ -421,13 +511,154 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     return found.value_ptr.*;
 }
 
+/// Puts in the place of each of `winners` that waits for the element
+/// `subject` what it computes to there, and in the place of one that says
+/// `inherit` the declaration that gives the longhand to the element's parent,
+/// or `none` where none does, which leaves the initial value (css-cascade-5
+/// §inheriting). Out of line, as few sheets have either.
+noinline fn settleWinners(motions: *Motions, gpa: Allocator, rules: *const Rules, winners: *Winners, subject: ?*const Rules.Subject) Allocator.Error!void {
+    for (winners, 0..) |*winner, at| {
+        if (winner.* == none) continue;
+        const known = subject orelse {
+            if (motions.reads.items[winner.*].needs.count() != 0) winner.* = none;
+            continue;
+        };
+        const longhand: Longhand = @fromBackingInt(@intCast(at));
+        var element = known.element;
+        while (true) {
+            if (motions.reads.items[winner.*].needs.count() != 0) winner.* = try OwnMotions.read(gpa, known.core, element, winner.*);
+            if (!motions.reads.items[winner.*].inherits.contains(longhand)) break;
+            winner.* = none;
+            element = tree.parent(known.core, element) orelse break;
+            winner.* = motions.winnerOf(rules, longhand, &.{ .core = known.core, .element = element });
+            if (winner.* == none) break;
+        }
+    }
+}
+
+/// Reads the one declaration of the sheet `source` as what declaration `read`
+/// computes to for an element, or as `unset` where `source` is null, for one
+/// that is invalid at computed-value time (css-variables-1
+/// §invalid-at-computed-value-time). Returns its index in `reads`, which holds
+/// until `forgetOwn`.
+pub fn addOwn(motions: *Motions, gpa: Allocator, rules: *const Rules, read: u32, source: ?[:0]const u8) Allocator.Error!u32 {
+    var sheet = try Sheet.parseRecovering(gpa, source orelse "");
+    defer sheet.deinit(gpa);
+    var builder: Builder = .{
+        .gpa = gpa,
+        .points = motions.points,
+        .sheet = &sheet,
+        .index = &rules.index,
+        .skipped = &.{},
+        .layers = rules.layers,
+        .starting_rules = &rules.starting_rules,
+        .arena = motions.own_arena.promote(gpa),
+        .keyframes = .fromOwnedSlice(motions.keyframes),
+        .keyframe_rules = .fromOwnedSlice(motions.keyframe_rules),
+        .reads = motions.reads,
+        .items = motions.items,
+        .keeps_names = true,
+    };
+    defer {
+        motions.own_arena = builder.arena.state;
+        motions.reads = builder.reads;
+        motions.items = builder.items;
+    }
+    const waiting = builder.reads.items[read];
+    var own: Read = .{ .declaration = waiting.declaration, .important = waiting.important, .sets = .empty, .lists = .initFill(.empty) };
+    const mark = builder.items.items.len;
+    const kind = Builder.shorthandOf(rules.sheet.propertyName(rules.sheet.declarations[waiting.declaration])).?;
+    if (sheet.declarations.len != 1 or !try builder.readValue(kind, sheet.declarations[0].value, &own)) {
+        builder.items.shrinkRetainingCapacity(mark);
+        var longhands = waiting.sets.iterator();
+        while (longhands.next()) |longhand| try builder.setUnset(&own, longhand);
+    }
+    try builder.reads.append(gpa, own);
+    const made = builder.reads.items[builder.reads.items.len - 1 ..];
+    if (builder.moves_customs and !motions.moves_customs) {
+        motions.moves_customs = true;
+        motions.has_widened = true;
+    }
+    if (rules.drawsInColor() and movesColorAlone(made, builder.items.items)) motions.moves_ink = true;
+    if (movesSize(rules, own, builder.items.items)) try motions.widenSizing(gpa, read);
+    return @intCast(builder.reads.items.len - 1);
+}
+
+/// Has `sizing` say of each rule that holds the declaration `read` that it may
+/// move a font size.
+fn widenSizing(motions: *Motions, gpa: Allocator, read: u32) Allocator.Error!void {
+    if (motions.sizing.len == 0) {
+        const sizing = try gpa.alloc(bool, motions.runs.len);
+        @memset(sizing, false);
+        motions.sizing = sizing;
+    }
+    for (motions.runs, motions.sizing) |run, *moves| {
+        if (read < run.start or read >= run.end or moves.*) continue;
+        moves.* = true;
+        motions.has_widened = true;
+    }
+}
+
+/// Forgets what `addOwn` read and what was built from it. What the last call
+/// forgot is freed.
+pub fn forgetOwn(motions: *Motions, gpa: Allocator) void {
+    motions.dropOwn(&motions.built);
+    var before = motions.built_before.valueIterator();
+    while (before.next()) |built| motions.dropOwn(built);
+    motions.reads.shrinkRetainingCapacity(motions.sheet_reads);
+    motions.items.shrinkRetainingCapacity(motions.sheet_items);
+    motions.forgotten.promote(gpa).deinit();
+    motions.forgotten = motions.own_arena;
+    motions.own_arena = .init;
+}
+
+/// Takes out of `built` what was built from a declaration that `addOwn` read.
+fn dropOwn(motions: *Motions, built: *BuiltMap) void {
+    var entries = built.iterator();
+    while (entries.next()) |entry| {
+        if (!motions.isOwn(&entry.key_ptr.winners)) continue;
+        var at = entry.value_ptr.animation;
+        while (at) |item| : (at = item.next) _ = motions.waiting.remove(item);
+        built.removeByPtr(entry.key_ptr);
+    }
+}
+
+/// Whether one of `winners` was read for a single element.
+fn isOwn(motions: *const Motions, winners: *const Winners) bool {
+    return for (winners) |winner| {
+        if (winner != none and winner >= motions.sheet_reads) break true;
+    } else false;
+}
+
+/// The index in `reads` of the declaration that gives `longhand` to the
+/// element `subject`, or `none`.
+fn winnerOf(motions: *const Motions, rules: *const Rules, longhand: Longhand, subject: *const Rules.Subject) u32 {
+    const styles = subject.core.styles orelse return none;
+    var winner: u32 = none;
+    var highest: Rules.Rank = undefined;
+    for (styles.matched.rulesOf(subject.element)) |entry| {
+        if (!styles.isApplying(subject.core, subject.element, entry)) continue;
+        const ranks = rules.ranksAt(entry, subject);
+        const run = motions.runs[rules.index.entries[entry].rule];
+        for (motions.reads.items[run.start..run.end], run.start..) |read, r| {
+            if (!read.sets.contains(longhand)) continue;
+            var rank = if (read.important) ranks.important else ranks.normal;
+            rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
+            if (winner != none and rank.isBelow(highest)) continue;
+            winner = @intCast(r);
+            highest = rank;
+        }
+    }
+    return winner;
+}
+
 /// Reads the one `@keyframes` rule of the sheet `source` into `arena` as the
 /// keyframes of `item`, which the rule stands in the place of, with their
 /// lengths times `zoom` and without the properties `fixed`.
-pub fn readKeyframesOf(gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, zoom: f32, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
+pub fn readKeyframesOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, zoom: f32, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
     var sheet = try Sheet.parseRecovering(gpa, source);
     defer sheet.deinit(gpa);
-    var builder: Builder = .{ .gpa = gpa, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.* };
+    var builder: Builder = .{ .gpa = gpa, .points = motions.points, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.* };
     defer {
         arena.* = builder.arena;
         builder.arena = .init(gpa);
@@ -519,6 +750,58 @@ fn movesColorAlone(reads: []const Read, items: []const Item) bool {
     return false;
 }
 
+/// What `Motions.sizing` holds for a sheet of `rules`, whose rules hold
+/// `runs` of `reads`, with the lists in `items`: a rule that names `font-size`
+/// in a transition, one that moves every property where the sheet sets
+/// `font-size`, any that names an animation where the keyframes do, and any
+/// that inherits either.
+fn sizingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, reads: []const Read, items: []const Item, has_frames: bool) Allocator.Error![]bool {
+    const sizing = try gpa.alloc(bool, runs.len);
+    var has_any = false;
+    for (sizing, runs) |*moves, run| {
+        moves.* = for (reads[run.start..run.end]) |read| {
+            if (has_frames and read.sets.contains(.animation_name)) break true;
+            if (movesSize(rules, read, items)) break true;
+        } else false;
+        if (moves.*) has_any = true;
+    }
+    if (has_any) return sizing;
+    gpa.free(sizing);
+    return &.{};
+}
+
+/// Whether the transition that `read` declares, with its lists in `items`, may
+/// move a font size that the sheet of `rules` sets.
+fn movesSize(rules: *const Rules, read: Read, items: []const Item) bool {
+    const is_set = rules.sets.contains(.font_size);
+    if (is_set and read.inherits.contains(.transition_property)) return true;
+    // A transition that names no property moves every one.
+    if (!read.sets.contains(.transition_property)) return is_set and read.sets.contains(.transition_duration);
+    const range = read.lists.get(.transition_property);
+    return for (items[range.start..range.end]) |item| {
+        if (item == .font_size or (is_set and isEvery(item))) break true;
+    } else false;
+}
+
+/// Whether `item` of a `transition-property` is `all`.
+fn isEvery(item: Item) bool {
+    return item == .properties and item.properties.eql(.full);
+}
+
+/// Whether a rule among `entries` may move the font size of the element they
+/// match.
+pub fn movesFontSize(motions: *const Motions, rules: *const Rules, entries: []const u32) bool {
+    if (motions.sizing.len == 0) return false;
+    return for (entries) |entry| {
+        if (motions.sizing[rules.index.entries[entry].rule]) break true;
+    } else false;
+}
+
+/// The transition of the font size that `built` holds, or null for none.
+pub fn sizeTransitionOf(motions: *const Motions, built: Built) ?SizeTransition {
+    return if (built.size_transition == .none) null else motions.size_transitions.items[@backingInt(built.size_transition)];
+}
+
 /// The properties whose every part an important declaration of `entries`
 /// sets, which wins over an animation (css-cascade-5 §cascade-sort).
 noinline fn fixedBy(rules: *const Rules, entries: []const u32) style.Animatable.Set {
@@ -605,7 +888,7 @@ fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []cons
 
 /// The property of `style.Animatable` that a property of the cascade sets,
 /// or null for one that no transition moves.
-fn animatableOf(property: Style.Property) ?style.Animatable {
+pub fn animatableOf(property: Style.Property) ?style.Animatable {
     return switch (property) {
         .transform => .transform,
         .background => .background,
@@ -642,8 +925,8 @@ fn animatableOf(property: Style.Property) ?style.Animatable {
 fn listOf(motions: *const Motions, winners: Winners, longhand: Longhand, initial: *const [1]Item) []const Item {
     const winner = winners[@backingInt(longhand)];
     if (winner == none) return initial;
-    const range = motions.reads[winner].lists.get(longhand);
-    return motions.items[range.start..range.end];
+    const range = motions.reads.items[winner].lists.get(longhand);
+    return motions.items.items[range.start..range.end];
 }
 
 /// Whether a longhand of `transition` has a winner.
@@ -654,9 +937,12 @@ fn hasTransition(winners: Winners) bool {
     return false;
 }
 
-/// Builds what the winners of `key` make, in the arena.
+/// Builds what the winners of `key` make, in the arena that lives as long as
+/// they do.
 fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
-    const arena = motions.arena.allocator();
+    var own_arena = motions.own_arena.promote(gpa);
+    defer motions.own_arena = own_arena.state;
+    const arena = if (motions.isOwn(&key.winners)) own_arena.allocator() else motions.arena.allocator();
     const winners = key.winners;
     var built: Built = .{};
     var starting: ?*animation.Starting = null;
@@ -706,6 +992,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         } else false;
         if (moves_transform) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
         built.customs = try customTransitions(arena, names, list, behaviors);
+        if (motions.sizing.len != 0) built.size_transition = try motions.addSizeTransition(gpa, names, list);
     }
     const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
     if (has_animation) {
@@ -728,10 +1015,12 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             const item = try arena.create(style.Animation);
             const duration = durations[i % durations.len].time;
             const run = motions.custom_runs[index];
-            if (run.len() != 0) try custom_animations.append(arena, .{
+            const size_run = motions.size_runs[index];
+            if (run.len() != 0 or size_run.len() != 0) try custom_animations.append(arena, .{
                 .place = @intCast(i),
                 .name = motions.keyframes[index].name,
-                .frames = try timedFrames(arena, motions.custom_frames[run.start..run.end], duration),
+                .frames = try timedFrames(CustomFrame, arena, motions.custom_frames[run.start..run.end], duration),
+                .sizes = try timedFrames(SizeFrame, arena, motions.size_frames[size_run.start..size_run.end], duration),
                 .timing = .{
                     .duration = duration,
                     .delay = delays[i % delays.len].time,
@@ -772,13 +1061,15 @@ pub const PseudoRule = struct {
 };
 
 /// The winners among the declarations of motion that the rules `applying`
-/// hold, each taken by its rank, as `resolve` takes an element's.
-pub fn pseudoWinners(motions: *const Motions, applying: []const PseudoRule) Winners {
+/// hold, each taken by its rank, as `resolve` takes an element's. One that
+/// waits for the element is what it computes to for `parent`, whose custom
+/// properties the pseudo-element inherits.
+pub fn pseudoWinners(motions: *Motions, gpa: Allocator, core: *const Core, parent: tree.Element, applying: []const PseudoRule) Allocator.Error!Winners {
     var winners: Winners = @splat(none);
     var ranks: [longhand_count]Rules.Rank = undefined;
     for (applying) |found| {
         const run = motions.runs[found.rule];
-        for (motions.reads[run.start..run.end], run.start..) |read, r| {
+        for (motions.reads.items[run.start..run.end], run.start..) |read, r| {
             var rank = if (read.important) found.ranks.important else found.ranks.normal;
             rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
             var longhands = read.sets.iterator();
@@ -789,6 +1080,9 @@ pub fn pseudoWinners(motions: *const Motions, applying: []const PseudoRule) Winn
                 ranks[at] = rank;
             }
         }
+    }
+    for (&winners) |*winner| {
+        if (winner.* != none and motions.reads.items[winner.*].needs.count() != 0) winner.* = try OwnMotions.read(gpa, core, parent, winner.*);
     }
     return winners;
 }
@@ -817,7 +1111,8 @@ pub fn pseudoAnimations(motions: ?*const Motions, arena: Allocator, winners: Win
     const counts = pseudoList(motions, winners, .animation_iteration_count, &.{.{ .count = 1 }});
     const directions = pseudoList(motions, winners, .animation_direction, &.{.{ .direction = .normal }});
     const fills = pseudoList(motions, winners, .animation_fill_mode, inherited.fills);
-    handed.* = .{ .durations = durations, .delays = delays, .fills = fills };
+    // The winners of the next pseudo-element may move the lists.
+    handed.* = .{ .durations = try arena.dupe(Item, durations), .delays = try arena.dupe(Item, delays), .fills = try arena.dupe(Item, fills) };
     const is_named = winners[@backingInt(Longhand.animation_name)] != none;
     var first: ?*style.Animation = null;
     var last: ?*style.Animation = null;
@@ -846,8 +1141,8 @@ pub fn pseudoAnimations(motions: ?*const Motions, arena: Allocator, winners: Win
 fn pseudoList(motions: ?*const Motions, winners: Winners, longhand: Longhand, fallback: []const Item) []const Item {
     const winner = winners[@backingInt(longhand)];
     if (winner == none) return fallback;
-    const range = motions.?.reads[winner].lists.get(longhand);
-    return motions.?.items[range.start..range.end];
+    const range = motions.?.reads.items[winner].lists.get(longhand);
+    return motions.?.items.items[range.start..range.end];
 }
 
 /// The items of a transition that move custom properties: each that names
@@ -869,6 +1164,20 @@ fn customTransitions(arena: Allocator, names: []const Item, list: []const style.
     return customs;
 }
 
+/// Adds the transition of the font size that the items `names` of a
+/// transition and their timing in `list` make, the last that moves it, or
+/// none.
+fn addSizeTransition(motions: *Motions, gpa: Allocator, names: []const Item, list: []const style.Transition) Allocator.Error!SizeTransition.Index {
+    var i = names.len;
+    while (i > 0) {
+        i -= 1;
+        if (names[i] != .font_size and !isEvery(names[i])) continue;
+        try motions.size_transitions.append(gpa, .{ .timing = list[i].timing, .delay = list[i].delay });
+        return @fromBackingInt(@intCast(motions.size_transitions.items.len - 1));
+    }
+    return .none;
+}
+
 /// What an item of `transition-property` names of custom properties: one
 /// by its name, every one as `all` (the inner null), or none.
 fn customName(item: Item) ??[]const u8 {
@@ -885,6 +1194,7 @@ fn propertyItem(word: []const u8) Item {
     if (std.ascii.eqlIgnoreCase(word, "all")) return .{ .properties = .full };
     if (std.ascii.eqlIgnoreCase(word, "none")) return .{ .properties = .empty };
     if (std.mem.startsWith(u8, word, "--")) return .{ .custom = word };
+    if (std.ascii.eqlIgnoreCase(word, "font-size") or std.ascii.eqlIgnoreCase(word, "font")) return .font_size;
     return .{ .properties = animatedBy(word) };
 }
 
@@ -932,14 +1242,14 @@ fn heldKeyframes(arena: Allocator, keyframes: *const style.Keyframes, fixed: sty
     return copy;
 }
 
-/// `frames`, or a copy in `arena` whose springs run over `duration`, as
-/// `timedKeyframes` times the keyframes of an animation.
-fn timedFrames(arena: Allocator, frames: []const CustomFrame, duration: std.Io.Duration) Allocator.Error![]const CustomFrame {
+/// `frames`, each a `Frame`, or a copy in `arena` whose springs run over
+/// `duration`, as `timedKeyframes` times the keyframes of an animation.
+fn timedFrames(comptime Frame: type, arena: Allocator, frames: []const Frame, duration: std.Io.Duration) Allocator.Error![]const Frame {
     const has_spring = for (frames) |frame| {
         if (frame.easing) |easing| if (easing == .spring) break true;
     } else false;
     if (!has_spring) return frames;
-    const copy = try arena.dupe(CustomFrame, frames);
+    const copy = try arena.dupe(Frame, frames);
     for (copy) |*frame| {
         if (frame.easing) |easing| frame.easing = timed(easing, duration);
     }
@@ -1050,25 +1360,6 @@ const Cursor = struct {
         return part.end == part.start + 1 and cursor.tag(part.start) == .ident and std.ascii.eqlIgnoreCase(cursor.text(part.start), name);
     }
 
-    /// The numbers inside a function's parentheses, in order, at most
-    /// `buffer.len`, with their units.
-    fn arguments(cursor: Cursor, part: Part, buffer: []values.Numeric) ?[]values.Numeric {
-        var len: usize = 0;
-        var at = part.start + 1;
-        while (at + 1 < part.end) : (at += 1) {
-            switch (cursor.tag(at)) {
-                .whitespace, .comma => continue,
-                .number, .percentage, .dimension => {
-                    if (len == buffer.len) return null;
-                    buffer[len] = values.Numeric.fromToken(cursor.sheet.tokens[at], cursor.sheet.source) orelse return null;
-                    len += 1;
-                },
-                else => return null,
-            }
-        }
-        return buffer[0..len];
-    }
-
     /// The arguments of a transform function, in order, at most
     /// `buffer.len`, each a number in its unit or a math function.
     fn amounts(cursor: Cursor, part: Part, buffer: []Amount) ?[]Amount {
@@ -1112,18 +1403,43 @@ const Amount = struct {
     }
 };
 
-/// A time: a dimension in seconds or milliseconds.
-fn timeOf(cursor: Cursor, part: Cursor.Part) ?std.Io.Duration {
-    if (part.end != part.start + 1 or cursor.tag(part.start) != .dimension) return null;
-    const numeric = (values.Numeric.fromToken(cursor.sheet.tokens[part.start], cursor.sheet.source) orelse return null).canonical();
-    if (numeric.unit != .s) return null;
-    return motion.time.fromSeconds(@floatCast(numeric.value));
+/// The longest time that a declaration gives, in seconds, which an infinite
+/// one of a math function comes to (css-values-4 §calc-ieee).
+const max_seconds = 1e9;
+
+/// A time that `accepts` takes: a dimension in seconds or milliseconds, or a
+/// math function.
+fn timeOf(cursor: Cursor, part: Cursor.Part, accepts: values.Accepts) ?std.Io.Duration {
+    const numeric = numericOf(cursor, part, accepts) orelse return null;
+    return motion.time.fromSeconds(@floatCast(std.math.clamp(numeric.value, -max_seconds, max_seconds)));
+}
+
+/// The value of `part` in its canonical unit, a token that `accepts` takes or
+/// a math function that comes to one, or null for any other.
+fn numericOf(cursor: Cursor, part: Cursor.Part, accepts: values.Accepts) ?values.Numeric {
+    var reader: values.Reader = .{ .tokens = cursor.sheet.tokens[part.start..part.end], .source = cursor.sheet.source };
+    const numeric = nextNumeric(&reader, accepts) orelse return null;
+    return if (reader.isEnd()) numeric else null;
+}
+
+/// The next value of `reader`, as `numericOf` reads one.
+fn nextNumeric(reader: *values.Reader, accepts: values.Accepts) ?values.Numeric {
+    var nodes: [values.max_nodes]values.Node = undefined;
+    var table: values.Table = .{ .nodes = &nodes };
+    const value = values.parse(reader, accepts, &table) orelse return null;
+    return value.resolve(&nodes, .{}, accepts);
+}
+
+/// The next number of `reader`, clamped to what `accepts` takes.
+fn nextNumber(reader: *values.Reader, accepts: values.Accepts) ?f32 {
+    const numeric = nextNumeric(reader, accepts) orelse return null;
+    return @floatCast(std.math.clamp(numeric.value, -std.math.floatMax(f32), std.math.floatMax(f32)));
 }
 
 /// An easing function of css-easing-2: a keyword, `cubic-bezier()`,
-/// `steps()` or `linear()`, whose points go in `arena`, or WebKit's
+/// `steps()` or `linear()`, whose points go in `points`, or WebKit's
 /// `spring()`, which `timed` gives its duration.
-fn easingOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
+fn easingOf(gpa: Allocator, points: *LinearPoints, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
     const keywords = [_]struct { []const u8, motion.Easing }{
         .{ "linear", .linear },
         .{ "ease", .ease },
@@ -1138,61 +1454,54 @@ fn easingOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error
     }
     if (cursor.tag(part.start) != .function) return null;
     const name = cursor.text(part.start);
-    var buffer: [4]values.Numeric = undefined;
+    var reader: values.Reader = .{ .tokens = cursor.sheet.tokens[part.start + 1 .. part.end], .source = cursor.sheet.source };
     if (std.ascii.eqlIgnoreCase(name, "cubic-bezier(")) {
-        const numbers = cursor.arguments(part, &buffer) orelse return null;
-        if (numbers.len != 4) return null;
-        for (numbers) |number| if (number.unit != .number) return null;
-        const x1: f32 = @floatCast(numbers[0].value);
-        const x2: f32 = @floatCast(numbers[2].value);
-        if (x1 < 0 or x1 > 1 or x2 < 0 or x2 > 1) return null;
-        return .{ .bezier = .{ .x1 = x1, .y1 = @floatCast(numbers[1].value), .x2 = x2, .y2 = @floatCast(numbers[3].value) } };
+        const x: values.Accepts = .{ .numbers = true, .min = 0, .max = 1 };
+        var numbers: [4]f32 = undefined;
+        for (&numbers, [_]values.Accepts{ x, .number, x, .number }, 0..) |*number, accepts, i| {
+            if (i != 0 and !reader.isComma()) return null;
+            number.* = nextNumber(&reader, accepts) orelse return null;
+        }
+        if (!reader.isClose()) return null;
+        return .{ .bezier = .{ .x1 = numbers[0], .y1 = numbers[1], .x2 = numbers[2], .y2 = numbers[3] } };
     }
     if (std.ascii.eqlIgnoreCase(name, "spring(")) {
         // WebKit's `spring(mass stiffness damping velocity)`, which
         // WebKitGTK reads with its SpringTimingFunction feature on.
-        const numbers = cursor.arguments(part, &buffer) orelse return null;
-        if (numbers.len != 4) return null;
-        for (numbers) |number| if (number.unit != .number) return null;
-        const mass: f32 = @floatCast(numbers[0].value);
-        const stiffness: f32 = @floatCast(numbers[1].value);
-        const damping: f32 = @floatCast(numbers[2].value);
+        var numbers: [4]f32 = undefined;
+        for (&numbers) |*number| number.* = nextNumber(&reader, .number) orelse return null;
+        if (!reader.isClose()) return null;
+        const mass, const stiffness, const damping, const velocity = numbers;
         if (!(mass > 0) or !(stiffness > 0) or !(damping >= 0)) return null;
         return .{ .spring = .{
             .spring = .{ .mass = mass, .stiffness = stiffness, .damping = damping },
-            .velocity = @floatCast(numbers[3].value),
+            .velocity = velocity,
         } };
     }
-    if (std.ascii.eqlIgnoreCase(name, "linear(")) return linearOf(arena, cursor, part);
+    if (std.ascii.eqlIgnoreCase(name, "linear(")) return linearOf(gpa, points, &reader);
     if (std.ascii.eqlIgnoreCase(name, "steps(")) {
-        var count: ?u32 = null;
+        const jumps = [_]struct { []const u8, motion.Steps.Jump }{
+            .{ "jump-start", .start }, .{ "start", .start },
+            .{ "jump-end", .end },     .{ "end", .end },
+            .{ "jump-none", .none },   .{ "jump-both", .both },
+        };
+        const steps: values.Accepts = .{ .numbers = true, .integer = true, .min = 1 };
+        var count = nextNumber(&reader, steps) orelse return null;
         var jump: motion.Steps.Jump = .end;
-        var at = part.start + 1;
-        while (at + 1 < part.end) : (at += 1) {
-            switch (cursor.tag(at)) {
-                .whitespace, .comma => {},
-                .number => {
-                    const value = tokenizer.numberValue(cursor.text(at));
-                    if (value < 1 or value != @floor(value)) return null;
-                    count = @intFromFloat(@min(value, 1 << 20));
-                },
-                .ident => {
-                    const word = cursor.text(at);
-                    const jumps = [_]struct { []const u8, motion.Steps.Jump }{
-                        .{ "jump-start", .start }, .{ "start", .start },
-                        .{ "jump-end", .end },     .{ "end", .end },
-                        .{ "jump-none", .none },   .{ "jump-both", .both },
-                    };
-                    jump = for (jumps) |entry| {
-                        if (std.ascii.eqlIgnoreCase(word, entry[0])) break entry[1];
-                    } else return null;
-                },
-                else => return null,
-            }
+        if (reader.isComma()) {
+            jump = for (jumps) |entry| {
+                if (reader.isKeyword(entry[0])) break entry[1];
+            } else return null;
         }
-        const steps = count orelse return null;
-        if (jump == .none and steps < 2) return null;
-        return .{ .steps = .{ .count = steps, .jump = jump } };
+        if (!reader.isClose()) return null;
+        if (jump == .none) {
+            // It has a step fewer than it has values, so it takes two.
+            reader.index = 0;
+            var two = steps;
+            two.min = 2;
+            count = nextNumber(&reader, two) orelse return null;
+        }
+        return .{ .steps = .{ .count = @intFromFloat(@min(count, 1 << 20)), .jump = jump } };
     }
     return null;
 }
@@ -1200,42 +1509,36 @@ fn easingOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error
 /// A `linear()` function, as css-easing-2 §2.1 writes it: items split by
 /// commas, each a number with up to two percentages before it or after it,
 /// with its points made canonical. Null for one that is not valid.
-fn linearOf(arena: Allocator, cursor: Cursor, part: Cursor.Part) Allocator.Error!?motion.Easing {
+fn linearOf(gpa: Allocator, kept: *LinearPoints, reader: *values.Reader) Allocator.Error!?motion.Easing {
     const Point = motion.Easing.Points.Point;
     var points: std.ArrayList(Point) = .empty;
-    var output: ?f32 = null;
-    var inputs: [2]f32 = undefined;
-    var before: u8 = 0;
-    var after: u8 = 0;
-    var at = part.start + 1;
-    while (true) : (at += 1) {
-        const tag: Token.Tag = if (at + 1 < part.end) cursor.tag(at) else .comma;
-        switch (tag) {
-            .whitespace => {},
-            .number => {
+    defer points.deinit(gpa);
+    var is_last = false;
+    while (!is_last) {
+        var output: ?f32 = null;
+        var inputs: [2]f32 = undefined;
+        var before: u8 = 0;
+        var after: u8 = 0;
+        while (true) {
+            is_last = reader.isClose();
+            if (is_last or reader.isComma()) break;
+            const numeric = nextNumeric(reader, .number_percentage) orelse return null;
+            if (numeric.unit == .number) {
                 if (output != null) return null;
-                output = @floatCast(tokenizer.numberValue(cursor.text(at)));
-            },
-            .percentage => {
-                if (output != null) after += 1 else before += 1;
-                if (before + after > 2 or (before != 0 and after != 0)) return null;
-                inputs[before + after - 1] = @floatCast(tokenizer.numberValue(cursor.text(at)) / 100);
-            },
-            .comma => {
-                const value = output orelse return null;
-                const count = before + after;
-                try points.append(arena, .{ .input = if (count == 0) Point.missing else inputs[0], .output = value });
-                if (count == 2) try points.append(arena, .{ .input = inputs[1], .output = value });
-                if (at + 1 >= part.end) break;
-                output = null;
-                before = 0;
-                after = 0;
-            },
-            else => return null,
+                output = @floatCast(numeric.value);
+                continue;
+            }
+            if (output != null) after += 1 else before += 1;
+            if (before + after > 2 or (before != 0 and after != 0)) return null;
+            inputs[before + after - 1] = @floatCast(numeric.value / 100);
         }
+        const value = output orelse return null;
+        const count = before + after;
+        try points.append(gpa, .{ .input = if (count == 0) Point.missing else inputs[0], .output = value });
+        if (count == 2) try points.append(gpa, .{ .input = inputs[1], .output = value });
     }
     motion.Easing.Points.canonicalize(points.items);
-    return .{ .linear_points = .{ .points = points.items } };
+    return .{ .linear_points = .{ .points = try kept.keep(gpa, points.items) } };
 }
 
 /// The value of one keyword of `options`, by its CSS name.
@@ -1284,10 +1587,8 @@ const sizes_names = [_]struct { []const u8, style.InterpolateSize }{
 /// An iteration count: a number not below zero, or `infinite`.
 fn countOf(cursor: Cursor, part: Cursor.Part) ?f32 {
     if (cursor.isIdent(part, "infinite")) return std.math.inf(f32);
-    if (part.end != part.start + 1 or cursor.tag(part.start) != .number) return null;
-    const value = tokenizer.numberValue(cursor.text(part.start));
-    if (value < 0) return null;
-    return @floatCast(value);
+    const numeric = numericOf(cursor, part, values.Accepts.number.nonNegative()) orelse return null;
+    return @floatCast(numeric.value);
 }
 
 const Builder = struct {
@@ -1306,22 +1607,29 @@ const Builder = struct {
     starting_rules: *const std.bit_set.Dynamic,
     /// What `Motions` keeps in its own arena.
     arena: std.heap.ArenaAllocator,
+    points: *LinearPoints,
     /// Whether the sheet declares a transition, without which no
     /// declaration of `transform` is read.
     reads_transforms: bool = false,
     /// Whether an item names a custom property or allows discrete motion.
     moves_customs: bool = false,
+    /// Whether the items outlive the sheet, and keep copies of its names.
+    keeps_names: bool = false,
     /// Whether a declaration of `interpolate-size` is read.
     sets_sizes: bool = false,
     /// Whether the sheet sets `zoom`, which multiplies the lengths of a
     /// keyframe by the zoom of each element that runs it.
     has_zoom: bool = false,
+    /// `Rules.contextual`, among them the font sizes of the keyframes.
+    contextual: []const Rules.Contextual = &.{},
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule.
     keyframe_rules: std.ArrayList(u32) = .empty,
     frames: std.ArrayList(style.Keyframe) = .empty,
     custom_frames: std.ArrayList(CustomFrame) = .empty,
     custom_runs: std.ArrayList(Sheet.Range) = .empty,
+    size_frames: std.ArrayList(SizeFrame) = .empty,
+    size_runs: std.ArrayList(Sheet.Range) = .empty,
     waiting_rules: std.ArrayList(u32) = .empty,
     reads: std.ArrayList(Read) = .empty,
     items: std.ArrayList(Item) = .empty,
@@ -1334,6 +1642,8 @@ const Builder = struct {
         b.frames.deinit(b.gpa);
         b.custom_frames.deinit(b.gpa);
         b.custom_runs.deinit(b.gpa);
+        b.size_frames.deinit(b.gpa);
+        b.size_runs.deinit(b.gpa);
         b.waiting_rules.deinit(b.gpa);
         b.reads.deinit(b.gpa);
         b.items.deinit(b.gpa);
@@ -1385,6 +1695,7 @@ const Builder = struct {
         for (found.items) |r| {
             const start = b.frames.items.len;
             const custom_start: u32 = @intCast(b.custom_frames.items.len);
+            const size_start: u32 = @intCast(b.size_frames.items.len);
             var inside = sheet.children(r);
             while (inside.next()) |k| {
                 const rule = sheet.rules[k];
@@ -1407,6 +1718,7 @@ const Builder = struct {
                         copy.offset = placed;
                         try b.frames.append(b.gpa, copy);
                         try b.readCustomFrames(rule, placed, frame.easing);
+                        try b.readSizeFrames(rule, placed, frame.easing);
                     };
                     if (!cursor.nextItem()) break;
                 }
@@ -1428,7 +1740,9 @@ const Builder = struct {
             // A later declaration of one property at one offset wins, which
             // the sort keeps after the earlier.
             std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, customOffsetBefore);
+            std.sort.insertion(SizeFrame, b.size_frames.items[size_start..], {}, sizeOffsetBefore);
             try b.custom_runs.append(b.gpa, .{ .start = custom_start, .end = @intCast(b.custom_frames.items.len) });
+            try b.size_runs.append(b.gpa, .{ .start = size_start, .end = @intCast(b.size_frames.items.len) });
             try b.keyframe_rules.append(b.gpa, r);
             try b.keyframes.append(b.gpa, .{ .name = nameOf(sheet, sheet.rules[r]), .frames = &.{} });
             b.keyframes.items[b.keyframes.items.len - 1].frames.len = kept - start;
@@ -1453,6 +1767,16 @@ const Builder = struct {
             const name = sheet.propertyName(d);
             if (!std.mem.startsWith(u8, name, "--")) continue;
             try b.custom_frames.append(b.gpa, .{ .offset = offset, .easing = easing, .name = name, .value = sheet.tokens[d.value.start..d.value.end] });
+        }
+    }
+
+    /// Notes each font size that the keyframe `rule`, which stands at
+    /// `offset` with `easing`, declares.
+    fn readSizeFrames(b: *Builder, rule: Sheet.Rule, offset: f32, easing: ?motion.Easing) Allocator.Error!void {
+        for (b.contextual, 0..) |contextual, i| {
+            if (contextual.property != .font_size) continue;
+            if (contextual.declaration < rule.declarations.start or contextual.declaration >= rule.declarations.end) continue;
+            try b.size_frames.append(b.gpa, .{ .offset = offset, .easing = easing, .value = Rules.contextual_value | @as(u32, @intCast(i)) });
         }
     }
 
@@ -1494,7 +1818,7 @@ const Builder = struct {
         var cursor: Cursor = .{ .sheet = sheet, .at = d.value.start, .end = d.value.end };
         if (std.ascii.eqlIgnoreCase(name, "animation-timing-function")) {
             const part = cursor.next() orelse return;
-            if (try easingOf(b.arena.allocator(), cursor, part)) |easing| frame.easing = easing;
+            if (try easingOf(b.gpa, b.points, cursor, part)) |easing| frame.easing = easing;
             return;
         }
         if (std.ascii.eqlIgnoreCase(name, "transform")) {
@@ -1546,11 +1870,14 @@ const Builder = struct {
                 .opacity => frame.opacity = box.opacity orelse frame.opacity,
                 inline .width, .height, .min_width, .max_width, .min_height, .max_height => |property| {
                     const name = @tagName(property);
-                    // A keyframe has no place for a calculation that only
-                    // layout works out, and sets nothing by one.
-                    if (@field(classes.lengthsOf(box).calculations, name) == null) {
-                        @field(frame, name) = @field(box, name) orelse @field(frame, name);
-                    }
+                    const lengths = classes.lengthsOf(box);
+                    const calculation = @field(lengths.calculations, name);
+                    // A keyframe has no place for a size of content or of
+                    // the room left, and sets nothing by one.
+                    if (calculation) |found| if (found.* != .nodes) continue;
+                    @field(frame, name) = @field(box, name) orelse continue;
+                    try setOffset(arena, frame, name, @field(lengths, name));
+                    try setCalculation(arena, frame, name, calculation);
                 },
                 .padding => frame.padding = box.padding orelse frame.padding,
                 .gap => frame.gap = box.gap orelse frame.gap,
@@ -1579,9 +1906,13 @@ const Builder = struct {
                 .scale => if (longhands.scale) |found| {
                     frame.scale = found orelse .{};
                 },
-                .margin => frame.margin = box.margin orelse frame.margin,
-                .inset => if (box.inset) |found| {
+                .margin => if (!classes.lengthsOf(box).calculations.margin.isAny()) {
+                    frame.margin = box.margin orelse continue;
+                    try setOffset(arena, frame, "margin", classes.lengthsOf(box).margin);
+                },
+                .inset => if (box.inset) |found| if (!classes.lengthsOf(box).calculations.inset.isAny()) {
                     frame.inset = if (found) |inset| inset.* else .{};
+                    try setOffset(arena, frame, "inset", classes.lengthsOf(box).inset);
                 },
                 // What the compiled sheet holds goes with it, so the
                 // keyframe keeps a copy.
@@ -1603,6 +1934,31 @@ const Builder = struct {
                 .visibility => frame.visibility = longhands.visibility orelse frame.visibility,
             }
         }
+    }
+
+    /// Sets what the percentage of the size or the sides `name` of `frame` adds
+    /// to `offset`, in `arena` where that is something.
+    fn setOffset(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, offset: @FieldType(style.Keyframe.Lengths, name)) Allocator.Error!void {
+        if (std.meta.eql(@field(frame.lengthsOf(), name), offset)) return;
+        const lengths = try arena.create(style.Keyframe.Lengths);
+        lengths.* = frame.lengthsOf().*;
+        @field(lengths, name) = offset;
+        frame.lengths = lengths;
+    }
+
+    /// Sets the calculation of the size `name` of `frame` to a copy of
+    /// `calculation` in `arena`, since what the compiled sheet holds goes with
+    /// it, or to none.
+    fn setCalculation(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, calculation: ?*const style.Calculation) Allocator.Error!void {
+        if (calculation == null and @field(frame.lengthsOf().calculations, name) == null) return;
+        const lengths = try arena.create(style.Keyframe.Lengths);
+        lengths.* = frame.lengthsOf().*;
+        @field(lengths.calculations, name) = if (calculation) |found| kept: {
+            const kept = try arena.create(style.Calculation);
+            kept.* = .{ .nodes = try arena.dupe(values.Node, found.nodes) };
+            break :kept kept;
+        } else null;
+        frame.lengths = lengths;
     }
 
     /// Reads every declaration of motion in a rule that applies: those inside
@@ -1710,15 +2066,13 @@ const Builder = struct {
         const kind = shorthandOf(name) orelse return;
         const mark = b.items.items.len;
         var read: Read = .{ .declaration = d, .important = declaration.important, .sets = .empty, .lists = .initFill(.empty) };
-        const ok = switch (kind) {
-            .transition => try b.readTransition(declaration.value, &read),
-            .animation => try b.readAnimation(declaration.value, &read),
-            .longhand => |longhand| if (longhand == .transform)
-                try b.readTransform(d, &read)
-            else
-                try b.readLonghand(declaration.value, longhand, &read),
-        };
-        if (!ok) {
+        const is_read = if (std.meta.eql(kind, .{ .longhand = .transform }))
+            try b.readTransform(d, &read)
+        else if (b.waits(kind, declaration.value, &read))
+            true
+        else
+            try b.readValue(kind, declaration.value, &read);
+        if (!is_read) {
             b.items.shrinkRetainingCapacity(mark);
             return;
         }
@@ -1726,6 +2080,32 @@ const Builder = struct {
     }
 
     const Kind = union(enum) { transition, animation, longhand: Longhand };
+
+    /// Reads `value`, that of a declaration of `kind`, but of no transform.
+    /// Returns whether it is valid.
+    fn readValue(b: *Builder, kind: Kind, value: Sheet.Range, read: *Read) Allocator.Error!bool {
+        return switch (kind) {
+            .transition => b.readTransition(value, read),
+            .animation => b.readAnimation(value, read),
+            .longhand => |longhand| b.readLonghand(value, longhand, read),
+        };
+    }
+
+    /// Whether `value`, that of a declaration of `kind`, needs the element it
+    /// applies to, which makes it valid whatever it is (css-values-5
+    /// §resolve-property). `read` then holds what it needs and sets.
+    fn waits(b: *Builder, kind: Kind, value: Sheet.Range, read: *Read) bool {
+        const needs = Rules.needsOf(b.sheet.tokens[value.start..value.end], b.sheet.source, .opacity);
+        read.needs = needs.intersectWith(.initMany(&.{ .customs, .attributes, .siblings }));
+        if (read.needs.count() == 0) return false;
+        read.sets = switch (kind) {
+            .transition => .initMany(&transition_longhands),
+            .animation => .initMany(&animation_longhands),
+            .longhand => |longhand| .initOne(longhand),
+        };
+        if (read.sets.contains(.interpolate_size)) b.sets_sizes = true;
+        return true;
+    }
 
     fn shorthandOf(name: []const u8) ?Kind {
         if (std.ascii.eqlIgnoreCase(name, "transition")) return .transition;
@@ -1746,17 +2126,37 @@ const Builder = struct {
         }
     }
 
-    /// Whether `value` is a CSS-wide keyword, which sets a longhand to its
-    /// initial value: `inherit` too, since nothing inherits motion and the
-    /// parent's value is rarely another.
-    fn isWideKeyword(b: *const Builder, value: Sheet.Range) bool {
+    /// Reads `value` into the longhands `longhands` of `read` when it is a
+    /// CSS-wide keyword, and returns whether it is one. `settleWinners`
+    /// resolves one that inherits for each element.
+    fn readKeyword(b: *Builder, value: Sheet.Range, read: *Read, longhands: []const Longhand) Allocator.Error!bool {
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
         const part = cursor.next() orelse return false;
         if (cursor.next() != null) return false;
-        for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
-            if (cursor.isIdent(part, keyword)) return true;
+        const is_wide = for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer", "revert-rule" }) |keyword| {
+            if (cursor.isIdent(part, keyword)) break true;
+        } else false;
+        if (!is_wide) return false;
+        for (longhands) |longhand| {
+            if (cursor.isIdent(part, "initial")) try b.setInitial(read, longhand) else try b.setUnset(read, longhand);
+            if (cursor.isIdent(part, "inherit")) read.inherits.insert(longhand);
         }
-        return false;
+        return true;
+    }
+
+    /// Sets `longhand` as `unset` does: to its initial value, or
+    /// `interpolate-size`, which inherits, to the parent's (css-cascade-5
+    /// §inherit-initial).
+    fn setUnset(b: *Builder, read: *Read, longhand: Longhand) Allocator.Error!void {
+        try b.setInitial(read, longhand);
+        if (longhand == .interpolate_size) read.inherits.insert(longhand);
+    }
+
+    /// The item of `transition-property` that `word` names.
+    fn namedItem(b: *Builder, word: []const u8) Allocator.Error!Item {
+        const item = propertyItem(word);
+        if (item != .custom or !b.keeps_names) return item;
+        return .{ .custom = try b.arena.allocator().dupe(u8, word) };
     }
 
     /// The initial value of `longhand`.
@@ -1786,10 +2186,7 @@ const Builder = struct {
 
     /// Reads a longhand's list. Returns whether it is valid.
     fn readLonghand(b: *Builder, value: Sheet.Range, longhand: Longhand, read: *Read) Allocator.Error!bool {
-        if (b.isWideKeyword(value)) {
-            try b.setInitial(read, longhand);
-            return true;
-        }
+        if (try b.readKeyword(value, read, &.{longhand})) return true;
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
         const start: u32 = @intCast(b.items.items.len);
         while (true) {
@@ -1797,16 +2194,16 @@ const Builder = struct {
                 // `none` alone, or names, each moving what it names.
                 const part = cursor.next() orelse return false;
                 if (cursor.tag(part.start) != .ident or part.end != part.start + 1 or cursor.next() != null) return false;
-                const item = propertyItem(cursor.text(part.start));
+                const item = try b.namedItem(cursor.text(part.start));
                 if (item == .custom) b.moves_customs = true;
                 try b.items.append(b.gpa, item);
             } else {
                 const part = cursor.next() orelse return false;
                 const item: Item = switch (longhand) {
                     .transition_property => unreachable,
-                    .transition_duration, .animation_duration => .{ .time = (timeOf(cursor, part) orelse return false) },
-                    .transition_delay, .animation_delay => .{ .time = timeOf(cursor, part) orelse return false },
-                    .transition_timing_function, .animation_timing_function => .{ .easing = (try easingOf(b.arena.allocator(), cursor, part)) orelse return false },
+                    .transition_duration, .animation_duration => .{ .time = timeOf(cursor, part, values.Accepts.time.nonNegative()) orelse return false },
+                    .transition_delay, .animation_delay => .{ .time = timeOf(cursor, part, .time) orelse return false },
+                    .transition_timing_function, .animation_timing_function => .{ .easing = (try easingOf(b.gpa, b.points, cursor, part)) orelse return false },
                     .transition_behavior => .{ .allows_discrete = keywordOf(bool, cursor, part, &behavior_names) orelse return false },
                     .animation_name => .{ .keyframes = b.keyframesNamed(cursor, part) orelse return false },
                     .animation_iteration_count => .{ .count = countOf(cursor, part) orelse return false },
@@ -1817,7 +2214,6 @@ const Builder = struct {
                     .interpolate_size => .{ .sizes = keywordOf(style.InterpolateSize, cursor, part, &sizes_names) orelse return false },
                     .transform => unreachable,
                 };
-                if (item == .time and item.time.nanoseconds < 0 and (longhand == .transition_duration or longhand == .animation_duration)) return false;
                 if (cursor.next() != null) return false;
                 // `interpolate-size` takes one value, not a list.
                 if (item == .sizes) {
@@ -1864,14 +2260,12 @@ const Builder = struct {
         if (!b.reads_transforms or b.isSkipped(d)) return false;
         const value = b.sheet.declarations[d].value;
         var list: ?*const style.TransformList = null;
-        if (!b.isWideKeyword(value)) {
-            var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
-            if (transformListOf(&cursor)) |found| {
-                if (std.mem.count(style.TransformList.Kind, found.kindsOf(), &.{.scale}) < 2) {
-                    const kept = try b.arena.allocator().create(style.TransformList);
-                    kept.* = found;
-                    list = kept;
-                }
+        var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
+        if (transformListOf(&cursor)) |found| {
+            if (std.mem.count(style.TransformList.Kind, found.kindsOf(), &.{.scale}) < 2) {
+                const kept = try b.arena.allocator().create(style.TransformList);
+                kept.* = found;
+                list = kept;
             }
         }
         const start: u32 = @intCast(b.items.items.len);
@@ -1890,11 +2284,8 @@ const Builder = struct {
     /// a duration, an easing, a delay and a behavior in any order. Returns
     /// whether it is valid.
     fn readTransition(b: *Builder, value: Sheet.Range, read: *Read) Allocator.Error!bool {
-        const longhands = [_]Longhand{ .transition_property, .transition_duration, .transition_timing_function, .transition_delay, .transition_behavior };
-        if (b.isWideKeyword(value)) {
-            for (longhands) |longhand| try b.setInitial(read, longhand);
-            return true;
-        }
+        const longhands = transition_longhands;
+        if (try b.readKeyword(value, read, &longhands)) return true;
         var lists: [longhands.len]std.ArrayList(Item) = @splat(.empty);
         defer for (&lists) |*list| list.deinit(b.gpa);
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
@@ -1905,12 +2296,9 @@ const Builder = struct {
             var delay: ?std.Io.Duration = null;
             var behavior: ?bool = null;
             while (cursor.next()) |part| {
-                if (timeOf(cursor, part)) |time| {
-                    if (duration == null) {
-                        if (time.nanoseconds < 0) return false;
-                        duration = time;
-                    } else if (delay == null) delay = time else return false;
-                } else if (try easingOf(b.arena.allocator(), cursor, part)) |found| {
+                if (timeOf(cursor, part, if (duration == null) values.Accepts.time.nonNegative() else .time)) |time| {
+                    if (duration == null) duration = time else if (delay == null) delay = time else return false;
+                } else if (try easingOf(b.gpa, b.points, cursor, part)) |found| {
                     if (easing != null) return false;
                     easing = found;
                 } else if (keywordOf(bool, cursor, part, &behavior_names)) |allows| {
@@ -1918,7 +2306,7 @@ const Builder = struct {
                     behavior = allows;
                 } else if (cursor.tag(part.start) == .ident and part.end == part.start + 1) {
                     if (property != null) return false;
-                    property = propertyItem(cursor.text(part.start));
+                    property = try b.namedItem(cursor.text(part.start));
                 } else return false;
             }
             const item = property orelse Item{ .properties = .full };
@@ -1945,27 +2333,23 @@ const Builder = struct {
     /// longhand is that longhand's while it has none, and else the name.
     /// Returns whether it is valid.
     fn readAnimation(b: *Builder, value: Sheet.Range, read: *Read) Allocator.Error!bool {
-        const longhands = [_]Longhand{ .animation_name, .animation_duration, .animation_timing_function, .animation_delay, .animation_iteration_count, .animation_direction, .animation_fill_mode, .animation_play_state };
-        if (b.isWideKeyword(value)) {
-            for (longhands) |longhand| try b.setInitial(read, longhand);
-            return true;
-        }
+        const longhands = animation_longhands;
+        if (try b.readKeyword(value, read, &longhands)) return true;
         var lists: [8]std.ArrayList(Item) = @splat(.empty);
         defer for (&lists) |*list| list.deinit(b.gpa);
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
         while (true) {
             var item: [8]?Item = @splat(null);
             while (cursor.next()) |part| {
-                const easing = if (item[2] == null and timeOf(cursor, part) == null) try easingOf(b.arena.allocator(), cursor, part) else null;
-                if (timeOf(cursor, part)) |time| {
-                    if (item[1] == null) {
-                        if (time.nanoseconds < 0) return false;
-                        item[1] = .{ .time = time };
-                    } else if (item[3] == null) item[3] = .{ .time = time } else return false;
+                const time = timeOf(cursor, part, if (item[1] == null) values.Accepts.time.nonNegative() else .time);
+                const easing = if (item[2] == null and time == null) try easingOf(b.gpa, b.points, cursor, part) else null;
+                const count = if (item[4] == null and time == null) countOf(cursor, part) else null;
+                if (time) |found| {
+                    if (item[1] == null) item[1] = .{ .time = found } else if (item[3] == null) item[3] = .{ .time = found } else return false;
                 } else if (easing) |found| {
                     item[2] = .{ .easing = found };
-                } else if (item[4] == null and countOf(cursor, part) != null) {
-                    item[4] = .{ .count = countOf(cursor, part).? };
+                } else if (count) |found| {
+                    item[4] = .{ .count = found };
                 } else if (item[5] == null and keywordOf(motion.css.Direction, cursor, part, &direction_names) != null) {
                     item[5] = .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names).? };
                 } else if (item[6] == null and keywordOf(motion.css.Fill, cursor, part, &fill_names) != null) {
@@ -2009,6 +2393,10 @@ fn nameOf(sheet: *const Sheet, rule: Sheet.Rule) []const u8 {
 }
 
 fn offsetBefore(_: void, a: style.Keyframe, b: style.Keyframe) bool {
+    return a.offset < b.offset;
+}
+
+fn sizeOffsetBefore(_: void, a: SizeFrame, b: SizeFrame) bool {
     return a.offset < b.offset;
 }
 
@@ -2227,13 +2615,15 @@ fn scale3(t: *style.Transforms, args: []const Amount) bool {
 
 const testing = std.testing;
 
-fn motionsOf(source: [:0]const u8, rules: *Rules) !Motions {
+fn motionsOf(source: [:0]const u8, rules: *Rules, points: *LinearPoints) !Motions {
     try rules.init(testing.allocator, source, null);
-    return init(testing.allocator, rules);
+    return init(testing.allocator, rules, points);
 }
 
 test "a keyframes rule reads its offsets, its values and its easings, merged and in order" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@keyframes pulse {
         \\  to { background-color: #0000ff; width: 200px; }
@@ -2241,7 +2631,7 @@ test "a keyframes rule reads its offsets, its values and its easings, merged and
         \\  50%, 75% { opacity: 0.5; transform: translateX(10px) rotate(90deg); }
         \\  50% { opacity: 0.25; }
         \\}
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(1, motions.keyframes.len);
@@ -2263,10 +2653,12 @@ test "a keyframes rule reads its offsets, its values and its easings, merged and
 
 test "a transition shorthand and its longhands cascade one by one and pair up by index" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: opacity 1s ease-in 250ms, width 2s; }
         \\.a.b { transition-duration: 3s; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     var entries: [2]u32 = undefined;
@@ -2288,10 +2680,12 @@ test "a transition shorthand and its longhands cascade one by one and pair up by
 
 test "a transition names custom properties one by one and as all, and allow-discrete lets it move those whose values interpolate only discretely" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: --r 1s ease-in 250ms, opacity 2s, --flag 3s allow-discrete; }
         \\.b { transition-property: all, --x; transition-duration: 1s, 2s; transition-behavior: normal, allow-discrete; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expect(motions.moves_customs);
@@ -2327,7 +2721,9 @@ test "a transition names custom properties one by one and as all, and allow-disc
 
 test "a sheet whose transitions name no custom property and allow no discrete motion moves none" {
     var rules: Rules = undefined;
-    var motions = try motionsOf(".a { transition: opacity 1s, width 2s normal; }", &rules);
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf(".a { transition: opacity 1s, width 2s normal; }", &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expect(motions.has_transitions);
@@ -2338,11 +2734,13 @@ test "a sheet whose transitions name no custom property and allow no discrete mo
 
 test "a keyframe's custom properties are kept by offset with its easing, an important one left out, and an animation of those keyframes carries them" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@keyframes grow { to { --r: 100px; } 0%, 50% { --r: 0px; --k: a !important; animation-timing-function: linear; opacity: 0.5; } 50% { --r: 10px; } }
         \\@keyframes fade { to { opacity: 0; } }
         \\.a { animation: fade 1s, grow 2s 250ms infinite paused; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expect(motions.moves_customs);
@@ -2374,11 +2772,13 @@ test "a keyframe's custom properties are kept by offset with its easing, an impo
 
 test "an animation shorthand reads its parts in any order, with a keyword of a longhand taken as the name only when the longhand has one" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@keyframes spin { to { transform: rotate(360deg); } }
         \\@keyframes reverse { to { opacity: 0; } }
         \\.a { animation: infinite linear spin 2s -500ms paused, reverse reverse 1s both; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     const entries = [_]u32{0};
@@ -2398,31 +2798,35 @@ test "an animation shorthand reads its parts in any order, with a keyword of a l
 
 test "a declaration of motion that is not valid applies nothing" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: opacity -1s; transition-timing-function: cubic-bezier(2, 0, 1, 1); animation-duration: 1s 2s; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
-    try testing.expectEqual(0, motions.reads.len);
+    try testing.expectEqual(0, motions.reads.items.len);
 }
 
 test "a linear() easing reads its points, on either side of their number, and makes them canonical" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: width 1s linear(0, 0.25 75%, 1); }
         \\.b { transition-timing-function: linear(0, 25% 75% 0.5, 1 90%, 1); }
         \\.c { transition: width 1s linear(0, 0.5 10% 20% 30%, 1); }
         \\.d { transition-timing-function: linear(0 10% 0.5); }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     // The last two are not valid and apply nothing: three percentages, and
     // percentages on both sides of the number.
-    try testing.expectEqual(2, motions.reads.len);
+    try testing.expectEqual(2, motions.reads.items.len);
     const Point = motion.Easing.Points.Point;
-    const a = motions.items[motions.reads[0].lists.get(.transition_timing_function).start].easing.linear_points.points;
+    const a = motions.items.items[motions.reads.items[0].lists.get(.transition_timing_function).start].easing.linear_points.points;
     try testing.expectEqualSlices(Point, &.{ .{ .input = 0, .output = 0 }, .{ .input = 0.75, .output = 0.25 }, .{ .input = 1, .output = 1 } }, a);
-    const b = motions.items[motions.reads[1].lists.get(.transition_timing_function).start].easing.linear_points.points;
+    const b = motions.items.items[motions.reads.items[1].lists.get(.transition_timing_function).start].easing.linear_points.points;
     try testing.expectEqual(5, b.len);
     try testing.expectEqual(@as(f32, 0), b[0].input);
     try testing.expectEqual(Point{ .input = 0.25, .output = 0.5 }, b[1]);
@@ -2433,7 +2837,9 @@ test "a linear() easing reads its points, on either side of their number, and ma
 
 test "a keyframe leaves out its important declarations (css-animations-1 §keyframes)" {
     var rules: Rules = undefined;
-    var motions = try motionsOf("@keyframes x { to { opacity: 0.5; opacity: 1 !important; width: 1px !important } }", &rules);
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf("@keyframes x { to { opacity: 0.5; opacity: 1 !important; width: 1px !important } }", &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(0.5, motions.keyframes[0].frames[0].opacity.?);
@@ -2442,11 +2848,13 @@ test "a keyframe leaves out its important declarations (css-animations-1 §keyfr
 
 test "an important declaration holds its property against an animation (css-cascade-5 §cascade-sort)" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@keyframes x { from { opacity: 0; margin: 1px; width: 1px; } }
         \\.a { animation: x 1s; opacity: 1 !important; margin-top: 2px !important; width: 3px; }
         \\.b { width: 4px !important; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     var of_rule: [4]u32 = undefined;
@@ -2462,7 +2870,9 @@ test "an important declaration holds its property against an animation (css-casc
 
 test "a name of keyframes may start with two dashes, as any custom-ident (css-animations-1 §keyframes)" {
     var rules: Rules = undefined;
-    var motions = try motionsOf("@keyframes --x { from { opacity: 0.5 } } .a { animation: 1s --x }", &rules);
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf("@keyframes --x { from { opacity: 0.5 } } .a { animation: 1s --x }", &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(1, motions.keyframes.len);
@@ -2472,11 +2882,13 @@ test "a name of keyframes may start with two dashes, as any custom-ident (css-an
 
 test "keyframes inside a @supports that holds are read, and those inside a false one are not" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@supports (display: flex) { @layer a { @keyframes x { from { opacity: 0.5 } } } }
         \\@supports not (display: flex) { @keyframes x { from { opacity: 0.25 } } }
         \\.a { animation: x 1s }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     try testing.expectEqual(1, motions.keyframes.len);
@@ -2485,22 +2897,117 @@ test "keyframes inside a @supports that holds are read, and those inside a false
 
 test "a transition inside @media and @container is read, and one inside a false @supports is not" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@media (min-width: 100px) { .a { transition: width 1s; } }
         \\@container (min-width: 100px) { .b { transition: width 2s; } }
         \\@supports (display: flex) { .c { transition: width 3s; } }
         \\@supports (display: no-such-thing) { .d { transition: width 4s; } }
         \\@layer base { .e { animation-duration: 5s; } }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     var read: [4]std.Io.Duration = undefined;
-    for (motions.reads, 0..) |found, i| {
+    for (motions.reads.items, 0..) |found, i| {
         const list = found.lists.get(if (i == 3) .animation_duration else .transition_duration);
-        read[i] = motions.items[list.start].time;
+        read[i] = motions.items.items[list.start].time;
     }
-    try testing.expectEqual(4, motions.reads.len);
+    try testing.expectEqual(4, motions.reads.items.len);
     try testing.expectEqualSlices(std.Io.Duration, &.{ .fromSeconds(1), .fromSeconds(2), .fromSeconds(3), .fromSeconds(5) }, &read);
+}
+
+test "a time and an iteration count take a math function, clamped to what they take (css-values-4 §calc-range)" {
+    var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf(
+        \\@keyframes x { from { opacity: 0.5 } }
+        \\.a { animation: x calc(1s + 500ms) calc(2 * -1s) calc(1 + 2) }
+        \\.b { animation-name: x; animation-duration: calc(-1s), max(1s, 20ms); animation-delay: calc(-1s - 1s); animation-iteration-count: calc(-2) }
+        \\.c { transition: width min(2s, 3s) calc(-1 * 250ms) }
+        \\.d { animation-duration: calc(1s * infinity) }
+        \\.e { animation: x 1s; animation-duration: calc(1 + 1); animation-delay: calc(1px); animation-iteration-count: calc(1s); animation-duration: -1s }
+    , &rules, &points);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    const Expected = struct { u32, Longhand, Item };
+    for ([_]Expected{
+        .{ 0, .animation_duration, .{ .time = .fromMilliseconds(1500) } },
+        .{ 0, .animation_delay, .{ .time = .fromSeconds(-2) } },
+        .{ 0, .animation_iteration_count, .{ .count = 3 } },
+        .{ 1, .animation_duration, .{ .time = .zero } },
+        .{ 1, .animation_delay, .{ .time = .fromSeconds(-2) } },
+        .{ 1, .animation_iteration_count, .{ .count = 0 } },
+        .{ 2, .transition_duration, .{ .time = .fromSeconds(2) } },
+        .{ 2, .transition_delay, .{ .time = .fromMilliseconds(-250) } },
+        .{ 3, .animation_duration, .{ .time = .fromSeconds(max_seconds) } },
+        .{ 4, .animation_duration, .{ .time = .fromSeconds(1) } },
+    }) |expected| {
+        // The keyframes and their one frame are the first two rules.
+        const run = motions.runs[2 + expected[0]];
+        // Each value of `.e` that is of another type sets nothing.
+        if (expected[0] == 4) try testing.expectEqual(1, run.len());
+        const list = for (motions.reads.items[run.start..run.end]) |read| {
+            if (read.sets.contains(expected[1])) break read.lists.get(expected[1]);
+        } else return error.TestUnexpectedResult;
+        try testing.expectEqual(expected[2], motions.items.items[list.start]);
+    }
+}
+
+test "the numbers of an easing function take a math function, clamped to what they take (css-easing-2)" {
+    var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
+    var motions = try motionsOf(
+        \\.a { transition-timing-function: cubic-bezier(calc(-2), calc(0.7 / 2), calc(1.5), calc(0)) }
+        \\.b { transition-timing-function: steps(calc(-10), start) }
+        \\.c { transition-timing-function: steps(calc(5 / 2), start) }
+        \\.d { transition-timing-function: steps(calc(1), jump-none) }
+        \\.e { transition-timing-function: steps(calc(1 + 3)) }
+        \\.f { transition-timing-function: linear(0 calc(min(50%, 60%)), calc(1 / 2) 75%, 1) }
+        \\.g { transition-timing-function: spring(1 calc(50 * 2) 10 0) }
+    , &rules, &points);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    const Steps = motion.Steps;
+    for ([_]motion.Easing{
+        .{ .bezier = .{ .x1 = 0, .y1 = 0.35, .x2 = 1, .y2 = 0 } },
+        .{ .steps = Steps{ .count = 1, .jump = .start } },
+        .{ .steps = Steps{ .count = 3, .jump = .start } },
+        .{ .steps = Steps{ .count = 2, .jump = .none } },
+        .{ .steps = Steps{ .count = 4, .jump = .end } },
+    }, 0..) |expected, i| {
+        const list = motions.reads.items[i].lists.get(.transition_timing_function);
+        try testing.expectEqual(expected, motions.items.items[list.start].easing);
+    }
+    const linear = motions.items.items[motions.reads.items[5].lists.get(.transition_timing_function).start].easing.linear_points.points;
+    try testing.expectEqualSlices(motion.Easing.Points.Point, &.{ .{ .input = 0.5, .output = 0 }, .{ .input = 0.75, .output = 0.5 }, .{ .input = 1, .output = 1 } }, linear);
+    const spring = motions.items.items[motions.reads.items[6].lists.get(.transition_timing_function).start].easing.spring;
+    try testing.expectEqual(100, spring.spring.stiffness);
+}
+
+test "an easing function with a number out of its range, a missing comma or a wrong type is dropped (css-easing-2)" {
+    for ([_][:0]const u8{
+        ".a { transition-timing-function: cubic-bezier(2, 0, 1, 1) }",
+        ".a { transition-timing-function: cubic-bezier(0 0 1 1) }",
+        ".a { transition-timing-function: cubic-bezier(0, 0, 1, 1, 1) }",
+        ".a { transition-timing-function: cubic-bezier(0, 0, 1, calc(1px)) }",
+        ".a { transition-timing-function: steps(0) }",
+        ".a { transition-timing-function: steps(1, jump-none) }",
+        ".a { transition-timing-function: steps(2.5) }",
+        ".a { transition-timing-function: steps(start, 2) }",
+        ".a { transition-timing-function: linear(0 calc(50px - 50%), 1) }",
+        ".a { transition-timing-function: linear(0,, 1) }",
+    }) |sheet| {
+        var rules: Rules = undefined;
+        var points: LinearPoints = .{};
+        defer points.deinit(testing.allocator);
+        var motions = try motionsOf(sheet, &rules, &points);
+        defer rules.deinit(testing.allocator);
+        defer motions.deinit(testing.allocator);
+        try testing.expectEqual(0, motions.reads.items.len);
+    }
 }
 
 test "of two keyframes of one name, the one in the later layer wins, css-cascade-5 §layering" {
@@ -2509,6 +3016,8 @@ test "of two keyframes of one name, the one in the later layer wins, css-cascade
     // later in the sheet. zui maps no `translate` or `margin-left`, so
     // `width` and `height` stand in.
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@layer framework, override;
         \\@layer override {
@@ -2518,7 +3027,7 @@ test "of two keyframes of one name, the one in the later layer wins, css-cascade
         \\  @keyframes slide-left { from { height: 0px; } to { height: 100px; } }
         \\}
         \\.sidebar { animation: slide-left 300ms; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     const entries = [_]u32{0};
@@ -2530,14 +3039,16 @@ test "of two keyframes of one name, the one in the later layer wins, css-cascade
 
 test "a transition straight inside a group rule nested in a style rule is read behind that rule's condition (CSS Nesting §nested-group-rules)" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { width: 10px; @media (min-width: 100px) { transition: width 2s; } }
         \\.b { @supports (display: no-such-thing) { transition: width 4s; } }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     // The false `@supports` reads nothing.
-    try testing.expectEqual(1, motions.reads.len);
+    try testing.expectEqual(1, motions.reads.items.len);
     var entries: [4]u32 = undefined;
     var len: usize = 0;
     for (rules.index.entries, 0..) |entry, i| {
@@ -2553,17 +3064,21 @@ test "a transition straight inside a group rule nested in a style rule is read b
 test "a transform is read as its functions only in a sheet that declares a transition, and a value of no list wins with none" {
     {
         var rules: Rules = undefined;
-        var motions = try motionsOf(".a { transform: rotate(10deg); }", &rules);
+        var points: LinearPoints = .{};
+        defer points.deinit(testing.allocator);
+        var motions = try motionsOf(".a { transform: rotate(10deg); }", &rules, &points);
         defer rules.deinit(testing.allocator);
         defer motions.deinit(testing.allocator);
-        try testing.expectEqual(0, motions.reads.len);
+        try testing.expectEqual(0, motions.reads.items.len);
     }
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: transform 1s; transform: translateX(5px) rotate(360deg); }
         \\.a.b { transform: matrix(1, 0, 0, 1, 0, 0); }
         \\.c { transition: opacity 1s; transform: rotate(90deg); }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     var of_rule: [3]u32 = undefined;
@@ -2581,12 +3096,14 @@ test "a transform is read as its functions only in a sheet that declares a trans
 
 test "@starting-style gives a value where its declaration wins the cascade among the rules that match, css-transitions-2 §defining-before-change-style" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\@starting-style { .a { opacity: 0; width: 10px; } }
         \\.a { transition: opacity 1s, width 1s; opacity: 1; }
         \\.b { transition: opacity 1s; @starting-style { opacity: 0.25; transform: rotate(90deg); } }
         \\.c { opacity: 0.5; }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     // The rules are the first `@starting-style`, the `.a` inside it, `.a`,
@@ -2612,6 +3129,8 @@ test "@starting-style gives a value where its declaration wins the cascade among
 
 test "a spring() easing reads as WebKit's and runs over its transition's or its animation's duration" {
     var rules: Rules = undefined;
+    var points: LinearPoints = .{};
+    defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: transform 1.2s spring(1 199.25 11 5.5); animation: swing 2s spring(2 50 4 -1); }
         \\@keyframes swing { from { width: 0px; animation-timing-function: spring(1 100 10 0); } to { width: 10px; } }
@@ -2619,12 +3138,12 @@ test "a spring() easing reads as WebKit's and runs over its transition's or its 
         \\.c { transition-timing-function: spring(1 100 -1 0); }
         \\.d { transition-timing-function: spring(1 100 10); }
         \\.e { transition-timing-function: spring(1 100px 10 0); }
-    , &rules);
+    , &rules, &points);
     defer rules.deinit(testing.allocator);
     defer motions.deinit(testing.allocator);
     // A mass of none, a negative damping, three numbers and a length are
     // not valid, and apply nothing.
-    try testing.expectEqual(2, motions.reads.len);
+    try testing.expectEqual(2, motions.reads.items.len);
     var entries: [1]u32 = undefined;
     for (rules.index.entries, 0..) |entry, i| {
         if (entry.rule == 0) entries[0] = @intCast(i);

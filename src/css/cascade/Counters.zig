@@ -17,6 +17,7 @@ const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
 const tree = @import("../tree.zig");
 const inherit = @import("../../inherit.zig");
+const inline_layout = @import("../../layout/inline.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const Customs = @import("Customs.zig");
@@ -82,6 +83,9 @@ pub const Declaration = struct {
     /// says only which property it sets and `settle` reads it for the
     /// element.
     is_substituted: bool = false,
+    /// Whether it is a CSS-wide keyword that takes the value of the parent, so
+    /// that `value` says only which property it sets.
+    is_inherited: bool = false,
     value: Value,
 
     pub const Value = union(enum) {
@@ -171,10 +175,13 @@ pub const Step = struct {
     /// It has style containment, which scopes the counters and the quotes of
     /// what is inside it.
     is_scope: bool = false,
+    /// Its `display` is `contents`, which makes the elements inside it the
+    /// siblings of those around it.
+    is_contents: bool = false,
     use: Use = .none,
 
     fn isEmpty(step: Step) bool {
-        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and !step.is_item and !step.is_scope and step.use == .none;
+        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none;
     }
 };
 
@@ -383,8 +390,10 @@ fn readRun(counters: *Counters, gpa: Allocator, rules: *const Rules, registry: *
         const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
         const is_substituted = css_values.hasVar(tokens, sheet.source);
         for (which) |each| {
-            const value = if (is_substituted) blank(each) else try counters.read(gpa, registry, each, which.len != 1, sheet.source, tokens, declaration.value.start) orelse continue;
-            try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .is_substituted = is_substituted, .value = value });
+            const read_value = if (is_substituted) blank(each) else try counters.read(gpa, registry, each, which.len != 1, sheet.source, tokens, declaration.value.start);
+            const is_inherited = read_value == null and tokens.len == 1 and Keyword.of(tokens[0].loc.slice(sheet.source)) != null;
+            const value = read_value orelse if (is_inherited) blank(each) else continue;
+            try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .is_substituted = is_substituted, .is_inherited = is_inherited, .value = value });
         }
     }
 }
@@ -555,7 +564,7 @@ fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u3
             if (is_set[at] and @backingInt(rank) <= ranks[at]) continue;
             is_set[at] = true;
             ranks[at] = @backingInt(rank);
-            found.put(declaration.value);
+            if (declaration.is_inherited) found.unset(declaration.value) else found.put(declaration.value);
             found.waiting.setPresent(declaration.value, declaration.is_substituted);
             found.orders.set(declaration.value, declaration.order);
         }
@@ -619,6 +628,9 @@ pub const Noted = struct {
     /// Whether it makes a box. One that makes none, and every element
     /// inside it, changes no counter (css-lists-3 §4.5).
     has_box: bool,
+    /// Whether the elements inside it take its place, so that it changes no
+    /// counter and they do.
+    is_contents: bool,
     /// Whether it has style containment.
     is_scope: bool,
     use: Use,
@@ -643,6 +655,7 @@ pub fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u3
 
 fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!Step {
     if (!noted.has_box) return .{ .node = noted.node };
+    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use };
     const rules = &styles.rules;
     var found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
     if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, .initMany(&.{ .reset, .increment, .set }), &found);
@@ -661,14 +674,14 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
 /// rooms are `rooms`. Its counters need a walk when its steps changed. When
 /// a body that ran declared the same steps, each text takes back what the
 /// last walk wrote, unless it shows an attribute the body may have changed.
-pub fn endView(counters: *Counters, generated: *const Generated, tape: *Tape, rooms: *const Generated.Rooms, row: u32, has_run: bool) void {
+pub fn endView(counters: *Counters, gpa: Allocator, generated: *const Generated, tape: *Tape, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
     const view = &counters.views.items[row];
     if (!haveSameSteps(view.steps.items, view.last.items)) {
         counters.is_stale = true;
         return;
     }
     if (!has_run or !view.hasUses()) return;
-    if (!restore(view, generated, tape, rooms)) counters.is_stale = true;
+    if (!try restore(gpa, view, generated, tape, rooms)) counters.is_stale = true;
 }
 
 fn haveSameSteps(steps: []const Step, last: []const Step) bool {
@@ -681,7 +694,7 @@ fn haveSameSteps(steps: []const Step, last: []const Step) bool {
 
 /// Writes back into `tape` the texts the last walk wrote for the steps of
 /// `view`, and returns whether it could.
-fn restore(view: *const View, generated: *const Generated, tape: *Tape, rooms: *const Generated.Rooms) bool {
+fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape: *Tape, rooms: *Generated.Rooms) Allocator.Error!bool {
     var at: usize = 0;
     for (view.steps.items) |step| {
         switch (step.use) {
@@ -695,7 +708,7 @@ fn restore(view: *const View, generated: *const Generated, tape: *Tape, rooms: *
     if (at != view.shown.items.len) return false;
     for (view.shown.items) |shown| {
         const text = view.bytes.items[shown.start..][0..shown.len];
-        _ = Generated.writeText(tape, shown.node, text, rooms.of(shown.node + 1));
+        _ = try Generated.writeText(gpa, tape, rooms, shown.node, text);
     }
     return true;
 }
@@ -976,8 +989,10 @@ fn apply(counters: *Counters, styles: *Styles, core: *Core, row: u32, step: Step
     const nodes = tape.nodes.slice();
     const node = step.node;
     if (node >= nodes.len) return false;
-    const up = nodes.items(.parent)[node];
+    const parents = nodes.items(.parent);
+    var up = parents[node];
     const is_first = up == node;
+    while (up != parents[up] and inline_layout.isContents(tape, up)) up = parents[up];
     const parent = if (is_first) Instance.whole else up;
     const end = if (is_first) Instance.whole else nodes.items(.end)[up];
     for (counters.ops.items[step.reset.start..step.reset.end]) |op| try counters.reset(gpa, row, node, parent, end, op);
@@ -1051,11 +1066,12 @@ fn setsCounter(counters: *const Counters, step: Step, name: lists.Name) bool {
     return false;
 }
 
-/// Adds the value of `op` to its counter. `sets` says whether the element
-/// sets the counter after it.
+/// Adds the value of `op` to its counter, or nothing where the sum passes the
+/// range of a counter, as browsers do. `sets` says whether the element sets the
+/// counter after it.
 fn increment(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, end: u32, op: lists.Op, sets: bool) Allocator.Error!void {
     const instance = try counters.instanceOf(gpa, row, node, parent, end, op.name);
-    instance.value +%= op.value;
+    instance.value = std.math.add(i32, instance.value, op.value) catch instance.value;
     if (instance.is_counted and !instance.is_set) {
         if (op.value != 0) instance.last = -%op.value;
         // §4.4.2 counts the value that an element sets in place of what it
@@ -1162,12 +1178,13 @@ fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core
             styles.generated.writeParts(range, tape.declaredBy(element), &values, &w) catch {};
         },
     }
-    const room = if (row < styles.views.items.len) styles.views.items[row].rooms.of(child) else 0;
+    var none: Generated.Rooms = .{};
+    const rooms = if (row < styles.views.items.len) &styles.views.items[row].rooms else &none;
     const view = &counters.views.items[row];
     const start: u32 = @intCast(view.bytes.items.len);
     try view.bytes.appendSlice(gpa, w.buffered());
     try view.shown.append(gpa, .{ .node = step.node, .start = start, .len = @intCast(w.buffered().len) });
-    return Generated.writeText(tape, step.node, w.buffered(), room);
+    return Generated.writeText(gpa, tape, rooms, step.node, w.buffered());
 }
 
 /// The shape paint draws for the marker of `style`, a bullet or a

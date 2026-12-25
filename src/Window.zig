@@ -838,7 +838,6 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (!animation.measure(core)) return;
     _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
-    if (core.styles) |styles| if (styles.rules.features.contains(.line_clamp)) try core.settleClamps(system);
 }
 
 /// Measures the fonts that a restyle met where `cap` or `lh` measure them,
@@ -858,38 +857,6 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (!try styles.requery(core)) break;
         _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
     }
-    if (styles.rules.features.contains(.line_clamp)) try core.settleClamps(system);
-}
-
-/// Lays out again each view in which a block's `line-clamp` left a text
-/// another height than layout gave it, which happens where layout sized
-/// the text before it placed the texts before it, whose rows the clamp
-/// counts first. The second layout finds them where the first left them. Then
-/// lays out again each view whose clamps hide boxes, without those.
-noinline fn settleClamps(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    try core.settleRows(system);
-    defer for (core.views.items(.tape)) |*tape| css_clamp.restore(tape);
-    while (true) {
-        var is_settled = true;
-        for (core.views.items(.tape), 0..) |*tape, row| {
-            if (!try css_clamp.settle(system, core.gpa, tape, core.scene.scale, core.frame)) continue;
-            inherit.markLayout(core, @intCast(row));
-            is_settled = false;
-        }
-        if (is_settled) return;
-        _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
-        try core.settleRows(system);
-    }
-}
-
-fn settleRows(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    var is_settled = true;
-    for (core.views.items(.tape), 0..) |*tape, row| {
-        if (try text_element.isClampSettled(system, core.gpa, tape, core.scene.scale, core.frame)) continue;
-        inherit.markLayout(core, @intCast(row));
-        is_settled = false;
-    }
-    if (!is_settled) _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
 /// Whether a view has work to do or the scene is behind the views, which is
@@ -1609,8 +1576,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 
 /// Readies view `index`, whose tape declares a rare layout record, for its
 /// layout, marking it to lay out again when its slot's size changes where it
-/// takes that size, and returns whether a slot of its tape has a `display` of
-/// `contents`. Out of line, so a view with no rare layout record pays one test.
+/// takes that size, and returns whether `layoutStandingIn` lays it out: a slot
+/// of its tape has a `display` of `contents`, or an element has a clamp. Out of
+/// line, so a view with no rare layout record pays one test.
 noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const tape = &views.items(.tape)[index];
     const rare_layouts = tape.rare_layouts.items;
@@ -1619,12 +1587,16 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
         if (rare_layouts[0].flex.grow > 0 or rare_layouts[0].flex.shrink > 0) dirty.takes_height = true;
         markFractions(dirty, &rare_layouts[0]);
     }
-    return standIn(views, tape);
+    const stands_in = for (rare_layouts) |*record| {
+        if (record.display == .contents) break standIn(views, tape);
+    } else false;
+    return stands_in or tape.layout_scratch.?.has_clamp;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
-/// `contents`. Out of line, through a leaf of its own type, so that the
-/// passes `layoutView` runs keep the one caller LLVM inlines them into.
+/// `contents`, or with a clamp, which it lays out until the clamp is settled.
+/// Out of line, through a leaf of its own type, so that the passes `layoutView`
+/// runs keep the one caller LLVM inlines them into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     const tape = &views.items(.tape)[index];
@@ -1637,12 +1609,23 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, true).size);
+    const scale = core.scene.scale;
+    const has_clamp = tape.layout_scratch.?.has_clamp;
+    const size = settled: {
+        // The views around this one ask only for its settled size, so that a
+        // clamp lays none of them out again.
+        defer if (has_clamp) css_clamp.restore(tape);
+        var rounds: css_clamp.Rounds = .{};
+        while (true) {
+            const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System, true).size);
+            core.stats.layouts += 1;
+            core.stats.elements_laid_out += @intCast(nodes.len);
+            if (!has_clamp or !try rounds.next(system, core.gpa, tape, scale, core.frame)) break :settled size;
+        }
+    };
     views.items(.dirty)[index].layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
-    core.stats.layouts += 1;
-    core.stats.elements_laid_out += @intCast(nodes.len);
 
     const rects = nodes.items(.rect);
     const layouts = nodes.items(.layout);
@@ -1667,8 +1650,9 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
 /// element of the view it mounts declares of its size and place, with no
 /// padding, border or paint, since css-display-3 section 2.5 puts the
 /// contents in the slot's place. The view then fills the slot, as `Filling`
-/// lays it out. Returns whether there was such a slot.
-fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
+/// lays it out. Returns whether there was such a slot. Out of line, so a view
+/// whose records name no `contents` reads none of its elements.
+noinline fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     var found = false;

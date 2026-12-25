@@ -504,3 +504,131 @@ test "values that change without end keep the room of `content` and of the count
         try testing.expect(styles.counters.ops.items.len < 16);
     }
 }
+
+test "a custom property hands `content` the properties and the attributes that it reads itself (css-variables-1 §using-variables)" {
+    const root: Element = .{ .children = &.{
+        plain("around", &.{ "mark", "long" }),
+        .{ .box = .{ .id = .named("tip"), .classes = examples.classes(&.{"tip"}), .attributes = &.{.{ .name = .named("data-label"), .value = "Save" }} } },
+    } };
+    var window = try examples.open(&root,
+        \\.mark::before { content: var(--mark) "." }
+        \\.long { --mark: "a text " var(--more); --more: "as long as this" }
+        \\.tip::before { --label: attr(data-label); content: "[" var(--label) "]" }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("a text as long as this.", shownOf(&window, .named("around"), 0).?);
+    try testing.expectEqualStrings("[Save]", shownOf(&window, .named("tip"), 0).?);
+}
+
+test "a box whose `content` is an empty string has no line (css-inline-3 §2.1)" {
+    const root: Element = .{ .children = &.{ plain("empty", &.{"empty"}), plain("filled", &.{ "empty", "filled" }) } };
+    var window = try examples.open(&root,
+        \\.empty::before { content: var(--mark, ""); display: block }
+        \\.empty::after { content: ""; display: block }
+        \\.filled { --mark: "x" }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    for (boxesOf(&window, .named("empty"))) |box| {
+        try testing.expectEqual(.block, styleOf(core, box.?).display);
+        try testing.expectEqual(0, rectOf(core, box.?).h);
+    }
+    try testing.expect(rectOf(core, boxesOf(&window, .named("filled"))[0].?).h > 0);
+}
+
+test "a box whose `content` is white space that all collapses has no line (css-inline-3 §2.1)" {
+    const root: Element = .{ .children = &.{ plain("clear", &.{ "page", "clear" }), plain("kept", &.{ "page", "clear", "kept" }) } };
+    var window = try examples.open(&root,
+        \\.page { white-space: normal }
+        \\.clear::before { content: " "; display: table }
+        \\.clear::after { content: var(--text, " "); display: block; clear: both }
+        \\.kept::before { white-space: pre }
+        \\.kept { --text: " x" }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    for (0..2) |_| {
+        for (boxesOf(&window, .named("clear"))) |box| try testing.expectEqual(0, rectOf(core, box.?).h);
+        for (boxesOf(&window, .named("kept"))) |box| try testing.expect(rectOf(core, box.?).h > 0);
+        window.invalidate();
+        try window.frame();
+    }
+}
+
+/// A page whose element sets `--label` to a text of its own at each step.
+const Labels = struct {
+    pub const Props = struct { step: *const u32 };
+
+    pub fn render(_: *Labels, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .classes = examples.classes(&.{"page"}) });
+        defer ui.close(page);
+        ui.setCustom(page, "--label", ([_][]const u8{ "\"a\"", "\"a longer label\"", "counter(n)", "\"b\"" })[props.step.* % 4]);
+        ui.setCustom(page, "--n", ([_][]const u8{ "1", "20", "300", "4000" })[props.step.* % 4]);
+    }
+};
+
+/// Twenty boxes of class `a`, one below another.
+const Twenty = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Twenty, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        for (0..20) |i| ui.close(ui.open(.{ .id = .index(i), .classes = examples.classes(&.{"a"}) }));
+    }
+};
+
+test "a text that a `var()` gives takes little room, and once it was longer the room it needs" {
+    const long = "a label of more than the sixty-four bytes that a text of its kind has at first";
+    for ([_]struct { sheet: []const u8, shown: []const u8, first: usize, next: usize }{
+        .{ .sheet = ".a { --x: \"ab\" } .a::before { content: var(--x) }", .shown = "ab", .first = 64, .next = 64 },
+        .{ .sheet = ".a { --t: \"ab\"; display: list-item; list-style-type: var(--t) }", .shown = "ab", .first = 64, .next = 64 },
+        .{ .sheet = ".a { --q: \"<<\" \">>\"; quotes: var(--q) } .a::before { content: open-quote \"b\" }", .shown = "<<b", .first = 5, .next = 5 },
+        .{ .sheet = ".a { --x: \"" ++ long ++ "\" } .a::before { content: var(--x) }", .shown = long, .first = 64 + 128, .next = long.len },
+        .{ .sheet = ".a { --q: \"" ++ long ++ "\" \">>\"; quotes: var(--q) } .a::before { content: open-quote }", .shown = long, .first = 4 + long.len, .next = long.len },
+    }) |case| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Twenty, .{}, .{ .sheet = case.sheet });
+        defer window.deinit();
+        const tape = &window.core.views.items(.tape)[0];
+        for (0..4) |render| {
+            window.invalidate();
+            try window.frame();
+            try testing.expectEqual(20 * if (render == 0) case.first else case.next, tape.bytes.items.len);
+            // The render before is kept beside it.
+            if (render == 3) try testing.expectEqual(20 * case.next, tape.last_bytes.items.len);
+            const nodes = tape.nodes.slice();
+            var count: usize = 0;
+            for (nodes.items(.kind), nodes.items(.payload)) |kind, payload| {
+                if (kind != .text) continue;
+                try testing.expectEqualStrings(case.shown, tape.textBytes(tape.texts.items[payload]));
+                count += 1;
+            }
+            try testing.expectEqual(20, count);
+        }
+    }
+}
+
+test "a warm frame allocates nothing while a body changes the custom properties that `content` and `counter-reset` read" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var step: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Labels, .{ .step = &step }, .{
+        .sheet = ".page { counter-reset: n var(--n) } .page::after { content: var(--label) }",
+    });
+    defer window.deinit();
+    const texts = [_][]const u8{ "a", "a longer label", "300", "b" };
+    for (0..4) |next| {
+        step = @intCast(next);
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqualStrings(texts[next], textOf(&window.core, boxesOf(&window, .named("page"))[1].?));
+    }
+    for (0..8) |next| {
+        step = @intCast(next % 4);
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqualStrings(texts[step], textOf(&window.core, boxesOf(&window, .named("page"))[1].?));
+    }
+}

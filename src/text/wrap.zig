@@ -218,6 +218,19 @@ pub fn markHyphens(bytes: []const u8, glyphs: []const text.ShapedGlyph, breaks: 
     }
 }
 
+/// Moves the characters of the hyphen `glyphs` apart by `letter` device pixels,
+/// with as much after the last, as those of the word it breaks stand
+/// (css-text-4 §5.3). `glyphs` stand from left to right.
+pub fn spaceMark(glyphs: []text.ShapedGlyph, letter: f32) void {
+    var shift: f32 = 0;
+    for (glyphs, 0..) |*glyph, i| {
+        glyph.x += shift;
+        if (i + 1 < glyphs.len and glyphs[i + 1].cluster == glyph.cluster) continue;
+        glyph.advance += letter;
+        shift += letter;
+    }
+}
+
 /// U+00AD, where a word may break with a hyphen shown.
 pub const soft_hyphen = "\u{ad}";
 

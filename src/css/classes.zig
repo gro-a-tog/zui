@@ -431,6 +431,12 @@ pub const Display = enum(u5) {
         return @backingInt(display) >= @backingInt(Display.table) and @backingInt(display) <= @backingInt(Display.table_column);
     }
 
+    /// Whether it is a row, a column or a group of either, which take no
+    /// `overflow` (css-overflow-3 §overflow-control).
+    pub fn isTableTrack(display: Display) bool {
+        return @backingInt(display) >= @backingInt(Display.table_row_group) and @backingInt(display) <= @backingInt(Display.table_column);
+    }
+
     /// The display a box of `display` takes once it holds a grid template.
     pub fn withGrid(display: Display) Display {
         return switch (display) {
@@ -670,7 +676,10 @@ pub const Longhands = struct {
     font_variant_east_asian: ?fonts.EastAsian = null,
     font_variant_position: ?text.Features.Position = null,
     font_kerning: ?text.Features.Kerning = null,
-    font_synthesis: ?text.Synthesis = null,
+    font_synthesis_weight: ?fonts.Synthesis = null,
+    font_synthesis_style: ?fonts.Synthesis = null,
+    font_synthesis_small_caps: ?fonts.Synthesis = null,
+    font_synthesis_position: ?fonts.Synthesis = null,
     font_variant_alternates: ?fonts.Alternates = null,
     font_variant_emoji: ?text.Features.Emoji = null,
     font_language_override: ?text.LanguageSystem = null,
@@ -706,6 +715,7 @@ pub const Longhands = struct {
     text_emphasis_color: ?EmphasisTint = null,
     text_emphasis_position: ?text.emphasis.Position = null,
     text_emphasis_skip: ?text.emphasis.Skip = null,
+    text_fill_color: ?EmphasisTint = null,
     box_orient: ?BoxOrient = null,
     /// The individual transforms of css-transforms-2 §individual-transforms,
     /// each null within for `none`, and css-transforms-1's `transform-box`.
@@ -800,16 +810,17 @@ pub const Longhands = struct {
     /// The longhands of the spacing and the case of text, which no class
     /// composes.
     pub const of_spacing = [_]Name{
-        .letter_spacing,      .word_spacing,            .text_indent,             .tab_size,              .text_transform,
-        .font_family,         .font_style,              .font_stretch,            .font_feature_settings, .font_variant_ligatures,
-        .font_variant_caps,   .font_variant_numeric,    .font_variant_east_asian, .font_variant_position, .font_kerning,
-        .font_synthesis,      .font_variant_alternates, .font_variant_emoji,      .white_space_collapse,  .text_wrap_mode,
-        .text_wrap_style,     .overflow_wrap,           .word_break,              .line_break,            .hyphens,
-        .text_align_last,     .text_justify,            .text_overflow,           .line_clamp,            .text_box_trim,
-        .text_box_edge,       .font_language_override,  .white_space_trim,        .text_overflow_strings, .text_emphasis_style,
-        .text_emphasis_color, .text_emphasis_position,  .text_emphasis_skip,      .text_autospace,        .text_autospace_size,
-        .box_orient,          .block_ellipsis,          .continues,               .hanging_punctuation,   .ruby_position,
-        .ruby_align,          .wrap_inside,
+        .letter_spacing,        .word_spacing,          .text_indent,               .tab_size,                .text_transform,
+        .font_family,           .font_style,            .font_stretch,              .font_feature_settings,   .font_variant_ligatures,
+        .font_variant_caps,     .font_variant_numeric,  .font_variant_east_asian,   .font_variant_position,   .font_kerning,
+        .font_synthesis_weight, .font_synthesis_style,  .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates,
+        .font_variant_emoji,    .white_space_collapse,  .text_wrap_mode,            .text_wrap_style,         .overflow_wrap,
+        .word_break,            .line_break,            .hyphens,                   .text_align_last,         .text_justify,
+        .text_overflow,         .line_clamp,            .text_box_trim,             .text_box_edge,           .font_language_override,
+        .white_space_trim,      .text_overflow_strings, .text_emphasis_style,       .text_emphasis_color,     .text_emphasis_position,
+        .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .box_orient,
+        .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
+        .wrap_inside,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2647,9 +2658,9 @@ const Builder = struct {
     }
 
     /// Reads `text-emphasis` and its longhands, `text-emphasis-position` and
-    /// `text-emphasis-skip` (css-text-decor-4 §3) into the longhands. Returns
-    /// null when `property` is none of them, and false when zui cannot read the
-    /// value.
+    /// `text-emphasis-skip` (css-text-decor-4 §3) and `-webkit-text-fill-color`
+    /// into the longhands. Returns null when `property` is none of them, and
+    /// false when zui cannot read the value.
     fn applyEmphasis(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
         const eql = std.mem.eql;
         const at = values.declaration;
@@ -2677,6 +2688,10 @@ const Builder = struct {
             const tint = values.emphasisTint() orelse return false;
             if (!values.isEnd()) return false;
             setLonghand(entry, .text_emphasis_color, tint, at);
+        } else if (eql(u8, property, "-webkit-text-fill-color")) {
+            const tint = values.emphasisTint() orelse return false;
+            if (!values.isEnd()) return false;
+            setLonghand(entry, .text_fill_color, tint, at);
         } else if (eql(u8, property, "text-emphasis-position")) {
             const position = values.emphasisPosition() orelse return false;
             if (!values.isEnd()) return false;
@@ -3068,7 +3083,19 @@ const Builder = struct {
         } else if (eql(u8, property, "font-kerning")) {
             setLonghand(entry, .font_kerning, fonts.readKerning(&r) orelse return false, at);
         } else if (eql(u8, property, "font-synthesis")) {
-            setLonghand(entry, .font_synthesis, fonts.readSynthesis(&r) orelse return false, at);
+            const synthesis = fonts.readSynthesis(&r) orelse return false;
+            setLonghand(entry, .font_synthesis_weight, .of(synthesis.no_weight), at);
+            setLonghand(entry, .font_synthesis_style, .of(synthesis.no_style), at);
+            setLonghand(entry, .font_synthesis_small_caps, .of(synthesis.no_small_caps), at);
+            setLonghand(entry, .font_synthesis_position, .of(synthesis.no_position), at);
+        } else if (eql(u8, property, "font-synthesis-weight")) {
+            setLonghand(entry, .font_synthesis_weight, fonts.Synthesis.read(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-synthesis-style")) {
+            setLonghand(entry, .font_synthesis_style, fonts.Synthesis.read(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-synthesis-small-caps")) {
+            setLonghand(entry, .font_synthesis_small_caps, fonts.Synthesis.read(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-synthesis-position")) {
+            setLonghand(entry, .font_synthesis_position, fonts.Synthesis.read(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant-alternates")) {
             setLonghand(entry, .font_variant_alternates, fonts.readAlternates(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant-emoji")) {
@@ -4328,7 +4355,11 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "font-variant-east-asian", &[_]Longhands.Name{.font_variant_east_asian} },
     .{ "font-variant-position", &[_]Longhands.Name{.font_variant_position} },
     .{ "font-kerning", &[_]Longhands.Name{.font_kerning} },
-    .{ "font-synthesis", &[_]Longhands.Name{.font_synthesis} },
+    .{ "font-synthesis", &[_]Longhands.Name{ .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position } },
+    .{ "font-synthesis-weight", &[_]Longhands.Name{.font_synthesis_weight} },
+    .{ "font-synthesis-style", &[_]Longhands.Name{.font_synthesis_style} },
+    .{ "font-synthesis-small-caps", &[_]Longhands.Name{.font_synthesis_small_caps} },
+    .{ "font-synthesis-position", &[_]Longhands.Name{.font_synthesis_position} },
     .{ "font-variant-alternates", &[_]Longhands.Name{.font_variant_alternates} },
     .{ "font-variant-emoji", &[_]Longhands.Name{.font_variant_emoji} },
     .{ "font-language-override", &[_]Longhands.Name{.font_language_override} },
@@ -4355,6 +4386,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-emphasis-color", &[_]Longhands.Name{.text_emphasis_color} },
     .{ "text-emphasis-position", &[_]Longhands.Name{.text_emphasis_position} },
     .{ "text-emphasis-skip", &[_]Longhands.Name{.text_emphasis_skip} },
+    .{ "-webkit-text-fill-color", &[_]Longhands.Name{.text_fill_color} },
     .{ "line-clamp", &[_]Longhands.Name{ .line_clamp, .block_ellipsis, .continues } },
     .{ "-webkit-line-clamp", &[_]Longhands.Name{ .line_clamp, .block_ellipsis, .continues } },
     .{ "block-ellipsis", &[_]Longhands.Name{.block_ellipsis} },
@@ -5057,8 +5089,8 @@ const Values = struct {
     };
 
     /// A `vertical-align` (CSS 2.2 §10.8.1): one of its keywords, a length
-    /// of either sign in pixels, or a percentage of the element's line
-    /// height, which layout resolves.
+    /// of either sign in pixels, a percentage of the element's line height,
+    /// which layout resolves, or a sum of the two.
     fn verticalAlign(v: *Values) ?inline_layout.VerticalAlign {
         const token = v.peek() orelse return null;
         if (token.tag == .ident) return v.keyword(inline_layout.VerticalAlign, &.{
@@ -5066,6 +5098,17 @@ const Values = struct {
             .{ "sub", .sub },           .{ "super", .super },   .{ "text-top", .text_top }, .{ "text-bottom", .text_bottom },
         });
         _ = v.next() orelse return null;
+        if (v.calcSum()) |sum| {
+            if (sum.length == 0) return .percent(@floatCast(sum.fraction * 100));
+            if (sum.fraction == 0) return .length(@floatCast(sum.length));
+            // `VerticalAlign` has room for one of the two, so the class or
+            // the cascade gives the line height that the percentage is of.
+            const line_height = if (v.font) |font| font.line_height else null;
+            return .length(@floatCast(sum.length + sum.fraction * (line_height orelse {
+                v.context = true;
+                return null;
+            })));
+        }
         const numeric = v.numericOf(.length_percentage, null) orelse return null;
         return switch (numeric.unit) {
             .percent => .percent(@floatCast(numeric.value)),
@@ -9767,6 +9810,8 @@ test "vertical-align takes every keyword, a length of either sign and a percenta
     const app = comptime sheet(
         \\.a { vertical-align: sub } .b { vertical-align: super } .c { vertical-align: text-top }
         \\.d { vertical-align: -2.5px } .e { vertical-align: 40% } .f { vertical-align: -0.5em; font-size: 20px }
+        \\.g { vertical-align: calc(25px + 50%); font-size: 20px; line-height: 100px } .h { vertical-align: calc(40px + 10% - 20% / 2) }
+        \\.i { vertical-align: calc(0px + 30%) } .j { vertical-align: calc(25px + 50%) }
     );
     try std.testing.expectEqual(inline_layout.VerticalAlign.sub, app.class("a").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.super, app.class("b").line.vertical_align.?);
@@ -9774,6 +9819,11 @@ test "vertical-align takes every keyword, a length of either sign and a percenta
     try std.testing.expectEqual(inline_layout.VerticalAlign.length(-2.5), app.class("d").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.percent(40), app.class("e").line.vertical_align.?);
     try std.testing.expectEqual(inline_layout.VerticalAlign.length(-10), app.class("f").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.length(75), app.class("g").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.length(40), app.class("h").line.vertical_align.?);
+    try std.testing.expectEqual(inline_layout.VerticalAlign.percent(30), app.class("i").line.vertical_align.?);
+    // A class that does not say its line height cannot sum the two.
+    try std.testing.expectEqual(null, app.class("j").line.vertical_align);
     // A cell puts its content at its top only for `top`.
     try std.testing.expectEqual(style.VerticalAlign.baseline, app.class("c").box.vertical_align);
 }

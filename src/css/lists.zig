@@ -1659,36 +1659,62 @@ pub const Quotes = union(enum) {
 };
 
 /// The quotes of `quotes: auto` for the language `language`, a BCP 47 tag
-/// such as `fr-CA`, matched by its primary subtag with no regard to case,
-/// as an open and a close quote for each level, the outermost first. A
-/// language the table does not know, and no language, take the straight
-/// quotes U+0022 and U+0027, as WebKit's `RenderQuote` does.
+/// such as `fr-CA`, as an open and a close quote for each level, the
+/// outermost first: those of the longest start of the tag that CLDR knows
+/// (css-content-3 §quotes-property), or CLDR's own where it knows none.
 pub fn quotesOf(language: []const u8) []const [2][]const u8 {
-    const primary = if (std.mem.findAny(u8, language, "-_")) |end| language[0..end] else language;
-    const table = [_]struct { []const u8, []const [2][]const u8 }{
-        .{ "en", &.{ .{ "\u{201C}", "\u{201D}" }, .{ "\u{2018}", "\u{2019}" } } },
-        .{ "de", &.{ .{ "\u{201E}", "\u{201C}" }, .{ "\u{201A}", "\u{2018}" } } },
-        .{ "fr", &.{ .{ "\u{AB}\u{A0}", "\u{A0}\u{BB}" }, .{ "\u{201C}", "\u{201D}" } } },
-        .{ "es", &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{201C}", "\u{201D}" } } },
-        .{ "it", &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{201C}", "\u{201D}" } } },
-        .{ "pt", &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{201C}", "\u{201D}" } } },
-        .{ "ru", &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{201E}", "\u{201C}" } } },
-        .{ "pl", &.{ .{ "\u{201E}", "\u{201D}" }, .{ "\u{AB}", "\u{BB}" } } },
-        .{ "nl", &.{ .{ "\u{201C}", "\u{201D}" }, .{ "\u{2018}", "\u{2019}" } } },
-        .{ "sv", &.{ .{ "\u{201D}", "\u{201D}" }, .{ "\u{2019}", "\u{2019}" } } },
-        .{ "da", &.{ .{ "\u{BB}", "\u{AB}" }, .{ "\u{203A}", "\u{2039}" } } },
-        .{ "cs", &.{ .{ "\u{201E}", "\u{201C}" }, .{ "\u{201A}", "\u{2018}" } } },
-        .{ "ja", &.{ .{ "\u{300C}", "\u{300D}" }, .{ "\u{300E}", "\u{300F}" } } },
-        .{ "zh", &.{ .{ "\u{201C}", "\u{201D}" }, .{ "\u{2018}", "\u{2019}" } } },
-        .{ "ko", &.{ .{ "\u{201C}", "\u{201D}" }, .{ "\u{2018}", "\u{2019}" } } },
-        .{ "he", &.{ .{ "\u{201D}", "\u{201D}" }, .{ "\u{2019}", "\u{2019}" } } },
-        .{ "ar", &.{ .{ "\u{201D}", "\u{201C}" }, .{ "\u{2019}", "\u{2018}" } } },
-    };
-    for (table) |entry| {
-        if (std.ascii.eqlIgnoreCase(primary, entry[0])) return entry[1];
+    var tag = language;
+    while (true) {
+        if (language_quotes.get(tag)) |quotes| return quotes;
+        const end = std.mem.findLastAny(u8, tag, "-_") orelse break;
+        tag = tag[0..end];
     }
-    return &.{ .{ "\"", "\"" }, .{ "'", "'" } };
+    return &.{ .{ "\u{201C}", "\u{201D}" }, .{ "\u{2018}", "\u{2019}" } };
 }
+
+/// The quotes that each language of `cldr_delimiters` takes.
+const language_quotes: std.StaticStringMapWithEql([]const [2][]const u8, std.static_string_map.eqlAsciiIgnoreCase) = map: {
+    @setEvalBranchQuota(200_000);
+    var kvs: []const struct { []const u8, []const [2][]const u8 } = &.{};
+    for (cldr_delimiters) |row| {
+        var tags = std.mem.tokenizeScalar(u8, row[1], ' ');
+        while (tags.next()) |tag| kvs = kvs ++ .{.{ tag, row[0] }};
+    }
+    break :map .initComptime(kvs);
+};
+
+/// The `delimiters` of CLDR 48, two levels of quotes and the languages that
+/// use them, but for the languages that use those of its root and the regions
+/// that use those of their language. Three regions stand for `zh-Hant`, as
+/// CLDR's likely subtags read them.
+const cldr_delimiters = [_]struct { []const [2][]const u8, []const u8 }{
+    .{ &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{201C}", "\u{201D}" } }, "ast blo bm br ca cv dyo el es-us eu ewo ie it kab kk lij mg mua nnh pms pt-ao pt-ch pt-cv pt-gq pt-gw pt-lu pt-mo pt-mz pt-pt pt-st pt-tl sc sg ti" },
+    .{ &.{ .{ "\u{201E}", "\u{201C}" }, .{ "\u{201A}", "\u{2018}" } }, "bs-cyrl cs de dsb et hr hsb is ksh lb luy mk nds sk sl" },
+    .{ &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{2039}", "\u{203A}" } }, "am az-cyrl fa fr-ch gsw jgo kkj mzn rm wae" },
+    .{ &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{201E}", "\u{201C}" } }, "bas be bua ky os ru sah tyv uk" },
+    .{ &.{ .{ "\u{201D}", "\u{201D}" }, .{ "\u{2019}", "\u{2019}" } }, "fi he lag rn se sn sv yi" },
+    .{ &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{2018}", "\u{2019}" } }, "dua ksf nb nn no rw" },
+    .{ &.{ .{ "\u{300C}", "\u{300D}" }, .{ "\u{300E}", "\u{300F}" } }, "ja yue zh-hant zh-hk zh-mo zh-tw" },
+    .{ &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{AB}", "\u{BB}" } }, "fr hy oc yav" },
+    .{ &.{ .{ "\u{2018}", "\u{2019}" }, .{ "\u{201C}", "\u{201D}" } }, "fur ia ti-er tn" },
+    .{ &.{ .{ "\u{201D}", "\u{201C}" }, .{ "\u{2019}", "\u{2018}" } }, "ar syr ur" },
+    .{ &.{ .{ "\u{201E}", "\u{201C}" }, .{ "\u{201E}", "\u{201C}" } }, "bg lt prg" },
+    .{ &.{ .{ "\u{201C}", "\u{201D}" }, .{ "\u{2018}", "\u{2019}" } }, "ff-adlm uz-arab uz-cyrl" },
+    .{ &.{ .{ "\u{201E}", "\u{201D}" }, .{ "\u{AB}", "\u{BB}" } }, "nmg pl ro" },
+    .{ &.{ .{ "\u{201E}", "\u{201D}" }, .{ "\u{201A}", "\u{2019}" } }, "agq ff" },
+    .{ &.{ .{ "\u{201E}", "\u{201D}" }, .{ "\u{BB}", "\u{AB}" } }, "hu szl" },
+    .{ &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{201E}", "\u{201D}" } }, "shi zgh" },
+    .{ &.{ .{ "\u{BB}", "\u{AB}" }, .{ "\u{203A}", "\u{2039}" } }, "kk-arab ug" },
+    .{ &.{ .{ "\u{201E}", "\u{201D}" }, .{ "\u{2018}", "\u{2019}" } }, "bs" },
+    .{ &.{ .{ "\u{201C}", "\u{201D}" }, .{ "\u{AB}", "\u{BB}" } }, "eo" },
+    .{ &.{ .{ "\u{AB}", "\u{BB}" }, .{ "\u{201D}", "\u{201C}" } }, "fr-ca" },
+    .{ &.{ .{ "\u{201E}", "\u{201C}" }, .{ "\u{AB}", "\u{BB}" } }, "ka" },
+    .{ &.{ .{ "\u{2018}", "\u{2019}" }, .{ "\u{2018}", "\u{2019}" } }, "nl" },
+    .{ &.{ .{ "\u{201E}", "\u{201D}" }, .{ "\u{2019}", "\u{2019}" } }, "sr" },
+    .{ &.{ .{ "\u{201C}", "\u{2019}" }, .{ "\u{201C}", "\u{201D}" } }, "st" },
+    .{ &.{ .{ "\u{201C}", "\u{201D}" }, .{ "\u{201C}", "\u{201D}" } }, "tk" },
+    .{ &.{ .{ "\u{201C}", "\u{201D}" }, .{ "\u{2019}", "\u{2018}" } }, "uz" },
+};
 
 const testing = std.testing;
 
@@ -2041,7 +2067,11 @@ test "quotes reads pairs of strings, auto and none, and auto gives the quotes of
     try testing.expectEqual(null, try Quotes.read(gpa, "'a' 'b' 'c'", odd.items, &bytes, &pairs));
     try testing.expectEqual(4, pairs.items.len);
     try testing.expectEqualStrings("\u{201E}", quotesOf("de-AT")[0][0]);
-    try testing.expectEqualStrings("\"", quotesOf("")[0][0]);
+    try testing.expectEqualStrings("\u{201C}", quotesOf("")[0][0]);
+    try testing.expectEqualStrings("\u{AB}", quotesOf("fr-FR")[1][0]);
+    try testing.expectEqualStrings("\u{2039}", quotesOf("fr-ch")[1][0]);
+    try testing.expectEqualStrings("\u{300C}", quotesOf("zh-Hant-HK")[0][0]);
+    try testing.expectEqualStrings("\u{201C}", quotesOf("zh-Hans-HK")[0][0]);
     try testing.expectEqualStrings("\u{2018}", quotesOf("en-GB")[1][0]);
     try testing.expectEqualStrings("\u{300E}", quotesOf("JA")[1][0]);
 }

@@ -650,6 +650,16 @@ pub const Text = struct {
         }
     }
 
+    /// Leaves the text no row until `unwrap`, as white space that all
+    /// collapses makes no line (css-inline-3 §2.1). A text that declares
+    /// `max_lines` keeps its rows. After `wrapAs`.
+    pub fn dropRows(run: *Text) void {
+        if (run.max_lines != null and !run.declared.is_clamped) return;
+        if (!run.declared.is_wrapped) run.declared = .{ .is_wrapped = true, .wrap = run.wrap, .overflow = run.overflow };
+        run.declared.is_clamped = true;
+        run.max_lines = 0;
+    }
+
     /// Gives the text back what it declared, where `wrapAs` put a
     /// wrapping over it.
     pub fn unwrap(run: *Text) void {
@@ -671,7 +681,7 @@ pub const Text = struct {
         /// Its `overflow`.
         overflow: style.Text.Overflow = .visible,
         /// It declared no `max_lines`, and `max_lines` holds the clamp of
-        /// the wrapping.
+        /// the wrapping, or 0 after `dropRows`.
         is_clamped: bool = false,
         _: u2 = 0,
     };
@@ -2035,6 +2045,9 @@ pub const LayoutScratch = struct {
     /// What layout keeps for the blocks whose lines a `line-clamp` cuts, or
     /// null for a tape that never had one.
     clamp: ?*css_clamp.Scratch = null,
+    /// Whether an element of the tape ever had a `line-clamp` or a `max-lines`,
+    /// which `clamp.Rounds` then settles in each layout.
+    has_clamp: bool = false,
     /// What layout and paint keep for the containers of columns, or null for a
     /// tape that never laid one out.
     columns: ?*css_columns.Scratch = null,
@@ -2373,6 +2386,13 @@ pub fn declaredLengths(tape: *const Tape) []style.Lengths {
 pub noinline fn noteTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     tape.layout_scratch.?.has_tables = true;
     try tape.markTable(gpa);
+}
+
+/// Notes that an element of the tape has a `line-clamp` or a `max-lines`. Out
+/// of line, as only a sheet that sets one asks.
+pub noinline fn noteClamp(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    tape.layout_scratch.?.has_clamp = true;
 }
 
 /// Gives a tape that declares a table or a part of one a list of transforms, as
