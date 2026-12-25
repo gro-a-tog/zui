@@ -229,6 +229,9 @@ pub const Variant = extern struct {
     /// they give, which the face's family's `@font-feature-values` turns
     /// into features.
     alternates: FeatureList = .none,
+    /// The axes that `font-variation-settings` sets, in order. A later
+    /// setting of the same axis wins.
+    variations: FeatureList = .none,
     features: Features = .{},
     stretch: Stretch = .normal,
     /// The angle of `oblique` in degrees, or 0 where the font is upright or
@@ -247,7 +250,7 @@ pub const Variant = extern struct {
     language_override: LanguageSystem = .normal,
     /// Fills the struct out to its size, so that its bytes, which the
     /// window's table keys it by, hold no padding.
-    unused: [3]u8 = @splat(0),
+    unused: [2]u8 = @splat(0),
 
     pub const none: Variant = .{};
 
@@ -258,12 +261,12 @@ pub const Variant = extern struct {
 
     /// Whether the face it asks for may differ from the one `Font` alone
     /// finds: a width other than `normal`, an oblique, a synthesis it turns
-    /// off, or a language that asks for its own forms of Han, whose Han,
-    /// kana, Hangul and punctuation of CJK the faces the font finds for
-    /// those forms draw. Any other language leaves the face as it is, and
-    /// changes only how its text is shaped.
+    /// off, an axis it sets, or a language that asks for its own forms of
+    /// Han, whose Han, kana, Hangul and punctuation of CJK the faces the
+    /// font finds for those forms draw. Any other language leaves the face
+    /// as it is, and changes only how its text is shaped.
     pub fn choosesFace(variant: Variant) bool {
-        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or variant.language.han() != null;
+        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or variant.variations != .none or variant.language.han() != null;
     }
 
     /// Whether it names an OpenType language system with
@@ -491,11 +494,18 @@ pub const Setting = extern struct {
     value: u32 = 0,
 };
 
+/// One axis of a variable font, by its OpenType tag, and where
+/// `font-variation-settings` sets it.
+pub const Variation = extern struct {
+    tag: [4]u8 = @splat(0),
+    value: f32 = 0,
+};
+
 /// A list of OpenType features, as `font-feature-settings` (css-fonts-4
-/// §7.1) or the functions of `font-variant-alternates` (§6.8) give one,
-/// named by a hash of its entries, as a `Family` names a list of
-/// families, so that a text that sets one carries four bytes and declaring
-/// text never calls the stack. The stack learns the entries behind a hash
+/// §7.1) or the functions of `font-variant-alternates` (§6.8) give one, or
+/// of the axes that `font-variation-settings` (§8.2) sets, named by a hash of
+/// its entries, as a `Family` names a list of families, so that a text that
+/// sets one carries four bytes and declaring text never calls the stack. The stack learns the entries behind a hash
 /// from `System.addFeatures`, and shapes with no features for a list it
 /// was never told. `none` is the empty list.
 pub const FeatureList = enum(u32) {
@@ -508,6 +518,8 @@ pub const FeatureList = enum(u32) {
         /// One name that a function of `font-variant-alternates` gives,
         /// whose values the family's `@font-feature-values` holds.
         alternate: Alternate,
+        /// An axis and its value, as `font-variation-settings` gives it.
+        variation: Variation,
     };
 
     /// The list of `entries`, in order.
@@ -536,6 +548,10 @@ pub const FeatureList = enum(u32) {
                     builder.hasher.update(alternate.name);
                     // A separator, so that two names never read as one.
                     builder.hasher.update(&.{0});
+                },
+                .variation => |variation| {
+                    builder.hasher.update(&.{2});
+                    builder.hasher.update(std.mem.asBytes(&variation));
                 },
             }
             builder.len += 1;
@@ -657,29 +673,28 @@ pub fn isEmojiByDefault(code_point: u21) bool {
     return uucode.get(.is_emoji_presentation, code_point);
 }
 
-/// How wide a face is, as css-fonts-4's `font-width` gives it, in percent
-/// of the normal width from 50 to 200, with the names CSS gives the nine
-/// it names and Fontconfig's whole numbers for the three that are not
-/// whole.
-pub const Stretch = enum(u8) {
-    ultra_condensed = 50,
-    extra_condensed = 63,
-    condensed = 75,
-    semi_condensed = 87,
-    normal = 100,
-    semi_expanded = 113,
-    expanded = 125,
-    extra_expanded = 150,
-    ultra_expanded = 200,
+/// How wide a face is, as css-fonts-4's `font-width` gives it, in
+/// hundredths of a percent of the normal width from 50% to 200%, with the
+/// names CSS gives nine of them.
+pub const Stretch = enum(u16) {
+    ultra_condensed = 5000,
+    extra_condensed = 6250,
+    condensed = 7500,
+    semi_condensed = 8750,
+    normal = 10000,
+    semi_expanded = 11250,
+    expanded = 12500,
+    extra_expanded = 15000,
+    ultra_expanded = 20000,
     _,
 
-    /// The width of `percent`, clamped to the range CSS allows.
+    /// The width of `value` percent, clamped to the range CSS allows.
     pub fn of(value: f32) Stretch {
-        return @fromBackingInt(@intFromFloat(@round(std.math.clamp(value, 50, 200))));
+        return @fromBackingInt(@intFromFloat(@round(std.math.clamp(value, 50, 200) * 100)));
     }
 
     pub fn percent(stretch: Stretch) f32 {
-        return @floatFromInt(@backingInt(stretch));
+        return @as(f32, @floatFromInt(@backingInt(stretch))) / 100;
     }
 };
 
@@ -717,11 +732,14 @@ pub const FaceRule = struct {
     /// Each source in order, of which the first the stack can load serves.
     sources: []const Source,
     /// The range of weights it serves, as `font-weight` with one or two
-    /// values gives it.
-    weight: [2]Font.Weight = .{ .regular, .regular },
+    /// values gives it, or null for `auto`, the descriptor's initial value:
+    /// the face is matched as one of `normal` weight, and a variable font
+    /// takes any weight its axis has (css-fonts-4 §4.4).
+    weight: ?[2]Font.Weight = null,
     /// The style it serves, as `font-style` gives it.
-    style: Style = .normal,
-    stretch: [2]Stretch = .{ .normal, .normal },
+    style: Style = .auto,
+    /// The range of widths it serves, or null for `auto`.
+    stretch: ?[2]Stretch = null,
     /// The characters it may draw, as `unicode-range` gives them
     /// (css-fonts-4 §4.5), in any order. Empty for every character, the
     /// descriptor's initial value.
@@ -731,6 +749,9 @@ pub const FaceRule = struct {
     /// property (§7.2), as the list a stack was told the entries of. None
     /// for `normal`, the descriptor's initial value.
     features: FeatureList = .none,
+    /// The axes that its descriptor `font-variation-settings` sets, under
+    /// those of the property (§7.2), or none.
+    variations: FeatureList = .none,
 
     /// A run of code points, both ends included, as one item of
     /// `unicode-range` names it.
@@ -786,6 +807,9 @@ pub const FaceRule = struct {
     /// §4.6), which tells an italic face from an oblique one, as matching
     /// does (§5.2).
     pub const Style = union(enum) {
+        /// Matched as `normal`, and a variable font takes any slant its
+        /// axis has.
+        auto,
         normal,
         italic,
         /// The angles in degrees an oblique face serves, the lesser first.
@@ -1131,11 +1155,13 @@ test Variant {
     try std.testing.expect(!small_caps.isNone());
     try std.testing.expect(!small_caps.choosesFace());
     try std.testing.expect((Variant{ .stretch = .condensed }).choosesFace());
+    try std.testing.expect((Variant{ .variations = .of(&.{.{ .variation = .{ .tag = "GRAD".*, .value = 88 } }}) }).choosesFace());
     try std.testing.expectEqual(Stretch.extra_condensed, Stretch.of(62.5));
+    try std.testing.expectEqual(87.5, Stretch.semi_condensed.percent());
     try std.testing.expectEqual(Stretch.ultra_expanded, Stretch.of(400));
     try std.testing.expectEqual(4, @sizeOf(Features));
     // No padding, so that a variant's bytes key it.
-    try std.testing.expectEqual(32, @sizeOf(Variant));
+    try std.testing.expectEqual(36, @sizeOf(Variant));
     try std.testing.expect(!(Variant{ .language_override = LanguageSystem.of("TRK").? }).choosesFace());
     try std.testing.expect((Variant{ .language_override = LanguageSystem.of("TRK").? }).overridesLanguage());
     try std.testing.expect(!Variant.none.overridesLanguage());
@@ -1236,6 +1262,9 @@ test FeatureList {
     const fancy: FeatureList.Entry = .{ .alternate = .{ .kind = .styleset, .name = "fancy" } };
     const fancy_swash: FeatureList.Entry = .{ .alternate = .{ .kind = .swash, .name = "fancy" } };
     try std.testing.expect(FeatureList.of(&.{fancy}) != FeatureList.of(&.{fancy_swash}));
+    // An axis and a feature of one tag are two entries.
+    const heavy: FeatureList.Entry = .{ .variation = .{ .tag = "wght".*, .value = 900 } };
+    try std.testing.expect(FeatureList.of(&.{heavy}) != FeatureList.of(&.{.{ .setting = .{ .tag = "wght".*, .value = @bitCast(@as(f32, 900)) } }}));
 }
 
 test emojiDefault {

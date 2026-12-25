@@ -1107,6 +1107,7 @@ test "every at-rule CSS defines" {
         \\@property --angle { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
         \\@keyframes spin { from { transform: rotate(0) } 50%, 75% { opacity: .5 } to { transform: rotate(1turn) } }
         \\@keyframes "quoted name" { 0% { top: 0 } }
+        \\@keyframes --dashed { 0% { top: 0 } }
         \\@-webkit-keyframes spin { from { opacity: 0 } }
         \\@page :first { margin: 1in; @top-left { content: "x" } @bottom-right-corner { content: counter(page) } }
         \\@view-transition { navigation: auto; }

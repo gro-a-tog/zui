@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
+const corners = @import("../corners.zig");
 const logical = @import("../logical.zig");
 const properties = @import("../properties.zig");
 const geometry = @import("../../geometry.zig");
@@ -239,6 +240,7 @@ pub const MoreLayers = struct {
     /// keeps the look its body declared.
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
+    object_view_box: ?*const style.ClipPath = null,
     image_rendering: ?style.paint.Rendering = null,
     /// `clip`, or null for `auto`.
     clip: ?*const style.ClipPath = null,
@@ -294,7 +296,8 @@ pub const Layers = struct {
     outline_width: f32 = 3,
     outline_style: style.BorderStyle = .none,
     outline_color: ?Color = null,
-    outline_offset: f32 = 0,
+    /// Null for `inset`, which draws the outline inside the border box.
+    outline_offset: ?f32 = 0,
     /// The lines the element draws across the text inside it, as
     /// `style.TextDecoration` holds them. A null color is `currentcolor`, kept
     /// so that the lines follow the text's color. The three properties CSS
@@ -318,20 +321,36 @@ pub const Layers = struct {
     /// pointer larger.
     text_shadow: ?[]const text_shadow.Shadow = null,
 
+    /// The field here of each field of `style.TextDecoration`.
+    const decoration_fields = .{
+        .line = "text_decoration_line",
+        .style = "text_decoration_style",
+        .color = "text_decoration_color",
+        .thickness = "text_decoration_thickness",
+        .inset = "text_decoration_inset",
+        .underline_offset = "text_underline_offset",
+        .underline_position = "text_underline_position",
+        .skip_ink = "text_decoration_skip_ink",
+    };
+
     /// The decoration these fields declare, or null when they declare none
     /// and hand down nothing.
     pub fn decoration(l: *const Layers) ?style.TextDecoration {
-        const own: style.TextDecoration = .{
-            .line = l.text_decoration_line,
-            .style = l.text_decoration_style,
-            .color = l.text_decoration_color,
-            .thickness = l.text_decoration_thickness,
-            .inset = l.text_decoration_inset,
-            .underline_offset = l.text_underline_offset,
-            .underline_position = l.text_underline_position,
-            .skip_ink = l.text_decoration_skip_ink,
-        };
+        var own: style.TextDecoration = .{};
+        inline for (@typeInfo(style.TextDecoration).@"struct".field_names) |name| {
+            @field(own, name) = @field(l, @field(decoration_fields, name));
+        }
         return if (std.meta.eql(own, style.TextDecoration{})) null else own;
+    }
+
+    /// Whether `decoration` gives the same for both, without making either.
+    pub fn isDecoratedAs(l: *const Layers, other: *const Layers) bool {
+        if (l == other) return true;
+        inline for (@typeInfo(style.TextDecoration).@"struct".field_names) |name| {
+            const field = @field(decoration_fields, name);
+            if (!std.meta.eql(@field(l, field), @field(other, field))) return false;
+        }
+        return true;
     }
 };
 
@@ -741,6 +760,7 @@ pub const Property = enum(u16) {
     mask_border_mode,
     object_fit,
     object_position,
+    object_view_box,
     image_rendering,
     clip,
     image_orientation,
@@ -789,6 +809,7 @@ pub const Property = enum(u16) {
     font_style,
     font_stretch,
     font_feature_settings,
+    font_variation_settings,
     font_variant_ligatures,
     font_variant_caps,
     font_variant_numeric,
@@ -919,7 +940,7 @@ pub const Property = enum(u16) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .border_collapse, .border_spacing, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .visibility => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .visibility => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => true,
             .scrollbar_color => true,
@@ -1090,7 +1111,7 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "z-index", &.{.z_index} },
         // What css-fonts-4 §2.7 has `font` set and reset, that zui reads,
         // last, so that no other property compares its name with it.
-        .{ "font", &.{ .font_style, .font_variant_caps, .font_weight, .font_stretch, .font_size, .line_height, .font_family, .font_feature_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_language_override, .font_variant_ligatures, .font_variant_numeric, .font_variant_position } },
+        .{ "font", &.{ .font_style, .font_variant_caps, .font_weight, .font_stretch, .font_size, .line_height, .font_family, .font_feature_settings, .font_variation_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_language_override, .font_variant_ligatures, .font_variant_numeric, .font_variant_position } },
     };
     for (table) |entry| {
         if (std.mem.eql(u8, entry[0], name)) return entry[1];
@@ -1098,24 +1119,32 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
     return longhands.get(name) orelse &.{};
 }
 
-/// The properties that a flow-relative property sets, or a corner of the
-/// radius, as `propertiesOf` gives them: those of the physical property it
-/// names under `ltr` (`css.logical`), whose sides the cascade mirrors under
-/// `rtl`. Null for any other property.
+/// The properties that a flow-relative property sets, or one of `corners`,
+/// as `propertiesOf` gives them: those of the physical property it names
+/// under `ltr` (`css.logical`), whose sides the cascade mirrors under `rtl`.
+/// Null for any other property.
 fn logicalPropertiesOf(name: []const u8) ?[]const Property {
     if (logical.physicalOf(name)) |physical| return propertiesOf(physical);
     if (pair_properties.get(name)) |both| return both;
-    const corners = [_]struct { []const u8, []const Property }{
-        .{ "border-top-left-radius", &.{.radius_top_left} },
-        .{ "border-top-right-radius", &.{.radius_top_right} },
-        .{ "border-bottom-right-radius", &.{.radius_bottom_right} },
-        .{ "border-bottom-left-radius", &.{.radius_bottom_left} },
-    };
-    for (corners) |entry| {
-        if (std.mem.eql(u8, entry[0], name)) return entry[1];
-    }
-    return null;
+    return corner_properties.get(name);
 }
+
+/// The properties of each property of `corners`, radii before shapes.
+const corner_properties = std.StaticStringMap([]const Property).initComptime(list: {
+    @setEvalBranchQuota(100_000);
+    var entries: [corners.list.len]struct { []const u8, []const Property } = undefined;
+    for (corners.list, &entries) |property, *entry| {
+        const names = property[1];
+        var found: [if (names.has_shapes) 2 * names.corners.len else names.corners.len]Property = undefined;
+        for (names.corners, 0..) |corner, i| {
+            found[i] = @field(Property, "radius_" ++ @tagName(corner));
+            if (names.has_shapes) found[names.corners.len + i] = @field(Property, "corner_" ++ @tagName(corner) ++ "_shape");
+        }
+        const final = found;
+        entry.* = .{ property[0], &final };
+    }
+    break :list entries;
+});
 
 /// The properties of the start and then of the end of each flow-relative
 /// shorthand of both sides of an axis, such as `border-inline-width`.
@@ -1315,6 +1344,7 @@ pub const Value = union(enum) {
     font_style: ?fonts.Slant,
     font_stretch: ?text.Stretch,
     font_feature_settings: ?fonts.Settings,
+    font_variation_settings: ?fonts.Variations,
     font_variant_ligatures: ?fonts.Ligatures,
     font_variant_caps: ?text.Features.Caps,
     font_variant_numeric: ?fonts.Numeric,
@@ -1533,6 +1563,7 @@ pub const Value = union(enum) {
             .{ ?text_wrap.Continue, .continues },                               .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },
             .{ ?style.text_spacing.Hanging, .hanging_punctuation },             .{ ?style.text_spacing.Ruby.Position, .ruby_position },
             .{ ?style.text_spacing.Ruby.Align, .ruby_align },                   .{ style.WillChange, .will_change },
+            .{ ?fonts.Variations, .font_variation_settings },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1678,10 +1709,14 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// decorations, with `current_color` beside one in `currentcolor`, which an
 /// outline takes too. `has_radii` is what `hasRadii` says of this style.
 pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
-    if (rules.sets_border_style) if (computed.withoutUndrawn(declared_style)) |drawn| {
-        if (!has_radii and declared_style.paintsAs(&drawn)) return null;
-        return drawn.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared_decor, current_color);
-    };
+    if (rules.sets_border_style) {
+        var drawn: Style = undefined;
+        // A border shape reads which sides have a style.
+        if (computed.dropUndrawn(declared_style, &drawn) and computed.rare(.more_layers).border_shape == null) {
+            if (!has_radii and declared_style.paintsAs(&drawn)) return null;
+            return drawn.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared_decor, current_color);
+        }
+    }
     var decor: Tape.Decor = .{ .node = node, .shadow = computed.shadow, .gradient = computed.gradient, .opacity = computed.opacity };
     if (declared_decor) |own| {
         decor.image = own.image;
@@ -1693,7 +1728,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
-        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset },
+        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset orelse -l.outline_width },
         .backgrounds = l.backgrounds,
         .more_shadows_ptr = l.more_shadows.ptr,
         .more_shadows_len = @intCast(l.more_shadows.len),
@@ -1702,12 +1737,12 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         .backdrop_filter = l.backdrop_filter,
         .images = l.images,
         .blend = classes.isolated(l.blend, l.isolation),
-        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor, current_color),
+        .text_decoration = try decorationIndex(gpa, tape, node, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;
     // What the element paints now, whose lists a motion's next layers take
     // the place of (`MovingLayers`).
-    const painting: ?Tape.Effect = if (tape.decorOf(node)) |index| tape.decors.items[index].effect else null;
+    const painting: ?*const Tape.Effect = if (tape.decorOf(node)) |index| &tape.decors.items[index].effect else null;
     // css-backgrounds-3 §background-image: no image is one layer of
     // `none`, whose clip still clips the color.
     const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else &.{};
@@ -1761,7 +1796,7 @@ pub inline fn hasRadii(s: *const Style, rules: *const Rules) bool {
 /// kept in `rules` while the sheet stands. The mask's layers replace those
 /// `painting` paints when a motion moves them. `has_radii` says whether a
 /// corner of the radius of `computed` is a number of `Rules.internRadius`.
-fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?Tape.Effect, computed: *const Style, has_radii: bool) Allocator.Error!void {
+fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: *Rules, decor: *Tape.Decor, painting: ?*const Tape.Effect, computed: *const Style, has_radii: bool) Allocator.Error!void {
     const has_mask = l.mask_image.len != 0;
     if (!has_mask and l.more_layers == null and !has_radii) return;
     const has_border = p.border_image_source != .none;
@@ -1777,7 +1812,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
         if (corner < 0) held.* = rules.radiusOf(corner);
     }
     const contour: ?style.paint.Contour = if (std.meta.eql(given, .{})) null else given;
-    if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null) return;
+    const view_box = if (decor.image != null) p.object_view_box else null;
+    if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null and view_box == null) return;
     var group: style.Images = if (l.images) |own| own.* else .{};
     if (has_mask) {
         var layers: [16]style.Background = undefined;
@@ -1799,20 +1835,20 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     if (has_border) group.border = classes.borderImageOf(p.border_image_source, p.border_image_slice, p.border_image_width, p.border_image_outset, p.border_image_repeat, null, false);
     if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
     if (contour) |held| group.contour = held;
+    if (view_box) |shape| group.view_box = shape;
     group.rendering = p.image_rendering orelse .auto;
     group.turn = p.image_orientation orelse .from_image;
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);
 }
 
-/// The index in `tape` of the decoration of an element whose computed
+/// The index in `tape` of the decoration of element `node`, whose computed
 /// layers are `computed` and declared ones `declared_layers`: the body's
 /// when no sheet set any part of it, and else the sheet's. A null color is
 /// `currentcolor`, with `current`, the element's color, beside it.
-fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
-    const own = computed.decoration();
-    if (std.meta.eql(own, declared_layers.decoration())) return if (declared_decor) |found| found.effect.text_decoration else 0;
-    const made = own orelse return 0;
-    return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse current });
+fn decorationIndex(gpa: Allocator, tape: *Tape, node: u32, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
+    if (computed.isDecoratedAs(declared_layers)) return if (declared_decor) |found| found.effect.text_decoration else 0;
+    const made = computed.decoration() orelse return 0;
+    return text_decoration.Declared.intern(gpa, &tape.decorations, node, .{ .declared = made, .color = made.color orelse current });
 }
 
 /// `shape`, which `clip` gives, where the element is absolutely positioned,
@@ -1824,29 +1860,31 @@ fn clipIfAbsolute(s: *const Style, shape: *const style.ClipPath) ?*const style.C
     };
 }
 
-/// This style without what draws nothing of its border and would only take a
-/// decor, or null when it has nothing such: the style and the color of a side
-/// that is `none` and has no width, and the color of a side that is the
-/// whole border's. A color stays where `body`, what the element declared, gave
-/// its side one too.
-fn withoutUndrawn(s: *const Style, body: *const Style) ?Style {
-    var drawn: ?Style = null;
+/// Writes to `drawn` this style without what draws nothing of its border and
+/// would only take a decor: the style and the color of a side that is `none`
+/// and has no width, and the color of a side that is the whole border's. A
+/// color stays where `body`, what the element declared, gave its side one too.
+/// Returns whether it has something such, and leaves `drawn` alone where not.
+fn dropUndrawn(s: *const Style, body: *const Style, drawn: *Style) bool {
+    var has_dropped = false;
     inline for (.{ "top", "right", "bottom", "left" }) |name| {
         const style_name = "border_" ++ name ++ "_style";
         const color_name = "border_" ++ name ++ "_color";
         const is_undrawn = @field(s, style_name) == .none and @field(s.border_widths, name) == 0;
         if (is_undrawn) {
-            if (drawn == null) drawn = s.*;
-            @field(drawn.?, style_name) = .solid;
+            if (!has_dropped) drawn.* = s.*;
+            has_dropped = true;
+            @field(drawn, style_name) = .solid;
         }
         if (@field(body, color_name) == null) if (@field(s, color_name)) |color| {
             if (is_undrawn or std.meta.eql(color, s.border_color)) {
-                if (drawn == null) drawn = s.*;
-                @field(drawn.?, color_name) = null;
+                if (!has_dropped) drawn.* = s.*;
+                has_dropped = true;
+                @field(drawn, color_name) = null;
             }
         };
     }
-    return drawn;
+    return has_dropped;
 }
 
 /// Whether an element of this style paints as one of `other`: the same
@@ -1866,11 +1904,13 @@ pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
     return s.layers == other.layers or eqlDeep(s.rare(.layers).*, other.rare(.layers).*);
 }
 
-/// Whether two decors, or none, paint the same, a picture's look among
-/// what they paint.
-pub fn eqlDecor(a: ?*const Tape.Decor, b: ?*const Tape.Decor) bool {
-    const x = a orelse return b == null;
-    const y = b orelse return false;
+/// Whether the decor `kept` paints what `next` asks for, or none, a
+/// picture's look among what they paint. An empty one, which a motion gives
+/// an element to write in, may stay where `next` is none.
+pub fn eqlDecor(kept: ?*const Tape.Decor, next: ?*const Tape.Decor) bool {
+    const x = kept orelse return next == null;
+    const empty: Tape.Decor = .{ .node = 0, .shadow = null, .gradient = null, .opacity = 1 };
+    const y = next orelse &empty;
     return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
 }
 
@@ -1968,6 +2008,11 @@ pub const Records = struct {
                 return if (value) |found| @fromBackingInt(@as(Int, @backingInt(found)) + 1) else .none;
             }
         };
+    }
+
+    /// Whether they give the element `display: none`.
+    pub fn isHidden(records: *const Records) bool {
+        return if (records.flexbox) |flexbox| flexbox.display == .none else false;
     }
 
     /// The records of the element at `node`, the rare ones in the tape.
@@ -2075,8 +2120,10 @@ pub const Records = struct {
         return made;
     }
 
-    /// Whether two elements' records declare the same, whatever layout and
-    /// paint wrote in them since.
+    /// Whether the records `b` declare what `a` asks for, whatever layout
+    /// and paint wrote in them since. An empty record, which a motion gives
+    /// an element to write in, may stay where `a` asks for none, but one
+    /// that `a` asks for has to be there, since layout reads that it is.
     pub fn eql(a: Records, b: Records) bool {
         return eqlRareLayout(a.flexbox, b.flexbox) and eqlLengths(a.lengths, b.lengths) and eqlGrid(a.grid, b.grid) and
             eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and eqlPosition(a.position, b.position) and
@@ -2091,11 +2138,11 @@ pub const Records = struct {
             records.inline_align == null and records.text_align == null and records.handed == Handed{};
     }
 
-    /// Whether two rare layout records are the same, past the place each names
-    /// in its tape for its lengths, which `eqlLengths` compares.
+    /// `eql` for the rare layout record, past the place each names in its
+    /// tape for its lengths, which `eqlLengths` compares.
     fn eqlRareLayout(a: ?Tape.RareLayout, b: ?Tape.RareLayout) bool {
-        const x = a orelse return b == null;
-        const y = b orelse return false;
+        const y = b orelse return a == null;
+        const x = a orelse Tape.RareLayout{ .node = y.node };
         inline for (@typeInfo(Tape.RareLayout).@"struct".field_names) |name| {
             if (comptime std.mem.eql(u8, name, "lengths")) continue;
             if (!std.meta.eql(@field(x, name), @field(y, name))) return false;
@@ -2119,8 +2166,9 @@ pub const Records = struct {
     }
 
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
-        const x = a orelse return b == null;
-        const y = b orelse return false;
+        const y = b orelse return a == null;
+        const empty: Tape.Transform = .init(0, .{});
+        const x = a orelse &empty;
         return std.meta.eql(x.matrix, y.matrix) and x.sized == y.sized and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
             x.backface == y.backface and x.is_contained == y.is_contained and x.transition == y.transition and x.animation == y.animation and
@@ -2345,7 +2393,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
         .padding_right => .ofPadding(.right, s.padding, s.lengths),
         .padding_bottom => .ofPadding(.bottom, s.padding, s.lengths),
         .padding_left => .ofPadding(.left, s.padding, s.lengths),
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => s.getText(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => s.getText(property),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => s.getWrap(property),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => s.getEmphasis(property),
         else => unreachable,
@@ -2357,7 +2405,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
 fn getText(s: *const Style, property: Property) Value {
     const group = s.text_spacing orelse return .inherit;
     return switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2424,7 +2472,7 @@ noinline fn setEmphasis(s: *Style, arena: Allocator, property: Property, value: 
 /// as `set` does. Out of line, so that its arms add nothing to `set`.
 noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (s.text_spacing == null and field == null) return;
             var group = s.rare(.text_spacing).*;
@@ -2609,7 +2657,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         inline .orphans, .widows => |tag| if (@field(s.rare(.columns), @tagName(tag))) |count| .{ .level = count } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .hanging_punctuation, .block_ellipsis, .continues, .wrap_inside, .ruby_position, .ruby_align, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color, .padding => s.getWide(property),
+        .hanging_punctuation, .block_ellipsis, .continues, .wrap_inside, .ruby_position, .ruby_align, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color, .padding => s.getWide(property),
         .transform => {
             const transforms = s.rare(.transforms);
             if (transforms.transform != null) if (transforms.sized_transform) |sized| return .{ .sized_transform = sized };
@@ -2671,7 +2719,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
         .text_direction => s.text_direction = if (value == .inherit) null else value.text_direction,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => try s.setText(arena, property, value),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => try s.setText(arena, property, value),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => try s.setWrap(arena, property, value),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => try s.setEmphasis(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
@@ -2766,7 +2814,7 @@ pub fn eqlProperty(a: *const Style, b: *const Style, property: Property) bool {
     const value_b = b.get(property);
     if (std.meta.activeTag(value_a) != std.meta.activeTag(value_b)) return false;
     return switch (value_a) {
-        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(a, b, property),
+        .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(a, b, property),
         inline else => |value, tag| eqlDeep(value, @field(value_b, @tagName(tag))),
     };
 }
@@ -2786,7 +2834,7 @@ pub fn hasAgentValue(s: *const Style, property: Property) bool {
     const held = &agent_values[@backingInt(property)];
     if (std.meta.activeTag(value) != std.meta.activeTag(held.*)) return false;
     return switch (value) {
-        .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(s, &agent, property),
+        .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(s, &agent, property),
         inline else => |own, tag| eqlDeep(own, @field(held.*, @tagName(tag))),
     };
 }
@@ -2942,7 +2990,7 @@ noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const P
     result.inset = inset;
     result.calculations.inset = placement.calculations();
     if (s.table) |table| {
-        result.contained = s.containedSize();
+        if (!result.is_replaced) result.contained = s.containedSize();
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
     }
     return result;
@@ -3041,6 +3089,12 @@ pub fn nextRecords(
             result.lengths = found;
             // A container of columns starts a formatting context, as `Tape` has it.
             if (flexbox.display == .block and found.columns.isContainer()) result.flexbox.?.display = .flow_root;
+            if (found.is_replaced) {
+                result.flexbox.?.contain.size = .replaced;
+                // A picture that is a block stands beside a float as a box of
+                // a formatting context of its own does (CSS 2.2 §9.5).
+                if (flexbox.context == .around) result.flexbox.?.context = .own;
+            }
         }
     }
 
@@ -3231,7 +3285,9 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     if (records.flexbox == null) records.flexbox = .{ .node = node };
     const record = &records.flexbox.?;
     const display = record.display;
+    const is_replaced = record.contain.size == .replaced;
     record.contain = contain;
+    if (is_replaced) record.contain.size = .replaced;
     // A table and what is inside one keep the size their cells give them,
     // and only a cell and a caption are boxes that hold a formatting context.
     if (display.isTableKind() and display != .table_caption) record.contain.size = .none;

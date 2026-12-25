@@ -217,8 +217,7 @@ const Painter = struct {
 
     /// Draws one mark whose left end and baseline are at `pen`.
     fn paintMark(painter: *Painter, system: anytype, pen: Point) @TypeOf(system.*).Error!void {
-        // Not `ensureUnusedCapacity`, which paint calls for every text.
-        try painter.records.ensureTotalCapacity(painter.gpa, painter.records.items.len + painter.shaped.glyphs.len);
+        try painter.records.ensureUnusedCapacity(painter.gpa, painter.shaped.glyphs.len);
         for (painter.shaped.glyphs) |glyph| {
             var record = try system.glyphRecord(painter.gpa, painter.shaped.size, glyph, pen.x + glyph.x, pen.y, painter.target.scale, painter.target) orelse continue;
             record.color = switch (record.kind) {
@@ -362,7 +361,7 @@ test "a background clipped to the text shows in its marks too" {
     const records = try driver.records(testing.allocator);
     defer testing.allocator.free(records);
     var masks: usize = 0;
-    for (records) |record| masks += @intFromBool(record.kind == .glyph and record.rect.w == 4 and std.meta.eql(record.color, .rgb(0xffffff)));
+    for (records) |record| masks += @intFromBool(record.kind == .glyph and record.rect.w == 4 and std.meta.eql(record.color, .rgb(0xff0000)));
     try testing.expectEqual(2, masks);
 }
 

@@ -544,6 +544,37 @@ test "the lines of a block go around the float beside it, and a formatting conte
     });
 }
 
+/// A block whose lines go around a float, which sets the height of the line of
+/// the row, then a float half as high as that and a block beside it.
+fn declareBesideShare(ui: *Ui) void {
+    const row = ui.open(.{ .direction = .row, .align_cross = .stretch, .width = .{ .fixed = 100 } });
+    defer ui.close(row);
+    const p = ui.openParagraph(.{ .display = .block, .flex = .initial }, .{});
+    defer ui.closeParagraph(p);
+    for ([_]style.Sizing{ .{ .fixed = 32 }, .{ .percent = 0.5 } }, [_][]const u8{ "aa bb cc dd ee", "ff gg hh" }) |height, text| {
+        ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 40 }, .height = height }));
+        const inner = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(inner);
+        ui.write(text, .{});
+    }
+}
+
+test "a float is a share of the height that its paragraph's settled blocks give the line, and the block beside it settles again (CSS 2.2 10.5, css-flexbox-1 9.8)" {
+    try expectRects(declareBesideShare, &.{
+        .{ .w = 100, .h = 48 + 16 },
+        .{ .w = 100, .h = 48 + 16 },
+        null,
+        .{ .w = 40, .h = 32 },
+        .{ .w = 100, .h = 48 },
+        null,
+        .{ .w = 88, .h = 48 },
+        .{ .y = 48, .w = 40, .h = 32 },
+        .{ .y = 48, .w = 100, .h = 32 },
+        null,
+        .{ .x = 40, .y = 48, .w = 48, .h = 32 },
+    });
+}
+
 fn declareClearing(ui: *Ui) void {
     ui.close(ui.open(.{ .display = .block, .float = .right, .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 } }));
     const p = ui.openParagraph(.{ .display = .block }, .{});

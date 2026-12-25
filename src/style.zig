@@ -655,6 +655,13 @@ pub const Lengths = struct {
     /// limit of it, that layout resolves takes along by the aspect ratio
     /// (CSS 2.2 §10.3.2 and §10.4).
     is_width_natural: bool = false,
+    /// Whether the height, or a limit of it, of a picture that a sheet sizes
+    /// is a share of its containing block's, which is none where that block's
+    /// is not definite (CSS 2.2 §10.5).
+    is_height_share: bool = false,
+    /// Whether the box is a picture that a sheet sizes, whose natural size
+    /// `contained` holds.
+    is_replaced: bool = false,
     /// Whether the width and the height were written as `calc-size()`,
     /// which moves between a size of content and a length whatever
     /// `interpolate-size` says (css-sizing-4 §7.2).
@@ -1298,6 +1305,10 @@ pub const Transition = struct {
     }
 };
 
+/// Lists of transform functions in any order.
+pub const transform_function = @import("style/transform_function.zig");
+pub const TransformFunction = transform_function.TransformFunction;
+
 /// A transform as CSS's `translate3d()`, `rotateX()`, `rotateY()`,
 /// `rotateZ()` and `scale3d()` in that order, which a keyframe holds instead
 /// of a matrix so that its angles keep their turns. Two of them interpolate
@@ -1331,57 +1342,23 @@ pub const Transforms = struct {
 };
 
 /// A transform as a sheet declares it, a list of transform functions, which
-/// `Box.transform` holds only as their matrix: the functions as `Transforms`
-/// holds them, and the kind of each function in order. A transition between
-/// two lists whose kinds pair up moves the functions one by one
-/// (css-transforms-1 §interpolation-of-transforms), so that `rotate(0deg)`
-/// to `rotate(360deg)` turns once. A sheet hands one only to an element
-/// whose transition moves its transform, so no other element pays for it.
+/// `Box.transform` holds only as their matrix. A transition between two
+/// lists moves the functions one by one (css-transforms-2
+/// §interpolation-of-transforms), so that `rotate(0deg)` to `rotate(360deg)`
+/// turns once. A sheet hands one only to an element whose transition moves
+/// its transform, so no other element pays for it.
 pub const TransformList = struct {
-    functions: Transforms = .identity,
-    kinds: [max_len]Kind = undefined,
-    len: u8 = 0,
-
-    /// The kind of a transform function, by the primitive it derives from
-    /// (css-transforms-1 §transform-primitives), in the order `Transforms`
-    /// applies them. A rotation keeps its axis, since two rotations about
-    /// different axes move along an arc and not angle by angle.
-    pub const Kind = enum(u8) { translate, rotate_x, rotate_y, rotate_z, scale };
-
-    /// The most functions a list holds. A longer one is no list, and its
-    /// transitions move matrices.
-    pub const max_len = 8;
+    functions: []const TransformFunction = &.{},
 
     /// `none`, a list of no function.
     pub const none: TransformList = .{};
 
-    /// Adds a function of `kind` at the end, or returns false when the list
-    /// is full.
-    pub fn append(list: *TransformList, kind: Kind) bool {
-        if (list.len == max_len) return false;
-        list.kinds[list.len] = kind;
-        list.len += 1;
-        return true;
-    }
-
-    /// The kinds of the functions, in order.
-    pub fn kindsOf(list: *const TransformList) []const Kind {
-        return list.kinds[0..list.len];
-    }
-
-    /// Whether a transition between `a` and `b` moves their functions one
-    /// by one: the shorter list is the start of the longer, kind by kind.
-    /// css-transforms-1 §interpolation-of-transforms pads the shorter list
-    /// with the identity functions of the longer and pairs the functions
-    /// from the start, and lists that differ in a pair move as matrices.
-    pub fn isPaired(a: *const TransformList, b: *const TransformList) bool {
-        const len = @min(a.len, b.len);
-        return std.mem.eql(Kind, a.kinds[0..len], b.kinds[0..len]);
-    }
-
     /// Whether the two lists name the same functions with the same values.
-    pub fn eql(a: *const TransformList, b: *const TransformList) bool {
-        return std.mem.eql(Kind, a.kindsOf(), b.kindsOf()) and std.meta.eql(a.functions, b.functions);
+    pub fn eql(a: TransformList, b: TransformList) bool {
+        if (a.functions.len != b.functions.len) return false;
+        return for (a.functions, b.functions) |x, y| {
+            if (!std.meta.eql(x, y)) break false;
+        } else true;
     }
 };
 
@@ -1619,6 +1596,10 @@ pub const Keyframe = struct {
     /// animation's own.
     easing: ?motion.Easing = null,
     transform: ?Transforms = null,
+    /// The functions of the transform in their order, where `transform`
+    /// cannot hold them or those of another keyframe, which it then stands
+    /// for as the identity.
+    functions: ?[]const TransformFunction = null,
     background: ?Color = null,
     border_color: ?Color = null,
     radius: ?geometry.Corners = null,
@@ -2778,6 +2759,7 @@ test {
     _ = paint;
     _ = line_height;
     _ = text_spacing;
+    _ = transform_function;
 }
 
 /// Whether `a` holds what `b` holds, as `std.meta.eql` of std/meta.zig says,
