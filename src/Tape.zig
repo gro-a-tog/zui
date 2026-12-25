@@ -2040,6 +2040,12 @@ pub const LayoutScratch = struct {
     /// limit that is a size of content, so that a flex container looks
     /// for maxima to note only on a tape that has one.
     has_content_limit: bool = false,
+    /// Written by layout: `has_content_limit` or `has_height_share`, which a
+    /// flex container asks in one test.
+    has_late_limit: bool = false,
+    /// Written by layout: whether an element of the tape aligns itself by a
+    /// baseline, for which a column looks only on a tape that has one.
+    has_baseline_item: bool = false,
     /// Written by layout: which flex container has an item whose main size
     /// its aspect ratio has a say in, so that no other looks for the sizes a
     /// ratio gives its items.
@@ -2101,10 +2107,9 @@ pub const LayoutScratch = struct {
     /// Whether an element of the tape ever had a negative margin above or below,
     /// for which `position.isLayered` looks only on a tape that has had one.
     may_overlap: bool = false,
-    /// The longest margin that an element of the tape ever had to its right
-    /// or below it, as `style.Margin.longestEnd` has it, past which
-    /// `scene/scrollable_overflow.zig` looks for none. Null for a tape that
-    /// has had none.
+    /// Written by paint: the longest margin that an element of the tape has to
+    /// its right or below it, as `scene/scrollable_overflow.zig` finds it when
+    /// a scroll container first asks. Null since the last layout.
     end_margin: ?f32 = null,
     /// Whether the last layout met a container that is no flex container, such
     /// as a block container. Only such a one has blocks to stand over one
@@ -2163,12 +2168,6 @@ pub const LayoutScratch = struct {
     /// width as an item of a column that wraps, and where its content box
     /// starts and how wide it is as such a column.
     pub const Wrapped = struct { width: f32, start: f32, inner: f32 };
-
-    /// Notes that an element of the tape has a margin of `longest` to its
-    /// right or below it.
-    pub fn noteEndMargin(scratch: *LayoutScratch, longest: f32) void {
-        scratch.end_margin = @max(scratch.end_margin orelse 0, longest);
-    }
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -2291,15 +2290,11 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         if (value.is_width_natural) scratch.has_natural_width = true;
         if (value.calculations.isAny()) {
             scratch.has_calculation = true;
-            if (value.calculations.margin.isAny()) {
-                scratch.may_overlap = true;
-                scratch.end_margin = std.math.inf(f32);
-            }
+            if (value.calculations.margin.isAny()) scratch.may_overlap = true;
         }
         has_columns = value.columns.isContainer();
     }
     if (flexbox.margin.mayOverlap()) scratch.may_overlap = true;
-    if (flexbox.margin.longestEnd()) |longest| scratch.noteEndMargin(longest);
     const record = tape.rare_layouts.addOneAssumeCapacity();
     record.* = flexbox;
     record.lengths = index;

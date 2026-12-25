@@ -811,23 +811,6 @@ pub const Margin = struct {
     pub inline fn mayOverlap(margin: Margin) bool {
         return margin.top.isNegative() or margin.bottom.isNegative();
     }
-
-    /// The longer of the margins to the right of the box and below it, 0 for
-    /// a negative one and infinity for a percentage, which waits for layout.
-    /// Null where neither moves what comes after the box.
-    pub inline fn longestEnd(margin: Margin) ?f32 {
-        const right = room(margin.right);
-        const bottom = room(margin.bottom);
-        if (right == null and bottom == null) return null;
-        return @max(right orelse 0, bottom orelse 0);
-    }
-
-    /// The room that a margin of `length` keeps, or null for zero and for
-    /// `auto`, which is zero past the edge of a containing block.
-    pub fn room(length: Length) ?f32 {
-        if (length == .auto or length.isZero()) return null;
-        return if (length == .fixed) @max(length.fixed, 0) else std.math.inf(f32);
-    }
 };
 
 /// How an element is placed: CSS's `position`, from css-position-3. Every

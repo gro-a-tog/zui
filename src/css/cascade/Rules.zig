@@ -173,10 +173,6 @@ hands_own_color: bool = false,
 /// Whether a declaration may set a negative `margin-top` or `margin-bottom`,
 /// which `Tape.LayoutScratch.may_overlap` tells paint of.
 may_overlap: bool = false,
-/// The longest `margin-right` or `margin-bottom` of the rules, infinity where
-/// one waits for the element or for layout, which
-/// `Tape.LayoutScratch.end_margin` tells paint of.
-end_margin: ?f32 = null,
 /// Whether a declaration sets a `margin-trim`, which
 /// `Tape.LayoutScratch.trims_margins` tells layout of.
 trims_margins: bool = false,
@@ -888,7 +884,6 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.has_legacy_box = hasLegacyBox(rules);
     rules.may_overlap = mayOverlap(rules);
-    rules.end_margin = longestEndMargin(rules);
     rules.trims_margins = for (rules.container_applications) |application| {
         if (application.contain.trims_start or application.contain.trims_end) break true;
     } else false;
@@ -1405,26 +1400,6 @@ fn mayOverlap(rules: *const Rules) bool {
         }
     }
     return false;
-}
-
-/// The longest `margin-right` or `margin-bottom` of `rules` in pixels of
-/// layout, or infinity where one waits for the element or for layout.
-fn longestEndMargin(rules: *const Rules) ?f32 {
-    if (!rules.sets.contains(.margin_right) and !rules.sets.contains(.margin_bottom)) return null;
-    var longest: ?f32 = null;
-    for (rules.applications) |application| {
-        if (application.property != .margin_right and application.property != .margin_bottom) continue;
-        if (application.value & (contextual_value | scaled_value) != 0) return std.math.inf(f32);
-        switch (rules.values[application.value]) {
-            .mixed => |mixed| {
-                if (mixed.offset != 0 or mixed.calculation != null) return std.math.inf(f32);
-                const room = style.Margin.room(mixed.length) orelse continue;
-                longest = @max(longest orelse 0, room);
-            },
-            else => {},
-        }
-    }
-    return longest;
 }
 
 /// Whether an inset of `rules` is `inherit`.
