@@ -4386,13 +4386,13 @@ pub fn appendOutline(out: *std.ArrayList(Record), rect: Rect, radii: geometry.Co
     if (!showsOutline(outline)) return null;
     // css-ui-4 §outline-props: the outline follows the border box's corners,
     // out by its offset.
-    const grow = outline.offset + outline.width;
-    const outer: Rect = .{ .x = rect.x - grow, .y = rect.y - grow, .w = @max(rect.w + 2 * grow, 0), .h = @max(rect.h + 2 * grow, 0) };
+    const reach = outline.reach(.{ .w = rect.w, .h = rect.h });
+    const outer: Rect = .{ .x = rect.x - reach.w, .y = rect.y - reach.h, .w = rect.w + 2 * reach.w, .h = rect.h + 2 * reach.h };
     out.appendAssumeCapacity(.styledQuad(.{
         .rect = outer,
         .border_color = outline.color,
         .border_widths = .all(outline.width),
-        .corner_radii = grownCorners(radii, rect, grow),
+        .corner_radii = grownCorners(radii, rect, outline.offset + outline.width),
     }, .all(outline.style)));
     return outer;
 }

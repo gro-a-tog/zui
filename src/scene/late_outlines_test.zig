@@ -99,6 +99,11 @@ test "an outline goes over the blocks after its element, and not over what follo
     try expectPixels(".around { display: block } .box { overflow: hidden } .child { outline: 4px solid lime } .box { outline: 4px solid red } .after { background: blue }", &.{ .{ 10, 22, red }, .{ 1, 10, white } });
 }
 
+test "an outline far inside its element keeps twice its width across (css-ui-4 §outline-offset)" {
+    try expectPixels(".box { background: blue; outline: 4px solid red; outline-offset: -40px }", &.{ .{ 6, 6, red }, .{ 13, 13, red }, .{ 10, 10, red }, .{ 5, 10, blue }, .{ 10, 14, blue } });
+    try expectPixels(".around { background: blue; outline: 4px solid red; outline-offset: -12px }", &.{ .{ 8, 10, red }, .{ 31, 6, red }, .{ 20, 5, blue }, .{ 7, 10, blue }, .{ 20, 10, red } });
+}
+
 test "what is positioned goes over an outline of its stacking context, and has its own over itself" {
     try expectPixels(".around { display: block } .box { outline: 4px solid red } .after { background: blue; position: relative }", &.{ .{ -2, 10, red }, .{ 10, 22, blue } });
     try expectPixels(".box { outline: 4px solid red; outline-offset: -4px } .child { background: blue; position: relative }", &.{ .{ 1, 10, blue }, .{ 10, 10, blue } });
