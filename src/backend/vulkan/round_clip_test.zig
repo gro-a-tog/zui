@@ -212,6 +212,16 @@ const Shaped = struct {
         \\.nub { width: 70px; height: 60px; border: 1px solid #111827; background: #ffffff; box-shadow: 0 3px 6px #111827; border-shape: shape(from 8px 12px, hline to calc(50% - 10px), line to 50% 0, line to calc(50% + 10px) 12px, hline to calc(100% - 8px), arc by 8px 8px of 8px cw, vline to calc(100% - 8px), arc by -8px 8px of 8px cw, hline to 8px, arc by -8px -8px of 8px cw, vline to 20px, arc by 8px -8px of 8px cw, close) }
     ;
 
+    /// Gives each of the boxes a plane of its own.
+    const turned = sheet ++
+        \\
+        \\.tab { transform: rotate(8deg) }
+        \\.sign { transform: rotate(-90deg) scale(0.9) }
+        \\.group { transform: scale(1.2, 0.8) }
+        \\.round { transform: translate(2px, 3px) }
+        \\.nub { transform: perspective(200px) rotateY(25deg) }
+    ;
+
     pub fn render(_: *Shaped, ui: *Ui, _: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(14), .gap = 16, .direction = .row, .backgrounds = &stripes });
         defer ui.close(root);
@@ -427,19 +437,19 @@ test "border shapes and dashed outlines are drawn as the software renderer draws
     var report: std.Io.Writer.Allocating = .init(gpa);
     defer report.deinit();
     var failed = false;
-    for ([_]f32{ 1, 1.5, 2 }) |scale| {
-        var window: zui.testing.Window = try .init(gpa, testing.io, Shaped, .{}, .{ .size = .{ .w = 370, .h = 90 }, .scale = scale, .background = .rgb(0xffffff), .sheet = Shaped.sheet });
+    for ([_][]const u8{ Shaped.sheet, Shaped.turned }, [_][]const u8{ "shaped", "turned" }) |sheet, name| for ([_]f32{ 1, 1.5, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Shaped, .{}, .{ .size = .{ .w = 370, .h = 90 }, .scale = scale, .background = .rgb(0xffffff), .sheet = sheet });
         defer window.deinit();
         try window.frame();
         var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
         defer vulkan.deinit();
         var name_buffer: [32]u8 = undefined;
-        const difference = try compare(&window, &vulkan, try std.mem.print(&name_buffer, "shaped-scale-{d}", .{scale}), null, &report.writer);
+        const difference = try compare(&window, &vulkan, try std.mem.print(&name_buffer, "{s}-scale-{d}", .{ name, scale }), null, &report.writer);
         // A shadow, a background and a border meet at the edge of a shape,
         // and the GPU rounds the color and the alpha of each in 8 bits
         // before it blends them.
         failed = failed or difference.largest > tolerance + 1;
-    }
+    };
     try finish(report.written(), "round-clip-shaped-vs-software.txt", failed);
 }
 

@@ -522,6 +522,11 @@ pub const Record = extern struct {
     /// What tells the curve record of a contour from that of a rounded clip.
     const contour_flag = 1;
 
+    /// Whether it is a record that `contour` made.
+    pub fn isContour(record: Record) bool {
+        return record.isCurve() and record.padding == contour_flag;
+    }
+
     /// The `padding` of a curve record whose run stands in the window.
     const window_flag = 2;
 
@@ -1076,6 +1081,21 @@ pub const Curve = struct {
 
     pub const none = std.math.maxInt(u32);
 
+    /// The curve that `record`, which `Record.contour` made for segment
+    /// `segment`, says, placed at `offset`, inside curve `parent`.
+    pub fn ofContour(segment: u32, record: Record, offset: Point, parent: u32) Curve {
+        return .{
+            .rect = .{ .x = offset.x + record.rect.x, .y = offset.y + record.rect.y, .w = record.rect.w, .h = record.rect.h },
+            .radii = @splat(0),
+            .widths = @splat(0),
+            .parent = parent,
+            .traced = segment,
+            .edge = @as(u32, record.a[0]) | (@as(u32, record.a[1]) << 16),
+            .stamp = @as(u32, record.b[0]) | (@as(u32, record.b[1]) << 16),
+            .is_outside = record.a[2],
+        };
+    }
+
     /// The quad whose border surrounds what the curve lets through, with
     /// transparent colors, in window coordinates.
     pub fn quad(shape: Curve) Record {
@@ -1153,6 +1173,9 @@ pub const Segment = struct {
     /// boxes than `appendDecorated` does, in the order of their records,
     /// which `repaint` reads to paint them again as their first paint did.
     effect_looks: std.ArrayList(EffectLook) = .empty,
+    /// For a plane segment, the segment of the view whose planes it holds,
+    /// and otherwise `Plane.none`. It never changes.
+    planes_of: u32 = Plane.none,
 
     /// Empties the segment for a paint, as `paintStacked` writes one: its
     /// records, children, runs and what its stacking keeps, each list
@@ -2583,7 +2606,7 @@ noinline fn paintUnderContours(
         const under: contoured.Under = try .open(scene, gpa, tape, segment, index, piece);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1);
         segment.records.appendAssumeCapacity(.quad(.{ .rect = under.rect, .background = look.background, .corner_radii = under.radii }));
-        under.close(segment);
+        under.close(scene, segment);
         drawn = if (drawn) |inside| hull(inside, under.rect) else under.rect;
     };
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + borders.len + room);
@@ -2682,7 +2705,7 @@ noinline fn paintSubstituteDecor(
         const layer: style.Background = .{ .image = .{ .linear = .{ .angle = gradient.angle, .stops = &stops } } };
         const under: contoured.Under = try .open(scene, gpa, tape, segment, index, piece);
         _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, scene_fragments.areaAround(tape, substitute, piece.rect, scene.scale), under.rect, under.radii);
-        under.close(segment);
+        under.close(scene, segment);
         drawn = if (drawn) |inside| hull(inside, under.rect) else under.rect;
     };
     var end = backgrounds.len;
@@ -2707,7 +2730,7 @@ noinline fn paintSubstituteDecor(
             } else {
                 _ = try layers.appendPlaced(gpa, &segment.records, pictures, layer, scene_fragments.areaAround(tape, substitute, piece.rect, scene.scale), under.rect, under.radii);
             }
-            under.close(segment);
+            under.close(scene, segment);
             drawn = if (drawn) |inside| hull(inside, under.rect) else under.rect;
         }
         end -= 1;
@@ -3520,7 +3543,7 @@ fn paintHeldStep(
             forgetHeld(tape, step.index);
         },
         .borders => _ = try paintBorders(gpa, tape, held, step.index, step.alpha),
-        .outline => _ = try late_outlines.paint(scene, gpa, tape, held, null, scratch.outlines.items[step.index], step.alpha),
+        .outline => _ = try late_outlines.paint(scene, gpa, tape, held, spatial.segment, scratch.outlines.items[step.index], step.alpha),
         .cell => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, tape.nodes.items(.rect)[step.index], position.none, false),
         .open => {
             const clip = scratch.clip_of.items[step.index];
@@ -3548,11 +3571,12 @@ fn paintHeldStep(
         .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, aboveFloor(tape, step.index), position.none, false),
         .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, position.cutOf(tape, step.index).?, position.none, false),
         .close => {
-            const closed = &spatial.runs.items[scratch.pending.pop().? & ~held_mark];
+            const run = scratch.pending.pop().? & ~held_mark;
+            const closed = &spatial.runs.items[run];
             closed.end = @intCast(held.records.items.len);
             closed.end_child = @intCast(held.children.items.len);
             closed.end_run = @intCast(spatial.runs.items.len);
-            if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
+            if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, run, closed.group);
         },
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
         .plane_open => if (broken) try scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
@@ -3705,7 +3729,7 @@ noinline fn paintAnyOwn(
         drawn = if (inline_fragments.iterate(tape, n, scene.scale)) |pieces|
             try paintPieces(scene, gpa, system, frame, tape, segment, index, has_runs, segments, own, alpha, pieces)
         else if (contour_of) |declared|
-            try paintContoured(scene, gpa, system, frame, tape, segment, index, has_runs, segments, own, declared, alpha)
+            try paintContoured(scene, gpa, system, frame, tape, segment, index, segments, own, declared, alpha)
         else
             try paintDecorated(false, scene, gpa, system, frame, tape, segment, index, segments, own, alpha);
         try reserveAll(gpa, tape, segment);
@@ -4115,10 +4139,9 @@ inline fn paintHeld(
 }
 
 /// `paintDecorated` for an element whose corners `declared` gives. Radii
-/// that are equal across and down paint as `Box.radius` does, and so do
-/// all of them without `has_runs`, the smaller of each two. Any others cut
-/// what the element draws in runs, as `contoured.paint` paints it. Out of
-/// line, as few elements have a contour.
+/// that are equal across and down paint as `Box.radius` does. Any others
+/// cut what the element draws in runs, as `contoured.paint` paints it. Out
+/// of line, as few elements have a contour.
 noinline fn paintContoured(
     scene: *Scene,
     gpa: Allocator,
@@ -4127,7 +4150,6 @@ noinline fn paintContoured(
     tape: *Tape,
     segment: *Segment,
     index: u32,
-    has_runs: bool,
     segments: []const u32,
     run: Runs.Run,
     declared: style.paint.Contour,
@@ -4143,9 +4165,8 @@ noinline fn paintContoured(
     const first = segment.records.items.len;
     const plain = if (edge.shaped == null or contoured.Element.drawsAsBox(decor.effect, widths)) edge.plainOf(rect, widths) else null;
     // An outline that the box of these corners does not draw follows it.
-    const outline: ?style.Outline = if (has_runs and plain != null and decor.effect.outline != null and contoured.isOutlineApart(&edge, decor.effect.outline.?)) decor.effect.outline else null;
-    const ordinary = plain orelse if (has_runs) null else contoured.roundOf(edge.outer.boxOf());
-    if (ordinary) |radii| {
+    const outline: ?style.Outline = if (plain != null and decor.effect.outline != null and contoured.isOutlineApart(&edge, decor.effect.outline.?)) decor.effect.outline else null;
+    if (plain) |radii| {
         const radius = &nodes.items(.paint)[n].radius;
         const kept = radius.*;
         radius.* = radii;
@@ -4194,7 +4215,7 @@ noinline fn paintContoured(
     radius.* = .{};
     defer radius.* = kept;
     const drawn = try paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, &decor, painted.drawn, alpha);
-    contoured.closeRun(segment, content);
+    contoured.closeRun(scene, segment, content);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     return drawn;
 }
@@ -4231,7 +4252,7 @@ noinline fn paintPieces(
 
         pub fn paint(painter: @This()) @TypeOf(system.*).Error!?Rect {
             const decor = painter.tape.decors.items[painter.run.decor];
-            if (Tape.paintedContourOf(painter.tape.nodes.items(.paint), &decor)) |declared| return paintContoured(painter.scene, painter.gpa, painter.system, painter.frame, painter.tape, painter.segment, painter.index, painter.has_runs, painter.segments, painter.run, declared, painter.alpha);
+            if (Tape.paintedContourOf(painter.tape.nodes.items(.paint), &decor)) |declared| return paintContoured(painter.scene, painter.gpa, painter.system, painter.frame, painter.tape, painter.segment, painter.index, painter.segments, painter.run, declared, painter.alpha);
             const first = painter.segment.records.items.len;
             const looks = painter.segment.effect_looks.items.len;
             const drawn = try paintDecorated(false, painter.scene, painter.gpa, painter.system, painter.frame, painter.tape, painter.segment, painter.index, painter.segments, painter.run, painter.alpha);
@@ -6804,7 +6825,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
             inline else => |curves| composeSegment(has_damage, .{ .bars = bars, .curves = curves }, scene, root, .{}, whole, 1, is_damaged, if (curves) Curve.none else {}),
         },
     }
-    if (scene.extras.plane_groups and scene.effects.items.len != 0) try PlaneGroups.spread(scene, gpa, 0, .compose);
+    if (scene.extras.plane_groups and (scene.effects.items.len != 0 or scene.contours.items.len != 0)) try PlaneGroups.spread(scene, gpa, 0, .compose);
 }
 
 /// Draws the runs of `scene.top_layer` after what `compose` drew, in order:
@@ -6852,7 +6873,7 @@ pub fn composeTop(scene: *Scene, gpa: Allocator, comptime has_damage: bool) Allo
             },
         }
     }
-    if (extras.plane_groups and scene.effects.items.len != 0) try PlaneGroups.spread(scene, gpa, first_item, .top);
+    if (extras.plane_groups and (scene.effects.items.len != 0 or scene.contours.items.len != 0)) try PlaneGroups.spread(scene, gpa, first_item, .top);
 }
 
 /// The top run that run `run` of segment `index` is, or null when it is
@@ -6908,21 +6929,12 @@ inline fn appendPlacement(comptime extras: Extras, scene: *Scene, placement: Pla
 
 /// Adds to the scene's curves the one that curve record `record` of
 /// segment `segment` says, placed at `offset`, inside curve `parent`, and
-/// returns its index.
-fn appendCurve(scene: *Scene, segment: u32, record: Record, offset: Point, parent: u32) u32 {
+/// returns its index. The list has room for it.
+pub fn appendCurve(scene: *Scene, segment: u32, record: Record, offset: Point, parent: u32) u32 {
     const index: u32 = @intCast(scene.curves.items.len);
     const rect: Rect = .{ .x = offset.x + record.rect.x, .y = offset.y + record.rect.y, .w = record.rect.w, .h = record.rect.h };
     if (record.padding == Record.contour_flag) {
-        scene.curves.appendAssumeCapacity(.{
-            .rect = rect,
-            .radii = @splat(0),
-            .widths = @splat(0),
-            .parent = parent,
-            .traced = segment,
-            .edge = @as(u32, record.a[0]) | (@as(u32, record.a[1]) << 16),
-            .stamp = @as(u32, record.b[0]) | (@as(u32, record.b[1]) << 16),
-            .is_outside = record.a[2],
-        });
+        scene.curves.appendAssumeCapacity(.ofContour(segment, record, offset, parent));
         return index;
     }
     scene.curves.appendAssumeCapacity(.{
@@ -7528,16 +7540,23 @@ pub const PlaneRun = struct {
     /// origin a scroll moves: in a view painted in declaration order, at
     /// the clip's index among the view's clips.
     index: u32,
-    /// For a clip's run, nothing in it draws outside this, in the plane's
-    /// coordinates before the scroll moves anything.
+    /// For a clip's run or a curve's, nothing in it draws outside this, in
+    /// the plane's coordinates before the scroll moves anything.
     rect: Rect,
-    /// For a clip's run, the group of `plane_clip.open` around it.
+    /// For a clip's run, what `plane_clip.open` returned for it.
     group: u32 = plane_clip.none,
 
     /// A plane's run, a clip's, or a sticky element's, which moves what it
     /// holds by the origin of its run in the view's segment, as a clip's
-    /// does, and cuts nothing.
-    pub const Kind = enum(u8) { plane, clip, sticky };
+    /// does, and cuts nothing. A curve's run starts with the curve record
+    /// that cuts it, and moves with nothing.
+    pub const Kind = enum(u8) { plane, clip, sticky, curve };
+
+    /// A run of `held` that a curve record, the next of its records, and
+    /// `rect` cut.
+    pub fn ofCurve(held: *const Segment, rect: Rect) PlaneRun {
+        return .{ .first = @intCast(held.records.items.len), .end = 0, .first_child = @intCast(held.children.items.len), .end_child = 0, .end_run = 0, .kind = .curve, .index = Plane.none, .rect = rect };
+    }
 };
 
 /// One 3D rendering context of a view, sorted.
@@ -7771,7 +7790,7 @@ noinline fn paintSpatial(
         try scene.segments.ensureUnusedCapacity(gpa, 1);
         try scene.drawn.ensureUnusedCapacity(gpa, 1);
         scene.spatial.items[index].segment = @intCast(scene.segments.items.len);
-        scene.segments.appendAssumeCapacity(.{});
+        scene.segments.appendAssumeCapacity(.{ .planes_of = index });
         // `drawn` keeps one for each segment, as the window keeps it.
         if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
     }
@@ -7809,7 +7828,7 @@ noinline fn paintSpatial(
     }
     try animation.takeIn(scene, gpa, tape, index);
     const held = scene.spatial.items[index].segment;
-    if (scene.segments.items[held].children.items.len != 0 or PlaneGroups.hasGroups(scene, held)) scene.extras.plane_groups = true;
+    if (scene.segments.items[held].children.items.len != 0 or PlaneGroups.hasMarks(scene, held)) scene.extras.plane_groups = true;
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
 }
@@ -7978,11 +7997,12 @@ noinline fn holdClip(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u3
 noinline fn closeHeldClip(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, clip: u32) Allocator.Error!void {
     const spatial = &scene.spatial.items[index];
     const held = &scene.segments.items[spatial.segment];
-    const closed = &spatial.runs.items[spatial.clip_runs.items[clip]];
+    const run = spatial.clip_runs.items[clip];
+    const closed = &spatial.runs.items[run];
     closed.end = @intCast(held.records.items.len);
     closed.end_child = @intCast(held.children.items.len);
     closed.end_run = @intCast(spatial.runs.items.len);
-    if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
+    if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, run, closed.group);
 }
 
 /// The walk of `paint` for a tape with planes: `paintTape`'s walk of a tape
@@ -8862,7 +8882,8 @@ fn Emitter(comptime Visitor: type) type {
             const held = &self.scene.segments.items[spatial.segment];
             const runs = spatial.runs.items;
             const run = runs[at];
-            var first = run.first;
+            // The curve that cuts a run is no record a renderer draws.
+            var first = run.first + @intFromBool(run.kind == .curve);
             var child_at = run.first_child;
             var next = at + 1;
             while (true) {
@@ -8876,6 +8897,12 @@ fn Emitter(comptime Visitor: type) type {
                         const origin = self.scene.segments.items[self.index].clips.items[inner.index].origin;
                         var shifted = try self.moved(frame, origin, if (inner.kind == .clip) inner.rect else null);
                         try self.plane(&shifted, next, .paint_order);
+                    },
+                    .curve => {
+                        var cut = try self.moved(frame, .{}, if (std.meta.eql(inner.rect, everywhere)) null else inner.rect);
+                        self.openCut(frame, spatial.segment, inner.first);
+                        try self.plane(&cut, next, .paint_order);
+                        self.closeCut();
                     },
                     .plane => {
                         const held_plane = spatial.planes.items[inner.index];
@@ -8959,8 +8986,11 @@ fn Emitter(comptime Visitor: type) type {
                 const run = segment.clips.items[next];
                 if (run.first > first) try self.item(frame, at, first, run.first - first);
                 var shifted = try self.moved(frame, run.origin, run.rect);
+                const is_cut = hasCurve(segment, next) and segment.records.items[run.first].isContour();
+                if (is_cut) self.openCut(frame, at, run.first);
+                defer if (is_cut) self.closeCut();
                 try self.flat(&shifted, at, .{
-                    .first = run.first,
+                    .first = run.first + @intFromBool(is_cut),
                     .end = run.end,
                     .first_child = run.first_child,
                     .end_child = run.end_child,
@@ -8972,6 +9002,19 @@ fn Emitter(comptime Visitor: type) type {
                 next = run.end_clip;
             }
             if (span.end > first) try self.item(frame, at, first, span.end - first);
+        }
+
+        /// Tells the visitor, where it asks, that the edge of curve record
+        /// `record` of segment `segment`, in the coordinates of `frame`, cuts
+        /// what comes until `closeCut`. `PlaneGroups.spread` hands every
+        /// context with such an edge out in parts, so that a renderer meets
+        /// none.
+        fn openCut(self: *Self, frame: *const Frame, segment: u32, record: u32) void {
+            if (@hasDecl(@typeInfo(Visitor).pointer.child, "openCut")) self.visitor.openCut(segment, record, frame.matrix);
+        }
+
+        fn closeCut(self: *Self) void {
+            if (@hasDecl(@typeInfo(Visitor).pointer.child, "closeCut")) self.visitor.closeCut();
         }
 
         /// A frame for records moved by `origin` from this frame's

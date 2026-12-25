@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const shape = @import("../style/shape.zig");
+const space = @import("../space.zig");
 const Figure = shape.Figure;
 const FillRule = shape.FillRule;
 const Rect = geometry.Rect;
@@ -153,11 +154,43 @@ pub fn trace(figure: *const Figure, gpa: Allocator, points: *std.ArrayList([2]f3
     while (lines.next()) |line| {
         if (!std.meta.eql(line[0], line[1])) try points.appendSlice(gpa, &[2][2]f32{ vec2(line[0]), vec2(line[1]) });
     }
-    if (form == .stroke) {
-        if (form.stroke.out != 0) try outline.moveOut(gpa, points, form.stroke.out);
-        if (form.stroke.dash) |dash| outline.form.stroke.dash = dash.fitted(longestOf(points.items[outline.first..]));
+    if (form == .stroke and form.stroke.out != 0) try outline.moveOut(gpa, points, form.stroke.out);
+    const rect = try outline.finish(gpa, points, scale) orelse return .{ outline, .{ .x = figure.start().x, .y = figure.start().y } };
+    return .{ outline, rect };
+}
+
+/// The edge that `outline`, whose lines in `points` are measured from
+/// `corner`, makes on the screen, where `map` takes it. Appends its lines to
+/// `into`, and returns what `trace` does. A stroke is as wide at every place
+/// as the map makes it, `by` times its width, in the middle.
+pub fn through(outline: *const Outline, gpa: Allocator, points: []const [2]f32, corner: Vec2, into: *std.ArrayList([2]f32), map: space.Homography, by: f32, scale: f32) Allocator.Error!struct { Outline, Rect } {
+    var mapped: Outline = .{ .first = @intCast(into.items.len), .rule = outline.rule, .form = outline.form.scaled(by), .miter = outline.miter };
+    const drawn = points[outline.first..][0 .. 2 * @as(usize, outline.drawn)];
+    try into.ensureUnusedCapacity(gpa, drawn.len);
+    var at: usize = 0;
+    while (at < drawn.len) : (at += 2) {
+        const line: [2][2]f32 = .{ placed(map, corner + @as(Vec2, drawn[at])), placed(map, corner + @as(Vec2, drawn[at + 1])) };
+        if (!std.meta.eql(line[0], line[1])) into.appendSliceAssumeCapacity(&line);
     }
-    var extent: Extent = .{ .outward = form.outward(), .miter = outline.miter };
+    const start = placed(map, corner);
+    const rect = try mapped.finish(gpa, into, scale) orelse return .{ mapped, .{ .x = start[0], .y = start[1] } };
+    return .{ mapped, rect };
+}
+
+/// Where `map` takes `point`. One behind the viewer goes far away.
+fn placed(map: space.Homography, point: Vec2) Vec2 {
+    const x, const y, const w = map.apply(point[0], point[1]);
+    return Vec2{ x, y } / splat(@max(w, space.Bsp.near_w));
+}
+
+/// Fits the dashes of `outline`, whose drawn lines are the last of `points`,
+/// closes its contours, and measures the lines from the corner of the
+/// rectangle that it returns, or null where there are none.
+fn finish(outline: *Outline, gpa: Allocator, points: *std.ArrayList([2]f32), scale: f32) Allocator.Error!?Rect {
+    if (outline.form == .stroke) {
+        if (outline.form.stroke.dash) |dash| outline.form.stroke.dash = dash.fitted(longestOf(points.items[outline.first..]));
+    }
+    var extent: Extent = .{ .outward = outline.form.outward(), .miter = outline.miter };
     const drawn = points.items[outline.first..].len / 2;
     for (0..drawn) |i| {
         const line = points.items[outline.first..][2 * i ..][0..2];
@@ -166,13 +199,13 @@ pub fn trace(figure: *const Figure, gpa: Allocator, points: *std.ArrayList([2]f3
     try outline.close(gpa, points);
     outline.drawn = @intCast(drawn);
     outline.len = @intCast(points.items[outline.first..].len / 2);
-    if (outline.len == 0) return .{ outline, .{ .x = figure.start().x, .y = figure.start().y } };
+    if (outline.len == 0) return null;
     const rect = extent.rect(1 / scale);
     for (points.items[outline.first..]) |*point| point.* = @as(Vec2, point.*) - Vec2{ rect.x, rect.y };
     outline.calm = outline.calmOf(points.items[outline.first..], .{ rect.w, rect.h }, 1 / scale);
     const middle = Vec2{ outline.calm[0] + outline.calm[2], outline.calm[1] + outline.calm[3] } * splat(scale / 2);
     outline.is_calm_inside = outline.measured(points.items, middle, scale) > 0.5;
-    return .{ outline, rect };
+    return rect;
 }
 
 /// What stays of the rectangle of `size` that holds `outline` once each of
