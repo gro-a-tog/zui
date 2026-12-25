@@ -546,7 +546,7 @@ const tolerance = 1.0 / 64.0;
 fn marginOf(tape: *const Tape, record: Tape.RareLayout, comptime side: enum { top, bottom }, width: f32) f32 {
     return switch (@field(record.margin, @tagName(side))) {
         .fixed => |value| value,
-        .percent => |fraction| fraction * width + if (tape.lengthsOf(&record)) |lengths| @field(lengths.margin, @tagName(side)) else 0,
+        .percent => |fraction| fraction * width + if (tape.lengthsOf(&record)) |lengths| @field(lengths.marginIn(width), @tagName(side)) else 0,
         .auto, .min_content, .max_content, .fit_content => 0,
     };
 }

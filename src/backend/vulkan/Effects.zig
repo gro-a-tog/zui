@@ -777,9 +777,10 @@ pub const Plan = struct {
 /// as deep as `max_depth`, and writes their steps and passes into `plan`,
 /// for a target `size` large and layers of at most `largest` pixels along a
 /// side. `shapes_base` is where the shapes will start in the buffer of
-/// planes. The draws are in the order of their open
-/// records, so each comes after the group around it.
-pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32, largest: u32, shapes_base: u32) Allocator.Error!void {
+/// planes, and `half_planes` is the renderer's, as `scene.emitContext` takes
+/// it. The draws are in the order of their open records, so each comes after
+/// the group around it.
+pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32, largest: u32, shapes_base: u32, half_planes: *std.ArrayList(space.HalfPlane)) Allocator.Error!void {
     out.clear();
     if (drawn.effects.items.len == 0) return;
     const items = drawn.items.items;
@@ -804,14 +805,15 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
         // The run of this item's records that draws into the innermost
         // open group.
         var run_start: ?u32 = if (depth != 0 and skipping == 0) item.first else null;
-        for (records, item.first..) |record, index_usize| {
-            const index: u32 = @intCast(index_usize);
+        var stops: scene.Stops = .init(drawn, item, depth != 0);
+        while (stops.next()) |index| {
+            const record = records[index - item.first];
             const mark = record.groupOf();
-            const is_context = record.contextIndex() != null;
-            if (is_context) for (hashers[0..depth]) |*hasher| {
-                hasher.update(std.mem.asBytes(&record));
-                hashPlanes(hasher, drawn, item.segment);
-            };
+            const is_context = record.contextIndex() != null and record.rect.w > 0;
+            if (is_context and depth != 0) {
+                const stamp = try scene.context_stamp.of(drawn, gpa, half_planes, item.segment, record);
+                for (hashers[0..depth]) |*hasher| hasher.update(std.mem.asBytes(&stamp));
+            }
             const video = if (has_videos and depth != 0) record.videoIndex() else null;
             if (video) |video_index| for (hashers[0..depth]) |*hasher| hashVideo(hasher, drawn, video_index);
             if (depth != 0 and (mark != null or is_context or video != null)) {
@@ -824,7 +826,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                 if (video != null and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .video });
             }
             if (mark == null) {
-                if (depth != 0 and skipping == 0 and !is_context and video == null and run_start == null) run_start = index;
+                if (depth != 0 and skipping == 0 and (is_context or video != null)) run_start = index + 1;
                 continue;
             }
             switch (mark.?.part) {
@@ -1033,18 +1035,6 @@ fn hashItem(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, item: scene.Dra
     hasher.update(std.mem.asBytes(&drawn.placements.items[item.placement]));
 }
 
-/// Adds to `hasher` where each plane of the view whose segment is
-/// `segment` stands, as the software renderer's `hashPlanes` does: a 3D
-/// context record inside a group draws through those planes, which a
-/// transition moves with no new generation of any segment.
-fn hashPlanes(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, segment: u32) void {
-    if (segment >= drawn.spatial.items.len) return;
-    for (drawn.spatial.items[segment].planes.items) |plane| {
-        hasher.update(std.mem.asBytes(&plane.transform));
-        hasher.update(std.mem.asBytes(&plane.placed));
-    }
-}
-
 /// Adds to `hasher` the picture that entry `index` of the scene's videos
 /// shows, as the software renderer's `hashVideo` does: a new picture
 /// changes no record, so a group around a video draws again when its
@@ -1059,8 +1049,9 @@ fn hashVideo(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, index: u32) vo
 /// backdrop and no group around it, where its filters read: the window's
 /// background and each item before its open record that reaches there. An
 /// item of the group's own segment counts by its records, since a change
-/// inside the group moves that segment's generation too.
-pub fn behindStamp(drawn: *const scene.Scene, draw: Draw, size: [2]u32) u64 {
+/// inside the group moves that segment's generation too. `half_planes` is the
+/// renderer's, as `plan` takes it.
+pub fn behindStamp(gpa: Allocator, drawn: *const scene.Scene, draw: Draw, size: [2]u32, half_planes: *std.ArrayList(space.HalfPlane)) Allocator.Error!u64 {
     var hasher: std.hash.Wyhash = .init(0);
     hasher.update(std.mem.asBytes(&drawn.background));
     const reads = draw.backdrop.box;
@@ -1093,13 +1084,13 @@ pub fn behindStamp(drawn: *const scene.Scene, draw: Draw, size: [2]u32) u64 {
         } else {
             hasher.update(std.mem.asBytes(&segment.generation));
         }
-        if (has_extras) for (records) |record| {
-            if (record.contextIndex() != null) {
-                hasher.update(std.mem.asBytes(&record));
-                hashPlanes(&hasher, drawn, item.segment);
-            }
+        if (!has_extras) continue;
+        var stops: scene.Stops = .init(drawn, .{ .segment = item.segment, .first = item.first, .len = end - item.first, .placement = item.placement }, true);
+        while (stops.next()) |at| {
+            const record = segment.records.items[at];
+            if (record.contextIndex() != null) hasher.update(std.mem.asBytes(&try scene.context_stamp.of(drawn, gpa, half_planes, item.segment, record)));
             if (record.videoIndex()) |video| hashVideo(&hasher, drawn, video);
-        };
+        }
     }
     return hasher.final();
 }

@@ -44,6 +44,8 @@ const Curve = @import("../scene.zig").Curve;
 const PlaneItem = @import("../scene.zig").PlaneItem;
 const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
+const Stops = @import("../scene/Stops.zig");
+const context_stamp = @import("../scene/context_stamp.zig");
 const drawnRect = @import("../scene.zig").drawnRect;
 const grownRadius = @import("../scene.zig").grownRadius;
 const filter_reach = @import("../scene/filter_reach.zig");
@@ -375,12 +377,13 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
         const generation = scene.segments.items[item.segment].generation;
         const placement = scene.placements.items[item.placement];
         for (hashers[0..depth]) |*hasher| hashItem(hasher, item, generation, placement);
-        for (records, item.first..) |record, index| {
+        var stops: Stops = .init(scene, item, depth != 0);
+        while (stops.next()) |index| {
+            const record = records[index - item.first];
             if (record.contextIndex() != null) {
-                for (hashers[0..depth]) |*hasher| {
-                    hasher.update(std.mem.asBytes(&record));
-                    hashPlanes(hasher, scene, item.segment);
-                }
+                if (depth == 0) continue;
+                const stamp = try context_stamp.of(scene, renderer.gpa, &renderer.half_planes, item.segment, record);
+                for (hashers[0..depth]) |*hasher| hasher.update(std.mem.asBytes(&stamp));
                 continue;
             }
             if (has_videos and depth != 0) if (record.videoIndex()) |video_index| {
@@ -391,10 +394,10 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
             switch (mark.part) {
                 .open => {
                     if (depth == stack.len) continue;
-                    const found = Kept.find(renderer.kept.items, item.segment, @intCast(index)) orelse found: {
+                    const found = Kept.find(renderer.kept.items, item.segment, index) orelse found: {
                         try renderer.kept.append(renderer.gpa, .{
                             .segment = item.segment,
-                            .record = @intCast(index),
+                            .record = index,
                             .stamp = 0,
                             .bounds = .{},
                             .layer = undefined,
@@ -465,19 +468,6 @@ fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, ge
     hasher.update(std.mem.asBytes(&item.first));
     hasher.update(std.mem.asBytes(&item.len));
     hasher.update(std.mem.asBytes(&placement));
-}
-
-/// Adds to `hasher` where each plane of the view whose segment is
-/// `segment` stands. A 3D context record inside a group draws through
-/// those planes, and a transition moves them with no new generation of any
-/// segment, so the group's texture is kept only while they stand still. The
-/// record of a part of a context says itself what the part draws.
-fn hashPlanes(hasher: *std.hash.Wyhash, scene: *const Scene, segment: u32) void {
-    if (segment >= scene.spatial.items.len) return;
-    for (scene.spatial.items[segment].planes.items) |plane| {
-        hasher.update(std.mem.asBytes(&plane.transform));
-        hasher.update(std.mem.asBytes(&plane.placed));
-    }
 }
 
 /// Adds to `hasher` the picture that entry `index` of the scene's videos

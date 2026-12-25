@@ -26,6 +26,7 @@ pub const query = @import("query.zig");
 pub const properties = syntax.properties;
 pub const selector = syntax.selector;
 pub const tokenizer = syntax.tokenizer;
+pub const tree = @import("tree.zig");
 
 pub const compile = classes.compile;
 pub const sheet = classes.sheet;

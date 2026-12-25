@@ -131,12 +131,14 @@ test "a border that inherits currentcolor takes the element's own color (css-col
     const unset: Element = .{ .box = .{ .id = .named("unset"), .classes = classes(&.{"inner"}) } };
     const one: Element = .{ .box = .{ .id = .named("one"), .classes = classes(&.{"inner"}) } };
     const reset: Element = .{ .box = .{ .id = .named("reset"), .classes = classes(&.{"inner"}) } };
+    const stated: Element = .{ .box = .{ .id = .named("stated"), .classes = classes(&.{"inner"}) } };
     const root: Element = .{ .children = &.{
         .{ .box = .{ .classes = classes(&.{"current"}) }, .children = &.{inner} },
         .{ .box = .{ .classes = classes(&.{"red"}) }, .children = &.{other} },
         .{ .box = .{ .classes = classes(&.{"text"}) }, .children = &.{unset} },
         .{ .box = .{ .classes = classes(&.{ "red", "reset" }) }, .children = &.{reset} },
         .{ .box = .{ .classes = classes(&.{"one"}) }, .children = &.{one} },
+        .{ .box = .{ .classes = classes(&.{"stated"}) }, .children = &.{stated} },
     } };
     var window = try open(&root,
         \\.current { color: #ff0000; border: 1px solid currentcolor }
@@ -144,6 +146,8 @@ test "a border that inherits currentcolor takes the element's own color (css-col
         \\.text { color: #ff0000 }
         \\.reset { border: none }
         \\.one { color: #ff0000; border: 1px solid }
+        \\.stated { color: #ff0000; border: 1px solid }
+        \\.stated:hover { border-color: #0000ff }
         \\.inner { color: #008000; border-style: solid; border-color: inherit }
     );
     defer window.deinit();
@@ -152,6 +156,8 @@ test "a border that inherits currentcolor takes the element's own color (css-col
     try testing.expectEqual(Color.rgb(0x008000), computed(&window, .named("unset")).border_color);
     try testing.expectEqual(Color.rgb(0x008000), computed(&window, .named("reset")).border_color);
     try testing.expectEqual(Color.rgb(0x008000), computed(&window, .named("one")).border_color);
+    // The rule of a state that the element around it is not in names none.
+    try testing.expectEqual(Color.rgb(0x008000), computed(&window, .named("stated")).border_color);
     // A side that inherits holds a color of its own, which draws over the
     // element's.
     for ([_]Tape.Id{ .named("inner"), .named("unset"), .named("reset"), .named("one") }) |id| {

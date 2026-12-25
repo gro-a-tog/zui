@@ -390,9 +390,9 @@ counts zui's as `blocks resize`.
 
 A page of another scene in a window that works out what each frame changed,
 which is the damage a renderer draws. The windows of the other scenes work
-out no damage, and those of every renderer do, so only this scene counts
-what it costs a frame: comparing what a view painted with what it was drawn
-with, and knowing how far its texts draw.
+out no damage, and those of every renderer do, so only this scene and the
+messages scene count what it costs a frame: comparing what a view painted
+with what it was drawn with, and knowing how far its texts draw.
 
 The view's body runs again at every frame. The window is 800 by 1200.
 
@@ -410,3 +410,24 @@ has no gpui side, and `run.sh` does not run it. After each frame zui's side,
 `bench/zui/damage.zig`, checks that the damage is what the table says, and
 prints `damage_matches`. `zig-out/bin/zui-bench damage <rows|paragraph>
 <frames> <warmup>` runs it, and `zig build bench-check` counts each variant.
+
+## The messages scene
+
+A list of 12 messages on a surface with a `backdrop-filter`, in a window of
+800 by 1300 that works out what each frame changed. Each message is a view
+with a paragraph of 60 words, the paragraph scene's words cut short, and a
+bar of 6 tools on its corner. The sheet hides the bar and shows it, and
+colors the message, by `:hover`. Each tool holds an icon and has a
+`perspective()` transform, so that it is a plane of its own.
+
+Every frame moves the pointer from one of two messages next to each other to
+the other. It restyles both, paints both again with their paragraphs, and
+runs no body and no layout. The window holds an effect group, the surface's,
+and 72 planes, none with a group in it.
+
+gpui keeps no damage, as the damage scene says, so the scene has no gpui
+side, and `run.sh` does not run it. zui's side, `bench/zui/messages.zig`,
+checks that each frame damages both messages and that the last shows one
+bar, at the message under the pointer, and prints `frames_match`.
+`zig-out/bin/zui-bench messages <frames> <warmup>` runs it, and `zig build
+bench-check` counts it as `messages hover`.

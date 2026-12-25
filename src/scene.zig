@@ -20,6 +20,8 @@ const plane_clip = @import("scene/plane_clip.zig");
 const border_image = @import("scene/border_image.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
+pub const Stops = @import("scene/Stops.zig");
+pub const context_stamp = @import("scene/context_stamp.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
@@ -1035,8 +1037,8 @@ pub const Extras = bitpack struct(u8) {
     /// A paint wrote a run of a clip whose element rounds its corners. It
     /// stays set once a paint did, as `Scene.has_scroller` does.
     curves: bool = false,
-    /// The scene has effect groups and planes both, so that a plane may hold
-    /// a group, which `PlaneGroups.spread` looks for. It stays set too.
+    /// A paint put an effect group into a plane, or a view, which may hold
+    /// one. `PlaneGroups.spread` looks for groups there. It stays set too.
     plane_groups: bool = false,
     reserved: u5 = 0,
 };
@@ -2068,8 +2070,8 @@ fn isHiding(tape: *const Tape) bool {
 /// `isHiding`, or whether `tape` has no plane and an element declares a
 /// float or an `order`: what takes a tape with no list of transforms out of
 /// the walk that `paint` inlines. A tape with no rare layout record pays what
-/// it paid for `isHiding` alone.
-fn isReordered(tape: *const Tape) bool {
+/// it paid for `isHiding` alone. Inline, as every view painted asks.
+inline fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.rare_layouts.items.len == 0 or tape.declaredTransforms().len != 0) return false;
     return scratch.block.hidden.items.len != 0 or position.isLayeredInFlow(tape) or position.isOrdered(tape);
@@ -2764,13 +2766,11 @@ fn paintStacked(
     var runs: usize = 0;
     var tops: usize = 0;
     for (steps) |step| {
-        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .floor or step.kind == .top or (curves and step.kind == .cell));
+        // One `close` ends each run, whichever kind of step opens it, and a
+        // test of each of those kinds keeps the loop out of vectors.
+        runs += @intFromBool(step.kind == .close);
         tops += @intFromBool(step.kind == .top);
     }
-    // A loop of its own, since a fifth kind keeps the first out of vectors.
-    if (scratch.has_cuts) for (steps) |step| {
-        runs += @intFromBool(step.kind == .cut);
-    };
     const nodes = tape.nodes.slice();
     // A context's record in the view's segment stands for each plane.
     const contexts = if (planes) tape.declaredTransforms().len else 0;
@@ -2815,6 +2815,8 @@ fn paintStacked(
     var inner_plane: u32 = Tape.Transform.none;
     // Such a tape opens no group, so that an `own` step only paints.
     const is_bare = !planes and !curves and !broken and tape.decors.items.len == 0;
+    // Without one, `paintOwn` would hand each element on to `paintAnyOwn`.
+    const has_plain = tape.declaredParagraphs().len == 0 and substitutesOf(tape) == null;
     var at: usize = 0;
     while (at < steps.len) {
         if (is_bare and steps[at].kind == .own) {
@@ -2826,6 +2828,7 @@ fn paintStacked(
         }
         const step = steps[at];
         at += 1;
+        const first_run = if (curves) out.clips.items.len else {};
         while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
             open_groups -= 1;
             if (planes) if (groups[open_groups].is_held) {
@@ -2839,16 +2842,18 @@ fn paintStacked(
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
         const is_held = planes and inner_plane != Tape.Transform.none;
-        const into = if (is_held) held else out;
-        const into_index = if (is_held) spatial.segment else out_index;
         if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
+            const into = if (is_held) held else out;
+            const into_index = if (is_held) spatial.segment else out_index;
             try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
             if (curves and !is_held) groups[open_groups].run = try openFilterRun(scene, gpa, tape, out, out_index, found);
             open_groups += 1;
         };
-        if (curves and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
+        if (curves and isolating.len != 0 and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
+            const into = if (is_held) held else out;
+            const into_index = if (is_held) spatial.segment else out_index;
             const group = try openIsolated(scene, gpa, into, into_index, nodes.items(.rect)[step.index]);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .node = step.index, .group = group, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
@@ -2866,11 +2871,13 @@ fn paintStacked(
             .own => drawn: {
                 const rect = if (broken)
                     try scene_fragments.paintOwn(scene, gpa, system, frame, tape, out, segments, step.index, step.alpha)
+                else if (has_plain)
+                    try paintOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha)
                 else
-                    try paintOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha);
-                // A contoured element, and the cuts of a broken one, took runs
-                // that no step opened.
-                if (curves) {
+                    try paintAnyOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha);
+                // A contoured element, the filter of a group and the cuts of a
+                // broken element took runs that no step opened.
+                if (curves and out.clips.items.len != first_run) {
                     try out.clips.ensureTotalCapacity(gpa, out.clips.items.len + runs);
                     try out.stacking.sources.ensureTotalCapacity(gpa, out.stacking.sources.items.len + runs);
                 }
@@ -5105,7 +5112,6 @@ fn indexOf(scene: *const Scene, segment: *Segment) u32 {
 /// Makes room for the effect groups of segment `index`.
 pub noinline fn growEffects(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
     try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
-    if (scene.spatial.items.len != 0) scene.extras.plane_groups = true;
 }
 
 /// Opens the effect group of `decor`, an element of `tape` painted into
@@ -6859,7 +6865,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
             inline else => |curves| composeSegment(has_damage, .{ .bars = bars, .curves = curves }, scene, root, .{}, whole, 1, is_damaged, if (curves) Curve.none else {}),
         },
     }
-    if (scene.extras.plane_groups) try PlaneGroups.spread(scene, gpa, 0, .compose);
+    if (scene.extras.plane_groups and scene.effects.items.len != 0) try PlaneGroups.spread(scene, gpa, 0, .compose);
 }
 
 /// Draws the runs of `scene.top_layer` after what `compose` drew, in order:
@@ -6907,7 +6913,7 @@ pub fn composeTop(scene: *Scene, gpa: Allocator, comptime has_damage: bool) Allo
             },
         }
     }
-    if (extras.plane_groups) try PlaneGroups.spread(scene, gpa, first_item, .top);
+    if (extras.plane_groups and scene.effects.items.len != 0) try PlaneGroups.spread(scene, gpa, first_item, .top);
 }
 
 /// The top run that run `run` of segment `index` is, or null when it is
@@ -7464,7 +7470,7 @@ pub fn intersect(a: Rect, b: Rect) Rect {
 /// renderer uploads nothing, and the next `compose` places the run anew.
 pub inline fn moveClip(scene: *Scene, view: u32, index: u32, placed: Point) void {
     const segment = &scene.segments.items[view];
-    if (segment.stacking.sources.items.len != 0) return moveStackedView(scene, view, index, placed);
+    if (segment.stacking.sources.items.len != 0) return moveStackedView(scene, view, index, placed.x, placed.y);
     // A paint that failed may have left the run out.
     if (index >= segment.clips.items.len) return;
     segment.clips.items[index].origin = .{ .x = -placed.x, .y = -placed.y };
@@ -7472,8 +7478,10 @@ pub inline fn moveClip(scene: *Scene, view: u32, index: u32, placed: Point) void
 
 /// `moveClip` for the segment of view `view` painted in the order of
 /// stacking contexts, and for each segment of what the view hands to the
-/// view around it, whose runs of the view's clips a scroll moves too.
-noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, placed: Point) void {
+/// view around it, whose runs of the view's clips a scroll moves too. Two
+/// numbers for the place cross the call in registers.
+noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, x: f32, y: f32) void {
+    const placed: Point = .{ .x = x, .y = y };
     moveStacked(&scene.segments.items[view], index, placed);
     if (view >= scene.lifted.items.len) return;
     for (scene.lifted.items[view].segments.items) |lift| moveStacked(&scene.segments.items[lift], index, placed);
@@ -7774,7 +7782,6 @@ noinline fn paintSpatial(
         // `drawn` keeps one for each segment, as the window keeps it.
         if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
     }
-    if (scene.effects.items.len != 0) scene.extras.plane_groups = true;
     const spatial = &scene.spatial.items[index];
     spatial.gpa = gpa;
     const declared = tape.declaredTransforms();
@@ -7803,6 +7810,8 @@ noinline fn paintSpatial(
         scene.spatial.items[index].flat_bounds = scene.segments.items[index].bounds;
     }
     try animation.takeIn(scene, gpa, tape, index);
+    const held = scene.spatial.items[index].segment;
+    if (scene.segments.items[held].children.items.len != 0 or PlaneGroups.hasGroups(scene, held)) scene.extras.plane_groups = true;
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
 }
@@ -9132,6 +9141,7 @@ test {
     _ = @import("scene/inline_fragments_test.zig");
     _ = @import("scene/PlaneGroups.zig");
     _ = @import("scene/plane_groups_test.zig");
+    _ = @import("scene/stops_test.zig");
     _ = @import("scene/planes_test.zig");
     _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/ink_test.zig");

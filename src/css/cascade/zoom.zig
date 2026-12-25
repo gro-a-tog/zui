@@ -101,7 +101,7 @@ fn keepLists(kept: *Kept, parent: *Styles.Parent, computed: *Style) Allocator.Er
     @setEvalBranchQuota(10_000);
     for (std.enums.values(Style.Property)) |property| {
         const value = computed.get(property);
-        const holds_list = value.calculation() != null or switch (value) {
+        const holds_list = value.isCalculated() or switch (value) {
             inline else => |held| if (comptime holdsLength(@TypeOf(held)) and hasPointer(@TypeOf(held))) switch (@typeInfo(@TypeOf(held))) {
                 .pointer => |pointer| pointer.size == .one or held.len != 0,
                 .optional => held != null,
@@ -115,9 +115,9 @@ fn keepLists(kept: *Kept, parent: *Styles.Parent, computed: *Style) Allocator.Er
 }
 
 /// Whether a value of type `T` points at what it holds, but for the
-/// calculation of a size.
+/// calculation of a size or a side.
 fn hasPointer(comptime T: type) bool {
-    if (T == *const style.Calculation) return false;
+    if (T == *const style.Calculation or T == *const style.CalculatedSides) return false;
     return switch (@typeInfo(T)) {
         .pointer => true,
         .optional => |optional| hasPointer(optional.child),
@@ -293,7 +293,17 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
         // The numbers along a conic gradient are degrees.
         style.Conic => scaled.center = try scale(@TypeOf(value.center), arena, value.center, factor),
         // The share a side of the padding adds is of the containing block.
-        Style.Padding => scaled.px = try scale(geometry.Edges, arena, value.px, factor),
+        Style.Padding => {
+            scaled.px = try scale(geometry.Edges, arena, value.px, factor);
+            if (value.calculations) |sides| {
+                const copy = try arena.create(style.CalculatedSides);
+                copy.* = sides.*;
+                inline for (@typeInfo(style.CalculatedSides).@"struct".field_names) |side| {
+                    @field(copy, side) = try scaleCalculation(arena, @field(sides, side), factor);
+                }
+                scaled.calculations = copy;
+            }
+        },
         style.text_spacing.TabSize => if (value.is_length) {
             scaled.amount *= factor;
         },
