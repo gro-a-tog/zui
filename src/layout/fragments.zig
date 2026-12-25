@@ -3365,17 +3365,17 @@ const Walk = struct {
             if (all.count - at < widows) at = all.count - @min(widows, all.count);
             const keeps = at >= first + orphans and at > first;
             if (!keeps) {
+                if (i == 0 and line[0] > all.top + tolerance and line[0] + by > walk.startOf(column) + tolerance) {
+                    // A float holds the line below the top of its box, and the
+                    // column may end between the two.
+                    try walk.takeBreak(walk.appealOfLines(true));
+                    column = try walk.next(column, line[0] + by);
+                    by = walk.shiftTo(all, 0, column);
+                    pinned = true;
+                    is_moved = true;
+                    continue;
+                }
                 if (first == 0 and !pinned) {
-                    if (i == 0 and line[0] > all.top + tolerance) {
-                        // A float holds the line below the top of its box, and
-                        // the column may end between the two.
-                        try walk.takeBreak(walk.appealOfLines(true));
-                        column = try walk.next(column, line[0] + by);
-                        by = walk.shiftTo(all, 0, column);
-                        pinned = true;
-                        is_moved = true;
-                        continue;
-                    }
                     pieces.shrinkRetainingCapacity(mark[0]);
                     floats.shrinkRetainingCapacity(mark[1]);
                     return null;
@@ -5999,6 +5999,8 @@ test "a float in a paragraph goes with the lines around it, and the lines that i
         .{ .props = .{ .before = "aaaa bbbb cccc dddd eeee ", .after = "ffff gggg hhhh", .float = .{ 0, 10 } }, .pieces = &.{ .{ 0, 2, 0 }, .{ 2, 4, 1 } }, .float = .{ 1, 1 } },
         // The float ends where a column does, and the lines go to the next.
         .{ .props = .{ .before = "", .after = "aaaa bbbb cccc dddd eeee ffff", .float = .{ 100, 120 } }, .pieces = &.{.{ 0, 3, 2 }}, .float = .{ 0, 1 } },
+        // The column ends between the top of the box and its first line.
+        .{ .props = .{ .before = "", .after = "aaaa bbbb cccc dddd eeee ffff", .float = .{ 100, 50 } }, .pieces = &.{.{ 0, 3, 1 }}, .float = .{ 0, 0 } },
         // The two lines above the break have all of the width, since the
         // float that they went around has no room beside them.
         .{ .props = .{ .before = "aaaa bbbb ", .after = "cccc dddd eeee ffff gggg hhhh", .float = .{ 50, 50 }, .avoids = true }, .pieces = &.{ .{ 0, 3, 0 }, .{ 3, 5, 1 } }, .float = .{ 1, 1 } },
