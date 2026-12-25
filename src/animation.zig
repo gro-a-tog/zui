@@ -5915,7 +5915,7 @@ test "a border shape moves with its one shape or its two, point by point, and ju
         var buffer: [600]u8 = undefined;
         const is_animation = std.mem.startsWith(u8, motion_of, "animation");
         var clipped: Clipped = undefined;
-        try clipped.open(testing.allocator, try std.fmt.bufPrint(&buffer,
+        try clipped.open(testing.allocator, try std.mem.print(&buffer,
             \\.swatch {{ width: 100px; height: 50px; border: 4px solid; background-color: #ff0000; border-shape: {s}; {s} }}
             \\.swatch:open {{ border-shape: {s} }}
             \\@keyframes turn {{ from {{ border-shape: {s} }} to {{ border-shape: {s} }} }}

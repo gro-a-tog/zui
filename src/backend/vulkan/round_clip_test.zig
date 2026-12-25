@@ -175,6 +175,7 @@ const Shaped = struct {
         \\.group { opacity: 0.8 }
         \\.ring { width: 50px; height: 50px; border: 1px solid #111827; background: #60a5fa; border-shape: path(evenodd, "M25 0 C40 0 50 12 50 25 S40 50 25 50 S0 40 0 25 S10 0 25 0 z M8 20 h6 v8 h-6 z") path("M25 12 Q38 16 36 26 T25 40 Q12 36 14 26 T25 12 z") }
         \\.round { width: 40px; height: 40px; border-radius: 14px; background: #e5e7eb; outline: 5px dotted #2563eb; outline-offset: 1px }
+        \\.nub { width: 70px; height: 60px; border: 1px solid #111827; background: #ffffff; box-shadow: 0 3px 6px #111827; border-shape: shape(from 8px 12px, hline to calc(50% - 10px), line to 50% 0, line to calc(50% + 10px) 12px, hline to calc(100% - 8px), arc by 8px 8px of 8px cw, vline to calc(100% - 8px), arc by -8px 8px of 8px cw, hline to 8px, arc by -8px -8px of 8px cw, vline to 20px, arc by 8px -8px of 8px cw, close) }
     ;
 
     pub fn render(_: *Shaped, ui: *Ui, _: Props) !void {
@@ -188,6 +189,7 @@ const Shaped = struct {
         ui.close(ui.open(.{ .classes = &.{.fromName("ring")} }));
         ui.close(group);
         ui.close(ui.open(.{ .classes = &.{.fromName("round")} }));
+        ui.close(ui.open(.{ .classes = &.{.fromName("nub")} }));
     }
 };
 
@@ -375,7 +377,7 @@ test "border shapes and dashed outlines are drawn as the software renderer draws
     defer report.deinit();
     var failed = false;
     for ([_]f32{ 1, 1.5, 2 }) |scale| {
-        var window: zui.testing.Window = try .init(gpa, testing.io, Shaped, .{}, .{ .size = .{ .w = 280, .h = 90 }, .scale = scale, .background = .rgb(0xffffff), .sheet = Shaped.sheet });
+        var window: zui.testing.Window = try .init(gpa, testing.io, Shaped, .{}, .{ .size = .{ .w = 370, .h = 90 }, .scale = scale, .background = .rgb(0xffffff), .sheet = Shaped.sheet });
         defer window.deinit();
         try window.frame();
         var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, window.core.scene.pixelSize());
