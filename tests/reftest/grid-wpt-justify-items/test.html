@@ -1,0 +1,95 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* `justify-items` of a block container (css-align-3 section 6.1): it aligns
+   each block it holds whose own `justify-self` is `auto`, and a paragraph as
+   any of them, and leaves alone a cell, which stands in an anonymous table.
+   A block it aligns is as wide as its content, and margins that are `auto`
+   take the free space first. */
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; gap: 12px; padding: 12px; width: 400px }
+.page > * { display: block; width: 116px; height: 112px; background: #e2e8f0 }
+.center { justify-items: center }
+.end { justify-items: end }
+.left { justify-items: left }
+.safe { justify-items: safe end }
+.start { justify-items: start }
+.mirrored { direction: rtl }
+.fit, .lines, .half, .wide { display: block; margin-bottom: 2px; padding: 1px 3px; background: #94a3b8; line-height: 0 }
+.dot { display: block; width: 20px; height: 8px; background: #0f766e }
+.bar { display: inline-block; vertical-align: top; width: 14px; height: 8px; margin-right: 2px; background: #f59e0b }
+.half { width: 50%; height: 8px; background: #1d4ed8 }
+.pushed { margin-left: auto }
+.own { justify-self: stretch }
+.through { display: contents; justify-items: start }
+.cell { display: table-cell; padding: 1px 3px; background: #be123c }
+.wide { width: 130px; height: 8px; background: #7c3aed }
+</style>
+<div class="page">
+  <div class="center">
+    <div class="fit"><div class="dot"></div></div>
+    <div class="lines"><div class="bar"></div><div class="bar"></div></div>
+    <div class="half"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="through"><div class="fit"><div class="dot"></div></div></div>
+    <div class="cell"><div class="dot"></div></div>
+    <div class="wide"></div>
+  </div>
+  <div class="end">
+    <div class="fit"><div class="dot"></div></div>
+    <div class="lines"><div class="bar"></div><div class="bar"></div></div>
+    <div class="half"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="through"><div class="fit"><div class="dot"></div></div></div>
+    <div class="cell"><div class="dot"></div></div>
+    <div class="wide"></div>
+  </div>
+  <div class="left">
+    <div class="fit"><div class="dot"></div></div>
+    <div class="lines"><div class="bar"></div><div class="bar"></div></div>
+    <div class="half"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="through"><div class="fit"><div class="dot"></div></div></div>
+    <div class="cell"><div class="dot"></div></div>
+    <div class="wide"></div>
+  </div>
+  <div class="safe">
+    <div class="fit"><div class="dot"></div></div>
+    <div class="lines"><div class="bar"></div><div class="bar"></div></div>
+    <div class="half"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="through"><div class="fit"><div class="dot"></div></div></div>
+    <div class="cell"><div class="dot"></div></div>
+    <div class="wide"></div>
+  </div>
+  <div class="start mirrored">
+    <div class="fit"><div class="dot"></div></div>
+    <div class="lines"><div class="bar"></div><div class="bar"></div></div>
+    <div class="half"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="through"><div class="fit"><div class="dot"></div></div></div>
+    <div class="cell"><div class="dot"></div></div>
+    <div class="wide"></div>
+  </div>
+  <div class="center mirrored">
+    <div class="fit"><div class="dot"></div></div>
+    <div class="lines"><div class="bar"></div><div class="bar"></div></div>
+    <div class="half"></div>
+    <div class="pushed fit"><div class="dot"></div></div>
+    <div class="own fit"><div class="dot"></div></div>
+    <div class="through"><div class="fit"><div class="dot"></div></div></div>
+    <div class="cell"><div class="dot"></div></div>
+    <div class="wide"></div>
+  </div>
+</div>

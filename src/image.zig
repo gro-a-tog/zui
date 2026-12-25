@@ -426,6 +426,18 @@ test "decode reads every frame of an animated GIF, and how long each shows" {
     try testing.expectEqual(null, animation.plays);
 }
 
+test "decode leaves the transparent index of a GIF clear" {
+    // A red pixel, and one of the index that the graphic control extension
+    // names as transparent.
+    const bytes = "GIF89a\x02\x00\x01\x00\x80\x00\x00" ++ "\xff\x00\x00\x00\x00\xff" ++
+        "\x21\xf9\x04\x01\x00\x00\x01\x00" ++
+        "\x2c\x00\x00\x00\x00\x02\x00\x01\x00\x00\x02\x02\x44\x0a\x00" ++ "\x3b";
+    var image = try decode(testing.allocator, bytes);
+    defer image.deinit(testing.allocator);
+    try testing.expectEqualSlices(u8, &.{ 0xff, 0x00, 0x00, 0xff }, image.pixels[0..4]);
+    try testing.expectEqual(0, image.pixels[7]);
+}
+
 test "decode reads every frame of an animated WebP" {
     try expectTwoFrames(fixtures.animated_webp);
 }

@@ -1717,7 +1717,7 @@ fn alignSides(vector: Vector, autos: u4, other: Vector, other_autos: u4) Vector 
 /// applying. Its transform goes to its plane at paint, through `shownOf`,
 /// and in a step. Returns whether what the element draws changed shape.
 fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *Keyframed, now: Io.Timestamp) bool {
-    const applies = css.sample(keyframed.timing, keyframed.elapsed(now)) != null;
+    const applies = keyframed.timing.appliesAt(keyframed.elapsed(now));
     if (!applies and !keyframed.applied) return false;
     keyframed.applied = applies;
     var reshaped = false;
@@ -2511,22 +2511,22 @@ pub fn step(core: *Core) Allocator.Error!void {
                 if (keyframed.is_held and !values[at].is_restored) continue;
                 table.stats.animated += 1;
                 values[at].is_restored = false;
-                const sample = css.sample(keyframed.timing, keyframed.elapsed(now));
                 var properties = keyframed.keyframes.properties().iterator();
                 while (properties.next()) |property| {
                     // `shownOf` samples the transform at the same clock, and the
                     // plane takes it with the individual transforms below.
                     if (property == .transform) {
-                        _ = try noteMoved(core, keyframed.view, keyframed.node);
-                        table.moved.items[table.moved.items.len - 1].plane = true;
+                        (try noteMoved(core, keyframed.view, keyframed.node)).plane = true;
                         continue;
                     }
                     const tape = &core.views.items(.tape)[keyframed.view];
                     try move(core, keyframed.view, keyframed.node, property, stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now));
                 }
-                keyframed.applied = sample != null;
-                keyframed.is_held = !keyframed.isMoving(now);
-                table.follow(at);
+                const phase = keyframed.timing.phaseOf(keyframed.elapsed(now));
+                keyframed.applied = keyframed.timing.applies(phase);
+                keyframed.is_held = phase == .after;
+                // One that applies a value stays active.
+                if (!keyframed.applied) table.follow(at);
             },
             else => {},
         }
@@ -2638,6 +2638,7 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 /// instead.
 fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
+    if (!element.own and !element.recolor) return true;
     const index = core.views.items(.segment)[element.view];
     const segment = &core.scene.segments.items[index];
     const was = segment.generation;
@@ -2724,6 +2725,10 @@ noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     const target = tape.targets.items[found];
     const shown = paintOf(core, tape, target.node, target, looks.stateOf(core, tape.nodes.items(.key)[target.node]));
     const segment = &core.scene.segments.items[held];
+    if (scene_fragments.repaint(tape, segment, target.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |is_changed| {
+        if (is_changed) scene.damageHeld(&core.scene, index, held, null);
+        return if (shown.decor.shadow == null) is_changed else null;
+    }
     const before = scene.drawnRect(segment.records.items[record]);
     const is_changed = scene.repaint(segment, record, tape.nodes.items(.rect)[target.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     if (is_changed) scene.damageHeld(&core.scene, index, held, record);

@@ -48,9 +48,10 @@ pub const List = struct {
     is_named: bool = false,
 
     /// Copies `layers` into the room, or returns false when they do not fit.
-    fn copy(list: *List, layers: []const Background) bool {
+    /// `caller` is as `Holes.copy` takes it.
+    fn copy(list: *List, comptime caller: Holes.Caller, layers: []const Background) bool {
         var room: std.heap.FixedBufferAllocator = .init(list.room);
-        list.layers = Holes.copy(.cascade, room.allocator(), layers) catch return false;
+        list.layers = Holes.copy(caller, room.allocator(), layers) catch return false;
         return true;
     }
 
@@ -178,7 +179,7 @@ fn write(moving: *MovingLayers, gpa: Allocator, index: u32, layers: []const Back
     const pair = &moving.pairs.items[index];
     const next = ~pair.current;
     const list = &pair.lists[next];
-    while (!list.copy(layers)) {
+    while (!list.copy(.moving, layers)) {
         try moving.owners.ensureUnusedCapacity(gpa, 1);
         const room = try gpa.alignedAlloc(u8, .of(Background), list.nextSize());
         if (list.room.len != 0) {
@@ -202,7 +203,7 @@ fn keep(rules: *Rules, gpa: Allocator, layers: []const Background) Allocator.Err
     try rules.painted.ensureUnusedCapacity(gpa, 1);
     var list: List = .{};
     errdefer gpa.free(list.room);
-    while (!list.copy(layers)) {
+    while (!list.copy(.cascade, layers)) {
         const room = try gpa.alignedAlloc(u8, .of(Background), list.nextSize());
         gpa.free(list.room);
         list.room = room;

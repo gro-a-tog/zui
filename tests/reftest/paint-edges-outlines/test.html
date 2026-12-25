@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Outlines over what is in flow around them: over the children of their
+   element and the blocks after it, under what is positioned, and inside the
+   clips, the opacities and the transforms around them. Items of a flex
+   container and floats paint whole, so what follows one covers its outline. */
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; padding: 20px; gap: 24px; width: 400px; height: 300px; background: #ffffff }
+.cell { display: block; width: 70px; height: 70px; background: #e2e8f0 }
+.one { display: block; width: 40px; height: 30px; margin-left: 10px; background: #94a3b8; outline: 6px solid #2563eb }
+.two { display: block; width: 60px; height: 30px; background: #f59e0b }
+.in { display: block; width: 100%; height: 100%; background: #16a34a }
+.inside .one { outline-offset: -8px }
+.nested .in { outline: 4px solid #dc2626; outline-offset: -2px }
+.placed .two { position: relative }
+.level .one { position: relative; z-index: 1 }
+.clips { overflow: hidden; outline: 3px solid #0f172a }
+.clips .one { margin-left: 0 }
+.held .one { overflow: hidden; border-radius: 12px }
+.faded .one { opacity: 0.5 }
+.moved { transform: translate(6px, 4px) }
+.row { display: flex; flex-direction: row }
+.row .one { margin: 0 }
+.floats .one, .floats .two { float: left; width: 30px; margin-left: 0 }
+.round .one { border-radius: 10px; outline-offset: 3px }
+</style>
+<div class="page">
+  <div class="cell plain"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell inside"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell nested"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell placed"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell level"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell clips"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell held"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell faded"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell moved"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell row"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell floats"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+  <div class="cell round"><div class="one"><div class="in"></div></div><div class="two"></div></div>
+</div>

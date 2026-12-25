@@ -470,7 +470,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     var compiled = try classes.compile(gpa, &parsed);
     defer compiled.deinit(gpa);
     if (has_substituted) switch (contextual.property) {
-        .font_family, .font_feature_settings, .font_variant_alternates => {
+        .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates => {
             if (resolver.named == null) resolver.named = .init(gpa);
             try fonts.find(&parsed, &resolver.named.?);
             resolver.has_new_names = true;
