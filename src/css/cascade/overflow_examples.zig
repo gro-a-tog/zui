@@ -479,4 +479,10 @@ test "a scroll container scrolls to where the transforms inside it draw a box (c
         .{ "above", .{ .w = 100, .h = 100 } },
         .{ "before", .{ .w = 100, .h = 100 } },
     });
+    // On a page where nothing else moves a box or keeps a margin.
+    try expectContents(box("root", &.{box("moved", &.{box("right", &.{})})}),
+        \\.root { display: block }
+        \\.moved { display: block; width: 100px; height: 100px; overflow: auto }
+        \\.right { display: block; width: 50px; height: 50px; transform: translate(200px, 300px) }
+    , &.{.{ "moved", .{ .w = 250, .h = 350 } }});
 }
