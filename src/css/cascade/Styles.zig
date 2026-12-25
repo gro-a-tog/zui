@@ -2061,7 +2061,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
         if ((scopes_overflow or marks_mode) and own.spacing == null) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
-        if (scopes_clamp) own.spacing = try styles.withoutClamp(core, tape, node, outer, own.spacing);
+        if (scopes_clamp) own.spacing = try styles.withoutClamp(gpa, core, tape, node, outer, own.spacing);
         if (hyphenates or reads_languages) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing, hyphenates);
         groups[node] = outer;
         sources[node] = outer_source;
@@ -3298,12 +3298,16 @@ noinline fn withoutScoped(styles: *Styles, core: *const Core, outer: inherit.Gro
 
 /// `own`, the spacing element `node` hands down over the group `outer`, or
 /// null for the group's, without a clamp from outside its formatting context
-/// or on a box with no lines (css-overflow-4 §max-lines).
-noinline fn withoutClamp(styles: *Styles, core: *const Core, tape: *const Tape, node: u32, outer: inherit.Group, own: ?*const style.TextSpacing) Allocator.Error!?*const style.TextSpacing {
+/// or on a box with no lines (css-overflow-4 §max-lines). Notes in `tape` a
+/// clamp that stays.
+noinline fn withoutClamp(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, node: u32, outer: inherit.Group, own: ?*const style.TextSpacing) Allocator.Error!?*const style.TextSpacing {
     const spacing = if (own) |found| found.* else core.groups.spacingOf(core.groups.get(outer).spacing);
     if (!spacing.wrapping.isClamped()) return own;
     const is_own = own != null and spacing.wrapping.clamp_owner == text_wrap.Wrapping.ownerOf(node);
-    if (if (is_own) position.holdsLines(tape, node) else !position.hasOwnLines(tape, node)) return own;
+    if (if (is_own) position.holdsLines(tape, node) else !position.hasOwnLines(tape, node)) {
+        try tape.noteClamp(gpa);
+        return own;
+    }
     const made = try styles.rare.allocator().create(style.TextSpacing);
     made.* = spacing;
     made.wrapping.clamp = .unset;

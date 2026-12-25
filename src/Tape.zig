@@ -2005,6 +2005,9 @@ pub const LayoutScratch = struct {
     /// What layout keeps for the blocks whose lines a `line-clamp` cuts, or
     /// null for a tape that never had one.
     clamp: ?*css_clamp.Scratch = null,
+    /// Whether an element of the tape ever had a `line-clamp` or a `max-lines`,
+    /// which `clamp.Rounds` then settles in each layout.
+    has_clamp: bool = false,
     /// What layout and paint keep for the containers of columns, or null for a
     /// tape that never laid one out.
     columns: ?*css_columns.Scratch = null,
@@ -2324,6 +2327,13 @@ pub fn declaredLengths(tape: *const Tape) []style.Lengths {
 pub noinline fn noteTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     tape.layout_scratch.?.has_tables = true;
     try tape.markTable(gpa);
+}
+
+/// Notes that an element of the tape has a `line-clamp` or a `max-lines`. Out
+/// of line, as only a sheet that sets one asks.
+pub noinline fn noteClamp(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    tape.layout_scratch.?.has_clamp = true;
 }
 
 /// Gives a tape that declares a table or a part of one a list of transforms, as

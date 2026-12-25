@@ -3189,9 +3189,13 @@ noinline fn keepClipMargin(s: *const Style, bars: *const Scrollbars, records: *R
 
 /// Adds to `records`, the next ones of the element at `node`, what the
 /// `white-space-trim` of this style discards beside and inside it, its
-/// `wrap-inside`, its `box-decoration-break` and the clamp of its lines.
+/// `wrap-inside`, its `box-decoration-break` and the clamp of its lines. An
+/// element whose lines are cut gets a rare layout record, which sends its view
+/// to the layout that settles a clamp.
 pub noinline fn alignRecords(s: *const Style, records: *Records, arena: Allocator, node: u32) Allocator.Error!void {
     const group = s.rare(.text_wrap);
+    const has_max_lines = if (group.line_clamp) |clamp| clamp.isCutting() else false;
+    if (has_max_lines and records.flexbox == null) records.flexbox = .{ .node = node };
     const trim = group.white_space_trim orelse text.white_space_trim.Trim.none;
     const wrap_inside = group.wrap_inside orelse .auto;
     const decoration_break = s.rare(.columns).box_decoration_break;

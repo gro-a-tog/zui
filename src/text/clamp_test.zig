@@ -379,6 +379,74 @@ test "an auto clamp counts the lines of a paragraph whatever its display" {
     try expectLines(&alone, 0, &.{ "aa", "bb" }, .ellipsis);
 }
 
+/// A view whose block of class `c` holds `blocks` paragraphs of `text`, or is
+/// itself the paragraph where there are none.
+const Quote = struct {
+    pub const Props = struct { text: *const []const u8, blocks: u32 };
+
+    pub fn render(_: *Quote, ui: *Ui, props: Props) !void {
+        if (props.blocks == 0) {
+            const p = ui.openParagraph(.{ .classes = comptime &.{.fromName("c")}, .width = .fill }, .{});
+            defer ui.closeParagraph(p);
+            return ui.write(props.text.*, .{});
+        }
+        const c = ui.open(.{ .classes = comptime &.{.fromName("c")}, .display = .block });
+        defer ui.close(c);
+        for (0..props.blocks) |i| {
+            const p = ui.openParagraph(.{ .id = .index(i), .display = .block }, .{});
+            defer ui.closeParagraph(p);
+            ui.write(props.text.*, .{});
+        }
+    }
+};
+
+test "a clamp lays out the view it is in and no other, and only when that view changes" {
+    const Pane = struct {
+        pub const Props = struct { quote: Quote.Props, typed: *const []const u8 };
+
+        pub fn render(_: *@This(), ui: *Ui, props: @This().Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(page);
+            _ = ui.mount(Quote, props.quote, .{ .id = .named("quote"), .width = .fill });
+            _ = ui.mount(Field, .{ .typed = props.typed }, .{ .id = .named("field"), .width = .fill });
+        }
+
+        const Field = struct {
+            pub const Props = struct { typed: *const []const u8 };
+
+            pub fn render(_: *Field, ui: *Ui, props: Field.Props) !void {
+                const box = ui.open(.{ .width = .fill, .margin = .{ .top = .{ .fixed = 1 } } });
+                defer ui.close(box);
+                ui.write(props.typed.*, .{});
+            }
+        };
+    };
+    // How often the view is laid out when it changes: once with all of its
+    // content, and once without what the clamp hides, where that is a block.
+    for ([_]u32{ 0, 1, 3 }, [_]u32{ 1, 1, 2 }) |blocks, own_layouts| {
+        var text: []const u8 = "aa\nbb\ncc";
+        var typed: []const u8 = "a";
+        var window: Window = try .init(testing.allocator, testing.io, Pane, .{ .quote = .{ .text = &text, .blocks = blocks }, .typed = &typed }, .{ .sheet = ".c { font-size: 16px; line-height: 24px; white-space: pre; line-clamp: 2 }" });
+        defer window.deinit();
+        try window.frame();
+        const views = window.core.views.slice();
+        const quote, const field = views.items(.children)[Core.root].items[0..2].*;
+        try testing.expectEqual(48, views.items(.size)[quote].h);
+        try testing.expect(!views.items(.tape)[field].layout_scratch.?.has_clamp);
+
+        typed = "ab";
+        window.core.invalidate(field);
+        try window.frame();
+        try testing.expectEqual(2, window.core.stats.layouts);
+
+        text = "aa\ndd\ncc";
+        window.core.invalidate(quote);
+        try window.frame();
+        try testing.expectEqual(1 + own_layouts, window.core.stats.layouts);
+        try testing.expectEqual(48, views.items(.size)[quote].h);
+    }
+}
+
 test "a clamp in an atomic inline counts the lines at the width before its edges move to device pixels" {
     // Five letters are 32.5 pixels wide, which are 33 from the corner that the
     // atomic inline is laid out from, and 32 after the 6.5 of the letter before.
@@ -392,4 +460,46 @@ test "a clamp in an atomic inline counts the lines at the width before its edges
     defer after.deinit();
     try expectLines(&after, 1, &.{"aa bb"}, .none);
     try expectLines(&after, 2, &.{"cc"}, .ellipsis);
+}
+
+test "max-lines alone counts the lines of the paragraph before, which has no width until it is placed" {
+    const Texts = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const c = ui.open(.{ .classes = comptime &.{.fromName("c")} });
+            defer ui.close(c);
+            for ([_][]const u8{ "aa\nbb", "cc\ndd\nee" }, 0..) |bytes, i| {
+                const p = ui.openParagraph(.{ .id = .index(i) }, .{});
+                defer ui.closeParagraph(p);
+                ui.write(bytes, .{});
+            }
+        }
+    };
+    var window: Window = try .init(testing.allocator, testing.io, Texts, .{}, .{ .sheet = ".c { font-size: 16px; line-height: 24px; white-space: pre; max-lines: 3 }" });
+    defer window.deinit();
+    try window.frame();
+    const tape = tapeOf(&window);
+    try testing.expectEqual(48, rectOf(&window, 1).h);
+    try testing.expectEqual(24, rectOf(&window, tape.nodes.items(.end)[1]).h);
+}
+
+test "a row that a list adds once it knows how high its rows are shows what its clamp leaves" {
+    const List = struct {
+        pub const Props = struct { quote: Quote.Props };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const list = ui.measuredList(.named("list"), .{ .count = 100, .estimate = 300 });
+            defer ui.close(list.node);
+            for (list.first..list.end) |row| _ = ui.mount(Quote, props.quote, .{ .id = .index(row), .width = .fill });
+        }
+    };
+    const text: []const u8 = "aa";
+    var window: Window = try .init(testing.allocator, testing.io, List, .{ .quote = .{ .text = &text, .blocks = 3 } }, .{ .sheet = ".c { font-size: 16px; line-height: 24px; line-clamp: 2 }", .size = .{ .w = 800, .h = 600 } });
+    defer window.deinit();
+    try window.frame();
+    const views = window.core.views.slice();
+    const rows = views.items(.children)[Core.root].items;
+    try testing.expect(rows.len >= 600 / 48);
+    for (rows) |row| try testing.expectEqual(48, views.items(.size)[row].h);
 }
