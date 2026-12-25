@@ -49,9 +49,6 @@ css/css-grid/subgrid/grid-gap-008.html
 css/css-grid/subgrid/grid-gap-009.html
 css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 
-# Waits for the baseline alignment of the items of a grid whose rows are sized by those items (css-grid-1 `#row-align`). Only Chrome passes. (FPF)
-css/css-grid/alignment/grid-baseline-align-cycles-001.html
-
 # Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
 css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
 css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
