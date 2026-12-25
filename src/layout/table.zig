@@ -155,6 +155,8 @@ pub const Row = struct {
     offset: f32 = 0,
     size: f32 = 0,
     baseline: f32 = 0,
+    /// Written by `sizeRows`: whether a cell that spans rows starts in it.
+    starts_span: bool = false,
 };
 
 pub const Cell = struct {
@@ -203,6 +205,19 @@ pub const Cell = struct {
     /// on each side, which stand in for its declared border. Equal to the
     /// declared border in the separated model.
     used: Insets = .{},
+
+    /// The least height of its border box: its content's or the one it
+    /// declares.
+    fn leastHeight(cell: *const Cell) f32 {
+        return @max(cell.content, cell.height orelse 0);
+    }
+
+    /// How far its baseline is below its top, or 0 where it does not align
+    /// one with its row's.
+    fn alignedAscent(cell: *const Cell) f32 {
+        const ascent = cell.ascent orelse return 0;
+        return if (cell.vertical_align == .baseline and ascent > cell.used.top) ascent else 0;
+    }
 };
 
 /// A caption of the table, and the side it goes.
@@ -1319,18 +1334,12 @@ pub const Table = struct {
     // -- Row heights, CSS 2.2 §17.5.3 ---------------------------------------
 
     /// Finds the height of each row and of the grid from the cells'
-    /// `content` and `ascent`, which the caller has filled in, as WebKit's
-    /// `RenderTableSection::calcRowLogicalHeight` does: a row is as tall as
-    /// the height it or a cell of one row declares, as each cell that ends
-    /// in it needs from the top of its first row, and as the cells that
-    /// align their baselines need above and below the row's baseline.
+    /// `content` and `ascent`, which the caller has filled in: a row is as
+    /// tall as it declares and as its cells of one row need, with their
+    /// baselines lined up. The rows under a cell that spans them then share
+    /// what they lack of its height (css-tables-3 §row-layout).
     pub fn sizeRows(table: *Table) void {
         const rows = table.rows.items;
-        const spacing = table.spacingDown();
-        for (rows) |*row| {
-            row.baseline = 0;
-            row.size = 0;
-        }
         // A cell of one row that declares a height raises its row's.
         for (table.cells.items) |cell| {
             if (cell.rows != 1) continue;
@@ -1338,28 +1347,92 @@ pub const Table = struct {
             const row = &rows[cell.row];
             row.height = @max(row.height orelse 0, height);
         }
-        var top: f32 = if (rows.len != 0) spacing else 0;
-        for (rows, 0..) |*row, r| {
-            row.offset = top;
-            var bottom = top + @max(row.height orelse 0, 0);
-            var descent: f32 = 0;
-            for (table.cells.items) |cell| {
-                if (cell.row + cell.rows - 1 != r) continue;
-                const height = @max(cell.content, cell.height orelse 0);
-                const start = &rows[cell.row];
-                bottom = @max(bottom, start.offset + height);
-                if (cell.vertical_align == .baseline) if (cell.ascent) |ascent| if (ascent > cell.used.top) {
-                    start.baseline = @max(start.baseline, ascent);
-                    if (cell.rows == 1) descent = @max(descent, height - ascent);
-                    if (cell.row == r) bottom = @max(bottom, start.offset + start.baseline + descent);
-                };
-            }
-            row.size = @max(bottom - top, 0);
-            top = top + row.size + spacing;
+        for (rows) |*row| {
+            row.baseline = 0;
+            row.size = @max(row.height orelse 0, 0);
+            row.starts_span = false;
         }
-        table.height = top;
+        var longest: u32 = 1;
+        // What the cells of one row so far need above and below the baseline
+        // of `last`, their row.
+        var above: f32 = 0;
+        var below: f32 = 0;
+        var last: u32 = none;
+        for (table.cells.items) |*cell| {
+            const row = &rows[cell.row];
+            if (cell.row != last) {
+                last = cell.row;
+                above = 0;
+                below = 0;
+            }
+            const ascent = cell.alignedAscent();
+            row.baseline = @max(row.baseline, ascent);
+            if (cell.rows > 1) {
+                row.starts_span = true;
+                longest = @max(longest, cell.rows);
+                continue;
+            }
+            const height = cell.leastHeight();
+            above = @max(above, ascent);
+            if (ascent > 0) below = @max(below, height - ascent);
+            row.size = @max(row.size, height, above + below);
+        }
+        if (longest > 1) table.growSpanned(longest);
         if (table.has_group_heights) table.growGroups();
-        if (table.has_group_heights or table.collapsed_rows != 0) table.placeRows();
+        table.placeRows();
+    }
+
+    /// Makes the rows under each cell that spans rows as tall together as the
+    /// cell, where `longest` is the most rows that one spans. A cell comes
+    /// before every cell that spans all its rows and more, and of two that
+    /// overlap, the one that starts first does.
+    fn growSpanned(table: *Table, longest: u32) void {
+        const cells = table.cells.items;
+        var end: usize = 0;
+        for (0..table.rows.items.len) |r| {
+            while (end < cells.len and cells[end].row <= r) end += 1;
+            var before = std.mem.reverseIterator(cells[0..end]);
+            while (before.nextPtr()) |cell| {
+                if (cell.row + longest <= r) break;
+                if (cell.rows > 1 and cell.row + cell.rows - 1 == r) table.growUnder(cell);
+            }
+        }
+    }
+
+    /// Shares out what the rows under `cell` lack of its height as Blink does,
+    /// since css-tables-3 §row-layout names an algorithm that it does not write
+    /// out (https://github.com/w3c/csswg-drafts/issues/4418).
+    fn growUnder(table: *Table, cell: *const Cell) void {
+        const rows = table.rows.items[cell.row..][0..cell.rows];
+        const between: f32 = @floatFromInt(rows.len - 1);
+        var extra = cell.leastHeight() - between * table.spacingDown();
+        var starts: f32 = 0;
+        var total: f32 = 0;
+        var total_auto: f32 = 0;
+        for (rows, 0..) |row, r| {
+            extra -= row.size;
+            total += row.size;
+            if (row.height == null) total_auto += row.size;
+            if (r != 0 and row.starts_span) starts += 1;
+        }
+        if (extra <= 0) return;
+        if (starts > 0) {
+            // A row in which a cell starts that spans rows takes it before the
+            // others, except the first.
+            for (rows[1..]) |*row| {
+                if (row.starts_span) row.size += extra / starts;
+            }
+        } else if (total == 0) {
+            rows[rows.len - 1].size += extra;
+        } else for (rows) |*row| {
+            // Rows grow in proportion to their heights, and one that declares
+            // a height only where every other is empty or declares one too.
+            if (total_auto == 0) {
+                row.size += extra * row.size / total;
+            } else if (row.height == null) {
+                row.size += extra * row.size / total_auto;
+            }
+        }
     }
 
     /// Makes each group of rows as tall as the height it declares, if its rows
@@ -1398,7 +1471,7 @@ pub const Table = struct {
     /// `RenderTableSection::layoutRows` does.
     fn placeRows(table: *Table) void {
         const spacing = table.spacingDown();
-        var top = spacing;
+        var top: f32 = if (table.rows.items.len != 0) spacing else 0;
         for (table.rows.items) |*row| {
             row.offset = top;
             if (row.is_collapsed) {
@@ -3286,13 +3359,13 @@ test "fixed layout reads the column elements and the first row, and shares the r
     try testing.expectEqual(400, table.gridWidth());
 }
 
-test "rows are as tall as their cells, a span adds to its last row, and baselines line up (§17.5.3)" {
+test "rows are as tall as their cells, and baselines line up (§17.5.3)" {
     const gpa = testing.allocator;
     var table = testTable(.{ .spacing = .all(2) });
     defer table.deinit(gpa);
     try table.startGroup(gpa, .{ .node = none, .first = 0 });
     try table.startRow(gpa, .{});
-    const tall = try table.addCell(gpa, .{ .rows = 2, .content = 70, .vertical_align = .middle });
+    const tall = try table.addCell(gpa, .{ .rows = 2, .content = 30, .vertical_align = .middle });
     const high = try table.addCell(gpa, .{ .content = 20, .ascent = 10 });
     const low = try table.addCell(gpa, .{ .content = 20, .ascent = 18, .insets = .all(4) });
     try table.startRow(gpa, .{ .height = 10 });
@@ -3306,18 +3379,67 @@ test "rows are as tall as their cells, a span adds to its last row, and baseline
     try testing.expectEqual(28, rows[0].size);
     try testing.expectEqual(8, table.cellShift(high));
     try testing.expectEqual(0, table.cellShift(low));
-    // The span needs 70, so its last row takes what the first and the
-    // spacing leave: 70 - 28 - 2.
-    try testing.expectEqual(40, rows[1].size);
+    // The first cell needs less than its rows and the spacing between them.
+    try testing.expectEqual(10, rows[1].size);
     try testing.expectEqual(32, rows[1].offset);
-    try testing.expectEqual(2 + 28 + 2 + 40 + 2, table.height);
-    try testing.expectEqual(0, table.cellShift(tall));
-    try testing.expectEqual(36, table.cellShift(short));
+    try testing.expectEqual(2 + 28 + 2 + 10 + 2, table.height);
+    try testing.expectEqual(5, table.cellShift(tall));
+    try testing.expectEqual(6, table.cellShift(short));
     // A taller table gives its room to the row that declares no height.
     table.stretchRows(table.height + 10);
     try testing.expectEqual(38, rows[0].size);
-    try testing.expectEqual(40, rows[1].size);
+    try testing.expectEqual(10, rows[1].size);
     try testing.expectEqual(42, rows[1].offset);
+}
+
+test "the rows under a cell that spans them share what they lack of its height (css-tables-3 §row-layout)" {
+    const gpa = testing.allocator;
+    const fixed: Row = .{ .height = 10 };
+    const Span = struct { rows: u32, height: f32 };
+    // A row holds one cell of each height in `content` and of each in `spans`.
+    const Line = struct { row: Row = .{}, content: []const f32 = &.{}, spans: []const Span = &.{} };
+    const tall: []const Span = &.{.{ .rows = 2, .height = 100 }};
+    const taller: []const Span = &.{.{ .rows = 3, .height = 100 }};
+    const low: []const Span = &.{.{ .rows = 2, .height = 5 }};
+    const cases = [_]struct { lines: []const Line, sizes: []const f32, height: f32 = 0, spacing: f32 = 0 }{
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 25, 75 } },
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 22.5, 67.5 }, .spacing = 10 },
+        // A row with no content takes none, and the last takes it all where
+        // no row has any.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = taller }, .{}, .{ .content = &.{30} } }, .sizes = &.{ 25, 0, 75 } },
+        .{ .lines = &.{ .{ .spans = taller }, .{ .row = .{ .share = 0.5 } }, .{} }, .sizes = &.{ 0, 0, 100 } },
+        // A row that declares a height takes none beside one with content that
+        // declares none or a percent.
+        .{ .lines = &.{ .{ .row = fixed, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 10, 90 } },
+        .{ .lines = &.{ .{ .row = fixed, .spans = tall }, .{} }, .sizes = &.{ 100, 0 } },
+        .{ .lines = &.{ .{ .row = fixed, .spans = tall }, .{ .row = .{ .height = 30 } } }, .sizes = &.{ 25, 75 } },
+        .{ .lines = &.{ .{ .row = .{ .share = 0.5 }, .content = &.{10}, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 25, 75 } },
+        // A cell of fewer rows comes before the one around it, and of two that
+        // overlap the first does.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = &.{ .{ .rows = 4, .height = 100 }, .{ .rows = 2, .height = 60 } } }, .{ .content = &.{10} }, .{ .content = &.{10} }, .{ .content = &.{10} } }, .sizes = &.{ 37.5, 37.5, 12.5, 12.5 } },
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = &.{.{ .rows = 2, .height = 60 }} }, .{ .content = &.{10}, .spans = tall }, .{ .content = &.{10} } }, .sizes = &.{ 10, 250.0 / 3.0, 50.0 / 3.0 } },
+        // The rows below the first in which another starts take it all.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = &.{.{ .rows = 4, .height = 100 }} }, .{ .spans = &.{.{ .rows = 3, .height = 5 }} }, .{ .spans = low }, .{ .content = &.{10} } }, .sizes = &.{ 10, 40, 40, 10 } },
+        // A table with room to spare stretches the rows as they came out.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 50, 150 }, .height = 200 },
+        // A cell as tall as its rows, and one that ends with its group.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = low }, .{ .content = &.{30} } }, .sizes = &.{ 10, 30 } },
+        .{ .lines = &.{ .{ .content = &.{10} }, .{ .content = &.{30}, .spans = tall } }, .sizes = &.{ 10, 100 } },
+    };
+    for (cases) |case| {
+        var table = testTable(.{ .spacing = .{ .horizontal = 0, .vertical = case.spacing } });
+        defer table.deinit(gpa);
+        try table.startGroup(gpa, .{ .node = none, .first = 0 });
+        for (case.lines) |line| {
+            try table.startRow(gpa, line.row);
+            for (line.content) |height| _ = try table.addCell(gpa, .{ .content = height });
+            for (line.spans) |span| _ = try table.addCell(gpa, .{ .rows = span.rows, .content = span.height });
+        }
+        try table.finish(gpa);
+        table.sizeRows();
+        table.stretchRows(case.height);
+        for (case.sizes, table.rows.items) |expected, row| try testing.expectApproxEqAbs(expected, row.size, 0.001);
+    }
 }
 
 test "the extra height of a table goes to percents first, then in proportion to the rows that declare no height (css-tables-3 §height-distribution-algorithm)" {
@@ -5344,7 +5466,8 @@ test "a cell that spans past a collapsed column or row cuts what it holds at its
     const placed = try driver.window.renderer.placed(testing.allocator);
     defer testing.allocator.free(placed);
     try testing.expectEqual(2, placed.len);
-    const cells = [2]geometry.Rect{ .{ .y = 10, .w = 40, .h = 10 }, .{ .x = 20, .y = 20, .w = 10, .h = 10 } };
+    // The collapsed row takes half of what the two rows lack under the cell.
+    const cells = [2]geometry.Rect{ .{ .y = 10, .w = 40, .h = 10 }, .{ .x = 20, .y = 20, .w = 10, .h = 25 } };
     for (cells, placed, [2]Color{ red, blue }) |cell, drawn, color| {
         try testing.expectEqual(color, drawn.record.color);
         try testing.expectEqual(cell, drawn.shown());
