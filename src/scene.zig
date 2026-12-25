@@ -2577,7 +2577,7 @@ noinline fn paintSubstituteDecor(
         look.border_widths = substitute.halves;
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 2);
         drawn = if (hasOwnEffect(bare.effect))
-            try appendEffect(scene, gpa, system, frame, tape, segment, index, n, substitute.rect, look, tape.nodes.items(.layout)[n].padding, bare, has_look)
+            try appendEffect(scene, gpa, system, frame, tape, segment, index, n, substitute.rect, look, tape.nodes.items(.layout)[n].padding, &bare, has_look)
         else
             appendDecorated(&segment.records, substitute.rect, look, bare.shadow, bare.gradient, has_look);
         const borders = tables.bordersAfter(substitute);
@@ -3959,10 +3959,10 @@ noinline fn paintDecorated(
 ) @TypeOf(system.*).Error!?Rect {
     const nodes = tape.nodes.slice();
     const n = run.start;
-    const decor = tape.decors.items[run.decor];
+    const decor = &tape.decors.items[run.decor];
     const rect = nodes.items(.rect)[n];
     var drawn: ?Rect = undefined;
-    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], alpha);
+    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, decor, alpha);
     if (hasOwnEffect(decor.effect)) {
         drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
@@ -3986,7 +3986,7 @@ inline fn paintHeld(
     segments: []const u32,
     n: usize,
     rect: Rect,
-    decor: Tape.Decor,
+    decor: *const Tape.Decor,
     painted: ?Rect,
     alpha: f32,
 ) @TypeOf(system.*).Error!?Rect {
@@ -4089,14 +4089,14 @@ noinline fn paintContoured(
         .edge = edge,
     });
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
-    if (decor.image == null) return paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, decor, painted.drawn, alpha);
+    if (decor.image == null) return paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, &decor, painted.drawn, alpha);
     const content = try contoured.openContent(scene, gpa, segment, index, element);
     // The run cuts the picture, whose own cut by the radius would be another.
     const radius = &nodes.items(.paint)[n].radius;
     const kept = radius.*;
     radius.* = .{};
     defer radius.* = kept;
-    const drawn = try paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, decor, painted.drawn, alpha);
+    const drawn = try paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, &decor, painted.drawn, alpha);
     contoured.closeRun(segment, content);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     return drawn;
@@ -4276,7 +4276,7 @@ fn appendEffect(
     rect: Rect,
     look: Tape.Paint,
     insets: geometry.Edges,
-    decor: Tape.Decor,
+    decor: *const Tape.Decor,
     always: bool,
 ) @TypeOf(system.*).Error!?Rect {
     const effect = &decor.effect;
@@ -5036,7 +5036,7 @@ inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
 
 /// `isOpaque` for an element with an effect, a layer of which may cut the
 /// color to its own box.
-inline fn isOpaqueUnder(look: Tape.Paint, decor: Tape.Decor) bool {
+inline fn isOpaqueUnder(look: Tape.Paint, decor: *const Tape.Decor) bool {
     return decor.effect.backgrounds.len == 0 and isOpaque(look, decor.gradient);
 }
 
