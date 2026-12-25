@@ -1699,7 +1699,11 @@ noinline fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
             const scratch = tape.layout_scratch.?;
             scratch.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
             if (scratch.lengths.items[record.lengths].calculations.isAny()) scratch.has_calculation = true;
-        } else stand.has_padding_share = false;
+        } else {
+            stand.has_padding_share = false;
+            // The slot asks its view for what a picture's lengths hold.
+            stand.contain.is_replaced = false;
+        }
         const direction = nodes.items(.layout)[nodes.items(.parent)[slot]].direction;
         if (first.width == .grow) growStandIn(direction, layouts, &stand);
         // The slot has a record where the element has none, and a row shrinks
@@ -1755,7 +1759,7 @@ const Filling = struct {
         const kept: Filling = .{ .layout = first.*, .flexbox = if (record) |found| found.* else null };
         first.width = .fill;
         first.height = .fill;
-        if (record) |found| found.* = .{ .node = 0, .display = found.display, .reverse = found.reverse, .wrap = found.wrap, .line_gap = found.line_gap, .align_content = found.align_content, .contain = found.contain };
+        if (record) |found| found.* = .{ .node = 0, .display = found.display, .reverse = found.reverse, .wrap = found.wrap, .line_gap = found.line_gap, .align_content = found.align_content, .contain = found.contain, .lengths = if (found.isReplaced()) found.lengths else Tape.RareLayout.none };
         return kept;
     }
 
