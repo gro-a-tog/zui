@@ -89,28 +89,71 @@ pub const Transform = struct {
 };
 
 /// A transform on its way, as css-transitions-1 §3 runs a transition of
-/// any property. It moves function by function between two lists whose
-/// functions pair up (css-transforms-1 §interpolation-of-transforms), and
-/// between matrices otherwise.
+/// any property. It moves between two lists of functions as css-transforms-2
+/// §interpolation-of-transforms says, and between matrices where the
+/// functions of either are not known.
 pub const Running = struct {
     way: Way,
     run: css.Run,
     /// The reversing-adjusted start value, a change back to which reverses
     /// the transition: its matrix, and the functions a sheet declared it
-    /// with, kept apart from the sheet, when a list holds them.
+    /// with, when they are known.
     reversing_from: Mat4,
-    reversing_list: ?style.TransformList,
+    reversing_list: ?Functions,
 
     pub const Way = union(enum) {
         matrix: motion.matrix.Between,
-        functions: motion.functions.Between,
+        functions: Lists,
+    };
+
+    /// The two lists of a way, their shares resolved.
+    pub const Lists = struct {
+        from: Functions,
+        to: Functions,
+
+        fn between(lists: *const Lists) style.transform_function.Between {
+            return .{ .from = lists.from.slice(), .to = lists.to.slice(), .size = .{} };
+        }
+
+        fn at(lists: *const Lists, fraction: f32) Mat4 {
+            return lists.between().at(fraction);
+        }
+    };
+
+    /// A list of functions kept apart from the sheet.
+    pub const Functions = struct {
+        buffer: [max_len]style.TransformFunction = undefined,
+        len: u8 = 0,
+
+        /// The most functions of a list that moves by them.
+        const max_len = 8;
+
+        /// A copy of `list`, or null where it is null or too long.
+        fn of(list: ?*const style.TransformList) ?Functions {
+            const functions = (list orelse return null).functions;
+            if (functions.len > max_len) return null;
+            var kept: Functions = .{ .len = @intCast(functions.len) };
+            @memcpy(kept.buffer[0..functions.len], functions);
+            return kept;
+        }
+
+        /// The same with its shares resolved for a reference box of `size`.
+        fn resolvedIn(kept: Functions, size: geometry.Size) Functions {
+            var resolved = kept;
+            for (resolved.buffer[0..kept.len]) |*function| function.* = function.resolvedIn(size);
+            return resolved;
+        }
+
+        fn slice(kept: *const Functions) []const style.TransformFunction {
+            return kept.buffer[0..kept.len];
+        }
     };
 
     /// The matrix at `now`.
     pub fn at(running: *const Running, now: Io.Timestamp) Mat4 {
         const fraction = running.run.output(now);
         return switch (running.way) {
-            inline else => |way| way.at(fraction),
+            inline else => |*way| way.at(fraction),
         };
     }
 
@@ -668,9 +711,9 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             if (before != null and before.? == .transform) {
                 rest = before.?.transform;
                 rest_functions = null;
-            } else if (starting) |found| if (found.values.transform) |transforms| if (!is_hidden) {
-                rest = if (found.values.functions) |functions_shown| style.transform_function.matrixOf(functions_shown, .{}) else transforms.matrix();
-                rest_functions = found.transform;
+            } else if (starting) |found| if (found.transform) |list_shown| if (!is_hidden) {
+                rest = style.transform_function.matrixOf(list_shown.functions, .{});
+                rest_functions = list_shown;
             };
         }
         try declareFunctions(core, key, segment, rest, rest_functions, functions);
@@ -1638,7 +1681,7 @@ fn keyframeTransform(keyframed: *const Keyframed, at: f32, size: geometry.Size, 
             .scale = lerp(space.Vec3, a.scale, b.scale, t),
         }).matrix();
     }
-    if (from == .list or to == .list) if (from.listOf()) |a| if (to.listOf()) |b| return style.transform_function.between(a, b, size, t);
+    if (from == .list or to == .list) if (from.listOf()) |a| if (to.listOf()) |b| return (style.transform_function.Between{ .from = a, .to = b, .size = size }).at(t);
     const matrix = motion.matrix;
     const start = from.toMatrix(size);
     const end = to.toMatrix(size);
@@ -1832,7 +1875,6 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
     const table = &drawn.animations;
     const stamp = drawn.segments.items[index].generation;
     const keys = tape.nodes.items(.key);
-    const rects = tape.nodes.items(.rect);
     for (tape.declaredTransforms()) |declared| {
         if (table.entries.count() != 0) givePlane(table, keys[declared.node], index, declared.plane);
         const list = declared.transition orelse continue;
@@ -1851,8 +1893,8 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
         const transform = &entry.value.transform;
         transform.plane = declared.plane;
         transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
-        const rect = rects[declared.node];
-        const size: geometry.Size = .{ .w = rect.w, .h = rect.h };
+        const box = referenceBox(tape, declared);
+        const size: geometry.Size = .{ .w = box.w, .h = box.h };
         // A list whose matrix is not the one declared, as when the body sets
         // the transform over the sheet's, says nothing of it.
         const functions = if (transform.declared) |functions| (if (isListOf(functions, target, size)) functions else null) else null;
@@ -1888,11 +1930,11 @@ fn givePlane(table: *Table, key: Tape.Key, index: u32, plane: u32) void {
     }
 }
 
-/// Whether `list`, resolved for a border box of `size`, is a list of the
+/// Whether `list`, resolved for a reference box of `size`, is a list of the
 /// matrix `matrix`, within what rounding leaves between the cascade's
 /// product of the functions and theirs.
 fn isListOf(list: *const style.TransformList, matrix: Mat4, size: geometry.Size) bool {
-    const made = inBox(list.functions, size).matrix();
+    const made = style.transform_function.matrixOf(list.functions, size);
     const rows = [_][2]space.Vec4{ .{ made.r0, matrix.r0 }, .{ made.r1, matrix.r1 }, .{ made.r2, matrix.r2 }, .{ made.r3, matrix.r3 } };
     for (rows) |pair| {
         const a: [4]f32 = .{ pair[0].x, pair[0].y, pair[0].z, pair[0].w };
@@ -1926,21 +1968,25 @@ fn isChanged(transform: *const Transform, target: Mat4, functions: ?*const style
 fn isSame(a: Mat4, a_list: ?*const style.TransformList, b: Mat4, b_list: ?*const style.TransformList) bool {
     const was = restingList(a, a_list);
     const next = restingList(b, b_list);
-    if (was != null and next != null) return was.?.eql(next.?);
+    if (was != null and next != null) return was.?.eql(next.?.*);
     return std.meta.eql(a, b);
 }
 
-/// Whether a transition from the list `was` to the list `next` moves
-/// function by function: both are lists, and their functions pair up
-/// (css-transforms-1 §interpolation-of-transforms).
-fn isPaired(was: ?*const style.TransformList, next: ?*const style.TransformList) bool {
-    return was != null and next != null and was.?.isPaired(next.?);
+/// The way of a transition: between the lists `was` and `next`, or between
+/// the matrices `from` and `target` where one of the lists is not known. Null
+/// when it jumps, where a matrix cannot be decomposed.
+fn wayBetween(was: ?Running.Functions, next: ?Running.Functions, from: Mat4, target: Mat4) ?Running.Way {
+    if (was) |first| if (next) |last| {
+        const lists: Running.Lists = .{ .from = first, .to = last };
+        return if (lists.between().isContinuous()) .{ .functions = lists } else null;
+    };
+    return .{ .matrix = motion.matrix.Between.init(from, target) orelse return null };
 }
 
-/// The numbers of the functions of `list` for a border box of `size`.
-fn partsOf(list: *const style.TransformList, size: geometry.Size) motion.functions.Parts {
-    const resolved = inBox(list.functions, size);
-    return .{ .translate = resolved.translate, .rotate = resolved.rotate, .scale = resolved.scale };
+/// The functions of `list` for a reference box of `size`, or null where they
+/// are not known.
+fn functionsIn(list: ?*const style.TransformList, size: geometry.Size) ?Running.Functions {
+    return (Running.Functions.of(list) orelse return null).resolvedIn(size);
 }
 
 /// Sends `transform` toward `target`, as css-transitions-1 §3 starts a
@@ -1959,20 +2005,14 @@ fn change(table: *Table, transform: *Transform, target: Mat4, functions: ?*const
 }
 
 /// The transition that a change of `transform`, at rest, to `target`
-/// starts at `now`: function by function between paired lists, and by
-/// matrices otherwise. Null when it jumps.
+/// starts at `now`. Null when it jumps.
 fn startAtRest(transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) ?Running {
-    const was = restingList(transform.target, transform.functions);
-    const next_list = restingList(target, functions);
-    const way: Running.Way = if (isPaired(was, next_list))
-        .{ .functions = .{ .from = partsOf(was.?, size), .to = partsOf(next_list.?, size) } }
-    else
-        .{ .matrix = motion.matrix.Between.init(transform.target, target) orelse return null };
+    const was = functionsIn(restingList(transform.target, transform.functions), size);
     return .{
-        .way = way,
+        .way = wayBetween(was, functionsIn(restingList(target, functions), size), transform.target, target) orelse return null,
         .run = css.Run.init(now, declared.timing, declared.delay) orelse return null,
         .reversing_from = transform.target,
-        .reversing_list = if (transform.functions) |list| list.* else null,
+        .reversing_list = .of(transform.functions),
     };
 }
 
@@ -1983,21 +2023,21 @@ fn startAtRest(transform: *const Transform, target: Mat4, functions: ?*const sty
 fn changeRunning(running: *const Running, transform: *const Transform, target: Mat4, functions: ?*const style.TransformList, declared: style.Transition, size: geometry.Size, now: Io.Timestamp) ?Running {
     const shown = running.at(now);
     if (std.meta.eql(shown, target)) return null;
-    const was = restingList(transform.target, transform.functions);
-    const next_list = restingList(target, functions);
-    const way: Running.Way = switch (running.way) {
-        .functions => |way| if (isPaired(was, next_list))
-            .{ .functions = .{ .from = way.partsAt(running.run.output(now)), .to = partsOf(next_list.?, size) } }
-        else
-            .{ .matrix = motion.matrix.Between.init(shown, target) orelse return null },
-        .matrix => .{ .matrix = motion.matrix.Between.init(shown, target) orelse return null },
+    const was: ?Running.Functions = switch (running.way) {
+        .functions => |*lists| was: {
+            var at_now: Running.Functions = .{};
+            at_now.len = @intCast(lists.between().functionsAt(running.run.output(now), &at_now.buffer).len);
+            break :was at_now;
+        },
+        .matrix => null,
     };
-    const reversing_list = if (running.reversing_list) |*list| list else null;
-    if (isSame(running.reversing_from, reversing_list, target, functions)) return .{
+    const way = wayBetween(was, functionsIn(restingList(target, functions), size), shown, target) orelse return null;
+    const reversing_list: ?style.TransformList = if (running.reversing_list) |*list| .{ .functions = list.slice() } else null;
+    if (isSame(running.reversing_from, if (reversing_list) |*list| list else null, target, functions)) return .{
         .way = way,
         .run = running.run.reversed(now, declared.timing, declared.delay) orelse return null,
         .reversing_from = transform.target,
-        .reversing_list = if (transform.functions) |list| list.* else null,
+        .reversing_list = .of(transform.functions),
     };
     return .{
         .way = way,
@@ -4772,6 +4812,7 @@ test "a sheet's keyframes take transform functions in any order: an orbit keeps 
 test "a transform that starts from a list in any order, one that adds to the element's own, and one under zoom" {
     const cases = [_]struct { []const u8, Mat4 }{
         .{ "@starting-style { .swatch { transform: matrix(1, 0, 0, 1, 40, 0); } } .swatch { transition: transform 1s linear; }", .translation(.{ .x = 30, .y = 0, .z = 0 }) },
+        .{ "@starting-style { .swatch { transform: perspective(400px) translateX(100%); } } .swatch { transition: transform 1s linear; }", Mat4.perspective(400.0 / 0.75).times(.translation(.{ .x = 75, .y = 0, .z = 0 })) },
         .{ "@keyframes move { from, to { transform: matrix(1, 0, 0, 1, 25, 50); } } .swatch { transform: translateX(20px); animation: move 1s linear; animation-composition: accumulate; }", .translation(.{ .x = 45, .y = 50, .z = 0 }) },
         .{ "@keyframes move { from, to { transform: matrix(1, 0, 0, 1, 25, 50); } } .swatch { transform: translateX(calc(20px + 50%)); animation: move 1s linear; animation-composition: add; }", .translation(.{ .x = 95, .y = 50, .z = 0 }) },
         .{ "@keyframes move { from { transform: translate(-50%, 50%) scale(3); } } .swatch { transform: translate(-50%, 50%); animation: move 1s linear; }", Mat4.translation(.{ .x = -50, .y = 25, .z = 0 }).times(.scaling(.{ .x = 2.5, .y = 2.5, .z = 1 })) },
@@ -4790,6 +4831,54 @@ test "a transform that starts from a list in any order, one that adds to the ele
         const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
         try harness.advance(.fromMilliseconds(250));
         try expectNear(quarter, try swatchPlane(driver));
+    }
+}
+
+test "a sheet's transition moves transform functions in any order, and back from where they show: a flip turns one way and an orbit keeps its distance" {
+    const Turns = struct {
+        fn flip(angle: f32) Mat4 {
+            return Mat4.perspective(400).times(.rotationY(std.math.degreesToRadians(angle)));
+        }
+        fn orbit(angle: f32) Mat4 {
+            return Mat4.rotationZ(std.math.degreesToRadians(angle)).times(.translation(.{ .x = 40, .y = 0, .z = 0 }));
+        }
+        fn mixed(angle: f32) Mat4 {
+            // The translations pair up, and the turn and the scale move as
+            // matrices, whose whole turn is none.
+            const part = angle / 360;
+            return Mat4.translation(.{ .x = 10 + part * 40, .y = 0, .z = 0 }).times(.scaling(.{ .x = 1 + part * 2, .y = 1 + part * 2, .z = 1 }));
+        }
+    };
+    const cases = [_]struct { []const u8, []const u8, f32, *const fn (f32) Mat4 }{
+        .{ "perspective(400px) rotateY(0deg)", "perspective(400px) rotateY(180deg)", 180, Turns.flip },
+        .{ "rotate(0deg) translateX(40px)", "rotate(270deg) translateX(40px)", 270, Turns.orbit },
+        .{ "translateX(10px) rotate(360deg)", "translateX(50px) scale(3)", 360, Turns.mixed },
+    };
+    for (cases) |case| {
+        const from, const to, const angle, const shown = case;
+        var on = false;
+        var renders: u32 = 0;
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const sheet = try testing.allocator.print(".swatch {{ width: 100px; height: 50px; background-color: #ff0000; transform: {s}; transition: transform 1s linear; }} .swatch:open {{ transform: {s}; }}", .{ from, to });
+        defer testing.allocator.free(sheet);
+        const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        try expectNear(shown(0), try swatchPlane(driver));
+        on = true;
+        driver.window.invalidate();
+        try harness.advance(.zero);
+        try harness.advance(.fromMilliseconds(250));
+        try expectNear(shown(angle / 4), try swatchPlane(driver));
+        try harness.advance(.fromMilliseconds(250));
+        on = false;
+        driver.window.invalidate();
+        try harness.advance(.zero);
+        try expectNear(shown(angle / 2), try swatchPlane(driver));
+        try harness.advance(.fromMilliseconds(250));
+        try expectNear(shown(angle / 4), try swatchPlane(driver));
+        try harness.advance(.fromMilliseconds(250));
+        try expectNear(shown(0), try swatchPlane(driver));
+        try testing.expect(!driver.window.hasFrameTimers());
     }
 }
 

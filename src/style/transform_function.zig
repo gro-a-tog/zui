@@ -60,20 +60,34 @@ pub const TransformFunction = union(enum) {
         };
     }
 
-    /// The matrix `t` of the way from `a` to `b`, which are of one kind
+    /// The function with its shares at what they come to in a reference box
+    /// of `size`.
+    pub fn resolvedIn(function: TransformFunction, size: geometry.Size) TransformFunction {
+        if (function != .translate) return function;
+        const vector = function.translate.vector(size);
+        return .{ .translate = .{ .x = .pixels(vector.x), .y = .pixels(vector.y), .z = vector.z } };
+    }
+
+    /// The function `t` of the way from `a` to `b`, which are of one kind
     /// (css-transforms-2 §interpolation-of-transform-functions).
-    fn between(a: TransformFunction, b: TransformFunction, size: geometry.Size, t: f32) Mat4 {
-        const mixed: TransformFunction = switch (a) {
-            .rotate => |from| mixed: {
+    fn mix(a: TransformFunction, b: TransformFunction, t: f32) TransformFunction {
+        switch (a) {
+            .rotate => |from| {
                 const to = b.rotate;
-                const has_one_axis = from.angle == 0 or to.angle == 0 or from.axis.normalized().innerProd(to.axis.normalized()) > 1 - 1e-6;
-                if (!has_one_axis) return betweenMatrices(from.matrix(), to.matrix(), t);
-                break :mixed .{ .rotate = .{ .axis = if (to.angle == 0) from.axis else to.axis, .angle = lerp(f32, from.angle, to.angle, t) } };
+                if (from.angle == 0 or to.angle == 0 or from.axis.normalized().innerProd(to.axis.normalized()) > 1 - 1e-6) {
+                    return .{ .rotate = .{ .axis = if (to.angle == 0) from.axis else to.axis, .angle = lerp(f32, from.angle, to.angle, t) } };
+                }
+                // A quaternion's turn is half its angle long.
+                const turn = quaternionOf(from).slerp(quaternionOf(to), t).log();
+                return .{ .rotate = .{ .axis = turn, .angle = std.math.radiansToDegrees(2 * turn.mag()) } };
             },
-            .matrix => |from| return betweenMatrices(from, b.matrix, t),
-            inline else => |from, tag| @unionInit(TransformFunction, @tagName(tag), lerp(@TypeOf(from), from, @field(b, @tagName(tag)), t)),
-        };
-        return mixed.matrixIn(size);
+            .matrix => |from| return .{ .matrix = betweenMatrices(from, b.matrix, t) },
+            inline else => |from, tag| return @unionInit(TransformFunction, @tagName(tag), lerp(@TypeOf(from), from, @field(b, @tagName(tag)), t)),
+        }
+    }
+
+    fn quaternionOf(rotate: style.Rotate) motion.matrix.Quaternion {
+        return .exp(rotate.axis.normalized().scaled(std.math.degreesToRadians(rotate.angle) / 2));
     }
 };
 
@@ -85,21 +99,62 @@ pub fn matrixOf(list: []const TransformFunction, size: geometry.Size) Mat4 {
     return result;
 }
 
-/// The matrix `t` of the way from the list `from` to the list `to`. Their
+/// The way from one list to another for a reference box of `size`. Their
 /// functions move one by one, the shorter list padded with functions that
 /// move nothing, up to the first two of different kinds, and what is left of
 /// both from there as matrices (css-transforms-2
 /// §interpolation-of-transforms).
-pub noinline fn between(from: []const TransformFunction, to: []const TransformFunction, size: geometry.Size, t: f32) Mat4 {
-    var result: Mat4 = .identity;
-    for (0..@max(from.len, to.len)) |i| {
+pub const Between = struct {
+    from: []const TransformFunction,
+    to: []const TransformFunction,
+    size: geometry.Size,
+
+    /// The matrix `t` of the way.
+    pub noinline fn at(between: Between, t: f32) Mat4 {
+        var result: Mat4 = .identity;
+        var pairs: Pairs = .{ .between = between };
+        while (pairs.next()) |pair| result = result.times(pair[0].mix(pair[1], t).matrixIn(between.size));
+        return result;
+    }
+
+    /// The functions `t` of the way, in `buffer`, which holds as many as
+    /// the longer list.
+    pub fn functionsAt(between: Between, t: f32, buffer: []TransformFunction) []TransformFunction {
+        var pairs: Pairs = .{ .between = between };
+        var len: usize = 0;
+        while (pairs.next()) |pair| : (len += 1) buffer[len] = pair[0].mix(pair[1], t);
+        return buffer[0..len];
+    }
+
+    /// Whether every step of the way moves, which no matrix does that cannot
+    /// be decomposed.
+    pub fn isContinuous(between: Between) bool {
+        var pairs: Pairs = .{ .between = between };
+        while (pairs.next()) |pair| {
+            if (pair[0] == .matrix and motion.matrix.Between.init(pair[0].matrix, pair[1].matrix) == null) return false;
+        }
+        return true;
+    }
+};
+
+/// Iterates over the pairs of functions that move together.
+const Pairs = struct {
+    between: Between,
+    index: usize = 0,
+
+    fn next(pairs: *Pairs) ?[2]TransformFunction {
+        const from = pairs.between.from;
+        const to = pairs.between.to;
+        const i = pairs.index;
+        if (i >= @max(from.len, to.len)) return null;
+        pairs.index += 1;
         const a = if (i < from.len) from[i] else to[i].still();
         const b = if (i < to.len) to[i] else from[i].still();
-        if (std.meta.activeTag(a) != std.meta.activeTag(b)) return result.times(betweenMatrices(matrixOf(from[i..], size), matrixOf(to[i..], size), t));
-        result = result.times(a.between(b, size, t));
+        if (std.meta.activeTag(a) == std.meta.activeTag(b)) return .{ a, b };
+        pairs.index = std.math.maxInt(usize);
+        return .{ .{ .matrix = matrixOf(from[i..], pairs.between.size) }, .{ .matrix = matrixOf(to[i..], pairs.between.size) } };
     }
-    return result;
-}
+};
 
 /// The matrix `t` of the way between two, or the nearer one when one of them
 /// cannot be decomposed.
@@ -122,20 +177,20 @@ test "lists of the same functions move one by one, along the arc of an orbit (cs
     const size: geometry.Size = .{ .w = 100, .h = 50 };
     const from = [_]TransformFunction{ .{ .rotate = .{} }, .{ .translate = .{ .x = .share(1) } }, .{ .skew_x = .{} } };
     const to = [_]TransformFunction{ .{ .rotate = .{ .angle = 360 } }, .{ .translate = .{ .x = .share(1) } }, .{ .skew_x = .{ .along_x = 90 } } };
-    try expectMatrix(matrixOf(&.{ .{ .rotate = .{ .angle = 90 } }, .{ .translate = .{ .x = .pixels(100) } }, .{ .skew_x = .{ .along_x = 22.5 } } }, size), between(&from, &to, size, 0.25));
-    try expectMatrix(matrixOf(&from, size), between(&from, &to, size, 0));
+    try expectMatrix(matrixOf(&.{ .{ .rotate = .{ .angle = 90 } }, .{ .translate = .{ .x = .pixels(100) } }, .{ .skew_x = .{ .along_x = 22.5 } } }, size), (Between{ .from = &from, .to = &to, .size = size }).at(0.25));
+    try expectMatrix(matrixOf(&from, size), (Between{ .from = &from, .to = &to, .size = size }).at(0));
 }
 
 test "a shorter list is padded, and past the first two functions of different kinds the rest moves as matrices" {
     const size: geometry.Size = .{ .w = 100, .h = 50 };
     const whole = [_]TransformFunction{ .{ .perspective = 1.0 / 400.0 }, .{ .rotate = .{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 80 } }, .{ .scale = .{ .x = 3, .y = 1, .z = 1 } } };
     const half = [_]TransformFunction{ .{ .perspective = 1.0 / 800.0 }, .{ .rotate = .{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 40 } }, .{ .scale = .{ .x = 2, .y = 1, .z = 1 } } };
-    try expectMatrix(matrixOf(&half, size), between(&whole, &.{}, size, 0.5));
-    try expectMatrix(matrixOf(&half, size), between(&.{}, &whole, size, 0.5));
+    try expectMatrix(matrixOf(&half, size), (Between{ .from = &whole, .to = &.{}, .size = size }).at(0.5));
+    try expectMatrix(matrixOf(&half, size), (Between{ .from = &.{}, .to = &whole, .size = size }).at(0.5));
     // The turns pair, and a scale moves to a translation as matrices do.
     const from = [_]TransformFunction{ .{ .rotate = .{} }, .{ .scale = .{ .x = 3, .y = 3, .z = 1 } } };
     const to = [_]TransformFunction{ .{ .rotate = .{ .angle = 360 } }, .{ .translate = .{ .x = .pixels(40) } } };
-    try expectMatrix(matrixOf(&.{ .{ .rotate = .{ .angle = 180 } }, .{ .translate = .{ .x = .pixels(20) } }, .{ .scale = .{ .x = 2, .y = 2, .z = 1 } } }, size), between(&from, &to, size, 0.5));
+    try expectMatrix(matrixOf(&.{ .{ .rotate = .{ .angle = 180 } }, .{ .translate = .{ .x = .pixels(20) } }, .{ .scale = .{ .x = 2, .y = 2, .z = 1 } } }, size), (Between{ .from = &from, .to = &to, .size = size }).at(0.5));
 }
 
 test "turns about two axes move as one turn, and a matrix that cannot be decomposed jumps half way" {
@@ -144,9 +199,9 @@ test "turns about two axes move as one turn, and a matrix that cannot be decompo
     const about_y: TransformFunction = .{ .rotate = .{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 90 } };
     // Between the two quaternions, the turn about the axis half way.
     const turned = (style.Rotate{ .axis = .{ .x = 1, .y = 1, .z = 0 }, .angle = 70.528779 }).matrix();
-    try expectMatrix(turned, between(&.{about_x}, &.{about_y}, size, 0.5));
+    try expectMatrix(turned, (Between{ .from = &.{about_x}, .to = &.{about_y}, .size = size }).at(0.5));
     const flat: TransformFunction = .{ .matrix = .scaling(.{ .x = 0, .y = 1, .z = 1 }) };
     const still: TransformFunction = .{ .matrix = .identity };
-    try expectMatrix(.identity, between(&.{still}, &.{flat}, size, 0.4));
-    try expectMatrix(flat.matrix, between(&.{still}, &.{flat}, size, 0.6));
+    try expectMatrix(.identity, (Between{ .from = &.{still}, .to = &.{flat}, .size = size }).at(0.4));
+    try expectMatrix(flat.matrix, (Between{ .from = &.{still}, .to = &.{flat}, .size = size }).at(0.6));
 }

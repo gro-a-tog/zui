@@ -173,8 +173,8 @@ pub const Item = union(enum) {
     direction: motion.css.Direction,
     fill: motion.css.Fill,
     play_state: style.Animation.PlayState,
-    /// The functions of a `transform`, or null for a value no
-    /// `style.TransformList` holds, such as `matrix()`.
+    /// The functions of a `transform`, or null for a value that needs the
+    /// element, such as one in `em`.
     transform: ?*const style.TransformList,
     composition: style.Animation.Composition,
     sizes: style.InterpolateSize,
@@ -232,7 +232,7 @@ pub const StartingRead = struct {
     important: bool,
     /// What it sets, as a keyframe holds it.
     values: style.Keyframe,
-    /// The functions of the `transform` it sets, when a list holds them.
+    /// The functions of the `transform` it sets.
     transform: ?*const style.TransformList = null,
 };
 
@@ -256,8 +256,8 @@ pub const Built = struct {
     transition: ?*const style.Transition = null,
     animation: ?*const style.Animation = null,
     /// The functions of the element's `transform` as declared, when its
-    /// transition moves the transform and the winning value is a list
-    /// `style.TransformList` holds.
+    /// transition moves the transform and the winning value needs nothing
+    /// of the element.
     transform: ?*const style.TransformList = null,
     /// What `@starting-style` gives the element, when it has a transition.
     starting: ?*const animation.Starting = null,
@@ -959,10 +959,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         switch (@as(style.Animatable, @fromBackingInt(@intCast(at)))) {
             inline else => |property| @field(kept.values, @tagName(property)) = @field(read.values, @tagName(property)),
         }
-        if (at == @backingInt(style.Animatable.transform)) {
-            kept.transform = read.transform;
-            kept.values.functions = read.values.functions;
-        }
+        if (at == @backingInt(style.Animatable.transform)) kept.transform = read.transform;
     };
     built.starting = starting;
     if (winners[@backingInt(Longhand.interpolate_size)] != none) built.sizes = motions.listOf(winners, .interpolate_size, &.{.{ .sizes = .numeric_only }})[0].sizes;
@@ -1830,7 +1827,7 @@ const Builder = struct {
             var functions: std.ArrayList(style.TransformFunction) = .empty;
             defer functions.deinit(b.gpa);
             if (!try readFunctions(b.gpa, &cursor, &functions)) return;
-            frame.transform = if (transformListOf(functions.items)) |list| list.functions else .identity;
+            frame.transform = if (Sum.of(functions.items)) |sum| sum.transforms else .identity;
             frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
             return;
         }
@@ -2035,12 +2032,11 @@ const Builder = struct {
             var frame: style.Keyframe = .{ .offset = 0 };
             try b.readKeyframeValue(&frame, @intCast(frames.items.len), declaration, text, targets);
             var list: ?*const style.TransformList = null;
-            if (frame.functions) |functions| if (transformListOf(functions)) |read| {
+            if (frame.functions) |functions| {
                 const kept = try b.arena.allocator().create(style.TransformList);
-                kept.* = read;
+                kept.* = .{ .functions = functions };
                 list = kept;
-                frame.functions = null;
-            };
+            }
             try frames.append(b.gpa, frame);
             try b.startings.append(b.gpa, .{ .declaration = @intCast(d), .important = declaration.important, .values = frame, .transform = list });
         }
@@ -2259,9 +2255,8 @@ const Builder = struct {
 
     /// Reads a declaration of `transform` as its list of functions, in a
     /// sheet that declares a transition and when the cascade applies it.
-    /// A value the cascade applies that no `style.TransformList` holds,
-    /// such as `matrix()`, still wins over the declarations below it, with no
-    /// list.
+    /// A value the cascade applies that does not read so, such as one in
+    /// `em`, still wins over the declarations below it, with no list.
     /// Returns whether it is read.
     fn readTransform(b: *Builder, d: u32, read: *Read) Allocator.Error!bool {
         if (!b.reads_transforms or b.isSkipped(d)) return false;
@@ -2270,11 +2265,11 @@ const Builder = struct {
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
         var functions: std.ArrayList(style.TransformFunction) = .empty;
         defer functions.deinit(b.gpa);
-        if (try readFunctions(b.gpa, &cursor, &functions)) if (transformListOf(functions.items)) |found| {
+        if (try readFunctions(b.gpa, &cursor, &functions)) {
             const kept = try b.arena.allocator().create(style.TransformList);
-            kept.* = found;
+            kept.* = .{ .functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items) };
             list = kept;
-        };
+        }
         const start: u32 = @intCast(b.items.items.len);
         try b.items.append(b.gpa, .{ .transform = list });
         read.sets.insert(.transform);
@@ -2423,55 +2418,72 @@ fn merge(earlier: *style.Keyframe, later: style.Keyframe) void {
 /// `Transforms` and no two differ in the kind of a function, since the
 /// numbers of `Transforms` then move as the lists do.
 fn forgetFunctions(frames: []style.Keyframe) void {
-    var longest: style.TransformList = .none;
+    var longest: Sum = .{};
     for (frames) |*frame| {
-        const list = transformListOf(frame.functions orelse continue) orelse return;
-        if (!longest.isPaired(&list)) return;
-        if (list.len > longest.len) longest = list;
+        const sum = Sum.of(frame.functions orelse continue) orelse return;
+        const len = @min(sum.len, longest.len);
+        if (!std.mem.eql(Sum.Kind, sum.kinds[0..len], longest.kinds[0..len])) return;
+        if (sum.len > longest.len) longest = sum;
     }
     for (frames) |*frame| frame.functions = null;
 }
 
-/// `functions` as a `style.TransformList` holds them: translations, then a
-/// rotation about each of x, y and z, then a scale. Null for a list that does
-/// not fit.
-fn transformListOf(functions: []const style.TransformFunction) ?style.TransformList {
-    var list: style.TransformList = .none;
-    const sum = &list.functions;
-    for (functions) |function| {
-        const kind: style.TransformList.Kind = switch (function) {
-            .translate => |by| translate: {
-                sum.translate = sum.translate.plus(.{ .x = by.x.px, .y = by.y.px, .z = by.z });
-                sum.translate_fraction.x += by.x.percent;
-                sum.translate_fraction.y += by.y.percent;
-                break :translate .translate;
+/// A list of functions as `style.Transforms` holds one: translations, then a
+/// turn about each of x, y and z, then a scale.
+const Sum = struct {
+    transforms: style.Transforms = .identity,
+    kinds: [8]Kind = undefined,
+    len: u8 = 0,
+
+    /// In the order `style.Transforms` applies them.
+    const Kind = enum(u8) { translate, rotate_x, rotate_y, rotate_z, scale };
+
+    /// Null for a list that does not fit.
+    fn of(functions: []const style.TransformFunction) ?Sum {
+        var sum: Sum = .{};
+        if (functions.len > sum.kinds.len) return null;
+        for (functions) |function| {
+            const kind = sum.add(function) orelse return null;
+            if (sum.len != 0) switch (std.math.order(@backingInt(sum.kinds[sum.len - 1]), @backingInt(kind))) {
+                .lt => {},
+                .eq => if (kind != .translate) return null,
+                .gt => return null,
+            };
+            sum.kinds[sum.len] = kind;
+            sum.len += 1;
+        }
+        return sum;
+    }
+
+    /// Takes in `function`, and returns its kind.
+    fn add(sum: *Sum, function: style.TransformFunction) ?Kind {
+        const transforms = &sum.transforms;
+        switch (function) {
+            .translate => |by| {
+                transforms.translate = transforms.translate.plus(.{ .x = by.x.px, .y = by.y.px, .z = by.z });
+                transforms.translate_fraction.x += by.x.percent;
+                transforms.translate_fraction.y += by.y.percent;
+                return .translate;
             },
-            .rotate => |turn| rotate: {
-                inline for (.{ "x", "y", "z" }, .{ .rotate_x, .rotate_y, .rotate_z }) |axis, kind| {
+            .rotate => |turn| {
+                inline for (.{ "x", "y", "z" }, [_]Kind{ .rotate_x, .rotate_y, .rotate_z }) |axis, kind| {
                     var unit: space.Vec3 = .zero;
                     @field(unit, axis) = 1;
                     if (std.meta.eql(turn.axis, unit)) {
-                        @field(sum.rotate, axis) = turn.angle;
-                        break :rotate kind;
+                        @field(transforms.rotate, axis) = turn.angle;
+                        return kind;
                     }
                 }
                 return null;
             },
-            .scale => |by| scale: {
-                sum.scale = .{ .x = by.x, .y = by.y, .z = by.z };
-                break :scale .scale;
+            .scale => |by| {
+                transforms.scale = .{ .x = by.x, .y = by.y, .z = by.z };
+                return .scale;
             },
             .skew, .skew_x, .skew_y, .perspective, .matrix => return null,
-        };
-        if (list.len != 0) switch (std.math.order(@backingInt(list.kinds[list.len - 1]), @backingInt(kind))) {
-            .lt => {},
-            .eq => if (kind != .translate) return null,
-            .gt => return null,
-        };
-        if (!list.append(kind)) return null;
+        }
     }
-    return list;
-}
+};
 
 /// Reads the functions of a transform into `functions`, in order, none for
 /// `none`. Returns whether the value is one.
@@ -3055,7 +3067,7 @@ test "a transform is read as its functions only in a sheet that declares a trans
     defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: transform 1s; transform: translateX(5px) rotate(360deg); }
-        \\.a.b { transform: matrix(1, 0, 0, 1, 0, 0); }
+        \\.a.b { transform: translateX(1em); }
         \\.c { transition: opacity 1s; transform: rotate(90deg); }
     , &rules, &points);
     defer rules.deinit(testing.allocator);
@@ -3064,10 +3076,8 @@ test "a transform is read as its functions only in a sheet that declares a trans
     for (rules.index.entries, 0..) |entry, i| of_rule[entry.rule] = @intCast(i);
     const a = try motions.resolve(testing.allocator, &rules, of_rule[0..1], null);
     const list = a.transform.?;
-    try testing.expectEqualSlices(style.TransformList.Kind, &.{ .translate, .rotate_z }, list.kindsOf());
-    try testing.expectEqual(@as(f32, 5), list.functions.translate.x);
-    try testing.expectEqual(@as(f32, 360), list.functions.rotate.z);
-    // `matrix()` wins over the rule below it, and gives no list.
+    try testing.expectEqualDeep(&[_]style.TransformFunction{ .{ .translate = .{ .x = .pixels(5) } }, .{ .rotate = .{ .angle = 360 } } }, list.functions);
+    // A length in `em` wins over the rule below it, and gives no list.
     try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[0..2], null)).transform);
     // A transition that does not move the transform hands no list.
     try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[2..3], null)).transform);
@@ -3098,7 +3108,7 @@ test "@starting-style gives a value where its declaration wins the cascade among
     // with its functions.
     const b = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4] }, null)).starting.?;
     try testing.expectEqual(@as(f32, 0.25), b.values.opacity.?);
-    try testing.expectEqualSlices(style.TransformList.Kind, &.{.rotate_z}, b.transform.?.kindsOf());
+    try testing.expectEqualDeep(&[_]style.TransformFunction{.{ .rotate = .{ .angle = 90 } }}, b.transform.?.functions);
     // A later rule outside `@starting-style` wins over `.b`'s.
     const c = try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4], of_rule[5] }, null);
     try testing.expectEqual(null, c.starting.?.values.opacity);
