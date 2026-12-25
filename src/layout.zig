@@ -570,7 +570,9 @@ fn runAs(
         pass.scale *= css_columns.detail;
         whole.scale = pass.scale;
     };
-    try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, nodes.len });
+    // The length is read again. Held through the pass before, it took a
+    // register that LLVM loaded for every element.
+    try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, tape.nodes.len });
     if (flexible and has_share) {
         @branchHint(.unlikely);
         try pass.whole.alignTexts();
