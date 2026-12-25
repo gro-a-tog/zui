@@ -125,6 +125,47 @@ test "an outline that names no color takes the element's own (css-ui-4 §outline
     try testing.expectEqual(Color.rgb(0x0000ff), decorOf(&window, .named("blue")).?.effect.outline.?.color);
 }
 
+test "a side that names no color resets the one of a weaker border-color (css-backgrounds-3 §border-shorthands)" {
+    const names = [_][]const u8{ "px", "em", "start", "initial", "whole", "back" };
+    const root = comptime boxes(&names);
+    var window = try open(&root,
+        \\.px, .em, .start, .initial, .whole, .back { color: green; border: 2px solid red }
+        \\.px { border-top: solid 10px }
+        \\.em { border-top: solid 1em }
+        \\.start { border-block-start: solid 1em }
+        \\.initial { border-top-color: initial }
+        \\.whole { border: solid 4px }
+        \\.back { border-top: solid 10px; border-color: blue }
+    );
+    defer window.deinit();
+    const green: Color = .rgb(0x008000);
+    const red: Color = .rgb(0xff0000);
+    inline for (names[0..4]) |name| {
+        const colors = decorOf(&window, .named(name)).?.effect.border_colors.?;
+        try testing.expectEqual(style.BorderColors{ .top = green, .right = red, .bottom = red, .left = red }, colors);
+    }
+    // One color for all sides needs no colors of the sides.
+    try testing.expectEqual(green, computed(&window, .named("whole")).border_color);
+    try testing.expectEqual(null, decorOf(&window, .named("whole")));
+    try testing.expectEqual(Color.rgb(0x0000ff), computed(&window, .named("back")).border_color);
+    try testing.expectEqual(null, decorOf(&window, .named("back")));
+}
+
+test "a border color that the body attaches is every side's, over a side the sheet colors" {
+    const attached = comptime fields: {
+        var fields: style.Box.Attached = .empty;
+        fields.set(style.Box.attachedBit("border.color").?);
+        break :fields fields;
+    };
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("box"), .classes = classes(&.{"box"}), .border = .{ .color = .rgb(0x0000ff) }, .attached = attached } },
+    } };
+    var window = try open(&root, ".box { border: 2px solid; border-top: 3px solid; border-left-color: red }");
+    defer window.deinit();
+    try testing.expectEqual(Color.rgb(0x0000ff), computed(&window, .named("box")).border_color);
+    try testing.expectEqual(null, decorOf(&window, .named("box")));
+}
+
 test "a border that inherits currentcolor takes the element's own color (css-color-4 §resolving-other-colors)" {
     const inner: Element = .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) } };
     const other: Element = .{ .box = .{ .id = .named("other"), .classes = classes(&.{"inner"}) } };

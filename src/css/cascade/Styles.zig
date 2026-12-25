@@ -4837,8 +4837,12 @@ pub fn valueAt(rules: *const Rules, value: u32, parent: *Parent) ?Style.Value {
 
 /// The initial value of `property`, with `currentcolor` as `color`.
 fn initialOf(property: Style.Property, color: Color) Style.Value {
-    if (property == .border_color) return .{ .color = color };
-    return Style.initial.get(property);
+    return switch (property) {
+        .border_color => .{ .color = color },
+        // A side's color that is null is the whole border's.
+        .border_top_color, .border_right_color, .border_bottom_color, .border_left_color => .{ .side_color = color },
+        else => Style.initial.get(property),
+    };
 }
 
 /// The declaration of the largest rank for each property.

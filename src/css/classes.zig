@@ -2145,10 +2145,8 @@ const Builder = struct {
             const parts = values.border() orelse return false;
             box.border.widths = .all(parts.widthOr());
             const at = values.declaration;
-            if (parts.color) |color| {
-                box.border.color = color;
-                inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
-            }
+            if (parts.color) |color| box.border.color = color;
+            inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
             const named = parts.styleOr();
             inline for (.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |name| setLonghand(entry, name, named, at);
         } else if (eql(u8, property, "border-width")) {
@@ -2169,7 +2167,9 @@ const Builder = struct {
             box.border.widths = widths;
         } else if (std.mem.startsWith(u8, property, "border-") and sideOf(property["border-".len..]) != null) {
             // A side's shorthand gives what it leaves out what `border`
-            // gives it, and the border's own color.
+            // gives it. A color it leaves out is the border's own here, and
+            // the cascade, which finds the longhand missing, makes it the
+            // initial `currentcolor`.
             const side = sideOf(property["border-".len..]).?;
             const parts = values.border() orelse return false;
             var widths = box.border.widths orelse geometry.Edges{};
@@ -2180,7 +2180,8 @@ const Builder = struct {
             switch (side) {
                 inline else => |tag| {
                     setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_style"), named, at);
-                    setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_color"), @as(?Color, parts.color), at);
+                    const color = "border_" ++ @tagName(tag) ++ "_color";
+                    if (parts.color != null or @field(entry.longhands, color) != null) setLonghand(entry, @field(Longhands.Name, color), @as(?Color, parts.color), at);
                 },
             }
         } else if (eql(u8, property, "text-align") or eql(u8, property, "text-align-all")) {
