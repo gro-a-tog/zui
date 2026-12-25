@@ -711,13 +711,22 @@ const Chat = struct {
         \\.framed { border: 2px solid #3e63dd; transition: all 300ms linear }
         \\.framed:hover { border-color: #ffffff; border-radius: 7px }
         \\.deep { transform: perspective(90px) translateZ(0); transition: background-color 300ms linear, transform 300ms linear }
-        \\.list { width: 120px; flex-grow: 1; padding: 2px; border: 1px solid #303030 }
-        \\.message { flex-direction: row; height: 18px; background-color: #202830; transition: background-color 250ms linear }
+        \\.list { width: 120px; height: 84px; padding: 2px; border: 1px solid #303030 }
+        \\.message { flex-direction: row; width: 100%; height: 30px; background-color: #202830; transition: background-color 250ms linear }
         \\.message:hover { background-color: #405060 }
         \\.bar { width: 30px; height: 10px; background-color: #806040; opacity: 0; transition: opacity 300ms linear }
         \\.dot { width: 6px; height: 6px; background-color: #ffffff }
         \\.message:hover .bar { opacity: 1 }
     ;
+
+    /// The message the pointer is over, or null, as its place among those the
+    /// list holds, in the order that they came in.
+    fn hovered(core: *const Core) ?usize {
+        const messages = core.views.items(.children)[Core.root].items;
+        return for (core.pointer.hovered.items) |over| {
+            if (std.mem.findScalar(u32, messages, core.by_key.get(over.ref.view) orelse continue)) |place| break place;
+        } else null;
+    }
 };
 
 /// Draws the frame of `window` that waits, if any, with `partial` from its
@@ -752,6 +761,7 @@ test "hovers that fade draw from their damage what a whole frame draws, while me
         const random = prng.random();
         var time: i96 = 0;
         var fades: usize = 0;
+        var scrolled: usize = 0;
         for (0..300) |step| {
             errdefer std.debug.print("step {d} at {d} ms, scale {d}\n", .{ step, time, scale });
             const height: f32 = if (random.boolean()) 20 else 110;
@@ -770,17 +780,62 @@ test "hovers that fade draw from their damage what a whole frame draws, while me
             try window.runTimers(.fromNanoseconds(time * std.time.ns_per_ms));
             try window.runFrameTimers();
             fades += @intFromBool(core.scene.animations.active.items.len != 0);
+            scrolled += @intFromBool(core.views.items(.tape)[Core.root].clips.items[0].offset.y != 0);
             try expectSamePicture(&window, &partial, &whole);
             if (step % 8 != 0) continue;
             // Paint writes the records again as the fades left them.
             const kept = try testing.allocator.dupe(u8, whole.pixels());
             defer testing.allocator.free(kept);
+            const over = Chat.hovered(core);
             for (0..core.views.len) |row| {
                 if (core.views.items(.tape)[row].nodes.len != 0) try animation.repaint(core, @intCast(row));
             }
             try expectSamePicture(&window, &partial, &whole);
             try testing.expectEqualSlices(u8, kept, whole.pixels());
+            try testing.expectEqual(over, Chat.hovered(core));
         }
-        try testing.expect(fades > 60);
+        try testing.expect(fades > 60 and scrolled > 60);
     }
+}
+
+test "a pointer at rest comes to the message that a new one or a scroll moves under it while a color fades" {
+    var ids: [4]u8 = .{ 0, 1, 2, 3 };
+    var shown: usize = 3;
+    const sheet = Chat.sheet ++ "\n.bar { opacity: 1; transition: none }";
+    var window: TestWindow = try .init(testing.allocator, testing.io, Chat, .{ .messages = &ids, .shown = &shown }, .{ .sheet = sheet, .size = .{ .w = 120, .h = 110 } });
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    const rest: geometry.Point = .{ .x = 100, .y = 74 };
+    try window.dispatch(.{ .pointer_move = rest });
+    try stepTo(&window, 0);
+    try stepTo(&window, 50);
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, core.stats);
+    const first = core.pointer.hovered.items[0].ref.view;
+    try testing.expectEqual(1, Chat.hovered(core));
+    // Each message is 30 high, so the one above comes to its place.
+
+    ids = .{ 3, 0, 1, 2 };
+    shown = 4;
+    window.invalidate();
+    try stepTo(&window, 100);
+    const second = core.pointer.hovered.items[0].ref.view;
+    try testing.expect(second != first);
+    try testing.expectEqual(0, Chat.hovered(core));
+    try stepTo(&window, 150);
+    try testing.expectEqual(0, core.stats.segments_painted);
+
+    try window.dispatch(.{ .scroll = .{ .position = rest, .delta = .{ .y = 30 } } });
+    try stepTo(&window, 200);
+    try testing.expectEqual(1, Chat.hovered(core));
+    try testing.expectEqual(first, core.pointer.hovered.items[0].ref.view);
+    // It turns around, and the one it left goes back.
+    const colors = struct {
+        fn of(at: *const Core, view: Tape.Key) Color {
+            return at.views.items(.tape)[at.by_key.get(view).?].nodes.items(.paint)[0].background;
+        }
+    };
+    try stepTo(&window, 1000);
+    try testing.expectEqual(Color.rgb(0x405060), colors.of(core, first));
+    try testing.expectEqual(Color.rgb(0x202830), colors.of(core, second));
 }
