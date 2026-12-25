@@ -269,8 +269,11 @@ pub fn sample(iterations: Iterations, elapsed: Duration) ?f32 {
     return directed;
 }
 
+/// `duration` in seconds. The processor converts 64 bits by itself, and a
+/// function of compiler_rt the 96 that only a time of over 292 years needs.
 fn secondsOf(duration: Duration) f64 {
-    return @as(f64, @floatFromInt(duration.nanoseconds)) / std.time.ns_per_s;
+    const nanoseconds: f64 = if (std.math.cast(i64, duration.nanoseconds)) |short| @floatFromInt(short) else @floatFromInt(duration.nanoseconds);
+    return nanoseconds / std.time.ns_per_s;
 }
 
 /// A keyframe as `between` reads it: where it stands in an iteration, and
@@ -443,6 +446,13 @@ test "an animation applies nothing outside the time it runs unless it fills" {
     try testing.expectEqual(Phase.before, both.phaseOf(.fromMilliseconds(999)));
     try testing.expectEqual(Phase.active, both.phaseOf(.fromMilliseconds(1000)));
     try testing.expectEqual(Phase.after, both.phaseOf(.fromMilliseconds(2000)));
+}
+
+test "a time counts its seconds also where its nanoseconds need more than 64 bits" {
+    try testing.expectEqual(1.5, secondsOf(.fromMilliseconds(1500)));
+    try testing.expectEqual(-1.5, secondsOf(.fromMilliseconds(-1500)));
+    try testing.expectEqual(1e10, secondsOf(.fromSeconds(10_000_000_000)));
+    try testing.expectEqual(-1e10, secondsOf(.fromSeconds(-10_000_000_000)));
 }
 
 test "an animation that fills holds its last keyframe once it ends, whatever its duration and count" {
