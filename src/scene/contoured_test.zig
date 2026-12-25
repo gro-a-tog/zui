@@ -143,6 +143,27 @@ test "the background of a row is cut to the contour of each cell (css-background
     try expectViewPixels(Row, ".child { border-radius: 10px; corner-shape: notch } .box { background: blue }", &.{ .{ 9, 9, white }, .{ 11, 11, blue }, .{ 30, 9, white }, .{ 20, 1, blue } });
 }
 
+test "a path whose numbers are as large and as small as they come clips and offsets, and stops nothing" {
+    // One of these overflows once it is placed, so that only its running to
+    // the end counts.
+    for ([_][]const u8{
+        "M-3e38 -3e38 H3e38 V3e38 H-3e38 z",
+        "M1e-40 1e-40 L1e-40 1e-45 L-1e-40 0 z",
+        "M3e38 0 C-3e38 3e38 3e38 -3e38 0 0 A3e38 1e-40 7 1 1 3e38 3e38 Q3e38 3e38 -3e38 0",
+        "M0 0 A1e-40 1e-40 0 0 1 40 40 A3e38 3e38 0 1 0 0 40 z",
+    }) |data| {
+        for ([_][]const u8{ "clip-path", "offset-path", "border-shape" }) |property| {
+            var buffer: [256]u8 = undefined;
+            const sheet = try std.mem.print(&buffer, ".box {{ background: blue; {s}: path('{s}'); offset-distance: 50% }}", .{ property, data });
+            var window = try open(testing.allocator, sheet);
+            defer window.deinit();
+            try window.dispatch(.{ .pointer_move = .{ .x = 25, .y = 25 } });
+            try window.frame();
+        }
+    }
+    try expectPixels(".box { background: blue; clip-path: path('M-1e6 -1e6 H1e6 V20 H-1e6 z') }", &.{ .{ 1, 1, blue }, .{ 39, 18, blue }, .{ 20, 22, white } });
+}
+
 test "a look recolors the background of a row under a cell with a contour" {
     var window = try openView(Row, testing.allocator, ".child { border-radius: 10px; corner-shape: notch } .box { background: blue } .box:hover { background: red }");
     defer window.deinit();

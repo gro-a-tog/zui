@@ -161,7 +161,14 @@ test read {
         .{ .quad = .{ pixels(11, 7), pixels(12, 8) } },
         .{ .arc = .{ .to = pixels(20, 8), .radii = .{ .x = .pixels(4), .y = .pixels(5) }, .degrees = 30, .is_clockwise = true } },
     }, "M0 0C1 1 2 3 4 4S5 5 8 8Q9 9 10 8T12 8a4 5 30 0 1 8 0");
-    for ([_][]const u8{ "", "  ", "10 20", "L1 1", "M1", "M1 2 L3", "M0 0 A1 1 0 2 0 3 3", "M0 0 X" }) |bad| {
+    // A flag of an arc is one character, and a number needs nothing before
+    // it but the end of the last (SVG 2 §9.3.9).
+    try expectCommands(&.{
+        .{ .move = pixels(1e-40, 0) },
+        .{ .arc = .{ .to = pixels(8, 0.5), .radii = .{ .x = .pixels(4), .y = .pixels(5) }, .degrees = 30, .is_clockwise = true } },
+        .{ .line = pixels(10, -3) },
+    }, "M1e-40 0A4 5 30 018.0.5L1e+1-3");
+    for ([_][]const u8{ "", "  ", "10 20", "L1 1", "M1", "M1 2 L3", "M0 0 A1 1 0 2 0 3 3", "M0 0 X", "M1e40 0" }) |bad| {
         var arena: std.heap.ArenaAllocator = .init(testing.allocator);
         defer arena.deinit();
         try testing.expectEqual(null, try read(arena.allocator(), bad));
