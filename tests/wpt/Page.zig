@@ -11,6 +11,7 @@ const zui = @import("zui");
 const encoding = @import("encoding.zig");
 const eqlKeyword = zui.css.tokenizer.eqlKeyword;
 const Document = @import("Document.zig");
+const Calls = @import("calls.zig").Calls;
 const table_hints = @import("hints.zig");
 const Fuzzy = @import("fuzzy.zig").Fuzzy;
 const rewrite = @import("rewrite.zig").rewrite;
@@ -21,6 +22,9 @@ arena: *std.heap.ArenaAllocator,
 /// The page's path from the root of the checkout.
 path: []const u8,
 document: Document,
+/// The selectors by which a test of positions picks the elements it compares,
+/// or null for any other page.
+selectors: ?[]const []const u8,
 references: []const Reference,
 /// What each `<meta name="fuzzy">` allows, its reference resolved to a path
 /// from the root.
@@ -54,7 +58,8 @@ pub const Reference = struct {
 /// Why zui does not run a test. The report counts each reason apart, and
 /// none of them counts as a pass or a failure.
 pub const Reason = enum {
-    /// The page runs a script, or waits for one with `reftest-wait`.
+    /// The page runs a script, or waits for one with `reftest-wait`, and in a
+    /// test of positions, the script asks for more than comparisons.
     script,
     /// The test is about paged media, which a window does not show.
     paged,
@@ -66,6 +71,9 @@ pub const Reason = enum {
     resource,
     /// The page is XML that the reader refuses.
     malformed,
+    /// A test of positions compares a number that zui's layout does not give,
+    /// or holds one that it never compares.
+    unmeasured,
 };
 
 pub const Blocker = struct {
@@ -125,6 +133,7 @@ pub fn init(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, document: Do
         .arena = arena,
         .path = loader.path,
         .document = read,
+        .selectors = loader.selectors,
         .references = loader.references.items,
         .fuzzy = loader.fuzzy.items,
         .blocker = loader.blocker,
@@ -151,6 +160,7 @@ const Loader = struct {
     root: Io.Dir,
     path: []const u8,
     document: *const Document,
+    selectors: ?[]const []const u8 = null,
     references: std.ArrayList(Reference) = .empty,
     fuzzy: std.ArrayList(Fuzzy) = .empty,
     blocker: ?Blocker = null,
@@ -176,6 +186,11 @@ const Loader = struct {
         if (document.attribute(0, "class")) |classes| {
             var it = std.mem.tokenizeAny(u8, classes, " \t\n\r\x0c");
             while (it.next()) |class| if (std.mem.eql(u8, class, "reftest-wait")) loader.block(.script, "reftest-wait");
+        }
+        if (Calls.isTest(document)) {
+            const calls: Calls = try .of(loader.arena, document);
+            loader.selectors = calls.selectors;
+            if (calls.unread) |what| loader.block(.script, what);
         }
         var style_rules: std.ArrayList(u8) = .empty;
         var hints: std.ArrayList(u8) = .empty;
@@ -359,7 +374,7 @@ const Loader = struct {
         const name = document.name(node);
         const dir = std.Io.Dir.path.dirnamePosix(loader.path) orelse "";
         if (blocking_elements.get(name)) |what| return loader.block(.element, what);
-        if (std.mem.eql(u8, name, "script")) return loader.block(.script, "script");
+        if (std.mem.eql(u8, name, "script")) return if (loader.selectors == null) loader.block(.script, "script");
         if (std.mem.eql(u8, name, "meta")) {
             if (document.attribute(node, "http-equiv")) |pragma| if (std.ascii.eqlIgnoreCase(pragma, "content-language")) {
                 if (languageOf(document.attribute(node, "content") orelse "")) |language| loader.language = language;
