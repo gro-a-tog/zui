@@ -15331,7 +15331,6 @@ css/filter-effects/filter-function/filter-function-003.html
 css/filter-effects/filter-function/filter-function-004.html
 css/filter-effects/filter-function/filter-function-006.html
 css/filter-effects/filter-function/filter-function-007.html
-css/filter-effects/filter-function/filter-function-008.html
 css/filter-effects/filter-function/filter-function-conic-gradient.html
 css/filter-effects/filter-function/filter-function-linear-gradient.html
 css/filter-effects/filter-function/filter-function-radial-gradient.html
