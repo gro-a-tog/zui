@@ -908,25 +908,35 @@ test "a parent that stretches its children leaves a picture held to a share of i
     }
 }
 
-/// A root around a parent with one picture in it.
+/// A root around a parent with one picture in it, which the parent stacks,
+/// or puts in a line where it is a paragraph.
 const Frame = struct {
-    pub const Props = struct { source: *const ?image.Source, parent: *const style.Box, picture: *const style.Box };
+    pub const Props = struct { source: *const ?image.Source, parent: *const style.Box, picture: *const style.Box, is_in_line: bool = false };
 
     pub fn render(_: *Frame, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .align_cross = .start, .classes = &.{.named("r")} });
         defer ui.close(root);
-        const parent = ui.open(props.parent.*);
-        defer ui.close(parent);
-        if (props.source.*) |source| _ = ui.image(source, props.picture.*, .{});
+        const parent = if (props.is_in_line) ui.openParagraph(props.parent.*, .{}) else ui.open(props.parent.*);
+        defer if (props.is_in_line) ui.closeParagraph(parent) else ui.close(parent);
+        var picture = props.picture.*;
+        if (props.is_in_line) picture.display = .inline_block;
+        if (props.source.*) |source| _ = ui.image(source, picture, .{});
     }
 };
 
 /// The size at which a picture of 120 by 60 in a box of `picture` is drawn
 /// inside a box of `parent`, under `sheet`, in a window of 300 by 200.
 fn drawnSize(parent: style.Box, picture: style.Box, sheet: ?[:0]const u8) ![2]f32 {
+    return drawnSizeIn(.{ .source = undefined, .parent = &parent, .picture = &picture }, sheet);
+}
+
+/// `drawnSize` in the frame that `props` declares, whose source this gives.
+fn drawnSizeIn(props: Frame.Props, sheet: ?[:0]const u8) ![2]f32 {
     const gpa = testing.allocator;
     var source: ?image.Source = null;
-    var window: TestWindow = try .init(gpa, testing.io, Frame, .{ .source = &source, .parent = &parent, .picture = &picture }, .{ .size = .{ .w = 300, .h = 200 } });
+    var frame = props;
+    frame.source = &source;
+    var window: TestWindow = try .init(gpa, testing.io, Frame, frame, .{ .size = .{ .w = 300, .h = 200 } });
     defer window.deinit();
     if (sheet) |text| try window.setSheet(text, null);
     source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
@@ -974,6 +984,28 @@ test "a picture held to a share of its parent's height keeps its proportions (CS
         errdefer std.debug.print("parent {d}, picture {d}\n", .{ i, j });
         try testing.expectEqual(picture.size, try drawnSize(parent, picture.box, null));
     };
+}
+
+test "a picture in a line takes the width that its share of the height gives it (CSS 2.2 §10.3.2, §10.4)" {
+    const full: style.Length = .{ .percent = 1 };
+    const definite: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 } };
+    const pictures = [_]struct { box: style.Box, size: [2]f32 }{
+        .{ .box = .{ .height = .{ .percent = 1 } }, .size = .{ 80, 40 } },
+        .{ .box = .{ .height = .{ .percent = 0.5 } }, .size = .{ 40, 20 } },
+        .{ .box = .{ .max_height = full }, .size = .{ 80, 40 } },
+        .{ .box = .{ .height = .{ .percent = 0.5 }, .min_height = full }, .size = .{ 80, 40 } },
+        .{ .box = .{ .max_width = .{ .percent = 0.5 }, .max_height = full }, .size = .{ 50, 25 } },
+        .{ .box = .{ .height = .{ .percent = 1 }, .padding = .all(5) }, .size = .{ 60, 30 } },
+        .{ .box = .{ .height = .{ .percent = 0.5 }, .padding = .all(5), .box_sizing = .content_box }, .size = .{ 40, 20 } },
+        .{ .box = .{ .width = .{ .fixed = 30 }, .height = .{ .percent = 1 } }, .size = .{ 30, 40 } },
+    };
+    for (pictures, 0..) |picture, i| {
+        errdefer std.debug.print("picture {d}\n", .{i});
+        try testing.expectEqual(picture.size, try drawnSizeIn(.{ .source = undefined, .parent = &definite, .picture = &picture.box, .is_in_line = true }, null));
+    }
+    // The content gives this height, so a share of it is no height.
+    const share: style.Box = .{ .height = .{ .percent = 0.5 } };
+    try testing.expectEqual([2]f32{ 120, 60 }, try drawnSizeIn(.{ .source = undefined, .parent = &.{ .width = .{ .fixed = 200 } }, .picture = &share, .is_in_line = true }, null));
 }
 
 test "a share of a height that the content gives does not hold a picture (CSS 2.2 §10.7)" {

@@ -610,24 +610,23 @@ noinline fn runHeld(
         const flexbox = &columns.rare_layouts[picture.record];
         if (columns.layout[flexbox.node].height != .percent and flexbox.min_height != .percent and flexbox.max_height != .percent) continue;
         const basis = containerHeight(gridded, scratch, columns, parents, flexbox.node, space.height);
-        if (holdPicture(columns, flexbox, basis)) has_held = true;
+        if (holdPicture(&columns.layout[flexbox.node], flexbox, columns.lengthsOf(flexbox), basis)) has_held = true;
     }
     return if (has_held) runAs(true, gridded, corners, Error, tape, space, context, leafSize) else size;
 }
 
-/// Gives the picture of `flexbox` the width that goes with its height as
-/// shares of `basis`, the height of its containing block, make it, and
-/// those shares as lengths. Returns whether that width is another.
-fn holdPicture(columns: Columns, flexbox: *Tape.RareLayout, basis: f32) bool {
-    const layout = &columns.layout[flexbox.node];
-    const lengths = columns.lengthsOf(flexbox);
+/// Gives the picture of `layout` and `flexbox`, which `lengths` go with,
+/// the width that goes with its height as shares of `basis`, the height of
+/// its containing block, make it, and those shares as lengths. Returns
+/// whether that width is another.
+fn holdPicture(layout: *Tape.Layout, flexbox: *Tape.RareLayout, lengths: *const style.Lengths, basis: f32) bool {
     const padding = layout.padding;
     const sides = css_ratio.sidesOf(flexbox, lengths, padding);
     const across = boxExtra(flexbox, padding.left + padding.right);
     const down = boxExtra(flexbox, padding.top + padding.bottom);
     const natural = @max(layout.width.fixed + across - sides.across, 0) / flexbox.aspect_ratio + sides.down;
     const height = switch (layout.height) {
-        .percent => |fraction| columns.shareOf(.vertical, .height, flexbox, fraction, basis, down),
+        .percent => |fraction| sumOf(.vertical, .height, flexbox, lengths, fraction, basis, down),
         .fit, .grow, .fixed, .min_content, .max_content, .fit_content => natural,
     };
     const held = clampLimitsOf(.vertical, flexbox, lengths, down, basis, height);
@@ -6138,7 +6137,8 @@ fn definiteHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n
 }
 
 /// Gives the root of `part`, whose lengths `scratch` holds, the share of
-/// `height` that each percent height it declares is, as a length.
+/// `height` that each percent height it declares is, as a length, and a
+/// picture whose width is its natural one the width that goes with them.
 noinline fn holdPart(part: *Tape, scratch: *const Tape.LayoutScratch, height: f32) void {
     const layout = &part.nodes.items(.layout)[0];
     if (part.rare_layouts.items.len == 0 or part.rare_layouts.items[0].node != 0) {
@@ -6148,6 +6148,7 @@ noinline fn holdPart(part: *Tape, scratch: *const Tape.LayoutScratch, height: f3
     }
     const record = &part.rare_layouts.items[0];
     const lengths = if (record.lengths == Tape.RareLayout.none) &no_lengths else &scratch.lengths.items[record.lengths];
+    if (lengths.is_width_natural and layout.width == .fixed) _ = holdPicture(layout, record, lengths, height);
     const extra = boxExtra(record, layout.padding.top + layout.padding.bottom);
     if (layout.height == .percent) {
         const share = layout.height.percent * height + addedTo(.vertical, .height, record, lengths, height, extra);
