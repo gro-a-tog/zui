@@ -567,6 +567,47 @@ const Labels = struct {
     }
 };
 
+/// Twenty boxes of class `a`, one below another.
+const Twenty = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Twenty, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        for (0..20) |i| ui.close(ui.open(.{ .id = .index(i), .classes = examples.classes(&.{"a"}) }));
+    }
+};
+
+test "a text that a `var()` gives takes little room, and once it was longer the room it needs" {
+    const long = "a label of more than the sixty-four bytes that a text of its kind has at first";
+    for ([_]struct { sheet: []const u8, shown: []const u8, first: usize, next: usize }{
+        .{ .sheet = ".a { --x: \"ab\" } .a::before { content: var(--x) }", .shown = "ab", .first = 64, .next = 64 },
+        .{ .sheet = ".a { --t: \"ab\"; display: list-item; list-style-type: var(--t) }", .shown = "ab", .first = 64, .next = 64 },
+        .{ .sheet = ".a { --q: \"<<\" \">>\"; quotes: var(--q) } .a::before { content: open-quote \"b\" }", .shown = "<<b", .first = 5, .next = 5 },
+        .{ .sheet = ".a { --x: \"" ++ long ++ "\" } .a::before { content: var(--x) }", .shown = long, .first = 64 + 128, .next = long.len },
+        .{ .sheet = ".a { --q: \"" ++ long ++ "\" \">>\"; quotes: var(--q) } .a::before { content: open-quote }", .shown = long, .first = 4 + long.len, .next = long.len },
+    }) |case| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Twenty, .{}, .{ .sheet = case.sheet });
+        defer window.deinit();
+        const tape = &window.core.views.items(.tape)[0];
+        for (0..4) |render| {
+            window.invalidate();
+            try window.frame();
+            try testing.expectEqual(20 * if (render == 0) case.first else case.next, tape.bytes.items.len);
+            // The render before is kept beside it.
+            if (render == 3) try testing.expectEqual(20 * case.next, tape.last_bytes.items.len);
+            const nodes = tape.nodes.slice();
+            var count: usize = 0;
+            for (nodes.items(.kind), nodes.items(.payload)) |kind, payload| {
+                if (kind != .text) continue;
+                try testing.expectEqualStrings(case.shown, tape.textBytes(tape.texts.items[payload]));
+                count += 1;
+            }
+            try testing.expectEqual(20, count);
+        }
+    }
+}
+
 test "a warm frame allocates nothing while a body changes the custom properties that `content` and `counter-reset` read" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var step: u32 = 0;
