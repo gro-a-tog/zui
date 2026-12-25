@@ -216,6 +216,17 @@ test "a gradient, a shadow and an outline of currentcolor are handed down in it"
     try testing.expectEqual(10, shadow.blur);
 }
 
+test "a registered color whose initial value is currentcolor is the color of the element that names it" {
+    var window = try open(&handed,
+        \\@property --ink { syntax: "<color>"; inherits: true; initial-value: currentcolor }
+        \\.outer { color: #ff0000; background-color: var(--ink) }
+        \\.inner { color: #008000; background-color: var(--ink) }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Color.rgb(0xff0000), computed(&window, .named("outer")).background);
+    try testing.expectEqual(Color.rgb(0x008000), computed(&window, .named("inner")).background);
+}
+
 /// A view of the page `handed`, whose outer box the pointer can hover.
 const Hovered = struct {
     pub const Props = struct { renders: *u32 };
