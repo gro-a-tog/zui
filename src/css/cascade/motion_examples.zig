@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const animation = @import("../../animation.zig");
 const geometry = @import("../../geometry.zig");
+const scene = @import("../../scene.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
@@ -510,4 +511,154 @@ test "a hover that fades lays nothing out, whatever else the element could move"
             try testing.expectEqual(Color.rgb(0x808080), paint[inner].background);
         }
     };
+}
+
+/// A window that keeps damage, half a second into a second's fade of the
+/// box inside `Family`'s card, which is 50 by 20 from (10, 10).
+const Fading = struct {
+    window: TestWindow,
+
+    /// What a frame of the fade does: it rewrites the box's records.
+    const frame_stats: Core.FrameStats = .{ .records_patched = 1 };
+
+    /// Writes the sheet to `buffer`, which outlives the window, and fails
+    /// unless the frame did what `frame_stats` says.
+    fn open(buffer: []u8, inner: []const u8, hovered: []const u8) !Fading {
+        const sheet = try std.mem.print(buffer,
+            \\.card {{ width: 200px; height: 60px; padding: 10px }}
+            \\.inner {{ width: 50px; height: 20px; background-color: #000000; {s} }}
+            \\.inner:hover {{ {s} }}
+        , .{ inner, hovered });
+        var fading: Fading = .{ .window = try .init(testing.allocator, testing.io, Family, .{}, .{ .sheet = sheet, .has_damage = true }) };
+        errdefer fading.window.deinit();
+        try fading.window.frame();
+        try Family.hover(&fading.window, 20, 15);
+        try fading.expectShown(0);
+        fading.window.core.scene.damage.clear();
+        try stepTo(&fading.window, 500);
+        try testing.expectEqual(frame_stats, fading.window.core.stats);
+        return fading;
+    }
+
+    /// Fails unless the box's record is as gray as `level`.
+    fn expectShown(fading: *const Fading, level: u8) !void {
+        const drawn = &fading.window.core.scene;
+        const tape = &fading.window.core.views.items(.tape)[Core.root];
+        const index = fading.window.core.views.items(.segment)[Core.root];
+        const target = tape.targetOf(examples.find(&fading.window, .named("inner"))).?;
+        const segment, const record = scene.heldLook(drawn, index, @intCast(target)) orelse .{ index, tape.targets.items[target].record };
+        const records = drawn.segments.items[segment].records.items[record..];
+        const quad = if (records[0].kind == .shadow) records[1] else records[0];
+        try testing.expectEqual([_]u8{ level, level, level }, [_]u8{ quad.color.r, quad.color.g, quad.color.b });
+    }
+
+    /// Fails unless the damage since the last call is `expected`.
+    fn expectDamage(fading: *Fading, expected: []const scene.PixelRect) !void {
+        defer fading.window.core.scene.damage.clear();
+        try testing.expectEqualSlices(scene.PixelRect, expected, fading.window.core.scene.damage.rects());
+    }
+};
+
+test "a frame of a fade rewrites the records of the element that fades, and damages nothing else" {
+    for ([_][2][]const u8{
+        .{ "transition: background-color 1s linear", "background-color: #ffffff" },
+        .{ "border: 1px solid #000000; transition: background-color 1s linear, border-color 1s linear", "border-color: #ff0000; background-color: #ffffff" },
+        .{ "opacity: 0.2; transition: background-color 1s linear, opacity 1s linear", "opacity: 1; background-color: #ffffff" },
+        // An element with a plane, whose soft edge reaches one pixel out.
+        .{ "transform: perspective(180px) translateZ(0); transition: background-color 1s linear, border-radius 1s linear", "background-color: #ffffff; border-radius: 4px" },
+    }, 0..) |case, i| {
+        errdefer std.debug.print("{s}; hover: {s}\n", .{ case[0], case[1] });
+        var buffer: [512]u8 = undefined;
+        var fading: Fading = try .open(&buffer, case[0], case[1]);
+        defer fading.window.deinit();
+        const box: scene.PixelRect = if (i < 3) .{ .x = 10, .y = 10, .w = 50, .h = 20 } else .{ .x = 9, .y = 9, .w = 52, .h = 22 };
+        try fading.expectShown(0x80);
+        try fading.expectDamage(&.{box});
+        // The last frame leaves the element where the hover puts it, and one
+        // after it has nothing to draw.
+        try stepTo(&fading.window, 1000);
+        try testing.expectEqual(Fading.frame_stats, fading.window.core.stats);
+        try fading.expectShown(0xff);
+        try fading.expectDamage(&.{box});
+        try stepTo(&fading.window, 1100);
+        try testing.expectEqual(Core.FrameStats{}, fading.window.core.stats);
+        try fading.expectDamage(&.{});
+    }
+}
+
+test "a frame of a shadow that grows or shrinks damages where it was and where it is" {
+    const small = "box-shadow: 0px 0px 0px 2px #000000";
+    const large = "box-shadow: 0px 0px 0px 8px #000000";
+    const transition = "; transition: box-shadow 1s linear";
+    for ([_][2][]const u8{ .{ small ++ transition, large }, .{ large ++ transition, small } }, [_]scene.PixelRect{
+        .{ .x = 5, .y = 5, .w = 60, .h = 30 },
+        .{ .x = 2, .y = 2, .w = 66, .h = 36 },
+    }) |case, expected| {
+        var buffer: [512]u8 = undefined;
+        var fading: Fading = try .open(&buffer, case[0], case[1]);
+        defer fading.window.deinit();
+        try fading.expectDamage(&.{expected});
+        // What the segment covers holds the shadow at its largest.
+        try stepTo(&fading.window, 1000);
+        const index = fading.window.core.views.items(.segment)[Core.root];
+        const bounds = fading.window.core.scene.segments.items[index].bounds;
+        try testing.expect(bounds.x <= 2 and bounds.y <= 2);
+    }
+}
+
+/// A box that fades over a link whose text casts a shadow 60 to its right.
+const Linked = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Linked, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .classes = examples.classes(&.{"page"}) });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"box"}) }));
+        const link = ui.open(.{ .classes = examples.classes(&.{"link"}) });
+        defer ui.close(link);
+        ui.styleText(.{ .size = 16 });
+        ui.write("abc", .{});
+    }
+
+    fn open(link: []const u8) !TestWindow {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Linked, .{}, .{ .sheet = link, .has_damage = true });
+        errdefer window.deinit();
+        try window.frame();
+        return window;
+    }
+};
+
+test "a frame that fades one element and shows the look of another damages all that the look recolors" {
+    var window = try Linked.open(
+        \\.box { width: 50px; height: 20px; background-color: #000000; transition: background-color 1s linear }
+        \\.box:hover { background-color: #ffffff }
+        \\.link { width: 30px; height: 20px; color: #ff0000; text-shadow: 60px 0 }
+        \\.link:hover { color: #0000ff }
+    );
+    defer window.deinit();
+    try Family.hover(&window, 5, 5);
+    try stepTo(&window, 500);
+    window.core.scene.damage.clear();
+    try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 25 } });
+    try stepTo(&window, 600);
+    try testing.expectEqual(0, window.core.stats.segments_painted);
+    const drawn = &window.core.scene;
+    for ([_]geometry.Rect{ .{ .w = 50, .h = 20 }, .{ .y = 22, .w = 20, .h = 14 }, .{ .x = 62, .y = 22, .w = 20, .h = 14 } }) |rect| {
+        try testing.expect(drawn.damage.holds(.of(rect, drawn.scale, drawn.pixelSize())));
+    }
+}
+
+test "a frame of a color damages the text that takes it, and paints nothing" {
+    var window = try Linked.open(
+        \\.box { width: 50px; height: 20px }
+        \\.link { width: 30px; height: 20px; color: #ff0000; transition: color 1s linear }
+        \\.link:hover { color: #0000ff }
+    );
+    defer window.deinit();
+    try Family.hover(&window, 5, 25);
+    window.core.scene.damage.clear();
+    try stepTo(&window, 500);
+    try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, window.core.stats);
+    const drawn = &window.core.scene;
+    try testing.expect(drawn.damage.holds(.of(.{ .y = 22, .w = 24, .h = 14 }, drawn.scale, drawn.pixelSize())));
 }

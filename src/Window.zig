@@ -286,8 +286,8 @@ pub const FrameStats = struct {
     segments_painted: u32 = 0,
     /// Segments placed, which is what composing cost.
     placements: u32 = 0,
-    /// How many times a look rewrote a record, in this frame and in the
-    /// events before it.
+    /// How many times a look or a step of a motion rewrote an element's
+    /// records, in this frame and in the events before it.
     records_patched: u32 = 0,
     /// Event passes run since the frame before.
     event_passes: u32 = 0,

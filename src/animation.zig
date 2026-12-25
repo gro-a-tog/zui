@@ -2362,8 +2362,8 @@ fn isShown(core: *const Core, index: u32, view: u32, node: u32) bool {
 /// Moves each transition and animation under way to where it is at the
 /// window's clock: a transform moves its plane, what paint alone reads is
 /// rewritten in the element's records, and what layout reads lays out its
-/// view. While anything moves, each call marks the scene, so the window
-/// draws a frame and asks for the next.
+/// view. While anything moves, each call gives the window a frame to draw,
+/// after which it asks for the next.
 pub fn step(core: *Core) Allocator.Error!void {
     const table = &core.scene.animations;
     if (table.running == 0 and table.hidden == 0) return;
@@ -2451,15 +2451,29 @@ pub fn step(core: *Core) Allocator.Error!void {
         }
     }
     if (moved != none) try scene.sortPlanes(&core.scene, moved);
+    var rewritten: u32 = 0;
     for (table.moved.items) |element| {
         if (element.layout) {
             relayout(core, element.view);
-        } else if (!rewrite(core, element)) {
+        } else if (rewrite(core, element)) {
+            rewritten += 1;
+        } else {
             try repaint(core, element.view);
         }
     }
     count(table);
-    core.is_stale = true;
+    // Records rewritten in place leave every element where it was, as those a
+    // look rewrites do, so such a frame places nothing and looks for no
+    // element under the pointer. A listener and a view transition follow each
+    // frame that paints.
+    if (moved == none and table.moved.items.len != 0 and !core.after_paint.has_hearing and !core.after_paint.has_transition) {
+        core.pending.records_patched += rewritten;
+        // The damage has them already, so the looks that `damageLooks` counts
+        // are fewer than the records patched.
+        core.lit.refs_len = null;
+    } else {
+        core.is_stale = true;
+    }
 }
 
 /// Writes `shown` as `property` of element `node` of the view at row
@@ -2511,17 +2525,57 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 
 /// Rewrites the records of `element` to what its columns hold, with the
 /// looks over what does not move, as `looks.apply` does, and the records
-/// that take its color or its opacity. Returns false when it cannot, and
-/// the element is painted again instead.
+/// that take its color or its opacity, and adds where they show to the
+/// damage. Returns false when it cannot, and the element is painted again
+/// instead.
 fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
-    if (element.recolor) _ = recolorTexts(core, element.view, element.node);
-    if (!element.own) return true;
+    const index = core.views.items(.segment)[element.view];
+    const segment = &core.scene.segments.items[index];
+    const was = segment.generation;
+    var own: ?Own = null;
+    const is_rewritten = rewriteRecords(core, element, &own);
+    if (!core.scene.has_damage or segment.generation == was or index >= core.scene.drawn.items.len) return is_rewritten;
+    const drawn = &core.scene.drawn.items[index];
+    // `compose` compares a painted segment with what was drawn.
+    if (drawn.is_painted) return is_rewritten;
+    if (own) |records| damageOwn(&core.scene, index, records) else core.scene.damageRect(drawn.covered);
+    drawn.generation +%= segment.generation -% was;
+    return is_rewritten;
+}
+
+/// The records of one element in its view's segment: its own, and that of
+/// its shadow when it has one.
+const Own = struct { first: u32, len: u32 };
+
+/// Adds to the damage where `records` of segment `index` show, and grows
+/// what the segment covers by them, since a shadow may reach out of it.
+fn damageOwn(target: *scene.Scene, index: u32, records: Own) void {
+    const segment = &target.segments.items[index];
+    const drawn = &target.drawn.items[index];
+    const end = @min(records.first + records.len, segment.records.items.len);
+    for (records.first..end) |record| {
+        const rect = scene.shownRecord(target, index, @intCast(record));
+        target.damageRect(rect);
+        if (records.len == 1 or rect.w == 0 or rect.h == 0) continue;
+        segment.bounds = scene.hull(segment.bounds, scene.drawnRect(segment.records.items[record]));
+        drawn.covered = scene.hull(drawn.covered, rect);
+    }
+}
+
+/// `rewrite` without the damage. Sets `own` to the records of the element
+/// when it rewrote no other.
+fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[element.view];
+    const index = views.items(.segment)[element.view];
+    const segment = &core.scene.segments.items[index];
+    const was = segment.generation;
+    if (element.recolor) _ = recolorTexts(core, element.view, element.node);
+    if (!element.own) return true;
     const found = tape.targetOf(element.node) orelse return false;
     const target = &tape.targets.items[found];
-    if (target.record == Tape.Target.no_record) return false;
+    if (target.record == Tape.Target.no_record) return !element.recolor and !element.opacity and repaintHeld(core, element.view, @intCast(found)) != null;
     // A part of a table paints its background in a record for each cell.
     if (scene.tablePieces(tape, element.node) != null) return false;
     const nodes = tape.nodes.slice();
@@ -2537,10 +2591,35 @@ fn rewrite(core: *Core, element: Moved) bool {
     }
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
-    const segment = &core.scene.segments.items[views.items(.segment)[element.view]];
     if (tape.transforms != null and scene_fragments.repaint(tape, segment, element.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
+    if (segment.generation == was and segment.effect_looks.items.len == 0) {
+        const has_shadow = shown.decor.shadow != null;
+        own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)) };
+        // A shadow may reach less far than it did.
+        if (has_shadow and core.scene.has_damage and index < core.scene.drawn.items.len) damageOwn(&core.scene, index, own.*.?);
+    }
     _ = scene.repaint(segment, target.record, nodes.items(.rect)[element.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     return true;
+}
+
+/// Repaints target `found` of the view at row `view`, whose record a plane
+/// of CSS's 3D space holds, or a segment its view hands to the view around
+/// it, as `looks.applyHeld` does. Returns whether that changed the record,
+/// or null where only a paint shows the element: neither holds it, or its
+/// shadow moved, which may leave the box that paint measured for its context.
+noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
+    @branchHint(.cold);
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[view];
+    const index = views.items(.segment)[view];
+    const held, const record = scene.heldLook(&core.scene, index, found) orelse return null;
+    const target = tape.targets.items[found];
+    const shown = paintOf(core, tape, target.node, target, looks.stateOf(core, tape.nodes.items(.key)[target.node]));
+    const segment = &core.scene.segments.items[held];
+    const before = scene.drawnRect(segment.records.items[record]);
+    const is_changed = scene.repaint(segment, record, tape.nodes.items(.rect)[target.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
+    if (is_changed) scene.damageHeld(&core.scene, index, held);
+    return if (std.meta.eql(before, scene.drawnRect(segment.records.items[record]))) is_changed else null;
 }
 
 /// What an element paints: its columns, with the looks of `target` in
