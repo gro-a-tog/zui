@@ -901,20 +901,20 @@ const Deep = struct {
 };
 
 test "elements too deep for a texture of their own fade in the one around them" {
-    const planner = @import("Effects.zig");
+    const Planner = @import("Effects.zig");
     var half_planes: std.ArrayList(zui.space.HalfPlane) = .empty;
     defer half_planes.deinit(gpa);
-    var plan: planner.Plan = .{};
+    var plan: Planner.Plan = .{};
     defer plan.deinit(gpa);
     for ([_]f32{ 0.5, 1 }) |opacity| {
-        var window: zui.testing.Window = try .init(gpa, testing.io, Deep, .{ .count = planner.max_depth + 2, .opacity = opacity }, .{ .size = .{ .w = 400, .h = 400 } });
+        var window: zui.testing.Window = try .init(gpa, testing.io, Deep, .{ .count = Planner.max_depth + 2, .opacity = opacity }, .{ .size = .{ .w = 400, .h = 400 } });
         defer window.deinit();
         try window.frame();
         const drawn = &window.core.scene;
-        try planner.plan(gpa, &plan, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
+        try Planner.plan(gpa, &plan, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
         try testing.expectEqual(opacity != 1, plan.has_faded_run);
         if (opacity == 1) continue;
-        try testing.expectEqual(planner.max_depth, plan.draws.items.len);
+        try testing.expectEqual(Planner.max_depth, plan.draws.items.len);
         var least: f32 = 1;
         for (plan.runs.items) |run| least = @min(least, run.opacity);
         try testing.expectApproxEqAbs(opacity * opacity, least, 0.01);
