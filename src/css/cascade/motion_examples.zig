@@ -8,6 +8,7 @@ const geometry = @import("../../geometry.zig");
 const scene = @import("../../scene.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
+const Software = @import("../../software/Renderer.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
@@ -663,4 +664,123 @@ test "a frame of a color damages the text that takes it, and paints nothing" {
     try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, window.core.stats);
     const drawn = &window.core.scene;
     try testing.expect(drawn.damage.holds(.of(.{ .y = 22, .w = 24, .h = 14 }, drawn.scale, drawn.pixelSize())));
+}
+
+/// A header of buttons over a list that scrolls, whose messages are views,
+/// under a sheet that fades each in its own way.
+const Chat = struct {
+    pub const Props = struct { messages: *const [4]u8, shown: *const usize };
+
+    pub fn render(_: *Chat, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = examples.classes(&.{"page"}) });
+        defer ui.close(page);
+        const header = ui.open(.{ .classes = examples.classes(&.{"header"}) });
+        inline for (.{ "plain", "shaded", "framed", "deep" }, 0..) |class, i| {
+            const button = ui.open(.{ .id = .index(i), .classes = comptime examples.classes(&.{ "button", class }) });
+            defer ui.close(button);
+            ui.write("ab", .{});
+        }
+        ui.close(header);
+        const list = ui.scroll(.{ .id = .named("list"), .classes = examples.classes(&.{"list"}) });
+        defer ui.close(list);
+        for (props.messages[0..props.shown.*]) |id| _ = ui.mount(Message, .{}, .{ .id = .index(id), .width = .fill });
+    }
+
+    const Message = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Message, ui: *Ui, _: Message.Props) !void {
+            const row = ui.open(.{ .classes = examples.classes(&.{"message"}) });
+            defer ui.close(row);
+            ui.write("abc", .{});
+            const bar = ui.open(.{ .classes = examples.classes(&.{"bar"}) });
+            defer ui.close(bar);
+            ui.close(ui.open(.{ .classes = examples.classes(&.{"dot"}) }));
+        }
+    };
+
+    const sheet =
+        \\.page { width: 120px; height: 110px; background-color: #14161ac0; font-size: 12px; color: #e6e9ef }
+        \\.header { flex-direction: row; gap: 6px; padding: 5px; height: 26px }
+        \\.button { width: 20px; height: 14px; border-radius: 3px; background-color: #3e63dd }
+        \\.button:hover { background-color: #30a46c }
+        \\.plain { transition: background-color 300ms linear, color 200ms linear }
+        \\.plain:hover { color: #ff0000 }
+        \\.shaded { box-shadow: 1px 1px 2px #000000; opacity: 0.6; transition: box-shadow 300ms linear, opacity 300ms linear }
+        \\.shaded:hover { box-shadow: 3px 4px 9px 3px #30a46c; opacity: 1 }
+        \\.framed { border: 2px solid #3e63dd; transition: all 300ms linear }
+        \\.framed:hover { border-color: #ffffff; border-radius: 7px }
+        \\.deep { transform: perspective(90px) translateZ(0); transition: background-color 300ms linear, transform 300ms linear }
+        \\.list { width: 120px; flex-grow: 1; padding: 2px; border: 1px solid #303030 }
+        \\.message { flex-direction: row; height: 18px; background-color: #202830; transition: background-color 250ms linear }
+        \\.message:hover { background-color: #405060 }
+        \\.bar { width: 30px; height: 10px; background-color: #806040; opacity: 0; transition: opacity 300ms linear }
+        \\.dot { width: 6px; height: 6px; background-color: #ffffff }
+        \\.message:hover .bar { opacity: 1 }
+    ;
+};
+
+/// Draws the frame of `window` that waits, if any, with `partial` from its
+/// damage and with `whole` from nothing, and fails unless both give the same
+/// picture.
+fn expectSamePicture(window: *TestWindow, partial: *Software, whole: *Software) !void {
+    const core = &window.core;
+    if (!try core.update(&window.text)) return;
+    defer core.scene.damage.clear();
+    try partial.draw(&core.scene);
+    whole.is_kept = false;
+    try whole.draw(&core.scene);
+    core.scene.uploads.clearRetainingCapacity();
+    core.scene.upload_bytes.clearRetainingCapacity();
+    try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
+}
+
+test "hovers that fade draw from their damage what a whole frame draws, while messages come and go and the list scrolls" {
+    for ([_]f32{ 1, 2 }) |scale| {
+        var ids: [4]u8 = .{ 0, 1, 2, 3 };
+        var shown: usize = 3;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Chat, .{ .messages = &ids, .shown = &shown }, .{ .sheet = Chat.sheet, .has_damage = true, .size = .{ .w = 120, .h = 110 }, .scale = scale });
+        defer window.deinit();
+        const core = &window.core;
+        var partial: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+        defer partial.deinit();
+        var whole: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+        defer whole.deinit();
+        try expectSamePicture(&window, &partial, &whole);
+
+        var prng: std.Random.DefaultPrng = .init(1);
+        const random = prng.random();
+        var time: i96 = 0;
+        var fades: usize = 0;
+        for (0..300) |step| {
+            errdefer std.debug.print("step {d} at {d} ms, scale {d}\n", .{ step, time, scale });
+            const height: f32 = if (random.boolean()) 20 else 110;
+            const at: geometry.Point = .{ .x = random.float(f32) * 120, .y = random.float(f32) * height };
+            switch (random.uintLessThan(u8, 10)) {
+                0...3 => try window.dispatch(.{ .pointer_move = at }),
+                4 => try window.dispatch(.{ .scroll = .{ .position = .{ .x = 60, .y = 80 }, .delta = .{ .y = (random.float(f32) * 40) - 20 } } }),
+                5 => {
+                    std.mem.rotate(u8, &ids, 1);
+                    shown = random.intRangeAtMost(usize, 2, 4);
+                    window.invalidate();
+                },
+                else => {},
+            }
+            time += random.intRangeAtMost(i96, 0, 60);
+            try window.runTimers(.fromNanoseconds(time * std.time.ns_per_ms));
+            try window.runFrameTimers();
+            fades += @intFromBool(core.scene.animations.active.items.len != 0);
+            try expectSamePicture(&window, &partial, &whole);
+            if (step % 8 != 0) continue;
+            // Paint writes the records again as the fades left them.
+            const kept = try testing.allocator.dupe(u8, whole.pixels());
+            defer testing.allocator.free(kept);
+            for (0..core.views.len) |row| {
+                if (core.views.items(.tape)[row].nodes.len != 0) try animation.repaint(core, @intCast(row));
+            }
+            try expectSamePicture(&window, &partial, &whole);
+            try testing.expectEqualSlices(u8, kept, whole.pixels());
+        }
+        try testing.expect(fades > 60);
+    }
 }
