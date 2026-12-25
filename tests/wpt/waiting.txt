@@ -112,7 +112,7 @@ css/filter-effects/filter-outsets-clipped-by-document-edge.html
 css/css-lists/li-value-reversed-007a.html
 css/css-lists/li-value-reversed-007b.html
 
-# Waits for `font-family: monospace` alone to make `medium` 13 pixels, as every browser has it and no specification asks: the columns of the reference are as wide as a text of that size.
+# Contradict css-tables-3 §3.3.2 and §3.8.2: they want no `border-spacing` for a column that no cell reaches and whose width is a percentage or zero, though a `col` defines it and the spacing of a table is one more than its columns.
 css/css-tables/col-definite-size-001.html
 css/css-tables/col-definite-min-size-001.html
 css/css-tables/col-definite-max-size-001.html
