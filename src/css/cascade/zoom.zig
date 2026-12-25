@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../../geometry.zig");
+const inherit = @import("../../inherit.zig");
 const space = @import("../../space.zig");
 const style = @import("../../style.zig");
 const grid = @import("../../layout/grid.zig");
@@ -147,16 +148,18 @@ pub noinline fn unzoomed(core: *const Core, element: tree.Element, size: geometr
     return .{ .w = size.w / inside, .h = size.h / inside };
 }
 
-/// What the root `element` hands down, `font`, with its lengths as if nothing
-/// were zoomed, since `rem` and `rlh` measure them and the zoom of the element
-/// that says one multiplies it.
-pub noinline fn unzoomedFont(styles: *Styles, core: *const Core, element: tree.Element, font: style.Inherited.Resolved) style.Inherited.Resolved {
-    var unzoomed_font = font;
-    const own = ownOf(styles, core, element);
-    unzoomed_font.size /= own;
-    // Below 0 it is a number.
-    if (font.line_height > 0) unzoomed_font.line_height /= own;
-    return unzoomed_font;
+/// Keeps the font that the root `element` hands down in `group` as the one
+/// `rem` and `rlh` measure, with its lengths as if nothing were zoomed, since
+/// the zoom of the element that says one multiplies it.
+pub noinline fn keepRootFont(styles: *Styles, core: *const Core, element: tree.Element, group: inherit.Group) void {
+    var font = core.groups.get(group);
+    if (styles.rules.has_zoom) {
+        const own = ownOf(styles, core, element);
+        font.size /= own;
+        // Below 0 it is a number.
+        if (font.line_height > 0) font.line_height /= own;
+    }
+    styles.root_font = font;
 }
 
 /// The effective zoom of `element`, which multiplies its lengths.
