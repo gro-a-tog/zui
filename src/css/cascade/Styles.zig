@@ -613,6 +613,12 @@ pub const Read = struct {
     renders: u32,
 };
 
+/// Forgets the group of every element, as `inherit.forget` does those of the
+/// window. An element that something reaches before `restyleAll` waits for it.
+pub fn forgetGroups(styles: *Styles) void {
+    for (styles.views.items) |*view| view.groups.clearRetainingCapacity();
+}
+
 /// The group that the last restyle computed for element `node` of view
 /// `row`, the sheet's values in it, or null when no restyle reached it.
 /// The body that asks may have declared other elements before it since,
