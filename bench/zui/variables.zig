@@ -18,6 +18,7 @@ const Ui = zui.Ui;
 const Color = zui.geometry.Color;
 const Counter = @import("Counter.zig");
 const Samples = @import("Samples.zig");
+const grid = @import("grid.zig");
 
 pub const messages = 24;
 pub const tools = 4;
@@ -125,17 +126,19 @@ pub const Page = struct {
 };
 
 /// What the field of `typing` holds.
-pub const Draft = struct {
-    gpa: std.mem.Allocator,
-    text: std.ArrayList(u8) = .empty,
-    model: zui.edit.Field = .{},
-};
+pub const Draft = std.ArrayList(u8);
 
+/// A field that shows what is typed into it, whose one text goes through the
+/// call that writes the grid's labels, so that no other scene is compiled
+/// another way for it.
 pub const Composer = struct {
     pub const Props = struct { draft: *Draft };
 
     pub fn render(_: *Composer, ui: *Ui, props: Props) !void {
-        _ = ui.textField(.named("field"), &props.draft.model, .{ .text = &props.draft.text, .gpa = props.draft.gpa, .width = .fill });
+        const field = ui.open(.{ .id = .named("field"), .width = .fill, .height = .{ .fixed = 24 }, .focusable = true });
+        defer ui.close(field);
+        if (ui.typedText(field)) |text| props.draft.appendSliceAssumeCapacity(text);
+        ui.write(props.draft.items, grid.label_look);
     }
 };
 
@@ -202,8 +205,8 @@ pub const Measurement = struct {
 pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, warmup: usize, meter: Samples.Meter) !Measurement {
     const Window = zui.testing.Window;
     var accent: ?u24 = null;
-    var draft: Draft = .{ .gpa = gpa };
-    defer draft.text.deinit(gpa);
+    var typed: [4]u8 = undefined;
+    var draft: Draft = .initBuffer(&typed);
     // Taller for the field, which goes under the messages.
     const size: zui.geometry.Size = .{ .w = 1920, .h = if (variant == .typing) 1440 else 1080 };
     var window: Window = try .init(gpa, io, Page, .{ .accent = &accent, .draft = if (variant == .typing) &draft else null }, .{ .size = size, .sheet = source });
@@ -243,8 +246,7 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, 
             window.invalidate();
         }
         if (variant == .typing) {
-            draft.text.clearRetainingCapacity();
-            draft.model = .{};
+            draft.clearRetainingCapacity();
             window.invalidate();
             try window.frame();
         }
@@ -276,7 +278,7 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, 
         .looks_match = switch (variant) {
             .hover => showsTools(records, points[hoveredMessage(last)].y),
             .accent => std.meta.eql(records[2].color, Color.rgb(accentOf(last))) and records.len == quads,
-            .typing => std.mem.eql(u8, draft.text.items, "a") and showsLetter(records),
+            .typing => std.mem.eql(u8, draft.items, "a") and showsLetter(records),
         },
     };
 }

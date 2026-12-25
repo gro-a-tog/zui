@@ -1986,7 +1986,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         // A paragraph that no rule names takes the alignment around it
         // where it declared none.
         const takes_align = tracks_align and entries.len == 0 and outer_align != .start and isParagraph(tape, node);
-        const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
+        // Asked here, so that an element of a sheet with none calls nothing.
+        const own_customs = if (styles.steps_customs) try styles.stepCustoms(core, element, entries, outer_customs) else outer_customs;
         view.customs.items[node] = own_customs;
         const subject: Rules.Subject = .{ .core = core, .element = element };
         const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &subject);
@@ -2974,7 +2975,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     try setQueried(gpa, view, node, if (opened.isQueried()) queryHash(core, element, opened) else null);
     const outer_customs = if (parent == node) view.handed_customs else view.customs.items[parent];
     styles.steps_customs = stepsCustoms(&styles.rules, tape);
-    const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
+    const own_customs = if (styles.steps_customs) try styles.stepCustoms(core, element, entries, outer_customs) else outer_customs;
     // A custom property inherits, so a change of the element's reaches
     // every element inside it.
     if (own_customs != view.customs.items[node]) return styles.restyleView(core, row);
@@ -3883,13 +3884,13 @@ fn handedCustoms(styles: *const Styles, core: *const Core, row: u32) Customs.Map
     return if (slot < list.len) list[slot] else .empty;
 }
 
-/// The custom properties of `element`, whose parent has `outer` and whose
-/// open entries are `entries`: the declaration of the largest rank for
-/// each name among the entries that apply in the element's states, over
-/// its parent's (css-variables-1 §defining-variables), and in motion what
+/// The custom properties of `element`, where `steps_customs` says that it
+/// may declare some, whose parent has `outer` and whose open entries are
+/// `entries`: the declaration of the largest rank for each name among the
+/// entries that apply in the element's states, over its parent's
+/// (css-variables-1 §defining-variables), and in motion what
 /// `followCustomMotions` shows in the place of those.
 fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
-    if (!styles.steps_customs) return outer;
     const target = try styles.computeCustoms(core, element, entries, outer);
     if (!styles.moves_customs) return target;
     return styles.followCustomMotions(core, element, entries, outer, target);
