@@ -3893,12 +3893,21 @@ pub const Kept = struct {
     /// layout asks for its least width, which `is_least_asked` tells, or none.
     atomic_extremes: std.ArrayList(Extremes) = .empty,
     is_least_asked: bool = false,
+    /// How far down a cell of a table holds its lines, for its
+    /// `vertical-align`.
+    fall: f32 = 0,
     /// The border and the padding of a paragraph with floats or atomic
     /// inlines, in logical pixels, which its outside marker stands past.
     padding: geometry.Edges = .{},
     /// The definite height of the paragraph's content box, which a percent
     /// height of one of them is of, or infinity for one that has none.
     part_height: f32 = std.math.inf(f32),
+    /// Whether one of them has a height, or a limit of it, that is a percent.
+    has_height_share: bool = false,
+    /// How high the lines were with each of those percents as `auto`, where
+    /// `part_height` is of a box whose height only layout made definite, or
+    /// null.
+    held_height: ?f32 = null,
     /// What building and laying out the content of a paragraph with a
     /// first line or a first letter keeps, which nothing else reads.
     typographic: Typographic = .{},
@@ -4667,6 +4676,8 @@ pub const Scratch = struct {
         const element = n - paragraph;
         for (kept.shaped.boxes.items[1..], 1..) |box, b| {
             if (box.element != element) continue;
+            // The empty box where a box out of flow would have stood.
+            if (isOutOfFlow(tape, n)) return null;
             const records: []const u32 = if (kept.line_paint == .done) kept.fragment_records.items else &.{};
             return .{
                 .all = kept.lines.fragments.items,

@@ -85,7 +85,6 @@ css/css-grid/grid-lanes/alignment/row-grid-lanes-alignment-positioned-items-002.
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-column-002.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-contain-intrinsic-size-row-002.html
 css/css-grid/grid-lanes/alignment/column-fill-reverse-align-content-003.tentative.html
-css/css-grid/grid-lanes/alignment/column-overflow-alignment-001.html
 css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-align-properties.html
 css/css-grid/grid-lanes/alignment/row-track-reverse-align-content-001.tentative.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/column-line-names-008.html
@@ -156,7 +155,6 @@ css/css-writing-modes/wm-propagation-002.html
 css/css-flexbox/balance/balance-percentage-size-002.html
 
 # Waits for a table to repeat its header in each column that it goes through (css-tables-3 §repeated-headers).
-css/css-break/table/repeated-section/background-001.tentative.html
 css/css-break/table/repeated-section/image.tentative.html
 
 # Waits for vertical writing modes (css-writing-modes-4).
@@ -181,6 +179,7 @@ css/css-text/text-transform/text-transform-upperlower-006.html
 css/css-grid/grid-lanes/alignment/column-track-reverse-justify-items-001.tentative.html
 css/css-grid/grid-lanes/alignment/row-justify-items-016.tentative.html
 css/css-grid/grid-lanes/alignment/grid-lanes-flow-start-flow-end-justify-properties.html
+css/css-grid/grid-lanes/alignment/column-justify-items-001.tentative.html
 
 # Waits for a darkened letter to carry its weight on both sides of its stems. FreeType's auto-hinter widens each stem on its right side alone, by about a third of a pixel for this font at 20 pixels, so the last letter of a line that reads right to left and ends at the edge of its box leaves a trace of ink in the pixel column past it.
 css/css-overflow/text-overflow-string-005.html
@@ -190,3 +189,6 @@ css/CSS2/floats-clear/floats-141.xht
 
 # Waits for a picture under `filter()` to be scaled so that its edge and the edge of its shadow add up to opaque. zui scales the picture smoothly and draws its shadow after, so four columns where the two edges meet stay half transparent, as in WebKitGTK. The test passed while zui did not read `filter()` as an image and dropped the mask. (FPP)
 css/filter-effects/filter-function/filter-function-008.html
+
+# Waits for a vertical writing mode (css-writing-modes-4). The break in this column flexbox starts a third column (css-flexbox-1 §10), and the reference covers that column with a white box below the second, where the columns of a vertical page stand. zui lays the page out as a horizontal one, where the third column stands at the right, in sight. The test passed while zui broke no such flexbox between its items.
+css/css-break/flexbox/multi-line-column-flex-fragmentation-046.html

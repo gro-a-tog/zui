@@ -2672,6 +2672,10 @@ noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
     const target = tape.targets.items[found];
     const shown = paintOf(core, tape, target.node, target, looks.stateOf(core, tape.nodes.items(.key)[target.node]));
     const segment = &core.scene.segments.items[held];
+    if (scene_fragments.repaint(tape, segment, target.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |is_changed| {
+        if (is_changed) scene.damageHeld(&core.scene, index, held, null);
+        return if (shown.decor.shadow == null) is_changed else null;
+    }
     const before = scene.drawnRect(segment.records.items[record]);
     const is_changed = scene.repaint(segment, record, tape.nodes.items(.rect)[target.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     if (is_changed) scene.damageHeld(&core.scene, index, held, record);

@@ -537,10 +537,12 @@ fn Walk(comptime System: type) type {
     };
 }
 
-/// Whether element `n` of `tape` breaks its content into blocks or lines: a
-/// block container, or a paragraph, whose content is lines whatever its
-/// `display`.
+/// Whether element `n` of `tape` breaks its content into blocks or lines that
+/// a clamp ends: a block container, or a paragraph, whose content is lines
+/// whatever its `display`. A container of columns ends none (css-overflow-4
+/// §5.3).
 fn holdsFlow(tape: *const Tape, n: u32) bool {
+    if (tape.columnScratch()) |columns| if (columns.containerAt(n) != null) return false;
     return position.isBlockContainer(tape, n) or isParagraph(tape, n);
 }
 

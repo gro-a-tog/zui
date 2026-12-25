@@ -796,6 +796,7 @@ const anonymous: style.Box = (style.Box{}).with(.{
     .float = .none,
     .clear = .none,
     .position = .static,
+    .justify_self = .normal,
 });
 
 /// `anonymous` for a paragraph after another block, which the sheet of the
@@ -858,8 +859,9 @@ const Around = struct {
 };
 
 /// Which part of a broken inline box an element stands for, or that it holds
-/// the blocks between two of them.
-const Part = enum { start, middle, end, blocks };
+/// the blocks between two of them, whose parent box is an inline box or, for
+/// an element of `display: contents` in none, the box around it.
+const Part = enum { start, middle, end, blocks, contents };
 
 /// The attribute that the user agent sheet reads a `Part` from.
 const part_attribute = "zui-wpt-part";
@@ -1030,7 +1032,10 @@ const Walk = struct {
 
         fn open(holders: *Holders, walk: *Walk, node: Document.Index) void {
             holders.nodes[holders.len] = node;
-            holders.opened[holders.len] = walk.openBroken(node, .blocks);
+            const is_inline = for (holders.nodes[0 .. holders.len + 1]) |holder| {
+                if (walk.plan.isInlineBox(holder)) break true;
+            } else false;
+            holders.opened[holders.len] = walk.openBroken(node, if (is_inline) .blocks else .contents);
             holders.len += 1;
         }
 

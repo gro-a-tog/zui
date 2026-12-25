@@ -2963,11 +2963,15 @@ pub const Sources = union(enum) {
     first: u32,
     /// Element `i` from element `nodes[i]`.
     nodes: []const u32,
+    /// The root from element `root`, and element `i` from the `i`th after
+    /// `first`.
+    under: struct { root: u32, first: u32 },
 
     fn of(sources: Sources, i: usize) u32 {
         return switch (sources) {
             .first => |first| first + @as(u32, @intCast(i)),
             .nodes => |nodes| nodes[i],
+            .under => |under| if (i == 0) under.root else under.first + @as(u32, @intCast(i)),
         };
     }
 };
