@@ -12,15 +12,16 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 /* Cells that span columns and rows, from HTML's colspan and rowspan and
    zui's column_span and row_span, in a table a sheet read at run time
    styles: a wide cell widens the columns it spans by their largest widths,
-   and a tall one adds what its rows lack to its last row. */
+   and a tall one adds what its rows lack to the one that declares no height. */
 .page { padding: 10px }
 .table { display: table; border-spacing: 4px; background-color: #cbd5e1 }
 .row { display: table-row }
+.first { height: 18px }
 .cell { display: table-cell; padding: 4px; background-color: #ffffff; vertical-align: top }
 .box { height: 10px; background-color: #6366f1 }
 .tall { height: 50px; background-color: #059669 }
 .w20 { width: 20px } .w30 { width: 30px } .w40 { width: 40px } .w120 { width: 120px } .w200 { width: 200px }
 </style>
 <div class="page">
-<table class="table"><tr class="row"><td class="cell" rowspan="2"><div class="box tall w30"></div></td><td class="cell" colspan="2"><div class="box w120"></div></td></tr><tr class="row"><td class="cell"><div class="box w20"></div></td><td class="cell"><div class="box w40"></div></td></tr><tr class="row"><td class="cell" colspan="3"><div class="box w200"></div></td></tr></table>
+<table class="table"><tr class="row first"><td class="cell" rowspan="2"><div class="box tall w30"></div></td><td class="cell" colspan="2"><div class="box w120"></div></td></tr><tr class="row"><td class="cell"><div class="box w20"></div></td><td class="cell"><div class="box w40"></div></td></tr><tr class="row"><td class="cell" colspan="3"><div class="box w200"></div></td></tr></table>
 </div>

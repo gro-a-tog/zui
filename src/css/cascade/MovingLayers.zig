@@ -68,9 +68,14 @@ pub fn count(moving: *const MovingLayers) usize {
 
 /// The list that an element whose decor paints `current` paints `layers`
 /// from: `current` when it holds them, one that `rules` keeps, or one of
-/// the element's pair.
+/// the element's pair. An element that paints none hands its pair back.
 pub fn intern(moving: *MovingLayers, gpa: Allocator, rules: *Rules, current: []const Background, layers: []const Background) Allocator.Error![]const Background {
     const pair: ?u32 = if (current.len == 0) null else moving.pairOf(@intFromPtr(current.ptr));
+    // No layers have no address to find a pair by.
+    if (layers.len == 0) {
+        if (pair) |found| moving.free.appendAssumeCapacity(found);
+        return &.{};
+    }
     if (pair) |found| {
         if (Style.eqlDeep(current, layers)) return current;
         if (paintedOf(rules, layers)) |kept| {
