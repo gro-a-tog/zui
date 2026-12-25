@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Percent heights of floats and of inline blocks in boxes that have a height
+   only from layout (CSS 2.2 section 10.5): items that a row stretches, items
+   that grow down a column, grid areas, boxes out of flow between two insets,
+   and items of a row that is as high as its highest one, whose percents
+   count as `auto` until the row has a height. */
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; gap: 12px; padding: 12px; width: 400px }
+.page > * { width: 116px; height: 120px; background: #e2e8f0 }
+.row { flex-direction: row; align-items: stretch; gap: 4px; padding: 6px }
+.column { padding: 6px }
+.column > * { flex-grow: 1; flex-basis: 0; margin: 2px 0 }
+.grid { display: grid; grid-template: 50px 30px / 1fr 1fr; align-items: stretch; gap: 6px; padding: 6px }
+.around { position: relative }
+.around > * { position: absolute; top: 8px; bottom: 28px; left: 6px }
+.around > .box { left: 60px }
+.page > .content { height: auto }
+.lines, .box { display: block; width: 48px; background: #cbd5e1; line-height: 0 }
+.side { display: block; float: left; width: 10px; height: 75%; background: #0f766e }
+.bar { display: inline-block; vertical-align: top; width: 10px; height: 50%; min-height: 6px; background: #f59e0b }
+.short { display: inline-block; vertical-align: top; width: 10px; height: 20px; background: #1d4ed8 }
+.half { display: block; height: 50%; background: #94a3b8 }
+.half > .side { height: 100%; margin-left: 4px; background: #be123c }
+.tall { display: block; float: right; width: 8px; height: 44px; background: #1d4ed8 }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="lines"><div class="side"></div><div class="bar"></div><div class="short"></div></div>
+    <div class="box"><div class="side"></div><div class="half"><div class="side"></div></div></div>
+  </div>
+  <div class="column">
+    <div class="lines"><div class="side"></div><div class="bar"></div><div class="short"></div></div>
+    <div class="box"><div class="side"></div><div class="half"><div class="side"></div></div></div>
+  </div>
+  <div class="grid">
+    <div class="lines"><div class="side"></div><div class="bar"></div><div class="short"></div></div>
+    <div class="box"><div class="side"></div><div class="half"><div class="side"></div></div></div>
+  </div>
+  <div class="around">
+    <div class="lines"><div class="side"></div><div class="bar"></div><div class="short"></div></div>
+    <div class="box"><div class="side"></div><div class="half"><div class="side"></div></div></div>
+  </div>
+  <div class="row content">
+    <div class="lines"><div class="side"></div><div class="bar"></div><div class="short"></div></div>
+    <div class="box"><div class="side"></div><div class="half"><div class="side"></div></div><div class="tall"></div></div>
+  </div>
+</div>

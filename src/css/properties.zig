@@ -371,6 +371,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "font-variant-ligatures", .target = .box, .fields = &.{} },
     .{ .property = "font-variant-numeric", .target = .box, .fields = &.{} },
     .{ .property = "font-variant-position", .target = .box, .fields = &.{} },
+    .{ .property = "font-variation-settings", .target = .box, .fields = &.{} },
     .{ .property = "font-weight", .target = .inherited, .fields = &.{"weight"} },
     .{ .property = "font-width", .target = .box, .fields = &.{} },
     .{ .property = "gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },

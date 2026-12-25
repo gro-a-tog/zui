@@ -552,7 +552,8 @@ pub const Longhands = struct {
     outline_width: ?f32 = null,
     outline_style: ?style.BorderStyle = null,
     outline_color: ??Color = null,
-    outline_offset: ?f32 = null,
+    /// Null inside is `inset`.
+    outline_offset: ??f32 = null,
     /// The lists of css-backgrounds-3 §backgrounds that make the layers of
     /// `style.Box.backgrounds`: an image for each layer, and the sizes,
     /// places, tiling and boxes that the layers take in turn.
@@ -662,13 +663,15 @@ pub const Longhands = struct {
     font_family: ?text.Family = null,
     /// The rest of a font that no field of the box holds, as `fonts.zig`
     /// reads them: css-fonts-4's `font-style` (§2.3), `font-width` (§2.4),
-    /// `font-feature-settings` (§7.1), the `font-variant-*` properties
-    /// (§6), `font-kerning` (§6.5) and `font-synthesis` (§2.8), among
-    /// the variant properties `font-variant-alternates` (§6.8) and
-    /// `font-variant-emoji` (§9.3), and `font-language-override`.
+    /// `font-feature-settings` (§7.1), `font-variation-settings` (§8.2), the
+    /// `font-variant-*` properties (§6), `font-kerning` (§6.5) and
+    /// `font-synthesis` (§2.8), among the variant properties
+    /// `font-variant-alternates` (§6.8) and `font-variant-emoji` (§9.3), and
+    /// `font-language-override`.
     font_style: ?fonts.Slant = null,
     font_stretch: ?text.Stretch = null,
     font_feature_settings: ?fonts.Settings = null,
+    font_variation_settings: ?fonts.Variations = null,
     font_variant_ligatures: ?fonts.Ligatures = null,
     font_variant_caps: ?text.Features.Caps = null,
     font_variant_numeric: ?fonts.Numeric = null,
@@ -817,9 +820,9 @@ pub const Longhands = struct {
         .word_break,            .line_break,            .hyphens,                   .text_align_last,         .text_justify,
         .text_overflow,         .line_clamp,            .text_box_trim,             .text_box_edge,           .font_language_override,
         .white_space_trim,      .text_overflow_strings, .text_emphasis_style,       .text_emphasis_color,     .text_emphasis_position,
-        .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .box_orient,
+        .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
-        .wrap_inside,
+        .wrap_inside,           .box_orient,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -2558,8 +2561,8 @@ const Builder = struct {
             return values.isEnd();
         }
         if (eql(u8, property, "outline-offset")) {
-            const token = values.next() orelse return false;
-            setLonghand(entry, .outline_offset, values.signedLengthOf(token) orelse return false, at);
+            const offset: ?f32 = if (values.isKeyword("inset")) null else values.signedLengthOf(values.next() orelse return false) orelse return false;
+            setLonghand(entry, .outline_offset, offset, at);
             return values.isEnd();
         }
         if (eql(u8, property, "mix-blend-mode")) {
@@ -3066,6 +3069,8 @@ const Builder = struct {
             setLonghand(entry, .font_stretch, fonts.readStretch(&r) orelse return false, at);
         } else if (eql(u8, property, "font-feature-settings")) {
             setLonghand(entry, .font_feature_settings, fonts.readSettings(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-variation-settings")) {
+            setLonghand(entry, .font_variation_settings, fonts.readVariations(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant")) {
             const variants = fonts.readVariants(&r) orelse return false;
             setLonghand(entry, .font_variant_ligatures, variants.ligatures, at);
@@ -3202,6 +3207,7 @@ const Builder = struct {
         setLonghand(entry, .font_stretch, set.stretch, at);
         setLonghand(entry, .font_variant_caps, set.caps, at);
         setLonghand(entry, .font_feature_settings, .none, at);
+        setLonghand(entry, .font_variation_settings, .normal, at);
         setLonghand(entry, .font_kerning, .auto, at);
         setLonghand(entry, .font_variant_alternates, .normal, at);
         setLonghand(entry, .font_variant_east_asian, .normal, at);
@@ -3611,7 +3617,8 @@ const Builder = struct {
         }
         if (l.outline_width != null or l.outline_style != null or l.outline_color != null or l.outline_offset != null) {
             if (l.outline_style) |named| {
-                const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = (l.outline_color orelse null) orelse (style.Outline{}).color, .offset = l.outline_offset orelse 0 };
+                const width = l.outline_width orelse 3;
+                const outline: style.Outline = .{ .width = width, .style = named, .color = (l.outline_color orelse null) orelse (style.Outline{}).color, .offset = (l.outline_offset orelse 0) orelse -width };
                 box.outline = if (named.isNone()) @as(?*const style.Outline, null) else b.keepOne(style.Outline, outline) orelse return;
             } else for ([_]Longhands.Name{ .outline_width, .outline_color, .outline_offset }) |name| switch (name) {
                 // Whether the element draws an outline is the cascade's to
@@ -3899,8 +3906,8 @@ const Builder = struct {
         "line-height",             "font-family",          "font-style",              "font-weight",
         "font-stretch",            "font-width",           "font-variant",            "font-variant-caps",
         "font-variant-ligatures",  "font-variant-numeric", "font-variant-east-asian", "font-variant-position",
-        "font-variant-alternates", "font-variant-emoji",   "font-feature-settings",   "font-kerning",
-        "font-language-override",
+        "font-variant-alternates", "font-variant-emoji",   "font-feature-settings",   "font-variation-settings",
+        "font-language-override",  "font-kerning",
     };
 };
 
@@ -4347,12 +4354,13 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
-    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position, .font_language_override } },
+    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_variation_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position, .font_language_override } },
     .{ "font-family", &[_]Longhands.Name{.font_family} },
     .{ "font-style", &[_]Longhands.Name{.font_style} },
     .{ "font-stretch", &[_]Longhands.Name{.font_stretch} },
     .{ "font-width", &[_]Longhands.Name{.font_stretch} },
     .{ "font-feature-settings", &[_]Longhands.Name{.font_feature_settings} },
+    .{ "font-variation-settings", &[_]Longhands.Name{.font_variation_settings} },
     .{ "font-variant", &[_]Longhands.Name{ .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_variant_alternates, .font_variant_emoji } },
     .{ "font-variant-ligatures", &[_]Longhands.Name{.font_variant_ligatures} },
     .{ "font-variant-caps", &[_]Longhands.Name{.font_variant_caps} },
@@ -4789,7 +4797,9 @@ fn borderStyleOf(raw: []const u8) ?style.BorderStyle {
     return null;
 }
 
-fn keywordEnum(comptime T: type, raw: []const u8) ?T {
+/// The member of `T` that the keyword `raw` names in any case, with `_` for
+/// each `-`, or null.
+pub fn keywordEnum(comptime T: type, raw: []const u8) ?T {
     var buffer: [32]u8 = undefined;
     if (raw.len > buffer.len) return null;
     for (raw, buffer[0..raw.len]) |c, *slot| slot.* = if (c == '-') '_' else std.ascii.toLower(c);
@@ -6831,12 +6841,8 @@ const Values = struct {
 
     fn layerLength(v: *Values) ?style.paint.LayerLength {
         if (v.isKeyword("auto")) return .auto;
-        const read = v.mixed(style.Length, .non_negative) orelse return null;
-        return switch (read.length) {
-            .fixed => |px| .{ .length = .pixels(px) },
-            .percent => |share| .{ .length = .{ .px = read.offset, .percent = share } },
-            else => null,
-        };
+        if (v.calculation()) |found| return .{ .calculation = found };
+        return .{ .length = v.signedDistance(.non_negative) orelse return null };
     }
 
     fn isAtKeyword(v: *Values, word: []const u8) bool {
@@ -10388,6 +10394,27 @@ test "a calc() of a length and a percentage places and sizes a layer and centers
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = 10, .percent = -0.5 } }, layer.size.size.width);
     try std.testing.expectEqual(style.Distance{ .px = 50, .percent = 0.5 }, compiled.class("center").box.backgrounds.?[0].image.radial.center.x);
     try expectReasons(compiled, &.{});
+}
+
+test "a math function that is no sum sizes a layer, in the shorthand too (css-values-4 §10.9)" {
+    const compiled = comptime sheet(
+        \\.size { background-image: linear-gradient(red, blue), linear-gradient(red, blue); background-size: min(100%, 300px) max(50%, 20px), clamp(10px, 50%, 90px) }
+        \\.short { background: linear-gradient(red, blue) 0 0 / auto calc(100% / round(up, 100% / 110px)) no-repeat }
+        \\.sum { background-image: linear-gradient(red, blue); background-size: min(10px, 20px) calc(100% - 30px) }
+    );
+    try expectReasons(compiled, &.{});
+    const layers = compiled.class("size").box.backgrounds.?;
+    const first = layers[0].size.size;
+    try std.testing.expectEqual(.{ 200, 300 }, .{ first.width.resolve(200).?, first.width.resolve(400).? });
+    try std.testing.expectEqual(.{ 20, 50 }, .{ first.height.resolve(30).?, first.height.resolve(100).? });
+    try std.testing.expectEqual(90, layers[1].size.size.width.resolve(400).?);
+    try std.testing.expectEqual(null, layers[1].size.size.height.resolve(400));
+    const short = compiled.class("short").box.backgrounds.?[0].size.size;
+    try std.testing.expectEqual(style.paint.LayerLength.auto, short.width);
+    try std.testing.expectEqual(100, short.height.resolve(400).?);
+    const sum = compiled.class("sum").box.backgrounds.?[0].size.size;
+    try std.testing.expectEqual(style.paint.LayerLength{ .length = .pixels(10) }, sum.width);
+    try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = -30, .percent = 1 } }, sum.height);
 }
 
 test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {

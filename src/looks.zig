@@ -155,7 +155,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
     // test for an inline box.
     if (tape.transforms != null) {
         if (recolorInlineBox(tape, segment, target, paint)) |changed| return changed or tinted;
-        if (recolorTablePart(segment, target, paint, scene.tablePieces(tape, target.node))) |changed| return changed or tinted;
+        if (scene.tablePieces(tape, target.node)) |count| return recolorTablePart(segment, target.record, paint, count, target.alpha) or tinted;
         if (scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha)) |changed| return changed or tinted;
     }
     return scene.repaint(segment, target.record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha) or tinted;
@@ -181,8 +181,10 @@ noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
     const base = if (tape.decorOf(target.node)) |found| tape.decors.items[found] else none;
     const decor = resolveDecor(base, target, state);
-    const is_changed = scene.repaint(&core.scene.segments.items[held], record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
-    if (is_changed) scene.damageHeld(&core.scene, index, held, record);
+    const segment = &core.scene.segments.items[held];
+    const broken = scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha);
+    const is_changed = broken orelse scene.repaint(segment, record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
+    if (is_changed) scene.damageHeld(&core.scene, index, held, if (broken == null) record else null);
     return is_changed;
 }
 
@@ -220,22 +222,21 @@ fn recolorLineFragments(segment: *scene.Segment, fragments: inline_layout.Fragme
     return changed;
 }
 
-/// `recolorFragments` for the element of `target` when it is a table or a part
-/// of one that paints its background in `pieces` records, such as one under
-/// each cell it holds, after its shadow, and null for any other element.
-fn recolorTablePart(segment: *scene.Segment, target: Tape.Target, paint: Tape.Paint, pieces: ?u32) ?bool {
-    var left = pieces orelse return null;
+/// `recolorFragments` for a table or a part of one, which paint drew from
+/// record `record` on, and whose background is in `count` records after its
+/// shadow, such as one under each cell it holds.
+pub fn recolorTablePart(segment: *scene.Segment, record: u32, look: Tape.Paint, count: u32, alpha: f32) bool {
+    var left = count;
     const records = segment.records.items;
-    var first = target.record;
-    if (first < records.len and records[first].kind == .shadow) first += 1;
+    var first = record + @intFromBool(record < records.len and records[record].kind == .shadow);
     // It paints no border of its own.
-    var background = paint;
+    var background = look;
     background.border_color = .transparent;
     var changed = false;
     while (left != 0 and first < records.len and records[first].kind == .quad) : (first += 1) {
         // The curve that cuts the background under one cell.
         if (records[first].isCurve()) continue;
-        changed = recolorFragments(segment, first, 1, background, target.alpha) or changed;
+        changed = recolorFragments(segment, first, 1, background, alpha) or changed;
         left -= 1;
     }
     return changed;

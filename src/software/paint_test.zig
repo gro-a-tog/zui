@@ -225,6 +225,27 @@ test "an outline draws outside the border box by its offset and takes no space" 
     try drawn.expect(20, 4, white);
 }
 
+test "an outline of a large negative offset keeps twice its width on each axis (css-ui-4 §outline-offset)" {
+    const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10) };
+    {
+        // The box is at 10 to 30 across and 10 to 50 down. The outline is
+        // at its least across and follows its offset down.
+        const outline: style.Box = sized(20, 40, .{ .background = blue, .outline = &.{ .width = 4, .color = red, .offset = -14 } });
+        var drawn = try draw(.{ .box = &outline, .under = &under }, .{ .w = 40, .h = 60 });
+        defer drawn.deinit();
+        for ([_]usize{ 16, 23 }) |x| for ([_]usize{ 20, 30, 39 }) |y| try drawn.expect(x, y, red);
+        for ([_][2]usize{ .{ 15, 30 }, .{ 24, 30 }, .{ 20, 19 }, .{ 20, 40 } }) |at| try drawn.expect(at[0], at[1], blue);
+    }
+    {
+        // A circle's stays one.
+        const outline: style.Box = sized(20, 20, .{ .background = blue, .radius = .all(10), .outline = &.{ .width = 5, .color = red, .offset = -100 } });
+        var drawn = try draw(.{ .box = &outline, .under = &under }, .{ .w = 40, .h = 40 });
+        defer drawn.deinit();
+        for ([_][2]usize{ .{ 20, 20 }, .{ 16, 20 }, .{ 20, 23 } }) |at| try drawn.expect(at[0], at[1], red);
+        for ([_][2]usize{ .{ 15, 15 }, .{ 14, 20 }, .{ 20, 25 } }) |at| try drawn.expect(at[0], at[1], blue);
+    }
+}
+
 test "a linear gradient of three stops takes each stop's color at its place" {
     const layers = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red }, .{ .color = green }, .{ .color = blue } } } } }};
     const box = sized(101, 10, .{ .backgrounds = &layers });

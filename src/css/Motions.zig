@@ -21,6 +21,7 @@ const values = @import("values.zig");
 const animation = @import("../animation.zig");
 const geometry = @import("../geometry.zig");
 const motion = @import("../motion.zig");
+const space = @import("../space.zig");
 const style = @import("../style.zig");
 const tree = @import("tree.zig");
 const Token = tokenizer.Token;
@@ -172,8 +173,8 @@ pub const Item = union(enum) {
     direction: motion.css.Direction,
     fill: motion.css.Fill,
     play_state: style.Animation.PlayState,
-    /// The functions of a `transform`, or null for a value no
-    /// `style.TransformList` holds, such as `matrix()`.
+    /// The functions of a `transform`, or null for a value that needs the
+    /// element, such as one in `em`.
     transform: ?*const style.TransformList,
     composition: style.Animation.Composition,
     sizes: style.InterpolateSize,
@@ -231,7 +232,7 @@ pub const StartingRead = struct {
     important: bool,
     /// What it sets, as a keyframe holds it.
     values: style.Keyframe,
-    /// The functions of the `transform` it sets, when a list holds them.
+    /// The functions of the `transform` it sets.
     transform: ?*const style.TransformList = null,
 };
 
@@ -255,8 +256,8 @@ pub const Built = struct {
     transition: ?*const style.Transition = null,
     animation: ?*const style.Animation = null,
     /// The functions of the element's `transform` as declared, when its
-    /// transition moves the transform and the winning value is a list
-    /// `style.TransformList` holds.
+    /// transition moves the transform and the winning value needs nothing
+    /// of the element.
     transform: ?*const style.TransformList = null,
     /// What `@starting-style` gives the element, when it has a transition.
     starting: ?*const animation.Starting = null,
@@ -1740,6 +1741,7 @@ const Builder = struct {
                 }
             }
             b.frames.shrinkRetainingCapacity(kept);
+            forgetFunctions(b.frames.items[start..kept]);
             // A later declaration of one property at one offset wins, which
             // the sort keeps after the earlier.
             std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, customOffsetBefore);
@@ -1825,7 +1827,11 @@ const Builder = struct {
             return;
         }
         if (std.ascii.eqlIgnoreCase(name, "transform")) {
-            if (transformsOf(&cursor)) |transforms| frame.transform = transforms;
+            var functions: std.ArrayList(style.TransformFunction) = .empty;
+            defer functions.deinit(b.gpa);
+            if (!try readFunctions(b.gpa, &cursor, &functions)) return;
+            frame.transform = if (Sum.of(functions.items)) |sum| sum.transforms else .identity;
+            frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
             return;
         }
         const set = animatedBy(name);
@@ -2032,13 +2038,10 @@ const Builder = struct {
             var frame: style.Keyframe = .{ .offset = 0 };
             try b.readKeyframeValue(&frame, @intCast(frames.items.len), declaration, text, targets);
             var list: ?*const style.TransformList = null;
-            if (frame.transform != null) {
-                var cursor: Cursor = .{ .sheet = b.sheet, .at = declaration.value.start, .end = declaration.value.end };
-                if (transformListOf(&cursor)) |read| {
-                    const kept = try b.arena.allocator().create(style.TransformList);
-                    kept.* = read;
-                    list = kept;
-                }
+            if (frame.functions) |functions| {
+                const kept = try b.arena.allocator().create(style.TransformList);
+                kept.* = .{ .functions = functions };
+                list = kept;
             }
             try frames.append(b.gpa, frame);
             try b.startings.append(b.gpa, .{ .declaration = @intCast(d), .important = declaration.important, .values = frame, .transform = list });
@@ -2258,21 +2261,20 @@ const Builder = struct {
 
     /// Reads a declaration of `transform` as its list of functions, in a
     /// sheet that declares a transition and when the cascade applies it.
-    /// A value the cascade applies that no `style.TransformList` holds,
-    /// such as `matrix()`, or a list with two scales, which the list would
-    /// merge, still wins over the declarations below it, with no list.
+    /// A value the cascade applies that does not read so, such as one in
+    /// `em`, still wins over the declarations below it, with no list.
     /// Returns whether it is read.
     fn readTransform(b: *Builder, d: u32, read: *Read) Allocator.Error!bool {
         if (!b.reads_transforms or b.isSkipped(d)) return false;
         const value = b.sheet.declarations[d].value;
         var list: ?*const style.TransformList = null;
         var cursor: Cursor = .{ .sheet = b.sheet, .at = value.start, .end = value.end };
-        if (transformListOf(&cursor)) |found| {
-            if (std.mem.count(style.TransformList.Kind, found.kindsOf(), &.{.scale}) < 2) {
-                const kept = try b.arena.allocator().create(style.TransformList);
-                kept.* = found;
-                list = kept;
-            }
+        var functions: std.ArrayList(style.TransformFunction) = .empty;
+        defer functions.deinit(b.gpa);
+        if (try readFunctions(b.gpa, &cursor, &functions)) {
+            const kept = try b.arena.allocator().create(style.TransformList);
+            kept.* = .{ .functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items) };
+            list = kept;
         }
         const start: u32 = @intCast(b.items.items.len);
         try b.items.append(b.gpa, .{ .transform = list });
@@ -2418,88 +2420,169 @@ fn merge(earlier: *style.Keyframe, later: style.Keyframe) void {
     }
 }
 
-/// A transform of functions in the order `style.Transforms` holds them:
-/// translations, then rotations about x, y and z, then scales, each
-/// rotation at most once, in pixels and in angles, and a translation along
-/// x or y in percentages of the border box too (css-transforms-1 §7.1,
-/// `translate()`), with the kind of each function in its order. `none` is
-/// the list of no function. Null for a list that does not fit.
-fn transformListOf(cursor: *Cursor) ?style.TransformList {
-    var list: style.TransformList = .none;
-    // How far along the order the list has come.
-    var stage: u8 = 0;
-    var parts: u32 = 0;
-    while (cursor.next()) |part| : (parts += 1) {
-        if (cursor.isIdent(part, "none")) {
-            if (parts != 0) return null;
-            continue;
+/// Forgets the lists of functions of `frames` where each fits its
+/// `Transforms` and no two differ in the kind of a function, since the
+/// numbers of `Transforms` then move as the lists do.
+fn forgetFunctions(frames: []style.Keyframe) void {
+    var longest: Sum = .{};
+    for (frames) |*frame| {
+        const sum = Sum.of(frame.functions orelse continue) orelse return;
+        const len = @min(sum.len, longest.len);
+        if (!std.mem.eql(Sum.Kind, sum.kinds[0..len], longest.kinds[0..len])) return;
+        if (sum.len > longest.len) longest = sum;
+    }
+    for (frames) |*frame| frame.functions = null;
+}
+
+/// A list of functions as `style.Transforms` holds one: translations, then a
+/// turn about each of x, y and z, then a scale.
+const Sum = struct {
+    transforms: style.Transforms = .identity,
+    kinds: [8]Kind = undefined,
+    len: u8 = 0,
+
+    /// In the order `style.Transforms` applies them.
+    const Kind = enum(u8) { translate, rotate_x, rotate_y, rotate_z, scale };
+
+    /// Null for a list that does not fit.
+    fn of(functions: []const style.TransformFunction) ?Sum {
+        var sum: Sum = .{};
+        if (functions.len > sum.kinds.len) return null;
+        for (functions) |function| {
+            const kind = sum.add(function) orelse return null;
+            if (sum.len != 0) switch (std.math.order(@backingInt(sum.kinds[sum.len - 1]), @backingInt(kind))) {
+                .lt => {},
+                .eq => if (kind != .translate) return null,
+                .gt => return null,
+            };
+            sum.kinds[sum.len] = kind;
+            sum.len += 1;
         }
-        if (cursor.tag(part.start) != .function) return null;
-        const name = cursor.text(part.start);
-        const function = name[0 .. name.len - 1];
-        var buffer: [3]Amount = undefined;
-        const args = cursor.amounts(part, &buffer) orelse return null;
-        const Stage = struct { order: u8, apply: *const fn (*style.Transforms, []const Amount) bool };
-        const table = [_]struct { []const u8, Stage }{
-            .{ "translate", .{ .order = 1, .apply = translate2 } },
-            .{ "translatex", .{ .order = 1, .apply = translateX } },
-            .{ "translatey", .{ .order = 1, .apply = translateY } },
-            .{ "translatez", .{ .order = 1, .apply = translateZ } },
-            .{ "translate3d", .{ .order = 1, .apply = translate3 } },
-            .{ "rotatex", .{ .order = 2, .apply = rotateX } },
-            .{ "rotatey", .{ .order = 3, .apply = rotateY } },
-            .{ "rotate", .{ .order = 4, .apply = rotateZ } },
-            .{ "rotatez", .{ .order = 4, .apply = rotateZ } },
-            .{ "scale", .{ .order = 5, .apply = scale2 } },
-            .{ "scalex", .{ .order = 5, .apply = scaleX } },
-            .{ "scaley", .{ .order = 5, .apply = scaleY } },
-            .{ "scalez", .{ .order = 5, .apply = scaleZ } },
-            .{ "scale3d", .{ .order = 5, .apply = scale3 } },
-        };
-        const entry = for (table) |entry| {
-            if (std.ascii.eqlIgnoreCase(entry[0], function)) break entry[1];
-        } else return null;
-        if (entry.order <= stage and entry.order != 1 and entry.order != 5) return null;
-        if (entry.order < stage) return null;
-        stage = entry.order;
-        if (!entry.apply(&list.functions, args)) return null;
-        if (!list.append(@fromBackingInt(entry.order - 1))) return null;
+        return sum;
     }
-    if (parts == 0) return null;
-    return list;
+
+    /// Takes in `function`, and returns its kind.
+    fn add(sum: *Sum, function: style.TransformFunction) ?Kind {
+        const transforms = &sum.transforms;
+        switch (function) {
+            .translate => |by| {
+                transforms.translate = transforms.translate.plus(.{ .x = by.x.px, .y = by.y.px, .z = by.z });
+                transforms.translate_fraction.x += by.x.percent;
+                transforms.translate_fraction.y += by.y.percent;
+                return .translate;
+            },
+            .rotate => |turn| {
+                inline for (.{ "x", "y", "z" }, [_]Kind{ .rotate_x, .rotate_y, .rotate_z }) |axis, kind| {
+                    var unit: space.Vec3 = .zero;
+                    @field(unit, axis) = 1;
+                    if (std.meta.eql(turn.axis, unit)) {
+                        @field(transforms.rotate, axis) = turn.angle;
+                        return kind;
+                    }
+                }
+                return null;
+            },
+            .scale => |by| {
+                transforms.scale = .{ .x = by.x, .y = by.y, .z = by.z };
+                return .scale;
+            },
+            .skew, .skew_x, .skew_y, .perspective, .matrix => return null,
+        }
+    }
+};
+
+/// Reads the functions of a transform into `functions`, in order, none for
+/// `none`. Returns whether the value is one.
+fn readFunctions(gpa: Allocator, cursor: *Cursor, functions: *std.ArrayList(style.TransformFunction)) Allocator.Error!bool {
+    while (cursor.next()) |part| {
+        if (cursor.isIdent(part, "none")) return functions.items.len == 0 and cursor.next() == null;
+        if (cursor.tag(part.start) != .function) return false;
+        try functions.append(gpa, functionOf(cursor.*, part) orelse return false);
+    }
+    return functions.items.len != 0;
 }
 
-/// The functions of a transform as `transformListOf` reads them, or a
-/// `matrix()` alone as the functions it decomposes into.
-fn transformsOf(cursor: *Cursor) ?style.Transforms {
-    const start = cursor.at;
-    if (transformListOf(cursor)) |list| return list.functions;
-    cursor.at = start;
-    return matrixOf(cursor);
-}
-
-/// The translation, the turn and the scale that a `matrix()` alone
-/// decomposes into (css-transforms-1 §decomposing-a-2d-matrix), or null for
-/// one that skews, which `style.Transforms` does not hold.
-fn matrixOf(cursor: *Cursor) ?style.Transforms {
-    const part = cursor.next() orelse return null;
-    if (cursor.next() != null or !std.ascii.eqlIgnoreCase(cursor.text(part.start), "matrix(")) return null;
-    var buffer: [6]Amount = undefined;
+/// The transform function of `part` (css-transforms-1 §transform-functions,
+/// css-transforms-2 §transform-functions), or null for a value that is none.
+fn functionOf(cursor: Cursor, part: Cursor.Part) ?style.TransformFunction {
+    const Name = enum { matrix, matrix3d, translate, translatex, translatey, translatez, translate3d, scale, scalex, scaley, scalez, scale3d, rotate, rotatex, rotatey, rotatez, rotate3d, skew, skewx, skewy, perspective };
+    const raw = cursor.text(part.start);
+    const name = classes.keywordEnum(Name, raw[0 .. raw.len - 1]) orelse return null;
+    if (name == .perspective and part.end == part.start + 3 and cursor.tag(part.start + 1) == .ident) {
+        return if (std.ascii.eqlIgnoreCase(cursor.text(part.start + 1), "none")) .{ .perspective = 0 } else null;
+    }
+    var buffer: [16]Amount = undefined;
     const args = cursor.amounts(part, &buffer) orelse return null;
-    if (args.len != buffer.len) return null;
-    var m: [6]f32 = undefined;
-    for (args, &m) |argument, *slot| {
-        if (argument.numeric.unit != .number) return null;
-        slot.* = @floatCast(argument.numeric.value);
-    }
-    const a, const b, const c, const d, const x, const y = m;
-    const width = std.math.hypot(a, b);
-    if (width == 0 or @abs(a * c + b * d) > 1e-4 * width * std.math.hypot(c, d)) return null;
-    return .{
-        .translate = .{ .x = x, .y = y, .z = 0 },
-        .rotate = .{ .x = 0, .y = 0, .z = std.math.radiansToDegrees(std.math.atan2(b, a)) },
-        .scale = .{ .x = width, .y = (a * d - b * c) / width, .z = 1 },
+    const most: usize, const least: usize = switch (name) {
+        .matrix => .{ 6, 6 },
+        .matrix3d => .{ 16, 16 },
+        .translate, .scale, .skew => .{ 2, 1 },
+        .translate3d, .scale3d => .{ 3, 3 },
+        .rotate3d => .{ 4, 4 },
+        else => .{ 1, 1 },
     };
+    if (args.len < least or args.len > most) return null;
+    switch (name) {
+        .matrix, .matrix3d => {
+            var numbers: [16]f32 = undefined;
+            for (args, numbers[0..args.len]) |argument, *number| number.* = plainNumber(argument) orelse return null;
+            const n = &numbers;
+            // The arguments go down each column in turn.
+            if (name == .matrix) return .{ .matrix = .{
+                .r0 = .{ .x = n[0], .y = n[2], .z = 0, .w = n[4] },
+                .r1 = .{ .x = n[1], .y = n[3], .z = 0, .w = n[5] },
+                .r2 = space.Mat4.identity.r2,
+                .r3 = space.Mat4.identity.r3,
+            } };
+            return .{ .matrix = .{
+                .r0 = .{ .x = n[0], .y = n[4], .z = n[8], .w = n[12] },
+                .r1 = .{ .x = n[1], .y = n[5], .z = n[9], .w = n[13] },
+                .r2 = .{ .x = n[2], .y = n[6], .z = n[10], .w = n[14] },
+                .r3 = .{ .x = n[3], .y = n[7], .z = n[11], .w = n[15] },
+            } };
+        },
+        .translate, .translate3d => return .{ .translate = .{
+            .x = distance(args[0]) orelse return null,
+            .y = if (args.len > 1) distance(args[1]) orelse return null else .{},
+            .z = if (args.len > 2) pixels(args[2]) orelse return null else 0,
+        } },
+        .translatex => return .{ .translate = .{ .x = distance(args[0]) orelse return null } },
+        .translatey => return .{ .translate = .{ .y = distance(args[0]) orelse return null } },
+        .translatez => return .{ .translate = .{ .z = pixels(args[0]) orelse return null } },
+        .scale => {
+            const x = fraction(args[0]) orelse return null;
+            return .{ .scale = .{ .x = x, .y = if (args.len > 1) fraction(args[1]) orelse return null else x } };
+        },
+        .scalex => return .{ .scale = .{ .x = fraction(args[0]) orelse return null } },
+        .scaley => return .{ .scale = .{ .y = fraction(args[0]) orelse return null } },
+        .scalez => return .{ .scale = .{ .z = fraction(args[0]) orelse return null } },
+        .scale3d => return .{ .scale = .{ .x = fraction(args[0]) orelse return null, .y = fraction(args[1]) orelse return null, .z = fraction(args[2]) orelse return null } },
+        .rotate, .rotatez => return .{ .rotate = .{ .angle = degrees(args[0]) orelse return null } },
+        .rotatex => return .{ .rotate = .{ .axis = .{ .x = 1, .y = 0, .z = 0 }, .angle = degrees(args[0]) orelse return null } },
+        .rotatey => return .{ .rotate = .{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = degrees(args[0]) orelse return null } },
+        .rotate3d => return .{ .rotate = .{
+            .axis = .{ .x = plainNumber(args[0]) orelse return null, .y = plainNumber(args[1]) orelse return null, .z = plainNumber(args[2]) orelse return null },
+            .angle = degrees(args[3]) orelse return null,
+        } },
+        .skew => return .{ .skew = .{ .along_x = degrees(args[0]) orelse return null, .along_y = if (args.len > 1) degrees(args[1]) orelse return null else 0 } },
+        .skewx => return .{ .skew_x = .{ .along_x = degrees(args[0]) orelse return null } },
+        .skewy => return .{ .skew_y = .{ .along_y = degrees(args[0]) orelse return null } },
+        .perspective => {
+            const away = pixels(args[0]) orelse return null;
+            // Nearer than a pixel counts as one (css-transforms-2).
+            return if (away < 0) null else .{ .perspective = 1 / @max(away, 1) };
+        },
+    }
+}
+
+fn plainNumber(amount: Amount) ?f32 {
+    return if (amount.numeric.unit == .number) @floatCast(amount.numeric.value) else null;
+}
+
+/// A length, a percentage of the border box, or a sum of both.
+fn distance(amount: Amount) ?style.Distance {
+    if (amount.numeric.unit == .percent) return .share(@floatCast(amount.numeric.value / 100));
+    return .{ .px = pixels(amount) orelse return null, .percent = @floatCast(amount.fraction) };
 }
 
 fn pixels(amount: Amount) ?f32 {
@@ -2525,98 +2608,6 @@ fn fraction(amount: Amount) ?f32 {
         .percent => @floatCast(numeric.value / 100),
         else => null,
     };
-}
-
-/// Sets the translation along x, or along y, to a length, a percentage
-/// of the border box, or a sum of both. Returns whether it is one.
-fn translateAlong(t: *style.Transforms, comptime axis: []const u8, amount: Amount) bool {
-    if (amount.numeric.unit == .percent) {
-        @field(t.translate_fraction, axis) = @floatCast(amount.numeric.value / 100);
-        @field(t.translate, axis) = 0;
-        return true;
-    }
-    @field(t.translate, axis) = pixels(amount) orelse return false;
-    @field(t.translate_fraction, axis) = @floatCast(amount.fraction);
-    return true;
-}
-
-fn translate2(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len < 1 or args.len > 2) return false;
-    if (!translateAlong(t, "x", args[0])) return false;
-    if (args.len == 2 and !translateAlong(t, "y", args[1])) return false;
-    return true;
-}
-
-fn translateX(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    return translateAlong(t, "x", args[0]);
-}
-
-fn translateY(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    return translateAlong(t, "y", args[0]);
-}
-
-fn translateZ(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.translate.z = pixels(args[0]) orelse return false;
-    return true;
-}
-
-fn translate3(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 3) return false;
-    if (!translateAlong(t, "x", args[0]) or !translateAlong(t, "y", args[1])) return false;
-    t.translate.z = pixels(args[2]) orelse return false;
-    return true;
-}
-
-fn rotateX(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.rotate.x = degrees(args[0]) orelse return false;
-    return true;
-}
-
-fn rotateY(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.rotate.y = degrees(args[0]) orelse return false;
-    return true;
-}
-
-fn rotateZ(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.rotate.z = degrees(args[0]) orelse return false;
-    return true;
-}
-
-fn scale2(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len < 1 or args.len > 2) return false;
-    t.scale.x = fraction(args[0]) orelse return false;
-    t.scale.y = if (args.len == 2) fraction(args[1]) orelse return false else t.scale.x;
-    return true;
-}
-
-fn scaleX(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.scale.x = fraction(args[0]) orelse return false;
-    return true;
-}
-
-fn scaleY(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.scale.y = fraction(args[0]) orelse return false;
-    return true;
-}
-
-fn scaleZ(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 1) return false;
-    t.scale.z = fraction(args[0]) orelse return false;
-    return true;
-}
-
-fn scale3(t: *style.Transforms, args: []const Amount) bool {
-    if (args.len != 3) return false;
-    t.scale = .{ .x = fraction(args[0]) orelse return false, .y = fraction(args[1]) orelse return false, .z = fraction(args[2]) orelse return false };
-    return true;
 }
 
 const testing = std.testing;
@@ -2871,6 +2862,7 @@ test "an important declaration holds its property against an animation (css-casc
     try testing.expect(a.properties().eql(.initMany(&.{ .margin, .width })));
     const b = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[2], of_rule[3] }, null)).animation.?.keyframes;
     try testing.expect(b.properties().eql(.initMany(&.{.margin})));
+    try testing.expect(a.sets(.width) and !b.sets(.width));
     try testing.expect(motions.keyframes[0].properties().contains(.opacity));
 }
 
@@ -3082,7 +3074,7 @@ test "a transform is read as its functions only in a sheet that declares a trans
     defer points.deinit(testing.allocator);
     var motions = try motionsOf(
         \\.a { transition: transform 1s; transform: translateX(5px) rotate(360deg); }
-        \\.a.b { transform: matrix(1, 0, 0, 1, 0, 0); }
+        \\.a.b { transform: translateX(1em); }
         \\.c { transition: opacity 1s; transform: rotate(90deg); }
     , &rules, &points);
     defer rules.deinit(testing.allocator);
@@ -3091,10 +3083,8 @@ test "a transform is read as its functions only in a sheet that declares a trans
     for (rules.index.entries, 0..) |entry, i| of_rule[entry.rule] = @intCast(i);
     const a = try motions.resolve(testing.allocator, &rules, of_rule[0..1], null);
     const list = a.transform.?;
-    try testing.expectEqualSlices(style.TransformList.Kind, &.{ .translate, .rotate_z }, list.kindsOf());
-    try testing.expectEqual(@as(f32, 5), list.functions.translate.x);
-    try testing.expectEqual(@as(f32, 360), list.functions.rotate.z);
-    // `matrix()` wins over the rule below it, and gives no list.
+    try testing.expectEqualDeep(&[_]style.TransformFunction{ .{ .translate = .{ .x = .pixels(5) } }, .{ .rotate = .{ .angle = 360 } } }, list.functions);
+    // A length in `em` wins over the rule below it, and gives no list.
     try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[0..2], null)).transform);
     // A transition that does not move the transform hands no list.
     try testing.expectEqual(null, (try motions.resolve(testing.allocator, &rules, of_rule[2..3], null)).transform);
@@ -3125,7 +3115,7 @@ test "@starting-style gives a value where its declaration wins the cascade among
     // with its functions.
     const b = (try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4] }, null)).starting.?;
     try testing.expectEqual(@as(f32, 0.25), b.values.opacity.?);
-    try testing.expectEqualSlices(style.TransformList.Kind, &.{.rotate_z}, b.transform.?.kindsOf());
+    try testing.expectEqualDeep(&[_]style.TransformFunction{.{ .rotate = .{ .angle = 90 } }}, b.transform.?.functions);
     // A later rule outside `@starting-style` wins over `.b`'s.
     const c = try motions.resolve(testing.allocator, &rules, &.{ of_rule[3], of_rule[4], of_rule[5] }, null);
     try testing.expectEqual(null, c.starting.?.values.opacity);

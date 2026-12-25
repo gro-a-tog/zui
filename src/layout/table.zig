@@ -155,6 +155,8 @@ pub const Row = struct {
     offset: f32 = 0,
     size: f32 = 0,
     baseline: f32 = 0,
+    /// Written by `sizeRows`: whether a cell that spans rows starts in it.
+    starts_span: bool = false,
 };
 
 pub const Cell = struct {
@@ -203,6 +205,19 @@ pub const Cell = struct {
     /// on each side, which stand in for its declared border. Equal to the
     /// declared border in the separated model.
     used: Insets = .{},
+
+    /// The least height of its border box: its content's or the one it
+    /// declares.
+    fn leastHeight(cell: *const Cell) f32 {
+        return @max(cell.content, cell.height orelse 0);
+    }
+
+    /// How far its baseline is below its top, or 0 where it does not align
+    /// one with its row's.
+    fn alignedAscent(cell: *const Cell) f32 {
+        const ascent = cell.ascent orelse return 0;
+        return if (cell.vertical_align == .baseline and ascent > cell.used.top) ascent else 0;
+    }
 };
 
 /// A caption of the table, and the side it goes.
@@ -1319,18 +1334,12 @@ pub const Table = struct {
     // -- Row heights, CSS 2.2 §17.5.3 ---------------------------------------
 
     /// Finds the height of each row and of the grid from the cells'
-    /// `content` and `ascent`, which the caller has filled in, as WebKit's
-    /// `RenderTableSection::calcRowLogicalHeight` does: a row is as tall as
-    /// the height it or a cell of one row declares, as each cell that ends
-    /// in it needs from the top of its first row, and as the cells that
-    /// align their baselines need above and below the row's baseline.
+    /// `content` and `ascent`, which the caller has filled in: a row is as
+    /// tall as it declares and as its cells of one row need, with their
+    /// baselines lined up. The rows under a cell that spans them then share
+    /// what they lack of its height (css-tables-3 §row-layout).
     pub fn sizeRows(table: *Table) void {
         const rows = table.rows.items;
-        const spacing = table.spacingDown();
-        for (rows) |*row| {
-            row.baseline = 0;
-            row.size = 0;
-        }
         // A cell of one row that declares a height raises its row's.
         for (table.cells.items) |cell| {
             if (cell.rows != 1) continue;
@@ -1338,28 +1347,92 @@ pub const Table = struct {
             const row = &rows[cell.row];
             row.height = @max(row.height orelse 0, height);
         }
-        var top: f32 = if (rows.len != 0) spacing else 0;
-        for (rows, 0..) |*row, r| {
-            row.offset = top;
-            var bottom = top + @max(row.height orelse 0, 0);
-            var descent: f32 = 0;
-            for (table.cells.items) |cell| {
-                if (cell.row + cell.rows - 1 != r) continue;
-                const height = @max(cell.content, cell.height orelse 0);
-                const start = &rows[cell.row];
-                bottom = @max(bottom, start.offset + height);
-                if (cell.vertical_align == .baseline) if (cell.ascent) |ascent| if (ascent > cell.used.top) {
-                    start.baseline = @max(start.baseline, ascent);
-                    if (cell.rows == 1) descent = @max(descent, height - ascent);
-                    if (cell.row == r) bottom = @max(bottom, start.offset + start.baseline + descent);
-                };
-            }
-            row.size = @max(bottom - top, 0);
-            top = top + row.size + spacing;
+        for (rows) |*row| {
+            row.baseline = 0;
+            row.size = @max(row.height orelse 0, 0);
+            row.starts_span = false;
         }
-        table.height = top;
+        var longest: u32 = 1;
+        // What the cells of one row so far need above and below the baseline
+        // of `last`, their row.
+        var above: f32 = 0;
+        var below: f32 = 0;
+        var last: u32 = none;
+        for (table.cells.items) |*cell| {
+            const row = &rows[cell.row];
+            if (cell.row != last) {
+                last = cell.row;
+                above = 0;
+                below = 0;
+            }
+            const ascent = cell.alignedAscent();
+            row.baseline = @max(row.baseline, ascent);
+            if (cell.rows > 1) {
+                row.starts_span = true;
+                longest = @max(longest, cell.rows);
+                continue;
+            }
+            const height = cell.leastHeight();
+            above = @max(above, ascent);
+            if (ascent > 0) below = @max(below, height - ascent);
+            row.size = @max(row.size, height, above + below);
+        }
+        if (longest > 1) table.growSpanned(longest);
         if (table.has_group_heights) table.growGroups();
-        if (table.has_group_heights or table.collapsed_rows != 0) table.placeRows();
+        table.placeRows();
+    }
+
+    /// Makes the rows under each cell that spans rows as tall together as the
+    /// cell, where `longest` is the most rows that one spans. A cell comes
+    /// before every cell that spans all its rows and more, and of two that
+    /// overlap, the one that starts first does.
+    fn growSpanned(table: *Table, longest: u32) void {
+        const cells = table.cells.items;
+        var end: usize = 0;
+        for (0..table.rows.items.len) |r| {
+            while (end < cells.len and cells[end].row <= r) end += 1;
+            var before = std.mem.reverseIterator(cells[0..end]);
+            while (before.nextPtr()) |cell| {
+                if (cell.row + longest <= r) break;
+                if (cell.rows > 1 and cell.row + cell.rows - 1 == r) table.growUnder(cell);
+            }
+        }
+    }
+
+    /// Shares out what the rows under `cell` lack of its height as Blink does,
+    /// since css-tables-3 §row-layout names an algorithm that it does not write
+    /// out (https://github.com/w3c/csswg-drafts/issues/4418).
+    fn growUnder(table: *Table, cell: *const Cell) void {
+        const rows = table.rows.items[cell.row..][0..cell.rows];
+        const between: f32 = @floatFromInt(rows.len - 1);
+        var extra = cell.leastHeight() - between * table.spacingDown();
+        var starts: f32 = 0;
+        var total: f32 = 0;
+        var total_auto: f32 = 0;
+        for (rows, 0..) |row, r| {
+            extra -= row.size;
+            total += row.size;
+            if (row.height == null) total_auto += row.size;
+            if (r != 0 and row.starts_span) starts += 1;
+        }
+        if (extra <= 0) return;
+        if (starts > 0) {
+            // A row in which a cell starts that spans rows takes it before the
+            // others, except the first.
+            for (rows[1..]) |*row| {
+                if (row.starts_span) row.size += extra / starts;
+            }
+        } else if (total == 0) {
+            rows[rows.len - 1].size += extra;
+        } else for (rows) |*row| {
+            // Rows grow in proportion to their heights, and one that declares
+            // a height only where every other is empty or declares one too.
+            if (total_auto == 0) {
+                row.size += extra * row.size / total;
+            } else if (row.height == null) {
+                row.size += extra * row.size / total_auto;
+            }
+        }
     }
 
     /// Makes each group of rows as tall as the height it declares, if its rows
@@ -1398,7 +1471,7 @@ pub const Table = struct {
     /// `RenderTableSection::layoutRows` does.
     fn placeRows(table: *Table) void {
         const spacing = table.spacingDown();
-        var top = spacing;
+        var top: f32 = if (table.rows.items.len != 0) spacing else 0;
         for (table.rows.items) |*row| {
             row.offset = top;
             if (row.is_collapsed) {
@@ -1607,6 +1680,15 @@ pub const Table = struct {
         };
     }
 
+    /// The row of `cell`, or its group where CSS made the row, or null where
+    /// it made both.
+    fn holderOf(table: *const Table, cell: Cell) ?u32 {
+        const row = &table.rows.items[cell.row];
+        if (row.node != none) return row.node;
+        const group = table.row_groups.items[row.group].node;
+        return if (group != none) group else null;
+    }
+
     fn firstOffset(table: *const Table) f32 {
         return if (table.columns.items.len != 0) table.columns.items[0].offset else 0;
     }
@@ -1755,7 +1837,8 @@ pub const Substitute = struct {
     /// not by that.
     part: enum(u2) { table, cell, row, column } = .cell,
     is_collapsed: bool = false,
-    /// Where its background goes.
+    /// Where its background goes. That of a column of a table that columns
+    /// break is in the flow of those.
     rect: geometry.Rect = .{},
     /// Of a table or a cell whose borders collapse, the halves of them inside
     /// its border box, whose inner edge its background images are placed by.
@@ -1889,6 +1972,9 @@ pub const Scratch = struct {
     /// one that nothing shows, and where its columns and then its rows do.
     cell_rects: std.ArrayList(?geometry.Rect) = .empty,
     spans: std.ArrayList(Span) = .empty,
+    /// Scratch of `preparePaint`: where each element stands in the flow of the
+    /// columns that break its table.
+    flow_rects: std.ArrayList(geometry.Rect) = .empty,
     /// Written by `gather`: what each element of the tape takes of what CSS
     /// inherits and a table reads.
     handed: std.ArrayList(inherit.TableValues) = .empty,
@@ -1912,6 +1998,7 @@ pub const Scratch = struct {
         scratch.lines.deinit(gpa);
         scratch.cell_rects.deinit(gpa);
         scratch.spans.deinit(gpa);
+        scratch.flow_rects.deinit(gpa);
         scratch.handed.deinit(gpa);
         scratch.missing.deinit(gpa);
         scratch.unseen.deinit(gpa);
@@ -2030,7 +2117,7 @@ pub const Scratch = struct {
 
     /// The substitute of element `n`, or null when it paints what it
     /// declared, once `preparePaint` has run.
-    pub fn substituteOf(scratch: *const Scratch, n: u32) ?*const Substitute {
+    pub fn substituteOf(scratch: *const Scratch, n: u32) ?*Substitute {
         const index = std.sort.binarySearch(Substitute, scratch.substitutes.items, n, struct {
             fn order(key: u32, substitute: Substitute) std.math.Order {
                 return std.math.order(key, substitute.node);
@@ -2174,7 +2261,9 @@ pub const Scratch = struct {
         if (!try gather(scratch, source, scratch.missing.items)) return false;
         const rects = nodes.items(.rect);
         for (scratch.tables.items[0..scratch.count], 0..) |*table, index| {
-            try scratch.placeCells(table, rects);
+            const found: ?css_fragments.Breaks = if (table.node != none) .of(tape, table.node, scale) else null;
+            const breaks: ?*const css_fragments.Breaks = if (found) |*columns| columns else null;
+            if (breaks) |columns| try scratch.placeInFlow(&source, index, columns) else try scratch.placeCells(table, rects);
             if (table.collapsed_columns + table.collapsed_rows != 0) {
                 for (table.cells.items) |*cell| {
                     if (cell.node == none) continue;
@@ -2189,22 +2278,23 @@ pub const Scratch = struct {
             // either model: in the separated one it has none, and in the
             // collapsing one its border is a candidate of the grid's edges
             // (CSS 2.2 sections 17.6.1 and 17.6.2).
-            for (table.rows.items, 0..) |row, r| try scratch.underCells(tape, table, row.node, .{ .row = @intCast(r) });
-            for (table.row_groups.items, 0..) |group, g| try scratch.underCells(tape, table, group.node, .{ .row_group = @intCast(g) });
+            for (table.rows.items, 0..) |row, r| try scratch.underCells(tape, table, breaks, row.node, .{ .row = @intCast(r) });
+            for (table.row_groups.items, 0..) |group, g| try scratch.underCells(tape, table, breaks, group.node, .{ .row_group = @intCast(g) });
             const painted = scratch.substitutes.items.len;
-            for (table.column_groups.items, 0..) |group, g| try scratch.underCells(tape, table, group.node, .{ .column_group = @intCast(g) });
+            for (table.column_groups.items, 0..) |group, g| try scratch.underCells(tape, table, breaks, group.node, .{ .column_group = @intCast(g) });
             for (table.columns.items, 0..) |column, c| {
-                if (c == 0 or table.columns.items[c - 1].node != column.node) try scratch.underCells(tape, table, column.node, .{ .column = @intCast(c) });
+                if (c == 0 or table.columns.items[c - 1].node != column.node) try scratch.underCells(tape, table, breaks, column.node, .{ .column = @intCast(c) });
             }
             if (scratch.substitutes.items.len != painted) try scratch.findLate(&source, @intCast(index), scratch.substitutes.items[painted..]);
             if (table.options.is_collapsed) {
                 const first: u32 = @intCast(scratch.segments.items.len);
-                try scratch.collapsedSubstitutes(table, rects);
+                try scratch.collapsedSubstitutes(tape, table, rects, breaks);
                 const end: u32 = @intCast(scratch.segments.items.len);
                 // The last cell paints the borders of a table CSS makes.
                 if (first == end or table.node == none) continue;
                 try scratch.borders.append(gpa, .{ .table = table.node, .first = first, .end = end });
-                if (!scratch.has_covered_borders) scratch.has_covered_borders = coversBorders(tape, table);
+                // The last cell paints inside its own columns.
+                if (!scratch.has_covered_borders) scratch.has_covered_borders = breaks != null or coversBorders(tape, table);
                 continue;
             }
             for (table.cells.items) |cell| {
@@ -2366,7 +2456,7 @@ pub const Scratch = struct {
     /// in the spacing nor where no cell is (CSS 2.2 §17.5.1). A cell takes the
     /// column and the row it starts in, and an empty cell that hides in the
     /// separated model takes none.
-    fn underCells(scratch: *Scratch, tape: *const Tape, table: *const Table, n: u32, part: Part) Allocator.Error!void {
+    fn underCells(scratch: *Scratch, tape: *const Tape, table: *const Table, breaks: ?*const css_fragments.Breaks, n: u32, part: Part) Allocator.Error!void {
         if (n == none) return;
         const gpa = scratch.gpa;
         const nodes = tape.nodes.slice();
@@ -2383,6 +2473,12 @@ pub const Scratch = struct {
             if (!table.options.is_collapsed and cell.hides_empty and !cell.has_children) continue;
             // A cell that is broken across columns has a piece in each, and
             // one with no element where its part has.
+            if (cell.node == none) if (breaks) |columns| {
+                const whole = scratch.cell_rects.items[i] orelse continue;
+                var parts = columns.parts(whole, table.holderOf(cell));
+                while (parts.next()) |rect| try scratch.pieces.append(gpa, .{ .rect = rect });
+                continue;
+            };
             const fragments = fragmentsOf(tape, if (cell.node != none) cell.node else n);
             const radii: geometry.Corners = if (cell.node != none) nodes.items(.paint)[cell.node].radius else .{};
             for (fragments) |fragment| {
@@ -2402,7 +2498,7 @@ pub const Scratch = struct {
                 try scratch.pieces.append(gpa, piece);
             }
             if (fragments.len != 0) continue;
-            const rect = scratch.cell_rects.items[i] orelse continue;
+            const rect = (if (cell.node != none) rects[cell.node] else scratch.cell_rects.items[i]) orelse continue;
             // A cell of a collapsing table paints no contour of its own.
             const is_contoured = cell.node != none and !table.options.is_collapsed and tape.contourOf(cell.node) != null;
             has_contour = has_contour or is_contoured;
@@ -2416,11 +2512,25 @@ pub const Scratch = struct {
                 .column, .column_group => .column,
             },
             .is_collapsed = table.options.is_collapsed,
-            .rect = rects[n],
+            .rect = switch (part) {
+                .row, .row_group => rects[n],
+                .column, .column_group => if (breaks) |columns| columnInFlow(tape, table, columns, n) else rects[n],
+            },
             .first_piece = first,
             .end_piece = @intCast(scratch.pieces.items.len),
             .has_contour = has_contour,
         });
+    }
+
+    /// Where column or group of columns `n` of `table` lies in the flow of the
+    /// columns that break it. The cut places neither, and both go from the
+    /// first row to the last.
+    fn columnInFlow(tape: *const Tape, table: *const Table, breaks: *const css_fragments.Breaks, n: u32) geometry.Rect {
+        const rect = breaks.rects[n];
+        const own = breaks.rectInFlow(table.node);
+        const padding = tape.nodes.items(.layout)[table.node].padding;
+        const top = own.y + padding.top + table.spacingDown();
+        return .{ .x = rect.x, .y = top, .w = rect.w, .h = own.y + own.h - padding.bottom - table.spacingDown() - top };
     }
 
     fn fragmentsOf(tape: *const Tape, n: u32) []const css_fragments.Fragment {
@@ -2435,7 +2545,8 @@ pub const Scratch = struct {
     /// the borders of other rows take there. Each edge's border covers the
     /// joints at its ends as far as the borders across them reach, and at a
     /// joint the one that ranks first paints last.
-    fn collapsedSubstitutes(scratch: *Scratch, table: *const Table, rects: []const geometry.Rect) Allocator.Error!void {
+    /// With `breaks`, the columns that break the table, `spans` is of their flow.
+    fn collapsedSubstitutes(scratch: *Scratch, tape: *const Tape, table: *const Table, rects: []const geometry.Rect, breaks: ?*const css_fragments.Breaks) Allocator.Error!void {
         const gpa = scratch.gpa;
         const scale = table.options.scale;
         const rows = table.rows.items.len;
@@ -2482,7 +2593,8 @@ pub const Scratch = struct {
                 },
             });
         }
-        for (0..rows + 1) |y| {
+        if (breaks) |columns| try scratch.brokenBorders(tape, table, columns, across, down);
+        for (0..if (breaks == null) rows + 1 else 0) |y| {
             for (0..count) |c| {
                 const edge = table.edgeAcross(y, c);
                 if (!edge.isShown()) continue;
@@ -2500,7 +2612,7 @@ pub const Scratch = struct {
                 }, false, scale);
             }
         }
-        for (0..rows) |r| {
+        for (0..if (breaks == null) rows else 0) |r| {
             for (0..count + 1) |x| {
                 const edge = table.edgeDown(r, x);
                 if (!edge.isShown()) continue;
@@ -2525,6 +2637,158 @@ pub const Scratch = struct {
             if (substitute.node != last) continue;
             substitute.first = first;
             substitute.end = @intCast(scratch.segments.items.len);
+        }
+    }
+
+    /// Writes into `spans` where the columns and the rows of the table at
+    /// `index` lie in the flow of the columns that break it.
+    noinline fn placeInFlow(scratch: *Scratch, source: *const Source, index: usize, breaks: *const css_fragments.Breaks) Allocator.Error!void {
+        const tape = source.tape.?;
+        const table = &scratch.tables.items[index];
+        try scratch.flow_rects.resize(scratch.gpa, tape.nodes.len);
+        const rects = scratch.flow_rects.items;
+        for (table.cells.items) |cell| if (cell.node != none) {
+            rects[cell.node] = breaks.rectInFlow(cell.node);
+        };
+        for (table.rows.items) |row| if (row.node != none) {
+            rects[row.node] = breaks.rectInFlow(row.node);
+        };
+        for (table.row_groups.items) |group| if (group.node != none) {
+            rects[group.node] = breaks.rectInFlow(group.node);
+        };
+        for (table.columns.items) |column| if (column.node != none) {
+            rects[column.node] = columnInFlow(tape, table, breaks, column.node);
+        };
+        for (table.column_groups.items) |group| rects[group.node] = columnInFlow(tape, table, breaks, group.node);
+        try scratch.placeCells(table, rects);
+        const parents = tape.nodes.items(.parent);
+        for (scratch.missing.items) |box| {
+            if (box.display != .table_cell) continue;
+            var holder = parents[box.inside.at];
+            while (source.displayOf(holder) == .contents) holder = parents[holder];
+            const place = scratch.places.items[holder];
+            if (place.table == index and (place.role == .table or place.role == .row_group)) scratch.trimCell(source, table, breaks, box.inside);
+        }
+    }
+
+    /// Takes from the cell of `table` that CSS makes around the boxes of
+    /// `inside`, in a row that it makes too, the room that a break leaves
+    /// beside them, since only the rows around it say where it ends.
+    fn trimCell(scratch: *Scratch, source: *const Source, table: *const Table, breaks: *const css_fragments.Breaks, inside: Children) void {
+        var top = std.math.inf(f32);
+        var bottom = -std.math.inf(f32);
+        var children = inside;
+        while (children.next(source)) |c| {
+            const own = breaks.rectInFlow(c);
+            top = @min(top, own.y);
+            bottom = @max(bottom, own.y + own.h);
+        }
+        for (table.cells.items, scratch.cell_rects.items) |cell, *found| {
+            if (cell.node != none or table.rows.items[cell.row].node != none) continue;
+            const rect = found.* orelse continue;
+            if (top >= rect.y and top < rect.y + rect.h) found.* = breaks.trimmed(rect, top, bottom);
+        }
+    }
+
+    /// Appends the borders of `table` along the lines `across` and `down` in
+    /// the flow of `breaks`, each cut to the columns it goes through. A row line
+    /// between two columns gives each of them its half (css-tables-3
+    /// §fragmentation).
+    noinline fn brokenBorders(scratch: *Scratch, tape: *const Tape, table: *const Table, breaks: *const css_fragments.Breaks, across: []const f32, down: []const f32) Allocator.Error!void {
+        const scale = table.options.scale;
+        const rows = table.rows.items.len;
+        const count = table.column_count;
+        const first = scratch.segments.items.len;
+        const spans = scratch.spans.items[count..];
+        for (0..rows + 1) |y| {
+            const is_apart = isBetween(breaks, spans, y);
+            for (0..count) |c| {
+                const edge = table.edgeAcross(y, c);
+                if (!edge.isShown()) continue;
+                const before = halfBefore(edge, scale);
+                const thickness = before + halfAfter(edge, scale);
+                if (!is_apart) {
+                    const start = across[c] - halfBefore(table.widestDown(y, c), scale);
+                    const end = across[c + 1] + halfAfter(table.widestDown(y, c + 1), scale);
+                    try scratch.appendParts(breaks, edge, .{ .x = start, .y = down[y] - before, .w = end - start, .h = thickness }, false, null, null);
+                    continue;
+                }
+                for ([_]usize{ y - 1, y }, [_]f32{ spans[y - 1].end, spans[y].start }) |r, line| {
+                    const start = across[c] - halfBefore(table.edgeDown(r, c), scale);
+                    const end = across[c + 1] + halfAfter(table.edgeDown(r, c + 1), scale);
+                    const half: [2]f32 = if (r < y) .{ line - before, line } else .{ line, line - before + thickness };
+                    try scratch.appendParts(breaks, edge, .{ .x = start, .y = line - before, .w = end - start, .h = thickness }, false, half, null);
+                }
+            }
+        }
+        for (0..rows) |r| {
+            const inside: ?u32 = for (table.cells.items) |cell| {
+                if (cell.node != none and cell.row <= r and r < cell.row + cell.rows) break cell.node;
+            } else null;
+            const starts_column = isBetween(breaks, spans, r);
+            const ends_column = isBetween(breaks, spans, r + 1);
+            for (0..count + 1) |x| {
+                const edge = table.edgeDown(r, x);
+                if (!edge.isShown()) continue;
+                const start = if (starts_column) spans[r].start else down[r] - halfBefore(table.widestAcross(r, x), scale);
+                const end = if (ends_column) spans[r].end else down[r + 1] + halfAfter(table.widestAcross(r + 1, x), scale);
+                const before = halfBefore(edge, scale);
+                try scratch.appendParts(breaks, edge, .{ .x = across[x] - before, .y = start, .w = before + halfAfter(edge, scale), .h = end - start }, true, null, inside);
+            }
+        }
+        const own_end = scratch.segments.items.len;
+        for (tape.columnScratch().?.cut.repeats.items) |repeat| {
+            const group = for (table.row_groups.items) |*group| {
+                if (group.node == repeat.node) break group;
+            } else continue;
+            // The borders around the section stand again with it.
+            var box = tape.nodes.items(.rect)[repeat.node];
+            var above: f32 = 0;
+            var below: f32 = 0;
+            for (0..count) |c| {
+                above = @max(above, halfBefore(table.edgeAcross(group.first, c), scale));
+                below = @max(below, halfAfter(table.edgeAcross(group.first + group.count, c), scale));
+            }
+            box.y -= above;
+            box.h += above + below;
+            for (first..own_end) |i| {
+                var border = scratch.segments.items[i];
+                if (border.rect.x > box.x + box.w or border.rect.x + border.rect.w < box.x) continue;
+                if (border.rect.y < box.y or border.rect.y + border.rect.h > box.y + box.h) continue;
+                border.rect.x += repeat.by.x;
+                border.rect.y += repeat.by.y;
+                try scratch.segments.append(scratch.gpa, border);
+            }
+        }
+    }
+
+    /// Whether a column ends between row `y` of `spans` and the one before it.
+    fn isBetween(breaks: *const css_fragments.Breaks, spans: []const Span, y: usize) bool {
+        return y != 0 and y != spans.len and breaks.areApart(spans[y - 1].end, spans[y].start);
+    }
+
+    /// `appendEdge` for a `rect` in the flow of `breaks`, of which `band` shows
+    /// where it is not null, cut to the columns, inside element `inside`.
+    fn appendParts(scratch: *Scratch, breaks: *const css_fragments.Breaks, edge: Edge, rect: geometry.Rect, is_down: bool, band: ?[2]f32, inside: ?u32) Allocator.Error!void {
+        if (std.math.isNan(rect.x + rect.y + rect.w + rect.h)) return;
+        const first = scratch.segments.items.len;
+        try scratch.appendEdge(edge, rect, is_down, breaks.scale);
+        var whole: [2]Segment = undefined;
+        const made = scratch.segments.items[first..];
+        @memcpy(whole[0..made.len], made);
+        scratch.segments.shrinkRetainingCapacity(first);
+        for (whole[0..made.len]) |segment| {
+            var shown = segment.rect;
+            if (band) |ends| {
+                shown.y = @max(shown.y, ends[0]);
+                shown.h = @min(segment.rect.y + segment.rect.h, ends[1]) - shown.y;
+            }
+            var parts = breaks.parts(shown, inside);
+            while (parts.next()) |part| {
+                var cut = segment;
+                cut.rect = part;
+                try scratch.segments.append(scratch.gpa, cut);
+            }
         }
     }
 
@@ -2840,6 +3104,10 @@ pub const Missing = struct {
 
     fn isBefore(_: void, a: Missing, b: Missing) bool {
         return a.inside.at < b.inside.at;
+    }
+
+    pub fn order(box: u32, missing: Missing) std.math.Order {
+        return std.math.order(box, missing.box);
     }
 };
 
@@ -3312,13 +3580,27 @@ test "fixed layout reads the column elements and the first row, and shares the r
     try testing.expectEqual(400, table.gridWidth());
 }
 
-test "rows are as tall as their cells, a span adds to its last row, and baselines line up (§17.5.3)" {
+test "a cell aligns its content in the height that it declares (§17.5.3)" {
+    const gpa = testing.allocator;
+    var table = testTable(.{});
+    defer table.deinit(gpa);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try table.startRow(gpa, .{});
+    const middle = try table.addCell(gpa, .{ .content = 10, .height = 50, .vertical_align = .middle });
+    const bottom = try table.addCell(gpa, .{ .content = 10, .height = 50, .vertical_align = .bottom });
+    try table.finish(gpa);
+    table.sizeRows();
+    try testing.expectEqual(20, table.cellShift(middle));
+    try testing.expectEqual(40, table.cellShift(bottom));
+}
+
+test "rows are as tall as their cells, and baselines line up (§17.5.3)" {
     const gpa = testing.allocator;
     var table = testTable(.{ .spacing = .all(2) });
     defer table.deinit(gpa);
     try table.startGroup(gpa, .{ .node = none, .first = 0 });
     try table.startRow(gpa, .{});
-    const tall = try table.addCell(gpa, .{ .rows = 2, .content = 70, .vertical_align = .middle });
+    const tall = try table.addCell(gpa, .{ .rows = 2, .content = 30, .vertical_align = .middle });
     const high = try table.addCell(gpa, .{ .content = 20, .ascent = 10 });
     const low = try table.addCell(gpa, .{ .content = 20, .ascent = 18, .insets = .all(4) });
     try table.startRow(gpa, .{ .height = 10 });
@@ -3332,18 +3614,67 @@ test "rows are as tall as their cells, a span adds to its last row, and baseline
     try testing.expectEqual(28, rows[0].size);
     try testing.expectEqual(8, table.cellShift(high));
     try testing.expectEqual(0, table.cellShift(low));
-    // The span needs 70, so its last row takes what the first and the
-    // spacing leave: 70 - 28 - 2.
-    try testing.expectEqual(40, rows[1].size);
+    // The first cell needs less than its rows and the spacing between them.
+    try testing.expectEqual(10, rows[1].size);
     try testing.expectEqual(32, rows[1].offset);
-    try testing.expectEqual(2 + 28 + 2 + 40 + 2, table.height);
-    try testing.expectEqual(0, table.cellShift(tall));
-    try testing.expectEqual(36, table.cellShift(short));
+    try testing.expectEqual(2 + 28 + 2 + 10 + 2, table.height);
+    try testing.expectEqual(5, table.cellShift(tall));
+    try testing.expectEqual(6, table.cellShift(short));
     // A taller table gives its room to the row that declares no height.
     table.stretchRows(table.height + 10);
     try testing.expectEqual(38, rows[0].size);
-    try testing.expectEqual(40, rows[1].size);
+    try testing.expectEqual(10, rows[1].size);
     try testing.expectEqual(42, rows[1].offset);
+}
+
+test "the rows under a cell that spans them share what they lack of its height (css-tables-3 §row-layout)" {
+    const gpa = testing.allocator;
+    const fixed: Row = .{ .height = 10 };
+    const Span = struct { rows: u32, height: f32 };
+    // A row holds one cell of each height in `content` and of each in `spans`.
+    const Line = struct { row: Row = .{}, content: []const f32 = &.{}, spans: []const Span = &.{} };
+    const tall: []const Span = &.{.{ .rows = 2, .height = 100 }};
+    const taller: []const Span = &.{.{ .rows = 3, .height = 100 }};
+    const low: []const Span = &.{.{ .rows = 2, .height = 5 }};
+    const cases = [_]struct { lines: []const Line, sizes: []const f32, height: f32 = 0, spacing: f32 = 0 }{
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 25, 75 } },
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 22.5, 67.5 }, .spacing = 10 },
+        // A row with no content takes none, and the last takes it all where
+        // no row has any.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = taller }, .{}, .{ .content = &.{30} } }, .sizes = &.{ 25, 0, 75 } },
+        .{ .lines = &.{ .{ .spans = taller }, .{ .row = .{ .share = 0.5 } }, .{} }, .sizes = &.{ 0, 0, 100 } },
+        // A row that declares a height takes none beside one with content that
+        // declares none or a percent.
+        .{ .lines = &.{ .{ .row = fixed, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 10, 90 } },
+        .{ .lines = &.{ .{ .row = fixed, .spans = tall }, .{} }, .sizes = &.{ 100, 0 } },
+        .{ .lines = &.{ .{ .row = fixed, .spans = tall }, .{ .row = .{ .height = 30 } } }, .sizes = &.{ 25, 75 } },
+        .{ .lines = &.{ .{ .row = .{ .share = 0.5 }, .content = &.{10}, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 25, 75 } },
+        // A cell of fewer rows comes before the one around it, and of two that
+        // overlap the first does.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = &.{ .{ .rows = 4, .height = 100 }, .{ .rows = 2, .height = 60 } } }, .{ .content = &.{10} }, .{ .content = &.{10} }, .{ .content = &.{10} } }, .sizes = &.{ 37.5, 37.5, 12.5, 12.5 } },
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = &.{.{ .rows = 2, .height = 60 }} }, .{ .content = &.{10}, .spans = tall }, .{ .content = &.{10} } }, .sizes = &.{ 10, 250.0 / 3.0, 50.0 / 3.0 } },
+        // The rows below the first in which another starts take it all.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = &.{.{ .rows = 4, .height = 100 }} }, .{ .spans = &.{.{ .rows = 3, .height = 5 }} }, .{ .spans = low }, .{ .content = &.{10} } }, .sizes = &.{ 10, 40, 40, 10 } },
+        // A table with room to spare stretches the rows as they came out.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = tall }, .{ .content = &.{30} } }, .sizes = &.{ 50, 150 }, .height = 200 },
+        // A cell as tall as its rows, and one that ends with its group.
+        .{ .lines = &.{ .{ .content = &.{10}, .spans = low }, .{ .content = &.{30} } }, .sizes = &.{ 10, 30 } },
+        .{ .lines = &.{ .{ .content = &.{10} }, .{ .content = &.{30}, .spans = tall } }, .sizes = &.{ 10, 100 } },
+    };
+    for (cases) |case| {
+        var table = testTable(.{ .spacing = .{ .horizontal = 0, .vertical = case.spacing } });
+        defer table.deinit(gpa);
+        try table.startGroup(gpa, .{ .node = none, .first = 0 });
+        for (case.lines) |line| {
+            try table.startRow(gpa, line.row);
+            for (line.content) |height| _ = try table.addCell(gpa, .{ .content = height });
+            for (line.spans) |span| _ = try table.addCell(gpa, .{ .rows = span.rows, .content = span.height });
+        }
+        try table.finish(gpa);
+        table.sizeRows();
+        table.stretchRows(case.height);
+        for (case.sizes, table.rows.items) |expected, row| try testing.expectApproxEqAbs(expected, row.size, 0.001);
+    }
 }
 
 test "the extra height of a table goes to percents first, then in proportion to the rows that declare no height (css-tables-3 §height-distribution-algorithm)" {
@@ -5444,7 +5775,8 @@ test "a cell that spans past a collapsed column or row cuts what it holds at its
     const placed = try driver.window.renderer.placed(testing.allocator);
     defer testing.allocator.free(placed);
     try testing.expectEqual(2, placed.len);
-    const cells = [2]geometry.Rect{ .{ .y = 10, .w = 40, .h = 10 }, .{ .x = 20, .y = 20, .w = 10, .h = 10 } };
+    // The collapsed row takes half of what the two rows lack under the cell.
+    const cells = [2]geometry.Rect{ .{ .y = 10, .w = 40, .h = 10 }, .{ .x = 20, .y = 20, .w = 10, .h = 25 } };
     for (cells, placed, [2]Color{ red, blue }) |cell, drawn, color| {
         try testing.expectEqual(color, drawn.record.color);
         try testing.expectEqual(cell, drawn.shown());

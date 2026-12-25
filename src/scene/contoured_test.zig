@@ -184,6 +184,8 @@ test "shadows, an outline and a clip follow the corners" {
     try expectPixels(".box { box-shadow: 0 0 0 4px red; border-radius: 10px; corner-shape: notch }", &.{ .{ 20, -2, red }, .{ 20, 2, white }, .{ 7, 7, red }, .{ 4, 4, white } });
     try expectPixels(".box { box-shadow: inset 0 0 0 4px red; border-radius: 10px; corner-shape: notch }", &.{ .{ 20, 2, red }, .{ 20, 6, white }, .{ 12, 12, red }, .{ 9, 9, white } });
     try expectPixels(".box { outline: 2px solid red; border-radius: 10px; corner-shape: notch }", &.{ .{ 20, -1, red }, .{ 9, 9, red }, .{ 5, 5, white }, .{ 20, 1, white } });
+    // An offset past the middle leaves twice the width of the line.
+    try expectPixels(".box { outline: 4px solid red; outline-offset: -90px; border-radius: 4px; corner-shape: bevel }", &.{ .{ 16, 16, red }, .{ 23, 23, red }, .{ 15, 20, white }, .{ 24, 20, white }, .{ 20, 15, white } });
     const clipped = ".box { overflow: hidden; border-radius: 10px; corner-shape: notch } .child { background: blue }";
     try expectPixels(clipped, &.{ .{ 9, 9, white }, .{ 10, 9, blue }, .{ 20, 20, blue } });
 }
@@ -350,6 +352,43 @@ test "the dashes of an outline run along round corners and along a border shape"
     try expectPixels(".box { outline: 4px dotted red;" ++ diamond ++ "}", &.{ .{ 12, 12, white }, .{ 3, 8, white } });
 }
 
+test "a stroke along any shape is drawn in the style of the relevant side" {
+    const folded = "box-sizing: border-box; border-shape: polygon(0 0, 100% 0, 100% 100%, 50% 50%, 0 100%);";
+    // The top runs 6 pixels wide from the edge of the box.
+    try expectPixels(".box { border: 6px double red; " ++ folded ++ "}", &.{ .{ 20, 1, red }, .{ 20, 3, white }, .{ 20, 5, red }, .{ 20, 8, white }, .{ 1, 12, red }, .{ 3, 12, white }, .{ 5, 12, red } });
+    try expectPixels(".box { border: 6px groove green; " ++ folded ++ "}", &.{ .{ 20, 1, .rgb(0x002c00) }, .{ 20, 4, .rgb(0x00d400) }, .{ 38, 12, .rgb(0x002c00) }, .{ 35, 12, .rgb(0x00d400) } });
+    try expectPixels(".box { border: 6px outset green; " ++ folded ++ "}", &.{ .{ 20, 3, .rgb(0x00d400) }, .{ 37, 12, .rgb(0x00d400) }, .{ 2, 12, .rgb(0x00d400) } });
+    // Between two shapes the border is filled in the color itself.
+    try expectPixels(".box { border: 6px outset green; box-sizing: border-box; border-shape: inset(0) circle(12px) }", &.{ .{ 2, 2, .rgb(0x008000) }, .{ 20, 5, .rgb(0x008000) }, .{ 20, 20, white } });
+    // Dashes twice as long as they are wide go around, a gap after each.
+    var window = try open(testing.allocator, ".box { border: 4px dashed red; " ++ folded ++ "}");
+    defer window.deinit();
+    var counts: [2]u32 = @splat(0);
+    for (24..56) |along| {
+        const color = pixel(&window, along, 22);
+        counts[@intFromBool(std.meta.eql(color, red))] += 1;
+        try testing.expectEqual(white, pixel(&window, along, 26));
+    }
+    try testing.expect(counts[1] >= 16 and counts[0] >= 8);
+}
+
+test "the dashes around round corners go over what is in flow, and stop at twice their width" {
+    // The child fills the box and paints after it.
+    var window = try open(testing.allocator, ".box { border-radius: 20px; outline: 4px dashed red; outline-offset: -4px } .child { background: blue; border-radius: 20px }");
+    defer window.deinit();
+    var dashes: u32 = 0;
+    var gaps: u32 = 0;
+    for (0..64) |i| {
+        const angle = std.math.tau * @as(f32, @floatFromInt(i)) / 64;
+        const color = pixel(&window, @trunc(40 + 18 * @cos(angle)), @trunc(40 + 18 * @sin(angle)));
+        dashes += @intFromBool(std.meta.eql(color, red));
+        gaps += @intFromBool(std.meta.eql(color, blue));
+    }
+    try testing.expect(dashes >= 16 and gaps >= 8);
+    const inward = ".box { border-radius: 20px; outline: 4px dashed red; outline-offset: -100px }";
+    try expectPixels(inward, &.{ .{ 22, 20, red }, .{ 20, 28, white }, .{ 12, 20, white } });
+}
+
 test "a background keeps to its clip inside a border shape, and repeats past the border box" {
     try expectPixels(".box { box-sizing: border-box; padding: 10px; background: blue content-box; border-shape: circle(18px) }", &.{ .{ 20, 20, blue }, .{ 20, 5, white }, .{ 11, 20, blue }, .{ 8, 20, white } });
     var window = try open(testing.allocator, ".box { background: linear-gradient(red, blue); border-shape: circle(26px) }");
@@ -361,6 +400,19 @@ test "a background keeps to its clip inside a border shape, and repeats past the
 
 test "a border shape that encloses nothing has no background, and a stroke where it is" {
     try expectPixels(".box { background: blue; border: 8px solid red; box-sizing: border-box; border-shape: circle(0px) }", &.{ .{ 20, 20, red }, .{ 27, 20, white }, .{ 2, 2, white } });
+}
+
+test "a transition of a new sheet jumps from the shapes of the sheet before it, whose memory is gone" {
+    var window = try open(testing.allocator, ".box { background: blue; clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%); border-shape: polygon(0 0, 100% 0, 100% 50%, 0 50%) }");
+    defer window.deinit();
+    try testing.expectEqual(blue, pixel(&window, 30, 30));
+    try testing.expectEqual(white, pixel(&window, 50, 30));
+    try testing.expectEqual(white, pixel(&window, 30, 50));
+    try window.core.setSheet(".box { background: blue; clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%); border-shape: polygon(0 50%, 100% 50%, 100% 100%, 0 100%); transition: clip-path 100s, border-shape 100s }", null);
+    try window.frame();
+    try testing.expectEqual(blue, pixel(&window, 50, 50));
+    try testing.expectEqual(white, pixel(&window, 30, 50));
+    try testing.expectEqual(white, pixel(&window, 50, 30));
 }
 
 test "a cell's border shape cuts what its row paints under it" {
