@@ -152,6 +152,44 @@ test "a height that stretches counts no margin that could collapse with its cont
     try testing.expectEqual(20, examples.rect(&window, .named("least")).y - examples.rect(&window, .named("neither")).y - 50 - 30);
 }
 
+test "a flex item whose size across stretches fills its line, and a limit that is a share of no definite height is none (css-sizing-4 §6.1)" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{ "row", "wraps" }) }, .children = &.{ leaf("long", &.{"tall"}), leaf("other", &.{"block"}), leaf("alone", &.{"tall"}) } },
+        .{ .box = .{ .classes = classes(&.{ "row", "wraps", "definite" }) }, .children = &.{ leaf("held", &.{ "tall", "margins" }), leaf("beside", &.{"block"}) } },
+        .{ .box = .{ .classes = classes(&.{"row"}) }, .children = &.{ leaf("most", &.{ "tall", "limited" }), leaf("single", &.{"block"}) } },
+        .{ .box = .{ .classes = classes(&.{"tower"}) }, .children = &.{ leaf("wide", &.{"across"}), leaf("wider", &.{"block"}), leaf("second", &.{"across"}) } },
+        .{ .box = .{ .classes = classes(&.{"open"}) }, .children = &.{.{ .box = .{ .id = .named("least"), .classes = classes(&.{"least"}) }, .children = &.{leaf("inside", &.{"block"})} }} },
+        .{ .box = .{ .classes = classes(&.{"open"}) }, .children = &.{leaf("most of none", &.{"capped"})} },
+        .{ .box = .{ .classes = classes(&.{ "open", "definite" }) }, .children = &.{leaf("most of some", &.{"capped"})} },
+    } };
+    const sheet =
+        \\.page { display: block; width: 400px; height: 900px }
+        \\.row { display: flex; flex-direction: row; align-items: flex-start; align-content: flex-start; flex-shrink: 0; width: 100px }
+        \\.wraps { flex-wrap: wrap }
+        \\.definite { height: 200px }
+        \\.block { flex-shrink: 0; width: 25px; height: 150px }
+        \\.tall { flex-shrink: 0; width: 75px; height: stretch; border: 3px solid }
+        \\.margins { margin: 5px 0 10px }
+        \\.limited { max-height: 40px; align-self: flex-end }
+        \\.tower { display: flex; flex-flow: column wrap; align-content: flex-start; width: 20px; height: 160px; flex-shrink: 0 }
+        \\.across { flex-shrink: 0; width: stretch; height: 10px }
+        \\.open { display: flex; flex-direction: column; flex-shrink: 0; min-height: 100px; width: 50px }
+        \\.least { display: block; min-height: stretch; flex: 0 1 0px; border: 3px solid }
+        \\.capped { width: 10px; height: 150px; max-height: 50% }
+    ;
+    var window = try examples.open(&root, sheet);
+    defer window.deinit();
+    try expectSize(&window, "long", 75, 150);
+    try expectSize(&window, "alone", 75, 6);
+    try expectSize(&window, "held", 75, 185);
+    try expectSize(&window, "most", 75, 40);
+    try expectSize(&window, "wide", 25, 10);
+    try expectSize(&window, "second", 20, 10);
+    try expectSize(&window, "least", 31, 6);
+    try expectSize(&window, "most of none", 10, 150);
+    try expectSize(&window, "most of some", 10, 100);
+}
+
 test "a box that stretches beside a float takes the room that the float leaves" {
     const float: Element = .{ .box = .{ .classes = classes(&.{"float"}) } };
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{

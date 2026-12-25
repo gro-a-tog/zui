@@ -4541,7 +4541,10 @@ fn Pass(
                 },
             };
             const least = switch (axis.minimum(flexbox)) {
-                .fixed, .percent => resolvedLimit(axis.names().minimum, flexbox, columns.lengthsOf(flexbox), extra, inner, 0),
+                .fixed => |length| length + extra,
+                // A share of a height that is not definite is 0 (CSS 2.2
+                // §10.7).
+                .percent => if (pass.isShareDefinite(axis, n)) resolvedLimit(axis.names().minimum, flexbox, columns.lengthsOf(flexbox), extra, inner, 0) else 0,
                 .auto => pass.automaticMinimum(axis, c, base, measured) orelse try pass.whole.contentMinimum(axis, c, inner, measured),
                 .min_content, .max_content, .fit_content => try pass.whole.contentLimit(axis, c, axis.minimum(flexbox), inner - pass.margins(axis, c, basis)),
             };
@@ -5612,6 +5615,9 @@ fn Pass(
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             if (axis.maximum(flexbox) == .auto) return std.math.inf(f32);
+            // A share of a height that is not definite is no maximum (CSS 2.2
+            // §10.7).
+            if (axis.maximum(flexbox) == .percent and !pass.isShareDefinite(axis, pass.scratch.parents[c])) return std.math.inf(f32);
             const padding = columns.layout[c].padding;
             const extra = boxExtra(flexbox, axis.leading(padding) + axis.trailing(padding));
             return resolvedLimit(axis.names().maximum, flexbox, columns.lengthsOf(flexbox), extra, inner, std.math.inf(f32));
@@ -6046,6 +6052,10 @@ fn Pass(
                     .fixed, .min_content, .max_content => measured,
                     .percent => share: {
                         if (axis == .vertical and pass.isShareDefinite(axis, n)) pass.markDefinite(axis, c);
+                        if (pass.scratch.has_calculation) {
+                            @branchHint(.unlikely);
+                            break :share pass.whole.filledLine(axis, c, bounds.inner, stretched, measured);
+                        }
                         break :share measured;
                     },
                     // The pass going up measured it at max-content: across
@@ -6145,6 +6155,19 @@ fn Pass(
         noinline fn holdLate(pass: *const Self, comptime axis: Axis, c: usize, padding: f32, basis: f32, value: f32) Error!f32 {
             if (pass.scratch.has_content_limit) return pass.clampContent(axis, c, basis, null, value);
             return pass.columns.clampLimits(axis, pass.columns.rareLayoutOf(c), padding, basis, value);
+        }
+
+        /// The size across a line of item `c`, whose size there is a share:
+        /// `measured`, or for `stretch` the `room` that the line leaves it,
+        /// whose size may be another than the container's (css-sizing-4
+        /// §6.1). Out of line, as few tapes hold a calculation.
+        noinline fn filledLine(pass: *const Self, comptime axis: Axis, c: usize, inner: f32, room: f32, measured: f32) f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(c);
+            if (!isStretch(@field(columns.lengthsOf(flexbox).calculations, @tagName(axis.names().size)))) return measured;
+            pass.markDefinite(axis, c);
+            const padding = columns.layout[c].padding;
+            return columns.clampResolved(axis, flexbox, axis.leading(padding) + axis.trailing(padding), inner, room);
         }
 
         /// Marks item `c` of a flex line as of a definite height where
