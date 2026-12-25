@@ -1274,12 +1274,26 @@ const Amount = struct {
     }
 };
 
-/// A time: a dimension in seconds or milliseconds.
-fn timeOf(cursor: Cursor, part: Cursor.Part) ?std.Io.Duration {
-    if (part.end != part.start + 1 or cursor.tag(part.start) != .dimension) return null;
-    const numeric = (values.Numeric.fromToken(cursor.sheet.tokens[part.start], cursor.sheet.source) orelse return null).canonical();
-    if (numeric.unit != .s) return null;
-    return motion.time.fromSeconds(@floatCast(numeric.value));
+/// The longest time that a declaration gives, in seconds, which an infinite
+/// one of a math function comes to (css-values-4 §calc-ieee).
+const max_seconds = 1e9;
+
+/// A time that `accepts` takes: a dimension in seconds or milliseconds, or a
+/// math function.
+fn timeOf(cursor: Cursor, part: Cursor.Part, accepts: values.Accepts) ?std.Io.Duration {
+    const numeric = numericOf(cursor, part, accepts) orelse return null;
+    return motion.time.fromSeconds(@floatCast(std.math.clamp(numeric.value, -max_seconds, max_seconds)));
+}
+
+/// The value of `part` in its canonical unit, a token that `accepts` takes or
+/// a math function that comes to one, or null for any other.
+fn numericOf(cursor: Cursor, part: Cursor.Part, accepts: values.Accepts) ?values.Numeric {
+    var reader: values.Reader = .{ .tokens = cursor.sheet.tokens[part.start..part.end], .source = cursor.sheet.source };
+    var nodes: [values.max_nodes]values.Node = undefined;
+    var table: values.Table = .{ .nodes = &nodes };
+    const value = values.parse(&reader, accepts, &table) orelse return null;
+    if (!reader.isEnd()) return null;
+    return value.resolve(&nodes, .{}, accepts);
 }
 
 /// An easing function of css-easing-2: a keyword, `cubic-bezier()`,
@@ -1446,10 +1460,8 @@ const sizes_names = [_]struct { []const u8, style.InterpolateSize }{
 /// An iteration count: a number not below zero, or `infinite`.
 fn countOf(cursor: Cursor, part: Cursor.Part) ?f32 {
     if (cursor.isIdent(part, "infinite")) return std.math.inf(f32);
-    if (part.end != part.start + 1 or cursor.tag(part.start) != .number) return null;
-    const value = tokenizer.numberValue(cursor.text(part.start));
-    if (value < 0) return null;
-    return @floatCast(value);
+    const numeric = numericOf(cursor, part, values.Accepts.number.nonNegative()) orelse return null;
+    return @floatCast(numeric.value);
 }
 
 const Builder = struct {
@@ -2021,8 +2033,8 @@ const Builder = struct {
                 const part = cursor.next() orelse return false;
                 const item: Item = switch (longhand) {
                     .transition_property => unreachable,
-                    .transition_duration, .animation_duration => .{ .time = (timeOf(cursor, part) orelse return false) },
-                    .transition_delay, .animation_delay => .{ .time = timeOf(cursor, part) orelse return false },
+                    .transition_duration, .animation_duration => .{ .time = timeOf(cursor, part, values.Accepts.time.nonNegative()) orelse return false },
+                    .transition_delay, .animation_delay => .{ .time = timeOf(cursor, part, .time) orelse return false },
                     .transition_timing_function, .animation_timing_function => .{ .easing = (try easingOf(b.arena.allocator(), cursor, part)) orelse return false },
                     .transition_behavior => .{ .allows_discrete = keywordOf(bool, cursor, part, &behavior_names) orelse return false },
                     .animation_name => .{ .keyframes = b.keyframesNamed(cursor, part) orelse return false },
@@ -2034,7 +2046,6 @@ const Builder = struct {
                     .interpolate_size => .{ .sizes = keywordOf(style.InterpolateSize, cursor, part, &sizes_names) orelse return false },
                     .transform => unreachable,
                 };
-                if (item == .time and item.time.nanoseconds < 0 and (longhand == .transition_duration or longhand == .animation_duration)) return false;
                 if (cursor.next() != null) return false;
                 // `interpolate-size` takes one value, not a list.
                 if (item == .sizes) {
@@ -2117,11 +2128,8 @@ const Builder = struct {
             var delay: ?std.Io.Duration = null;
             var behavior: ?bool = null;
             while (cursor.next()) |part| {
-                if (timeOf(cursor, part)) |time| {
-                    if (duration == null) {
-                        if (time.nanoseconds < 0) return false;
-                        duration = time;
-                    } else if (delay == null) delay = time else return false;
+                if (timeOf(cursor, part, if (duration == null) values.Accepts.time.nonNegative() else .time)) |time| {
+                    if (duration == null) duration = time else if (delay == null) delay = time else return false;
                 } else if (try easingOf(b.arena.allocator(), cursor, part)) |found| {
                     if (easing != null) return false;
                     easing = found;
@@ -2165,16 +2173,15 @@ const Builder = struct {
         while (true) {
             var item: [8]?Item = @splat(null);
             while (cursor.next()) |part| {
-                const easing = if (item[2] == null and timeOf(cursor, part) == null) try easingOf(b.arena.allocator(), cursor, part) else null;
-                if (timeOf(cursor, part)) |time| {
-                    if (item[1] == null) {
-                        if (time.nanoseconds < 0) return false;
-                        item[1] = .{ .time = time };
-                    } else if (item[3] == null) item[3] = .{ .time = time } else return false;
+                const time = timeOf(cursor, part, if (item[1] == null) values.Accepts.time.nonNegative() else .time);
+                const easing = if (item[2] == null and time == null) try easingOf(b.arena.allocator(), cursor, part) else null;
+                const count = if (item[4] == null and time == null) countOf(cursor, part) else null;
+                if (time) |found| {
+                    if (item[1] == null) item[1] = .{ .time = found } else if (item[3] == null) item[3] = .{ .time = found } else return false;
                 } else if (easing) |found| {
                     item[2] = .{ .easing = found };
-                } else if (item[4] == null and countOf(cursor, part) != null) {
-                    item[4] = .{ .count = countOf(cursor, part).? };
+                } else if (count) |found| {
+                    item[4] = .{ .count = found };
                 } else if (item[5] == null and keywordOf(motion.css.Direction, cursor, part, &direction_names) != null) {
                     item[5] = .{ .direction = keywordOf(motion.css.Direction, cursor, part, &direction_names).? };
                 } else if (item[6] == null and keywordOf(motion.css.Fill, cursor, part, &fill_names) != null) {
@@ -2714,6 +2721,42 @@ test "a transition inside @media and @container is read, and one inside a false 
     }
     try testing.expectEqual(4, motions.reads.len);
     try testing.expectEqualSlices(std.Io.Duration, &.{ .fromSeconds(1), .fromSeconds(2), .fromSeconds(3), .fromSeconds(5) }, &read);
+}
+
+test "a time and an iteration count take a math function, clamped to what they take (css-values-4 §calc-range)" {
+    var rules: Rules = undefined;
+    var motions = try motionsOf(
+        \\@keyframes x { from { opacity: 0.5 } }
+        \\.a { animation: x calc(1s + 500ms) calc(2 * -1s) calc(1 + 2) }
+        \\.b { animation-name: x; animation-duration: calc(-1s), max(1s, 20ms); animation-delay: calc(-1s - 1s); animation-iteration-count: calc(-2) }
+        \\.c { transition: width min(2s, 3s) calc(-1 * 250ms) }
+        \\.d { animation-duration: calc(1s * infinity) }
+        \\.e { animation: x 1s; animation-duration: calc(1 + 1); animation-delay: calc(1px); animation-iteration-count: calc(1s); animation-duration: -1s }
+    , &rules);
+    defer rules.deinit(testing.allocator);
+    defer motions.deinit(testing.allocator);
+    const Expected = struct { u32, Longhand, Item };
+    for ([_]Expected{
+        .{ 0, .animation_duration, .{ .time = .fromMilliseconds(1500) } },
+        .{ 0, .animation_delay, .{ .time = .fromSeconds(-2) } },
+        .{ 0, .animation_iteration_count, .{ .count = 3 } },
+        .{ 1, .animation_duration, .{ .time = .zero } },
+        .{ 1, .animation_delay, .{ .time = .fromSeconds(-2) } },
+        .{ 1, .animation_iteration_count, .{ .count = 0 } },
+        .{ 2, .transition_duration, .{ .time = .fromSeconds(2) } },
+        .{ 2, .transition_delay, .{ .time = .fromMilliseconds(-250) } },
+        .{ 3, .animation_duration, .{ .time = .fromSeconds(max_seconds) } },
+        .{ 4, .animation_duration, .{ .time = .fromSeconds(1) } },
+    }) |expected| {
+        // The keyframes and their one frame are the first two rules.
+        const run = motions.runs[2 + expected[0]];
+        // Each value of `.e` that is of another type sets nothing.
+        if (expected[0] == 4) try testing.expectEqual(1, run.len());
+        const list = for (motions.reads[run.start..run.end]) |read| {
+            if (read.sets.contains(expected[1])) break read.lists.get(expected[1]);
+        } else return error.TestUnexpectedResult;
+        try testing.expectEqual(expected[2], motions.items[list.start]);
+    }
 }
 
 test "of two keyframes of one name, the one in the later layer wins, css-cascade-5 §layering" {
