@@ -13,6 +13,7 @@ const image_element = @import("image/element.zig");
 const inline_layout = @import("layout/inline.zig");
 const attached_layers = @import("scene/attached_layers.zig");
 const inline_fragments = @import("scene/inline_fragments.zig");
+const late_outlines = @import("scene/late_outlines.zig");
 const layers = @import("scene/layers.zig");
 const contour = @import("scene/contour.zig");
 const contoured = @import("scene/contoured.zig");
@@ -2474,7 +2475,7 @@ pub fn tablePieces(tape: *const Tape, n: u32) ?u32 {
 
 /// What the elements of the tables of `tape` paint in place of what they
 /// declared, once `prepareTables` found some, or null.
-fn substitutesOf(tape: *const Tape) ?*const css_table.Scratch {
+pub fn substitutesOf(tape: *const Tape) ?*const css_table.Scratch {
     const scratch = tape.layout_scratch orelse return null;
     const tables = scratch.tables orelse return null;
     return if (tables.substitutes.items.len != 0) tables else null;
@@ -2760,6 +2761,8 @@ fn paintStacked(
     try gatherProxies(scene, gpa, tape, scratch, segments);
     scratch.is_nested = index != root_segment;
     scratch.hands = scratch.is_nested and !position.rootMakesContext(scratch, tape);
+    if (tape.hasOutline()) try late_outlines.hold(scratch, tape);
+    defer if (scratch.outlines.items.len != 0) late_outlines.release(scratch, tape);
     try position.plan(scratch, tape);
     try readyLifts(scene, gpa, scratch, index);
     const view = &scene.segments.items[index];
@@ -2996,6 +2999,7 @@ fn paintStacked(
             // Only a plane that is open closes, and it holds the step.
             .plane_close => unreachable,
             .cell, .borders => if (curves) try paintTableStep(gpa, tape, out, &scratch.pending, step) else unreachable,
+            .outline => try late_outlines.paint(gpa, tape, out, scratch.outlines.items[step.index], step.alpha, scene.scale),
         };
         if (drawn) |rect| {
             low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -3280,6 +3284,7 @@ const StackedGroup = struct {
             .own, .floor, .cut, .cell, .borders => step.index,
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
+            .outline => scratch.outlines.items[step.index].node,
             .open => return false,
             // A lift's segment, the top layer and what is handed on stand
             // outside every group of the view's segment.
@@ -3442,6 +3447,7 @@ fn paintHeldStep(
             forgetHeld(tape, step.index);
         },
         .borders => _ = try paintBorders(gpa, tape, held, step.index, step.alpha),
+        .outline => _ = try late_outlines.paint(gpa, tape, held, scratch.outlines.items[step.index], step.alpha, scene.scale),
         .cell => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, tape.nodes.items(.rect)[step.index], position.none, false),
         .open => {
             const clip = scratch.clip_of.items[step.index];
@@ -3511,7 +3517,7 @@ fn openHeldRun(gpa: Allocator, view: *Segment, held: *Segment, spatial: *Spatial
 /// again, after an element took more than its own. What paints it leaves room
 /// for the elements after it alone, and paint by the steps of `position.plan`
 /// may take one before it next.
-fn reserveAll(gpa: Allocator, tape: *const Tape, segment: *Segment) Allocator.Error!void {
+pub fn reserveAll(gpa: Allocator, tape: *const Tape, segment: *Segment) Allocator.Error!void {
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len);
 }
 
@@ -4181,14 +4187,9 @@ noinline fn paintPieces(
         .run = run,
         .alpha = alpha,
     });
-    if (outline) |ring| {
-        var it = pieces;
-        while (it.next()) |piece| {
-            try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len - n + tape.decors.items.len);
-            const outer = appendOutline(&segment.records, piece.rect, piece.slice(tape.nodes.items(.paint)[n]).radius, ring) orelse continue;
-            drawn = if (drawn) |inside| hull(inside, outer) else outer;
-        }
-    }
+    if (outline) |ring| if (try late_outlines.paintPieces(gpa, tape, segment, n, ring, pieces)) |outer| {
+        drawn = if (drawn) |inside| hull(inside, outer) else outer;
+    };
     return drawn;
 }
 
@@ -4380,19 +4381,24 @@ fn appendEffect(
     return drawn;
 }
 
+/// Whether `outline` draws anything.
+pub fn showsOutline(outline: style.Outline) bool {
+    return outline.width > 0 and !outline.style.isNone() and outline.color.a != 0;
+}
+
 /// Appends `outline` around the border box `rect`, whose corners `radii`
 /// round, and returns its outer edge, or null when it shows nothing.
-fn appendOutline(out: *std.ArrayList(Record), rect: Rect, radii: geometry.Corners, outline: style.Outline) ?Rect {
-    if (!(outline.width > 0) or outline.style.isNone() or outline.color.a == 0) return null;
+pub fn appendOutline(out: *std.ArrayList(Record), rect: Rect, radii: geometry.Corners, outline: style.Outline) ?Rect {
+    if (!showsOutline(outline)) return null;
     // css-ui-4 §outline-props: the outline follows the border box's corners,
     // out by its offset.
-    const grow = outline.offset + outline.width;
-    const outer: Rect = .{ .x = rect.x - grow, .y = rect.y - grow, .w = @max(rect.w + 2 * grow, 0), .h = @max(rect.h + 2 * grow, 0) };
+    const reach = outline.reach(.{ .w = rect.w, .h = rect.h });
+    const outer: Rect = .{ .x = rect.x - reach.w, .y = rect.y - reach.h, .w = rect.w + 2 * reach.w, .h = rect.h + 2 * reach.h };
     out.appendAssumeCapacity(.styledQuad(.{
         .rect = outer,
         .border_color = outline.color,
         .border_widths = .all(outline.width),
-        .corner_radii = grownCorners(radii, rect, grow),
+        .corner_radii = grownCorners(radii, rect, outline.offset + outline.width),
     }, .all(outline.style)));
     return outer;
 }
@@ -9026,6 +9032,7 @@ test {
     _ = @import("scene/border_image.zig");
     _ = @import("scene/composed_image.zig");
     _ = @import("scene/inline_fragments_test.zig");
+    _ = @import("scene/late_outlines_test.zig");
     _ = @import("scene/PlaneGroups.zig");
     _ = @import("scene/plane_groups_test.zig");
     _ = @import("scene/stops_test.zig");
