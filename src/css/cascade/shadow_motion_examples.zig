@@ -10,6 +10,7 @@ const scene = @import("../../scene.zig");
 const Software = @import("../../software/Renderer.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
+const Look = @import("Look.zig");
 const examples = @import("examples.zig");
 const font_size_examples = @import("font_size_examples.zig");
 const expectSamePicture = @import("motion_examples.zig").expectSamePicture;
@@ -986,4 +987,145 @@ test "a transition that comes with new shadows starts from those before it, whet
         try expectTexts(textShadows(&dial.window, inner), &.{ .{ .offset = .{ .x = 0, .y = 4 }, .color = .rgb(0xff0000) }, .{ .offset = .{ .x = 4, .y = 0 }, .color = .rgb(0xff0000) } });
         try dial.step(start + 2000);
     }
+}
+
+/// A sheet of a card whose inner element moves two shadows of its box and two
+/// of its text to twice `size` pixels.
+fn sheetOfSize(comptime size: []const u8) []const u8 {
+    return ".card { width: 200px; height: 100px }" ++
+        ".inner { width: 40px; height: 20px; box-shadow: 0 0 #ff0000, 0 0 0 0 #0000ff; text-shadow: 0 0 #ff0000, 0 0 #0000ff; transition: all 1s linear }" ++
+        ".on .inner { box-shadow: 0 " ++ size ++ " #ff0000, 0 0 0 " ++ size ++ " #0000ff; text-shadow: 0 " ++ size ++ " #ff0000, " ++ size ++ " 0 #0000ff }";
+}
+
+/// Checks that the inner element of `window` shows its lists `size` pixels on
+/// their way.
+fn expectSize(window: *const TestWindow, size: f32) !void {
+    const inner: Tape.Id = .named("inner");
+    errdefer std.debug.print("at {d}\n", .{size});
+    try expectShadows(window, inner, &.{ cast(size, 0, 0, .rgb(0xff0000)), cast(0, 0, @floatCast(size), .rgb(0x0000ff)) });
+    try expectTexts(textShadows(window, inner), &.{ .{ .offset = .{ .x = 0, .y = size }, .color = .rgb(0xff0000) }, .{ .offset = .{ .x = size, .y = 0 }, .color = .rgb(0x0000ff) } });
+}
+
+test "a transition of lists of shadows goes on when its sheet goes" {
+    var dial: Dial = .{};
+    try dial.init(comptime sheetOfSize("8px"));
+    defer dial.window.deinit();
+    try dial.turn(true);
+    try dial.step(250);
+    try expectSize(&dial.window, 2);
+    // The same rules in another sheet leave it on its way.
+    try dial.window.setSheet(comptime sheetOfSize("8px"), null);
+    try dial.window.frame();
+    try expectSize(&dial.window, 2);
+    try dial.step(500);
+    try expectSize(&dial.window, 4);
+    // Other values take over from where it is.
+    try dial.window.setSheet(comptime sheetOfSize("12px"), null);
+    try dial.window.frame();
+    try expectSize(&dial.window, 4);
+    try dial.step(1000);
+    try expectSize(&dial.window, 8);
+    try dial.window.setSheet(null, null);
+    try dial.window.frame();
+    try dial.step(1250);
+    try expectShadows(&dial.window, .named("inner"), &.{});
+    try testing.expectEqual(0, textShadows(&dial.window, .named("inner")).len);
+    for (dial.window.core.scene.animations.entries.keys()) |key| try testing.expectEqual(.transform, key.property);
+}
+
+test "an animation whose keyframes hold lists of shadows goes on when its sheet goes" {
+    const inner = ".inner { width: 40px; height: 20px; --blue: #0000ff; color: #ff0000; animation: ";
+    const sheets = [_][]const u8{
+        "@keyframes size { from { box-shadow: 0 0 #ff0000, 0 0 0 0 #0000ff; text-shadow: 0 0 #ff0000, 0 0 #0000ff } to { box-shadow: 0 8px #ff0000, 0 0 0 8px #0000ff; text-shadow: 0 8px #ff0000, 8px 0 #0000ff } }" ++ inner ++ "size 1s linear }",
+        // The keyframes of an element whose values only it knows.
+        "@keyframes size { from { box-shadow: 0 0, 0 0 0 0 var(--blue); text-shadow: 0 0 #ff0000, 0 0 var(--blue) } to { box-shadow: 0 8px, 0 0 0 8px var(--blue); text-shadow: 0 8px #ff0000, 8px 0 var(--blue) } }" ++ inner ++ "size 1s linear }",
+        "@keyframes size { to { box-shadow: 0 8px #ff0000, 0 0 0 8px #0000ff; text-shadow: 0 8px #ff0000, 8px 0 #0000ff } }" ++ inner ++ "size 1s linear; box-shadow: 0 0 #ff0000, 0 0 0 0 #0000ff; text-shadow: 0 0 #ff0000, 0 0 #0000ff }",
+    };
+    for (sheets, 0..) |sheet, i| for (sheets, 0..) |next, j| {
+        errdefer std.debug.print("from sheet {d} to {d}\n", .{ i, j });
+        var dial: Dial = .{};
+        try dial.init(sheet);
+        defer dial.window.deinit();
+        try dial.step(250);
+        try expectSize(&dial.window, 2);
+        try dial.window.setSheet(next, null);
+        try dial.window.frame();
+        try expectSize(&dial.window, 2);
+        try dial.step(500);
+        try expectSize(&dial.window, 4);
+        try dial.window.setSheet(if (j == 0) null else ".inner { width: 40px }", null);
+        try dial.window.frame();
+        try dial.step(750);
+        try expectShadows(&dial.window, .named("inner"), &.{});
+        try testing.expectEqual(0, textShadows(&dial.window, .named("inner")).len);
+    };
+}
+
+test "a transition that comes with a new sheet reads no list of the last one" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.inner { width: 40px; height: 20px; box-shadow: 0 2px #ff0000, 0 0 0 2px #0000ff; text-shadow: 0 2px #ff0000, 2px 0 #0000ff }
+    );
+    defer dial.window.deinit();
+    const inner: Tape.Id = .named("inner");
+    try dial.window.setSheet(
+        \\.inner { width: 40px; height: 20px; box-shadow: 0 6px #ff0000, 0 0 0 6px #0000ff; text-shadow: 0 6px #ff0000, 6px 0 #0000ff; transition: all 1s linear }
+    , null);
+    try dial.window.frame();
+    try dial.step(500);
+    // Of the lists that went with their sheet the first shadow of the box is
+    // left.
+    try expectShadows(&dial.window, inner, &.{ cast(4, 0, 0, .rgb(0xff0000)), cast(0, 0, 3, .rgba(0x0000ff80)) });
+    try expectTexts(textShadows(&dial.window, inner), &.{ .{ .offset = .{ .x = 0, .y = 3 }, .color = .rgba(0xff000080) }, .{ .offset = .{ .x = 3, .y = 0 }, .color = .rgba(0x0000ff80) } });
+    try dial.step(1000);
+    try expectSize(&dial.window, 6);
+}
+
+/// A box whose class `is_on` turns on, beside one that brings a component's
+/// look with it.
+const Arriving = struct {
+    pub const Props = struct { is_on: *const bool };
+
+    const look: Look = .{ .css = ".mark { width: 10px }" };
+
+    pub fn render(_: *Arriving, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        const box = ui.open(.{ .id = .named("inner"), .classes = if (props.is_on.*) examples.classes(&.{ "inner", "on" }) else examples.classes(&.{"inner"}) });
+        ui.write("a", .{});
+        ui.close(box);
+        if (!props.is_on.*) return;
+        _ = look.offer(ui);
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"mark"}) }));
+    }
+};
+
+test "a transition that comes with a component's look reads nothing of the sheet before it, in the tape from before the click" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Arriving, .{ .is_on = &is_on }, .{ .sheet =
+        \\.inner { width: 40px; height: 20px; box-shadow: 0 2px #ff0000, 0 0 0 2px #0000ff; text-shadow: 0 2px #ff0000, 2px 0 #0000ff; filter: blur(2px) opacity(50%); clip-path: polygon(0 0, 50% 0, 50% 100%); transform: translateX(10%); max-width: min(50%, 80px) }
+        \\.on { box-shadow: 0 6px #ff0000, 0 0 0 6px #0000ff; text-shadow: 0 6px #ff0000, 6px 0 #0000ff; filter: none; clip-path: circle(20px); transform: translateX(50%); max-width: min(70%, 90px); transition: all 1s linear }
+    });
+    defer window.deinit();
+    try window.frame();
+    // As the event pass of a click does before the bodies run.
+    window.core.allowKeep(0);
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(1, window.core.component_looks.list.items.len);
+    try expectSize(&window, 6);
+}
+
+test "a frame that restyles a view twice, as one that forgets the values of a sheet does, starts no shadow of a text from none" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { --size: 2px }
+        \\.inner { width: 40px; height: 20px; box-shadow: 0 var(--size) #ff0000, 0 0 0 2px #0000ff; text-shadow: 0 var(--size) #ff0000, 2px 0 #0000ff }
+        \\.on .inner { box-shadow: 0 6px #ff0000, 0 0 0 6px #0000ff; text-shadow: 0 6px #ff0000, 6px 0 #0000ff; transition: all 1s linear }
+    );
+    defer dial.window.deinit();
+    dial.window.core.styles.?.resolver.kept_limit = 0;
+    try dial.turn(true);
+    try expectSize(&dial.window, 6);
 }

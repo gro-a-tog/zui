@@ -2169,7 +2169,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 if (hyphenates) hyphenated = shared.applicable.items;
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
-                if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
+                if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list, .whole);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{
                     .node = node,
                     .transition = moves.transition,
@@ -3317,7 +3317,7 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
     const at = std.sort.lowerBound(animation.Declared, list.items, node, orderMotion);
     const was = at < list.items.len and list.items[at].node == node;
     if (styles.motions.sets_sizes) try setSizes(gpa, view, node, moves.sizes);
-    if (moves.transition) |transition| try animation.keepBefore(core, row, node, transition);
+    if (moves.transition) |transition| try animation.keepBefore(core, row, node, transition, .alone);
     const has_new_motion = !was or list.items[at].transition != moves.transition or list.items[at].animation != moves.animation;
     if (moves.transition == null and moves.animation == null) {
         if (!was) return;
@@ -4622,8 +4622,9 @@ fn restoreAll(styles: *Styles, core: *Core) void {
 /// every element the sheet restyled, for a window that takes another sheet:
 /// its lists, its clip path and its images. The rest of a decor stays, since
 /// a transition of the next sheet starts from it. A view that lost any is
-/// marked for layout.
+/// marked for layout. The tapes from before the bodies of this frame go whole.
 fn forgetLists(styles: *Styles, core: *Core) void {
+    core.kept.clearRetainingCapacity();
     const views = core.views.slice();
     for (styles.views.items, 0..) |*view, row| {
         if (view.renders == null or row >= views.len) continue;

@@ -1515,13 +1515,23 @@ fn appendFrame(out: *shadows.List, frame: *const style.Keyframe, property: Prope
     for (frame.text_shadow.?) |shadow| out.appendAssumeCapacity(.ofText(shadow, current));
 }
 
-/// What `tape` shows of `property` of element `node`, kept as the lists of
+/// The shadows of element `node` that `tape` shows, kept as the lists of
 /// element `key` keep what a transition starts from.
-fn keepShown(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, node: u32, property: Property) Allocator.Error!Shown {
-    const count_shown = shadowCount(tape, node, property);
-    if (count_shown <= 1) return read(tape, node, property);
-    const list = try beforeList(table, gpa, key, property, count_shown);
-    readShadows(tape, node, property, list.addManyAsSliceAssumeCapacity(count_shown));
+fn keepShown(table: *Table, tape: *const Tape, gpa: Allocator, key: Tape.Key, node: u32) Allocator.Error!Shown {
+    const count_shown = shadowCount(tape, node, .shadow);
+    if (count_shown <= 1) return read(tape, node, .shadow);
+    const list = try beforeList(table, gpa, key, .shadow, count_shown);
+    readShadows(tape, node, .shadow, list.addManyAsSliceAssumeCapacity(count_shown));
+    return shadowsShown(list);
+}
+
+/// `keepShown` for the shadows that `entry` gives the texts inside, whose
+/// color is `current`.
+fn keepTexts(table: *Table, gpa: Allocator, key: Tape.Key, entry: *const text_shadow.Declared.Entry, current: Color) Allocator.Error!Shown {
+    const shown = entry.list();
+    if (shown.len <= 1) return textShadowOf(shown, current);
+    const list = try beforeList(table, gpa, key, .text_shadow, shown.len);
+    for (shown) |shadow| list.appendAssumeCapacity(.ofText(shadow, current));
     return shadowsShown(list);
 }
 
@@ -1546,15 +1556,11 @@ fn startOfShadows(core: *Core, row: u32, key: Tape.Key, node: u32, property: Pro
                 if (shown.isShadow()) break :start shown;
                 const old = keptTape(core, row).?;
                 const old_node = nodeOf(old, key).?;
-                if (property == .shadow) break :start try keepShown(table, old, core.gpa, key, old_node, property);
+                if (property == .shadow) break :start try keepShown(table, old, core.gpa, key, old_node);
                 // The kept tape leaves its texts and their shadows to the
                 // view's.
                 const entry = if (tape.text_shadows) |found| found.before(old, old_node) else return shadowShown(null);
-                const current = colorOf(textColorAmong(old, old_node, tape.last_texts.items).vector, 0);
-                if (entry.list().len <= 1) break :start textShadowOf(entry.list(), current);
-                const list = try beforeList(table, core.gpa, key, property, entry.list().len);
-                for (entry.list()) |shadow| list.appendAssumeCapacity(.ofText(shadow, current));
-                break :start shadowsShown(list);
+                break :start try keepTexts(table, core.gpa, key, entry, colorOf(textColorAmong(old, old_node, tape.last_texts.items).vector, 0));
             },
             .transform => return null,
             .none => {},
@@ -1773,7 +1779,9 @@ fn isHiddenAmong(hidden: []const u32, tape: *const Tape, node: u32) bool {
 /// property that `list` moves and that has no entry, before a restyle with
 /// no body writes its new style (css-transitions-1 §starting). Out of line,
 /// so that the restyle of an element with no transition pays only the test.
-pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.Transition) Allocator.Error!void {
+/// `reach` says whether the restyle is of the whole view, which has put the
+/// text shadows of its elements aside.
+pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.Transition, reach: enum { whole, alone }) Allocator.Error!void {
     const table = &core.scene.animations;
     const tape = &core.views.items(.tape)[row];
     const key = tape.nodes.items(.key)[node];
@@ -1795,7 +1803,11 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
         is_hidden = hidden;
         const value: Before.Showed = if (hidden) .none else switch (property) {
             .transform => .{ .transform = ownTransform(tape, node) },
-            .shadow, .text_shadow => .{ .shown = try keepShown(table, tape, core.gpa, key, node, property) },
+            .shadow => .{ .shown = try keepShown(table, tape, core.gpa, key, node) },
+            .text_shadow => .{ .shown = if (tape.text_shadows) |declared| try keepTexts(table, core.gpa, key, switch (reach) {
+                .whole => declared.before(tape, node),
+                .alone => declared.around(tape, node),
+            }, currentOf(tape, node)) else shadowShown(null) },
             else => .{ .shown = read(tape, node, property) },
         };
         try table.before.append(core.gpa, .{ .element = key, .property = property, .value = value });
