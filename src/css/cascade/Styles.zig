@@ -2192,8 +2192,9 @@ noinline fn followFirsts(
 /// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
 /// the picture within limits loses its limits, which the tape does not keep.
 /// A line holds a picture whole, so an inline one is an atomic inline
-/// (css-display-3 §inner-model).
-fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
+/// (css-display-3 §inner-model). Out of line, so that the restyle of an
+/// element with no picture keeps its registers.
+noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
     if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
