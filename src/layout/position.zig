@@ -4450,6 +4450,31 @@ test "a box out of flow stands with the content that align-content moves (css-al
     });
 }
 
+const InInlineBlock = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InInlineBlock, ui: *Ui, _: Props) !void {
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 100 } }, .{});
+        defer ui.closeParagraph(p);
+        const block = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 }, .lengths = &.{ .padding = .{ .left = 0.1, .top = 0.2 } }, .background = blue });
+        defer ui.close(block);
+        declare(ui, sized(20, 10, red, .{ .position = .absolute }));
+    }
+};
+
+test "a box out of flow stands inside the padding of an inline block, a share of the paragraph's width (CSS 2.2 8.4, 10.3.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, InInlineBlock, .{}, small);
+    defer window.deinit();
+    for (0..2) |_| {
+        try window.frame();
+        try expectDrawn(&window, &.{
+            .{ blue, .{ .w = 60, .h = 40 } },
+            .{ red, .{ .x = 10, .y = 20, .w = 20, .h = 10 } },
+        });
+        window.invalidate();
+    }
+}
+
 /// Block containers side by side whose absolute red boxes have auto insets:
 /// after a block and an empty one whose margins collapse, after a block whose
 /// last child's margin comes out of it, first in a block whose margins come
