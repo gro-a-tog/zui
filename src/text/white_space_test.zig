@@ -172,6 +172,12 @@ test "a space before a zero width space at the end of a line hangs with it" {
     try testing.expectEqual(4 * 8, keptOf(&window).lines.lines.items[0].width);
 }
 
+test "a space after a float goes where one stands before the float (css-text-3 §4.1.1)" {
+    var window = try open(&.{ .{ .text = "a " }, .{ .open = "f" }, .close, .{ .text = " b" } }, ".p { width: 200px; white-space: normal } .f { float: right; width: 8px; height: 4px }");
+    defer window.deinit();
+    try expectLines(&window, &.{"a \u{fffc}b"});
+}
+
 test "a segment break after a zero width space goes, though a float stands between them (css-text-3 §4.1.3)" {
     var window = try open(&.{ .{ .text = "a\u{200b}" }, .{ .open = "f" }, .close, .{ .text = "\nb" } }, ".p { width: 200px; white-space: normal } .f { float: right; width: 8px; height: 4px }");
     defer window.deinit();
