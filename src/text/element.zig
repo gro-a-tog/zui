@@ -2490,11 +2490,12 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
         kept.lines.wrapping = .{};
         kept.lines.is_rare = kept.shaped.fallbacks.items.len != 0;
     }
-    // Ideographs that `justify` spreads take it too.
+    // Ideographs that `justify` spreads and tabs that it keeps take it too.
     const justifies = declared.text_align == .justify or kept.lines.wrapping.align_last == .justify;
     kept.lines.has_ideographs = justifies and justify.holdsIdeograph(kept.shaped.text.items);
     if (justifies) try justify.noteRuns(tape, declared, kept, own_gpa, kept.lines.wrapping.justify) else kept.lines.reaches.clearRetainingCapacity();
-    if (kept.lines.has_ideographs or kept.lines.reaches.items.len != 0) kept.lines.is_rare = true;
+    kept.lines.has_tabs = justifies and kept.shaped.tabs.items.len != 0;
+    if (kept.lines.has_ideographs or kept.lines.has_tabs or kept.lines.reaches.items.len != 0) kept.lines.is_rare = true;
     if (kept.lines.is_content_rare) kept.lines.is_rare = true;
     kept.spacing = anchor_spacing;
     if (kept.shaped.tabs.items.len != 0) kept.shaped.settleTabs(&kept.lines, limit);

@@ -143,6 +143,14 @@ test "a line that justify spreads adds no room in the white space that hangs at 
     try testing.expectEqual(40 - 8, penOf(&window, 2).x);
 }
 
+test "a line that justify spreads keeps its tab stops, and adds room past the last tab alone (css-text-3 §7.3)" {
+    var window = try open(&.{.{ .text = "a b\tc d eeee" }}, ".p { width: 64px; white-space: pre-wrap; tab-size: 4; text-align: justify }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "a b\tc d ", "eeee" });
+    // The line is 56 wide, and its last separator takes the 8 that are left.
+    for ([_]u32{ 0, 2, 4, 6 }, [_]f32{ 0, 16, 32, 56 }) |offset, x| try testing.expectEqual(x, penOf(&window, offset).x);
+}
+
 test "under plaintext each forced break starts a bidi paragraph with a direction of its own" {
     var window = try open(&.{.{ .text = "ab\n\u{5d0}\u{5d1}" }}, ".p { width: 80px; white-space: pre; unicode-bidi: plaintext; text-align: start }");
     defer window.deinit();

@@ -853,6 +853,9 @@ pub const Lines = struct {
     /// Whether the content holds ideographs and `justify` spreads it, which
     /// `text-justify: auto` does beside each of them.
     has_ideographs: bool = false,
+    /// Whether `justify` spreads content that holds a preserved tab, whose
+    /// stop no room before it may move.
+    has_tabs: bool = false,
     /// For each unit, which places its `text-justify` spreads, where one of a
     /// paragraph that `justify` spreads differs from the paragraph's own, or
     /// nothing.
@@ -1146,7 +1149,7 @@ pub const Lines = struct {
             .auto => if (lines.has_ideographs) .ideographs else .separators,
             .none, .inter_word => .separators,
         };
-        const spreads = reach != .separators or (side == .justify and lines.reaches.items.len != 0 and (!is_last_like or wrapping.align_last == .justify));
+        const spreads = reach != .separators or (side == .justify and (lines.has_tabs or lines.reaches.items.len != 0) and (!is_last_like or wrapping.align_last == .justify));
         if (spreads) line.stretch = 0;
         const first_fragment = lines.fragments.items.len;
         if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
