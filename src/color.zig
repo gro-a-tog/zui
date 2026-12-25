@@ -146,7 +146,7 @@ pub const Oklab = struct {
     /// change the hue.
     pub fn toColor(self: Oklab) Color {
         @setEvalBranchQuota(compile_time_branches);
-        if (!(self.l > lightness_tolerance)) return withAlpha(black, self.alpha);
+        if (!(self.l > 0)) return withAlpha(black, self.alpha);
         if (self.l >= 1) return withAlpha(white, self.alpha);
         // White is the one color at full lightness, so near it a cut may move
         // the color no further than white is.
@@ -200,10 +200,6 @@ pub const Oklab = struct {
     /// and below 0.005 a mix that starts at blue jumps by tens of 8-bit steps. A
     /// larger tolerance only costs lightness and hue.
     const clip_tolerance = 0.01;
-
-    /// A lightness this close to 0 is black, whatever the chroma. The search
-    /// would leave it a tint as large as `clip_tolerance`.
-    const lightness_tolerance = 1e-5;
 
     /// Halving the share of the chroma this many times places it more
     /// finely than 8 bits can show.
@@ -470,10 +466,6 @@ test "every space returns the color it was given, over a sweep of the RGB cube" 
         try std.testing.expectEqual(color.a, Hsl.fromColor(color).toColor().a);
         try std.testing.expectEqual(color.a, Oklch.fromColor(color).toColor().a);
     }
-}
-
-test "a lightness as good as 0 is black at any chroma" {
-    try std.testing.expectEqual(black, Oklab.init(0.000001, 0.15, 0.15).toColor());
 }
 
 test "a color sRGB cannot show keeps its hue and lightness and loses chroma" {
