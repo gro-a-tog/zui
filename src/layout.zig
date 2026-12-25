@@ -7750,8 +7750,9 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
     // What the gaps and the children that do not grow take.
     var taken: f32 = 0;
     var weight: f32 = 0;
-    var largest_minimum: f32 = 0;
-    var smallest_weight: f32 = std.math.inf(f32);
+    // What a unit of weight is worth where every growing child holds its
+    // content.
+    var least_unit: f32 = 0;
     var c = n + 1;
     while (c < end) : (c = columns.end[c]) {
         const extent = axis.extent(&columns.rect[c]);
@@ -7766,10 +7767,7 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
             },
             .grow => |w| if (w > 0) {
                 weight += w;
-                // A comparison is one instruction here, where `@max` and `@min`
-                // also handle NaN, which no extent or weight is.
-                if (extent.* > largest_minimum) largest_minimum = extent.*;
-                if (w < smallest_weight) smallest_weight = w;
+                least_unit = atLeast(least_unit, extent.* / w);
             } else {
                 taken += extent.*;
             },
@@ -7783,9 +7781,8 @@ fn arrangeAlong(comptime axis: Axis, columns: Columns, n: usize, start: f32, inn
     var between = layout.gap;
     if (weight > 0) {
         unit = free / weight;
-        // No child keeps its content when the largest fits the smallest
-        // share, and then the sharing is plain.
-        if (largest_minimum > unit * smallest_weight) unit = shareUnit(axis, columns, n, free, unit);
+        // Any less, and a child keeps its content.
+        if (least_unit > unit) unit = shareUnit(axis, columns, n, free, unit);
     } else switch (layout.align_main) {
         .start => {},
         .center => offset = free / 2,
