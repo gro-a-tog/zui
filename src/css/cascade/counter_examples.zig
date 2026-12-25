@@ -262,6 +262,23 @@ test "an element that makes no box, and every element inside it, changes no coun
     try testing.expectEqualStrings("2", shown(&window, .named("p2"), .before));
 }
 
+test "an increment that passes the range of a counter leaves it as it was (css-lists-3 §4.2)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("high"), .classes = examples.classes(&.{"high"}) } },
+        .{ .box = .{ .id = .named("low"), .classes = examples.classes(&.{"low"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\.high { counter-set: c 2147483600; counter-increment: d -2147483600 }
+        \\.high::before { counter-increment: c 47; content: counter(c) }
+        \\.low::before { counter-increment: c 1; content: counter(c) }
+        \\.high::after { counter-increment: d -49; content: counter(d) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("2147483647", shown(&window, .named("high"), .before));
+    try testing.expectEqualStrings("2147483647", shown(&window, .named("low"), .before));
+    try testing.expectEqualStrings("-2147483600", shown(&window, .named("high"), .after));
+}
+
 test "an element whose display is contents changes no counter, and the elements inside it count beside those around it (css-lists-3 §4.5)" {
     const root: Element = .{
         .children = &.{

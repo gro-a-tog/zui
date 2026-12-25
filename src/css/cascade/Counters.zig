@@ -1066,11 +1066,12 @@ fn setsCounter(counters: *const Counters, step: Step, name: lists.Name) bool {
     return false;
 }
 
-/// Adds the value of `op` to its counter. `sets` says whether the element
-/// sets the counter after it.
+/// Adds the value of `op` to its counter, or nothing where the sum passes the
+/// range of a counter, as browsers do. `sets` says whether the element sets the
+/// counter after it.
 fn increment(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, end: u32, op: lists.Op, sets: bool) Allocator.Error!void {
     const instance = try counters.instanceOf(gpa, row, node, parent, end, op.name);
-    instance.value +%= op.value;
+    instance.value = std.math.add(i32, instance.value, op.value) catch instance.value;
     if (instance.is_counted and !instance.is_set) {
         if (op.value != 0) instance.last = -%op.value;
         // §4.4.2 counts the value that an element sets in place of what it
