@@ -257,6 +257,13 @@ pub const Shown = struct {
             };
     }
 
+    /// `isInterpolable` for two values of which one is a shape. Out of line,
+    /// as few motions move one.
+    noinline fn canReshape(a: Shown, b: Shown) bool {
+        if (a.class == .border or b.class == .border) return a.class == b.class and a.held.border.isMovable(b.held.border);
+        return a.held.clip != null and b.held.clip != null and a.held.clip.?.isMovable(b.held.clip.?);
+    }
+
     /// Whether `held` holds the value, which no numbers do.
     fn isShape(shown: Shown) bool {
         return shown.class == .shape or shown.class == .border;
@@ -276,11 +283,11 @@ pub const Shown = struct {
     /// Whether a value can move from `a` to `b`, which CSS asks before it
     /// starts a transition (css-transitions-1 §3). Of a margin or an inset,
     /// whether some side can. Two values that are both `none` and differ, as
-    /// two hidden visibilities, do not.
-    pub fn isInterpolable(a: Shown, b: Shown) bool {
+    /// two hidden visibilities, do not. Inlined, as each keyframe animation
+    /// asks it in each frame.
+    pub inline fn isInterpolable(a: Shown, b: Shown) bool {
         if (a.filters != b.filters and pairFilters(a, b) == null) return false;
-        if (a.class == .border or b.class == .border) return a.class == b.class and a.held.border.isMovable(b.held.border);
-        if (a.class == .shape or b.class == .shape) return a.held.clip != null and b.held.clip != null and a.held.clip.?.isMovable(b.held.clip.?);
+        if (a.isShape() or b.isShape()) return canReshape(a, b);
         return (a.class == b.class or (a.isLength() and b.isLength())) and a.class != .discrete and !(a.is_none and b.is_none and !css.eql(a.vector, b.vector));
     }
 };
@@ -315,8 +322,9 @@ pub const Moving = struct {
     /// The calculations of its size that the numbers of `running` weigh, as
     /// `Shown.calculations` holds them, which its `Stored` keeps.
     calculations: [2]?*const style.Calculation = @splat(null),
-    /// Of a clip path or a border shape, what holds the two that `running` goes between, whose
-    /// first number says how far it is, or null while it moves numbers.
+    /// Of a clip path or a border shape, what holds the two that `running`
+    /// goes between, whose first number says how far it is, or null while it
+    /// moves numbers.
     stored: ?*Stored = null,
     /// Whether it waits for layout to find the size its keyword target lays
     /// out at, which `measure` starts it toward. Until then it shows the keyword.
