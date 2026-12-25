@@ -199,6 +199,8 @@ pub const Transforms = struct {
     scale: ?style.Scale = null,
     transform_box: style.TransformBox = .view_box,
     will_change: style.WillChange = .none,
+    /// What a name for a view transition makes the element.
+    view_transition_name: style.WillChange = .none,
     /// `zoom`, which `zoom.zig` takes up once the cascade computed the element.
     zoom: f32 = 1,
     /// The motion path and where along it, which `style.Offset` and
@@ -697,6 +699,7 @@ pub const Property = enum(u16) {
     scale,
     transform_box,
     will_change,
+    view_transition_name,
     zoom,
     offset_path,
     offset_distance,
@@ -3146,7 +3149,7 @@ pub fn nextRecords(
             .rotate = transforms.rotate,
             .scale = transforms.scale,
             .box = transforms.transform_box,
-            .will_change = transforms.will_change,
+            .will_change = transforms.will_change.with(transforms.view_transition_name),
             .offset = try offsetOf(arena, transforms),
             .distance = transforms.offset_distance,
         },
@@ -3162,7 +3165,7 @@ pub fn nextRecords(
     // A style that sets no property of the group has zui's defaults, which
     // transform nothing, so most elements stop at the first test.
     const is_transformed = s.transforms != null and (transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
-        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.will_change != style.WillChange.none or transforms.offset_path != null or
+        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.will_change != style.WillChange.none or transforms.view_transition_name != style.WillChange.none or transforms.offset_path != null or
         !std.meta.eql(transforms.transform_origin, style.Pivot{}) or !std.meta.eql(transforms.perspective_origin, style.Pivot{}));
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 

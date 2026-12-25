@@ -1533,6 +1533,11 @@ pub const WillChange = bitpack struct(u8) {
         return names.get(property) orelse .none;
     }
 
+    /// What `will` and `other` make an element together.
+    pub fn with(will: WillChange, other: WillChange) WillChange {
+        return @bitCast(@as(u8, @bitCast(will)) | @as(u8, @bitCast(other)));
+    }
+
     const context: WillChange = .{ .makes_context = true };
     const effect: WillChange = .{ .makes_context = true, .roots_backdrop = true };
     const filter: WillChange = .{ .makes_context = true, .contains_fixed = true, .roots_backdrop = true };
@@ -1547,7 +1552,7 @@ pub const WillChange = bitpack struct(u8) {
         .{ "mask-image", effect },
         .{ "mask-border", effect },
         .{ "mask-border-source", effect },
-        .{ "view-transition-name", context },
+        .{ "view-transition-name", effect },
         .{ "-webkit-mask", effect },
         .{ "-webkit-mask-image", effect },
         .{ "-webkit-mask-box-image", effect },

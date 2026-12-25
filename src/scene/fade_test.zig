@@ -133,6 +133,9 @@ test "an element whose will-change names an effect roots what a backdrop filter 
         defer testing.allocator.free(sheet);
         try expectFade(sheet, if (is_root) 3 else 2, &.{ .{ 5, 5, .rgb(0x00ffff) }, .{ 35, 35, if (is_root) white else .rgb(0x000000) } });
     }
+    // So does one with a name for a view transition
+    // (css-view-transitions-1 §view-transition-name).
+    try expectFade(".box { view-transition-name: card } .second { backdrop-filter: invert(1) }", 2, &.{.{ 35, 35, white }});
     // An element that draws into a texture for its own effect takes no other.
     try expectFade(".box { will-change: filter; filter: grayscale(1) } .second { backdrop-filter: invert(1) }", 2, &.{.{ 35, 35, white }});
     // With no filter inside, it takes no texture.
