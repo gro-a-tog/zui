@@ -152,14 +152,12 @@ pub noinline fn unzoomed(core: *const Core, element: tree.Element, size: geometr
 /// `rem` and `rlh` measure, with its lengths as if nothing were zoomed, since
 /// the zoom of the element that says one multiplies it.
 pub noinline fn keepRootFont(styles: *Styles, core: *const Core, element: tree.Element, group: inherit.Group) void {
-    var font = core.groups.get(group);
-    if (styles.rules.has_zoom) {
-        const own = ownOf(styles, core, element);
-        font.size /= own;
-        // Below 0 it is a number.
-        if (font.line_height > 0) font.line_height /= own;
-    }
-    styles.root_font = font;
+    const own = if (styles.rules.has_zoom) ownOf(styles, core, element) else 1;
+    styles.root_font = core.groups.get(group);
+    if (own == 1) return;
+    styles.root_font.size /= own;
+    // Below 0 it is a number.
+    if (styles.root_font.line_height > 0) styles.root_font.line_height /= own;
 }
 
 /// The effective zoom of `element`, which multiplies its lengths.
