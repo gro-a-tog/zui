@@ -1638,7 +1638,8 @@ fn Pass(
                 assert(columns.end[i] <= columns.end.len);
                 const layout = &columns.layout[i];
                 const rect = &columns.rect[i];
-                const has_flexbox = flexible and columns.flexbox[i] != Tape.RareLayout.none;
+                const rare = if (flexible) columns.flexbox[i] else Tape.RareLayout.none;
+                const has_flexbox = flexible and rare != Tape.RareLayout.none;
                 if (flexible and pass.tables != null and pass.isTableBox(i)) {
                     @branchHint(.unlikely);
                     padded = try pass.whole.measureTable(axis, i);
@@ -1658,7 +1659,7 @@ fn Pass(
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
                 const extent = try pass.extentOf(axis, i, padding, padded);
-                axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, extent, padded) else extent;
+                axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, &columns.rare_layouts[rare], extent, padded) else extent;
             }
             // What a root that grows or is a percent takes where the space
             // has no bound.
@@ -1705,7 +1706,7 @@ fn Pass(
             const content = try pass.containedOr(axis, i, try pass.tableContent(axis, i));
             const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
             const padded = content + padding;
-            const held = try pass.heldExtent(axis, i, try pass.extentOf(axis, i, padding, padded), padded);
+            const held = try pass.heldExtent(axis, i, columns.rareLayoutOf(i), try pass.extentOf(axis, i, padding, padded), padded);
             const given = pass.tableExtent(axis, i, if (axis == .horizontal and pass.isEndlessTable(i)) css_table.endless else held);
             axis.extent(&columns.rect[i]).* = given;
             if (axis == .horizontal) pass.tables.?.tableOf(i).measured_width = given;
@@ -1777,18 +1778,19 @@ fn Pass(
             const flexbox = columns.rareLayoutOf(i);
             const layout = &columns.layout[i];
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
-            return columns.clampResolved(axis, flexbox, extra, null, pass.sizedExtent(axis, i, extra, extent));
+            return columns.clampResolved(axis, flexbox, extra, null, pass.sizedExtent(axis, i, flexbox, extra, extent));
         }
 
         /// `ownExtent` for the pass going up, which also holds the element
         /// to a limit that is a size of content: `padded` is its content and
         /// padding. Most boxes have no limit, and ask no more than that.
-        inline fn heldExtent(pass: *const Self, comptime axis: Axis, i: usize, extent: f32, padded: f32) Error!f32 {
+        /// `flexbox` is the element's rare layout record, which the pass
+        /// has read the place of.
+        inline fn heldExtent(pass: *const Self, comptime axis: Axis, i: usize, flexbox: *const Tape.RareLayout, extent: f32, padded: f32) Error!f32 {
             const columns = pass.columns;
-            const flexbox = columns.rareLayoutOf(i);
             const layout = &columns.layout[i];
             const extra = boxExtra(flexbox, axis.leading(layout.padding) + axis.trailing(layout.padding));
-            const sized = if (axis == .horizontal) try pass.sizedExtent(axis, i, extra, extent) else pass.sizedExtent(axis, i, extra, extent);
+            const sized = if (axis == .horizontal) try pass.sizedExtent(axis, i, flexbox, extra, extent) else pass.sizedExtent(axis, i, flexbox, extra, extent);
             const held = columns.clampResolved(axis, flexbox, extra, null, sized);
             if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) return held;
             return if (isLateLimit(axis.minimum(flexbox)) or isLateLimit(axis.maximum(flexbox))) try pass.noteLateLimits(axis, i, padded, held) else held;
@@ -1796,9 +1798,8 @@ fn Pass(
 
         /// The extent of element `i` from `extent`, as `ownExtent` gives it
         /// before the limits. `extra` is the padding that a `content_box`
-        /// length leaves out.
-        inline fn sizedExtent(pass: *const Self, comptime axis: Axis, i: usize, extra: f32, extent: f32) if (axis == .horizontal) Error!f32 else f32 {
-            const flexbox = pass.columns.rareLayoutOf(i);
+        /// length leaves out, and `flexbox` the element's rare layout record.
+        inline fn sizedExtent(pass: *const Self, comptime axis: Axis, i: usize, flexbox: *const Tape.RareLayout, extra: f32, extent: f32) if (axis == .horizontal) Error!f32 else f32 {
             return switch (axis.sizing(&pass.columns.layout[i])) {
                 .fixed => extent + extra,
                 .fit => if (!flexbox.isDerived()) extent else if (axis == .horizontal) try pass.derivedWidth(i, extent) else pass.derivedHeight(i, extent),
