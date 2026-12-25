@@ -1642,13 +1642,9 @@ pub const Lines = struct {
             }
             height = strut;
             try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
-            const is_unbounded = std.math.isInf(limit);
-            const beside = if (is_unbounded) lines.rightFloats(top, top + line.height) else 0;
+            const beside = if (std.math.isInf(limit)) lines.rightFloats(top, top + line.height) else 0;
             widest = @max(widest, line.offset + line.width + beside);
             top += line.height;
-            // A box that shrinks to fit makes room for a float beside the line
-            // that holds it alone, as the browsers do.
-            if (is_unbounded) lines.areas.shrinkRetainingCapacity(lines.around.items.len);
             // The floats left on the line go to the top of the next one.
             while (floats.peek()) |unit| {
                 if (unit.first >= end) break;
@@ -1688,14 +1684,12 @@ pub const Lines = struct {
         lines.size.h = if (is_flow) lines.flow_height else @max(lines.flow_height, float.lowest(lines.own.items));
     }
 
-    /// The width of the right floats on the line from `top` down to `bottom`
-    /// that stand beside it, which a box that shrinks to fit makes room for
-    /// (CSS 2.2 §10.3.5). `areas` holds no other float of the paragraph.
+    /// The width of the right floats of the paragraph beside the line from
+    /// `top` down to `bottom`, which a box that shrinks to fit makes room for
+    /// (CSS 2.2 §10.3.5).
     noinline fn rightFloats(lines: *const Lines, top: f32, bottom: f32) f32 {
-        const end = lines.own.items.len;
-        const first = end - (lines.areas.items.len - lines.around.items.len);
         var width: f32 = 0;
-        for (lines.own.items[first..], lines.float_sizes.items[first..end]) |area, size| {
+        for (lines.own.items, lines.float_sizes.items[0..lines.own.items.len]) |area, size| {
             if (area.side != .right) continue;
             // Both edges of the area are infinite.
             const stood: float.Area = .{ .left = 0, .right = size.w, .top = area.top, .bottom = area.bottom, .side = .right };

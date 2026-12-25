@@ -694,10 +694,11 @@ test "a paragraph that shrinks to fit holds its lines beside its floats on both 
     for (0..2) |_| {
         try window.frame();
         const rects = rectsOf(&window);
-        // The second line has no room beside the left float, and goes below it.
-        try testing.expectEqual(Rect{ .w = 15 + 24 + 10 + 20, .h = 20 + 16 }, rects[1]);
-        try testing.expectEqual(Rect{ .x = 49, .w = 20, .h = 10 }, rects[3]);
-        try testing.expectEqual(Rect{ .x = 39, .w = 10, .h = 10 }, rects[4]);
+        // The left float is beside the second line too, and the right ones end
+        // above it.
+        try testing.expectEqual(Rect{ .w = 15 + 64, .h = 32 }, rects[1]);
+        try testing.expectEqual(Rect{ .x = 59, .w = 20, .h = 10 }, rects[3]);
+        try testing.expectEqual(Rect{ .x = 49, .w = 10, .h = 10 }, rects[4]);
         try testing.expectEqual(Rect{ .w = 15, .h = 20 }, rects[5]);
     }
 }
