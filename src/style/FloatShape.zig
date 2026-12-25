@@ -14,9 +14,9 @@ outside: Outside,
 margin: paint.Distance = .{},
 /// The alpha past which a pixel of an image is part of the shape.
 threshold: f32 = 0,
-/// The corners that the edge of a box of the float has, or null for those
-/// that its `style.Box` declares.
-corners: ?Corners = null,
+/// The corners of the float's border box, which the edge of each of its boxes
+/// follows. The cascade takes them from the element's own.
+corners: Corners = .{},
 
 /// The value of `shape-outside` past `none`.
 pub const Outside = union(enum) {

@@ -1738,7 +1738,8 @@ pub const Lines = struct {
     /// `float.place` does, and has the lines after it go around it.
     fn placeFloat(lines: *Lines, side: style.Float, size: PartSize, top: f32, limit: f32) void {
         const drop = if (lines.own.items.len < lines.float_drops.items.len) lines.float_drops.items[lines.own.items.len] else 0;
-        const area = float.placeLower(lines.areas.items, .{ .side = side, .width = size.w, .height = size.h, .top = top, .clear = size.clear }, 0, limit, drop);
+        var area = float.placeLower(lines.areas.items, .{ .side = side, .width = size.w, .height = size.h, .top = top, .clear = size.clear }, 0, limit, drop);
+        area.shape = size.shape;
         lines.own.appendAssumeCapacity(area);
         lines.areas.appendAssumeCapacity(area);
     }
@@ -3128,6 +3129,8 @@ pub const PartSize = struct {
     h: f32 = 0,
     float: style.Float = .none,
     clear: style.Clear = .none,
+    /// What lines wrap around where that is not the margin box.
+    shape: ?*const float.Shape = null,
 
     pub fn of(extent: geometry.Size) PartSize {
         return .{ .w = extent.w, .h = extent.h };
@@ -3138,7 +3141,7 @@ pub const PartSize = struct {
     }
 
     pub fn scaled(part: PartSize, scale: f32) PartSize {
-        return .{ .w = part.w * scale, .h = part.h * scale, .float = part.float, .clear = part.clear };
+        return .{ .w = part.w * scale, .h = part.h * scale, .float = part.float, .clear = part.clear, .shape = part.shape };
     }
 };
 

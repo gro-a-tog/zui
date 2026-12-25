@@ -44,12 +44,12 @@ test "a float's shape is a basic shape, a box or both, or an image (css-shapes-1
     try testing.expectEqual(style.shape.Box.margin_box, circle.outside.shape.box);
     try testing.expectEqual(style.Distance.share(0.4), circle.outside.shape.shape.?.circle.radius.length);
     try testing.expectEqual(style.Distance{ .px = 2, .percent = 0.1 }, circle.margin);
-    try testing.expectEqual(null, circle.corners);
+    try testing.expectEqual(FloatShape.Corners{}, circle.corners);
 
     const edge = shapeOf(&window, "edge").?;
     try testing.expectEqual(.padding_box, edge.outside.shape.box);
-    try testing.expectEqual(8, edge.corners.?.radius.top_left);
-    try testing.expectEqual(style.Distance.share(0.5), edge.corners.?.contour.radii[1].?.x);
+    try testing.expectEqual(8, edge.corners.radius.top_left);
+    try testing.expectEqual(style.Distance.share(0.5), edge.corners.contour.radii[1].?.x);
 
     const both = shapeOf(&window, "both").?;
     try testing.expectEqual(.content_box, both.outside.shape.box);

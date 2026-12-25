@@ -292,7 +292,9 @@ pub const Figure = union(enum) {
     }
 };
 
-fn hashValue(hasher: *std.hash.Wyhash, value: anytype) void {
+/// Adds everything of `value` to `hasher` by what it holds, not by where that
+/// is.
+pub fn hashValue(hasher: *std.hash.Wyhash, value: anytype) void {
     const T = @TypeOf(value);
     switch (@typeInfo(T)) {
         .@"struct" => |info| inline for (info.field_names) |name| hashValue(hasher, @field(value, name)),
@@ -306,7 +308,8 @@ fn hashValue(hasher: *std.hash.Wyhash, value: anytype) void {
         .bool => hashValue(hasher, @intFromBool(value)),
         .array => for (value) |held| hashValue(hasher, held),
         .vector => |vector| hashValue(hasher, @as([vector.len]vector.child, value)),
-        .pointer => for (value) |held| hashValue(hasher, held),
+        .optional => if (value) |held| hashValue(hasher, held) else hasher.update(&.{0}),
+        .pointer => |pointer| if (pointer.size == .one) hashValue(hasher, value.*) else for (value) |held| hashValue(hasher, held),
         .void => {},
         else => hasher.update(std.mem.asBytes(&value)),
     }

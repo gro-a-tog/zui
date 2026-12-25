@@ -14,6 +14,7 @@ const Rect = geometry.Rect;
 
 pub const Figure = @import("figure.zig").Figure;
 pub const Lines = @import("figure.zig").Lines;
+pub const hashValue = @import("figure.zig").hashValue;
 pub const FillRule = @import("../path.zig").FillRule;
 
 pub const Shape = union(enum) {

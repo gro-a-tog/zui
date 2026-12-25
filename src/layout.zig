@@ -3428,7 +3428,7 @@ fn Pass(
             var height: f32 = 0;
             while (true) {
                 const areas = floats.current();
-                const band = css_float.room(areas, y, y + height, left, right);
+                const band = css_float.roomForBox(areas, y, y + height, left, right);
                 // A float of no width holds a negative margin only where
                 // another narrows the band, as browsers have it.
                 const is_narrow = band.left > left or band.right < right;
@@ -3456,7 +3456,7 @@ fn Pass(
                     else
                         (if (is_right) band.right else @max(right, inner_right)) - start;
                     if (used.width > room + css_float.tolerance) {
-                        y = css_float.below(areas, y, y + height) orelse return y;
+                        y = css_float.belowForBox(areas, y, y + height) orelse return y;
                         height = 0;
                         continue;
                     }
@@ -3535,6 +3535,7 @@ fn Pass(
                     .top = top + area.top / scale,
                     .bottom = top + area.bottom / scale,
                     .side = area.side,
+                    .shape = area.shape,
                 });
             }
         }
@@ -7206,6 +7207,7 @@ fn sizePartIn(
         try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
     extent.w = size.w;
     extent.h = size.h;
+    if (extent.float != .none) extent.shape = try partShape(tape.layout_scratch.?, part, size, limit);
     if (tape.layout_scratch.?.has_padding_share) copyPartPadding(tape, part, base);
     return extent;
 }
@@ -7220,6 +7222,24 @@ fn leadingMargin(part: *const Tape, scratch: *const Tape.LayoutScratch, width: f
         .percent => |fraction| fraction * width + if (records[0].lengths == Tape.RareLayout.none) 0 else scratch.lengths.items[records[0].lengths].margin.left,
         .auto, .min_content, .max_content, .fit_content => 0,
     };
+}
+
+/// The shape of the float that is the root of `part`, whose margin box is
+/// `size` and whose containing block is `width` wide, or null for its margin
+/// box. A paragraph asked for its widest line counts margin boxes alone.
+noinline fn partShape(scratch: *Tape.LayoutScratch, part: *const Tape, size: geometry.Size, width: f32) Allocator.Error!?*const css_float.Shape {
+    const records = part.rare_layouts.items;
+    if (records.len == 0 or records[0].node != 0 or records[0].lengths == Tape.RareLayout.none or !std.math.isFinite(width)) return null;
+    const declared = scratch.lengths.items[records[0].lengths].float_shape orelse return null;
+    const nodes = part.nodes.slice();
+    const root = nodes.items(.rect)[0];
+    const left = leadingMargin(part, scratch, width);
+    return (try css_float.scratchOf(scratch)).shapes.of(scratch.gpa, declared, .{
+        .border = .{ .x = left, .y = root.y, .w = root.w, .h = root.h },
+        .widths = nodes.items(.paint)[0].border_widths,
+        .insets = nodes.items(.layout)[0].padding,
+        .margin = .{ .top = root.y, .left = left, .right = size.w - left - root.w, .bottom = size.h - root.y - root.h },
+    }, width);
 }
 
 /// `copyPadding` for `part`, which holds the elements of `tape` from
@@ -8008,6 +8028,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
     if (has_float or is_reversed or is_justified or (scratch.columns != null and scratch.columns.?.is_running)) {
         try prepareFloats(scratch, rare_layouts, columns, parents, tape.nodes.items(.key));
         scratch.floats.?.scale = scale;
+        scratch.floats.?.paints = tape.nodes.items(.paint);
         if (is_reversed) markReversed(scratch, tape, columns);
         if (is_justified) scratch.floats.?.is_active = true;
         return;
@@ -8023,12 +8044,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
 /// css-flexbox-1 section 3 has it.
 noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32, keys: []const Tape.Key) Allocator.Error!void {
     const gpa = scratch.gpa;
-    const floats = scratch.floats orelse made: {
-        const made = try gpa.create(css_float.Scratch);
-        made.* = .{};
-        scratch.floats = made;
-        break :made made;
-    };
+    const floats = try css_float.scratchOf(scratch);
     const count = columns.end.len;
     try floats.roots.resize(gpa, count);
     @memset(floats.roots.items, false);
@@ -8086,14 +8102,22 @@ noinline fn placeFloats(gpa: Allocator, columns: Columns, floats: *css_float.Scr
         const flexbox = columns.rareLayoutOf(c);
         const margin_left = columns.marginOn(flexbox, .left, float.width, 0);
         const margin_top = columns.marginOn(flexbox, .top, float.width, 0);
+        const margin_right = columns.marginOn(flexbox, .right, float.width, 0);
+        const margin_bottom = columns.marginOn(flexbox, .bottom, float.width, 0);
         const rect = columns.rect[c];
-        const area = css_float.placeLower(floats.current(), .{
+        var area = css_float.placeLower(floats.current(), .{
             .side = float.side,
-            .width = floats.widths.items[c] + margin_left + columns.marginOn(flexbox, .right, float.width, 0),
-            .height = rect.h + margin_top + columns.marginOn(flexbox, .bottom, float.width, 0),
+            .width = floats.widths.items[c] + margin_left + margin_right,
+            .height = rect.h + margin_top + margin_bottom,
             .top = float.top,
             .clear = flexbox.clear,
         }, float.left, float.left + float.width, if (floats.drops.items.len == 0) 0 else floats.drops.items[c]);
+        if (columns.lengthsOf(flexbox).float_shape) |declared| area.shape = try floats.shapes.of(gpa, declared, .{
+            .border = .{ .x = margin_left, .y = margin_top, .w = floats.widths.items[c], .h = rect.h },
+            .widths = floats.paints[c].border_widths,
+            .insets = columns.layout[c].padding,
+            .margin = .{ .top = margin_top, .right = margin_right, .bottom = margin_bottom, .left = margin_left },
+        }, float.width);
         try floats.areas.append(gpa, area);
         floats.offsets.items[c] = area.top + margin_top - float.content;
         float.x = area.left + margin_left;

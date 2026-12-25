@@ -2102,6 +2102,9 @@ pub const LayoutScratch = struct {
     /// `is_width_natural` or `is_height_share`, for which `runHeld` of
     /// layout.zig looks only on a tape that has one.
     has_natural_width: bool = false,
+    /// Whether an image gives a float of the tape its shape, whose pictures the
+    /// window finds before it lays the tape out.
+    has_shape_image: bool = false,
     /// Whether an element of the tape ever had a size that is a calculation,
     /// which layout resolves only on a tape that has had one.
     has_calculation: bool = false,
@@ -2329,6 +2332,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     if (tape.rare_layouts.items.len == 0) {
         scratch.lengths.clearRetainingCapacity();
         scratch.has_natural_width = false;
+        scratch.has_shape_image = false;
         scratch.columns_use = .none;
     }
     // Room first, so that the record is written once, into the list.
@@ -2342,6 +2346,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
         if (value.is_width_natural or value.is_height_share) scratch.has_natural_width = true;
+        if (value.float_shape) |shape| scratch.has_shape_image = scratch.has_shape_image or shape.outside == .image;
         if (value.calculations.isAny()) {
             scratch.has_calculation = true;
             if (value.calculations.margin.isAny()) scratch.may_overlap = true;
@@ -2384,6 +2389,9 @@ pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.
     const list = &tape.layout_scratch.?.lengths;
     if (lengths) |found| {
         if (found.is_width_natural or found.is_height_share) tape.layout_scratch.?.has_natural_width = true;
+        if (found.float_shape) |shape| if (shape.outside == .image) {
+            tape.layout_scratch.?.has_shape_image = true;
+        };
         if (found.calculations.isAny()) tape.layout_scratch.?.has_calculation = true;
     }
     if (record.lengths != RareLayout.none) {

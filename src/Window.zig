@@ -30,6 +30,7 @@ const input = @import("input.zig");
 const Keyboard = @import("Keyboard.zig");
 const layout = @import("layout.zig");
 const css_clamp = @import("layout/clamp.zig");
+const float_image = @import("layout/float_image.zig");
 const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
@@ -1554,7 +1555,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
     const tape = &views.items(.tape)[index];
     if (tape.rare_layouts.items.len != 0) {
         @branchHint(.unlikely);
-        if (prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
+        if (try core.prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
     }
     const nodes = tape.nodes.slice();
     const leaf: Leaf(System, false) = .{
@@ -1593,7 +1594,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 /// takes that size, and returns whether `layoutStandingIn` lays it out: a slot
 /// of its tape has a `display` of `contents`, or an element has a clamp. Out of
 /// line, so a view with no rare layout record pays one test.
-noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
+noinline fn prepareRareLayoutView(core: *Self, views: *const Rows.Slice, index: u32) Allocator.Error!bool {
     const tape = &views.items(.tape)[index];
     const rare_layouts = tape.rare_layouts.items;
     if (rare_layouts[0].node == 0) {
@@ -1604,6 +1605,10 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
+    if (tape.layout_scratch.?.has_shape_image) {
+        @branchHint(.unlikely);
+        try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
+    }
     return stands_in or tape.layout_scratch.?.has_clamp;
 }
 
