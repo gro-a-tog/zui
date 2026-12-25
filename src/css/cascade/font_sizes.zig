@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const animation = @import("../../animation.zig");
 const motion = @import("../../motion.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -43,7 +44,7 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     // Neither does an element that is not drawn start a transition
     // (css-transitions-1 §3).
     const is_held = animated != null or styled.computed.display == .none;
-    const moved = try transit(core, motions, up.element, place, end, transition, is_held, now);
+    const moved = try transit(styles, core, up.element, place, end, transition, is_held, now);
     if (animated) |size| return compute(styles, entries, declared, up, styled, size, null);
     try compute(styles, entries, declared, up, styled, moved, built.transition);
 }
@@ -98,10 +99,16 @@ fn isImportant(rules: *const Rules, entries: []const u32) bool {
 /// The size in pixels that `element`, at `place`, shows at `now` on its way
 /// to `end`, which its declarations make. A change of that starts or changes
 /// a transition along `timing`, and none while `is_held`.
-fn transit(core: *const Core, motions: *CustomMotions, element: tree.Element, place: CustomMotions.Place, end: f32, timing: Motions.SizeTransition, is_held: bool, now: Io.Timestamp) Allocator.Error!f32 {
+fn transit(styles: *Styles, core: *const Core, element: tree.Element, place: CustomMotions.Place, end: f32, timing: Motions.SizeTransition, is_held: bool, now: Io.Timestamp) Allocator.Error!f32 {
+    const motions = &styles.custom_motions;
     const found = try motions.sizes.getOrPut(core.gpa, place.element);
     const size = found.value_ptr;
-    const before: CustomMotions.Size = if (found.found_existing) size.* else .{ .view = place.view, .node = place.node, .stamp = place.stamp, .end = end };
+    const before: CustomMotions.Size = if (found.found_existing) size.* else .{
+        .view = place.view,
+        .node = place.node,
+        .stamp = place.stamp,
+        .end = sizeBefore(styles, core, element, place.element) orelse end,
+    };
     var next = before.transition;
     if (next) |running| if (is_held or running.isDone(now)) {
         next = null;
@@ -125,6 +132,25 @@ fn transit(core: *const Core, motions: *CustomMotions, element: tree.Element, pl
         .moved = if (before.transition != null) now else before.moved,
     };
     return if (next) |running| running.at(now)[0] else end;
+}
+
+/// The size in pixels that `element`, whose key is `key`, had before this
+/// restyle, which its first transition starts from, or null where it made no
+/// box or nothing kept it.
+fn sizeBefore(styles: *const Styles, core: *const Core, element: tree.Element, key: Tape.Key) ?f32 {
+    const kept = animation.keptTape(core, element.view);
+    const tape = kept orelse &core.views.items(.tape)[element.view];
+    const node = if (kept != null) animation.nodeOf(tape, key) orelse return null else element.node;
+    const groups = styles.views.items[element.view].groups.items;
+    if (groups.len != tape.nodes.len or animation.isHidden(tape, node)) return null;
+    return core.groups.get(groups[node]).size;
+}
+
+/// Forgets the groups of view `row`, whose body ran since its restyle, where
+/// the window kept no tape that says which elements they were of. Out of
+/// line, as few sheets move a font size.
+pub noinline fn forgetUnkept(styles: *Styles, core: *const Core, row: u32) void {
+    if (animation.keptTape(core, row) == null) styles.views.items[row].groups.clearRetainingCapacity();
 }
 
 /// Whether something moved at `now` that the font size of `element` may

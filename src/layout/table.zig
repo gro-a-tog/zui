@@ -2151,6 +2151,24 @@ pub const Scratch = struct {
             if (c == 0 or columns[c - 1].node != column.node) span.start = rect.x;
             if (c + 1 == count or columns[c + 1].node != column.node) span.end = rect.x + rect.w;
         }
+        if (has_missing) {
+            // A column reaches from the first row to the last, either of which
+            // CSS may have made, and a group of columns may hold none.
+            for (columns) |column| {
+                if (column.node == none) continue;
+                const rect = rects[column.node];
+                down[0].start = rect.y;
+                down[rows.len - 1].end = rect.y + rect.h;
+                break;
+            }
+            for (table.column_groups.items) |group| {
+                const rect = rects[group.node];
+                across[group.first].start = rect.x;
+                across[group.first + group.count - 1].end = rect.x + rect.w;
+                down[0].start = rect.y;
+                down[rows.len - 1].end = rect.y + rect.h;
+            }
+        }
         for (table.row_groups.items) |group| {
             if (group.node == none or group.count == 0) continue;
             const rect = rects[group.node];
@@ -4718,6 +4736,38 @@ test "the first frame of a table in a plane paints a column that comes after its
     const late = tables.late.items[0];
     const column = tables.tables.items[late.table].columns.items[0].node;
     try testing.expect(positions.rank.items[column] < positions.rank.items[late.before]);
+}
+
+test "a column and a group of columns paint under a cell in a row that CSS makes too (CSS 2.2 §17.5.1, §17.2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const red: Color = comptime .rgb(0xff0000);
+    const spaced: style.Box = comptime .{ .display = .table, .border_spacing = .all(4) };
+    const column: Node = comptime .{ .box = .{ .display = .table_column, .background = red } };
+    const group: Node = comptime .{ .box = .{ .display = .table_column_group, .background = red } };
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = spaced, .inside = &.{ column, comptime blockOf("alone", 20, 10) } },
+        // A group with no column in it stands for one.
+        .{ .box = spaced, .inside = &.{ group, comptime blockOf("grouped", 20, 10) } },
+        // The rows CSS makes are the first and the last.
+        .{ .box = spaced, .inside = &.{
+            column,
+            comptime blockOf("first", 20, 10),
+            .{ .box = row_box, .inside = &.{.{ .box = cell_box, .inside = &.{comptime blockOf("cell", 20, 12)} }} },
+            comptime blockOf("last", 20, 14),
+        } },
+        .{ .box = .{ .display = .table, .border_collapse = .collapse }, .inside = &.{ column, comptime blockOf("joined", 20, 10) } },
+    }), .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    const painted = try paintedOf(driver, .quad);
+    defer testing.allocator.free(painted);
+    try testing.expectEqualSlices(geometry.Rect, &.{
+        .{ .x = 4, .y = 4, .w = 20, .h = 10 },
+        .{ .x = 4, .y = 22, .w = 20, .h = 10 },
+        .{ .x = 4, .y = 40, .w = 20, .h = 10 },
+        .{ .x = 4, .y = 54, .w = 20, .h = 12 },
+        .{ .x = 4, .y = 70, .w = 20, .h = 14 },
+        .{ .x = 0, .y = 88, .w = 20, .h = 10 },
+    }, painted);
 }
 
 test "a table whose columns come first paints in tree order" {

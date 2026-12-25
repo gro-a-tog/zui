@@ -2886,7 +2886,7 @@ noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
     try styles.afters.ensureUnusedCapacity(ui.core.gpa, 1);
     // The text takes its record and its bytes now: put in with the box, they
     // would follow a text that the next append already wrote.
-    if (after.text) |text| after.record = try ui.appendGeneratedText(text);
+    if (after.text != null) after.record = try ui.appendGeneratedText(after);
     styles.afters.appendAssumeCapacity(.{
         .view = ui.current,
         .node = index,
@@ -2942,8 +2942,8 @@ fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.P
     const index: u32 = @intCast(ui.nodes.len);
     ui.nodes.len += 1;
     ui.nodes.set(index, defaultElement(.box, parent, index, key));
-    const text = box.text orelse return;
-    const record = if (box.record != Generated.Plan.Box.no_record) box.record else try ui.appendGeneratedText(text);
+    if (box.text == null) return;
+    const record = if (box.record != Generated.Plan.Box.no_record) box.record else try ui.appendGeneratedText(box);
     const child = index + 1;
     ui.nodes.len += 1;
     ui.nodes.set(child, defaultElement(.text, index, child, Tape.hashKey(key, .none, 0)));
@@ -2951,12 +2951,18 @@ fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.P
     ui.nodes.items(.end)[index] = child + 1;
 }
 
-/// Puts in the record and the bytes of the text child of a generated box,
-/// which holds `text` and takes what an element that sets nothing
+/// Puts in the record and the bytes of the text child of generated box
+/// `box`, which has a text and takes what an element that sets nothing
 /// declares, and returns the record's index.
-fn appendGeneratedText(ui: *Ui, text: []const u8) Allocator.Error!u32 {
+fn appendGeneratedText(ui: *Ui, box: Generated.Plan.Box) Allocator.Error!u32 {
     const gpa = ui.core.gpa;
     const tape = ui.tape;
+    var text = box.text.?;
+    if (box.is_open) {
+        const last = tape.last_texts.items;
+        const index = tape.texts.items.len;
+        text = Generated.openText(text, if (index < last.len) last[index].len else 0);
+    }
     try tape.texts.ensureUnusedCapacity(gpa, 1);
     const start: u32 = @intCast(tape.bytes.items.len);
     try tape.bytes.appendSlice(gpa, text);
