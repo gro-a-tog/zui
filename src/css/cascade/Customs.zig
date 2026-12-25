@@ -1047,6 +1047,16 @@ fn eqlProperties(customs: *const Customs, source: []const u8, a: []const values.
     return true;
 }
 
+/// A hash of the tokens `tokens` of `source`, each run of whitespace as one.
+pub fn hashTokens(source: []const u8, tokens: []const Token) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    for (tokens) |token| {
+        hasher.update(&.{@backingInt(token.tag)});
+        if (token.tag != .whitespace) hasher.update(token.loc.slice(source));
+    }
+    return hasher.final();
+}
+
 /// Whether two values hold the same tokens, each run of whitespace as one.
 pub fn eqlTokens(source: []const u8, a: []const Token, b: []const Token) bool {
     if (a.len != b.len) return false;

@@ -330,3 +330,177 @@ test "a new sheet that gives boxes runs the bodies that declare them, and one th
     try window.frame();
     try testing.expectEqual([2]?u32{ null, null }, boxesOf(&window, .named("quote")));
 }
+
+/// The text of the box `which` of the element named `id`, or null for a box
+/// that makes none.
+fn shownOf(window: *const TestWindow, id: Tape.Id, which: u1) ?[]const u8 {
+    const box = boxesOf(window, id)[which].?;
+    if (styleOf(&window.core, box).display == .none) return null;
+    // A box with no text has no text child.
+    const ends = window.core.views.items(.tape)[Core.root].nodes.items(.end);
+    return if (ends[box] == box + 1) "" else textOf(&window.core, box);
+}
+
+fn plain(comptime name: []const u8, comptime class: []const []const u8) Element {
+    return .{ .box = .{ .id = .named(name), .classes = examples.classes(class) } };
+}
+
+test "a var() in `content` gives a string, a keyword or a whole value, and none makes the value invalid (css-variables-1 §using-variables)" {
+    const root: Element = .{ .box = .{ .classes = examples.classes(&.{"root"}) }, .children = &.{
+        plain("two", &.{"two"}),
+        plain("own", &.{"own"}),
+        plain("back", &.{"back"}),
+        plain("missing", &.{"missing"}),
+        plain("keyword", &.{"keyword"}),
+        plain("quoted", &.{"quoted"}),
+        plain("wrong", &.{"wrong"}),
+    } };
+    var window = try examples.open(&root,
+        \\.root { --a: "hello"; --b: "there"; --none: none; --quotes: open-quote "x" close-quote; quotes: "<" ">" }
+        \\.two::before { content: var(--a) " " var(--b) }
+        \\.own::before { --a: "own"; content: var(--a) }
+        \\.back::before { content: var(--missing, "back") }
+        \\.missing::before { content: "first" }
+        \\.missing::before { content: var(--missing) }
+        \\.keyword::before { content: var(--none) }
+        \\.quoted::before { content: var(--quotes) }
+        \\.wrong::before { content: var(--a) 3px }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("hello there", shownOf(&window, .named("two"), 0).?);
+    try testing.expectEqualStrings("own", shownOf(&window, .named("own"), 0).?);
+    try testing.expectEqualStrings("back", shownOf(&window, .named("back"), 0).?);
+    // Invalid at computed-value time, it takes no declaration below it.
+    try testing.expectEqual(null, shownOf(&window, .named("missing"), 0));
+    try testing.expectEqual(null, shownOf(&window, .named("keyword"), 0));
+    try testing.expectEqualStrings("<x>", shownOf(&window, .named("quoted"), 0).?);
+    try testing.expectEqual(null, shownOf(&window, .named("wrong"), 0));
+}
+
+test "an attr() in `content` takes any fallback, reads a namespace, and is invalid with neither (css-values-5 §attr-notation)" {
+    const x = @import("../match/namespaces.zig").attributeName("urn:x", "word");
+    const attributes: []const @import("../../style.zig").Attribute = &.{ .{ .name = .named("word"), .value = "plain" }, .{ .name = x, .value = "spaced" } };
+    const root: Element = .{ .box = .{ .classes = examples.classes(&.{"root"}) }, .children = &.{
+        .{ .box = .{ .id = .named("has"), .classes = examples.classes(&.{"box"}), .attributes = attributes } },
+        plain("bare", &.{"box"}),
+        .{ .box = .{ .id = .named("space"), .classes = examples.classes(&.{"space"}), .attributes = attributes } },
+        plain("empty", &.{"space"}),
+        .{ .box = .{ .id = .named("typed"), .classes = examples.classes(&.{"typed"}), .attributes = attributes } },
+        plain("raw", &.{"typed"}),
+    } };
+    var window = try examples.open(&root,
+        \\@namespace x "urn:x";
+        \\.root { --back: "from a var" }
+        \\.box::before { content: attr(word, var(--back)) }
+        \\.box::after { content: attr(word, no-string) }
+        \\.space::before { content: attr(x|word) attr(|word) }
+        \\.space::after { content: attr(y|word, "undeclared") }
+        \\.typed::before { content: attr(word raw-string) }
+        \\.typed::after { content: attr(word px) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("plain", shownOf(&window, .named("has"), 0).?);
+    try testing.expectEqualStrings("from a var", shownOf(&window, .named("bare"), 0).?);
+    try testing.expectEqualStrings("plain", shownOf(&window, .named("has"), 1).?);
+    try testing.expectEqual(null, shownOf(&window, .named("bare"), 1));
+    try testing.expectEqualStrings("spacedplain", shownOf(&window, .named("space"), 0).?);
+    try testing.expectEqualStrings("undeclared", shownOf(&window, .named("space"), 1).?);
+    // With no type, a missing attribute is an empty string.
+    try testing.expectEqualStrings("", shownOf(&window, .named("empty"), 0).?);
+    try testing.expectEqualStrings("plain", shownOf(&window, .named("typed"), 0).?);
+    try testing.expectEqual(null, shownOf(&window, .named("raw"), 0));
+    try testing.expectEqual(null, shownOf(&window, .named("typed"), 1));
+}
+
+test "a hover that changes a custom property writes the text of a box that reads it, and runs no body" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Button, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.button { width: 100px; height: 40px; --label: "go" }
+        \\.button:hover { --label: "go on, and further than before" }
+        \\.button::before { content: "[" var(--label) "]" }
+    });
+    const core = &driver.window.core;
+    const tape = &core.views.items(.tape)[Core.root];
+    const box = Tape.generatedBoxes(tape.nodes.slice(), nodeOf(core, try driver.find(.{ .id = .named("button") })))[0].?;
+    try testing.expectEqualStrings("[go]", textOf(core, box));
+    try driver.moveTo(.{ .x = 10, .y = 10 });
+    try harness.advance(.zero);
+    try testing.expectEqualStrings("[go on, and further than before]", textOf(core, box));
+    try driver.moveTo(.{ .x = 300, .y = 200 });
+    try harness.advance(.zero);
+    try testing.expectEqualStrings("[go]", textOf(core, box));
+    try testing.expectEqual(1, renders);
+}
+
+test "a media() test of if() in `content` follows the window with no body run" {
+    const root: Element = .{ .children = &.{plain("box", &.{"box"})} };
+    var window = try examples.open(&root, ".box::before { content: if(media(width > 600px): \"wide\"; else: \"narrow\") }");
+    defer window.deinit();
+    try window.resize(.{ .w = 400, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqualStrings("narrow", shownOf(&window, .named("box"), 0).?);
+    try window.resize(.{ .w = 800, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqualStrings("wide", shownOf(&window, .named("box"), 0).?);
+}
+
+/// An element whose body sets the custom property `--n` to `value`, a
+/// number, and whose counters and texts read it.
+const Told = struct {
+    pub const Props = struct { value: *const u32 };
+
+    pub fn render(_: *Told, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .classes = &.{.named("page")} });
+        defer ui.close(page);
+        ui.printCustom(page, "--n", "{d}", .{props.value.*});
+        ui.printCustom(page, "--text", "\"{d}\"", .{props.value.*});
+    }
+};
+
+const told_sheet =
+    \\.page { counter-reset: n var(--n) }
+    \\.page::before { content: var(--text) }
+    \\.page::after { content: counter(n) var(--text) }
+;
+
+test "a warm frame allocates nothing while a body sets the properties that `content` and a counter read" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var value: u32 = 7;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Told, .{ .value = &value }, .{ .sheet = told_sheet });
+    defer window.deinit();
+    try window.frame();
+    for (0..4) |round| {
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqualStrings("77", shownOf(&window, .named("page"), 1).?);
+        if (round < 2) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+}
+
+test "values that change without end keep the room of `content` and of the counters bounded" {
+    var value: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Told, .{ .value = &value }, .{ .sheet = told_sheet });
+    defer window.deinit();
+    const styles = window.core.styles.?;
+    styles.generated.limit = 8;
+    styles.counters.limit = 8;
+    for (0..64) |i| {
+        value = @intCast(100 + i);
+        window.invalidate();
+        try window.frame();
+        var buffer: [16]u8 = undefined;
+        try testing.expectEqualStrings(try std.mem.print(&buffer, "{d}", .{value}), shownOf(&window, .named("page"), 0).?);
+        try testing.expectEqualStrings(try std.mem.print(&buffer, "{d}{d}", .{ value, value }), shownOf(&window, .named("page"), 1).?);
+        try testing.expect(styles.generated.computed.count() <= 8 + 2);
+        try testing.expect(styles.counters.substituted.count() <= 8 + 2);
+        try testing.expect(styles.generated.bytes.items.len < 128);
+        try testing.expect(styles.counters.ops.items.len < 16);
+    }
+}
