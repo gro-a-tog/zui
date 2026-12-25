@@ -21,6 +21,7 @@ test {
     _ = Styles;
     _ = @import("cascade/anchor_examples.zig");
     _ = @import("cascade/anchor_scroll_examples.zig");
+    _ = @import("cascade/view_anchor_examples.zig");
     _ = @import("cascade/attached.zig");
     _ = @import("cascade/attribute_examples.zig");
     _ = @import("cascade/color_examples.zig");

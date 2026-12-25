@@ -609,7 +609,7 @@ fn boxParent(tape: *const Tape, n: u32) u32 {
 /// What an element out of flow is placed against when no positioned
 /// element around it is its containing block: the space the tape lays out
 /// in, or the root's box along an axis that space leaves unbounded.
-fn initialBlock(space: layout.Space, root: Rect) Rect {
+pub fn initialBlock(space: layout.Space, root: Rect) Rect {
     return .{
         .w = if (std.math.isFinite(space.width)) space.width else root.w,
         .h = if (std.math.isFinite(space.height)) space.height else root.h,
@@ -1668,7 +1668,8 @@ fn placeOut(
     const is_top = against == .window;
     const record = scratch.recordOf(n).?;
     if (!is_top) switch (record.position) {
-        .anchored => |anchored| return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
+        // A sheet may place it as it does a `fixed` element.
+        .anchored => |anchored| if (against != .grids or heldOf(scratch) == null) return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
         else => {},
     };
     try gather(scratch, tape, n);

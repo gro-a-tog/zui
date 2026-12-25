@@ -12,6 +12,7 @@ const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
 const input = @import("../input.zig");
 const position = @import("../layout/position.zig");
+const css_anchor = @import("../layout/anchor.zig");
 const Pointer = @import("../Pointer.zig");
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
@@ -361,9 +362,15 @@ fn place(core: *Core, entry: *Open) Allocator.Error!void {
 }
 
 /// Where the anchored element of `entry`, of `size`, stands in `window`:
-/// on the side of its anchor that keeps it inside, or over the window from
-/// its origin for a modal one, or where the system put its pop-up window.
+/// on the side of its anchor that keeps it inside, or where a sheet places it,
+/// or over the window from its origin for a modal one, or where the system put
+/// its pop-up window.
 fn anchoredAt(core: *const Core, tape: *const Tape, entry: *Open, size: geometry.Size, window: Rect) Point {
+    const asks_popup = entry.wants_popup and core.overlays.has_popups;
+    if (entry.modal == null and !asks_popup) if (css_anchor.cornerOf(tape, entry.node, core.scene.scale)) |corner| {
+        entry.is_popup = false;
+        return .{ .x = entry.origin.x + corner.x, .y = entry.origin.y + corner.y };
+    };
     const anchor_rect = anchorRect(core, tape, entry.*);
     const spacing = position.spacingOf(tape.positionScratch().?, tape, entry.node, window);
     // A modal element covers the window from its origin.

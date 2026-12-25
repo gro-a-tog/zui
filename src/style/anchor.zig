@@ -51,6 +51,12 @@ pub const Flips = struct {
     items: [std.enums.values(Flip).len]?Flip = @splat(null),
 
     pub const none: Flips = .{};
+
+    pub fn of(flips: []const Flip) Flips {
+        var made: Flips = .none;
+        for (flips, made.items[0..flips.len]) |flip, *item| item.* = flip;
+        return made;
+    }
 };
 
 /// By which size of the space it leaves an element sorts the positions it

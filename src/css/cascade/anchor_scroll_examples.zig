@@ -5,11 +5,9 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
-const Core = @import("../../Window.zig");
 const Harness = @import("../../testing/Harness.zig");
 const examples = @import("examples.zig");
 const Element = examples.Element;
-const Point = geometry.Point;
 const classes = examples.classes;
 
 fn leaf(comptime name: []const u8, comptime list: []const []const u8) Element {

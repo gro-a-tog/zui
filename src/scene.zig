@@ -2983,9 +2983,9 @@ const Reserve = struct {
 /// after what follows that anchor, and returns how many of `steps` open a run
 /// that a sticky element or such a follower moves.
 noinline fn measureFollowed(scene: *Scene, tape: *Tape, anchors: *const css_anchor.Declared, steps: []const position.Step) usize {
-    for (anchors.moves.items) |move| switch (move) {
+    for (anchors.moves.items) |move| switch (move.of) {
         .clip => |clip| _ = measureClip(scene, tape, clip),
-        .sticky => {},
+        .sticky, .outside => {},
     };
     var count: usize = 0;
     for (steps) |step| count += @intFromBool(step.kind == .sticky);

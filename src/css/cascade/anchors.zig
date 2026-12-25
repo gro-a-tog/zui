@@ -22,6 +22,7 @@ const Customs = @import("Customs.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
+const view_anchors = @import("view_anchors.zig");
 
 /// Whether `d` sets a property of css-anchor-position-1 or takes a value of
 /// it, for which the cascade then keeps the rest.
@@ -29,7 +30,7 @@ pub fn isAnchoring(sheet: *const Sheet, d: Sheet.Declaration) bool {
     const value = sheet.tokens[d.value.start..d.value.end];
     if (css_anchor.holdsValue(value, sheet.source)) return true;
     if (d.property == .custom) return false;
-    const names = [_][]const u8{ "anchor-name", "anchor-scope", "position-anchor", "position-area", "position-try", "position-try-fallbacks", "position-visibility" };
+    const names = [_][]const u8{ "anchor-name", "anchor-scope", "position-anchor", "position-area", "position-try", "position-try-fallbacks", "position-try-order", "position-visibility" };
     const own = sheet.propertyName(d);
     for (names) |name| if (std.ascii.eqlIgnoreCase(own, name)) return true;
     return false;
@@ -102,18 +103,26 @@ pub noinline fn noteAlone(source: *const Source, tape: *Tape, computed: *const S
     return (try tape.ensureAnchors(source.core.gpa)).put(entry, options);
 }
 
-/// Follows a scroll, with no body: moves each element whose anchor the scroll
-/// moved, and has a view lay out again in which one no longer fits or shows
-/// (css-anchor-position-1 §3.3 and §6.5).
-pub noinline fn noteScroll(core: *Core) void {
+/// Follows a scroll or a layout, with no body: moves each element whose anchor
+/// that moved, and has a view lay out again in which one no longer fits or shows
+/// (css-anchor-position-1 §3.3 and §6.5), or whose anchor in another view stands
+/// elsewhere. Returns whether one has to.
+pub noinline fn follow(core: *Core) bool {
     const views = core.views.slice();
     const scale = core.scene.scale;
-    for (views.items(.tape), views.items(.dirty), views.items(.segment), 0..) |*tape, dirty, segment, row| {
+    var has_marked = false;
+    for (views.items(.tape), views.items(.dirty), views.items(.segment), views.items(.key), 0..) |*tape, *dirty, segment, key, i| {
         const declared = tape.anchors() orelse continue;
-        if (dirty.layout) continue;
+        const row: u32 = @intCast(i);
+        // A row whose view was destroyed waits on the free list.
+        if (dirty.layout or core.by_key.get(key) != row) continue;
+        const has_moved = view_anchors.find(core, row);
         if (declared.followers.items.len != 0) scene.moveFollowers(&core.scene, segment, tape);
-        if (anchor.isOutdated(declared, tape, scale)) inherit.markLayout(core, @intCast(row));
+        if (!has_moved and !anchor.isOutdated(declared, tape, scale)) continue;
+        inherit.markLayout(core, row);
+        has_marked = true;
     }
+    return has_marked;
 }
 
 /// Empties the anchors of every tape, whose names point into a sheet that
@@ -126,26 +135,45 @@ pub fn forgetAll(core: *Core) void {
 
 fn entryOf(source: *const Source, tape: *const Tape, computed: *const Style, options: []const anchor.Option) Allocator.Error!anchor.Entry {
     const own = computed.rare(.anchoring).*;
-    // One that only names its anchor takes the block it scrolls in.
-    const takes = own.position_area != null or (own.position_anchor != .normal and own.position_anchor != .none) or
-        own.align_anchored.keyword == .anchor_center or own.justify_anchored.keyword == .anchor_center or takesLength(computed) or
-        options.len != 0 or own.position_visibility.anchor_valid or own.position_visibility.no_overflow;
     const node = source.element.node;
     return .{
         .node = node,
         .key = tape.nodes.items(.key)[node],
-        .takes = takes,
+        .takes = isTaking(computed, options.len),
         .properties = own,
-        .hash = if (options.len == 0) 0 else hashOf(try placementOf(source, computed), options),
+        .hash = if (options.len == 0) 0 else hashOf(computed.rare(.placement).position, try placementOf(source, computed), options),
     };
+}
+
+/// Whether an element of the style `computed`, which tries as many positions
+/// past its own as `count`, takes something of its anchors.
+fn isTaking(computed: *const Style, count: usize) bool {
+    const own = computed.rare(.anchoring);
+    // One that only names its anchor takes the block it scrolls in.
+    return own.position_area != null or (own.position_anchor != .normal and own.position_anchor != .none) or
+        own.align_anchored.keyword == .anchor_center or own.justify_anchored.keyword == .anchor_center or takesLength(computed) or
+        count != 0 or own.position_visibility.anchor_valid or own.position_visibility.no_overflow;
 }
 
 /// The positions that `computed`, the style of the element of `source`, tries
 /// past its own, in the arena of the restyle. A fallback that names no rule of
 /// the sheet is none (§6.1).
 fn optionsOf(source: *const Source, computed: *const Style) Allocator.Error![]const anchor.Option {
-    const fallbacks = computed.rare(.anchoring).position_try_fallbacks;
-    if (fallbacks.len == 0 or !computed.rare(.placement).position.isOutOfFlow()) return &.{};
+    const own = computed.rare(.anchoring);
+    const fallbacks = own.position_try_fallbacks;
+    const placed = computed.rare(.placement).position;
+    if (!placed.isOutOfFlow()) return &.{};
+    if (fallbacks.len == 0) {
+        // One that its body opens beside its anchor flips as that says, where
+        // the sheet gives it no place of its own.
+        if (placed != .anchored or placed.anchored.is_fixed) return &.{};
+        if (own.position_try_order == .normal and !isTaking(computed, 0)) return &.{};
+        if ((try placementOf(source, computed)).isPlaced()) return &.{};
+        const flips = placed.anchored.fallbacks();
+        const options = try source.styles.rare.allocator().alloc(anchor.Option, flips.len);
+        for (flips, options) |turn, *option| option.* = .{ .flips = turn };
+        return options;
+    }
     const options = try source.styles.rare.allocator().alloc(anchor.Option, fallbacks.len);
     var count: usize = 0;
     for (fallbacks) |fallback| {
@@ -206,11 +234,11 @@ fn placementOf(source: *const Source, computed: *const Style) Allocator.Error!an
     };
 }
 
-/// A hash of `own`, the position an element declares, and of `options`, which
-/// says when it tries them anew (§6.5.1). It reads a calculation by what is in
+/// A hash of `placed` and `own`, the position an element declares, and of
+/// `options`, which says when it tries them anew (§6.5.1). It reads a calculation by what is in
 /// it, since the arena of a restyle may hold it.
-fn hashOf(own: anchor.Placement, options: []const anchor.Option) u64 {
-    var hash = hashPlacement(0, own);
+fn hashOf(placed: style.Position, own: anchor.Placement, options: []const anchor.Option) u64 {
+    var hash = hashPlacement(hashWith(0, placed), own);
     for (options) |*option| {
         hash = hashWith(hash, .{ option.area, option.flips });
         if (option.placement) |placement| hash = hashPlacement(hash, placement);

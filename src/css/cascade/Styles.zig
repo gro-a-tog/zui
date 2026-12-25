@@ -1322,12 +1322,14 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
 /// After a layout, takes the size of each query container's content box,
 /// and when a container changed, restyles alone each element behind a
 /// container gate whose open entries changed with it. Returns whether it
-/// restyled any, which the window lays out again. A sheet with no
-/// `@container` rule does nothing here.
+/// restyled any, or moved what stands against an anchor, which the window
+/// lays out again. A sheet with no `@container` rule and no anchor does
+/// nothing here.
 pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "requery" });
     defer zone.end();
-    if (!styles.rules.gates.has_container and !styles.rules.has_container_units) return false;
+    const has_moved = styles.rules.has_anchors and anchors.follow(core);
+    if (!styles.rules.gates.has_container and !styles.rules.has_container_units) return has_moved;
     const views = core.views.slice();
     for (styles.views.items, 0..) |*view, row| {
         if (view.renders == null or view.containers.items.len == 0) continue;
@@ -1343,12 +1345,12 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     }
     // A layout may move what a scroll container holds, which no
     // container's size tells.
-    if (!styles.has_container_change and !styles.rules.gates.has_scroll_state) return false;
+    if (!styles.has_container_change and !styles.rules.gates.has_scroll_state) return has_moved;
     styles.has_container_change = false;
     const has_restyled = try styles.requeryElements(core);
     try styles.takeInMotions(core);
     try styles.walkCounters(core);
-    return has_restyled;
+    return has_restyled or has_moved;
 }
 
 /// Follows a scroll, which the window tells of: moves what stands against an
@@ -1357,7 +1359,7 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
 /// does nothing here.
 pub fn noteScroll(styles: *Styles, core: *Core) void {
     if (!styles.rules.follows_scroll) return;
-    if (styles.rules.has_anchors) anchors.noteScroll(core);
+    if (styles.rules.has_anchors) _ = anchors.follow(core);
     if (!styles.rules.gates.has_scroll_state) return;
     _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);
