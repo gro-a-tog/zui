@@ -151,6 +151,33 @@ test "a line that justify spreads keeps its tab stops, and adds room past the la
     for ([_]u32{ 0, 2, 4, 6 }, [_]f32{ 0, 16, 32, 56 }) |offset, x| try testing.expectEqual(x, penOf(&window, offset).x);
 }
 
+test "an ogham space mark at the end of a line goes as a space does, and is not drawn (css-text-3 §4.1.2)" {
+    const words: []const Item = &.{.{ .text = "aaa \u{1680}bbb\u{1680}b" }};
+    var window = try open(words, ".p { width: 40px; white-space: normal }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "aaa \u{1680}", "bbb\u{1680}b" });
+    try testing.expectEqual(3 * 8, keptOf(&window).lines.lines.items[0].width);
+    // The one inside the second line is drawn.
+    try testing.expectEqualSlices(u32, &.{4}, keptOf(&window).lines.hidden.items);
+    // One that hangs is drawn too.
+    var kept = try open(words, ".p { width: 40px; white-space: pre-wrap }");
+    defer kept.deinit();
+    try testing.expectEqual(0, keptOf(&kept).lines.hidden.items.len);
+}
+
+test "a space before a zero width space at the end of a line hangs with it" {
+    var window = try open(&.{.{ .text = "aaaa \u{200b}bbb" }}, ".p { width: 32px; white-space: pre-wrap }");
+    defer window.deinit();
+    try expectLines(&window, &.{ "aaaa \u{200b}", "bbb" });
+    try testing.expectEqual(4 * 8, keptOf(&window).lines.lines.items[0].width);
+}
+
+test "a segment break after a zero width space goes, though a float stands between them (css-text-3 §4.1.3)" {
+    var window = try open(&.{ .{ .text = "a\u{200b}" }, .{ .open = "f" }, .close, .{ .text = "\nb" } }, ".p { width: 200px; white-space: normal } .f { float: right; width: 8px; height: 4px }");
+    defer window.deinit();
+    try expectLines(&window, &.{"a\u{200b}\u{fffc}b"});
+}
+
 test "under plaintext each forced break starts a bidi paragraph with a direction of its own" {
     var window = try open(&.{.{ .text = "ab\n\u{5d0}\u{5d1}" }}, ".p { width: 80px; white-space: pre; unicode-bidi: plaintext; text-align: start }");
     defer window.deinit();

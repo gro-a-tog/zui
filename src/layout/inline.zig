@@ -598,14 +598,23 @@ pub const Content = struct {
     }
 
     /// Whether glyph `g` is a space that leaves no room at the end of a line,
-    /// in the inline boxes around it either, as a collapsible one goes there
-    /// (css-text-3 §4.1.2), or the placeholder of a float.
+    /// in the inline boxes around it either, as a collapsible one and an ogham
+    /// space mark beside it go there (css-text-3 §4.1.2), or the placeholder of
+    /// a float.
     inline fn isRemovable(content: Content, g: u32) bool {
         const cluster = content.glyphs[g].cluster;
         if (cluster >= content.text.len) return false;
-        if (content.text[cluster] != ' ') return isFloat(content.text, content.glyphs, content.units, content.owners, g);
+        if (content.text[cluster] != ' ') {
+            // The first bytes of the two others start few characters.
+            if (content.text[cluster] < white_space.ogham[0]) return false;
+            if (!content.isOgham(g)) return isFloat(content.text, content.glyphs, content.units, content.owners, g);
+        }
         const unit = content.units[content.owners[g]];
         return !unit.keeps_spaces and !unit.holds_spaces;
+    }
+
+    fn isOgham(content: Content, g: u32) bool {
+        return std.mem.startsWith(u8, content.text[content.glyphs[g].cluster..], white_space.ogham);
     }
 
     /// The first of the glyphs right before `glyph` that `isRemovable` holds
@@ -856,6 +865,8 @@ pub const Lines = struct {
     /// Whether `justify` spreads content that holds a preserved tab, whose
     /// stop no room before it may move.
     has_tabs: bool = false,
+    /// Whether the content holds an ogham space mark.
+    has_ogham: bool = false,
     /// For each unit, which places its `text-justify` spreads, where one of a
     /// paragraph that `justify` spreads differs from the paragraph's own, or
     /// nothing.
@@ -884,12 +895,12 @@ pub const Lines = struct {
     /// Keeps what of the content just shaped, whose breaks are `tailored`,
     /// takes the lines down the rare path at any width: a break after a
     /// solidus, a first line whose look changes the metrics of its boxes, a
-    /// mark that hangs, a box that avoids a break inside, and one whose edges
-    /// every line repeats.
+    /// mark that hangs, a box that avoids a break inside, one whose edges every
+    /// line repeats, and an ogham space mark.
     pub fn noteRare(lines: *Lines, tailored: Tailored) void {
         lines.has_after_solidus = tailored.after_solidus;
         lines.is_content_rare = tailored.after_solidus or lines.first_boxes.items.len != 0 or lines.hangs.items.len != 0 or
-            lines.start_hang != 0 or lines.avoids.items.len != 0 or lines.clones.items.len != 0;
+            lines.start_hang != 0 or lines.avoids.items.len != 0 or lines.clones.items.len != 0 or lines.has_ogham;
     }
 
     pub fn deinit(lines: *Lines, gpa: Allocator) void {
@@ -985,8 +996,22 @@ pub const Lines = struct {
         // A line clamp can leave a paragraph no line.
         if (lines.first_boxes.items.len != 0 and lines.lines.items.len != 0) lines.fitFirst(content.boxes);
         if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
+        if (lines.has_ogham) try lines.hideOgham(gpa, content);
         if (!lines.trim.isNone()) lines.trimEdges();
         if (lines.is_phantom) lines.flatten(content.boxes[0]);
+    }
+
+    /// Hides the ogham space marks that go at the end of a line, the one space
+    /// with a stroke to draw (css-text-3 §4.1.2).
+    noinline fn hideOgham(lines: *Lines, gpa: Allocator, content: Content) Allocator.Error!void {
+        for (lines.lines.items) |*line| {
+            for (removedFrom(content, line.*)..line.end) |g| {
+                if (!content.isOgham(@intCast(g)) or lines.isHidden(@intCast(g))) continue;
+                line.hides_glyphs = true;
+                const at = std.sort.lowerBound(u32, lines.hidden.items, @as(u32, @intCast(g)), orderGlyph);
+                try lines.hidden.insert(gpa, at, @intCast(g));
+            }
+        }
     }
 
     /// Makes the lines phantoms, with no height (css-inline-3 §2.1), and so

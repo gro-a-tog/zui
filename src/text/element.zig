@@ -1675,6 +1675,8 @@ fn buildParagraph(
         if (autospace.isOn(tape)) try autospace.openParagraph(system, gpa, tape, paragraphs, p, firsts, scale);
         if (emphasis.isOn(tape)) try emphasis.makeRoom(system, gpa, tape, paragraphs, p, firsts, scale);
         if (std.mem.findScalar(u8, shaped.text.items, '\t') != null) try gatherTabs(system, gpa, tape, paragraphs, p, scale);
+        kept.lines.has_ogham = std.mem.findScalar(u8, shaped.text.items, white_space.ogham[0]) != null and
+            std.mem.find(u8, shaped.text.items, white_space.ogham) != null;
         kept.lines.start_hang = 0;
         kept.lines.hangs.clearRetainingCapacity();
         if (hanging.isOn(tape)) try hanging.gather(own_gpa, tape, paragraphs, p);
