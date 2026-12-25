@@ -1477,16 +1477,13 @@ pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.B
 
 /// `box` for a picture of `w` by `h` texels that a sheet sizes. A side left to
 /// the picture stays so, and layout sizes it by the ratio and the natural size
-/// that `lengths`, room for the `lengths` of the result, then holds
+/// that `lengths`, which become those of the result, then hold
 /// (css-sizing-3 §5.1).
 pub noinline fn replacedBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.Box {
     var sized = withFixedLimits(box, w, h);
     const proportion: Proportion = .of(box, w, h);
     const is_width_left = box.width == .fit or box.width.isIntrinsic();
-    const is_height_left = box.height == .fit or box.height.isIntrinsic();
-    const is_left = is_width_left or is_height_left;
-    if (proportion == .natural and (is_left or box.aspect_ratio != 0)) sized.aspect_ratio = w / h;
-    if (!is_left) return sized;
+    if (proportion == .natural) sized.aspect_ratio = w / h;
     lengths.* = if (box.lengths) |own| own.* else .{};
     lengths.is_replaced = true;
     lengths.is_ratio_auto = proportion == .natural;

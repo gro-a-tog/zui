@@ -2157,12 +2157,11 @@ noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout,
     box.min_height = computed.min_height;
     box.max_height = computed.max_height;
     box.lengths = computed.lengths;
-    var lengths: style.Lengths = undefined;
     if (computed.rare(.more_layers).object_view_box) |shape| {
         const view = shape.viewOf(size);
         size = .{ .w = view.w, .h = view.h };
     } else if (computed.rare(.layers).images) |images_declared| size = images_declared.viewSize(size);
-    const sized = Ui.replacedBox(box, size.w, size.h, &lengths);
+    const sized = Ui.replacedBox(box, size.w, size.h, try arena.create(style.Lengths));
     computed.width = sized.width;
     computed.height = sized.height;
     computed.min_width = sized.min_width;
@@ -2170,11 +2169,7 @@ noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout,
     computed.min_height = sized.min_height;
     computed.max_height = sized.max_height;
     computed.aspect_ratio = sized.aspect_ratio;
-    if (sized.lengths != box.lengths) {
-        const kept = try arena.create(style.Lengths);
-        kept.* = lengths;
-        computed.lengths = kept;
-    }
+    computed.lengths = sized.lengths;
 }
 
 /// What the body of view `tape` declared for the element at `node`, with
