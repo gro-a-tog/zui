@@ -4725,6 +4725,7 @@ css/css-align/abspos/align-self-stretch-auto-margins.html
 css/css-align/abspos/align-self-stretch-auto-size.tentative.html
 css/css-align/abspos/align-self-with-flex-grid-parent.html
 css/css-align/abspos/justify-self-static-position-001.html
+css/css-align/abspos/justify-self-static-position-auto-width.html
 css/css-align/abspos/justify-self-static-position-parent-direction.html
 css/css-align/abspos/justify-self-static-position-parent-not-containing-block.html
 css/css-align/abspos/justify-self-stretch-auto-margins-aspect-ratio.html
