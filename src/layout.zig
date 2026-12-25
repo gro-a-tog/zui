@@ -557,11 +557,11 @@ fn runAs(
     return pass.rootSize(space.width);
 }
 
-/// `runAs` for a tape with a picture whose width is its natural one and
-/// whose height, or a limit of it, is a share of its containing block's.
-/// The passes know that height only after every width, so they run again
-/// when it changes a picture, with the width that goes with it (CSS 2.2
-/// §10.3.2 and §10.4). Out of line, as few tapes have one.
+/// `runAs` for a tape with a picture whose height, or a limit of it, is a
+/// share of its containing block's. The passes know that height only after
+/// every width, so they run again when it changes a picture whose width is
+/// its natural one, with the width that goes with it (CSS 2.2 §10.3.2 and
+/// §10.4). Out of line, as few tapes have one.
 noinline fn runHeld(
     comptime gridded: bool,
     comptime corners: Corners,
@@ -590,7 +590,8 @@ noinline fn runHeld(
     }
     for (columns.rare_layouts, 0..) |*flexbox, i| {
         const layout = &columns.layout[flexbox.node];
-        if (!columns.lengthsOf(flexbox).is_width_natural or (layout.width != .fixed and !flexbox.isReplaced())) continue;
+        const lengths = columns.lengthsOf(flexbox);
+        if (!lengths.is_height_share and (!lengths.is_width_natural or layout.width != .fixed)) continue;
         try pictures.append(scratch.gpa, .{
             .record = @intCast(i),
             .width = layout.width,
@@ -611,6 +612,7 @@ noinline fn runHeld(
         const flexbox = &columns.rare_layouts[picture.record];
         if (columns.layout[flexbox.node].height != .percent and flexbox.min_height != .percent and flexbox.max_height != .percent) continue;
         if (flexbox.isReplaced()) {
+            if (!columns.lengthsOf(flexbox).is_width_natural) continue;
             // The passes held to it a share of what was definite before them.
             if (columns.definiteHeightAround(scratch, flexbox.node) != null) continue;
             try columns.keepHeights(scratch, flexbox.node);

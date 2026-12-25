@@ -1135,3 +1135,85 @@ test "a sheet holds a picture to a share of its containing block's height in pro
         ".c { width: 100px }",
     ));
 }
+
+test "a sheet's percent width or maximum lets a picture be as narrow as what holds it (css-sizing-3 §5.2.2)" {
+    const containers = [_][]const u8{
+        ".r { display: flex; flex-direction: row; width: 50px !important } .o { display: block; flex: 0 1 auto }",
+        ".r { display: grid; width: 50px !important } .o { display: block }",
+        ".r { display: table; width: 50px !important } .o { display: table-cell }",
+        ".r { display: block; width: 50px !important } .o { display: grid }",
+        ".r { display: block; width: 50px !important } .o { display: block; float: left }",
+    };
+    for (containers) |container| for ([_][]const u8{ "width: 200px; max-width: 100%", "max-width: 100%", "width: 100%" }) |sizes| for ([_][]const u8{ "block", "inline-block" }) |display| {
+        const text = try testing.allocator.printSentinel("{s} .c {{ display: {s}; {s} }}", .{ container, display, sizes }, 0);
+        defer testing.allocator.free(text);
+        errdefer std.debug.print("{s}\n", .{text});
+        try testing.expectEqual([2]f32{ 50, 25 }, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, text));
+    };
+}
+
+test "a picture in a full flex container shrinks no further than the smaller of its sizes (css-flexbox-1 §4.5)" {
+    const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
+        .{ .text = ".o { display: flex; flex-direction: row; width: 10px } .c { flex: 0 1 auto; width: 40px; height: 40px }", .size = .{ 40, 40 } },
+        .{ .text = ".o { display: flex; flex-direction: row; width: 10px } .c { flex: 0 1 auto; width: 200px; height: 30px }", .size = .{ 60, 30 } },
+        .{ .text = ".o { display: flex; flex-direction: row; width: 10px } .c { flex: 0 1 auto; width: 40px; height: 40px; min-width: 0 }", .size = .{ 10, 40 } },
+        .{ .text = ".o { display: flex; flex-direction: column; align-items: start; height: 10px } .c { flex: 0 1 auto; width: 40px; height: 40px }", .size = .{ 40, 20 } },
+        .{ .text = ".o { display: flex; flex-direction: row; align-items: start; width: 10px } .c { flex: 0 1 auto; width: 40px }", .size = .{ 40, 20 } },
+    };
+    for (sheets) |sheet| {
+        errdefer std.debug.print("{s}\n", .{sheet.text});
+        try testing.expectEqual(sheet.size, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, sheet.text));
+    }
+}
+
+test "a box that shrinks to its content fits a picture as wide as a share of its height makes it (CSS 2.2 §10.3.2)" {
+    const Shrunk = struct {
+        const Self = @This();
+        pub const Props = struct { source: *const ?image.Source, is_anonymous: bool };
+
+        pub fn render(_: *Self, ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill, .classes = &.{.named("r")} });
+            defer ui.close(root);
+            const box = ui.open(.{ .classes = &.{.named("o")} });
+            defer ui.close(box);
+            const line = ui.openParagraph(.{ .display = .block }, .{ .is_anonymous = props.is_anonymous });
+            defer ui.closeParagraph(line);
+            if (props.source.*) |source| _ = ui.image(source, .{ .display = .inline_block, .classes = &.{.named("c")} }, .{});
+        }
+    };
+    const gpa = testing.allocator;
+    const displays = [_][:0]const u8{
+        ".r { display: block } .o { display: block; float: left; height: 30px } .c { height: 100% }",
+        ".r { display: block } .o { display: block; width: max-content; height: 30px } .c { height: 100% }",
+        ".r { display: flex; flex-direction: row; height: 30px !important } .o { display: block; align-self: stretch } .c { height: 100% }",
+    };
+    for (displays) |text| for ([_]bool{ true, false }) |is_anonymous| {
+        errdefer std.debug.print("{s}\nanonymous: {}\n", .{ text, is_anonymous });
+        var source: ?image.Source = null;
+        var window: TestWindow = try .init(gpa, testing.io, Shrunk, .{ .source = &source, .is_anonymous = is_anonymous }, .{ .size = .{ .w = 300, .h = 200 } });
+        defer window.deinit();
+        try window.setSheet(text, null);
+        source = .{ .handle = try window.addImage(try makePicture(gpa, 120, 60, gray)) };
+        try window.frame();
+        const records = try imageRecords(gpa, &window);
+        defer gpa.free(records);
+        // The box around the line has a height, and the line itself has none.
+        const height: f32 = if (is_anonymous) 30 else 60;
+        try testing.expectEqual([2]f32{ 2 * height, height }, [2]f32{ records[0].rect.w, records[0].rect.h });
+        try testing.expectEqual(2 * height, window.core.views.items(.tape)[0].nodes.items(.rect)[1].w);
+    };
+}
+
+test "a share of a height that is not definite leaves a picture's height to its ratio (CSS 2.2 §10.5)" {
+    const containers = [_][]const u8{
+        ".r { display: block } .o { display: block; width: 60px }",
+        ".r { display: block } .o { display: flex; flex-direction: row; width: 60px }",
+        ".r { display: block } .o { display: flex; flex-direction: column; width: 60px }",
+    };
+    for (containers) |container| for ([_][]const u8{ "width: 100%; height: 100%", "width: 60px; height: 50%", "width: 60px; min-height: 100%", "width: 60px; max-height: 10%" }) |sizes| for ([_][]const u8{ "block", "inline-block" }) |display| {
+        const text = try testing.allocator.printSentinel("{s} .c {{ display: {s}; flex: 0 1 auto; {s} }}", .{ container, display, sizes }, 0);
+        defer testing.allocator.free(text);
+        errdefer std.debug.print("{s}\n", .{text});
+        try testing.expectEqual([2]f32{ 60, 30 }, try drawnSize(.{ .classes = &.{.named("o")} }, .{ .classes = &.{.named("c")} }, text));
+    };
+}

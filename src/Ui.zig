@@ -1488,7 +1488,8 @@ pub noinline fn replacedBox(box: style.Box, w: f32, h: f32, lengths: *style.Leng
     lengths.* = if (box.lengths) |own| own.* else .{};
     lengths.is_replaced = true;
     lengths.is_ratio_auto = proportion == .natural;
-    lengths.is_width_natural = is_width_left and (box.height == .percent or box.min_height == .percent or box.max_height == .percent);
+    lengths.is_height_share = box.height == .percent or box.min_height == .percent or box.max_height == .percent;
+    lengths.is_width_natural = is_width_left and lengths.is_height_share;
     lengths.contained = .{ .w = w, .h = proportion.heightOf(w) };
     sized.lengths = lengths;
     return sized;

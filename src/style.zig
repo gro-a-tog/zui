@@ -620,6 +620,10 @@ pub const Lengths = struct {
     /// limit of it, that layout resolves takes along by the aspect ratio
     /// (CSS 2.2 §10.3.2 and §10.4).
     is_width_natural: bool = false,
+    /// Whether the height, or a limit of it, of a picture that a sheet sizes
+    /// is a share of its containing block's, which is none where that block's
+    /// is not definite (CSS 2.2 §10.5).
+    is_height_share: bool = false,
     /// Whether the box is a picture that a sheet sizes, whose natural size
     /// `contained` holds.
     is_replaced: bool = false,

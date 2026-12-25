@@ -2039,9 +2039,9 @@ pub const LayoutScratch = struct {
     /// minimum or a maximum height that is a share of its containing block's,
     /// which a block container holds its children to only on a tape that has one.
     has_height_share: bool = false,
-    /// Whether a rare layout record is of a picture whose
-    /// `Lengths.is_width_natural` is set, for which `runHeld` of layout.zig
-    /// looks only on a tape that has one.
+    /// Whether a rare layout record is of a picture whose `Lengths` sets
+    /// `is_width_natural` or `is_height_share`, for which `runHeld` of
+    /// layout.zig looks only on a tape that has one.
     has_natural_width: bool = false,
     /// Whether an element of the tape ever had a size that is a calculation,
     /// which layout resolves only on a tape that has had one.
@@ -2274,7 +2274,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         const value = found.*;
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
-        if (value.is_width_natural) scratch.has_natural_width = true;
+        if (value.is_width_natural or value.is_height_share) scratch.has_natural_width = true;
         if (value.calculations.isAny()) scratch.has_calculation = true;
         has_columns = value.columns.isContainer();
     }
@@ -2313,7 +2313,7 @@ pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.
     const record = &tape.rare_layouts.items[i];
     const list = &tape.layout_scratch.?.lengths;
     if (lengths) |found| {
-        if (found.is_width_natural) tape.layout_scratch.?.has_natural_width = true;
+        if (found.is_width_natural or found.is_height_share) tape.layout_scratch.?.has_natural_width = true;
         if (found.calculations.isAny()) tape.layout_scratch.?.has_calculation = true;
     }
     if (record.lengths != RareLayout.none) {
