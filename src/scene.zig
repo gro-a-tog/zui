@@ -7590,14 +7590,32 @@ fn orderLiftedLook(target: u32, look: LiftedLook) std.math.Order {
 }
 
 /// Adds to the damage what segment `held`, which `heldLook` found for the
-/// view whose segment is `index`, showed, after a look rewrote a record in
-/// it: where each 3D context of the view shows, for its plane segment, and
-/// where the segment showed, for one of what the view hands, which no paint
-/// set aside for `compose` to compare.
-pub fn damageHeld(scene: *Scene, index: u32, held: u32) void {
+/// view whose segment is `index`, showed, after a look rewrote its record
+/// `record`: where the 3D context that draws the record shows, for the view's
+/// plane segment, and where the segment showed, for one of what the view
+/// hands, which no paint set aside for `compose` to compare. The context
+/// takes a new stamp, by which a renderer finds that the texture of an effect
+/// group around it is out of date.
+pub fn damageHeld(scene: *Scene, index: u32, held: u32, record: u32) void {
+    if (index < scene.spatial.items.len and scene.spatial.items[index].segment == held) return stampContext(scene, index, record);
     if (!scene.has_damage) return;
-    if (index < scene.spatial.items.len and scene.spatial.items[index].segment == held) return damageContexts(scene, index);
     if (held < scene.drawn.items.len) scene.damageRect(scene.drawn.items[held].covered);
+}
+
+/// Gives the 3D context of the view whose segment is `index` that draws
+/// record `record` of its plane segment a new stamp, and adds to the damage
+/// where it shows.
+fn stampContext(scene: *Scene, index: u32, record: u32) void {
+    const spatial = &scene.spatial.items[index];
+    const records = scene.segments.items[index].records.items;
+    for (spatial.contexts.items, 0..) |*context, which| {
+        const run = spatial.runs.items[spatial.planes.items[context.root].run];
+        if (record < run.first or record >= run.end or context.record >= records.len) continue;
+        context.stamp +%= 1;
+        records[context.record] = .context(@intCast(which), context.box, context.stamp);
+        if (scene.has_damage and index < scene.drawn.items.len) scene.damageRect(placeRecord(scene, index, context.record, context.box));
+        return;
+    }
 }
 
 /// `paint` for a tape that declares something of CSS's 3D space. What its

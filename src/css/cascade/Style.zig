@@ -1733,7 +1733,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         .backdrop_filter = l.backdrop_filter,
         .images = l.images,
         .blend = classes.isolated(l.blend, l.isolation),
-        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor, current_color),
+        .text_decoration = try decorationIndex(gpa, tape, node, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;
     // What the element paints now, whose lists a motion's next layers take
@@ -1837,14 +1837,14 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);
 }
 
-/// The index in `tape` of the decoration of an element whose computed
+/// The index in `tape` of the decoration of element `node`, whose computed
 /// layers are `computed` and declared ones `declared_layers`: the body's
 /// when no sheet set any part of it, and else the sheet's. A null color is
 /// `currentcolor`, with `current`, the element's color, beside it.
-fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
+fn decorationIndex(gpa: Allocator, tape: *Tape, node: u32, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
     if (computed.isDecoratedAs(declared_layers)) return if (declared_decor) |found| found.effect.text_decoration else 0;
     const made = computed.decoration() orelse return 0;
-    return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse current });
+    return text_decoration.Declared.intern(gpa, &tape.decorations, node, .{ .declared = made, .color = made.color orelse current });
 }
 
 /// `shape`, which `clip` gives, where the element is absolutely positioned,
@@ -1900,11 +1900,13 @@ pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
     return s.layers == other.layers or eqlDeep(s.rare(.layers).*, other.rare(.layers).*);
 }
 
-/// Whether two decors, or none, paint the same, a picture's look among
-/// what they paint.
-pub fn eqlDecor(a: ?*const Tape.Decor, b: ?*const Tape.Decor) bool {
-    const x = a orelse return b == null;
-    const y = b orelse return false;
+/// Whether the decor `kept` paints what `next` asks for, or none, a
+/// picture's look among what they paint. An empty one, which a motion gives
+/// an element to write in, may stay where `next` is none.
+pub fn eqlDecor(kept: ?*const Tape.Decor, next: ?*const Tape.Decor) bool {
+    const x = kept orelse return next == null;
+    const empty: Tape.Decor = .{ .node = 0, .shadow = null, .gradient = null, .opacity = 1 };
+    const y = next orelse &empty;
     return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
 }
 
@@ -2002,6 +2004,11 @@ pub const Records = struct {
                 return if (value) |found| @fromBackingInt(@as(Int, @backingInt(found)) + 1) else .none;
             }
         };
+    }
+
+    /// Whether they give the element `display: none`.
+    pub fn isHidden(records: *const Records) bool {
+        return if (records.flexbox) |flexbox| flexbox.display == .none else false;
     }
 
     /// The records of the element at `node`, the rare ones in the tape.
@@ -2109,8 +2116,10 @@ pub const Records = struct {
         return made;
     }
 
-    /// Whether two elements' records declare the same, whatever layout and
-    /// paint wrote in them since.
+    /// Whether the records `b` declare what `a` asks for, whatever layout
+    /// and paint wrote in them since. An empty record, which a motion gives
+    /// an element to write in, may stay where `a` asks for none, but one
+    /// that `a` asks for has to be there, since layout reads that it is.
     pub fn eql(a: Records, b: Records) bool {
         return eqlRareLayout(a.flexbox, b.flexbox) and eqlLengths(a.lengths, b.lengths) and eqlGrid(a.grid, b.grid) and
             eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and eqlPosition(a.position, b.position) and
@@ -2125,11 +2134,11 @@ pub const Records = struct {
             records.inline_align == null and records.text_align == null and records.handed == Handed{};
     }
 
-    /// Whether two rare layout records are the same, past the place each names
-    /// in its tape for its lengths, which `eqlLengths` compares.
+    /// `eql` for the rare layout record, past the place each names in its
+    /// tape for its lengths, which `eqlLengths` compares.
     fn eqlRareLayout(a: ?Tape.RareLayout, b: ?Tape.RareLayout) bool {
-        const x = a orelse return b == null;
-        const y = b orelse return false;
+        const y = b orelse return a == null;
+        const x = a orelse Tape.RareLayout{ .node = y.node };
         inline for (@typeInfo(Tape.RareLayout).@"struct".field_names) |name| {
             if (comptime std.mem.eql(u8, name, "lengths")) continue;
             if (!std.meta.eql(@field(x, name), @field(y, name))) return false;
@@ -2153,8 +2162,9 @@ pub const Records = struct {
     }
 
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
-        const x = a orelse return b == null;
-        const y = b orelse return false;
+        const y = b orelse return a == null;
+        const empty: Tape.Transform = .init(0, .{});
+        const x = a orelse &empty;
         return std.meta.eql(x.matrix, y.matrix) and x.sized == y.sized and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
             x.backface == y.backface and x.is_contained == y.is_contained and x.transition == y.transition and x.animation == y.animation and

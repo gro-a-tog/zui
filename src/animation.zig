@@ -53,7 +53,24 @@ pub const Entry = struct {
     /// the paint that last found the element declaring it. For the others,
     /// the `Table.pass` of the take-in that last found it.
     seen: u32,
+    /// Its place in `Table.active`, or `resting`.
+    active: u32 = resting,
+    /// Whether the columns hold what the element declares until the next
+    /// take-in, as `restore` leaves them.
+    is_restored: bool = false,
     value: Value,
+
+    const resting = std.math.maxInt(u32);
+
+    /// Whether it moves at `now`, or the element's columns show another
+    /// value than the element declares.
+    fn isActive(entry: *const Entry, now: Io.Timestamp) bool {
+        return switch (entry.value) {
+            .transform => |*transform| transform.running != null,
+            .property => |*moving| moving.running != null or moving.measures or !moving.target.eql(moving.declared),
+            .keyframes => |*keyframed| keyframed.applied or keyframed.isMoving(now),
+        };
+    }
 };
 
 /// What an entry keeps, by its kind.
@@ -293,6 +310,9 @@ pub const Keyframed = struct {
     /// Whether it runs forever and its element did not show at the last
     /// count, so that it asks for no frame.
     hidden: bool = false,
+    /// Whether it ended and its element shows where, so that a step leaves
+    /// the element to what else moves it.
+    is_held: bool = false,
 
     /// How far it has run at `now`, its pauses left out.
     pub fn elapsed(keyframed: *const Keyframed, now: Io.Timestamp) Io.Duration {
@@ -326,20 +346,74 @@ const Moved = struct {
     plane: bool = false,
 };
 
+/// How many entries the elements of one view have.
+const Held = struct {
+    /// Transitions of `transform`, which the view's paint finds.
+    transforms: u32 = 0,
+    /// The others, which a take-in finds.
+    others: u32 = 0,
+
+    fn countOf(held: *Held, value: std.meta.Tag(Value)) *u32 {
+        return if (value == .transform) &held.transforms else &held.others;
+    }
+};
+
+/// An element that a restyle with no body may have given other values.
+const Touched = struct {
+    view: u32,
+    node: u32,
+    /// Whether it declares another transition or animation than it did.
+    has_new_motion: bool,
+
+    fn lessThan(_: void, a: Touched, b: Touched) bool {
+        if (a.view != b.view) return a.view < b.view;
+        return a.node < b.node;
+    }
+};
+
+/// What the table did since `Table.stats` was last set to zero.
+pub const Stats = struct {
+    /// Views that a take-in walked for what their elements declare.
+    views: u32 = 0,
+    /// Elements that a take-in read, those of such views among them.
+    elements: u32 = 0,
+    /// Entries whose declared value a restyle put back.
+    restored: u32 = 0,
+    /// Entries that a step of the clock looked at.
+    stepped: u32 = 0,
+    /// Animations through keyframes whose values a step wrote.
+    animated: u32 = 0,
+};
+
 /// The animations of one window.
 pub const Table = struct {
+    /// `put` adds to them and `removeAt` takes from them, which keep `active`
+    /// and `held`.
     entries: std.array_hash_map.Auto(Key, Entry) = .empty,
+    /// The entries for which `Entry.isActive` holds, by index, with room for
+    /// all. Those at rest cost a frame and a restyle of others nothing.
+    active: std.ArrayList(u32) = .empty,
+    /// How many entries each view has, by its segment.
+    held: std.ArrayList(Held) = .empty,
     /// How many transitions and animations move, which ask for frames.
     running: u32 = 0,
     /// How many animations that run forever did not show at the last count,
     /// which ask for no frame until they show.
     hidden: u32 = 0,
+    /// How many animations hold a value without moving, those that ended
+    /// and those that are paused.
+    holding: u32 = 0,
     /// The window's clock, as `Window.runTimers` last set it, which paint
     /// samples a running transition at.
     now: Io.Timestamp align(8) = .zero,
     /// The views that declared a transition or an animation since the last
     /// take-in, by row, which `takeDeclared` takes in.
     declared: std.ArrayList(u32) = .empty,
+    /// The elements that a restyle with no body restyled alone since the last
+    /// take-in, among those that declare a transition or an animation.
+    touched: std.ArrayList(Touched) = .empty,
+    /// How many of a view's entries the take-in under way found.
+    found: u32 = 0,
     /// How many take-ins there have been, which tells the entries a take-in
     /// found from those it did not.
     pass: u32 = 0,
@@ -358,9 +432,13 @@ pub const Table = struct {
     /// The filter lists and clip paths that motions show, by element and
     /// property, which the elements' decors point at while they move.
     stored: std.array_hash_map.Auto(Stored.Key, *Stored) = .empty,
+    /// Whether one of `stored` may have lost its motion since the last
+    /// take-in.
+    may_prune: bool = false,
     /// What the views that asked to hear of an element's motions are told,
     /// or null in a window where no view asked.
     hearing: ?*Hearing = null,
+    stats: Stats = .{},
 
     pub const empty: Table = .{};
 
@@ -375,11 +453,87 @@ pub const Table = struct {
         }
         table.stored.deinit(gpa);
         table.entries.deinit(gpa);
+        table.active.deinit(gpa);
+        table.held.deinit(gpa);
         table.declared.deinit(gpa);
+        table.touched.deinit(gpa);
         table.moved.deinit(gpa);
         table.before.deinit(gpa);
         table.hidden_nodes.deinit(gpa);
         table.* = undefined;
+    }
+
+    /// Whether a take-in has something to find.
+    pub fn isNoted(table: *const Table) bool {
+        return table.declared.items.len != 0 or table.touched.items.len != 0;
+    }
+
+    /// The entry of `key`, for the view whose segment is `segment`. A new one
+    /// is counted, and the caller gives it its value.
+    fn put(table: *Table, gpa: Allocator, key: Key, segment: u32) Allocator.Error!std.array_hash_map.Auto(Key, Entry).GetOrPutResult {
+        if (table.held.items.len <= segment) try table.held.appendNTimes(gpa, .{}, segment + 1 - table.held.items.len);
+        try table.active.ensureTotalCapacity(gpa, table.entries.count() + 1);
+        const found = try table.entries.getOrPut(gpa, key);
+        const kind = kindOf(key);
+        if (!found.found_existing) {
+            table.held.items[segment].countOf(kind).* += 1;
+        } else if (found.value_ptr.segment != segment) {
+            table.held.items[found.value_ptr.segment].countOf(kind).* -= 1;
+            table.held.items[segment].countOf(kind).* += 1;
+            found.value_ptr.segment = segment;
+        }
+        return found;
+    }
+
+    /// Which kind of entry `key` names.
+    fn kindOf(key: Key) std.meta.Tag(Value) {
+        if (key.animation != 0) return .keyframes;
+        return if (key.property == .transform) .transform else .property;
+    }
+
+    /// Puts the entry at `at` among the active ones or takes it from them,
+    /// after its motion changed.
+    fn follow(table: *Table, at: usize) void {
+        const entry = &table.entries.values()[at];
+        const is_active = entry.isActive(table.now);
+        if (is_active == (entry.active != Entry.resting)) return;
+        if (!is_active) return table.settle(at);
+        entry.active = @intCast(table.active.items.len);
+        table.active.appendAssumeCapacity(@intCast(at));
+    }
+
+    /// Takes the entry at `at` from the active ones, where the last of them
+    /// takes its place.
+    fn settle(table: *Table, at: usize) void {
+        const values = table.entries.values();
+        const place = values[at].active;
+        if (place == Entry.resting) return;
+        values[at].active = Entry.resting;
+        _ = table.active.swapRemove(place);
+        if (place < table.active.items.len) values[table.active.items[place]].active = place;
+    }
+
+    /// Removes the entry at `at`, where the last entry takes its place.
+    fn removeAt(table: *Table, at: usize) void {
+        table.settle(at);
+        const entry = &table.entries.values()[at];
+        table.held.items[entry.segment].countOf(entry.value).* -= 1;
+        if (table.stored.count() != 0) table.may_prune = true;
+        table.entries.swapRemoveAt(at);
+        if (at == table.entries.count()) return;
+        const place = table.entries.values()[at].active;
+        if (place != Entry.resting) table.active.items[place] = @intCast(at);
+    }
+
+    /// Removes the entry of `key`, and returns whether there was one.
+    fn remove(table: *Table, key: Key) bool {
+        table.removeAt(table.entries.getIndex(key) orelse return false);
+        return true;
+    }
+
+    /// How many entries the view whose segment is `segment` has.
+    fn heldOf(table: *const Table, segment: u32) Held {
+        return if (segment < table.held.items.len) table.held.items[segment] else .{};
     }
 };
 
@@ -498,24 +652,53 @@ pub fn note(table: *Table, gpa: Allocator, index: u32) Allocator.Error!void {
     try declared.append(gpa, index);
 }
 
-/// Takes in what the noted views declare: starts, reverses or retargets the
-/// transition of each property whose value changed, starts each new
-/// animation, drops what no element declares any more, and writes what moves
-/// into its element's columns. With `everything`, takes in every view that
-/// has an entry. Out of line, so a frame with no animation pays only the test.
+/// Notes element `node` of the view at row `row` for the next `takeDeclared`,
+/// as a restyle of it alone does. `has_new_motion` says whether it gave the
+/// element another transition or animation.
+pub fn noteElement(core: *Core, row: u32, node: u32, has_new_motion: bool) Allocator.Error!void {
+    const touched = &core.scene.animations.touched;
+    if (touched.items.len != 0) {
+        const last = &touched.items[touched.items.len - 1];
+        if (last.view == row and last.node == node) {
+            last.has_new_motion = last.has_new_motion or has_new_motion;
+            return;
+        }
+    }
+    try touched.append(core.gpa, .{ .view = row, .node = node, .has_new_motion = has_new_motion });
+}
+
+/// Whether the view at row `row` has an entry that a take-in finds.
+pub fn holds(core: *const Core, row: u32) bool {
+    return core.scene.animations.heldOf(core.views.items(.segment)[row]).others != 0;
+}
+
+/// Notes each view whose body ran since the take-in that found its entries,
+/// in a window with no sheet, whose restyle would note it. Out of line, as
+/// `drop` is.
+pub noinline fn noteRuns(core: *Core) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const renders = core.views.items(.renders);
+    for (table.entries.values()) |*entry| switch (entry.value) {
+        .transform => {},
+        inline else => |*found| if (found.view < renders.len and found.renders != renders[found.view]) try note(table, core.gpa, found.view),
+    };
+}
+
+/// Takes in what the noted views and elements declare: starts, reverses or
+/// retargets the transition of each property whose value changed, starts each
+/// new animation, drops what no element declares any more, and writes what
+/// moves into its element's columns. With `everything`, takes in every view
+/// that has an entry. Out of line, so a frame with no animation pays only the
+/// test.
 pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void {
     const table = &core.scene.animations;
     const gpa = core.gpa;
     const views = core.views.slice();
+    if (everything) for (0..views.len) |row| {
+        if (holds(core, @intCast(row))) try note(table, gpa, @intCast(row));
+    };
+    if (!table.isNoted()) return;
     table.pass +%= 1;
-    for (table.entries.values()) |entry| {
-        const row, const renders = switch (entry.value) {
-            .transform => continue,
-            .property => |moving| .{ moving.view, moving.renders },
-            .keyframes => |keyframed| .{ keyframed.view, keyframed.renders },
-        };
-        if (everything or row >= views.len or views.items(.renders)[row] != renders) try table.declared.append(gpa, row);
-    }
     std.mem.sortUnstable(u32, table.declared.items, {}, std.sort.asc(u32));
     var previous: ?u32 = null;
     for (table.declared.items) |row| {
@@ -523,13 +706,111 @@ pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void
         previous = row;
         if (row < views.len) try takeInView(core, row);
     }
-    if (table.hearing) |hearing| if (table.declared.items.len != 0 and hearing.listeners.count() != 0) try timer.declareOwn(core, timer_id);
+    if (table.touched.items.len != 0) try takeInTouched(core);
+    if (table.hearing) |hearing| if (hearing.listeners.count() != 0) try timer.declareOwn(core, timer_id);
     table.declared.clearRetainingCapacity();
+    table.touched.clearRetainingCapacity();
     table.before.clearRetainingCapacity();
-    if (table.stored.count() != 0) pruneStored(table, gpa);
+    if (table.may_prune) pruneStored(table, gpa);
     // The tapes just declared have no rectangles until layout, so each
     // animation keeps what the last step found of its element.
     count(table);
+}
+
+/// Takes in the elements that were restyled alone, but for those of the
+/// views that this take-in took in whole.
+fn takeInTouched(core: *Core) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const views = core.views.slice();
+    std.mem.sortUnstable(Touched, table.touched.items, {}, Touched.lessThan);
+    var row: ?u32 = null;
+    var is_taken = false;
+    for (table.touched.items, 0..) |element, i| {
+        if (element.view >= views.len) continue;
+        const tape = &views.items(.tape)[element.view];
+        if (element.node >= tape.nodes.len) continue;
+        if (row != element.view) {
+            row = element.view;
+            is_taken = std.sort.binarySearch(u32, table.declared.items, element.view, orderRow) != null;
+        }
+        if (is_taken) continue;
+        // The last of several notes of one element stands for all.
+        const following = table.touched.items[i + 1 ..];
+        if (following.len != 0 and following[0].view == element.view and following[0].node == element.node) {
+            following[0].has_new_motion = following[0].has_new_motion or element.has_new_motion;
+            continue;
+        }
+        const motions: Motions = .of(core, element.view, element.node);
+        if (!motions.isNone()) try takeInElement(core, element.view, motions, isHidden(tape, element.node));
+        if (element.has_new_motion) dropUnfound(core, element.view, tape.nodes.items(.key)[element.node]);
+    }
+}
+
+fn orderRow(row: u32, at: u32) std.math.Order {
+    return std.math.order(row, at);
+}
+
+/// Drops each entry of the element with `key` of the view at row `row` that
+/// the take-in under way did not find.
+noinline fn dropUnfound(core: *Core, row: u32, key: Tape.Key) void {
+    const table = &core.scene.animations;
+    for (std.enums.values(Property)) |property| {
+        if (property == .transform) continue;
+        const at = table.entries.getIndex(.{ .element = key, .property = property }) orelse continue;
+        if (table.entries.values()[at].seen != table.pass) table.removeAt(at);
+    }
+    var index: u8 = 1;
+    while (table.entries.getIndex(.{ .element = key, .property = .transform, .animation = index })) |at| : (index +%= 1) {
+        if (table.entries.values()[at].seen == table.pass) continue;
+        inherit.markLayout(core, row);
+        table.removeAt(at);
+    }
+}
+
+/// What the body and the sheet give one element that moves it. The fields an
+/// element sets itself win over a sheet's, as a style attribute does
+/// (css-cascade-5 §style-attr).
+const Motions = struct {
+    node: u32,
+    transition: ?*const style.Transition = null,
+    animation: ?*const style.Animation = null,
+    /// The functions of its transform, when the sheet gives a list.
+    functions: ?*const style.TransformList = null,
+    starting: ?*const Starting = null,
+    sizes: style.InterpolateSize = .numeric_only,
+
+    /// Those of element `node` of the view at row `row`.
+    fn of(core: *const Core, row: u32, node: u32) Motions {
+        const tape = &core.views.items(.tape)[row];
+        const sheet = sheetOf(core, row);
+        const record = if (tape.transformOf(node)) |found| &tape.declaredTransforms()[found] else null;
+        const given = if (std.sort.binarySearch(Declared, sheet, node, orderDeclared)) |found| &sheet[found] else null;
+        return .from(node, record, given);
+    }
+
+    fn from(node: u32, record: ?*const Tape.Transform, given: ?*const Declared) Motions {
+        var motions: Motions = .{ .node = node };
+        if (record) |found| {
+            motions.transition = found.transition;
+            motions.animation = found.animation;
+        }
+        if (given) |found| {
+            motions.transition = motions.transition orelse found.transition;
+            motions.animation = motions.animation orelse found.animation;
+            motions.functions = found.transform;
+            motions.starting = found.starting;
+            motions.sizes = found.sizes;
+        }
+        return motions;
+    }
+
+    fn isNone(motions: Motions) bool {
+        return motions.transition == null and motions.animation == null;
+    }
+};
+
+fn orderDeclared(node: u32, declared: Declared) std.math.Order {
+    return std.math.order(node, declared.node);
 }
 
 /// Takes in every element of the view at row `row` that declares a
@@ -540,36 +821,23 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
     const tape = &core.views.items(.tape)[row];
     var records = tape.declaredTransforms();
     const sheet = sheetOf(core, row);
+    table.stats.views += 1;
     table.hidden_nodes.clearRetainingCapacity();
     for (tape.rare_layouts.items) |flexbox| {
         if (flexbox.display == .none) try table.hidden_nodes.append(core.gpa, flexbox.node);
     }
+    table.found = 0;
     var r: usize = 0;
     var s: usize = 0;
     while (r < records.len or s < sheet.len) {
         const node = @min(if (r < records.len) records[r].node else std.math.maxInt(u32), if (s < sheet.len) sheet[s].node else std.math.maxInt(u32));
-        var transition: ?*const style.Transition = null;
-        var animated: ?*const style.Animation = null;
-        var functions: ?*const style.TransformList = null;
-        var starting: ?*const Starting = null;
-        var sizes: style.InterpolateSize = .numeric_only;
-        if (r < records.len and records[r].node == node) {
-            transition = records[r].transition;
-            animated = records[r].animation;
-            r += 1;
-        }
-        if (s < sheet.len and sheet[s].node == node) {
-            // The fields an element sets itself win over a sheet's, as a
-            // style attribute does (css-cascade-5 §style-attr).
-            transition = transition orelse sheet[s].transition;
-            animated = animated orelse sheet[s].animation;
-            functions = sheet[s].transform;
-            starting = sheet[s].starting;
-            sizes = sheet[s].sizes;
-            s += 1;
-        }
-        if (transition == null and animated == null) continue;
-        try takeInElement(core, row, node, transition, animated, functions, starting, sizes);
+        const record = if (r < records.len and records[r].node == node) &records[r] else null;
+        const given = if (s < sheet.len and sheet[s].node == node) &sheet[s] else null;
+        const motions: Motions = .from(node, record, given);
+        r += @intFromBool(record != null);
+        s += @intFromBool(given != null);
+        if (motions.isNone()) continue;
+        try takeInElement(core, row, motions, isHiddenAmong(table.hidden_nodes.items, tape, node));
         // A record given to an element that a sheet moves the transform of
         // goes where the walk stands.
         if (tape.declaredTransforms().len != records.len) {
@@ -578,20 +846,16 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
         }
     }
     // What this take-in did not find, the view no longer declares.
+    const segment = core.views.items(.segment)[row];
     var at = table.entries.count();
-    while (at != 0) {
+    while (at != 0 and table.heldOf(segment).others != table.found) {
         at -= 1;
-        const entry = table.entries.values()[at];
-        const view = switch (entry.value) {
-            .transform => continue,
-            .property => |moving| moving.view,
-            .keyframes => |keyframed| keyframed.view,
-        };
-        if (view != row or entry.seen == table.pass) continue;
+        const entry = &table.entries.values()[at];
+        if (entry.value == .transform or entry.segment != segment or entry.seen == table.pass) continue;
         // Its keyframes may have gone with their sheet, so nothing tells
         // whether it moved a size.
         if (entry.value == .keyframes) inherit.markLayout(core, row);
-        table.entries.swapRemoveAt(at);
+        table.removeAt(at);
     }
 }
 
@@ -602,12 +866,18 @@ fn sheetOf(core: *const Core, row: u32) []const Declared {
     return styles.motionsOf(row);
 }
 
-/// Takes in element `node` of the view at row `row`, which declares
-/// `transition` and `animated`, its transform as the functions `functions`
-/// and its starting style as `starting` when a sheet gives them, and writes
-/// what moves into its columns.
-fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Transition, animated: ?*const style.Animation, functions: ?*const style.TransformList, starting: ?*const Starting, sizes: style.InterpolateSize) Allocator.Error!void {
+/// Takes in the element of the view at row `row` that declares `motions`, and
+/// writes what moves into its columns. `is_hidden` says whether it or one
+/// around it has `display: none`.
+fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Allocator.Error!void {
+    const node = motions.node;
+    const transition = motions.transition;
+    const animated = motions.animation;
+    const functions = motions.functions;
+    const starting = motions.starting;
+    const sizes = motions.sizes;
     const table = &core.scene.animations;
+    table.stats.elements += 1;
     const gpa = core.gpa;
     const views = core.views.slice();
     const tape = &views.items(.tape)[row];
@@ -661,7 +931,6 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     const moves_transform = (if (transition) |list| list.movesPlane() else false) or
         (if (animated) |list| list.setsPlane() else false);
     if (moves_transform) try giveMotion(tape, gpa, node, transition, animated);
-    const is_hidden = isHiddenAmong(table.hidden_nodes.items, tape, node);
     if (transition) |list| if (list.moves(.transform)) {
         var rest = ownTransform(tape, node);
         var rest_functions = functions;
@@ -692,7 +961,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         // A filter list or a clip path that does not move keeps what the
         // element declares, which no value of a motion can hold.
         if (isStored(property) and declared.class == .discrete) {
-            _ = table.entries.swapRemove(.{ .element = key, .property = property });
+            _ = table.remove(.{ .element = key, .property = property });
             continue;
         }
         const after = afterChange(core, tape, node, key, property, declared);
@@ -700,8 +969,9 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             .keywords = isSize(property) and (sizes == .allow_keywords or item.sizes == .allow_keywords),
             .discrete = item.allows_discrete,
         };
-        const found = try table.entries.getOrPut(gpa, .{ .element = key, .property = property });
-        if (!found.found_existing or found.value_ptr.value != .property) {
+        const found = try table.put(gpa, .{ .element = key, .property = property }, segment);
+        table.found += @intFromBool(!found.found_existing or found.value_ptr.seen != table.pass);
+        if (!found.found_existing) {
             // An element with no entry starts from what it showed before the
             // change, or with no before-change style from its starting style
             // (css-transitions-1 §starting, css-transitions-2
@@ -730,7 +1000,6 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             // An element whose `display` is `none` moves nothing, and one that
             // leaves it has no before-change style.
             const entry = found.value_ptr;
-            entry.segment = segment;
             entry.seen = table.pass;
             const moving = &entry.value.property;
             moving.view = row;
@@ -752,7 +1021,6 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             moving.is_hidden = is_hidden;
         } else {
             const entry = found.value_ptr;
-            entry.segment = segment;
             entry.seen = table.pass;
             const moving = &entry.value.property;
             const was_renders = moving.renders;
@@ -771,6 +1039,8 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         const entered = &found.value_ptr.value.property;
         if (isSize(property) and entered.isMixed()) try ensureOffsets(tape, gpa, node);
         _ = write(table, tape, node, property, entered.at(now));
+        found.value_ptr.is_restored = false;
+        table.follow(found.index);
     };
 
     var index: u8 = 1;
@@ -780,8 +1050,10 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
         index +%= 1;
     }) {
         const name = std.hash.Wyhash.hash(0, item.keyframes.name);
-        const found = try table.entries.getOrPut(gpa, .{ .element = key, .property = .transform, .animation = index });
-        const is_new = !found.found_existing or found.value_ptr.value != .keyframes or found.value_ptr.value.keyframes.name != name;
+        const found = try table.put(gpa, .{ .element = key, .property = .transform, .animation = index }, segment);
+        table.found += @intFromBool(!found.found_existing or found.value_ptr.seen != table.pass);
+        const is_new = !found.found_existing or found.value_ptr.value.keyframes.name != name;
+        if (found.found_existing and is_new) table.settle(found.index);
         if (is_new) found.value_ptr.* = .{ .segment = segment, .seen = table.pass, .value = .{ .keyframes = .{
             .view = row,
             .node = node,
@@ -796,16 +1068,20 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             .base_transform = undefined,
         } } };
         const entry = found.value_ptr;
-        entry.segment = segment;
         entry.seen = table.pass;
+        entry.is_restored = false;
         const keyframed = &entry.value.keyframes;
-        if (is_new or keyframed.keyframes != item.keyframes) try markShown(core, row, item.keyframes);
+        const timing: css.Iterations = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
+        const is_changed = is_new or keyframed.keyframes != item.keyframes or (keyframed.is_held and (keyframed.composition != item.composition or !std.meta.eql(keyframed.timing, timing)));
+        if (is_changed) try markShown(core, row, item.keyframes);
+        // The paint that follows a body or a mark shows where it ended.
+        const is_painted = is_changed or keyframed.renders != renders;
         keyframed.view = row;
         keyframed.node = node;
         keyframed.renders = renders;
         keyframed.keyframes = item.keyframes;
         keyframed.easing = item.easing;
-        keyframed.timing = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
+        keyframed.timing = timing;
         keyframed.base = fresh;
         keyframed.base_transform = ownTransform(tape, node);
         keyframed.composition = item.composition;
@@ -820,14 +1096,16 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 keyframed.paused = null;
             },
         }
+        keyframed.is_held = (keyframed.is_held or is_painted) and !keyframed.isMoving(now);
     }
     // What the animations show together waits until each is taken in and
     // those past the end of the list are gone.
-    while (table.entries.swapRemove(.{ .element = key, .property = .transform, .animation = index })) : (index +%= 1) inherit.markLayout(core, row);
+    while (table.remove(.{ .element = key, .property = .transform, .animation = index })) : (index +%= 1) inherit.markLayout(core, row);
+    if (animated == null) return;
     index = 1;
-    while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
-        if (entry.value != .keyframes) break;
-        applyKeyframes(table, tape, key, &entry.value.keyframes, now);
+    while (table.entries.getIndex(.{ .element = key, .property = .transform, .animation = index })) |at| : (index +%= 1) {
+        _ = applyKeyframes(table, tape, key, &table.entries.values()[at].value.keyframes, now);
+        table.follow(at);
     }
 }
 
@@ -850,24 +1128,18 @@ fn ensureStored(table: *Table, gpa: Allocator, key: Tape.Key, property: Property
     errdefer table.stored.swapRemoveAt(found.index);
     found.value_ptr.* = try gpa.create(Stored);
     found.value_ptr.*.* = .{};
+    table.may_prune = true;
 }
 
 /// Lets go of what each element showed of a property of `ensureStored` that
 /// no motion moves any more, once the take-in found every motion.
-fn pruneStored(table: *Table, gpa: Allocator) void {
+noinline fn pruneStored(table: *Table, gpa: Allocator) void {
+    table.may_prune = false;
     var at = table.stored.count();
     while (at != 0) {
         at -= 1;
         const key = table.stored.keys()[at];
-        const is_live = for (table.entries.keys(), table.entries.values()) |found, entry| {
-            if (found.element != key.element) continue;
-            switch (entry.value) {
-                .transform => {},
-                .property => if (found.property == key.property) break true,
-                .keyframes => |keyframed| if (keyframed.keyframes.properties().contains(key.property)) break true,
-            }
-        } else false;
-        if (is_live) continue;
+        if (isAnimated(table, key.element, key.property)) continue;
         const stored = table.stored.values()[at];
         stored.deinit(gpa);
         gpa.destroy(stored);
@@ -987,14 +1259,22 @@ fn giveMotion(tape: *Tape, gpa: Allocator, node: u32, transition: ?*const style.
     try list.insert(gpa, std.sort.lowerBound(Tape.Transform, list.items, node, orderTransform), record);
 }
 
+/// Takes back what `giveMotion` gave the 3D record of the element of
+/// `declared`, so that a restyle finds what the element declares.
+fn takeMotion(tape: *Tape, declared: *const Declared) void {
+    const record = &tape.declaredTransforms()[tape.transformOf(declared.node) orelse return];
+    if (record.transition == declared.transition) record.transition = null;
+    if (record.animation == declared.animation) record.animation = null;
+}
+
 /// Notes the functions `functions` that the element with `key` declares its
 /// transform with, for the paint after the take-in, which starts its
 /// transition. An element with no transition of its transform yet rests at
 /// `rest`, of the functions `rest_functions`.
 fn declareFunctions(core: *Core, key: Tape.Key, segment: u32, rest: Mat4, rest_functions: ?*const style.TransformList, functions: ?*const style.TransformList) Allocator.Error!void {
     const table = &core.scene.animations;
-    const found = try table.entries.getOrPut(core.gpa, .{ .element = key, .property = .transform });
-    if (found.found_existing and found.value_ptr.value == .transform) {
+    const found = try table.put(core.gpa, .{ .element = key, .property = .transform }, segment);
+    if (found.found_existing) {
         found.value_ptr.value.transform.declared = functions;
         return;
     }
@@ -1270,10 +1550,17 @@ pub fn measure(core: *Core) bool {
     table.measures = 0;
     const now = table.now;
     var started = false;
-    for (table.entries.keys(), table.entries.values()) |key, *entry| {
-        if (entry.value != .property) continue;
+    const keys = table.entries.keys();
+    var i: usize = 0;
+    while (i < table.active.items.len) {
+        const at = table.active.items[i];
+        const entry = &table.entries.values()[at];
+        if (entry.value != .property or !entry.value.property.measures) {
+            i += 1;
+            continue;
+        }
+        const key = keys[at];
         const moving = &entry.value.property;
-        if (!moving.measures) continue;
         moving.measures = false;
         const tape = &core.views.items(.tape)[moving.view];
         const length = laidOutSize(tape, moving.node, key.property);
@@ -1287,6 +1574,9 @@ pub fn measure(core: *Core) bool {
         _ = write(table, tape, moving.node, key.property, moving.at(now));
         relayout(core, moving.view);
         started = true;
+        table.follow(at);
+        // One that came to rest gave its place to another.
+        i += @intFromBool(entry.active != Entry.resting);
     }
     if (started) count(table);
     return started;
@@ -1386,15 +1676,17 @@ fn alignSides(vector: Vector, autos: u4, other: Vector, other_autos: u4) Vector 
 /// Writes what `keyframed` shows at `now` into the columns of its element
 /// in `tape`, or the element's own values when it has just stopped
 /// applying. Its transform goes to its plane at paint, through `shownOf`,
-/// and in a step.
-fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *Keyframed, now: Io.Timestamp) void {
+/// and in a step. Returns whether what the element draws changed shape.
+fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *Keyframed, now: Io.Timestamp) bool {
     const applies = css.sample(keyframed.timing, keyframed.elapsed(now)) != null;
-    if (!applies and !keyframed.applied) return;
+    if (!applies and !keyframed.applied) return false;
     keyframed.applied = applies;
+    var reshaped = false;
     var properties = keyframed.keyframes.properties().iterator();
     while (properties.next()) |property| {
-        if (property != .transform) _ = write(table, tape, keyframed.node, property, stacked(table, tape, key, property, keyframed.base[@backingInt(property)], now));
+        if (property != .transform and write(table, tape, keyframed.node, property, stacked(table, tape, key, property, keyframed.base[@backingInt(property)], now))) reshaped = true;
     }
+    return reshaped;
 }
 
 /// What the animations of the element with `key` show of `property` at
@@ -1829,12 +2121,14 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
     const stamp = drawn.segments.items[index].generation;
     const keys = tape.nodes.items(.key);
     const rects = tape.nodes.items(.rect);
+    var found_count: u32 = 0;
     for (tape.declaredTransforms()) |declared| {
-        if (table.entries.count() != 0) givePlane(table, keys[declared.node], index, declared.plane);
+        if (table.entries.count() != 0) givePlane(table, keys[declared.node], declared.plane);
         const list = declared.transition orelse continue;
         const declared_transition = list.of(.transform) orelse continue;
         const target = declaredMatrix(tape, declared);
-        const found = try table.entries.getOrPut(gpa, .{ .element = keys[declared.node], .property = .transform });
+        const found = try table.put(gpa, .{ .element = keys[declared.node], .property = .transform }, index);
+        found_count += 1;
         if (!found.found_existing) {
             // An element's first transform is where it starts, not where it
             // goes.
@@ -1842,7 +2136,6 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
             continue;
         }
         const entry = found.value_ptr;
-        entry.segment = index;
         entry.seen = stamp;
         const transform = &entry.value.transform;
         transform.plane = declared.plane;
@@ -1865,21 +2158,20 @@ pub inline fn takeIn(drawn: *scene.Scene, gpa: Allocator, tape: *const Tape, ind
             continue;
         }
         change(table, transform, target, functions, declared_transition.*, size);
+        table.follow(found.index);
         // A change that starts no transition jumps, and the paint drew the
         // plane where it was.
         if (transform.running == null) _ = scene.setPlane(drawn, index, declared.plane, transform.pre.times(target));
     }
-    sweep(table, index, stamp);
+    if (table.heldOf(index).transforms != found_count) sweep(table, index, stamp);
     count(table);
 }
 
-/// Gives each animation of the element with `key` the plane `plane` of the
-/// view whose segment is `index`.
-fn givePlane(table: *Table, key: Tape.Key, index: u32, plane: u32) void {
+/// Gives each animation of the element with `key` the plane `plane` of its
+/// view.
+fn givePlane(table: *Table, key: Tape.Key, plane: u32) void {
     var at: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = at })) |entry| : (at +%= 1) {
-        if (entry.value != .keyframes) break;
-        entry.segment = index;
         entry.value.keyframes.plane = plane;
     }
 }
@@ -2005,13 +2297,13 @@ fn changeRunning(running: *const Running, transform: *const Transform, target: M
 
 /// Drops the transitions of `transform` of the view whose segment is
 /// `index` that its paint `stamp` did not find.
-fn sweep(table: *Table, index: u32, stamp: u32) void {
+noinline fn sweep(table: *Table, index: u32, stamp: u32) void {
     var at = table.entries.count();
     while (at != 0) {
         at -= 1;
-        const entry = table.entries.values()[at];
+        const entry = &table.entries.values()[at];
         if (entry.value != .transform or entry.segment != index or entry.seen == stamp) continue;
-        table.entries.swapRemoveAt(at);
+        table.removeAt(at);
     }
 }
 
@@ -2019,11 +2311,15 @@ fn sweep(table: *Table, index: u32, stamp: u32) void {
 /// Out of line, as `timer.drop` is, so that a window with no animation pays
 /// for the test before the call alone.
 pub noinline fn drop(table: *Table, index: u32) void {
+    const held = table.heldOf(index);
+    var left = held.transforms + held.others;
+    if (left == 0) return;
     var at = table.entries.count();
-    while (at != 0) {
+    while (left != 0) {
         at -= 1;
         if (table.entries.values()[at].segment != index) continue;
-        table.entries.swapRemoveAt(at);
+        table.removeAt(at);
+        left -= 1;
     }
     count(table);
 }
@@ -2033,24 +2329,31 @@ pub noinline fn drop(table: *Table, index: u32) void {
 fn count(table: *Table) void {
     var running: u32 = 0;
     var hidden: u32 = 0;
-    for (table.entries.values()) |*entry| switch (entry.value) {
-        .transform => |transform| running += @intFromBool(transform.running != null),
-        .property => |moving| running += @intFromBool(moving.running != null),
+    var holding: u32 = 0;
+    const values = table.entries.values();
+    for (table.active.items) |at| switch (values[at].value) {
+        .transform => |*transform| running += @intFromBool(transform.running != null),
+        .property => |*moving| running += @intFromBool(moving.running != null),
         .keyframes => |*keyframed| {
-            if (!keyframed.isMoving(table.now)) continue;
+            if (!keyframed.isMoving(table.now)) {
+                holding += 1;
+                continue;
+            }
             if (keyframed.hidden) hidden += 1 else running += 1;
         },
     };
     table.running = running;
     table.hidden = hidden;
+    table.holding = holding;
 }
 
 /// Counts what moves, and finds again whether the element of each animation
 /// that runs forever shows in the scene the last frame composed.
 fn recount(core: *Core) void {
     const table = &core.scene.animations;
-    for (table.entries.values()) |*entry| switch (entry.value) {
-        .keyframes => |*keyframed| keyframed.hidden = std.math.isInf(keyframed.timing.count) and !isShown(core, entry.segment, keyframed.view, keyframed.node),
+    const values = table.entries.values();
+    for (table.active.items) |at| switch (values[at].value) {
+        .keyframes => |*keyframed| keyframed.hidden = std.math.isInf(keyframed.timing.count) and !isShown(core, values[at].segment, keyframed.view, keyframed.node),
         else => {},
     };
     count(table);
@@ -2087,8 +2390,8 @@ fn isShown(core: *const Core, index: u32, view: u32, node: u32) bool {
 /// Moves each transition and animation under way to where it is at the
 /// window's clock: a transform moves its plane, what paint alone reads is
 /// rewritten in the element's records, and what layout reads lays out its
-/// view. While anything moves, each call marks the scene, so the window
-/// draws a frame and asks for the next.
+/// view. While anything moves, each call gives the window a frame to draw,
+/// after which it asks for the next.
 pub fn step(core: *Core) Allocator.Error!void {
     const table = &core.scene.animations;
     if (table.running == 0 and table.hidden == 0) return;
@@ -2101,49 +2404,81 @@ pub fn step(core: *Core) Allocator.Error!void {
     const none = std.math.maxInt(u32);
     var moved: u32 = none;
     table.moved.clearRetainingCapacity();
-    for (table.entries.keys(), table.entries.values()) |key, *entry| switch (entry.value) {
-        .transform => |*transform| {
-            const running = transform.running orelse continue;
-            const is_done = running.isDone(now);
-            const value = if (is_done) transform.target else running.at(now);
-            if (is_done) transform.running = null;
-            // A paint that failed may have left the plane out, and the next
-            // paint draws it where it shows.
-            if (!scene.setPlane(&core.scene, entry.segment, transform.plane, transform.pre.times(value))) continue;
-            if (moved != entry.segment) {
-                if (moved != none) try scene.sortPlanes(&core.scene, moved);
-                moved = entry.segment;
-            }
-        },
-        .property => |*moving| {
-            const running = moving.running orelse continue;
-            if (running.isDone(now)) moving.running = null;
-            try move(core, moving.view, moving.node, key.property, moving.at(now));
-        },
-        .keyframes => {},
-    };
-    // An animation's value wins over a transition's.
-    for (table.entries.keys(), table.entries.values()) |key, *entry| switch (entry.value) {
-        .keyframes => |*keyframed| {
-            if (!keyframed.isMoving(now) and !keyframed.applied) continue;
-            if (keyframed.hidden or keyframed.paused != null) continue;
-            const at = css.sample(keyframed.timing, keyframed.elapsed(now));
-            var properties = keyframed.keyframes.properties().iterator();
-            while (properties.next()) |property| {
-                // `shownOf` samples the transform at the same clock, and the
-                // plane takes it with the individual transforms below.
-                if (property == .transform) {
-                    _ = try noteMoved(core, keyframed.view, keyframed.node);
-                    table.moved.items[table.moved.items.len - 1].plane = true;
-                    continue;
+    const keys = table.entries.keys();
+    const values = table.entries.values();
+    // One that comes to rest leaves its place to the last, which this walk
+    // back from the end has been to.
+    var i = table.active.items.len;
+    table.stats.stepped += @intCast(i);
+    while (i != 0) {
+        i -= 1;
+        const at = table.active.items[i];
+        const entry = &values[at];
+        switch (entry.value) {
+            .transform => |*transform| {
+                const running = transform.running orelse continue;
+                const is_done = running.isDone(now);
+                const value = if (is_done) transform.target else running.at(now);
+                if (is_done) {
+                    transform.running = null;
+                    table.settle(at);
                 }
-                const tape = &core.views.items(.tape)[keyframed.view];
-                try move(core, keyframed.view, keyframed.node, property, stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now));
-            }
-            keyframed.applied = at != null;
-        },
-        else => {},
-    };
+                if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element)) |keyframed| {
+                    (try noteMoved(core, keyframed.view, keyframed.node)).plane = true;
+                    continue;
+                };
+                // A paint that failed may have left the plane out, and the next
+                // paint draws it where it shows.
+                if (!scene.setPlane(&core.scene, entry.segment, transform.plane, transform.pre.times(value))) continue;
+                if (moved != entry.segment) {
+                    if (moved != none) try scene.sortPlanes(&core.scene, moved);
+                    moved = entry.segment;
+                }
+            },
+            .property => |*moving| {
+                const running = moving.running orelse continue;
+                if (running.isDone(now)) moving.running = null;
+                entry.is_restored = false;
+                try move(core, moving.view, moving.node, keys[at].property, moving.at(now));
+                if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element) != null) holdOver(core);
+                if (moving.running == null) table.follow(at);
+            },
+            .keyframes => {},
+        }
+    }
+    // An animation's value wins over a transition's, and one that holds its
+    // value wrote it above over what a transition moved.
+    i = table.active.items.len;
+    while (i != 0) {
+        i -= 1;
+        const at = table.active.items[i];
+        const key = keys[at];
+        switch (values[at].value) {
+            .keyframes => |*keyframed| {
+                if (keyframed.hidden or keyframed.paused != null) continue;
+                if (keyframed.is_held and !values[at].is_restored) continue;
+                table.stats.animated += 1;
+                values[at].is_restored = false;
+                const sample = css.sample(keyframed.timing, keyframed.elapsed(now));
+                var properties = keyframed.keyframes.properties().iterator();
+                while (properties.next()) |property| {
+                    // `shownOf` samples the transform at the same clock, and the
+                    // plane takes it with the individual transforms below.
+                    if (property == .transform) {
+                        _ = try noteMoved(core, keyframed.view, keyframed.node);
+                        table.moved.items[table.moved.items.len - 1].plane = true;
+                        continue;
+                    }
+                    const tape = &core.views.items(.tape)[keyframed.view];
+                    try move(core, keyframed.view, keyframed.node, property, stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now));
+                }
+                keyframed.applied = sample != null;
+                keyframed.is_held = !keyframed.isMoving(now);
+                table.follow(at);
+            },
+            else => {},
+        }
+    }
     for (table.moved.items) |element| {
         if (!element.plane) continue;
         const segment = movePlane(core, element) orelse continue;
@@ -2153,15 +2488,48 @@ pub fn step(core: *Core) Allocator.Error!void {
         }
     }
     if (moved != none) try scene.sortPlanes(&core.scene, moved);
+    var rewritten: u32 = 0;
     for (table.moved.items) |element| {
         if (element.layout) {
             relayout(core, element.view);
-        } else if (!rewrite(core, element)) {
+        } else if (rewrite(core, element)) {
+            rewritten += 1;
+        } else {
             try repaint(core, element.view);
         }
     }
     count(table);
-    core.is_stale = true;
+    // Records rewritten in place leave every element where it was, as those a
+    // look rewrites do, so such a frame places nothing and looks for no
+    // element under the pointer. A listener and a view transition follow each
+    // frame that paints.
+    if (moved == none and table.moved.items.len != 0 and !core.after_paint.has_hearing and !core.after_paint.has_transition) {
+        core.pending.records_patched += rewritten;
+        // The damage has them already, so the looks that `damageLooks` counts
+        // are fewer than the records patched.
+        core.lit.refs_len = null;
+    } else {
+        core.is_stale = true;
+    }
+}
+
+/// The first animation of the element with `key`, or null when it has none.
+fn animationOf(table: *const Table, key: Tape.Key) ?*Keyframed {
+    const entry = table.entries.getPtr(.{ .element = key, .property = .transform, .animation = 1 }) orelse return null;
+    return &entry.value.keyframes;
+}
+
+/// Writes what the animations of the element noted last show over what a
+/// transition moved of it.
+noinline fn holdOver(core: *Core) void {
+    const table = &core.scene.animations;
+    const element = &table.moved.items[table.moved.items.len - 1];
+    const tape = &core.views.items(.tape)[element.view];
+    const key = tape.nodes.items(.key)[element.node];
+    var index: u8 = 1;
+    while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
+        if (applyKeyframes(table, tape, key, &entry.value.keyframes, table.now)) element.reshaped = true;
+    }
 }
 
 /// Writes `shown` as `property` of element `node` of the view at row
@@ -2213,17 +2581,57 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 
 /// Rewrites the records of `element` to what its columns hold, with the
 /// looks over what does not move, as `looks.apply` does, and the records
-/// that take its color or its opacity. Returns false when it cannot, and
-/// the element is painted again instead.
+/// that take its color or its opacity, and adds where they show to the
+/// damage. Returns false when it cannot, and the element is painted again
+/// instead.
 fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
-    if (element.recolor) _ = recolorTexts(core, element.view, element.node);
-    if (!element.own) return true;
+    const index = core.views.items(.segment)[element.view];
+    const segment = &core.scene.segments.items[index];
+    const was = segment.generation;
+    var own: ?Own = null;
+    const is_rewritten = rewriteRecords(core, element, &own);
+    if (!core.scene.has_damage or segment.generation == was or index >= core.scene.drawn.items.len) return is_rewritten;
+    const drawn = &core.scene.drawn.items[index];
+    // `compose` compares a painted segment with what was drawn.
+    if (drawn.is_painted) return is_rewritten;
+    if (own) |records| damageOwn(&core.scene, index, records) else core.scene.damageRect(drawn.covered);
+    drawn.generation +%= segment.generation -% was;
+    return is_rewritten;
+}
+
+/// The records of one element in its view's segment: its own, and that of
+/// its shadow when it has one.
+const Own = struct { first: u32, len: u32 };
+
+/// Adds to the damage where `records` of segment `index` show, and grows
+/// what the segment covers by them, since a shadow may reach out of it.
+fn damageOwn(target: *scene.Scene, index: u32, records: Own) void {
+    const segment = &target.segments.items[index];
+    const drawn = &target.drawn.items[index];
+    const end = @min(records.first + records.len, segment.records.items.len);
+    for (records.first..end) |record| {
+        const rect = scene.shownRecord(target, index, @intCast(record));
+        target.damageRect(rect);
+        if (records.len == 1 or rect.w == 0 or rect.h == 0) continue;
+        segment.bounds = scene.hull(segment.bounds, scene.drawnRect(segment.records.items[record]));
+        drawn.covered = scene.hull(drawn.covered, rect);
+    }
+}
+
+/// `rewrite` without the damage. Sets `own` to the records of the element
+/// when it rewrote no other.
+fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[element.view];
+    const index = views.items(.segment)[element.view];
+    const segment = &core.scene.segments.items[index];
+    const was = segment.generation;
+    if (element.recolor) _ = recolorTexts(core, element.view, element.node);
+    if (!element.own) return true;
     const found = tape.targetOf(element.node) orelse return false;
     const target = &tape.targets.items[found];
-    if (target.record == Tape.Target.no_record) return false;
+    if (target.record == Tape.Target.no_record) return !element.recolor and !element.opacity and repaintHeld(core, element.view, @intCast(found)) != null;
     // A part of a table paints its background in a record for each cell.
     if (scene.tablePieces(tape, element.node) != null) return false;
     const nodes = tape.nodes.slice();
@@ -2239,10 +2647,35 @@ fn rewrite(core: *Core, element: Moved) bool {
     }
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
-    const segment = &core.scene.segments.items[views.items(.segment)[element.view]];
     if (tape.transforms != null and scene_fragments.repaint(tape, segment, element.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
+    if (segment.generation == was and segment.effect_looks.items.len == 0) {
+        const has_shadow = shown.decor.shadow != null;
+        own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)) };
+        // A shadow may reach less far than it did.
+        if (has_shadow and core.scene.has_damage and index < core.scene.drawn.items.len) damageOwn(&core.scene, index, own.*.?);
+    }
     _ = scene.repaint(segment, target.record, nodes.items(.rect)[element.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
     return true;
+}
+
+/// Repaints target `found` of the view at row `view`, whose record a plane
+/// of CSS's 3D space holds, or a segment its view hands to the view around
+/// it, as `looks.applyHeld` does. Returns whether that changed the record,
+/// or null where only a paint shows the element: neither holds it, or its
+/// shadow moved, which may leave the box that paint measured for its context.
+noinline fn repaintHeld(core: *Core, view: u32, found: u32) ?bool {
+    @branchHint(.cold);
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[view];
+    const index = views.items(.segment)[view];
+    const held, const record = scene.heldLook(&core.scene, index, found) orelse return null;
+    const target = tape.targets.items[found];
+    const shown = paintOf(core, tape, target.node, target, looks.stateOf(core, tape.nodes.items(.key)[target.node]));
+    const segment = &core.scene.segments.items[held];
+    const before = scene.drawnRect(segment.records.items[record]);
+    const is_changed = scene.repaint(segment, record, tape.nodes.items(.rect)[target.node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha);
+    if (is_changed) scene.damageHeld(&core.scene, index, held, record);
+    return if (std.meta.eql(before, scene.drawnRect(segment.records.items[record]))) is_changed else null;
 }
 
 /// What an element paints: its columns, with the looks of `target` in
@@ -2356,14 +2789,16 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     if (target.flags.hasAny(.{ .hover = true, .active = true, .focus = true })) {
         var is_moved = false;
         for (look_properties) |property| {
-            const entry = table.entries.getPtr(.{ .element = key, .property = property }) orelse continue;
-            if (entry.value != .property) continue;
+            const index = table.entries.getIndex(.{ .element = key, .property = property }) orelse continue;
+            const entry = &table.entries.values()[index];
             const moving = &entry.value.property;
             has_color = has_color or property == .color;
             const after = lookOver(tape, node, target.*, state, property, moving.declared);
             if (moving.target.eql(after)) continue;
             restart(moving, after, table.now);
             _ = write(table, tape, node, property, moving.at(table.now));
+            entry.is_restored = false;
+            table.follow(index);
             is_moved = true;
         }
         if (is_moved) count(table);
@@ -2371,7 +2806,7 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     // A look's color colored the texts where it goes, and they show where
     // the transition has them.
     const recolored = has_color and recolorTexts(core, at.view, node);
-    if (target.record == Tape.Target.no_record) return recolored;
+    if (target.record == Tape.Target.no_record) return (repaintHeld(core, at.view, at.target) orelse false) or recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
     if (tape.transforms != null) {
@@ -2416,24 +2851,82 @@ fn lookOver(tape: *const Tape, node: u32, target: Tape.Target, state: looks.Stat
     }
 }
 
-/// Puts back in each element's columns what its body and its sheet gave
-/// it, in place of the values that move, so that a restyle with no body
-/// reads what was declared. `cascade.Styles.setSheet` calls it before it
-/// restyles, and takes in after.
+/// Puts back in each element's columns what its body and its sheet gave it,
+/// in place of the values that move, so that a restyle with no body reads what
+/// was declared. `cascade.Styles.setSheet` calls it before it restyles, and
+/// takes in every view after.
 pub fn restoreDeclared(core: *Core) void {
     const table = &core.scene.animations;
-    for (table.entries.keys(), table.entries.values()) |key, entry| switch (entry.value) {
-        .transform => {},
-        .property => |moving| if (tapeTakenIn(core, key.element, moving.view, moving.node, moving.renders)) |tape| {
+    for (table.active.items) |at| restore(core, at);
+}
+
+/// `restoreDeclared` for the view at row `row`, noted for the next take-in.
+pub noinline fn restoreView(core: *Core, row: u32) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const segment = core.views.items(.segment)[row];
+    const held = table.heldOf(segment);
+    if (held.transforms + held.others == 0) return;
+    try note(table, core.gpa, row);
+    const tape = &core.views.items(.tape)[row];
+    if (tape.transforms != null) for (sheetOf(core, row)) |*declared| takeMotion(tape, declared);
+    for (table.active.items) |at| {
+        if (table.entries.values()[at].segment == segment) restore(core, at);
+    }
+}
+
+/// `restoreDeclared` for element `node` of the view at row `row`, noted for
+/// the next take-in when it declares a transition or an animation.
+pub noinline fn restoreElement(core: *Core, row: u32, node: u32) Allocator.Error!void {
+    const table = &core.scene.animations;
+    if (Motions.of(core, row, node).isNone()) return;
+    try noteElement(core, row, node, false);
+    const tape = &core.views.items(.tape)[row];
+    const sheet = sheetOf(core, row);
+    if (tape.transforms != null) if (std.sort.binarySearch(Declared, sheet, node, orderDeclared)) |found| takeMotion(tape, &sheet[found]);
+    const key = tape.nodes.items(.key)[node];
+    for (table.active.items) |at| {
+        if (table.entries.keys()[at].element == key) restore(core, at);
+    }
+}
+
+/// `restoreDeclared` for a restyle of a few elements, each of them noted for
+/// the next take-in.
+pub noinline fn restoreMoving(core: *Core) Allocator.Error!void {
+    const table = &core.scene.animations;
+    for (table.active.items) |at| {
+        const entry = &table.entries.values()[at];
+        if (entry.is_restored) continue;
+        restore(core, at);
+        switch (entry.value) {
+            .transform => {},
+            inline else => |*found| if (tapeTakenIn(core, table.entries.keys()[at].element, found.view, found.node, found.renders) != null) {
+                try noteElement(core, found.view, found.node, false);
+            },
+        }
+    }
+}
+
+/// Writes what its element declares for the active entry at `at`, once
+/// between two take-ins.
+fn restore(core: *Core, at: u32) void {
+    const table = &core.scene.animations;
+    const entry = &table.entries.values()[at];
+    if (entry.is_restored) return;
+    table.stats.restored += 1;
+    const key = table.entries.keys()[at];
+    switch (entry.value) {
+        .transform => return,
+        .property => |*moving| if (tapeTakenIn(core, key.element, moving.view, moving.node, moving.renders)) |tape| {
             _ = write(table, tape, moving.node, key.property, moving.declared);
         },
-        .keyframes => |keyframed| if (tapeTakenIn(core, key.element, keyframed.view, keyframed.node, keyframed.renders)) |tape| {
+        .keyframes => |*keyframed| if (tapeTakenIn(core, key.element, keyframed.view, keyframed.node, keyframed.renders)) |tape| {
             var properties = keyframed.keyframes.properties().iterator();
             while (properties.next()) |property| {
                 if (property != .transform) _ = write(table, tape, keyframed.node, property, keyframed.base[@backingInt(property)]);
             }
         },
-    };
+    }
+    entry.is_restored = true;
 }
 
 /// The tape that still holds the element `key` at `node` as a take-in found
@@ -2697,10 +3190,17 @@ pub noinline fn tell(core: *Core) Allocator.Error!void {
     hearing.turn +%= 1;
     hearing.queued.clearRetainingCapacity();
     hearing.names.clearRetainingCapacity();
-    if (hearing.listeners.count() != 0) for (table.entries.keys(), table.entries.values()) |key, *entry| {
-        if (!hearing.listeners.contains(key.element)) continue;
-        const live = liveOf(entry, now);
-        if (hearing.heard.getPtr(key)) |known| {
+    const keys = table.entries.keys();
+    const values = table.entries.values();
+    if (hearing.listeners.count() != 0) {
+        var i: usize = 0;
+        while (i < hearing.heard.count()) {
+            const key = hearing.heard.keys()[i];
+            const known = &hearing.heard.values()[i];
+            i += 1;
+            if (!hearing.listeners.contains(key.element)) continue;
+            const entry = &values[table.entries.getIndex(key) orelse continue];
+            const live = liveOf(entry, now);
             if (live) |found| if (found.id == known.id) {
                 known.turn = hearing.turn;
                 known.ends = found.ends;
@@ -2722,13 +3222,19 @@ pub noinline fn tell(core: *Core) Allocator.Error!void {
             try hearing.finish(gpa, key, known.*, has_ended);
             gpa.free(known.name);
             known.name = &.{};
-            if (live == null) {
-                _ = hearing.heard.swapRemove(key);
-                continue;
+            if (live) |found| {
+                try hearing.know(gpa, key, found, true);
+            } else {
+                i -= 1;
+                hearing.heard.swapRemoveAt(i);
             }
         }
-        try hearing.know(gpa, key, live orelse continue, true);
-    };
+        for (table.active.items) |active| {
+            const key = keys[active];
+            if (!hearing.listeners.contains(key.element) or hearing.heard.contains(key)) continue;
+            try hearing.know(gpa, key, liveOf(&values[active], now) orelse continue, true);
+        }
+    }
     var at = hearing.heard.count();
     while (at != 0) {
         at -= 1;
@@ -3311,19 +3817,9 @@ const text_properties: Property.Set = .initMany(&text_list);
 /// decoration of its own and an entry among the text shadows. A restyle
 /// replaces them, and the take-in calls this again.
 fn ownText(tape: *Tape, gpa: Allocator, node: u32, moved: Property.Set) Allocator.Error!void {
-    if (moved.contains(.text_decoration_color)) own: {
-        const index = tape.decorOf(node) orelse break :own;
-        const at = tape.decors.items[index].effect.text_decoration;
-        if (at == 0) break :own;
-        const is_shared = for (tape.decors.items, 0..) |decor, other| {
-            if (other != index and decor.effect.text_decoration == at) break true;
-        } else false;
-        if (!is_shared) break :own;
-        const declared = tape.decorations.?;
-        if (declared.entries.items.len >= text_decoration.Declared.capacity) break :own;
-        try declared.entries.append(gpa, declared.entries.items[at - 1]);
-        tape.decors.items[index].effect.text_decoration = @intCast(declared.entries.items.len);
-    }
+    if (moved.contains(.text_decoration_color)) if (tape.decorations) |declared| {
+        if (tape.decorOf(node)) |index| try declared.own(gpa, tape.decors.items, @intCast(index));
+    };
     // Only a tape that a sheet gave shadows has any to move.
     if (moved.contains(.text_shadow)) if (tape.text_shadows) |declared| {
         if (declared.find(node) == null) _ = try declared.put(gpa, node, declared.around(tape, node).list());
