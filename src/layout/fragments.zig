@@ -352,6 +352,17 @@ pub const Breaks = struct {
         return .{ .x = snapped(rect.x + by.x, breaks.scale), .y = snapped(rect.y + by.y, breaks.scale) + breaks.moved, .w = rect.w, .h = rect.h };
     }
 
+    /// `rect`, which holds what stands from `top` to `bottom` in the flow,
+    /// without the room that the end of a column leaves above or below that.
+    pub fn trimmed(breaks: *const Breaks, rect: Rect, top: f32, bottom: f32) Rect {
+        var start = rect.y;
+        for (breaks.all()[breaks.first + 1 .. breaks.last + 1]) |column| {
+            if (column.start <= top + tolerance) start = @max(start, column.start);
+        }
+        const end = if (breaks.areApart(bottom, rect.y + rect.h)) bottom else rect.y + rect.h;
+        return .{ .x = rect.x, .y = start, .w = rect.w, .h = end - start };
+    }
+
     /// The parts of `rect`, which is in the flow, in the columns. With
     /// `inside`, none covers what the boxes around that element take at the top
     /// and the bottom of each column.

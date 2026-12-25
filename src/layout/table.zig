@@ -2062,7 +2062,7 @@ pub const Scratch = struct {
         for (scratch.tables.items[0..scratch.count], 0..) |*table, index| {
             const found: ?css_fragments.Breaks = if (table.node != none) .of(tape, table.node, scale) else null;
             const breaks: ?*const css_fragments.Breaks = if (found) |*columns| columns else null;
-            if (breaks) |columns| try scratch.placeInFlow(table, columns, nodes.len) else try scratch.placeCells(table, rects);
+            if (breaks) |columns| try scratch.placeInFlow(&source, index, columns) else try scratch.placeCells(table, rects);
             if (table.collapsed_columns + table.collapsed_rows != 0) {
                 for (table.cells.items) |*cell| {
                     if (cell.node == none) continue;
@@ -2167,6 +2167,24 @@ pub const Scratch = struct {
             const rect = rects[column.node];
             if (c == 0 or columns[c - 1].node != column.node) span.start = rect.x;
             if (c + 1 == count or columns[c + 1].node != column.node) span.end = rect.x + rect.w;
+        }
+        if (has_missing) {
+            // A column reaches from the first row to the last, either of which
+            // CSS may have made, and a group of columns may hold none.
+            for (columns) |column| {
+                if (column.node == none) continue;
+                const rect = rects[column.node];
+                down[0].start = rect.y;
+                down[rows.len - 1].end = rect.y + rect.h;
+                break;
+            }
+            for (table.column_groups.items) |group| {
+                const rect = rects[group.node];
+                across[group.first].start = rect.x;
+                across[group.first + group.count - 1].end = rect.x + rect.w;
+                down[0].start = rect.y;
+                down[rows.len - 1].end = rect.y + rect.h;
+            }
         }
         for (table.row_groups.items) |group| {
             if (group.node == none or group.count == 0) continue;
@@ -2281,27 +2299,22 @@ pub const Scratch = struct {
             .is_collapsed = table.options.is_collapsed,
             .rect = switch (part) {
                 .row, .row_group => rects[n],
-                .column, .column_group => columnArea(tape, table, rects[n]),
+                .column, .column_group => if (breaks) |columns| columnInFlow(tape, table, columns, n) else rects[n],
             },
             .first_piece = first,
             .end_piece = @intCast(scratch.pieces.items.len),
         });
     }
 
-    /// `rect`, that of a column of `table`, or where columns break the table,
-    /// the same from the top of the cells to their bottom in the flow of those.
-    fn columnArea(tape: *const Tape, table: *const Table, rect: geometry.Rect) geometry.Rect {
-        if (table.node == none) return rect;
-        const breaks = css_fragments.Breaks.of(tape, table.node, table.options.scale) orelse return rect;
-        var top = std.math.inf(f32);
-        var bottom = -std.math.inf(f32);
-        for (table.cells.items) |cell| {
-            if (cell.node == none) continue;
-            const own = breaks.rectInFlow(cell.node);
-            top = @min(top, own.y);
-            bottom = @max(bottom, own.y + own.h);
-        }
-        return if (top < bottom) .{ .x = rect.x, .y = top, .w = rect.w, .h = bottom - top } else rect;
+    /// Where column or group of columns `n` of `table` lies in the flow of the
+    /// columns that break it. The cut places neither, and both go from the
+    /// first row to the last.
+    fn columnInFlow(tape: *const Tape, table: *const Table, breaks: *const css_fragments.Breaks, n: u32) geometry.Rect {
+        const rect = breaks.rects[n];
+        const own = breaks.rectInFlow(table.node);
+        const padding = tape.nodes.items(.layout)[table.node].padding;
+        const top = own.y + padding.top + table.spacingDown();
+        return .{ .x = rect.x, .y = top, .w = rect.w, .h = own.y + own.h - padding.bottom - table.spacingDown() - top };
     }
 
     fn fragmentsOf(tape: *const Tape, n: u32) []const css_fragments.Fragment {
@@ -2411,10 +2424,12 @@ pub const Scratch = struct {
         }
     }
 
-    /// Writes into `spans` where the columns and the rows of `table` lie in the
-    /// flow of the columns that break it.
-    noinline fn placeInFlow(scratch: *Scratch, table: *const Table, breaks: *const css_fragments.Breaks, len: usize) Allocator.Error!void {
-        try scratch.flow_rects.resize(scratch.gpa, len);
+    /// Writes into `spans` where the columns and the rows of the table at
+    /// `index` lie in the flow of the columns that break it.
+    noinline fn placeInFlow(scratch: *Scratch, source: *const Source, index: usize, breaks: *const css_fragments.Breaks) Allocator.Error!void {
+        const tape = source.tape.?;
+        const table = &scratch.tables.items[index];
+        try scratch.flow_rects.resize(scratch.gpa, tape.nodes.len);
         const rects = scratch.flow_rects.items;
         for (table.cells.items) |cell| if (cell.node != none) {
             rects[cell.node] = breaks.rectInFlow(cell.node);
@@ -2426,9 +2441,37 @@ pub const Scratch = struct {
             rects[group.node] = breaks.rectInFlow(group.node);
         };
         for (table.columns.items) |column| if (column.node != none) {
-            rects[column.node] = breaks.rectInFlow(column.node);
+            rects[column.node] = columnInFlow(tape, table, breaks, column.node);
         };
-        return scratch.placeCells(table, rects);
+        for (table.column_groups.items) |group| rects[group.node] = columnInFlow(tape, table, breaks, group.node);
+        try scratch.placeCells(table, rects);
+        const parents = tape.nodes.items(.parent);
+        for (scratch.missing.items) |box| {
+            if (box.display != .table_cell) continue;
+            var holder = parents[box.inside.at];
+            while (source.displayOf(holder) == .contents) holder = parents[holder];
+            const place = scratch.places.items[holder];
+            if (place.table == index and (place.role == .table or place.role == .row_group)) scratch.trimCell(source, table, breaks, box.inside);
+        }
+    }
+
+    /// Takes from the cell of `table` that CSS makes around the boxes of
+    /// `inside`, in a row that it makes too, the room that a break leaves
+    /// beside them, since only the rows around it say where it ends.
+    fn trimCell(scratch: *Scratch, source: *const Source, table: *const Table, breaks: *const css_fragments.Breaks, inside: Children) void {
+        var top = std.math.inf(f32);
+        var bottom = -std.math.inf(f32);
+        var children = inside;
+        while (children.next(source)) |c| {
+            const own = breaks.rectInFlow(c);
+            top = @min(top, own.y);
+            bottom = @max(bottom, own.y + own.h);
+        }
+        for (table.cells.items, scratch.cell_rects.items) |cell, *found| {
+            if (cell.node != none or table.rows.items[cell.row].node != none) continue;
+            const rect = found.* orelse continue;
+            if (top >= rect.y and top < rect.y + rect.h) found.* = breaks.trimmed(rect, top, bottom);
+        }
     }
 
     /// Appends the borders of `table` along the lines `across` and `down` in
@@ -4898,6 +4941,38 @@ test "the first frame of a table in a plane paints a column that comes after its
     const late = tables.late.items[0];
     const column = tables.tables.items[late.table].columns.items[0].node;
     try testing.expect(positions.rank.items[column] < positions.rank.items[late.before]);
+}
+
+test "a column and a group of columns paint under a cell in a row that CSS makes too (CSS 2.2 §17.5.1, §17.2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const red: Color = comptime .rgb(0xff0000);
+    const spaced: style.Box = comptime .{ .display = .table, .border_spacing = .all(4) };
+    const column: Node = comptime .{ .box = .{ .display = .table_column, .background = red } };
+    const group: Node = comptime .{ .box = .{ .display = .table_column_group, .background = red } };
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = spaced, .inside = &.{ column, comptime blockOf("alone", 20, 10) } },
+        // A group with no column in it stands for one.
+        .{ .box = spaced, .inside = &.{ group, comptime blockOf("grouped", 20, 10) } },
+        // The rows CSS makes are the first and the last.
+        .{ .box = spaced, .inside = &.{
+            column,
+            comptime blockOf("first", 20, 10),
+            .{ .box = row_box, .inside = &.{.{ .box = cell_box, .inside = &.{comptime blockOf("cell", 20, 12)} }} },
+            comptime blockOf("last", 20, 14),
+        } },
+        .{ .box = .{ .display = .table, .border_collapse = .collapse }, .inside = &.{ column, comptime blockOf("joined", 20, 10) } },
+    }), .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    const painted = try paintedOf(driver, .quad);
+    defer testing.allocator.free(painted);
+    try testing.expectEqualSlices(geometry.Rect, &.{
+        .{ .x = 4, .y = 4, .w = 20, .h = 10 },
+        .{ .x = 4, .y = 22, .w = 20, .h = 10 },
+        .{ .x = 4, .y = 40, .w = 20, .h = 10 },
+        .{ .x = 4, .y = 54, .w = 20, .h = 12 },
+        .{ .x = 4, .y = 70, .w = 20, .h = 14 },
+        .{ .x = 0, .y = 88, .w = 20, .h = 10 },
+    }, painted);
 }
 
 test "a table whose columns come first paints in tree order" {

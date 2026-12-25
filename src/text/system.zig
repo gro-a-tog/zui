@@ -725,13 +725,15 @@ pub fn System(comptime Stack: type) type {
         }
 
         /// The advance of "0" in `font` at `px` device pixels: what a stack
-        /// that declares `zeroAdvance` reports, or half the size, as
-        /// css-values-4 takes `1ch` to be when a font gives no "0".
+        /// that declares `zeroAdvance` reports, or what the face that draws
+        /// it in the place of `font` gives, or half the size, as css-values-4
+        /// takes `1ch` to be when no face has the character.
         pub fn zeroAdvance(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
-            const half = px * system.text_scale / 2;
-            if (comptime !@hasDecl(Stack, "zeroAdvance")) return half;
+            const scaled = px * system.text_scale;
+            if (comptime !@hasDecl(Stack, "zeroAdvance")) return scaled / 2;
             const face = try system.matchFont(gpa, font);
-            return system.stack.zeroAdvance(face, px * system.text_scale) orelse half;
+            if (system.stack.zeroAdvance(face, scaled)) |advance| return advance;
+            return try system.drawnAdvance(gpa, "0", face, scaled) orelse (scaled / 2);
         }
 
         /// The advance of "水" in `font` at `px` device pixels, from the
@@ -740,9 +742,15 @@ pub fn System(comptime Stack: type) type {
         pub fn waterAdvance(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
             const face = try system.matchFont(gpa, font);
             const scaled = px * system.text_scale;
+            return try system.drawnAdvance(gpa, "水", face, scaled) orelse scaled;
+        }
+
+        /// The advance of `character` at `px` device pixels in the face that
+        /// draws it for a run in `face`, or null when none has it.
+        fn drawnAdvance(system: *Self, gpa: Allocator, character: []const u8, face: text.FontId, px: f32) Error!?f32 {
             system.glyphs.clearRetainingCapacity();
-            try system.stack.shape(gpa, "水", face, scaled, .left_to_right, &system.glyphs);
-            if (system.glyphs.items.len != 1 or system.glyphs.items[0].glyph == 0) return scaled;
+            try system.stack.shape(gpa, character, face, px, .left_to_right, &system.glyphs);
+            if (system.glyphs.items.len != 1 or system.glyphs.items[0].glyph == 0) return null;
             return system.glyphs.items[0].advance;
         }
 

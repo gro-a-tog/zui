@@ -731,8 +731,11 @@ pub const Context = struct {
     /// stands where its combinators reach from `element`: among the
     /// descendants of `element` for one that starts with a descendant or a
     /// child combinator, among its later siblings and their descendants for
-    /// one that starts with a sibling combinator.
+    /// one that starts with a sibling combinator. None matches inside the
+    /// argument of another `:has()`, which only `&` can bring there
+    /// (selectors-4 §relational).
     fn matchesHas(context: *Context, arguments: Sheet.Range, element: tree.Element, scope: Scope) bool {
+        if (scope.anchor != null) return false;
         const parts = context.index.sheet.selectors;
         const inner: Scope = .{ .rule = scope.rule, .anchor = element };
         var at = arguments.start;

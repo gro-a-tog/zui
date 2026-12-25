@@ -1328,6 +1328,53 @@ test "a group of rows shows its background under cells that CSS makes, in the co
     }, shown.items);
 }
 
+/// A table with an element for its one column, in the columns of `Broken`. The
+/// rows that hold a cell stand between blocks, around which CSS makes one. The
+/// first row that holds a cell goes whole to the next column, and so does the
+/// last block.
+const ColumnOfMade = struct {
+    pub const Props = struct { column: style.Display };
+
+    const whole: style.Lengths = .{ .columns = .{ .break_inside = .avoid } };
+
+    pub fn render(_: *ColumnOfMade, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &Broken.lengths });
+        defer ui.close(page);
+        const table = ui.open(.{ .display = .table, .width = .{ .fixed = 90 } });
+        defer ui.close(table);
+        ui.close(ui.open(.{ .display = props.column, .background = at_rest }));
+        for ([_]f32{ 30, 15, 20 }, [_]f32{ 40, 4, 5 }) |alone, height| {
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = alone }, .lengths = &whole }));
+            const row = ui.open(.{ .display = .table_row, .lengths = &whole });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .display = .table_cell, .height = .{ .fixed = height } }));
+        }
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 10 } }));
+    }
+};
+
+test "a column of a broken table paints under the rows that CSS makes, and not in the room that a break leaves, CSS 2.2 §17.5.1" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    for ([_]style.Display{ .table_column, .table_column_group }) |column| {
+        const driver = try harness.openWindow(ColumnOfMade, .{ .column = column }, .{ .size = .{ .w = 400, .h = 200 } });
+        const records = try driver.window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var shown: std.ArrayList(Rect) = .empty;
+        defer shown.deinit(testing.allocator);
+        for (records) |record| if (std.meta.eql(record.color, at_rest)) try shown.append(testing.allocator, record.rect);
+        try testing.expectEqualSlices(Rect, &.{
+            .{ .x = 0, .y = 0, .w = 90, .h = 30 },
+            .{ .x = 110, .y = 0, .w = 90, .h = 40 },
+            .{ .x = 110, .y = 40, .w = 90, .h = 15 },
+            .{ .x = 110, .y = 55, .w = 90, .h = 4 },
+            .{ .x = 220, .y = 0, .w = 90, .h = 20 },
+            .{ .x = 220, .y = 20, .w = 90, .h = 5 },
+            .{ .x = 220, .y = 25, .w = 90, .h = 10 },
+        }, shown.items);
+    }
+}
+
 /// A column and a row around a cell 100 tall, in the columns of `Broken`.
 const PaintedParts = struct {
     pub const Props = struct {};
