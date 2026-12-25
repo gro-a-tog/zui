@@ -643,6 +643,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         return core.stats.records_patched != 0;
     }
     core.frame +%= 1;
+    core.scene.arrangement +%= 1;
     if (core.views.items(.dirty)[root].render) {
         try core.render();
         markStage(stages, .declare);

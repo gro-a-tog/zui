@@ -422,6 +422,43 @@ test "keyframes move a registered custom property by its computed value, which r
     try testing.expectEqual(1, runs);
 }
 
+test "keyframes move a custom property that no rule declares, from the frame that starts them on" {
+    const sheet =
+        \\@property --r { syntax: "<length>"; inherits: false; initial-value: 6px }
+        \\@keyframes grow { from { --r: 40px } to { --r: 140px } }
+        \\@keyframes flip { from { --u: 40px } to { --u: 80px } }
+        \\.page { width: var(--r); height: 4px; animation: grow 1s linear }
+        \\.page.on { animation: grow 1s linear 1s }
+        \\.inner { width: var(--u, 6px); height: 2px; animation: flip 1s linear }
+    ;
+    for ([_]bool{ false, true }) |is_delayed| {
+        var is_on = is_delayed;
+        var runs: u32 = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Toggle, .{ .is_on = &is_on, .runs = &runs }, .{ .sheet = sheet });
+        defer window.deinit();
+        const start: f64 = if (is_delayed) 1 else 0;
+        const inner = struct {
+            fn width(of: *const TestWindow) f32 {
+                return of.core.views.items(.tape)[1].nodes.items(.rect)[0].w;
+            }
+        }.width;
+        try frameAt(&window, 0);
+        try testing.expectEqual(@as(f32, if (is_delayed) 6 else 40), examples.rect(&window, .named("page")).w);
+        try testing.expectEqual(40, inner(&window));
+        try testing.expect(window.hasFrameTimers());
+        try frameAt(&window, start + 0.25);
+        try testing.expectEqual(65, examples.rect(&window, .named("page")).w);
+        try frameAt(&window, start + 0.75);
+        try testing.expectEqual(115, examples.rect(&window, .named("page")).w);
+        try testing.expectEqual(@as(f32, if (is_delayed) 6 else 80), inner(&window));
+        try frameAt(&window, start + 1.25);
+        try testing.expectEqual(6, examples.rect(&window, .named("page")).w);
+        try testing.expectEqual(6, inner(&window));
+        try testing.expect(!window.hasFrameTimers());
+        try testing.expectEqual(1, runs);
+    }
+}
+
 test "a CSS-wide keyword in a keyframe gives a custom property another's value (css-cascade-5 §defaulting-keywords)" {
     const root: examples.Element = .{ .children = &.{
         .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{"outer"}) }, .children = &.{

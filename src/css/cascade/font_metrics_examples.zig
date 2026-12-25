@@ -73,6 +73,16 @@ test "an element's ex and ic measure its own font, and only ic has the window me
     try testing.expectEqual(20, examples.rect(&window, .named("mono")).w);
 }
 
+test "an ic in a custom property that only keyframes declare has the window measure a 水" {
+    const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("mono"), .classes = classes(&.{"mono"}) } }} };
+    var window = try open(&root,
+        \\@keyframes widen { from, to { --w: 4ic } }
+        \\.mono { font: 20px monospace; width: var(--w); animation: widen 1s }
+    );
+    defer window.deinit();
+    try testing.expectEqual(40, examples.rect(&window, .named("mono")).w);
+}
+
 test "an element's ex measures its own font, and rex the root's" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .classes = classes(&.{"mono"}) } },

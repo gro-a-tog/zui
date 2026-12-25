@@ -8,6 +8,28 @@ const space = @import("../space.zig");
 const Record = scenes.Record;
 const Scene = scenes.Scene;
 
+/// What moves on whenever a context draws something else while its view
+/// stays as it was painted.
+pub const Version = struct { stamp: [2]u16, generation: u32 };
+
+/// The version of the context that `record` of segment `segment` stands
+/// for, or null when only `of` tells one of its pictures from the next.
+pub fn versionOf(scene: *const Scene, segment: u32, record: Record) ?Version {
+    if (scene.videos.entries.items.len != 0) return null;
+    const spatial = &scene.spatial.items[segment];
+    const stamp = record.b[0..2].*;
+    if (spatial.segment == scenes.Plane.none) return .{ .stamp = stamp, .generation = 0 };
+    if (!isSaid(scene, spatial)) return null;
+    return .{ .stamp = stamp, .generation = scene.segments.items[spatial.segment].generation };
+}
+
+/// Whether the stamp of a context and the generation of the plane segment
+/// of `spatial` say all that the context draws. A run that is no plane's is
+/// a clip's, which scrolls.
+fn isSaid(scene: *const Scene, spatial: *const scenes.Spatial) bool {
+    return scene.segments.items[spatial.segment].children.items.len == 0 and spatial.runs.items.len == spatial.planes.items.len;
+}
+
 /// A hash of what the context that `record` of segment `segment` stands for
 /// draws. A look or a scroll in a plane changes it, and so does a view that
 /// a plane mounts, though none moves the generation of the segment.
@@ -20,10 +42,8 @@ pub fn of(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(space
     const spatial = &scene.spatial.items[segment];
     var is_said = true;
     if (spatial.segment != scenes.Plane.none) {
-        const held = &scene.segments.items[spatial.segment];
-        hasher.update(std.mem.asBytes(&held.generation));
-        // A run that is no plane's is a clip's, which scrolls.
-        is_said = held.children.items.len == 0 and spatial.runs.items.len == spatial.planes.items.len;
+        hasher.update(std.mem.asBytes(&scene.segments.items[spatial.segment].generation));
+        is_said = isSaid(scene, spatial);
     }
     if (is_said and scene.videos.entries.items.len == 0) return hasher.final();
     var visitor: Visitor = .{ .scene = scene, .hasher = &hasher };

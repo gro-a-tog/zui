@@ -10,6 +10,7 @@ const style = @import("../../style.zig");
 const Holes = @import("Holes.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const Tape = @import("../../Tape.zig");
 const Background = style.Background;
 const MovingLayers = @This();
 
@@ -24,22 +25,42 @@ owners: std.ArrayList(Owner) = .empty,
 /// often looks for, since elements take their pairs in the order the cascade
 /// reaches them.
 hint: u32 = 0,
-/// The images' lists of the layers given to `Rules.painted`.
-kept: std.heap.ArenaAllocator.State = .init,
-/// How many pairs may be taken at once.
-limit: usize = 256,
+/// How many pairs may be taken, and how many lists `Rules.painted` may
+/// hold, before `isFull`.
+limits: Limits = .{},
+
+pub const Limits = struct { pairs: usize = 256, painted: usize = 256 };
 
 /// The two lists of one element.
 pub const Pair = struct {
     lists: [2]List = .{ .{}, .{} },
     /// The list the element's decor paints.
     current: u1 = 0,
+    /// Whether the sweep under way found an element that paints it.
+    is_named: bool = false,
 };
 
 /// A list of layers, and the room it and its images' lists are copied into.
 pub const List = struct {
     room: []align(@alignOf(Background)) u8 = &.{},
     layers: []const Background = &.{},
+    /// For a list of `Rules.painted`, as `Pair.is_named`.
+    is_named: bool = false,
+
+    /// Copies `layers` into the room, or returns false when they do not fit.
+    /// `caller` is as `Holes.copy` takes it.
+    fn copy(list: *List, comptime caller: Holes.Caller, layers: []const Background) bool {
+        var room: std.heap.FixedBufferAllocator = .init(list.room);
+        list.layers = Holes.copy(caller, room.allocator(), layers) catch return false;
+        return true;
+    }
+
+    /// How large the room of a list that did not fit in this one is: twice
+    /// as large, so that a list that grows by a little at each frame stops
+    /// allocating soon.
+    fn nextSize(list: *const List) usize {
+        return @max(256, list.room.len * 2);
+    }
 };
 
 const Owner = struct {
@@ -57,7 +78,6 @@ pub fn deinit(moving: *MovingLayers, gpa: Allocator) void {
     moving.painted.deinit(gpa);
     moving.free.deinit(gpa);
     moving.owners.deinit(gpa);
-    moving.kept.promote(gpa).deinit();
     moving.* = undefined;
 }
 
@@ -87,10 +107,10 @@ pub fn intern(moving: *MovingLayers, gpa: Allocator, rules: *Rules, current: []c
         return moving.write(gpa, found, layers);
     }
     if (paintedOf(rules, layers)) |kept| return kept;
-    if (current.len != 0 and isPainted(rules, current) and moving.count() < moving.limit) {
+    if (current.len != 0 and isPainted(rules, current) and moving.count() < moving.limits.pairs) {
         return moving.write(gpa, try moving.take(gpa), layers);
     }
-    return moving.keep(gpa, rules, layers);
+    return keep(rules, gpa, layers);
 }
 
 /// Writes `layers` into the list of the pair whose other list is
@@ -128,7 +148,7 @@ fn orderOwner(at: usize, owner: Owner) std.math.Order {
 /// The list of `rules` that holds `layers`.
 fn paintedOf(rules: *const Rules, layers: []const Background) ?[]const Background {
     for (rules.painted.items) |kept| {
-        if (Style.eqlDeep(kept, layers)) return kept;
+        if (Style.eqlDeep(kept.layers, layers)) return kept.layers;
     }
     return null;
 }
@@ -136,7 +156,7 @@ fn paintedOf(rules: *const Rules, layers: []const Background) ?[]const Backgroun
 /// Whether `rules` keeps the list `layers`.
 fn isPainted(rules: *const Rules, layers: []const Background) bool {
     for (rules.painted.items) |kept| {
-        if (kept.ptr == layers.ptr) return true;
+        if (kept.layers.ptr == layers.ptr) return true;
     }
     return false;
 }
@@ -159,24 +179,16 @@ fn write(moving: *MovingLayers, gpa: Allocator, index: u32, layers: []const Back
     const pair = &moving.pairs.items[index];
     const next = ~pair.current;
     const list = &pair.lists[next];
-    while (true) {
-        var room: std.heap.FixedBufferAllocator = .init(list.room);
-        if (Holes.copy(.moving, room.allocator(), layers)) |copied| {
-            list.layers = copied;
-            break;
-        } else |_| {}
-        // Room for twice what did not fit, so that a list that grows by a
-        // little at each frame stops allocating soon.
-        const size = @max(256, list.room.len * 2);
+    while (!list.copy(.moving, layers)) {
         try moving.owners.ensureUnusedCapacity(gpa, 1);
-        const room_bytes = try gpa.alignedAlloc(u8, .of(Background), size);
+        const room = try gpa.alignedAlloc(u8, .of(Background), list.nextSize());
         if (list.room.len != 0) {
             const old = std.sort.binarySearch(Owner, moving.owners.items, @intFromPtr(list.room.ptr), orderOwner).?;
             _ = moving.owners.orderedRemove(old);
         }
         gpa.free(list.room);
-        list.room = room_bytes;
-        const at = @intFromPtr(room_bytes.ptr);
+        list.room = room;
+        const at = @intFromPtr(room.ptr);
         const place = std.sort.lowerBound(Owner, moving.owners.items, at, orderOwner);
         moving.owners.insertAssumeCapacity(place, .{ .at = at, .pair = index, .list = next });
     }
@@ -186,13 +198,80 @@ fn write(moving: *MovingLayers, gpa: Allocator, index: u32, layers: []const Back
     return list.layers;
 }
 
-/// `layers` as a list that `rules` keeps, with its images' lists copied
-/// into `kept`.
-fn keep(moving: *MovingLayers, gpa: Allocator, rules: *Rules, layers: []const Background) Allocator.Error![]const Background {
-    var kept = moving.kept.promote(gpa);
-    defer moving.kept = kept.state;
-    var copied: [16]Background = undefined;
-    const n = @min(layers.len, copied.len);
-    for (layers[0..n], copied[0..n]) |layer, *slot| slot.* = try Holes.copy(.cascade, kept.allocator(), layer);
-    return rules.internLayers(gpa, copied[0..n]);
+/// `layers` as a list that `rules` keeps for every element that paints it.
+fn keep(rules: *Rules, gpa: Allocator, layers: []const Background) Allocator.Error![]const Background {
+    try rules.painted.ensureUnusedCapacity(gpa, 1);
+    var list: List = .{};
+    errdefer gpa.free(list.room);
+    while (!list.copy(.cascade, layers)) {
+        const room = try gpa.alignedAlloc(u8, .of(Background), list.nextSize());
+        gpa.free(list.room);
+        list.room = room;
+    }
+    rules.painted.appendAssumeCapacity(list);
+    return list.layers;
+}
+
+/// Whether so many pairs are taken, or so many lists kept, that a sweep may
+/// find some that no element paints: an element that goes, or whose body
+/// runs, leaves its lists behind.
+pub fn isFull(moving: *const MovingLayers, rules: *const Rules) bool {
+    return moving.count() >= moving.limits.pairs or rules.painted.items.len >= moving.limits.painted;
+}
+
+/// Starts a sweep. The caller then calls `name` for each decor of the window,
+/// and ends it with `forgetUnnamed`.
+pub fn beginSweep(moving: *MovingLayers, rules: *Rules) void {
+    for (moving.pairs.items) |*pair| pair.is_named = false;
+    for (rules.painted.items) |*kept| kept.is_named = false;
+    for (rules.images.items) |*kept| kept.is_named = false;
+}
+
+/// Says that an element paints `effect`.
+pub fn name(moving: *MovingLayers, rules: *Rules, effect: *const Tape.Effect) void {
+    moving.nameList(rules, effect.backgrounds);
+    const images = effect.images orelse return;
+    moving.nameList(rules, images.mask);
+    for (rules.images.items) |*kept| {
+        if (kept.group == images) kept.is_named = true;
+    }
+}
+
+fn nameList(moving: *MovingLayers, rules: *Rules, layers: []const Background) void {
+    if (layers.len == 0) return;
+    if (moving.pairOf(@intFromPtr(layers.ptr))) |pair| {
+        moving.pairs.items[pair].is_named = true;
+        return;
+    }
+    for (rules.painted.items) |*kept| {
+        if (kept.layers.ptr == layers.ptr) kept.is_named = true;
+    }
+}
+
+/// Ends a sweep: hands back each pair and frees each list that no decor
+/// named, and lets twice what is left come before the next sweep.
+pub fn forgetUnnamed(moving: *MovingLayers, gpa: Allocator, rules: *Rules) void {
+    // `take` left room for each pair.
+    moving.free.clearRetainingCapacity();
+    for (moving.pairs.items, 0..) |*pair, index| {
+        if (!pair.is_named) moving.free.appendAssumeCapacity(@intCast(index));
+    }
+    var i: usize = 0;
+    while (i < rules.painted.items.len) {
+        if (rules.painted.items[i].is_named) {
+            i += 1;
+            continue;
+        }
+        gpa.free(rules.painted.swapRemove(i).room);
+    }
+    i = 0;
+    while (i < rules.images.items.len) {
+        if (rules.images.items[i].is_named) {
+            i += 1;
+            continue;
+        }
+        gpa.destroy(rules.images.swapRemove(i).group);
+    }
+    const least: Limits = .{};
+    moving.limits = .{ .pairs = @max(least.pairs, 2 * moving.count()), .painted = @max(least.painted, 2 * rules.painted.items.len) };
 }

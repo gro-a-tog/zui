@@ -1794,7 +1794,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
 /// Whether a corner of this style's radius is a number of
 /// `Rules.internRadius`.
 pub inline fn hasRadii(s: *const Style, rules: *const Rules) bool {
-    if (rules.corner_radii.items.len == 0) return false;
+    if (rules.corner_radii.count == 0) return false;
     const radius = s.radius;
     return radius.top_left < 0 or radius.top_right < 0 or radius.bottom_right < 0 or radius.bottom_left < 0;
 }
@@ -1817,7 +1817,7 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     };
     const radius: geometry.Corners = if (has_radii) computed.radius else .{};
     for (&given.radii, [4]f32{ radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left }) |*held, corner| {
-        if (corner < 0) held.* = rules.radiusOf(corner);
+        if (corner < 0) held.* = rules.corner_radii.radiusOf(corner);
     }
     const contour: ?style.paint.Contour = if (std.meta.eql(given, .{})) null else given;
     const view_box = if (decor.image != null) p.object_view_box else null;
@@ -3121,7 +3121,7 @@ pub fn nextRecords(
             const template = l.template();
             record.subgrid = l.subgrid();
             const own: ?*const grid.Template = if (declared_records.grid) |found| found.template else null;
-            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.internTemplate(gpa, template);
+            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.templates.intern(gpa, template);
         }
         if (current.grid) |held| {
             record.role = held.role;
