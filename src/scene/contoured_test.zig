@@ -347,7 +347,7 @@ test "an outline wider than the corners it goes around leaves no gap at them" {
         var buffer: [160]u8 = undefined;
         // The corner of the background ends 2 pixels in from the box's, and
         // the outline starts there.
-        const sheet = try std.fmt.bufPrint(&buffer, ".box {{ border-radius: 8px; background: blue; outline: 18px {s} blue }}", .{line});
+        const sheet = try std.mem.print(&buffer, ".box {{ border-radius: 8px; background: blue; outline: 18px {s} blue }}", .{line});
         try expectPixels(sheet, &.{ .{ 1, 1, blue }, .{ 38, 1, blue }, .{ 1, 38, blue }, .{ 38, 38, blue }, .{ -2, 20, blue }, .{ -17, -17, white } });
     }
     try expectPixels(".box { border-radius: 10% / 20%; background: blue; outline: 18px solid blue }", &.{ .{ 0, 0, blue }, .{ 39, 39, blue }, .{ -17, 20, blue } });
@@ -522,7 +522,7 @@ test "contours nest in a plane as deep as a program nests them" {
     const sheet = ".box { border-shape: inset(4px) border-box; overflow: hidden } .child { background: lime }";
     for ([_][]const u8{ "", " .outer { transform: rotate(90deg) }" }) |turned| {
         var buffer: [160]u8 = undefined;
-        try expectViewPixels(Mounted(24), try std.fmt.bufPrint(&buffer, "{s}{s}", .{ sheet, turned }), &.{ .{ 2, 2, white }, .{ 5, 5, lime }, .{ 20, 20, lime }, .{ 34, 34, lime }, .{ 37, 37, white } });
+        try expectViewPixels(Mounted(24), try std.mem.print(&buffer, "{s}{s}", .{ sheet, turned }), &.{ .{ 2, 2, white }, .{ 5, 5, lime }, .{ 20, 20, lime }, .{ 34, 34, lime }, .{ 37, 37, white } });
     }
 }
 
