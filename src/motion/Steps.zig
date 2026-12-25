@@ -12,8 +12,8 @@ jump: Jump = .end,
 
 /// Where the jumps fall.
 pub const Jump = enum {
-    /// The first jump comes as the time starts, so the last interval holds
-    /// the end value.
+    /// The first jump comes as the time starts, so the first interval holds
+    /// the first step and the last one the end value.
     start,
     /// The last jump comes as the time ends, so the first interval holds the
     /// start value.
@@ -32,14 +32,11 @@ pub const start: Steps = .{ .count = 1, .jump = .start };
 pub const end: Steps = .{ .count = 1, .jump = .end };
 
 /// The change that has happened when `progress` of the time has passed. It
-/// is 0 at and before 0, and 1 at and after 1.
-///
-/// CSS gives a jump at the start its first step at 0 already. Here 0 is
-/// still the start value, so that every easing starts where the value was,
-/// and the first step comes right after.
+/// is 0 before 0, and 1 at and after 1. A jump at the start has come at 0
+/// (css-easing-2 §step-easing-algo).
 pub fn at(steps: Steps, progress: f32) f32 {
     assert(steps.count >= 1);
-    if (progress <= 0) return 0;
+    if (progress < 0) return 0;
     if (progress >= 1) return 1;
     const count: f32 = @floatFromInt(steps.count);
     const jumps = switch (steps.jump) {
@@ -79,11 +76,15 @@ test at {
     }
 }
 
-test "steps start at 0 and end at 1" {
-    for ([_]Jump{ .start, .end, .none, .both }) |jump| {
-        const steps: Steps = .{ .count = 3, .jump = jump };
-        try std.testing.expectEqual(@as(f32, 0), steps.at(0));
-        try std.testing.expectEqual(@as(f32, 1), steps.at(1));
+test "a jump at the start has come at 0, and every change is whole at 1 (css-easing-2 §step-easing-algo)" {
+    const jumps = [_]struct { Jump, f32 }{ .{ .start, 1.0 / 4.0 }, .{ .end, 0 }, .{ .none, 0 }, .{ .both, 1.0 / 5.0 } };
+    for (jumps) |case| {
+        const jump, const first = case;
+        const steps: Steps = .{ .count = 4, .jump = jump };
+        try std.testing.expectEqual(0, steps.at(-0.1));
+        try std.testing.expectApproxEqAbs(first, steps.at(0), 1e-6);
+        try std.testing.expectEqual(1, steps.at(1));
+        try std.testing.expectEqual(1, steps.at(1.1));
     }
 }
 

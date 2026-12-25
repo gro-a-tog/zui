@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Columns that come after the rows and the cells they lie under, in a table, in
+   one whose borders collapse and in one that CSS makes (CSS 2.2 §17.5.1). */
+.page { padding: 10px; gap: 12px }
+.table { display: table; border-spacing: 4px; background-color: #e2e8f0 }
+.joined { display: table; border-collapse: collapse; background-color: #fef3c7 }
+.block { display: block; width: 240px; border-spacing: 4px; background-color: #ddd6fe }
+.group { display: table-column-group; background-color: #fde047 }
+.column { display: table-column }
+.striped { background-color: #f87171 }
+.row { display: table-row }
+.shaded { display: table-row; background-color: #93c5fd }
+.cell { display: table-cell; padding: 4px }
+.lined { display: table-cell; padding: 4px; border: 2px solid #475569 }
+.filled { display: table-cell; padding: 4px; background-color: #86efac }
+.box { width: 40px; height: 14px; background-color: #4338ca }
+</style>
+<div class="page">
+<div class="table"><div class="row"><div class="cell"><div class="box"></div></div><div class="filled"><div class="box"></div></div><div class="cell"><div class="box"></div></div></div><div class="shaded"><div class="cell"><div class="box"></div></div><div class="cell"><div class="box"></div></div><div class="filled"><div class="box"></div></div></div><div class="group"><div class="column"></div><div class="column striped"></div></div><div class="column striped"></div></div>
+<div class="joined"><div class="column striped"></div><div class="row"><div class="lined"><div class="box"></div></div><div class="lined"><div class="box"></div></div><div class="lined"><div class="box"></div></div></div><div class="group"></div><div class="row"><div class="lined"><div class="box"></div></div><div class="filled"><div class="box"></div></div><div class="lined"><div class="box"></div></div></div><div class="column striped"></div></div>
+<div class="block"><div class="cell"><div class="box"></div></div><div class="filled"><div class="box"></div></div><div class="column striped"></div><div class="group"></div></div>
+</div>

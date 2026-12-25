@@ -4,8 +4,8 @@
 //!     wpt worker <root> <test>...
 //!     wpt draw <root> <page> <out.png> [<root of the page>]
 //!
-//! `run` finds the reference tests under `css/` of the checkout at `<root>`
-//! (`manifest.zig`), runs them in worker processes, writes `results.tsv`
+//! `run` finds the reference tests and the tests of positions under `css/` of
+//! the checkout at `<root>` (`manifest.zig`), runs them in worker processes, writes `results.tsv`
 //! and `summary.md` to `<out>`, and fails on each test `<record>` lists
 //! that did not pass and on each crash. `--quick` runs only the recorded
 //! tests and those `<crashes>` lists. `--gains` writes to `<file>` the
@@ -14,7 +14,8 @@
 //!
 //! A worker prints one line per test as it finishes, so the driver knows
 //! which test crashed or hung and starts a worker for the rest. `draw`
-//! writes zui's picture of one page.
+//! writes zui's picture of one page, and prints each position that differs in
+//! a test of positions.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -129,6 +130,7 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void
         switch (outcome) {
             .pass => try out.writeAll("pass\t"),
             .fail => |failure| try out.print("fail\t{s} {t} {s}: {f}", .{ failure.left, failure.relation, failure.right, failure.difference }),
+            .misplaced => |misplaced| try out.print("fail\t{d} of {d} positions differ, first {s}", .{ misplaced.failed, misplaced.count, sanitized(misplaced.first()) }),
             .not_run => |blocker| try out.print("{t}\t{s}", .{ blocker.reason, sanitized(blocker.detail) }),
         }
         try out.writeAll("\t");
@@ -163,6 +165,20 @@ fn draw(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out_path: []cons
             try zui.image.writePngFile(gpa, io, dir, std.Io.Dir.path.basename(out_path), picture.width, picture.height, picture.pixels);
         },
     }
+    var page = try renderer.open(path) orelse return;
+    defer page.deinit();
+    if (page.selectors == null) return;
+    const outcome = try renderer.runTest(path, null);
+    defer outcome.deinit(gpa);
+    var buffer: [4096]u8 = undefined;
+    var stdout = Io.File.stdout().writer(io, &buffer);
+    const out = &stdout.interface;
+    switch (outcome) {
+        .misplaced => |misplaced| try out.print("{d} of {d} positions differ:\n{s}", .{ misplaced.failed, misplaced.count, misplaced.differences }),
+        .not_run => |blocker| try out.print("not run: {t} {s}\n", .{ blocker.reason, blocker.detail }),
+        .pass, .fail => try out.writeAll("every position holds\n"),
+    }
+    try out.flush();
 }
 
 const Options = struct {
@@ -183,6 +199,15 @@ const Options = struct {
         waiting_path: []const u8,
         still_waiting_path: []const u8,
     };
+};
+
+/// A test, by its path from the root, and how it is decided.
+const Test = struct {
+    path: []const u8,
+    kind: manifest.Kind = .pictures,
+
+    /// What marks a test of positions on its line of the record.
+    const positions_mark = "# positions";
 };
 
 /// What became of one test, as its worker printed it.
@@ -209,7 +234,7 @@ const Shared = struct {
     gpa: Allocator,
     io: Io,
     options: *const Options,
-    tests: []const []const u8,
+    tests: []const Test,
     results: []Result,
     /// The next test no task took yet.
     next: usize = 0,
@@ -247,20 +272,22 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     const start = Io.Clock.awake.now(io);
 
     const cwd = Io.Dir.cwd();
-    const record = try readList(arena, io, cwd, options.record_path);
+    const recorded = try readRecord(arena, io, cwd, options.record_path);
+    const record = try pathsOf(arena, recorded);
     const flaky = try readList(arena, io, cwd, options.flaky_path);
-    const crashes = try readList(arena, io, cwd, options.crashes_path);
+    const crashes = try readRecord(arena, io, cwd, options.crashes_path);
 
-    var tests: std.ArrayList([]const u8) = .empty;
+    var tests: std.ArrayList(Test) = .empty;
     var other_count: usize = 0;
     if (options.is_quick) {
-        try tests.appendSlice(arena, record);
+        try tests.appendSlice(arena, recorded);
         // A test that crashed once and passes now is in both lists.
-        for (crashes) |path| if (!contains(record, path)) try tests.append(arena, path);
+        for (crashes) |item| if (!contains(record, item.path)) try tests.append(arena, item);
     } else {
         other_count = try discover(arena, gpa, io, root, &tests);
     }
-    std.mem.sort([]const u8, tests.items, {}, lessThan);
+    std.mem.sort(Test, tests.items, {}, isBefore);
+    const paths = try pathsOf(arena, tests.items);
     const discovered = Io.Clock.awake.now(io);
 
     const results = try arena.alloc(Result, tests.items.len);
@@ -284,55 +311,72 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     defer out_dir.close(io);
     var tsv: Io.Writer.Allocating = .init(gpa);
     defer tsv.deinit();
-    for (tests.items, results) |path, result| {
-        try tsv.writer.print("{s}\t{s}\t{s}\t{s}\n", .{ path, result.status, result.detail, result.causes });
+    for (tests.items, results) |item, result| {
+        try tsv.writer.print("{s}\t{s}\t{s}\t{s}\t{t}\n", .{ item.path, result.status, result.detail, result.causes, item.kind });
     }
     try out_dir.writeFile(io, .{ .sub_path = "results.tsv", .data = tsv.written() });
 
     var summary: Io.Writer.Allocating = .init(gpa);
     defer summary.deinit();
-    try writeSummary(&summary.writer, arena, tests.items, results);
+    for (std.enums.values(manifest.Kind)) |kind| {
+        var of_kind: std.MultiArrayList(struct { path: []const u8, result: Result }) = .empty;
+        for (tests.items, results) |item, result| {
+            if (item.kind == kind) try of_kind.append(arena, .{ .path = item.path, .result = result });
+        }
+        try summary.writer.writeAll(switch (kind) {
+            .pictures => "# Reference tests, which compare pictures\n\n",
+            .positions => "# Tests of positions, which compare where elements stand\n\n",
+        });
+        try writeSummary(&summary.writer, arena, of_kind.items(.path), of_kind.items(.result));
+    }
     try out_dir.writeFile(io, .{ .sub_path = "summary.md", .data = summary.written() });
 
     var regressions: std.ArrayList([]const u8) = .empty;
     var crashed: std.ArrayList([]const u8) = .empty;
-    var passes: usize = 0;
-    for (tests.items, results) |path, result| {
-        if (result.isPass()) passes += 1;
+    var passes: std.EnumArray(manifest.Kind, usize) = .initFill(0);
+    var counts: std.EnumArray(manifest.Kind, usize) = .initFill(0);
+    for (tests.items, paths, results) |item, path, result| {
+        counts.getPtr(item.kind).* += 1;
+        if (result.isPass()) passes.getPtr(item.kind).* += 1;
         if (!result.isPass() and contains(record, path) and !contains(flaky, path)) try regressions.append(arena, path);
         if (result.isCrash()) try crashed.append(arena, path);
     }
-    for (record) |path| if (!containsSorted(tests.items, path) and !contains(flaky, path)) try regressions.append(arena, path);
+    for (record) |path| if (!containsSorted(paths, path) and !contains(flaky, path)) try regressions.append(arena, path);
 
     var buffer: [4096]u8 = undefined;
     var stdout = Io.File.stdout().writer(io, &buffer);
     const out = &stdout.interface;
-    try out.print("{d} reference tests run{s} in {d}s ({d}s to find them, {d} other tests skipped), {d} passed, {d} recorded, {d} crashed\n", .{
-        tests.items.len,
+    try out.print("{d} reference tests and {d} tests of positions{s} in {d}s ({d}s to find them, {d} other tests skipped), {d} and {d} passed, {d} recorded, {d} crashed\n", .{
+        counts.get(.pictures),
+        counts.get(.positions),
         if (options.is_quick) " (the recorded passes and the tests that once crashed)" else "",
         start.durationTo(finished).toSeconds(),
         start.durationTo(discovered).toSeconds(),
         other_count,
-        passes,
+        passes.get(.pictures),
+        passes.get(.positions),
         record.len,
         crashed.items.len,
     });
     try out.print("results in {s}/results.tsv and {s}/summary.md\n", .{ options.out_path, options.out_path });
 
     if (options.gains) |gains| {
-        var next: std.ArrayList([]const u8) = .empty;
-        for (record) |path| if (!contains(flaky, path)) try next.append(arena, path);
-        for (tests.items, results) |path, result| {
-            if (result.isPass() and !contains(record, path) and !contains(flaky, path)) try next.append(arena, path);
+        var next: std.ArrayList(Test) = .empty;
+        for (recorded) |item| if (!contains(flaky, item.path)) try next.append(arena, item);
+        for (tests.items, results) |item, result| {
+            if (result.isPass() and !contains(record, item.path) and !contains(flaky, item.path)) try next.append(arena, item);
         }
-        std.mem.sort([]const u8, next.items, {}, lessThan);
+        std.mem.sort(Test, next.items, {}, isBefore);
         var written: Io.Writer.Allocating = .init(gpa);
         defer written.deinit();
         try written.writer.writeAll(record_header);
-        for (next.items) |path| try written.writer.print("{s}\n", .{path});
+        for (next.items) |item| try written.writer.print("{s}{s}\n", .{ item.path, switch (item.kind) {
+            .pictures => "",
+            .positions => " " ++ Test.positions_mark,
+        } });
         try cwd.writeFile(io, .{ .sub_path = gains.record_path, .data = written.written() });
         written.clearRetainingCapacity();
-        try waiting.write(try cwd.readFileAlloc(io, gains.waiting_path, arena, .limited(1 << 20)), next.items, &written.writer);
+        try waiting.write(try cwd.readFileAlloc(io, gains.waiting_path, arena, .limited(1 << 20)), try pathsOf(arena, next.items), &written.writer);
         try cwd.writeFile(io, .{ .sub_path = gains.still_waiting_path, .data = written.written() });
         try out.print("recorded {d} passes, {d} of them new\n", .{ next.items.len, next.items.len - (record.len -| countIn(record, flaky)) });
         try out.flush();
@@ -341,7 +385,7 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     if (regressions.items.len != 0) {
         try out.print("{d} recorded passes no longer pass:\n", .{regressions.items.len});
         for (regressions.items) |path| {
-            const index = indexSorted(tests.items, path);
+            const index = indexSorted(paths, path);
             const result: Result = if (index) |i| results[i] else .{ .status = "not found" };
             try out.print("  {s}: {s} {s}\n", .{ path, result.status, result.detail });
         }
@@ -349,14 +393,48 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     // A crash names its place in what it says, as `crashReason` writes it.
     if (crashed.items.len != 0) {
         try out.print("{d} tests crash zui:\n", .{crashed.items.len});
-        for (crashed.items) |path| try out.print("  {s}: {s}\n", .{ path, results[indexSorted(tests.items, path).?].detail });
+        for (crashed.items) |path| try out.print("  {s}: {s}\n", .{ path, results[indexSorted(paths, path).?].detail });
     }
     try out.flush();
     if (regressions.items.len != 0 or crashed.items.len != 0) std.process.exit(1);
 }
 
-/// The first line of the record and of the list of flaky tests.
-const record_header = "# The CSS reference tests of web-platform-tests that zui passes, which `zig build wpt` checks. `zig build wpt -Dwpt-gains` adds new passes.\n";
+/// The first lines of the record.
+const record_header =
+    \\# The CSS tests of web-platform-tests that zui passes, which `zig build wpt` checks. `zig build wpt -Dwpt-gains` adds new passes.
+    \\# A line with nothing after its path is a reference test, whose picture zui draws as it draws the test's reference. One marked `# positions` compares no picture: zui puts each element where the page's `data-*` attributes say, and every number in the page was compared.
+    \\
+;
+
+/// Reads the record or the list of crashes at `path`, each test with its
+/// kind, in the order of their paths.
+fn readRecord(arena: Allocator, io: Io, dir: Io.Dir, path: []const u8) ![]const Test {
+    const bytes = dir.readFileAlloc(io, path, arena, .limited(64 << 20)) catch |err| switch (err) {
+        error.FileNotFound => return &.{},
+        else => return err,
+    };
+    var list: std.ArrayList(Test) = .empty;
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    while (lines.next()) |line| {
+        const comment = std.mem.findScalar(u8, line, '#') orelse line.len;
+        const test_path = std.mem.trim(u8, line[0..comment], " \t\r");
+        if (test_path.len == 0) continue;
+        const is_marked = std.mem.eql(u8, std.mem.trimEnd(u8, line[comment..], " \t\r"), Test.positions_mark);
+        try list.append(arena, .{ .path = test_path, .kind = if (is_marked) .positions else .pictures });
+    }
+    std.mem.sort(Test, list.items, {}, isBefore);
+    return list.items;
+}
+
+fn pathsOf(arena: Allocator, tests: []const Test) Allocator.Error![]const []const u8 {
+    const paths = try arena.alloc([]const u8, tests.len);
+    for (paths, tests) |*path, item| path.* = item.path;
+    return paths;
+}
+
+fn isBefore(_: void, a: Test, b: Test) bool {
+    return lessThan({}, a.path, b.path);
+}
 
 /// Reads a list of paths, one a line, skipping `#` comments and blank
 /// lines. A missing file is an empty list.
@@ -403,9 +481,9 @@ fn countIn(list: []const []const u8, other: []const []const u8) usize {
     return count;
 }
 
-/// Appends to `tests` the path of each reference test under `css/` of
-/// `root`, and returns how many other tests it passed over.
-fn discover(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, tests: *std.ArrayList([]const u8)) !usize {
+/// Appends to `tests` each reference test and each test of positions under
+/// `css/` of `root`, and returns how many other tests it passed over.
+fn discover(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, tests: *std.ArrayList(Test)) !usize {
     var css = try root.openDir(io, "css", .{ .iterate = true });
     defer css.close(io);
     var walker = try css.walk(gpa);
@@ -431,12 +509,12 @@ fn discover(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, tests: *std.
             // An XML page the reader refuses is a reference test when its
             // bytes link a reference, which the run then reports as such.
             error.Malformed => {
-                if (std.mem.find(u8, bytes, "match\"") != null or std.mem.find(u8, bytes, "match'") != null) try tests.append(arena, path);
+                if (std.mem.find(u8, bytes, "match\"") != null or std.mem.find(u8, bytes, "match'") != null) try tests.append(arena, .{ .path = path });
                 continue;
             },
         };
         defer document.deinit(gpa);
-        if (manifest.isReftest(path, &document)) try tests.append(arena, path) else other += 1;
+        if (manifest.kindOf(path, &document)) |kind| try tests.append(arena, .{ .path = path, .kind = kind }) else other += 1;
     }
     return other;
 }
@@ -469,7 +547,7 @@ fn runBatch(shared: *Shared, first: usize, stop: usize) !usize {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, &.{ shared.options.self_path, "worker", shared.options.root_path });
-    try argv.appendSlice(gpa, shared.tests[first..stop]);
+    for (shared.tests[first..stop]) |item| try argv.append(gpa, item.path);
 
     var child = try std.process.spawn(io, .{
         .argv = argv.items,
@@ -561,7 +639,7 @@ fn takeLine(shared: *Shared, next: *usize, stop: usize, line: []const u8) !void 
     const status = fields.next() orelse "";
     const detail = fields.next() orelse "";
     const causes = fields.next() orelse "";
-    if (next.* >= stop or !std.mem.eql(u8, shared.tests[next.*], path)) return;
+    if (next.* >= stop or !std.mem.eql(u8, shared.tests[next.*].path, path)) return;
     try shared.record(next.*, status, detail, causes);
     next.* += 1;
 }
@@ -576,11 +654,11 @@ fn lastLine(text: []const u8) []const u8 {
 }
 
 /// The outcome classes the summary counts, in its order.
-const columns = [_][]const u8{ "pass", "fail", "crash", "timeout", "script", "element", "paged", "resource", "malformed" };
+const columns = [_][]const u8{ "pass", "fail", "crash", "timeout", "script", "element", "paged", "resource", "malformed", "unmeasured" };
 
 fn columnOf(status: []const u8) usize {
     for (columns, 0..) |column, i| if (std.mem.eql(u8, column, status)) return i;
-    return columns.len - 1;
+    return columnOf("malformed");
 }
 
 /// The specification a test belongs to: its directory under `css/`.
@@ -606,8 +684,8 @@ fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, resu
     const keys = try arena.dupe([]const u8, by_spec.keys());
     std.mem.sort([]const u8, keys, {}, lessThan);
 
-    try w.writeAll("| specification | tests | run | pass | fail | crash | timeout | script | element | paged | resource | malformed |\n");
-    try w.writeAll("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    try w.writeAll("| specification | tests | run | pass | fail | crash | timeout | script | element | paged | resource | malformed | unmeasured |\n");
+    try w.writeAll("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     for (keys) |spec| {
         const counts = by_spec.get(spec).?;
         try writeRow(w, spec, counts);

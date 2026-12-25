@@ -10,6 +10,8 @@ const Writer = std.Io.Writer;
 const Index = @import("match/Index.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
+const css_values = @import("values.zig");
+const Accepts = css_values.Accepts;
 const Token = tokenizer.Token;
 
 /// A counter style: one of those css-counter-styles-3 predefines, by its
@@ -1071,7 +1073,7 @@ const Builder = struct {
             }
             if (tokenizer.eqlKeyword(word, "fixed")) {
                 var first: i32 = 1;
-                if (args.integer()) |value| first = value;
+                if (args.integer(any_integer)) |value| first = value;
                 if (!args.isEnd()) return;
                 read.system = .fixed;
                 read.first = first;
@@ -1090,12 +1092,11 @@ const Builder = struct {
         } else if (tokenizer.eqlKeyword(name, "additive-symbols")) {
             var additive: std.ArrayList(Additive) = .empty;
             while (true) {
-                var weight: ?i32 = args.integer();
-                const written = try b.symbol(&args) orelse return;
-                if (weight == null) weight = args.integer();
-                const value = weight orelse return;
                 // The weights fall strictly, and none is negative (§3.2).
-                if (value < 0) return;
+                var weight = args.integer(any_integer.nonNegative());
+                const written = try b.symbol(&args) orelse return;
+                if (weight == null) weight = args.integer(any_integer.nonNegative());
+                const value = weight orelse return;
                 if (additive.items.len != 0 and additive.items[additive.items.len - 1].weight <= value) return;
                 try additive.append(b.arena, .{ .weight = @intCast(value), .symbol = written });
                 if (args.isEnd()) break;
@@ -1131,11 +1132,11 @@ const Builder = struct {
             }
             read.range = range.items;
         } else if (tokenizer.eqlKeyword(name, "pad")) {
-            var length: ?i32 = args.integer();
+            var length = args.integer(any_integer.nonNegative());
             const written = try b.symbol(&args) orelse return;
-            if (length == null) length = args.integer();
+            if (length == null) length = args.integer(any_integer.nonNegative());
             const value = length orelse return;
-            if (value < 0 or !args.isEnd()) return;
+            if (!args.isEnd()) return;
             read.pad = .{ .length = @intCast(value), .symbol = written };
         } else if (tokenizer.eqlKeyword(name, "fallback")) {
             const fallback = args.ident() orelse return;
@@ -1313,20 +1314,35 @@ const Args = struct {
         return args.peek() == null;
     }
 
-    fn integer(args: *Args) ?i32 {
-        const token = args.peek() orelse return null;
-        if (token.tag != .number or !token.flags.is_integer) return null;
-        args.at += 1;
-        return std.math.lossyCast(i32, tokenizer.numberValue(token.loc.slice(args.source)));
+    fn integer(args: *Args, accepts: Accepts) ?i32 {
+        return readInteger(args.source, args.tokens, &args.at, accepts);
     }
 
     /// An end of a range: an integer, or `infinite`, which is `infinite`.
     fn bound(args: *Args, infinite: i64) ?i64 {
-        if (args.integer()) |value| return value;
+        if (args.integer(any_integer)) |value| return value;
         const word = args.ident() orelse return null;
         return if (tokenizer.eqlKeyword(word, "infinite")) infinite else null;
     }
 };
+
+const any_integer: Accepts = .{ .numbers = true, .integer = true };
+
+/// Reads the integer at `at` of `tokens`, past white space, a number or a
+/// math function, which rounds to one and clamps to the range of `accepts`
+/// (css-values-4 §calc-range), and moves `at` past it. Gives null, and
+/// leaves `at`, for anything else.
+fn readInteger(source: []const u8, tokens: []const Token, at: *usize, accepts: Accepts) ?i32 {
+    var reader: css_values.Reader = .{ .tokens = tokens, .source = source, .index = at.* };
+    var table: css_values.Table = .{ .nodes = &.{} };
+    const value = switch (css_values.parse(&reader, accepts, &table) orelse return null) {
+        .numeric => |found| found.value,
+        // It waits for what an element knows, such as its siblings.
+        .calc => return null,
+    };
+    at.* = reader.index;
+    return std.math.lossyCast(i32, value);
+}
 
 /// The name of a counter, as a hash of its name. Names are case-sensitive,
 /// as a `<custom-ident>` is.
@@ -1406,13 +1422,9 @@ pub fn readOps(gpa: Allocator, property: Property, source: []const u8, tokens: [
             },
             else => return unread(ops, start),
         }
-        const next = skipSpace(tokens, i);
-        if (next < tokens.len and tokens[next].tag == .number) {
-            if (!tokens[next].flags.is_integer) return unread(ops, start);
-            const number = tokenizer.numberValue(tokens[next].loc.slice(source));
-            op.value = std.math.lossyCast(i32, number);
+        if (readInteger(source, tokens, &i, any_integer)) |value| {
+            op.value = value;
             op.is_counted = false;
-            i = next + 1;
         }
         try ops.append(gpa, op);
     }
@@ -2032,4 +2044,20 @@ test "quotes reads pairs of strings, auto and none, and auto gives the quotes of
     try testing.expectEqualStrings("\"", quotesOf("")[0][0]);
     try testing.expectEqualStrings("\u{2018}", quotesOf("en-GB")[1][0]);
     try testing.expectEqualStrings("\u{300E}", quotesOf("JA")[1][0]);
+}
+
+test "a weight and a length that take no negative number clamp a math function to 0 (css-values-4 §calc-range)" {
+    var sheet, var registry = try registryOf(testing.allocator,
+        \\@counter-style clamped { system: additive; additive-symbols: 1 I, calc(-1) X; range: infinite infinite }
+        \\@counter-style negative { system: additive; additive-symbols: 1 I, -1 X; range: infinite infinite }
+        \\@counter-style padded { system: numeric; symbols: "0" "1"; pad: calc(1 + 2) "0" }
+    );
+    defer sheet.deinit(testing.allocator);
+    defer registry.deinit(testing.allocator);
+    try expectWrittenIn(&registry, "I", registry.named("clamped"), 1);
+    try expectWrittenIn(&registry, "X", registry.named("clamped"), 0);
+    try expectWrittenIn(&registry, "-I", registry.named("clamped"), -1);
+    // No style has the name of a rule that defines none.
+    try testing.expectEqual(Style.decimal, registry.named("negative"));
+    try expectWrittenIn(&registry, "001", registry.named("padded"), 1);
 }

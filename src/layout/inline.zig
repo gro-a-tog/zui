@@ -487,13 +487,22 @@ pub fn sidesOf(direction: bidi.Direction, starts: bool, ends: bool) [2]bool {
     };
 }
 
+/// The room that the start edge of `box` takes along its line, its margin
+/// included.
+fn startEdgeOf(box: Box) f32 {
+    return switch (box.direction) {
+        .left_to_right => box.margin_left + box.padding.left,
+        .right_to_left => box.margin_right + box.padding.right,
+    };
+}
+
 /// A stretch of a run's glyphs that the stack drew in a face other than
 /// the run's, in a run of `line-height: normal`. A line that holds it grows
 /// to its face's ascent and descent with half its line gap above and below,
 /// as to the layout bounds of an inline box of its own, since CSS 2.2
 /// §10.8 builds a line box from every font in it, as WebKitGTK does. A
-/// forced break of an inline box, which no glyph stands for, is one too, and
-/// so is the one that ends the line of an inline box with no glyph.
+/// forced break of an inline box, which shapes no glyph, is one too, and so is
+/// the one that ends the line of an inline box with no glyph.
 pub const Fallback = struct {
     /// Its glyphs: the first, and one past the last. Both are the glyph
     /// after a forced break.
@@ -603,10 +612,11 @@ pub const Content = struct {
 
     /// Whether glyph `g` is a space that leaves no room at the end of a line,
     /// in the inline boxes around it either, as a collapsible one goes there
-    /// (css-text-3 §4.1.2), or the placeholder of a float.
+    /// (css-text-3 §4.1.2), or the placeholder of a float or of a forced break.
     inline fn isRemovable(content: Content, g: u32) bool {
         const cluster = content.glyphs[g].cluster;
         if (cluster >= content.text.len) return false;
+        if (content.text[cluster] == '\n') return true;
         if (content.text[cluster] != ' ') return isFloat(content.text, content.glyphs, content.units, content.owners, g);
         const unit = content.units[content.owners[g]];
         return !unit.keeps_spaces and !unit.holds_spaces;
@@ -1938,7 +1948,8 @@ pub const Lines = struct {
             const right = if (ends)
                 penAt(content, line, box.end, box.end_x) - box.margin_right - advancesIn(content.glyphs, end, box.end)
             else
-                penAt(content, line, end, lastRight(content, line.first, end));
+                // Past the edges that stand after the line's content.
+                penAt(content, line, end, lastRight(content, line.first, line.end)) - advancesIn(content.glyphs, end, line.end);
             const y = baseline + lines.shiftOf(b);
             const rect: geometry.Rect = .{
                 .x = left,
@@ -2212,7 +2223,7 @@ pub const Lines = struct {
         };
         if (line.first == line.end) return part;
         const first = @max(box.first, line.first);
-        const end = @min(box.end, shown);
+        const end = if (shown < line.end and box.end > shown) startsEnd(boxes, b, line, shown) else @min(box.end, shown);
         if (first < end) {
             const ranks = lines.row_ranks.items[first - line.first .. end - line.first];
             const least, const most = std.mem.minMax(u32, ranks);
@@ -2231,6 +2242,19 @@ pub const Lines = struct {
         part.right = beside;
         part.is_ended = is_after;
         return part;
+    }
+
+    /// One past the last glyph of `line` that box `b` covers, where those from
+    /// `shown` on take no room and count only up to the last one that the start
+    /// edge of a box inside it stands beside.
+    noinline fn startsEnd(boxes: []const Box, b: usize, line: Line, shown: u32) u32 {
+        const end = @min(boxes[b].end, line.end);
+        var result = shown;
+        for (boxes[b + 1 ..]) |inner| {
+            if (inner.first >= end) break;
+            if (inner.first >= shown and startEdgeOf(inner) != 0) result = inner.first + 1;
+        }
+        return result;
     }
 
     /// Whether box `b`, which holds no glyph, stands after the last glyph of
@@ -3379,6 +3403,20 @@ pub const Builder = struct {
         builder.content_end = content_end;
     }
 
+    /// Whether the forced break at byte `offset` of the text, in inline box
+    /// `innermost`, comes right after a start edge that takes room. The edge
+    /// stays on the line that the break ends (css-break-3 §5.4), so the break
+    /// then takes a glyph to hold it there, a placeholder with no advance that
+    /// `addItem` appends.
+    pub noinline fn endsAtEdge(builder: *Builder, gpa: Allocator, offset: u32, innermost: u32) Allocator.Error!bool {
+        const glyph: u32 = @intCast(builder.shaped.glyphs.items.len);
+        try builder.reach(gpa, offset, glyph);
+        const boxes = builder.shaped.boxes.items;
+        var b = innermost;
+        while (b != 0 and boxes[b].first == glyph) : (b = boxes[b].parent) if (startEdgeOf(boxes[b]) != 0) return true;
+        return false;
+    }
+
     /// Appends how far each of `glyphs`, an item as the stack shaped it,
     /// stands off its pen. An edge moves the pen and the glyph alike.
     fn keepOffsets(shaped: *Shaped, gpa: Allocator, glyphs: []const text.ShapedGlyph) Allocator.Error!void {
@@ -3507,6 +3545,9 @@ pub const Builder = struct {
                 box.first = glyph;
                 box.end = glyph;
                 builder.pen += start_edge;
+                // The edge is content of a line that ends at the white space
+                // after it.
+                if (start_edge != 0 and white_space.isHanging(shaped.text.items, edge.offset)) builder.content_end = builder.pen - builder.removableBefore(glyph);
             } else {
                 builder.pen += end_edge;
                 box.end_x = builder.pen;
@@ -4373,7 +4414,7 @@ pub const Scratch = struct {
                 .box = @intCast(b),
                 .first = box.first,
                 .end = box.end,
-                .start_edge = if (box.direction == .right_to_left) box.margin_right + box.padding.right else box.margin_left + box.padding.left,
+                .start_edge = startEdgeOf(box),
                 .end_edge = if (box.direction == .right_to_left) box.margin_left + box.padding.left else box.margin_right + box.padding.right,
             });
         }
@@ -6079,6 +6120,54 @@ fn declareEmptyEnd(ui: *Ui, _: TestProps) void {
     ui.write("\n", .{});
     ui.close(inner);
     ui.close(around);
+}
+
+/// Boxes 10 before their content and 6 after it: one that a forced break
+/// starts, one that starts with the space a line ends at, inside another, and
+/// one that a break starts in text from right to left.
+fn declareStartsAtBreak(ui: *Ui, _: TestProps) void {
+    const edges: style.Box = .{ .padding = .{ .left = 10, .right = 6 }, .background = blue };
+    ui.write("a ", .{});
+    const forced = ui.open(edges);
+    ui.write("\nbb", .{});
+    ui.close(forced);
+    ui.write("\n", .{});
+    const around = ui.open(.{ .background = red });
+    ui.write("cc", .{});
+    const soft = ui.open(edges);
+    ui.write(" dddddd", .{});
+    ui.close(soft);
+    ui.close(around);
+    ui.write("\ne", .{});
+    const turned = ui.open(.{ .padding = .{ .left = 6, .right = 10 }, .background = blue });
+    ui.styleDirection(.right_to_left);
+    ui.write("\n\u{5d0}\u{5d1}", .{});
+    ui.close(turned);
+}
+
+test "the start edge of an inline box stays on the line that a break right after it ends (css-break-3 §5.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareStartsAtBreak), .{ .width = 60 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const kept = &window.core.views.items(.tape)[0].paragraphScratch().?.kept.items[0];
+    // The space before the box, or in it, goes at the end of the line.
+    var widths: [6]f32 = undefined;
+    for (kept.lines.lines.items, &widths) |line, *width| width.* = line.width;
+    try testing.expectEqualSlices(f32, &.{ 18, 22, 26, 54, 18, 22 }, &widths);
+    const expected = [_]struct { u32, Rect, [2]bool }{
+        .{ 1, .{ .x = 8, .y = 0, .w = 10, .h = 16 }, .{ true, false } },
+        .{ 1, .{ .x = 0, .y = 16, .w = 22, .h = 16 }, .{ false, true } },
+        .{ 2, .{ .x = 0, .y = 32, .w = 26, .h = 16 }, .{ true, false } },
+        .{ 3, .{ .x = 16, .y = 32, .w = 10, .h = 16 }, .{ true, false } },
+        .{ 2, .{ .x = 0, .y = 48, .w = 54, .h = 16 }, .{ false, true } },
+        .{ 3, .{ .x = 0, .y = 48, .w = 54, .h = 16 }, .{ false, true } },
+        .{ 4, .{ .x = 8, .y = 64, .w = 10, .h = 16 }, .{ false, true } },
+        .{ 4, .{ .x = 0, .y = 80, .w = 22, .h = 16 }, .{ true, false } },
+    };
+    try testing.expectEqual(expected.len, kept.lines.fragments.items.len);
+    for (expected, kept.lines.fragments.items) |want, fragment| {
+        try testing.expectEqual(want, .{ fragment.box, fragment.rect, [2]bool{ fragment.has_left, fragment.has_right } });
+    }
 }
 
 test "a tab that starts at a stop goes to the next one, though rounding left it just short" {

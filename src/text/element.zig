@@ -1652,6 +1652,10 @@ fn buildParagraph(
         if (item_end > unit.text_start) {
             const levels = if (byte_levels.len == 0) byte_levels else byte_levels[unit.text_start..item_end];
             const bytes = shaped.text.items[unit.text_start..item_end];
+            if (bytes[0] == '\n') {
+                @branchHint(.unlikely);
+                if (unit.box != 0) try holdEdges(system, gpa, own_gpa, &builder, unit, run, scale);
+            }
             // In line, as `find` calls `line`: `shapeSpaced` calls `item`
             // too, and with a second caller LLVM kept it out of line here,
             // which cost a paragraph shaped again about 90 instructions an
@@ -1808,6 +1812,19 @@ noinline fn addBreaks(gpa: Allocator, shaped: *inline_layout.Shaped, edges: []co
     }
 }
 
+/// Appends a placeholder for the forced break that `unit`, a text of `run`,
+/// starts with, where a start edge comes right before it: the glyph of a space
+/// with no advance. Out of line, as few boxes start at a break.
+noinline fn holdEdges(system: anytype, gpa: Allocator, own_gpa: Allocator, builder: *inline_layout.Builder, unit: inline_layout.Unit, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!void {
+    if (!try builder.endsAtEdge(own_gpa, unit.text_start, unit.box)) return;
+    const spaces = system.lines.at(try system.item(gpa, " ", run.font, run.size * scale, &.{}, 0, &.{})).glyphs;
+    if (spaces.len == 0) return;
+    var placeholder = spaces[0];
+    placeholder.advance = 0;
+    placeholder.cluster = 0;
+    try builder.addItem(own_gpa, unit.text_start, &.{placeholder});
+}
+
 /// Whether an inline box that takes room along the line comes after the forced
 /// break that the text of `kept` ends in, on a line of its own (css-inline-3
 /// §2.1). Out of line, as few paragraphs end in a box.
@@ -1872,9 +1889,9 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
     if (value.wrapping.changesText()) {
         // A collapsible space after the paragraph's start or after another
         // goes, the one before it in another run among them (css-text-3
-        // §4.1.1). A float is out of flow and stands between neither, so
-        // the bytes before are those before the floats just ahead of the
-        // run, as Blink collapses spaces around a float.
+        // §4.1.1). A float and an outside marker are out of flow and stand
+        // between neither, so the bytes before are those before the ones
+        // just ahead of the run, as Blink collapses spaces around a float.
         const before = shaped.text.items[0..flowingEnd(shaped)];
         // One that starts a line leaves no place for that line to end.
         const follows_space = std.mem.endsWith(u8, before, " ");
@@ -1913,14 +1930,14 @@ noinline fn trimLastSpace(tape: *const Tape, shaped: *inline_layout.Shaped, edge
     for (edges) |*edge| edge.offset = @min(edge.offset, last.text_end);
 }
 
-/// Where the text of `shaped` ends before the floats that stand just ahead of
-/// its last unit, and before the runs among them whose spaces all went: the
-/// text's end where neither stands there.
+/// Where the text of `shaped` ends before the floats and the outside marker
+/// that stand just ahead of its last unit, and before the runs among them
+/// whose spaces all went: the text's end where none stands there.
 fn flowingEnd(shaped: *const inline_layout.Shaped) usize {
     const units = shaped.units.items;
     var end = shaped.text.items.len;
     var u = units.len - 1;
-    while (u > 0 and (units[u - 1].float != .none or units[u - 1].text_start == units[u - 1].text_end)) : (u -= 1) end = units[u - 1].text_start;
+    while (u > 0 and (units[u - 1].float != .none or units[u - 1].text_start == units[u - 1].text_end or units[u - 1].hang != 0)) : (u -= 1) end = units[u - 1].text_start;
     return end;
 }
 
