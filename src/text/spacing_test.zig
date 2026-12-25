@@ -152,8 +152,9 @@ test "the string of text-overflow takes the room of an ideograph beside a letter
     defer window.deinit();
     const corners = try glyphCorners(&window);
     defer testing.allocator.free(corners);
-    // Three letters, the room of 4 and the string fill the 36.
-    try testing.expectEqualSlices([2]f32, &.{ .{ 0, 0 }, .{ 8, 0 }, .{ 16, 0 }, .{ 28, 0 } }, corners);
+    // Three letters, the room of 4 and the string, which paints first, fill
+    // the 36.
+    try testing.expectEqualSlices([2]f32, &.{ .{ 28, 0 }, .{ 0, 0 }, .{ 8, 0 }, .{ 16, 0 } }, corners);
 }
 
 test "a tab advances to the next stop of its tab size" {

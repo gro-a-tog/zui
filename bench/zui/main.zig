@@ -13,6 +13,7 @@ const Counter = @import("Counter.zig");
 const Samples = @import("Samples.zig");
 const blocks = @import("blocks.zig");
 const boxes = @import("boxes.zig");
+const damage = @import("damage.zig");
 const gradients = @import("gradients.zig");
 const grid = @import("grid.zig");
 const paragraph = @import("paragraph.zig");
@@ -31,6 +32,7 @@ const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <fr
     "       zui-bench blocks <frames> <warmup>\n" ++
     "       zui-bench pictures <frames> <warmup> [<pictures> <side> <frames of each>]\n" ++
     "       zui-bench seek <glide|step|transform|paused> <depth> <frames> <warmup>\n" ++
+    "       zui-bench damage <rows|paragraph> <frames> <warmup>\n" ++
     "       zui-bench check <baseline> [<new baseline> [all|gains]]\n" ++
     "       zui-bench count <scene>";
 
@@ -162,6 +164,14 @@ pub fn main(init: std.process.Init) !void {
         if (frames == 0 or depth == 0 or depth > seek.max_depth) fail("{s}", .{usage});
         return seek.run(gpa, io, variant, depth, frames, warmup, counter);
     }
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "damage")) {
+        if (argv.len != 5) fail("{s}", .{usage});
+        const variant = std.meta.stringToEnum(damage.Variant, argv[2]) orelse fail("{s}", .{usage});
+        const frames = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
+        const warmup = std.fmt.parseInt(usize, argv[4], 10) catch fail("{s}", .{usage});
+        if (frames == 0) fail("{s}", .{usage});
+        return damage.run(gpa, io, variant, frames, warmup, counter);
+    }
     const args = Args.parse(argv[1..]) catch |err| switch (err) {
         error.Usage => fail("{s}", .{usage}),
         error.NotImplemented => {
@@ -290,7 +300,7 @@ fn measureGrid(gpa: std.mem.Allocator, io: Io, args: Args, meter: Samples.Meter)
 
 /// The frames `check` times of each scene, after a tenth as many to warm
 /// up. The grid's are the ones `bench/run.sh` gives it.
-const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "seek", 300 }, .{ "blocks", 100 } });
+const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "seek", 300 }, .{ "blocks", 100 }, .{ "damage", 300 } });
 
 /// What `check` writes as the new baseline: every count it measured, for a
 /// cost a commit means, or each scene's lower count, for a gain, so that a
@@ -319,7 +329,9 @@ const check_units: []const []const []const u8 = units: {
     for (.{ "glide", "transform" }) |variant| {
         for (seek.depths) |depth| units = units ++ .{&.{ "seek", variant, std.fmt.comptimePrint("{d}", .{depth}) }};
     }
-    break :units units ++ .{&.{"blocks"}};
+    units = units ++ .{&.{"blocks"}};
+    for (.{ "rows", "paragraph" }) |variant| units = units ++ .{&.{ "damage", variant }};
+    break :units units;
 };
 
 /// How many processes of `count` the check runs at once. A count of
@@ -393,6 +405,11 @@ fn count(gpa: std.mem.Allocator, io: Io, words: []const []const u8) !void {
         const frames = check_frames.get("blocks").?;
         const placed = try blocks.measure(gpa, io, frames, frames / 10, meter);
         try out.print("{d} blocks resize\n", .{placed.instructions.?.median});
+    } else if (std.mem.eql(u8, kind, "damage") and words.len == 2) {
+        const variant = std.meta.stringToEnum(damage.Variant, words[1]) orelse fail("{s}", .{usage});
+        const frames = check_frames.get("damage").?;
+        const measured = try damage.measure(gpa, io, variant, frames, frames / 10, meter);
+        try out.print("{d} damage {t}\n", .{ measured.instructions.?.median, variant });
     } else fail("{s}", .{usage});
     try out.flush();
 }
@@ -532,6 +549,7 @@ test {
     _ = blocks;
     _ = boxes;
     _ = Counter;
+    _ = damage;
     _ = Samples;
     _ = gradients;
     _ = grid;
