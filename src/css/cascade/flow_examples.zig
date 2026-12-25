@@ -242,6 +242,8 @@ test "a percent height of a float and of an atomic inline is of a height that on
         // A line that takes its height from its items, whose percents count
         // as `auto` until it has one.
         .{ ".outer { display: flex }", 60 },
+        // The lines that grow with it leave it as high as it was.
+        .{ ".outer { display: flex } .item { width: 15px }", 80 },
         .{ ".outer { display: block }", null },
         .{ ".outer { display: grid; grid-template: 80px / 1fr 1fr }", 80 },
         .{ ".outer { display: grid; grid-template: 80px / 1fr 1fr; align-items: start }", null },
