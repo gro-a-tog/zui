@@ -346,12 +346,16 @@ inline fn runWith(
     // A tape with no text keeps no corner, and runs passes that never look
     // for one. A part that `position.run` lays out has no texts of its own
     // and keeps the corners of those of its tape.
-    switch (comptime Corners.of(@TypeOf(context))) {
+    const corners = comptime Corners.of(@TypeOf(context));
+    // LLVM keeps these passes in the caller of `run` or not as it weighs the
+    // two, and out of it they take more instructions for each element.
+    const modifier: std.lang.CallModifier = if (positioned and corners != .asked) .always_inline else .auto;
+    switch (corners) {
         .none => {},
-        .column => if (tape.texts.items.len != 0) return runAs(false, false, .column, Error, tape, space, context, leafSize),
-        .asked => return runAs(false, false, .asked, Error, tape, space, context, leafSize),
+        .column => if (tape.texts.items.len != 0) return @call(modifier, runAs, .{ false, false, .column, Error, tape, space, context, leafSize }),
+        .asked => return @call(modifier, runAs, .{ false, false, .asked, Error, tape, space, context, leafSize }),
     }
-    return runAs(false, false, .none, Error, tape, space, context, leafSize);
+    return @call(modifier, runAs, .{ false, false, .none, Error, tape, space, context, leafSize });
 }
 
 /// `runParagraphs`, out of line. The slot of a view takes the size of its tape
