@@ -2260,22 +2260,38 @@ noinline fn followFirsts(
     styles.has_followers = true;
 }
 
-/// Sizes the element of a picture whose style the cascade computed as
-/// `computed`: each side the sheet set, and for each it did not, the side
-/// the body gave, or the picture's size where the body left that side to
-/// it, so that a side or a limit the sheet sets takes the other side along
-/// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
-/// the picture within limits loses its limits, which the tape does not keep.
-/// A line holds a picture whole, so an inline one is an atomic inline
-/// (css-display-3 §inner-model). Out of line, so that the restyle of an
-/// element with no picture keeps its registers.
-noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
+/// The picture that the element that declared `saved` shows, or null.
+fn pictureOf(saved: *const Saved) ?*const Tape.Image {
+    const decor = if (saved.decor) |*found| found else return null;
+    return if (decor.image) |*shown| shown else null;
+}
+
+/// Takes from `declared` the size that the body gave its picture, a hint
+/// which any declaration of the sheet wins over, as css-cascade-5 §preshint
+/// ranks the presentational hints of HTML below the author's declarations.
+/// `sizePicture` gives it back.
+fn hintSize(declared: *Style) void {
+    declared.width = Style.agent.width;
+    declared.height = Style.agent.height;
+}
+
+/// Readies `computed`, the style of a picture's element, for layout to size it
+/// (CSS 2.2 §10.3.2): a side the sheet left unset is the body's, and one that is
+/// `contained` has neither a size nor a ratio of the picture's own.
+noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
+    // A line holds a picture whole (css-display-3 §inner-model).
     if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
     // `isLeft` keeps it in line on the path every element takes.
     const is_width_set = !std.meta.eql(computed.width, Style.agent.width);
     const is_height_set = !std.meta.eql(computed.height, Style.agent.height);
+    if (contained != .none) {
+        // Not `auto`, which a block container would stretch.
+        if (!is_width_set) computed.width = if (left.width) .max_content else layout.width;
+        if (!is_height_set) computed.height = if (left.height) .max_content else layout.height;
+        return;
+    }
     // A picture with no size gives no ratio. The store's state says nothing
     // here, since a video's slot has a size and never counts as ready.
     var size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
@@ -2295,20 +2311,19 @@ noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout,
     box.min_height = computed.min_height;
     box.max_height = computed.max_height;
     box.lengths = computed.lengths;
-    var lengths: style.Lengths = undefined;
     if (computed.rare(.more_layers).object_view_box) |shape| {
         const view = shape.viewOf(size);
         size = .{ .w = view.w, .h = view.h };
     } else if (computed.rare(.layers).images) |images_declared| size = images_declared.viewSize(size);
-    const sized = Ui.imageBox(box, size.w, size.h, &lengths);
+    const sized = Ui.replacedBox(box, size.w, size.h, try arena.create(style.Lengths));
     computed.width = sized.width;
     computed.height = sized.height;
+    computed.min_width = sized.min_width;
+    computed.max_width = sized.max_width;
+    computed.min_height = sized.min_height;
+    computed.max_height = sized.max_height;
     computed.aspect_ratio = sized.aspect_ratio;
-    if (sized.lengths != box.lengths) {
-        const kept = try arena.create(style.Lengths);
-        kept.* = lengths;
-        computed.lengths = kept;
-    }
+    computed.lengths = sized.lengths;
 }
 
 /// What the body of view `tape` declared for the element at `node`, with
@@ -2358,15 +2373,9 @@ fn shareOrCascade(
     slot.declared = try declared.style(styles.rare.allocator());
     if (extended) slot.declared.cursor = cursor;
     try attach(&slot.declared, styles.rare.allocator(), attached);
-    // The size the body gave a picture is a hint, which any declaration
-    // of the sheet wins over, as css-cascade-5 §preshint ranks the
-    // presentational hints of HTML below the author's declarations.
     // Only the extended copy, which a view of a picture takes, asks.
-    const picture: ?*const Tape.Image = if (!extended) null else if (declared.decor) |*decor| (if (decor.image) |*shown| shown else null) else null;
-    if (picture != null) {
-        slot.declared.width = Style.agent.width;
-        slot.declared.height = Style.agent.height;
-    }
+    const picture = if (extended) pictureOf(declared) else null;
+    if (picture != null) hintSize(&slot.declared);
     var up: Parent = .init(styles, core, element, core.groups.get(outer), customs);
     var own: Own = undefined;
     if (extended) {
@@ -2374,10 +2383,14 @@ fn shareOrCascade(
         own.direction = styles.outer_direction;
         up.own = &own;
     }
+    // Before `styleOne`, whose result may be in the scratch that this writes.
+    const contained: Contained = if (picture == null or styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
     const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
     if (extended and styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
-    if (picture) |shown| try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture]);
+    if (picture) |shown| {
+        try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contained.contain.size);
+    }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
@@ -3115,9 +3128,12 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             if (tracks_direction) asked.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
             up.own = &asked;
         }
+        const picture = pictureOf(&declared);
+        if (picture != null) hintSize(&declared_style);
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
+        if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
         current_color = currentOf(&styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets, those in the views mounted inside among them.
@@ -4493,6 +4509,7 @@ noinline fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void 
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
     if (effect.isFilter()) try tape.markFilter(core.gpa, effect);
+    if (effect.outline != null) try tape.markOutline(core.gpa);
     if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal) return;
     const has_contour = if (effect.images) |group| group.contour != null else false;
     if (has_contour or effect.blend != .normal or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);

@@ -671,9 +671,12 @@ pub const Recorder = struct {
         if (mode == .whole) recorder.slots.clearRetainingCapacity();
         const inherited = visibility.inheritedBy(core, index);
         const hides = !inherited.isShown() or visibility.hasHidden(tape);
+        var displayed: Tape.DisplayedWalk = .init(tape);
         var record: usize = 0;
         var n: u32 = 0;
-        while (n < len) {
+        while (true) {
+            n = displayed.from(n);
+            if (n >= len) break;
             try recorder.closeBefore(gpa, n);
             // A walk that skips what is inside a node skips its records.
             while (record < records.len and records[record].node < n) record += 1;

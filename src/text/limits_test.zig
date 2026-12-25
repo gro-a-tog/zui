@@ -12,6 +12,7 @@ const text = @import("../text.zig");
 const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
+const FallbackBackend = @import("../testing.zig").FallbackBackend;
 const Window = @import("../testing.zig").Window;
 const Rect = geometry.Rect;
 
@@ -202,61 +203,6 @@ test "a box that fits its content shrinks to its column, and a text in it wraps"
     try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 58 }, rectOf(&window, 1));
     try testing.expectEqual(Rect{ .x = 5, .y = 5, .w = 50, .h = 48 }, rectOf(&window, 2));
 }
-
-/// A text stack that draws "W" in a face of its own, which reaches 16 above
-/// the baseline and 8 below at 16 pixels where the font reaches 12 and 4, and
-/// counts each glyph it draws so. Every other call passes to the testing stack.
-const FallbackText = struct {
-    inner: TestText,
-    runs: u32 = 0,
-
-    const TestText = @import("../testing.zig").Backend.Text;
-    const face: text.FontId = @fromBackingInt(std.math.maxInt(u16));
-
-    pub const Options = TestText.Options;
-
-    pub fn init(gpa: std.mem.Allocator, io: std.Io, options: Options) !FallbackText {
-        return .{ .inner = try .init(gpa, io, options) };
-    }
-
-    pub fn deinit(stack: *FallbackText) void {
-        stack.inner.deinit();
-    }
-
-    pub fn matchFont(stack: *FallbackText, font: text.Font) !text.FontId {
-        return stack.inner.matchFont(font);
-    }
-
-    pub fn metrics(stack: *FallbackText, font: text.FontId, px: f32) text.Metrics {
-        if (font == face) return .{ .ascent = px, .descent = px / 2, .line_gap = 0 };
-        return stack.inner.metrics(font, px);
-    }
-
-    pub fn shape(stack: *FallbackText, gpa: std.mem.Allocator, bytes: []const u8, font: text.FontId, px: f32, direction: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) !void {
-        const first = out.items.len;
-        try stack.inner.shape(gpa, bytes, font, px, direction, out);
-        for (out.items[first..]) |*glyph| {
-            if (glyph.glyph != 'W') continue;
-            glyph.font = face;
-            stack.runs +%= 1;
-        }
-    }
-
-    pub fn rasterize(stack: *FallbackText, gpa: std.mem.Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) !text.GlyphImage {
-        return stack.inner.rasterize(gpa, key, out);
-    }
-
-    pub fn fallbacks(stack: *const FallbackText) u32 {
-        return stack.runs;
-    }
-};
-
-/// The testing backend with `FallbackText` for its text stack.
-const FallbackBackend = struct {
-    pub const Platform = @import("../testing.zig").Backend.Platform;
-    pub const Renderer = @import("../testing.zig").Backend.Renderer;
-    pub const Text = FallbackText;
-};
 
 test "only the rows of a text that a fallback face draws in grow (CSS 2.2 §10.8)" {
     var window: Core.Window(FallbackBackend) = try .init(testing.allocator, testing.io, Column, .{ .width = 64, .text = "aaa W aaa aaa" }, .{});

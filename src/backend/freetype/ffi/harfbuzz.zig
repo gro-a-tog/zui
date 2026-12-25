@@ -74,24 +74,35 @@ pub const Font = struct {
     /// `wght`. Every other axis goes to its default, and a font without
     /// the axis stays as it is.
     pub fn setVariation(font: Font, tag: [4]u8, value: f32) void {
-        font.setVariations(&.{.{ .tag = tag, .value = value }});
+        font.setVariations(&.{.of(tag, value)});
     }
 
-    /// One setting of a variable font's axis.
-    pub const Variation = struct {
-        tag: [4]u8,
+    /// One setting of a variable font's axis, laid out as `hb_variation_t`.
+    pub const Variation = extern struct {
+        tag: u32,
         value: f32,
+
+        comptime {
+            assertSameLayout(Variation, c.hb_variation_t, &.{ "tag", "value" });
+        }
+
+        pub fn of(tag: [4]u8, value: f32) Variation {
+            return .{ .tag = std.mem.readInt(u32, &tag, .big), .value = value };
+        }
     };
 
-    /// Moves a variable font along each axis `variations` names, and every
-    /// other axis to its default. Asserts that there are at most eight.
+    /// Moves a variable font along each axis `variations` names, to the
+    /// nearest value the axis has, and every other axis to its value in the
+    /// font's named instance or to its default. The last of two settings of
+    /// one axis wins.
     pub fn setVariations(font: Font, variations: []const Variation) void {
-        var settings: [8]c.hb_variation_t = undefined;
-        std.safety.assert(variations.len <= settings.len);
-        for (variations, settings[0..variations.len]) |variation, *setting| {
-            setting.* = .{ .tag = std.mem.readInt(u32, &variation.tag, .big), .value = variation.value };
-        }
-        c.hb_font_set_variations(font.handle, &settings, @intCast(variations.len));
+        c.hb_font_set_variations(font.handle, @ptrCast(variations.ptr), @intCast(variations.len));
+    }
+
+    /// How far the font's variations move the metric that `MVAR` names `tag`,
+    /// such as `undo` for the underline's offset, in the units of its em.
+    pub fn metricVariation(font: Font, tag: [4]u8) f32 {
+        return c.hb_ot_metrics_get_variation(font.handle, std.mem.readInt(u32, &tag, .big));
     }
 
     /// The range of a variable font's axis.

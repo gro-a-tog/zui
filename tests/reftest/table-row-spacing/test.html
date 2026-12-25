@@ -23,6 +23,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .mid { background-color: #bbf7d0 }
 .body { display: table-row-group; background-color: #bfdbfe }
 .row { display: table-row }
+.first { height: 18px }
 .odd { background-color: #e9d5ff }
 .cell { display: table-cell; padding: 4px; vertical-align: top; empty-cells: hide }
 .own { background-color: #fecaca }
@@ -30,5 +31,5 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .tall { height: 40px }
 </style>
 <div class="page">
-<table class="table"><colgroup class="cols"><col class="col"><col class="col mid"></colgroup><col class="col"><tbody class="body"><tr class="row odd"><td class="cell" rowspan="2"><div class="box tall"></div></td><td class="cell"><div class="box"></div></td><td class="cell own"><div class="box"></div></td></tr><tr class="row"><td class="cell"><div class="box"></div></td><td class="cell"></td></tr></tbody><tbody><tr class="row odd"><td class="cell"><div class="box"></div></td><td class="cell"><div class="box"></div></td></tr><tr class="row"><td class="cell"><div class="box"></div></td></tr></tbody></table>
+<table class="table"><colgroup class="cols"><col class="col"><col class="col mid"></colgroup><col class="col"><tbody class="body"><tr class="row first odd"><td class="cell" rowspan="2"><div class="box tall"></div></td><td class="cell"><div class="box"></div></td><td class="cell own"><div class="box"></div></td></tr><tr class="row"><td class="cell"><div class="box"></div></td><td class="cell"></td></tr></tbody><tbody><tr class="row odd"><td class="cell"><div class="box"></div></td><td class="cell"><div class="box"></div></td></tr><tr class="row"><td class="cell"><div class="box"></div></td></tr></tbody></table>
 </div>
