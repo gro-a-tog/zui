@@ -60,9 +60,9 @@ pub fn snapped(width: f32, scale: f32) f32 {
 /// for, in device pixels.
 const tolerance = 1.0 / 1024.0;
 
-/// `value` of `property` with each width of it snapped at `scale`.
-pub fn snappedValue(property: Style.Property, value: Style.Value, scale: f32) Style.Value {
-    if (!isWidth(property)) return value;
+/// The value `value` of a property that `isWidth`, with each width of it
+/// snapped at `scale`.
+pub fn snappedValue(value: Style.Value, scale: f32) Style.Value {
     return switch (value) {
         .length => |length| .{ .length = snapped(length, scale) },
         .edges => |edges| .{ .edges = snappedEdges(edges, scale) },

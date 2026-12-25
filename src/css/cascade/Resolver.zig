@@ -297,7 +297,7 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: 
     // (css-variables-1 §substitute-a-var).
     const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
     var outcome: Outcome = if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
-    if (outcome == .value) outcome.value = line_snap.snappedValue(contextual.property, outcome.value, rules.scale orelse 1);
+    if (line_snap.isWidth(contextual.property) and outcome == .value) outcome.value = line_snap.snappedValue(outcome.value, rules.scale orelse 1);
     resolver.memo.putAssumeCapacity(key, outcome);
     return outcome;
 }
