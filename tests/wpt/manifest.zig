@@ -2,10 +2,20 @@
 //! web-platform-tests' manifest (tools/manifest/sourcefile.py) and in its
 //! order: a file whose page links a `match` or `mismatch` reference, unless
 //! its path or name makes it something else first. A test of paged media
-//! is a reference test that zui does not run.
+//! is a reference test that zui does not run. Of the tests that a script
+//! decides, those that compare positions are tests too.
 
 const std = @import("std");
 const Document = @import("Document.zig");
+const Calls = @import("calls.zig").Calls;
+
+/// How a test that zui runs tells whether it passes.
+pub const Kind = enum {
+    /// It compares the picture of a page with that of its reference.
+    pictures,
+    /// Its script compares where elements stand with numbers in the page.
+    positions,
+};
 
 /// What the manifest makes of a file, before its content is read.
 pub const ByName = enum {
@@ -73,8 +83,14 @@ const manual_flags = std.StaticStringMap(void).initComptime(.{
     .{"animated"}, .{"font"}, .{"history"}, .{"interact"}, .{"paged"}, .{"speech"}, .{"userstyle"},
 });
 
-/// Whether `document`, a page that `byName` read, is a reference test.
-pub fn isReftest(path: []const u8, document: *const Document) bool {
+/// The kind of test that `document` is, a page that `byName` read, or null for
+/// one that zui runs none of.
+pub fn kindOf(path: []const u8, document: *const Document) ?Kind {
+    if (Calls.isTest(document)) return .positions;
+    return if (isReftest(path, document)) .pictures else null;
+}
+
+fn isReftest(path: []const u8, document: *const Document) bool {
     var has_reference = false;
     var is_manual = false;
     const name = std.Io.Dir.path.basenamePosix(path);

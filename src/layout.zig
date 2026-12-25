@@ -2942,6 +2942,7 @@ fn Pass(
                 .horizontal => {
                     const spanned = pass.columnScratch();
                     const room = pass.roomInside(n, start, inner);
+                    floats.boxes.items[n] = .{ .start = start - @floor(columns.rect[n].x * pass.scale + 0.5) / pass.scale, .width = inner };
                     const is_reversed = pass.scratch.block.entries.items[n].is_right_to_left;
                     var c = n + 1;
                     while (c < columns.end[n]) : (c = columns.end[c]) {
@@ -3072,10 +3073,11 @@ fn Pass(
         fn walkBlocks(pass: *const Self, n: usize, walk: *css_flow.Walk, floats: *css_float.Scratch) Error!void {
             const columns = pass.columns;
             const gpa = pass.scratch.gpa;
-            const layout = &columns.layout[n];
-            const left = columns.rect[n].x + layout.padding.left;
-            const across = @max(columns.rect[n].w - layout.padding.left - layout.padding.right, 0);
-            const width = if (pass.columnScratch()) |found| found.roomDown(columns.rareLayoutOf(n), left, across) else across;
+            // The shares of a width that fill the content box fit in it as they
+            // were computed, and not in the box between its device pixels.
+            const box = floats.boxes.items[n];
+            const left = columns.rect[n].x + box.start;
+            const width = if (pass.columnScratch()) |found| found.roomDown(columns.rareLayoutOf(n), left, box.width) else box.width;
             const definite = pass.fixedHeight(n);
             // The limits of the children that are shares of its height.
             const held = if (pass.scratch.has_height_share) definite else null;
@@ -4760,7 +4762,7 @@ fn Pass(
                     contentExtent(flexible, axis, columns, c) orelse try pass.flexContent(axis, c),
                 .slot, .text => switch (axis) {
                     .horizontal => (try leafSize(pass.context, node, null)).w,
-                    .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - padding, 0))).h,
+                    .vertical => (try leafSize(pass.context, node, @max(columns.rect[c].w - layout.padding.left - layout.padding.right, 0))).h,
                 },
             };
             return try pass.containedOr(axis, c, inside) + padding;
@@ -7480,6 +7482,7 @@ noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Ta
     @memset(floats.offsets.items, std.math.nan(f32));
     try floats.widths.resize(gpa, count);
     try floats.starts.resize(gpa, count);
+    try floats.boxes.resize(gpa, count);
     floats.drops.clearRetainingCapacity();
     floats.areas.clearRetainingCapacity();
     floats.first = 0;

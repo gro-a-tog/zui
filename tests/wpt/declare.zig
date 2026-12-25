@@ -458,7 +458,7 @@ pub const Plan = struct {
 
     /// Whether `node` is an inline box in flow, or an element of `display:
     /// contents`, that holds a block, by what the cascade said.
-    fn isBroken(plan: *const Plan, node: Document.Index) bool {
+    pub fn isBroken(plan: *const Plan, node: Document.Index) bool {
         const display = plan.displays[node];
         if (!plan.is_known[node] or display.is_out_of_flow) return false;
         return (display.outer == .inline_box or display.outer == .contents) and plan.hasBlockInside(node);
