@@ -2668,6 +2668,10 @@ pub const Missing = struct {
     fn isBefore(_: void, a: Missing, b: Missing) bool {
         return a.inside.at < b.inside.at;
     }
+
+    pub fn order(box: u32, missing: Missing) std.math.Order {
+        return std.math.order(box, missing.box);
+    }
 };
 
 /// The element of a `Missing` box, whose parent and end layout fills in.

@@ -7749,7 +7749,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
         while (c < end) : (c = columns.end[c]) entries[c].is_in_flow = true;
     }
     const is_reversed = tape.hasRightToLeft();
-    const is_justified = tape.grids.items.len != 0 and markJustified(entries, tape.grids.items);
+    const is_justified = tape.grids.items.len != 0 and markJustified(scratch, tape, columns);
     if (scratch.paragraphs) |paragraphs| has_float = has_float or paragraphs.has_floats;
     if (has_float or is_reversed or is_justified or (scratch.columns != null and scratch.columns.?.is_running)) {
         try prepareFloats(scratch, rare_layouts, columns, parents, tape.nodes.items(.key));
@@ -7854,17 +7854,51 @@ noinline fn placeFloats(gpa: Allocator, columns: Columns, floats: *css_float.Scr
     return has_between;
 }
 
-/// Marks each block-level box that its `justify-self` moves (css-align-3
-/// §6.1), and returns whether there is one.
-noinline fn markJustified(entries: []block.Entry, grids: []const Tape.Grid) bool {
+/// Marks each block-level box that its `justify-self` moves, or the
+/// `justify-items` of the block container it is in where its own is `auto`
+/// (css-align-3 §6.1), and returns whether there may be one.
+noinline fn markJustified(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Columns) bool {
+    const entries = scratch.block.entries.items;
     var has_justified = false;
-    for (grids) |record| {
-        const entry = &entries[record.node];
-        if (css_alignment.isFilling(record.justify_self) or !entry.is_in_flow) continue;
-        entry.justify = record.justify_self;
-        has_justified = true;
+    // A container's record comes before those of its children, whose own
+    // alignment then takes the place of what it gave them.
+    for (tape.grids.items) |record| {
+        const n = record.node;
+        if (record.justify_self != .auto and entries[n].is_in_flow) {
+            const is_filling = css_alignment.isFilling(record.justify_self);
+            entries[n].justify = if (is_filling) .auto else record.justify_self;
+            has_justified = has_justified or !is_filling;
+        }
+        if (css_alignment.isFilling(record.justify_items)) continue;
+        var c = n + 1;
+        while (c < columns.end[n]) : (c = columns.end[c]) {
+            if (!entries[c].is_in_flow or isAnonymous(scratch, tape, c)) continue;
+            entries[c].justify = record.justify_items;
+            has_justified = true;
+        }
     }
     return has_justified;
+}
+
+/// Whether child `c` of a block container of `tape` is an anonymous box: a
+/// text that no element holds, or a table that CSS makes around parts of one.
+fn isAnonymous(scratch: *const Tape.LayoutScratch, tape: *const Tape, c: u32) bool {
+    const boxes = &scratch.block;
+    const is_box_tape = tape == &boxes.boxes;
+    switch (tape.nodes.items(.kind)[c]) {
+        .text => {
+            const paragraphs = scratch.paragraphs orelse return true;
+            const is_of_paragraphs = if (is_box_tape) boxes.is_of_paragraphs else tape == &paragraphs.copy;
+            if (!is_of_paragraphs) return true;
+            const node = paragraphs.copy_nodes.items[if (is_box_tape) boxes.nodes.items[c] else c];
+            return std.sort.binarySearch(inline_layout.Found, paragraphs.found.items, node, orderFound) == null;
+        },
+        .box => {
+            const tables = scratch.tables orelse return false;
+            return is_box_tape and std.sort.binarySearch(css_table.Missing, tables.missing.items, c, css_table.Missing.order) != null;
+        },
+        .icon, .slot => return false,
+    }
 }
 
 /// Marks each block container of `tape` that reads from right to left.
@@ -8004,6 +8038,7 @@ fn BoxLeaf(
 /// column drops, and that is inside no other, which paint passes over.
 fn gatherBoxes(scratch: *Tape.LayoutScratch, tape: *Tape) Allocator.Error!void {
     const is_mended = if (scratch.tables) |tables| tables.missing.items.len + tables.unseen.items.len != 0 else false;
+    scratch.block.is_of_paragraphs = if (scratch.paragraphs) |paragraphs| tape == &paragraphs.copy else false;
     return if (is_mended) gatherBoxesOf(true, scratch, tape) else gatherBoxesOf(false, scratch, tape);
 }
 

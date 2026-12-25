@@ -116,6 +116,56 @@ test "a box out of flow is aligned between two insets, in its containing block w
     });
 }
 
+test "justify-items aligns the blocks a block container holds, and no text or table that stands in an anonymous box (css-align-3 §6.1)" {
+    const Page = struct {
+        pub const Props = struct { has_paragraph: bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .classes = examples.classes(&.{"root"}) });
+            defer ui.close(root);
+            inline for (.{ "fitting", "sized", "own", "normal", "through", "part" }) |name| {
+                const child = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{name}) });
+                defer ui.close(child);
+                ui.close(ui.open(.{ .id = .named(name ++ "-inside"), .classes = examples.classes(&.{"inside"}) }));
+            }
+            ui.write("bare", .{ .id = .named("bare") });
+            if (!props.has_paragraph) return;
+            const p = ui.openParagraph(.{ .id = .named("paragraph"), .classes = examples.classes(&.{"paragraph"}) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("one two", .{});
+        }
+    };
+    inline for (.{ true, false }) |has_paragraph| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .has_paragraph = has_paragraph }, .{ .sheet =
+            \\.root { display: block; width: 200px; justify-items: center; font-size: 16px }
+            \\.root > *, .inside { display: block }
+            \\.inside { width: 30px; height: 10px }
+            \\.root > .sized { width: 50% }
+            \\.root > .own { justify-self: end }
+            \\.root > .normal { justify-self: normal }
+            \\.root > .through { display: contents; justify-items: end }
+            \\.root > .part { display: table-cell }
+        });
+        defer window.deinit();
+        try window.frame();
+        try expectRects(&window, .{
+            .fitting = .{ 85, 0, 30, 10 },
+            // What a container aligns, it does not align again inside.
+            .sized = .{ 50, 10, 100, 10 },
+            .@"sized-inside" = .{ 50, 10, 30, 10 },
+            .own = .{ 170, 20, 30, 10 },
+            .normal = .{ 0, 30, 200, 10 },
+            // The box it is in is the container's.
+            .@"through-inside" = .{ 85, 40, 30, 10 },
+            .part = .{ 0, 50, 30, 10 },
+        });
+        try testing.expectEqual(0, examples.rect(&window, .named("bare")).x);
+        if (!has_paragraph) continue;
+        const paragraph = examples.rect(&window, .named("paragraph"));
+        try testing.expectEqual(.{ 72, 56 }, .{ paragraph.x, paragraph.w });
+    }
+}
+
 test "a box out of flow is aligned at its static position, across its parent and under what comes before it (css-position-3 §3.5.3)" {
     const root = box("root", &.{
         box("parent", &.{
