@@ -18,6 +18,7 @@ const clamp = @import("clamp.zig");
 const LineCache = @import("../text/LineCache.zig");
 const wrap = @import("../text/wrap.zig");
 const layout = @import("../layout.zig");
+const leaf_callback = @import("leaf_callback.zig");
 const alignment = @import("alignment.zig");
 const grid = @import("grid.zig");
 const grid_area = @import("grid_area.zig");
@@ -896,7 +897,7 @@ pub fn run(
         // Through a leaf type of its own, so that the passes keep the one caller
         // with `context` that LLVM inlines: a second costs the benchmark's text
         // scene about 2,000 instructions a frame, on tapes that position nothing.
-        const Leaf = Whole(Error, @TypeOf(context), leafSize);
+        const Leaf = Whole(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize));
         size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
@@ -1190,17 +1191,17 @@ fn isKept(scratch: *const Scratch, n: u32) bool {
     return at < scratch.part_nodes.items.len and scratch.part_nodes.items[at] == n;
 }
 
-/// The leaf callback of a whole tape, which hands each leaf to `leafSize`
-/// as it is.
-fn Whole(
-    comptime Error: type,
-    comptime Context: type,
-    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
-) type {
+/// The leaf callback of a whole tape, which hands each leaf to that of
+/// `Outer` as it is.
+pub fn Whole(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
 
-        fn size(whole: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+        pub const Around = Outer.Around;
+        const Context = Outer.Context;
+        const leafSize = Outer.size;
+
+        pub fn size(whole: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             return leafSize(whole.context, node, width);
         }
 
@@ -1224,13 +1225,9 @@ fn Whole(
     };
 }
 
-/// The leaf callback of a part, which hands each leaf to `leafSize` by its
+/// The leaf callback of a part, which hands each leaf to that of `Outer` by its
 /// index on the tape the part was gathered from.
-fn Part(
-    comptime Error: type,
-    comptime Context: type,
-    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
-) type {
+pub fn Part(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
         nodes: []const u32,
@@ -1239,7 +1236,11 @@ fn Part(
         /// across, and down.
         is_static: [2]bool = .{ false, false },
 
-        fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+        pub const Around = Outer.Around;
+        const Context = Outer.Context;
+        const leafSize = Outer.size;
+
+        pub fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
         }
 
@@ -1295,7 +1296,7 @@ fn layOutPart(
     is_static: [2]bool,
 ) Error!geometry.Size {
     const part = &scratch.part;
-    const Leaf = Part(Error, @TypeOf(context), leafSize);
+    const Leaf = Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize));
     const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .is_static = is_static };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
@@ -1339,7 +1340,7 @@ fn leastWidthOfPart(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!f32 {
     const part = &scratch.part;
-    const Leaf = Part(Error, @TypeOf(context), leafSize);
+    const Leaf = Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize));
     const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
