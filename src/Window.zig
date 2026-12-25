@@ -1565,7 +1565,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size);
+    // In line, so that the passes keep the columns of `leaf` in registers, and
+    // not as LLVM weighs the two, which any change to either tips over.
+    const size = try @call(.always_inline, layout.run, .{ System.Error, tape, layout.Space{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size });
     marks.layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;

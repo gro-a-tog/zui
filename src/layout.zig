@@ -347,8 +347,7 @@ inline fn runWith(
     // for one. A part that `position.run` lays out has no texts of its own
     // and keeps the corners of those of its tape.
     const corners = comptime Corners.of(@TypeOf(context));
-    // LLVM keeps these passes in the caller of `run` or not as it weighs the
-    // two, and out of it they take more instructions for each element.
+    // Whoever calls `run` in line gets the passes in line too.
     const modifier: std.lang.CallModifier = if (positioned and corners != .asked) .always_inline else .auto;
     switch (corners) {
         .none => {},
