@@ -14,13 +14,15 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 /* Generated content, a counter and a list style that two scopes set,
    where the nearer scoping root wins over the order of the rules
    (css-cascade-6 section 6.5). */
+@font-face { font-family: Whole; src: url("Inter-Whole-Subset.ttf"); }
 .page { padding: 12px; gap: 14px; flex-direction: row; align-items: flex-start; }
 .light, .dark { padding: 6px; gap: 6px; background-color: #f3f4f6; }
 .list { display: block; padding-left: 28px; width: 90px; counter-reset: list-item; }
 .item { display: list-item; }
 /* zui has no font-variant-numeric, so the page asks WebKit for the
-   proportional digits zui draws, as marker-ordered does. */
-.item::marker { font-variant-numeric: normal; }
+   proportional digits zui draws, and takes the font Whole for the
+   marker, as marker-ordered does. */
+.item::marker { font-family: Whole; font-variant-numeric: normal; }
 .mark::before { display: inline-block; width: 24px; height: 12px; background-color: #1d4ed8; }
 .count { counter-increment: n 0; }
 .count::before { content: counter(n); }

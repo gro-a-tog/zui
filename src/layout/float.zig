@@ -679,6 +679,70 @@ test "a float among a paragraph's runs shrinks to fit the paragraph's width, and
     try testing.expectEqual(Rect{ .y = 16, .w = 100, .h = 32 }, rectsOf(&window)[4]);
 }
 
+fn declareFloatsInFloat(ui: *Ui) void {
+    const p = ui.openParagraph(.{ .float = .left }, .{});
+    defer ui.closeParagraph(p);
+    ui.close(ui.open(box(20, 10, .{ .float = .right })));
+    ui.close(ui.open(box(10, 10, .{ .float = .right })));
+    ui.close(ui.open(box(15, 20, .{ .float = .left })));
+    ui.write("bbbbb\ncccccccc", .{});
+}
+
+test "a paragraph that shrinks to fit holds its lines beside its floats on both sides (CSS 2.2 10.3.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareFloatsInFloat), .{}, .{});
+    defer window.deinit();
+    for (0..2) |_| {
+        try window.frame();
+        const rects = rectsOf(&window);
+        // The left float is beside the second line too, and the right ones end
+        // above it, so that the first line is the wider.
+        try testing.expectEqual(Rect{ .w = 15 + 40 + 10 + 20, .h = 32 }, rects[1]);
+        try testing.expectEqual(Rect{ .x = 65, .w = 20, .h = 10 }, rects[3]);
+        try testing.expectEqual(Rect{ .x = 55, .w = 10, .h = 10 }, rects[4]);
+        try testing.expectEqual(Rect{ .w = 15, .h = 20 }, rects[5]);
+    }
+}
+
+fn declareAfterForcedBreak(ui: *Ui) void {
+    ui.styleText(.{ .size = 16, .spacing = &.{ .text_indent = .{ .length = .pixels(8) } } });
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aa\n", .{});
+    ui.close(ui.open(box(30, 10, .{ .float = .left })));
+    ui.close(ui.open(box(90, 20, .{ .display = .inline_block })));
+}
+
+test "a float after a forced break ends no line before the atomic inline after it (css-text-3 5.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareAfterForcedBreak), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .y = 16, .w = 30, .h = 10 }, rects[4]);
+    // It does not fit beside the float, so its line goes below it.
+    try testing.expectEqual(Rect{ .y = 26, .w = 90, .h = 20 }, rects[5]);
+}
+
+fn declareFloatInInlineBlock(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aa", .{});
+    const block = ui.open(.{ .display = .inline_block });
+    defer ui.close(block);
+    ui.close(ui.open(box(8, 8, .{ .float = .left })));
+    ui.close(ui.open(box(20, 20, .{ .display = .block })));
+}
+
+test "a float inside an atomic inline paints once, with it (CSS 2.2 Appendix E)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareFloatInInlineBlock), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const scratch = window.core.tapeOf(Core.root).positionScratch().?;
+    var count: usize = 0;
+    for (scratch.steps.items) |step| count += @intFromBool(step.kind == .own and step.index == 5);
+    try testing.expectEqual(1, count);
+    try testing.expect(scratch.rank.items[4] < scratch.rank.items[5]);
+}
+
 fn declareInlineBlockInFloat(ui: *Ui) void {
     const p = ui.openParagraph(.{ .float = .left }, .{});
     defer ui.closeParagraph(p);
