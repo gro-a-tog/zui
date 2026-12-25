@@ -2017,7 +2017,15 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
         .is_reversed = flexbox.reverse,
         .is_leftward = if (is_row) is_main_mirrored else null,
     }).offset(free[if (is_row) 0 else 1]);
-    const cross = alignment.ofCross(item.align_self.over(own.align_cross), .{
+    // It shares its baseline with nothing, and falls back to the start or the
+    // end of its container (css-align-3 §9.3), as browsers have it, and not to
+    // its own.
+    const align_cross: style.AlignCross = switch (item.align_self.over(own.align_cross)) {
+        .baseline => .flow_start,
+        .last_baseline => .flow_end_unsafe,
+        else => |declared| declared,
+    };
+    const cross = alignment.ofCross(align_cross, .{
         .is_reversed = flexbox.wrap == .wrap_reverse,
         .is_self_reversed = (!is_row and item.is_rtl) != is_cross_mirrored,
     }).offset(free[if (is_row) 1 else 0]);

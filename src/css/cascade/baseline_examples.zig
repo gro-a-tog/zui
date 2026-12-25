@@ -138,6 +138,45 @@ test "a scroll container keeps its baselines inside its border edges (css-align-
     try expectBaselines(&dots, sheet ++ ".subject { display: flow-root; overflow: clip; height: 40px } .up { margin-top: 70px }", .{ .first = 80, .last = 80 });
 }
 
+test "a box out of flow in a flex container shares its baseline with nothing, and stands at the start of the container for a first one and at its end for a last (css-align-3 §9.3, css-flexbox-1 §4.1)" {
+    const root = comptime box("root", &.{
+        box("row", &.{named("row first", "baseline", &.{})}),
+        box("row", &.{named("row last", "last-baseline", &.{})}),
+        box("back", &.{named("back first", "baseline", &.{})}),
+        box("back", &.{named("back last", "last-baseline", &.{})}),
+        box("low", &.{named("low last", "last-baseline", &.{})}),
+        box("column", &.{named("column first", "baseline", &.{})}),
+        box("column", &.{named("column last", "last-baseline", &.{})}),
+        box("leftward", &.{named("leftward first", "baseline", &.{})}),
+        box("leftward", &.{named("leftward last", "last-baseline", &.{})}),
+    });
+    var window = try examples.open(&root,
+        \\.root { display: block }
+        \\.root > * { display: flex; flex-direction: row; position: relative; width: 40px; height: 30px }
+        \\.root > * > * { position: absolute; width: 10px; height: 10px }
+        \\.back { flex-wrap: wrap-reverse }
+        \\.root > .low { height: 4px }
+        \\.column { flex-flow: column wrap-reverse }
+        \\.leftward { flex-flow: column; direction: rtl }
+        \\.leftward > * { direction: ltr }
+        \\.baseline { align-self: baseline }
+        \\.last-baseline { align-self: last baseline }
+    );
+    defer window.deinit();
+    inline for (.{
+        .{ "row first", 0, 0 },       .{ "row last", 0, 50 },
+        .{ "back first", 0, 60 },     .{ "back last", 0, 110 },
+        // One that does not fit runs past the start.
+        .{ "low last", 0, 114 },      .{ "column first", 0, 124 },
+        .{ "column last", 30, 154 },  .{ "leftward first", 30, 184 },
+        .{ "leftward last", 0, 214 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        const rect = examples.rect(&window, .named(case[0]));
+        try testing.expectEqual([2]f32{ case[1], case[2] }, .{ rect.x, rect.y });
+    }
+}
+
 test "a row that wraps back takes its baselines from its top and its bottom line, whose items it stretches from the top (css-flexbox-1 §8.5)" {
     const items = comptime [_]Element{ box("twenty", &.{box("a", &.{})}), box("thirty", &.{box("b", &.{})}), box("ten", &.{box("c", &.{})}), box("forty", &.{box("d", &.{})}) };
     const sheet =
