@@ -3451,6 +3451,63 @@ test "a slot whose display is contents and whose view grows gives its parent the
     try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 10 }, records[2].rect);
 }
 
+/// `Contents` whose view's element has a margin and breaks its two boxes into
+/// lines, in a row too narrow for one of them, beside a view that places a box
+/// against the window.
+const FittedContents = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FittedContents, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .direction = .column });
+        defer ui.close(page);
+        const row = ui.open(.{ .direction = .row, .width = .{ .fixed = 45 }, .background = .rgb(0xa) });
+        const pane = ui.open(.{ .flex = .{ .shrink = 1 }, .background = .rgb(0xb) });
+        _ = ui.mount(Note, .{ .width = 40 }, .{ .display = .contents });
+        ui.close(pane);
+        ui.close(row);
+        _ = ui.mount(Corner, .{}, .{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 30 } });
+    }
+
+    const Note = struct {
+        pub const Props = struct { width: f32 };
+
+        pub fn render(_: *Note, ui: *Ui, props: Note.Props) !void {
+            const page = ui.open(.{ .direction = .row, .wrap = .wrap, .margin = .all(5) });
+            defer ui.close(page);
+            for (0..2) |_| ui.close(ui.open(.{ .width = .{ .fixed = props.width }, .height = .{ .fixed = 10 } }));
+        }
+    };
+
+    const Corner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Corner, ui: *Ui, _: Corner.Props) !void {
+            const page = ui.open(.{});
+            defer ui.close(page);
+            _ = ui.mount(Note, .{ .width = 10 }, .{ .display = .contents });
+            ui.close(ui.open(.{
+                .position = .fixed,
+                .inset = &.{ .right = .{ .fixed = 10 }, .bottom = .{ .fixed = 10 } },
+                .width = .{ .fixed = 20 },
+                .height = .{ .fixed = 20 },
+                .background = .rgb(0xc),
+            }));
+        }
+    };
+};
+
+test "a slot whose display is contents counts the margin of its view's element once, and a fixed element beside it stands against the window (css-display-3 2.5)" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, FittedContents, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(Rect{ .w = 45, .h = 30 }, records[0].rect);
+    try testing.expectEqual(Rect{ .w = 50, .h = 30 }, records[1].rect);
+    try testing.expectEqual(Rect{ .x = 170, .y = 70, .w = 20, .h = 20 }, records[2].rect);
+}
+
 /// A text system that keeps which faces a sheet's rules offer it, one bit
 /// for each family by its first letter from A, and answers as a stack
 /// does: whether the call changed something.
