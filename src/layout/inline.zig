@@ -1872,22 +1872,26 @@ pub const Lines = struct {
                 continue;
             }
             const y = baseline + lines.shiftOf(unit.box);
+            // Compared and not by `@min` and `@max`, which take two more
+            // instructions each on x86 for a NaN.
             var left = std.math.inf(f32);
             var right = -std.math.inf(f32);
             if (line.stretch == 0) {
                 for (glyphs[first..end], positions[first..end]) |glyph, *position| {
                     const x = glyph.x - line.x + line.offset + added;
                     position.* = .{ .x = x, .y = y };
-                    left = @min(left, x);
-                    right = @max(right, x + glyph.advance);
+                    const edge = x + glyph.advance;
+                    left = if (x < left) x else left;
+                    right = if (edge > right) edge else right;
                 }
             } else {
                 const stretch_end = contentEnd(content, line);
                 for (first..end) |g| {
                     const x = glyphs[g].x - line.x + line.offset + added;
                     positions[g] = .{ .x = x, .y = y };
-                    left = @min(left, x);
-                    right = @max(right, x + glyphs[g].advance);
+                    const edge = x + glyphs[g].advance;
+                    left = if (x < left) x else left;
+                    right = if (edge > right) edge else right;
                     if (g < stretch_end and content.isSeparator(g)) added += line.stretch;
                 }
             }
