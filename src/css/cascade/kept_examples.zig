@@ -18,17 +18,30 @@ const Page = struct {
     const With = enum { corners, shares, gaps, tracks, widths };
 
     pub fn render(_: *Page, ui: *Ui, props: Props) !void {
-        const with: Tape.Class = switch (props.with) {
-            inline else => |with| .named(@tagName(with)),
-        };
         const page = ui.open(.{ .classes = classesOf(&.{"page"}) });
         defer ui.close(page);
-        inline for (.{ "mover", "still" }) |class| {
-            const box = ui.open(.{ .id = .named(class), .classes = &.{ .named("box"), .named(class), with } });
-            defer ui.close(box);
-            ui.close(ui.open(.{ .id = .named(class ++ " heir"), .classes = classesOf(&.{"heir"}) }));
-            ui.close(ui.open(.{ .id = .named(class ++ " other"), .classes = classesOf(&.{"other"}) }));
+        inline for (.{ "mover", "still" }) |class| showBox(ui, class, props.with);
+        _ = ui.mount(Apart, .{ .with = props.with }, .{});
+    }
+
+    /// A still box in a view of its own, which no frame restyles while the
+    /// one of the page moves, and whose radius no other box has.
+    const Apart = struct {
+        pub const Props = Page.Props;
+
+        pub fn render(_: *Apart, ui: *Ui, props: Apart.Props) !void {
+            showBox(ui, "apart", props.with);
         }
+    };
+
+    fn showBox(ui: *Ui, comptime class: []const u8, with: With) void {
+        const more: Tape.Class = switch (with) {
+            inline else => |tag| .named(@tagName(tag)),
+        };
+        const box = ui.open(.{ .id = .named(class), .classes = &.{ .named("box"), .named(class), more } });
+        defer ui.close(box);
+        ui.close(ui.open(.{ .id = .named(class ++ " heir"), .classes = classesOf(&.{"heir"}) }));
+        ui.close(ui.open(.{ .id = .named(class ++ " other"), .classes = classesOf(&.{"other"}) }));
     }
 
     const mover = 1;
@@ -40,10 +53,11 @@ const Page = struct {
         \\.page { width: 400px; height: 200px }
         \\.box { width: 100px; height: 60px }
         \\.mover { --r: 4px; animation: grow 2000s linear }
-        \\.heir { height: 10px; border-radius: inherit }
+        \\.heir { width: 10px; height: 10px; border-radius: inherit }
         \\.heir:hover { height: 12px }
         \\.other { height: 10px }
         \\.corners { border-radius: calc(var(--r) * 2) / 5px }
+        \\.apart { border-radius: calc(10px + 1vw) / 5px }
         \\.shares { border-radius: calc(var(--r) + 1vw) / 5px }
         \\.gaps { display: grid; grid-template-columns: 10px 10px; column-gap: var(--r) }
         \\.tracks { display: grid; grid-template-columns: var(--r) 10px }
@@ -56,9 +70,9 @@ const Page = struct {
         try window.frame();
     }
 
-    /// The first corner of element `n`.
-    fn cornerOf(window: *const TestWindow, n: u32) ?style.paint.Contour.Radius {
-        return (window.core.views.items(.tape)[0].contourOf(n) orelse return null).radii[0];
+    /// The first corner of element `n` of view `view`.
+    fn cornerOf(window: *const TestWindow, view: u32, n: u32) ?style.paint.Contour.Radius {
+        return (window.core.views.items(.tape)[view].contourOf(n) orelse return null).radii[0];
     }
 
     /// How far to the right of the first box inside `of` the other starts.
@@ -73,16 +87,22 @@ test "a radius that moves leaves none behind, comes back as it was, and those th
     var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .with = .corners }, .{ .sheet = sheet });
     defer window.deinit();
     const rules = &window.core.styles.?.rules;
+    const apart: style.paint.Contour.Radius = .{ .x = .{ .px = 18 }, .y = .{ .px = 5 } };
+    var is_over = false;
     for (0..1000) |second| {
         try Page.frameAt(&window, @floatFromInt(second));
-        for ([_]u32{ Page.mover, Page.still }, [_]f32{ @floatFromInt(2 * (4 + 4 * (second % 500))), 12 }) |box, x| {
-            const corner = Page.cornerOf(&window, box).?;
-            try testing.expectApproxEqAbs(x, corner.x.px, 0.001);
-            try testing.expectEqual(5, corner.y.px);
-            try testing.expectEqual(corner, Page.cornerOf(&window, box + 1));
-        }
-        // The box inside the still one asks its parent again.
-        if (second % 100 == 99) try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = if (second % 200 == 99) 65 else 190 } });
+        const mover = Page.cornerOf(&window, 0, Page.mover).?;
+        try testing.expectApproxEqAbs(@as(f32, @floatFromInt(2 * (4 + 4 * (second % 500)))), mover.x.px, 0.001);
+        try testing.expectEqual(5, mover.y.px);
+        try testing.expectEqual(mover, Page.cornerOf(&window, 0, Page.mover + 1));
+        // The box that nothing restyles, and the one inside it, which asks
+        // its parent again as the pointer comes and goes.
+        for (0..2) |n| try testing.expectEqual(apart, Page.cornerOf(&window, 1, @intCast(n)));
+        const heir = window.core.views.items(.tape)[1].nodes.items(.rect)[1];
+        try testing.expectEqual(@as(f32, if (is_over) 12 else 10), heir.h);
+        if (second % 100 != 99) continue;
+        is_over = !is_over;
+        try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = if (is_over) 125 else 190 } });
     }
     try testing.expect(rules.corner_radii.slots.items.len <= 300);
 }
@@ -117,7 +137,7 @@ test "a radius and a gap that follow the width of the window leave none behind" 
                 // Layout puts the edges on whole pixels.
                 try testing.expectApproxEqAbs(10 + width / 100, Page.startOf(&window, "still"), 1);
             } else {
-                try testing.expectApproxEqAbs(6 + width / 100, Page.cornerOf(&window, Page.still).?.x.px, 0.01);
+                try testing.expectApproxEqAbs(6 + width / 100, Page.cornerOf(&window, 0, Page.still).?.x.px, 0.01);
             }
         }
         try testing.expect(rules.corner_radii.slots.items.len <= 300);
