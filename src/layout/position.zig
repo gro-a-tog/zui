@@ -2315,7 +2315,7 @@ inline fn relativeShift(scratch: *const Scratch, tape: *const Tape, record: *con
 pub noinline fn insetShiftOf(scratch: *const Scratch, tape: *const Tape, n: u32, scale: f32) Point {
     const record = scratch.recordOf(n) orelse return .{};
     if (record.position != .relative) return .{};
-    return relativeShift(scratch, tape, record, .{ .width = 0, .height = 0, .scale = scale });
+    return relativeShift(scratch, tape, record, .{ .width = 0, .height = 0, .scale = scale }).whole;
 }
 
 /// The height that a percentage down is of for a child of element `n`: of
