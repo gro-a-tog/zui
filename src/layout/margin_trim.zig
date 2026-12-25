@@ -92,6 +92,7 @@ const Boxes = struct {
             }
             boxes.cut(c, .top);
             if (boxes.isOpen(c) and boxes.layout[c].padding.top == 0) boxes.trimStart(c);
+            if (boxes.kind[c] != .box) boxes.markLines(c, .top);
             return;
         }
     }
@@ -110,6 +111,7 @@ const Boxes = struct {
         }
         const found = last orelse return;
         boxes.cut(found, .bottom);
+        if (boxes.kind[found] != .box) boxes.markLines(found, .bottom);
         const layout = &boxes.layout[found];
         if (boxes.isOpen(found) and layout.padding.bottom == 0 and layout.height != .fixed and boxes.recordOf(found).contain.size != .size) boxes.trimEnd(found);
     }
@@ -121,6 +123,17 @@ const Boxes = struct {
         var c = n + 1;
         while (c < boxes.end[n]) : (c = boxes.end[c]) {
             if (boxes.recordOf(c).float == .none) boxes.trimAll(c);
+        }
+    }
+
+    /// Has the lines of paragraph `n`, a leaf of the tape, cut the margins of
+    /// the block-level boxes among its runs that collapse with its own.
+    fn markLines(boxes: Boxes, n: u32, comptime side: Side) void {
+        if (boxes.index[n] == Tape.RareLayout.none) return;
+        const marks = &boxes.records[boxes.index[n]].marks;
+        switch (side) {
+            .top => marks.trims_lines_start = true,
+            .bottom => marks.trims_lines_end = true,
         }
     }
 

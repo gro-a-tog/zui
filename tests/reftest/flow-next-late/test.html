@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+@layer zui { div, span { box-sizing: border-box; } }
+</style>
+<style id="sheet">
+.page { display: flex; flex-direction: row; align-items: flex-start; padding: 8px; gap: 8px; }
+.row { display: flex; flex-direction: row; align-items: stretch; width: 184px; background: #f8fafc; }
+.paragraph { display: block; flex-shrink: 1; background: #e2e8f0; }
+.block { display: block; background: #bfdbfe80; line-height: 20px; }
+.float { display: block; float: left; width: 50px; height: 50px; background: #94a3b8; }
+.share { height: 50%; background: #64748b; }
+.tall { flex-shrink: 0; width: 8px; height: 160px; background: #475569; }
+</style>
+<div class="page">
+  <div class="row">
+    <div class="paragraph"><span class="float"></span><span class="block">Words that go around the first float and set the height</span><span class="float share"></span><span class="block">Beside a float half as high as all of it</span></div>
+  </div>
+  <div class="row">
+    <div class="paragraph"><span class="float share"></span><span class="block">Beside half the height of the bar, which is more than these words take</span></div>
+    <div class="tall"></div>
+  </div>
+</div>

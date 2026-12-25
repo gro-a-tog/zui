@@ -407,7 +407,11 @@ pub const RareLayout = struct {
         /// Written by layout: whether the element is a paragraph with a float
         /// among its runs.
         holds_float: bool = false,
-        _: u6 = 0,
+        /// Written by layout: whether a `margin-trim` around the paragraph cuts
+        /// the margins at its start and at its end that collapse with its own.
+        trims_lines_start: bool = false,
+        trims_lines_end: bool = false,
+        _: u4 = 0,
     };
 
     /// The aspect ratio of an element that has none and a `calc-size()`
@@ -2122,6 +2126,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: each element's parent. Past the layout that wrote
     /// it, it names memory the tape may have moved.
     parents: []const u32 = &.{},
+    /// Written by layout: the floats outside the part being laid out that stand
+    /// beside its root, from the corner of the root's content box.
+    given_floats: []const float.Area = &.{},
     /// Written by layout: the height of the space being laid out in, which a
     /// share of the first element's containing block is of.
     room_height: f32 = std.math.inf(f32),
