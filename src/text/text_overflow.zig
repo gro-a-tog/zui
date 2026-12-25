@@ -1,5 +1,6 @@
-//! The strings of css-overflow-4 §4.1's `text-overflow`, which a line shows
-//! at an edge in place of the content that does not fit.
+//! The strings of css-overflow-4's `text-overflow` (§4.1), which a line shows
+//! at an edge in place of the content that does not fit, and of its
+//! `block-ellipsis` (§4.2), which the last line of a clamp ends in.
 
 const std = @import("std");
 
@@ -55,13 +56,20 @@ pub const Side = extern struct {
             .string => .{ .string = side.bytes[0..side.len] },
         };
     }
+
+    /// Whether it shows anything, as an empty string does not.
+    pub fn isShown(side: *const Side) bool {
+        return side.kind == .ellipsis or side.len != 0;
+    }
 };
 
-/// A value of `text-overflow` that names a string. One value for both edges
-/// has two sides alike, since a line shows only the one at its end.
+/// The strings a text's lines may end in: the two sides of a `text-overflow`
+/// that names one, alike where one value is for both edges, and the
+/// `block-ellipsis`, or `clip` where that is no string.
 pub const Sides = extern struct {
-    left: Side,
-    right: Side,
+    left: Side = .clip,
+    right: Side = .clip,
+    block: Side = .clip,
 
     /// The side at the end edge of a line that reads right to left where
     /// `is_right_to_left`.

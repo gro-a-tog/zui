@@ -2746,6 +2746,12 @@ noinline fn appendRareLayout(ui: *Ui, flexbox: Tape.RareLayout, lengths: ?*const
     // An event pass lays nothing out.
     if (ui.mode == .event) return;
     try ui.tape.appendRareLayout(ui.core.gpa, flexbox, lengths);
+    if (lengths) |own| if (own.columns.box_decoration_break == .clone) {
+        @branchHint(.unlikely);
+        var record = ui.lastInlineRecord();
+        record.decoration_break = .clone;
+        try ui.tape.appendInlineAlign(ui.core.gpa, record);
+    };
 }
 
 /// Keeps what an element declared of CSS grid. Out of line for the reason

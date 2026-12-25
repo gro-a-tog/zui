@@ -25,6 +25,11 @@ pub const Box = struct {
     /// The font size of the box, in device pixels.
     size: f32,
     is_right_to_left: bool = false,
+    /// Whether `box-decoration-break: clone` insets each fragment as a box of
+    /// its own.
+    is_cloned: bool = false,
+    /// The room its left and its right edge take, in device pixels.
+    edges: f32 = 0,
 };
 
 /// The fragments of a decorating box, which `next` takes in the order of
@@ -34,6 +39,9 @@ pub const Fragments = struct {
     start: f32,
     end: f32,
     is_right_to_left: bool,
+    /// What each fragment moves its own ends by, or null where they take the
+    /// insets of the whole box.
+    clone: ?Clone = null,
     /// The widths of the fragments that come before the one `next` takes,
     /// and of the ones from it on.
     before: f32 = 0,
@@ -41,27 +49,41 @@ pub const Fragments = struct {
     index: usize = 0,
     count: usize,
 
+    /// The shares of a fragment's width that its ends move by past `start` and
+    /// `end`, and what the box's edges add to that width.
+    const Clone = struct { start: f32, end: f32, edges: f32 };
+
     /// The fragments of a box whose lines take `inset`: `count` of them,
     /// which hold `after` of text and are `size` wide in all.
     pub fn init(inset: decoration.Inset, box: Box, count: usize, after: f32, size: f32) Fragments {
+        const whole = if (box.is_cloned) 0 else size;
+        const shares: [2]f32 = if (inset == .ends) .{ inset.ends.start.percent, inset.ends.end.percent } else .{ 0, 0 };
         const start: f32, const end: f32 = switch (inset) {
             // Between the lines of two boxes side by side stays twice what
             // an `auto` line is thick.
             .auto => .{ @max(1, box.size / 16), @max(1, box.size / 16) },
-            .ends => |ends| .{ ends.start.px * box.scale + ends.start.percent * size, ends.end.px * box.scale + ends.end.percent * size },
+            .ends => |ends| .{ ends.start.px * box.scale + ends.start.percent * whole, ends.end.px * box.scale + ends.end.percent * whole },
         };
-        return .{ .start = start, .end = end, .is_right_to_left = box.is_right_to_left, .after = after, .count = count };
+        return .{ .start = start, .end = end, .is_right_to_left = box.is_right_to_left, .clone = if (box.is_cloned) .{ .start = shares[0], .end = shares[1], .edges = box.edges } else null, .after = after, .count = count };
     }
 
     /// Where the lines across the next fragment, whose text is at `extent`,
     /// start and end. An inset longer than the fragments it starts from
     /// goes on in the next ones.
     pub fn next(fragments: *Fragments, extent: Extent) Extent {
+        if (fragments.clone) |clone| {
+            const size = extent.width() + clone.edges;
+            return fragments.moved(extent, fragments.start + clone.start * size, fragments.end + clone.end * size);
+        }
         fragments.after -= extent.width();
         const start = if (fragments.index == 0) fragments.start else @max(0, fragments.start - fragments.before);
         const end = if (fragments.index + 1 == fragments.count) fragments.end else @max(0, fragments.end - fragments.after);
         fragments.before += extent.width();
         fragments.index += 1;
+        return fragments.moved(extent, start, end);
+    }
+
+    fn moved(fragments: Fragments, extent: Extent, start: f32, end: f32) Extent {
         const left, const right = if (fragments.is_right_to_left) .{ end, start } else .{ start, end };
         return .{ .left = extent.left + left, .right = extent.right - right };
     }
@@ -133,6 +155,10 @@ test Fragments {
     // A percentage is of the whole box, and `auto` follows the font.
     try expectEnds(.init(.{ .ends = .{ .start = .share(0.1), .end = .{} } }, box, 2, 200, 240), &.{ 100, 100 }, &.{ .{ 24, 100 }, .{ 0, 100 } });
     try expectEnds(.init(.auto, box, 1, 100, 100), &.{100}, &.{.{ 2, 98 }});
+    // A cloned box moves both ends of each, by a share of its own width.
+    const cloned: Box = .{ .scale = 2, .size = 32, .is_cloned = true, .edges = 20 };
+    try expectEnds(.init(.{ .ends = .{ .start = .share(0.1), .end = .pixels(5) } }, cloned, 2, 180, 220), &.{ 100, 80 }, &.{ .{ 12, 90 }, .{ 10, 70 } });
+    try expectEnds(.init(.auto, cloned, 2, 180, 220), &.{ 100, 80 }, &.{ .{ 2, 98 }, .{ 2, 78 } });
 }
 
 test cut {

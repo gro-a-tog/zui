@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const geometry = @import("../../geometry.zig");
 const Core = @import("../../Window.zig");
 const position = @import("../../layout/position.zig");
 const Ui = @import("../../Ui.zig");
@@ -390,4 +391,18 @@ test "`margin-trim` cuts the margins that adjoin the edges of a block container,
         try testing.expectEqual(case.after, examples.rect(&window, .named("after")).y);
         try testing.expectEqual(case.out, rects[examples.find(&window, .named("after")) - 1].y);
     }
+}
+
+test "an element of `display: contents` paints no shadow and no outline, and its children keep their own (css-display-3 §2.5)" {
+    const root = comptime box("root", &.{box("none", &.{box("child", &.{})})});
+    var window = try examples.open(&root, ".none { display: contents; box-shadow: 0 0 0 4px #ff0000, 0 0 0 8px #ff0000; outline: 2px solid #ff0000 } .child { height: 20px; box-shadow: 0 0 0 4px #0000ff }");
+    defer window.deinit();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var shadows: usize = 0;
+    for (records) |record| {
+        for ([_]geometry.Color{ record.color, record.border_color }) |color| try testing.expect(!std.meta.eql(color, geometry.Color.rgb(0xff0000)));
+        shadows += @intFromBool(record.kind == .shadow);
+    }
+    try testing.expectEqual(1, shadows);
 }

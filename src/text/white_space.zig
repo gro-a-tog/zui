@@ -7,6 +7,8 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Collapse = @import("wrapping.zig").Collapse;
+const Language = @import("../text.zig").Language;
+const segment_break = @import("segment_break.zig");
 
 /// What the bytes before carry into the next: whether the last byte shown
 /// was a collapsible space, or nothing was shown yet on the line, where a
@@ -16,6 +18,9 @@ pub const State = struct {
     /// Whether a run of white space went whole after a space before it,
     /// which leaves its soft wrap opportunity (css-text-3 §4.1.1).
     has_lost_space: bool = false,
+    /// The text before, where `append` appends to an empty list.
+    before: []const u8 = "",
+    language: Language = .none,
 };
 
 /// Appends to `out` what `bytes` shows under `collapse`, after what
@@ -33,7 +38,9 @@ pub fn append(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8, collap
             continue;
         }
         const end = std.mem.findNonePos(u8, bytes, at, white) orelse bytes.len;
-        appendRun(out, bytes[at..end], collapse, state);
+        const is_removed = collapse == .collapse and !state.is_after_space and end < bytes.len and
+            removesBreak(if (out.items.len == 0) state.before else out.items, bytes[at..end], bytes[end..], state.language);
+        if (!is_removed) appendRun(out, bytes[at..end], collapse, state);
         at = end;
     }
 }
@@ -78,6 +85,13 @@ fn appendRun(out: *std.ArrayList(u8), run: []const u8, collapse: Collapse, state
             state.is_after_space = false;
         },
     }
+}
+
+/// Whether the run of white space `run` between `before` and `after` goes with
+/// the segment break in it. Two ASCII characters keep every one.
+fn removesBreak(before: []const u8, run: []const u8, after: []const u8, language: Language) bool {
+    if (before.len == 0 or before[before.len - 1] | after[0] < 0x80) return false;
+    return segmentBreaks(run) != 0 and segment_break.isRemoved(before, after, language);
 }
 
 /// How many segment breaks `run` holds, with a carriage return and the line
@@ -202,6 +216,19 @@ test "a collapsible space carries across texts" {
     try append(gpa, &out, "one ", .collapse, &state);
     try append(gpa, &out, " two", .collapse, &state);
     try std.testing.expectEqualStrings("one two", out.items);
+}
+
+test "a segment break between two texts of Chinese goes with the spaces around it" {
+    const gpa = std.testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    var state: State = .{};
+    try append(gpa, &out, "\u{4e2d} \n ", .collapse, &state);
+    try std.testing.expectEqualStrings("\u{4e2d} ", out.items);
+    out.clearRetainingCapacity();
+    state = .{ .is_after_space = false, .before = "\u{4e2d}" };
+    try append(gpa, &out, " \n \u{6587}\n\u{5b57} \u{5b57}\na", .collapse, &state);
+    try std.testing.expectEqualStrings("\u{6587}\u{5b57} \u{5b57} a", out.items);
 }
 
 test isHanging {

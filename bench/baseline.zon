@@ -32,5 +32,7 @@
         .{ .name = "seek transform 1", .instructions_per_frame = 5553 },
         .{ .name = "seek transform 6", .instructions_per_frame = 6201 },
         .{ .name = "blocks resize", .instructions_per_frame = 533788 },
+        .{ .name = "damage rows", .instructions_per_frame = 90279 },
+        .{ .name = "damage paragraph", .instructions_per_frame = 1057422 },
     },
 }
