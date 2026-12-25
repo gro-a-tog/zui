@@ -1187,10 +1187,12 @@ pub const Animatable = enum(u6) {
     max_height,
     /// `Box.filter` and `Box.backdrop_filter`, function by function, and
     /// `Box.clip_path`, an `inset()` or a `circle()` of a length, which move
-    /// a repaint of the element's view.
+    /// a repaint of the element's view, as a `border-shape` does whose
+    /// shapes are of the same kinds at both ends.
     filter,
     backdrop_filter,
     clip_path,
+    border_shape,
     /// `Individual.distance`, how far along its motion path the element
     /// stands, which moves its plane.
     offset_distance,
@@ -1603,6 +1605,8 @@ pub const Keyframe = struct {
     filter: ?[]const Filter = null,
     backdrop_filter: ?[]const Filter = null,
     clip_path: ?ClipPath = null,
+    /// A null inside is `none`, which jumps.
+    border_shape: ??*const paint.BorderShape = null,
     offset_distance: ?paint.Distance = null,
     offset_rotate: ?Offset.Rotation = null,
     text_decoration_color: ?Color = null,
