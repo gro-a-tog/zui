@@ -216,6 +216,8 @@ typographic_reach: u64 = 0,
 one_class: ?OneClass = null,
 /// The grid templates that restyles composed, each once.
 templates: std.ArrayList(*const grid.Template) = .empty,
+/// The shapes of floats that restyles composed, each once.
+float_shapes: std.ArrayList(*const style.FloatShape) = .empty,
 /// The background layers and masks that styles composed from their
 /// longhands, kept while the sheet stands, as `templates` keeps grids.
 painted: std.ArrayList([]const style.Background) = .empty,
@@ -1676,6 +1678,8 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
 inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     for (rules.templates.items) |template| gpa.destroy(template);
     rules.templates.deinit(gpa);
+    for (rules.float_shapes.items) |shape| gpa.destroy(shape);
+    rules.float_shapes.deinit(gpa);
     for (rules.painted.items) |layers| gpa.free(layers);
     rules.painted.deinit(gpa);
     for (rules.images.items) |group| gpa.destroy(group);
@@ -1728,6 +1732,20 @@ pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Al
     const made = try gpa.create(grid.Template);
     made.* = template;
     rules.templates.appendAssumeCapacity(made);
+    return made;
+}
+
+/// `shape` as one that lives while the sheet stands, which the same shape
+/// asked for again shares, so that a restyle that computes it again keeps the
+/// element's layout. What it points at outlives it, as `internTemplate` says.
+pub fn internFloatShape(rules: *Rules, gpa: Allocator, shape: style.FloatShape) Allocator.Error!*const style.FloatShape {
+    for (rules.float_shapes.items) |kept| {
+        if (Style.eqlDeep(kept.*, shape)) return kept;
+    }
+    try rules.float_shapes.ensureUnusedCapacity(gpa, 1);
+    const made = try gpa.create(style.FloatShape);
+    made.* = shape;
+    rules.float_shapes.appendAssumeCapacity(made);
     return made;
 }
 

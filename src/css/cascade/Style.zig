@@ -398,6 +398,31 @@ pub const Table = struct {
     /// The columns and the breaks, which few elements set, out of line. A
     /// style that has them has `lengths` too, which every element looks for.
     columns: ?*const Columns = null,
+    /// What the lines beside a float wrap around, out of line as the columns
+    /// are, and with `lengths` too.
+    float_shape: ?*const FloatShape = null,
+};
+
+/// The properties of css-shapes-1, as `style.FloatShape` holds them, with
+/// null for `none`.
+pub const FloatShape = struct {
+    shape_outside: ?*const style.FloatShape.Outside = null,
+    shape_margin: style.Distance = .{},
+    shape_image_threshold: f32 = 0,
+
+    /// What a tape keeps of them for an element of the style `s`, or null for
+    /// a float whose lines wrap around its margin box.
+    fn declared(group: *const FloatShape, s: *const Style, rules: *const Rules) ?style.FloatShape {
+        const outside = group.shape_outside orelse return null;
+        var shape: style.FloatShape = .{ .outside = outside.*, .margin = group.shape_margin };
+        if (outside.* == .image) shape.threshold = group.shape_image_threshold;
+        if (outside.hasCorners()) {
+            var contour = contourOf(s.rare(.more_layers), rules, s.radius);
+            contour.border_shape = null;
+            shape.corners = .{ .radius = s.radius, .contour = contour };
+        }
+        return shape;
+    }
 };
 
 /// The properties of css-multicol-1 and css-break-3, as `style.Columns`
@@ -472,7 +497,7 @@ pub const Scrollbars = struct {
 pub const Scrolling = scroll.Properties;
 
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, columns, text_spacing, text_wrap, emphasis };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, columns, float_shape, text_spacing, text_wrap, emphasis };
 
 /// The rare group that holds the pointer to the group `name`, or null
 /// where the style holds it.
@@ -480,7 +505,7 @@ fn parentOf(comptime name: Rare) ?Rare {
     return switch (name) {
         .more_layers, .scrollbars, .scrolling => .layers,
         .text_wrap, .emphasis => .text_spacing,
-        .columns => .table,
+        .columns, .float_shape => .table,
         else => null,
     };
 }
@@ -602,7 +627,7 @@ pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(na
         made.* = group;
         break :made made;
     };
-    if (name == .columns and made != null and s.lengths == null) s.lengths = &.{};
+    if ((name == .columns or name == .float_shape) and made != null and s.lengths == null) s.lengths = &.{};
     if (comptime parentOf(name)) |parent| {
         if (made == null and !s.hasRare(parent)) return;
         var holder = s.rare(parent).*;
@@ -885,6 +910,9 @@ pub const Property = enum(u16) {
     orphans,
     widows,
     box_decoration_break,
+    shape_outside,
+    shape_margin,
+    shape_image_threshold,
     // The parts of a field that a longhand sets on its own, one side of the
     // padding or of a border's widths, after the fields. A part cascades on
     // its own, and goes over its field only where it ranks above the
@@ -1281,6 +1309,7 @@ pub const Value = union(enum) {
     clip_path: ?*const style.ClipPath,
     border_shape: ?*const style.paint.BorderShape,
     basic_shape: ?*const style.Shape,
+    shape_outside: ?*const style.FloatShape.Outside,
     filters: []const style.Filter,
     image_group: ?*const style.Images,
     attachments: []const style.paint.Attachment,
@@ -1566,7 +1595,7 @@ pub const Value = union(enum) {
             .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },         .{ ?style.text_spacing.Hanging, .hanging_punctuation },
             .{ ?style.text_spacing.Ruby.Position, .ruby_position },             .{ ?style.text_spacing.Ruby.Align, .ruby_align },
             .{ style.WillChange, .will_change },                                .{ ?*const style.Shape, .basic_shape },
-            .{ ?fonts.Variations, .font_variation_settings },
+            .{ ?fonts.Variations, .font_variation_settings },                   .{ ?*const style.FloatShape.Outside, .shape_outside },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1794,6 +1823,19 @@ pub inline fn hasRadii(s: *const Style, rules: *const Rules) bool {
     return radius.top_left < 0 or radius.top_right < 0 or radius.bottom_right < 0 or radius.bottom_left < 0;
 }
 
+/// The corners that `p` and `radius` give past the lengths of the radius,
+/// with the radii that a corner of it is a number of.
+inline fn contourOf(p: *const MoreLayers, rules: *const Rules, radius: geometry.Corners) style.paint.Contour {
+    var given: style.paint.Contour = .{
+        .shapes = .{ p.corner_top_left_shape, p.corner_top_right_shape, p.corner_bottom_right_shape, p.corner_bottom_left_shape },
+        .border_shape = p.border_shape,
+    };
+    for (&given.radii, [4]f32{ radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left }) |*held, corner| {
+        if (corner < 0) held.* = rules.radiusOf(corner);
+    }
+    return given;
+}
+
 /// Puts in `decor` the images that the sheet's longhands of the mask, the
 /// border image and the border of the mask give in place of the body's,
 /// kept in `rules` while the sheet stands. The mask's layers replace those
@@ -1806,14 +1848,7 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     const has_mask_border = p.mask_border_source != .none;
     // How the pictures of the layers are drawn goes with the group.
     const has_look = (p.image_rendering != null or p.image_orientation != null) and (has_mask or has_border or has_mask_border or decor.effect.backgrounds.len != 0);
-    var given: style.paint.Contour = .{
-        .shapes = .{ p.corner_top_left_shape, p.corner_top_right_shape, p.corner_bottom_right_shape, p.corner_bottom_left_shape },
-        .border_shape = p.border_shape,
-    };
-    const radius: geometry.Corners = if (has_radii) computed.radius else .{};
-    for (&given.radii, [4]f32{ radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left }) |*held, corner| {
-        if (corner < 0) held.* = rules.radiusOf(corner);
-    }
+    const given = contourOf(p, rules, if (has_radii) computed.radius else .{});
     const contour: ?style.paint.Contour = if (std.meta.eql(given, .{})) null else given;
     const view_box = if (decor.image != null) p.object_view_box else null;
     if (!has_mask and !has_border and !has_mask_border and !has_look and contour == null and view_box == null) return;
@@ -2261,6 +2296,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             lengths.calculations.inset = .{};
             lengths.contained = .{};
             lengths.clip_margin = .{};
+            lengths.float_shape = null;
             try result.setLengths(arena, lengths);
             if (found.clip_margin.isSet()) try result.setClipMargin(arena, found.clip_margin);
         } else result.lengths = null;
@@ -2274,6 +2310,9 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .contain_intrinsic_width = contained.w,
             .contain_intrinsic_height = contained.h,
         });
+        if (records.lengths) |found| if (found.float_shape) |shape| {
+            try result.setRare(arena, .float_shape, .{ .shape_outside = &shape.outside, .shape_margin = shape.margin, .shape_image_threshold = shape.threshold });
+        };
         if (flexbox.display == .table_cell) result.vertical_align = inlineAlignOf(flexbox.vertical_align);
         if (flexbox.gap_percent != 0) {
             result.row_gap.percent = flexbox.gap_percent;
@@ -2632,10 +2671,10 @@ noinline fn setClipMargin(s: *Style, arena: Allocator, margin: style.ClipMargin)
 }
 
 /// Gives this style `lengths`, written into `arena`, or none when every
-/// part of it is zero and the style has no columns.
+/// part of it is zero and the style has no columns and no shape of a float.
 fn setLengths(s: *Style, arena: Allocator, lengths: style.Lengths) Allocator.Error!void {
     if (std.meta.eql(lengths, style.Lengths{})) {
-        s.lengths = if (s.hasRare(.columns)) &.{} else null;
+        s.lengths = if (s.hasRare(.columns) or s.hasRare(.float_shape)) &.{} else null;
         return;
     }
     if (s.lengths) |found| if (std.meta.eql(found.*, lengths)) return;
@@ -2984,8 +3023,10 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 
 /// What the rare layout record of an element of this style holds past its
 /// fields, with the insets of `placement`, written into `arena`, or null for
-/// none. Out of line, so that an element with neither keeps no room for it.
-noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*const style.Lengths {
+/// none. A shape of a float is that of `declared_lengths`, what the body
+/// declared, where it is the same, and else one that `rules` keep. Out of
+/// line, so that an element with neither keeps no room for it.
+noinline fn recordLengths(s: *const Style, gpa: Allocator, arena: Allocator, rules: *Rules, placement: *const Placement, declared_lengths: ?*const style.Lengths) Allocator.Error!?*const style.Lengths {
     const inset = placement.offsets();
     if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or std.meta.eql(s.containedSize(), style.IntrinsicSize{}))) return null;
     const result = try arena.create(style.Lengths);
@@ -2995,6 +3036,10 @@ noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const P
     if (s.table) |table| {
         if (!result.is_replaced) result.contained = s.containedSize();
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
+        if (table.float_shape) |group| if (group.declared(s, rules)) |shape| {
+            const own = if (declared_lengths) |found| found.float_shape else null;
+            result.float_shape = if (own != null and eqlDeep(own.?.*, shape)) own else try rules.internFloatShape(gpa, shape);
+        };
     }
     return result;
 }
@@ -3083,7 +3128,7 @@ pub fn nextRecords(
         if (!s.display.isGrid() and Tape.RareLayout.alignsLines(s.align_content, flexbox.display, s.wrap)) flexbox.has_padding_share = true;
         flexbox.display = flexbox.display.aligned(s.align_content);
     }
-    const lengths = if (s.lengths == null and s.table == null and !s.hasRare(.placement)) null else try s.recordLengths(arena, placement);
+    const lengths = if (s.lengths == null and s.table == null and !s.hasRare(.placement)) null else try s.recordLengths(gpa, arena, rules, placement, declared_records.lengths);
     if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or
         s.align_main.isRare() or s.align_cross.isRare() or !flexbox.isPlain())
     {
@@ -3891,7 +3936,7 @@ fn expectSameStyle(node: u32, want: *const Style, got: *const Style) !void {
         const a = want.get(property);
         const b = got.get(property);
         const is_same = std.meta.activeTag(a) == std.meta.activeTag(b) and same: switch (a) {
-            inline .clip_path, .border_shape, .basic_shape, .image_group => |pointer, tag| {
+            inline .clip_path, .border_shape, .basic_shape, .image_group, .shape_outside => |pointer, tag| {
                 const other = @field(b, @tagName(tag));
                 break :same if (pointer) |x| (if (other) |y| eqlDeep(x.*, y.*) else false) else other == null;
             },

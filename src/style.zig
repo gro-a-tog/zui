@@ -681,6 +681,9 @@ pub const Lengths = struct {
     columns: columns.Columns = .{},
     /// Where a clip of the element that does not scroll cuts.
     clip_margin: ClipMargin = .{},
+    /// What the lines beside the box wrap around where it floats, or null for
+    /// its margin box. What it points at outlives the element.
+    float_shape: ?*const FloatShape = null,
 
     /// Whether any side of the padding has a share. Not inline, since
     /// `Tape.RareLayout.init` calls it from `Ui.open`, and each inline call
@@ -1546,6 +1549,7 @@ pub const WillChange = bitpack struct(u8) {
 };
 
 pub const Offset = @import("style/Offset.zig");
+pub const FloatShape = @import("style/FloatShape.zig");
 
 /// One keyframe of `Keyframes`: where it stands in an iteration, the easing
 /// that leads from it to the next keyframe, and the values it sets, null
@@ -2730,6 +2734,7 @@ test "resolved text properties take what a text sets over what it inherits" {
 }
 
 test {
+    _ = FloatShape;
     _ = Offset;
     _ = paint;
     _ = line_height;

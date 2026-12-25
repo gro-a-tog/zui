@@ -803,6 +803,12 @@ pub const Longhands = struct {
     orphans: ??i32 = null,
     widows: ??i32 = null,
     box_decoration_break: ?style.columns.Decoration = null,
+    /// What the lines beside a float wrap around, as css-shapes-1 has it,
+    /// null for `none`. No field of the box holds them alone: the cascade
+    /// writes them beside the element's lengths.
+    shape_outside: ??*const style.FloatShape.Outside = null,
+    shape_margin: ?style.Distance = null,
+    shape_image_threshold: ?f32 = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -830,9 +836,11 @@ pub const Longhands = struct {
     pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .will_change, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
+    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin ++ of_float_shape;
     /// The sides of `overflow-clip-margin`.
     pub const of_clip_margin = [_]Name{ .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom, .overflow_clip_margin_left };
+    /// The longhands of the shape that the lines beside a float wrap around.
+    pub const of_float_shape = [_]Name{ .shape_outside, .shape_margin, .shape_image_threshold };
     /// The longhands of scrolling, which the cascade gives the window and
     /// no class composes.
     pub const of_scrolling = [_]Name{
@@ -2252,6 +2260,8 @@ const Builder = struct {
             inline for (Longhands.of_clip_margin) |name| {
                 if (std.mem.findScalar(Longhands.Name, longhandsOf(property), name) != null) setLonghand(entry, name, side, values.declaration);
             }
+        } else if (applyFloatShape(entry, property, values)) |done| {
+            return done;
         } else if (applyScrolling(entry, property, values)) |done| {
             return done;
         } else if (applyColumns(entry, property, values)) |done| {
@@ -2808,6 +2818,21 @@ const Builder = struct {
             setLonghand(entry, .offset_anchor, if (values.isKeyword("auto")) null else values.position() orelse return false, at);
         } else if (eql(u8, property, "offset-position")) {
             setLonghand(entry, .offset_position, values.offsetPosition() orelse return false, at);
+        } else return null;
+        return values.isEnd();
+    }
+
+    /// Reads a property of css-shapes-1 into the longhands. Returns null when
+    /// `property` is none of them, and false when zui cannot read the value.
+    fn applyFloatShape(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "shape-outside")) {
+            setLonghand(entry, .shape_outside, values.shapeOutside() orelse return false, at);
+        } else if (eql(u8, property, "shape-margin")) {
+            setLonghand(entry, .shape_margin, values.padding() orelse return false, at);
+        } else if (eql(u8, property, "shape-image-threshold")) {
+            setLonghand(entry, .shape_image_threshold, values.fraction() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -4033,6 +4058,9 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (std.mem.eql(u8, property, "scrollbar-color")) return &.{.scrollbar_color};
     if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};
     if (clip_margin_longhands.get(property)) |names| return names;
+    if (std.mem.eql(u8, property, "shape-outside")) return &.{.shape_outside};
+    if (std.mem.eql(u8, property, "shape-margin")) return &.{.shape_margin};
+    if (std.mem.eql(u8, property, "shape-image-threshold")) return &.{.shape_image_threshold};
     if (std.meta.stringToEnum(Scrolling, property)) |name| return name.longhands();
     if (std.meta.stringToEnum(Columnar, property)) |name| return name.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
@@ -7192,6 +7220,35 @@ const Values = struct {
         if (!v.isEnd() or (shape == null and before == null)) return null;
         const box: ?style.shape.Box = before orelse after;
         return v.builder.keepOne(style.ClipPath, .{ .shape = shape, .box = box orelse .border_box }) orelse null;
+    }
+
+    /// A value of `shape-outside`, kept: `none`, one image alone, or one basic
+    /// shape, one box or both in either order (css-shapes-1
+    /// §shape-outside-property).
+    fn shapeOutside(v: *Values) ??*const style.FloatShape.Outside {
+        const Outside = style.FloatShape.Outside;
+        if (v.isKeyword("none")) return @as(?*const Outside, null);
+        const start = v.index;
+        const before = v.floatBox();
+        const shape: ?style.Shape = if (v.isEnd()) null else v.basicShape(.all) orelse {
+            if (before != null) return null;
+            v.index = start;
+            const drawn = v.image() orelse return null;
+            if (!v.isEnd()) return null;
+            return v.builder.keepOne(Outside, .{ .image = drawn }) orelse null;
+        };
+        const after = if (before == null) v.floatBox() else null;
+        if (!v.isEnd() or (shape == null and before == null)) return null;
+        return v.builder.keepOne(Outside, .{ .shape = .{ .shape = shape, .box = before orelse after orelse .margin_box } }) orelse null;
+    }
+
+    /// The box that a shape of a float is measured in, which has a margin and
+    /// is none of SVG's.
+    fn floatBox(v: *Values) ?style.shape.Box {
+        return v.maybeKeyword(style.shape.Box, &.{
+            .{ "margin-box", .margin_box },   .{ "border-box", .border_box },           .{ "padding-box", .padding_box },
+            .{ "content-box", .content_box }, .{ "half-border-box", .half_border_box },
+        });
     }
 
     /// A value of `object-view-box`, kept: `none`, or a rectangle, whose radii

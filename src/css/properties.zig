@@ -553,6 +553,11 @@ pub const mapped = [_]Mapping{
     .{ .property = "scrollbar-color", .target = .box, .fields = &.{} },
     .{ .property = "scrollbar-gutter", .target = .box, .fields = &.{} },
     .{ .property = "scrollbar-width", .target = .box, .fields = &.{} },
+    // The shape that lines wrap around is no field of the box: the cascade
+    // writes it beside the element's lengths.
+    .{ .property = "shape-image-threshold", .target = .box, .fields = &.{} },
+    .{ .property = "shape-margin", .target = .box, .fields = &.{} },
+    .{ .property = "shape-outside", .target = .box, .fields = &.{} },
     .{ .property = "tab-size", .target = .box, .fields = &.{} },
     .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },

@@ -47,7 +47,7 @@ pub const Kept = struct {
     fn eqlLists(a: Style.Value, b: Style.Value) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         switch (a) {
-            inline .clip_path, .offset_path, .image_group, .border_shape, .basic_shape => |shape, tag| {
+            inline .clip_path, .offset_path, .image_group, .border_shape, .basic_shape, .shape_outside => |shape, tag| {
                 const other = @field(b, @tagName(tag)) orelse return shape == null;
                 return Style.eqlDeep((shape orelse return false).*, other.*);
             },
@@ -245,7 +245,7 @@ pub fn scaleKeyframe(arena: Allocator, keyframe: *style.Keyframe, factor: f32) A
 /// `Style.Value.distance` is a length.
 fn isLength(property: Style.Property) bool {
     return switch (property) {
-        .opacity, .flex_grow, .flex_shrink, .aspect_ratio, .zoom, .text_autospace_size => false,
+        .opacity, .flex_grow, .flex_shrink, .aspect_ratio, .zoom, .text_autospace_size, .shape_image_threshold => false,
         .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape => false,
         else => true,
     };
