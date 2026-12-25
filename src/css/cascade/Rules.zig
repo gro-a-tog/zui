@@ -1061,6 +1061,9 @@ pub const Feature = enum {
     /// A rule sets `cursor`, so that each element's own cursor joins the
     /// cascade.
     cursor,
+    /// A rule sets `pointer-events`, so that an element of `auto` takes the
+    /// pointer for those of `none` around it.
+    pointer_events,
     /// A rule sets `text-align`, which each element hands down.
     text_align,
     /// A rule sets `direction`, which each element hands down, or a side
@@ -1115,6 +1118,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
     var features: std.EnumSet(Feature) = .empty;
     for (std.enums.values(Feature)) |feature| features.setPresent(feature, switch (feature) {
         .cursor => rules.sets.contains(.cursor),
+        .pointer_events => rules.sets.contains(.pointer_events),
         .text_align => rules.sets.contains(.text_align),
         .direction => rules.sets.contains(.text_direction) or rules.has_flow_relative,
         .generated => !rules.index.generated.isEmpty(),

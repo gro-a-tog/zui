@@ -486,6 +486,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "place-content", .target = .box, .fields = &.{ "align_content", "align_main", "grid" } },
     .{ .property = "place-items", .target = .box, .fields = &.{ "align_cross", "grid" } },
     .{ .property = "place-self", .target = .box, .fields = &.{ "align_self", "justify_self" } },
+    // The cascade writes it into the tape's inherited records, as it writes
+    // the visibility.
+    .{ .property = "pointer-events", .target = .box, .fields = &.{} },
     .{ .property = "position", .target = .box, .fields = &.{"position"} },
     .{ .property = "right", .target = .box, .fields = &.{"inset"} },
     // The individual transforms are no field of the box: the cascade

@@ -7,6 +7,7 @@
 const std = @import("std");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
+const modal = @import("modal.zig");
 const position = @import("layout/position.zig");
 const scene = @import("scene.zig");
 const space = @import("space.zig");
@@ -26,6 +27,37 @@ pub const Hit = struct {
     view: u32,
     /// The element's place in that tape's `targets`.
     target: u32,
+};
+
+/// Whether the pointer finds an element, as css-ui-4's `pointer-events`
+/// (§6.2) says outside SVG. An element inherits it.
+pub const PointerEvents = enum(u1) {
+    auto,
+    /// The pointer passes over the element to what is under it.
+    none,
+
+    /// What an element declares, or that it inherits, in one byte, which a
+    /// `Tape.Inherited` has room for.
+    pub const Declared = enum(u8) {
+        inherit,
+        auto,
+        none,
+
+        pub fn unwrap(declared: Declared) ?PointerEvents {
+            return switch (declared) {
+                .inherit => null,
+                .auto => .auto,
+                .none => .none,
+            };
+        }
+
+        pub fn fromOptional(value: ?PointerEvents) Declared {
+            return switch (value orelse return .inherit) {
+                .auto => .auto,
+                .none => .none,
+            };
+        }
+    };
 };
 
 /// What a box declares for the pointer beyond its target's flags, packed into
@@ -67,7 +99,7 @@ pub fn find(core: *const Core, point: Point, wanted: Tape.Target.Flags) ?Hit {
         return findOver(core, point, wanted);
     }
     const views: Views = .of(core);
-    return findIn(false, false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
+    return findIn(false, false, false, false, &views, &core.scene, Core.root, point, .{ .flags = wanted }, core.scene.scale);
 }
 
 /// `find` while an anchored element is open: the top layer first, then the
@@ -79,7 +111,7 @@ noinline fn findOver(core: *const Core, point: Point, wanted: Tape.Target.Flags)
         .blocked => return null,
         .through => {},
     }
-    return findIn(false, false, false, false, &views, &core.scene, Core.root, point, wanted, core.scene.scale);
+    return findIn(false, false, false, false, &views, &core.scene, Core.root, point, .{ .flags = wanted }, core.scene.scale);
 }
 
 /// What the top layer does with a point.
@@ -96,28 +128,56 @@ pub const Topped = union(enum) {
 /// Where `point`, in window coordinates, falls in the top layer: the open
 /// anchored elements are tried from the last opened back, each where its
 /// view's origin was at the last frame. One whose view waits for its layout
-/// is passed over.
+/// is passed over. What is under a modal element and its `::backdrop` takes
+/// nothing, also where the pointer passes over both.
 fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Target.Flags) Topped {
     const open = core.overlays.open.items;
+    var is_inert = false;
     var i = open.len;
     while (i != 0) {
         i -= 1;
         const entry = open[i];
         if (!entry.isPlaced(core) or views.dirty[entry.view].layout or entry.isPreview(core)) continue;
+        if (is_inert and !isBackdrop(&views.tape[entry.view], entry.node)) return .blocked;
         const local: Point = .{ .x = point.x - entry.origin.x, .y = point.y - entry.origin.y };
-        switch (findAnchored(views, &core.scene, entry.view, entry.node, local, wanted, core.scene.scale)) {
+        const inherited: PointerEvents = if (isPassedOverIn(core, entry.view, 0)) .none else .auto;
+        const looked_for: Wanted = .{ .flags = wanted, .inherited = inherited };
+        switch (findAnchored(views, &core.scene, entry.view, entry.node, local, looked_for, core.scene.scale)) {
             .through => {},
-            else => |found| return found,
+            .blocked => return .blocked,
+            .hit => |found| return takenFrom(core, found, wanted),
         }
+        is_inert = is_inert or entry.modal != null;
     }
-    return .through;
+    return if (is_inert) .blocked else .through;
+}
+
+/// Whether element `node` of `tape` is the `::backdrop` of a modal dialog.
+fn isBackdrop(tape: *const Tape, node: u32) bool {
+    const index = tape.selectableOf(node) orelse return false;
+    return tape.selectables.items[index].tag == modal.backdrop_tag;
+}
+
+/// What takes the pointer that an open anchored element found on `found`:
+/// that element, where it has a flag of `wanted`, and else the nearest
+/// around it that has one, where the pointer passes over that one.
+fn takenFrom(core: *const Core, found: Hit, wanted: Tape.Target.Flags) Topped {
+    const tapes = core.views.items(.tape);
+    if (tapes[found.view].targets.items[found.target].flags.hasAny(wanted)) return .{ .hit = found };
+    var ancestors: Ancestors = .init(core, found);
+    while (ancestors.next()) |around| {
+        const target = tapes[around.view].targets.items[around.target];
+        if (!target.flags.hasAny(wanted)) continue;
+        return if (isPassedOverIn(core, around.view, target.node)) .{ .hit = around } else .blocked;
+    }
+    return .blocked;
 }
 
 /// Anchored element `node` of view `index` and what is inside it at `point`,
 /// in the view's coordinates: the element drawn on top there in the order of
 /// the last paint, among its own elements, the views mounted inside it, and
 /// what those views hand it. No clip around the anchored element cuts it.
-fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) Topped {
+fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node: u32, point: Point, wanted: Wanted, scale: f32) Topped {
     const tape = &views.tape[index];
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
@@ -126,13 +186,18 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
     // A tape painted in its planes has no order of stacking contexts, and
     // declaration order stands in for it.
     const ranks: ?[]const u32 = if (isStacked(tape)) tape.positionScratch().?.rank.items else null;
-    const hiding: Hiding = .of(views, drawn, index);
+    var hiding: Hiding = .of(views, drawn, index, wanted);
+    // An element of `auto` inside an anchored element that the pointer
+    // passes over keeps it from what is under them, as the anchored element
+    // does where it is `auto` itself.
+    hiding.outermost = node;
+    hiding.wanted.is_awaited = hiding.passes and isPassedOver(tape, node, wanted.inherited);
     var own: ?u32 = null;
     var best: u32 = 0;
     for (tape.targets.items, 0..) |target, i| {
         if (target.node < node) continue;
         if (target.node >= end) break;
-        if (!target.flags.hasAny(wanted) or hiding.contains(target.node)) continue;
+        if (!target.flags.hasAny(hiding.flags) or hiding.leavesOut(target)) continue;
         const place = if (ranks) |rank| rank[target.node] else target.node;
         if (place == position.none or (own != null and place < best)) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
@@ -153,7 +218,7 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
         }
         const padding = layouts[slot].padding;
         const inside: Point = .{ .x = at.x - rects[slot].x - padding.left, .y = at.y - rects[slot].y - padding.top };
-        if (findMounted(false, &hiding, views, drawn, child, inside, wanted, scale)) |found| {
+        if (findMounted(false, &hiding, views, drawn, index, child, inside, scale)) |found| {
             under = found;
             best = place;
         }
@@ -165,14 +230,14 @@ fn findAnchored(views: *const Views, drawn: *const scene.Scene, index: u32, node
             if (proxy.node < node or proxy.node >= end) continue;
             const place = if (ranks != null) scratch.proxy_rank.items[p] else proxy.node;
             if (place == position.none or ((own != null or under != null) and place < best)) continue;
-            if (findProxy(views, drawn, index, @intCast(p), point, wanted, scale)) |found| {
+            if (findProxy(&hiding, views, drawn, index, @intCast(p), point, scale)) |found| {
                 under = found;
                 best = place;
             }
         }
     }
     if (under) |found| return .{ .hit = found };
-    if (own) |target| return .{ .hit = .{ .view = index, .target = target } };
+    if (own) |target| return .{ .hit = hiding.takerOf(views, index, tape.targets.items[target].node, .{ .view = index, .target = target }) };
     const at = position.reach(tape, node, point, scale) orelse return .through;
     return if (contains(rects[node], at) and !hiding.contains(node)) .blocked else .through;
 }
@@ -198,21 +263,130 @@ const Views = struct {
     }
 };
 
-/// What a view hides from the pointer: the elements its tape hides and
-/// those its slot does, as its last paint found it.
+/// What a test looks for in one view.
+const Wanted = bitpack struct(u32) {
+    /// An element that has one of them takes the pointer.
+    flags: Tape.Target.Flags,
+    /// The `pointer-events` that the view's first element inherits.
+    inherited: PointerEvents = .auto,
+    /// Whether an element around the view that the pointer passes over has
+    /// one of `flags`, and takes the pointer from an element of `auto`
+    /// inside the view that has none.
+    is_awaited: bool = false,
+    _: u14 = 0,
+};
+
+/// Whether the pointer passes over an element of `tape`. A tape that
+/// declares no `pointer-events` has no list of transforms, or one with no
+/// such record.
+fn passesAny(tape: *const Tape) bool {
+    if (tape.transforms == null) return false;
+    for (tape.inherited.items) |record| {
+        if (record.pointer_events == .none) return true;
+    }
+    return false;
+}
+
+/// Whether the pointer passes over element `node` of `tape`, whose first
+/// element inherits `inherited`: the nearest element at or above it that
+/// declares `pointer-events` declares `none`.
+fn isPassedOver(tape: *const Tape, node: u32, inherited: PointerEvents) bool {
+    if (tape.transforms == null or tape.inherited.items.len == 0) return inherited == .none;
+    const parents = tape.nodes.items(.parent);
+    var at = node;
+    while (true) : (at = parents[at]) {
+        if (tape.pointerEventsOf(at)) |declared| return declared == .none;
+        if (parents[at] == at) return inherited == .none;
+    }
+}
+
+/// `isPassedOver` for element `node` of view `index`, through the slots that
+/// the view and those around it are mounted in.
+fn isPassedOverIn(core: *const Core, index: u32, node: u32) bool {
+    const inherited: PointerEvents = if (index != Core.root and isPassedOverIn(core, core.views.items(.parent)[index], core.views.items(.slot)[index])) .none else .auto;
+    return isPassedOver(&core.views.items(.tape)[index], node, inherited);
+}
+
+/// What a view keeps from the pointer: the elements that its tape or its
+/// slot hides, as its last paint found them, and those that the pointer
+/// passes over.
 const Hiding = struct {
     tape: *const Tape,
+    wanted: Wanted,
+    /// The flags of which a target needs one for the test to look at it.
+    flags: Tape.Target.Flags,
+    /// The visibility the view inherits.
     inherited: visibility.Visibility,
     hides: bool,
+    passes: bool,
+    /// The outermost element the test is about.
+    outermost: u32 = 0,
 
-    fn of(views: *const Views, drawn: *const scene.Scene, index: u32) Hiding {
+    fn of(views: *const Views, drawn: *const scene.Scene, index: u32, wanted: Wanted) Hiding {
         const tape = &views.tape[index];
         const inherited = drawn.hiding.inheritedOf(views.segment[index]);
-        return .{ .tape = tape, .inherited = inherited, .hides = !inherited.isShown() or visibility.hasHidden(tape) };
+        const passes = wanted.inherited == .none or wanted.is_awaited or passesAny(tape);
+        var flags = wanted.flags;
+        if (passes) flags.restores = true;
+        return .{
+            .tape = tape,
+            .wanted = wanted,
+            .flags = flags,
+            .inherited = inherited,
+            .hides = !inherited.isShown() or visibility.hasHidden(tape),
+            .passes = passes,
+        };
     }
 
+    /// Whether the pointer finds nothing on element `node` itself.
     fn contains(hiding: *const Hiding, node: u32) bool {
-        return hiding.hides and visibility.isHiddenUnder(hiding.tape, node, hiding.inherited);
+        if (hiding.hides and visibility.isHiddenUnder(hiding.tape, node, hiding.inherited)) return true;
+        return hiding.passes and isPassedOver(hiding.tape, node, hiding.wanted.inherited);
+    }
+
+    /// Whether the test leaves out `target`, which has a flag of `flags`.
+    fn leavesOut(hiding: *const Hiding, target: Tape.Target) bool {
+        if (hiding.contains(target.node)) return true;
+        return hiding.passes and !target.flags.hasAny(hiding.wanted.flags) and !hiding.isAwaited(target.node);
+    }
+
+    /// The nearest target from element `node` out that has a flag wanted.
+    fn wantedFrom(hiding: *const Hiding, node: u32) ?u32 {
+        const parents = hiding.tape.nodes.items(.parent);
+        var at = node;
+        while (true) : (at = parents[at]) {
+            if (hiding.tape.targetOf(at)) |target| {
+                if (hiding.tape.targets.items[target].flags.hasAny(hiding.wanted.flags)) return target;
+            }
+            if (at == hiding.outermost) return null;
+        }
+    }
+
+    /// Whether the nearest element from `node` out that has a flag wanted
+    /// is one the pointer passes over, which then takes it from `node`, as
+    /// an event goes up from its target.
+    fn isAwaited(hiding: *const Hiding, node: u32) bool {
+        const target = hiding.wantedFrom(node) orelse return hiding.wanted.is_awaited;
+        return isPassedOver(hiding.tape, hiding.tape.targets.items[target].node, hiding.wanted.inherited);
+    }
+
+    /// What a test looks for in the view that the slot at `slot` mounts.
+    fn into(hiding: *const Hiding, slot: u32) Wanted {
+        if (!hiding.passes) return hiding.wanted;
+        return .{
+            .flags = hiding.wanted.flags,
+            .inherited = if (isPassedOver(hiding.tape, slot, hiding.wanted.inherited)) .none else .auto,
+            .is_awaited = hiding.isAwaited(slot),
+        };
+    }
+
+    /// The element that takes the pointer found on `found`, which is element
+    /// `node` of view `index` or inside the view in that slot: `found`,
+    /// where it has a flag wanted, and else the nearest around it that has
+    /// one. `found` again where only the view around this one has it.
+    fn takerOf(hiding: *const Hiding, views: *const Views, index: u32, node: u32, found: Hit) Hit {
+        if (!hiding.passes or views.tape[found.view].targets.items[found.target].flags.hasAny(hiding.wanted.flags)) return found;
+        return .{ .view = index, .target = hiding.wantedFrom(node) orelse return found };
     }
 };
 
@@ -223,11 +397,11 @@ const Hiding = struct {
 /// keeps them in registers across the calls into the views it mounts.
 ///
 /// With `inlined`, the tape declares a paragraph, and each inline box takes
-/// the pointer on every line it reaches. With `hiding`, the tape hides
-/// elements, or its slot hands it a hidden visibility, and the test passes
-/// over them. With `curves`, a clip of the tape may round its padding edge,
-/// and a point past the curve reaches nothing inside the clip.
-fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, comptime curves: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+/// the pointer on every line it reaches. With `hiding`, the tape or its slot
+/// hides elements or has the pointer pass over them, as `Hiding` says. With
+/// `curves`, a clip of the tape may round its padding edge, and a point past
+/// the curve reaches nothing inside the clip.
+fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool, comptime curves: bool, noalias views: *const Views, noalias drawn: *const scene.Scene, index: u32, point: Point, wanted: Wanted, scale: f32) ?Hit {
     // The walk that every view without the rest takes.
     const is_common = !inlined and !hiding and !curves;
     // A tape that changed since its layout has no rectangles yet.
@@ -239,7 +413,7 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     // contexts too, but none of its own 3D contexts is drawn.
     if (is_common and tape.transforms != null) {
         if (!is_flat and hasPlanes(views, drawn, index)) return findSpatial(views, drawn, index, point, wanted, scale);
-        if (visibility.hasHidden(tape)) return findHidden(is_flat, views, drawn, index, point, wanted, scale);
+        if (visibility.hasHidden(tape) or passesAny(tape)) return findHidden(is_flat, views, drawn, index, point, wanted, scale);
         if (isStacked(tape)) return findStacked(is_flat, views, drawn, index, point, wanted, scale);
         if (!is_flat and (tape.declaredParagraphs().len != 0 or tape.columnScratch() != null)) return findInline(views, drawn, index, point, wanted, scale);
     }
@@ -247,14 +421,15 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
     const rects = nodes.items(.rect);
     const targets = tape.targets.items;
     var reacher: Reacher = .{ .tape = tape, .point = point, .scale = scale };
-    const inherited: visibility.Visibility = if (hiding) drawn.hiding.inheritedOf(views.segment[index]) else .visible;
+    const kept: Hiding = if (hiding) .of(views, drawn, index, wanted) else undefined;
+    const flags = if (hiding) kept.flags else wanted.flags;
 
     var own: ?u32 = null;
     var i = targets.len;
     while (i != 0) {
         i -= 1;
-        if (!targets[i].flags.hasAny(wanted)) continue;
-        if (hiding and visibility.isHiddenUnder(tape, targets[i].node, inherited)) continue;
+        if (!targets[i].flags.hasAny(flags)) continue;
+        if (hiding and kept.leavesOut(targets[i])) continue;
         const at = reacher.reach(curves, targets[i].node) orelse continue;
         if (if (is_common) contains(rects[targets[i].node], at) else isOn(inlined, tape, targets[i].node, at, scale)) {
             own = @intCast(i);
@@ -288,9 +463,8 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         if (tape.clipOf(slot)) |clip| {
             if (!isInClip(curves, tape, &tape.clips.items[clip], at)) continue;
         }
-        // A view in a hidden slot is hit where its elements show.
-        const found = if (hiding and visibility.isHiddenUnder(tape, slot, inherited))
-            findHidden(is_flat, views, drawn, child, inside, wanted, scale)
+        const found = if (hiding)
+            findMounted(is_flat, &kept, views, drawn, index, child, inside, scale)
         else
             findIn(is_flat, false, false, false, views, drawn, child, inside, wanted, scale);
         if (found) |hit| {
@@ -299,12 +473,14 @@ fn findIn(comptime is_flat: bool, comptime inlined: bool, comptime hiding: bool,
         }
     }
     if (under) |hit| return hit;
-    return if (own) |target| .{ .view = index, .target = target } else null;
+    const target = own orelse return null;
+    const found: Hit = .{ .view = index, .target = target };
+    return if (hiding) kept.takerOf(views, index, targets[target].node, found) else found;
 }
 
 /// `findIn` for a view that declares a paragraph. Out of line, so that a view
 /// with no paragraph pays for none of it.
-noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+noinline fn findInline(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Wanted, scale: f32) ?Hit {
     if (views.tape[index].hasRoundClip()) return findIn(false, true, false, true, views, drawn, index, point, wanted, scale);
     return findIn(false, true, false, false, views, drawn, index, point, wanted, scale);
 }
@@ -327,11 +503,12 @@ fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
     return fragments.holds(position.lineOrigin(tape, fragments.paragraph, fragments.inset, n), scale, point);
 }
 
-/// `findIn` for a view that hides elements, or whose slot hands it a hidden
-/// visibility. A hidden element takes no pointer, and a shown element inside
-/// it does. Out of line, so that a view that hides nothing pays for none of
-/// it. With `is_flat`, as `findIn` says.
-noinline fn findHidden(comptime is_flat: bool, views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+/// `findIn` for a view that hides elements or has the pointer pass over
+/// them, or whose slot does. Such an element takes no pointer, and one
+/// inside it that shows, or whose `pointer-events` is `auto`, does. Out of
+/// line, so that a view with none pays for none of it. With `is_flat`, as
+/// `findIn` says.
+noinline fn findHidden(comptime is_flat: bool, views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Wanted, scale: f32) ?Hit {
     if (views.dirty[index].layout) return null;
     if (!is_flat and hasPlanes(views, drawn, index)) return findSpatial(views, drawn, index, point, wanted, scale);
     const tape = &views.tape[index];
@@ -339,10 +516,16 @@ noinline fn findHidden(comptime is_flat: bool, views: *const Views, drawn: *cons
     return findIn(is_flat, true, true, true, views, drawn, index, point, wanted, scale);
 }
 
-/// `findIn` for view `child` in its slot of the view that `hiding` is of.
-/// In a slot that hides, only what shows again takes the pointer.
-fn findMounted(comptime is_flat: bool, hiding: *const Hiding, views: *const Views, drawn: *const scene.Scene, child: u32, inside: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
-    if (hiding.contains(views.slot[child])) return findHidden(is_flat, views, drawn, child, inside, wanted, scale);
+/// `findIn` for view `child` in its slot of view `index`, which `hiding` is
+/// of. In a slot that hides, only what shows again takes the pointer, and in
+/// one that the pointer passes over, only what is `auto` again.
+fn findMounted(comptime is_flat: bool, hiding: *const Hiding, views: *const Views, drawn: *const scene.Scene, index: u32, child: u32, inside: Point, scale: f32) ?Hit {
+    const slot = views.slot[child];
+    const wanted = hiding.into(slot);
+    if (hiding.passes or hiding.contains(slot)) {
+        const found = findHidden(is_flat, views, drawn, child, inside, wanted, scale) orelse return null;
+        return hiding.takerOf(views, index, slot, found);
+    }
     return findIn(is_flat, false, false, false, views, drawn, child, inside, wanted, scale);
 }
 
@@ -357,7 +540,7 @@ inline fn hasPlanes(views: *const Views, drawn: *const scene.Scene, index: u32) 
 /// paint, and a view mounted in a slot stands at the slot's place. Out of
 /// line, so that a view with no positioned element pays for none of it.
 /// With `is_flat`, as `findIn` says.
-noinline fn findStacked(comptime is_flat: bool, views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+noinline fn findStacked(comptime is_flat: bool, views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Wanted, scale: f32) ?Hit {
     // That order is declaration order for a tape that only its curves took
     // here, which `findIn` hits, cut by the curves.
     if (isRoundOnly(&views.tape[index])) return findIn(is_flat, false, false, true, views, drawn, index, point, wanted, scale);
@@ -380,7 +563,7 @@ fn isRoundOnly(tape: *const Tape) bool {
 /// hands as lift `lift`, by the order of its last paint, or with `lift` of
 /// `none`, among those that paint in its own segment. What the views in its
 /// slots hand it stands at the place that paint gave it, as a slot does.
-fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u32, point: Point, wanted: Wanted, scale: f32) ?Hit {
     const tape = &views.tape[index];
     const scratch = tape.positionScratch().?;
     const rank = scratch.rank.items;
@@ -390,16 +573,16 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
     const targets = tape.targets.items;
     // What a view hands paints in the view around it, which hits it there.
     const has_lifts = scratch.lifts.items.len != 0;
-    const hiding: Hiding = .of(views, drawn, index);
+    const hiding: Hiding = .of(views, drawn, index, wanted);
 
     var own: ?u32 = null;
     var best: u32 = 0;
     for (targets, 0..) |target, i| {
-        if (!target.flags.hasAny(wanted)) continue;
+        if (!target.flags.hasAny(hiding.flags)) continue;
         const place = rank[target.node];
         if (place == position.none or (own != null and place < best)) continue;
         if (has_lifts and scratch.liftOf(ends, target.node) != lift) continue;
-        if (hiding.contains(target.node)) continue;
+        if (hiding.leavesOut(target)) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
         if (isOn(true, tape, target.node, at, scale)) {
             own = @intCast(i);
@@ -425,7 +608,7 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
             .y = at.y - rects[slot].y - padding.top,
         };
         if (views.children[child].items.len == 0 and !contains(segments[views.segment[child]].bounds, inside)) continue;
-        if (findMounted(false, &hiding, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findMounted(false, &hiding, views, drawn, index, child, inside, scale)) |hit| {
             under = hit;
             best = place;
         }
@@ -433,24 +616,24 @@ fn findAmong(views: *const Views, drawn: *const scene.Scene, index: u32, lift: u
     for (scratch.proxy_rank.items, 0..) |place, p| {
         if (place == position.none or ((own != null or under != null) and place < best)) continue;
         if (has_lifts and (scratch.liftOf(ends, scratch.proxies.items[p].node) != lift or scratch.isHanded(@intCast(p)))) continue;
-        if (findProxy(views, drawn, index, @intCast(p), point, wanted, scale)) |hit| {
+        if (findProxy(&hiding, views, drawn, index, @intCast(p), point, scale)) |hit| {
             under = hit;
             best = place;
         }
     }
     if (under) |hit| return hit;
-    return if (own) |target| .{ .view = index, .target = target } else null;
+    const target = own orelse return null;
+    return hiding.takerOf(views, index, targets[target].node, .{ .view = index, .target = target });
 }
 
-/// The element on top at `point`, in the coordinates of view `index`, among
-/// what proxy `p` of its tape places: what the view in the proxy's slot
-/// hands it, which that view's segment hit as it is drawn there, moved by
-/// the scroll containers around the slot, or for a `fixed` element, by
-/// nothing along the axes where the window places it.
-fn findProxy(views: *const Views, drawn: *const scene.Scene, index: u32, p: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+/// The element on top at `point`, in the coordinates of view `index`, which
+/// `hiding` is of, among what proxy `p` of its tape places: what the view in
+/// the proxy's slot hands it, which that view's segment hit as it is drawn
+/// there, moved by the scroll containers around the slot, or for a `fixed`
+/// element, by nothing along the axes where the window places it.
+fn findProxy(hiding: *const Hiding, views: *const Views, drawn: *const scene.Scene, index: u32, p: u32, point: Point, scale: f32) ?Hit {
     const tape = &views.tape[index];
     const proxy = tape.positionScratch().?.proxies.items[p];
-    const child = tape.nodes.items(.payload)[proxy.node];
     if (proxy.is_fixed) {
         const nodes = tape.nodes.slice();
         const rect = nodes.items(.rect)[proxy.node];
@@ -459,11 +642,19 @@ fn findProxy(views: *const Views, drawn: *const scene.Scene, index: u32, p: u32,
             .x = if (proxy.is_static[0]) point.x - rect.x - padding.left - proxy.origin.x else point.x,
             .y = if (proxy.is_static[1]) point.y - rect.y - padding.top - proxy.origin.y else point.y,
         };
-        return findHand(views, drawn, child, proxy.hand, inside, wanted, scale);
+        return findHanded(hiding, views, drawn, index, proxy, inside, scale);
     }
     const at = position.reach(tape, proxy.node, point, scale) orelse return null;
     const in_slot = slotPoint(tape, proxy.node, at) orelse return null;
-    return findHand(views, drawn, child, proxy.hand, .{ .x = in_slot.x - proxy.origin.x, .y = in_slot.y - proxy.origin.y }, wanted, scale);
+    return findHanded(hiding, views, drawn, index, proxy, .{ .x = in_slot.x - proxy.origin.x, .y = in_slot.y - proxy.origin.y }, scale);
+}
+
+/// `findHand` for what the view in the slot of `proxy`, a proxy of view
+/// `index`, which `hiding` is of, hands it.
+fn findHanded(hiding: *const Hiding, views: *const Views, drawn: *const scene.Scene, index: u32, proxy: position.Proxy, point: Point, scale: f32) ?Hit {
+    const child = hiding.tape.nodes.items(.payload)[proxy.node];
+    const found = findHand(views, drawn, child, proxy.hand, point, hiding.into(proxy.node), scale) orelse return null;
+    return hiding.takerOf(views, index, proxy.node, found);
 }
 
 /// The element on top at `point` among what view `index` hands as lift
@@ -471,16 +662,16 @@ fn findProxy(views: *const Views, drawn: *const scene.Scene, index: u32, p: u32,
 /// an element of its own, with what is inside it, a proxy that it orders in
 /// a lift of its own, or a `fixed` element that it hands on as it was
 /// handed, whose segment keeps its coordinates.
-fn findHand(views: *const Views, drawn: *const scene.Scene, index: u32, hand: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+fn findHand(views: *const Views, drawn: *const scene.Scene, index: u32, hand: u32, point: Point, wanted: Wanted, scale: f32) ?Hit {
     if (views.dirty[index].layout) return null;
     const tape = &views.tape[index];
     const scratch = tape.positionScratch() orelse return null;
     if (hand >= scratch.lifts.items.len) return null;
     const lift = scratch.lifts.items[hand];
     if (lift.proxy == position.none) return findAmong(views, drawn, index, hand, point, wanted, scale);
-    if (!lift.is_fixed) return findProxy(views, drawn, index, lift.proxy, point, wanted, scale);
-    const proxy = scratch.proxies.items[lift.proxy];
-    return findHand(views, drawn, tape.nodes.items(.payload)[proxy.node], proxy.hand, point, wanted, scale);
+    const hiding: Hiding = .of(views, drawn, index, wanted);
+    if (!lift.is_fixed) return findProxy(&hiding, views, drawn, index, lift.proxy, point, scale);
+    return findHanded(&hiding, views, drawn, index, scratch.proxies.items[lift.proxy], point, scale);
 }
 
 /// Whether the last paint of `tape` followed its stacking contexts, as it
@@ -494,7 +685,7 @@ fn isStacked(tape: *const Tape) bool {
 /// no plane holds are hit as `findIn` hits them, and each of its 3D
 /// contexts stands where its root element does. Out of line, so that a view
 /// with no plane pays for none of it.
-noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Wanted, scale: f32) ?Hit {
     const tape = &views.tape[index];
     if (isStacked(tape)) return findStackedSpatial(views, drawn, index, point, wanted, scale);
     const spatial = &drawn.spatial.items[views.segment[index]];
@@ -503,7 +694,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
     const ends = nodes.items(.end);
     const targets = tape.targets.items;
     var reacher: Reacher = .{ .tape = tape, .point = point, .scale = scale };
-    const hiding: Hiding = .of(views, drawn, index);
+    const hiding: Hiding = .of(views, drawn, index, wanted);
 
     // The element on top that no plane holds.
     var best: ?Hit = null;
@@ -512,11 +703,11 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
     while (i != 0) {
         i -= 1;
         const node = targets[i].node;
-        if (!targets[i].flags.hasAny(wanted) or position.planeAround(declared, ends, node) != Tape.Transform.none) continue;
-        if (hiding.contains(node)) continue;
+        if (!targets[i].flags.hasAny(hiding.flags) or position.planeAround(declared, ends, node) != Tape.Transform.none) continue;
+        if (hiding.leavesOut(targets[i])) continue;
         const at = reacher.reach(true, node) orelse continue;
         if (isOn(true, tape, node, at, scale)) {
-            best = .{ .view = index, .target = @intCast(i) };
+            best = hiding.takerOf(views, index, node, .{ .view = index, .target = @intCast(i) });
             best_node = node;
             break;
         }
@@ -546,7 +737,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
         const slot = views.slot[child];
         if (slot < lowest_slot or position.planeAround(declared, ends, slot) != Tape.Transform.none) continue;
         const inside = slotPoint(tape, slot, reach(tape, slot, point, scale) orelse continue) orelse continue;
-        if (findMounted(false, &hiding, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findMounted(false, &hiding, views, drawn, index, child, inside, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
@@ -562,7 +753,7 @@ noinline fn findSpatial(views: *const Views, drawn: *const scene.Scene, index: u
 /// context, which stands at its root's place. A plane makes a stacking
 /// context, so what it draws takes up the places right after its root's,
 /// and nothing outside it comes between.
-fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32, point: Point, wanted: Wanted, scale: f32) ?Hit {
     const tape = &views.tape[index];
     const spatial = &drawn.spatial.items[views.segment[index]];
     const scratch = tape.positionScratch().?;
@@ -572,20 +763,20 @@ fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32
     const ends = nodes.items(.end);
     const has_lifts = scratch.lifts.items.len != 0;
     const none = Tape.Transform.none;
-    const hiding: Hiding = .of(views, drawn, index);
+    const hiding: Hiding = .of(views, drawn, index, wanted);
 
     var best: ?Hit = null;
     var best_place: u32 = 0;
     for (tape.targets.items, 0..) |target, i| {
-        if (!target.flags.hasAny(wanted)) continue;
+        if (!target.flags.hasAny(hiding.flags)) continue;
         const place = rank[target.node];
         if (place == position.none or (best != null and place < best_place)) continue;
         if (has_lifts and scratch.liftOf(ends, target.node) != position.none) continue;
         if (position.planeAround(declared, ends, target.node) != none) continue;
-        if (hiding.contains(target.node)) continue;
+        if (hiding.leavesOut(target)) continue;
         const at = position.reach(tape, target.node, point, scale) orelse continue;
         if (isOn(true, tape, target.node, at, scale)) {
-            best = .{ .view = index, .target = @intCast(i) };
+            best = hiding.takerOf(views, index, target.node, .{ .view = index, .target = @intCast(i) });
             best_place = place;
         }
     }
@@ -608,7 +799,7 @@ fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32
         if (has_lifts and scratch.liftOf(ends, slot) != position.none) continue;
         if (position.planeAround(declared, ends, slot) != none) continue;
         const inside = slotPoint(tape, slot, position.reach(tape, slot, point, scale) orelse continue) orelse continue;
-        if (findMounted(false, &hiding, views, drawn, child, inside, wanted, scale)) |found| {
+        if (findMounted(false, &hiding, views, drawn, index, child, inside, scale)) |found| {
             best = found;
             best_place = place;
         }
@@ -618,7 +809,7 @@ fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32
         if (has_lifts and (scratch.liftOf(ends, proxy.node) != position.none or scratch.isHanded(@intCast(p)))) continue;
         // A `fixed` element a view handed stands outside every plane.
         if (!proxy.is_fixed and position.planeAround(declared, ends, proxy.node) != none) continue;
-        if (findProxy(views, drawn, index, @intCast(p), point, wanted, scale)) |found| {
+        if (findProxy(&hiding, views, drawn, index, @intCast(p), point, scale)) |found| {
             best = found;
             best_place = place;
         }
@@ -633,7 +824,7 @@ fn findStackedSpatial(views: *const Views, drawn: *const scene.Scene, index: u32
 /// the first that holds an element there wins. A plane that draws nothing of
 /// its own has no piece, and its elements take the point where they are
 /// nearer the viewer than what a piece holds there.
-fn findInContext(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, context: u32, point: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+fn findInContext(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, context: u32, point: Point, wanted: Wanted, scale: f32) ?Hit {
     const which = spatial.contexts.items[context];
     const planes = spatial.planes.items;
     const device: Point = .{ .x = point.x * scale, .y = point.y * scale };
@@ -676,7 +867,7 @@ fn findInContext(views: *const Views, drawn: *const scene.Scene, index: u32, spa
 /// draws, at the point `device` of the screen, which is `local` in the
 /// plane: its own elements, those of the planes drawn flat into it, and the
 /// views mounted in it.
-fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, plane: u32, device: Point, local: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, plane: u32, device: Point, local: Point, wanted: Wanted, scale: f32) ?Hit {
     const tape = &views.tape[index];
     if (isStacked(tape)) return findInStackedPlane(views, drawn, index, spatial, plane, device, local, wanted, scale);
     const declared = tape.declaredTransforms();
@@ -684,7 +875,7 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
     const ends = nodes.items(.end);
     const element = nodeOfPlane(declared, plane) orelse return null;
     const targets = tape.targets.items;
-    const hiding: Hiding = .of(views, drawn, index);
+    const hiding: Hiding = .of(views, drawn, index, wanted);
     var own: ?u32 = null;
     var lowest_slot = element;
     var i = targets.len;
@@ -693,7 +884,7 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
         const node = targets[i].node;
         if (node >= ends[element]) continue;
         if (node < element) break;
-        if (!targets[i].flags.hasAny(wanted) or hiding.contains(node)) continue;
+        if (!targets[i].flags.hasAny(hiding.flags) or hiding.leavesOut(targets[i])) continue;
         const at = pointIn(spatial.planes.items, declared, ends, plane, node, device, local) orelse continue;
         const reached = reachWithin(tape, node, at.point, scale, at.element) orelse continue;
         if (isOn(true, tape, node, reached, scale)) {
@@ -708,13 +899,14 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
         if (slot < lowest_slot or slot >= ends[element]) continue;
         const at = pointIn(spatial.planes.items, declared, ends, plane, slot, device, local) orelse continue;
         const inside = slotPoint(tape, slot, reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
-        if (findMounted(true, &hiding, views, drawn, child, inside, wanted, scale)) |hit| {
+        if (findMounted(true, &hiding, views, drawn, index, child, inside, scale)) |hit| {
             under = hit;
             lowest_slot = slot;
         }
     }
     if (under) |hit| return hit;
-    return if (own) |target| .{ .view = index, .target = target } else null;
+    const target = own orelse return null;
+    return hiding.takerOf(views, index, targets[target].node, .{ .view = index, .target = target });
 }
 
 /// `findInPlane` for a view whose last paint followed its stacking
@@ -723,7 +915,7 @@ fn findInPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spati
 /// the clips and sticky offsets inside its plane that apply to it, and
 /// what the views in the plane's slots handed it stands at the place that
 /// paint gave it.
-fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, plane: u32, device: Point, local: Point, wanted: Tape.Target.Flags, scale: f32) ?Hit {
+fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, plane: u32, device: Point, local: Point, wanted: Wanted, scale: f32) ?Hit {
     const tape = &views.tape[index];
     const scratch = tape.positionScratch().?;
     const rank = scratch.rank.items;
@@ -732,20 +924,20 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const element = nodeOfPlane(declared, plane) orelse return null;
-    const hiding: Hiding = .of(views, drawn, index);
+    const hiding: Hiding = .of(views, drawn, index, wanted);
     var best: ?Hit = null;
     var best_place: u32 = 0;
     for (tape.targets.items, 0..) |target, i| {
         if (target.node < element) continue;
         if (target.node >= ends[element]) break;
-        if (!target.flags.hasAny(wanted)) continue;
+        if (!target.flags.hasAny(hiding.flags)) continue;
         const place = rank[target.node];
         if (place == position.none or (best != null and place < best_place)) continue;
-        if (hiding.contains(target.node)) continue;
+        if (hiding.leavesOut(target)) continue;
         const at = pointIn(planes, declared, ends, plane, target.node, device, local) orelse continue;
         const reached = position.reachWithin(tape, target.node, at.point, scale, at.element) orelse continue;
         if (isOn(true, tape, target.node, reached, scale)) {
-            best = .{ .view = index, .target = @intCast(i) };
+            best = hiding.takerOf(views, index, target.node, .{ .view = index, .target = @intCast(i) });
             best_place = place;
         }
     }
@@ -756,7 +948,7 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
         if (place == position.none or (best != null and place < best_place)) continue;
         const at = pointIn(planes, declared, ends, plane, slot, device, local) orelse continue;
         const inside = slotPoint(tape, slot, position.reachWithin(tape, slot, at.point, scale, at.element) orelse continue) orelse continue;
-        if (findMounted(true, &hiding, views, drawn, child, inside, wanted, scale)) |found| {
+        if (findMounted(true, &hiding, views, drawn, index, child, inside, scale)) |found| {
             best = found;
             best_place = place;
         }
@@ -767,8 +959,7 @@ fn findInStackedPlane(views: *const Views, drawn: *const scene.Scene, index: u32
         const at = pointIn(planes, declared, ends, plane, proxy.node, device, local) orelse continue;
         const reached = position.reachWithin(tape, proxy.node, at.point, scale, at.element) orelse continue;
         const in_slot = slotPoint(tape, proxy.node, reached) orelse continue;
-        const child = nodes.items(.payload)[proxy.node];
-        if (findHand(views, drawn, child, proxy.hand, .{ .x = in_slot.x - proxy.origin.x, .y = in_slot.y - proxy.origin.y }, wanted, scale)) |found| {
+        if (findHanded(&hiding, views, drawn, index, proxy, .{ .x = in_slot.x - proxy.origin.x, .y = in_slot.y - proxy.origin.y }, scale)) |found| {
             best = found;
             best_place = place;
         }
