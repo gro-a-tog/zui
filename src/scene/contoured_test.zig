@@ -6,6 +6,7 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
+const image = @import("../image.zig");
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
 
@@ -49,6 +50,21 @@ const Row = struct {
         const row = ui.open(.{ .id = .named("row"), .display = .table_row, .classes = &.{.fromName("box")} });
         defer ui.close(row);
         ui.close(ui.open(.{ .display = .table_cell, .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .classes = &.{.fromName("child")} }));
+    }
+};
+
+/// A picture of the class `picture`, 40 pixels square, in a box of the class
+/// `box`, 20 from the top left of the window.
+const Framed = struct {
+    pub const Props = struct { picture: *const ?image.Handle };
+
+    pub fn render(_: *Framed, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20) });
+        defer ui.close(root);
+        const box = ui.open(.{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .classes = &.{.fromName("box")} });
+        defer ui.close(box);
+        const picture = props.picture.* orelse return;
+        _ = ui.image(.{ .handle = picture }, .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .classes = &.{.fromName("picture")} }, .{});
     }
 };
 
@@ -294,6 +310,29 @@ test "a cell's border shape cuts what its row paints under it" {
     const table = ".root { display: table; padding: 20px } .box { display: table-row; background: blue } .child { display: table-cell; width: 40px; height: 40px;";
     try expectPixels(table ++ "}", &.{ .{ 2, 2, blue }, .{ 20, 20, blue } });
     try expectPixels(table ++ "border-shape: circle(15px) }", &.{ .{ 2, 2, white }, .{ 20, 20, blue } });
+    // Nothing cuts by a curve in a plane, and nothing after the row is cut.
+    const turned = ".table { transform: rotateY(180deg) } .box { background: blue } .child { border: 4px solid lime; border-shape: circle(15px) }";
+    try expectViewPixels(Row, turned, &.{ .{ -2, -2, white }, .{ 20, 20, blue }, .{ 60, 20, white } });
+}
+
+test "a border shape cuts a picture, its own and one in what it clips" {
+    for ([_][]const u8{
+        ".picture { border-shape: circle(15px) }",
+        ".box { overflow: clip; border-shape: circle(15px) }",
+    }) |sheet| {
+        var picture: ?image.Handle = null;
+        var window: Window = try .init(testing.allocator, testing.io, Framed, .{ .picture = &picture }, .{ .size = .{ .w = 80, .h = 80 }, .sheet = sheet });
+        defer window.deinit();
+        window.core.scene.background = white;
+        const texel = [4]u8{ 0, 0, 0xff, 0xff };
+        picture = try window.addImage(.{ .width = 1, .height = 1, .pixels = try testing.allocator.dupe(u8, &texel) });
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(blue, pixel(&window, 40, 40));
+        try testing.expectEqual(blue, pixel(&window, 40, 27));
+        try testing.expectEqual(white, pixel(&window, 28, 28));
+        try testing.expectEqual(white, pixel(&window, 40, 23));
+    }
 }
 
 test "a look recolors an element with a border shape, and the pointer finds only what the shape encloses" {
