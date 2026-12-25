@@ -4,6 +4,8 @@
 
 const zui = @import("zui");
 
+pub const files: []const zui.text.File = &.{.{ .name = "Inter-Whole-Subset.ttf", .bytes = @embedFile("Inter-Whole-Subset.ttf") }};
+
 fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
     return comptime list: {
         var atoms: [names.len]zui.Tape.Class = undefined;
