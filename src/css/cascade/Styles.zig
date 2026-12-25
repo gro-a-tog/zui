@@ -1915,7 +1915,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // the last sheet computed, and the last list holds what was declared
     // under it.
     const has_run = view.renders != renders;
-    if (!has_run) styles.restoreMotions(core);
+    if (!has_run) styles.restoreMotions(core) else if (extended and styles.rules.features.contains(.font_sizes)) font_sizes.forgetUnkept(styles, core, row);
     view.turn(has_run);
     view.motions.clearRetainingCapacity();
     view.followers.clearRetainingCapacity();

@@ -6,6 +6,7 @@ const Color = @import("../../geometry.zig").Color;
 const Tape = @import("../../Tape.zig");
 const style = @import("../../style.zig");
 const Ui = @import("../../Ui.zig");
+const Harness = @import("../../testing.zig").Harness;
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 const Style = @import("Style.zig");
@@ -348,4 +349,52 @@ test "a font size of a keyframe that is a CSS-wide keyword takes what the keywor
         defer dial.window.deinit();
         try dial.expect(case[1], 100, 2 * case[1]);
     }
+}
+
+/// A tab whose `:open` state a click turns on and off, with a box after it
+/// that only the open one has.
+const Tab = struct {
+    is_open: bool = false,
+
+    pub const Props = struct {};
+
+    pub fn render(tab: *Tab, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        if (tab.is_open) ui.close(ui.open(.{ .id = .named("mark") }));
+        const box = ui.open(.{ .id = .named("tab"), .classes = examples.classes(&.{"tab"}), .states = .init(.{ .open = tab.is_open }), .clickable = true });
+        if (ui.wasClicked(box)) tab.is_open = !tab.is_open;
+        ui.close(box);
+    }
+};
+
+test "a rule that gives an element a font size and its first transition of one starts it from the size the element showed (css-transitions-1 §starting)" {
+    // A state that no body reads, and a click whose body moves the element to
+    // another place among the elements.
+    for ([_][]const u8{
+        ".tab { font-size: 10px; width: 10em; height: 10px } .tab:hover { font-size: 20px; transition: font-size 1s linear }",
+        ".tab { font-size: 10px; width: 10em; height: 10px } .tab:open { font-size: 20px; transition: font-size 1s linear }",
+    }, 0..) |sheet, i| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Tab, .{}, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        if (i == 0) try driver.hover(.{ .id = .named("tab") }) else try driver.click(.{ .id = .named("tab") });
+        try harness.advance(.zero);
+        for ([_]f32{ 125, 150, 175, 200 }) |width| {
+            try harness.advance(.fromMilliseconds(250));
+            try testing.expectApproxEqAbs(width, (try driver.find(.{ .id = .named("tab") })).rect.w, 0.01);
+        }
+    }
+}
+
+test "an element that shows for the first time starts no transition of its font size (css-transitions-1 §starting)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Tab, .{}, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\* { font-size: 10px } #mark { font-size: 20px; width: 10em; height: 10px; transition: font-size 1s linear }
+        \\.tab { width: 100px; height: 10px }
+    });
+    try driver.click(.{ .id = .named("tab") });
+    try harness.advance(.zero);
+    try testing.expectEqual(200, (try driver.find(.{ .id = .named("mark") })).rect.w);
 }
