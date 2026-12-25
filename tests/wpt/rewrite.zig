@@ -121,7 +121,7 @@ fn writeRootSize(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Decla
 const medium = 16;
 
 /// Writes out CSS's initial value of `display`, `font-family` and
-/// `font-size` where `declaration` asks for it.
+/// `font-size` where `declaration` asks for it, by a shorthand too.
 fn writeInitial(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Declaration, edits: *std.ArrayList(Edit)) Allocator.Error!void {
     if (declaration.value.len() != 1) return;
     const value = sheet.tokens[declaration.value.start];
@@ -135,6 +135,9 @@ fn writeInitial(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Declar
         try edits.append(arena, .{ .start = value.loc.start, .end = value.loc.end, .text = "serif" });
     } else if (std.ascii.eqlIgnoreCase(name, "font-size") and is_initial) {
         try edits.append(arena, .{ .start = value.loc.start, .end = value.loc.end, .text = "medium" });
+    } else if (std.ascii.eqlIgnoreCase(name, "font") and is_initial) {
+        const rest = if (declaration.important) " !important; font-family: serif !important; font-size: medium" else "; font-family: serif; font-size: medium";
+        try edits.append(arena, .{ .start = value.loc.end, .end = value.loc.end, .text = rest });
     } else if (std.ascii.eqlIgnoreCase(name, "all")) {
         // `unset` leaves the font as it inherits.
         const rest = if (declaration.important)
@@ -160,6 +163,9 @@ test "initial is CSS's initial value and not zui's" {
     try expectRewritten("p { display: inline; color: initial }", "p { display: initial; color: initial }", false);
     try expectRewritten("p { all: initial; display: inline; font-family: serif; font-size: medium; width: 1px }", "p { all: initial; width: 1px }", false);
     try expectRewritten("p { all: unset !important; display: inline !important }", "p { all: unset !important }", false);
+    try expectRewritten("p { font: initial; font-family: serif; font-size: medium; width: 1px }", "p { font: initial; width: 1px }", false);
+    try expectRewritten("p { font: initial !important; font-family: serif !important; font-size: medium !important }", "p { font: initial !important }", false);
+    try expectRewritten("p { font: unset }", "p { font: unset }", false);
 }
 
 test "the root's font size is relative to CSS's initial value and not zui's" {

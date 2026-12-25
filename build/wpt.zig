@@ -1,7 +1,8 @@
-//! The build steps of the CSS reference tests of web-platform-tests: zui's
-//! picture of each test beside its picture of the test's reference.
+//! The build steps of the CSS tests of web-platform-tests: of a reference
+//! test, zui's picture beside its picture of the test's reference, and of a
+//! test of positions, where zui puts each element beside where the page says.
 //! `zig build wpt` fetches the tests at the commit `tests/wpt/fetch.sh`
-//! pins, runs every reference test under `css/`, writes the results to
+//! pins, runs every such test under `css/`, writes the results to
 //! `zig-out/wpt/`, and fails naming each test that `tests/wpt/passes.txt`
 //! records and that no longer passes, and each test that crashes zui.
 //! `-Dwpt-quick` runs only the recorded tests and those of
@@ -38,7 +39,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
     const quick = b.option(bool, "wpt-quick", "Make zig build wpt run only the tests tests/wpt/passes.txt records and those tests/wpt/crashes.txt lists") orelse false;
     const gains = b.option(bool, "wpt-gains", "Make zig build wpt add each test that newly passes to tests/wpt/passes.txt and take it out of tests/wpt/waiting.txt") orelse false;
     const jobs = b.option(u32, "wpt-jobs", "How many tests zig build wpt runs at once, by default one for each processor");
-    const step = b.step("wpt", "Run the CSS reference tests of web-platform-tests and fail on a test tests/wpt/passes.txt records that no longer passes or a test that crashes zui");
+    const step = b.step("wpt", "Run the CSS tests of web-platform-tests that compare pictures or positions, and fail on a test tests/wpt/passes.txt records that no longer passes or a test that crashes zui");
     const draw_step = b.step("wpt-draw", "Draw one page of web-platform-tests as the wpt step does: zig build wpt-draw -- <page> <out.png> [<root of the page>]");
 
     // The build fetches the XML reader only when one of the two steps runs.

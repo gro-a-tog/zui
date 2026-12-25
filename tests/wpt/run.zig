@@ -1,6 +1,8 @@
-//! Runs one reference test: zui draws the test and its references at 800
-//! by 600, as wptrunner does, and walks the pairs to compare as wptrunner's
-//! `RefTestImplementation` does, under the difference the left page allows.
+//! Runs one test. For a reference test zui draws the test and its references
+//! at 800 by 600, as wptrunner does, and walks the pairs to compare as
+//! wptrunner's `RefTestImplementation` does, under the difference the left
+//! page allows. For a test of positions it lays the page out and compares
+//! where the elements stand.
 //! `Renderer` keeps the fonts, the user agent sheet and the last pictures
 //! across the tests of one worker, since many tests share a reference.
 
@@ -13,6 +15,7 @@ const Document = @import("Document.zig");
 const Page = @import("Page.zig");
 const declare = @import("declare.zig");
 const namespaces = @import("namespaces.zig");
+const positions = @import("positions.zig");
 const fuzzy = @import("fuzzy.zig");
 
 /// The size of wptrunner's window for a reference test.
@@ -33,6 +36,7 @@ const max_passes = 4;
 pub const Outcome = union(enum) {
     pass,
     fail: Failure,
+    misplaced: Misplaced,
     not_run: Page.Blocker,
 
     pub fn deinit(outcome: Outcome, gpa: Allocator) void {
@@ -42,6 +46,7 @@ pub const Outcome = union(enum) {
                 gpa.free(failure.left);
                 gpa.free(failure.right);
             },
+            .misplaced => |misplaced| gpa.free(misplaced.differences),
             .not_run => |blocker| gpa.free(blocker.detail),
         }
     }
@@ -57,6 +62,20 @@ pub const Failure = struct {
     right: []const u8,
     relation: Page.Relation,
     difference: fuzzy.Difference,
+};
+
+/// What a test of positions found out of place.
+pub const Misplaced = struct {
+    /// How many of its numbers did not hold, and how many were compared.
+    failed: usize,
+    count: usize,
+    /// Each that did not hold, in words, one a line.
+    differences: []const u8,
+
+    /// The first of `differences`.
+    pub fn first(misplaced: Misplaced) []const u8 {
+        return misplaced.differences[0..std.mem.findScalar(u8, misplaced.differences, '\n').?];
+    }
 };
 
 /// Reads the page at `path` of `root` into a document, by its kind, or
@@ -125,6 +144,7 @@ pub fn Renderer(comptime Backend: type) type {
             const gpa = renderer.gpa;
             const page = &(test_page orelse return notRun(gpa, .resource, path));
             if (page.blocker) |blocker| return notRun(gpa, blocker.reason, blocker.detail);
+            if (page.selectors) |selectors| return renderer.comparePositions(page, selectors, report);
             if (page.references.len == 0) return notRun(gpa, .malformed, "no reference");
             if (report) |r| try r.take(page);
 
@@ -180,6 +200,22 @@ pub fn Renderer(comptime Backend: type) type {
                 .relation = failure.relation,
                 .difference = failure.difference,
             } };
+        }
+
+        /// Runs `page`, a test of positions that picks its elements by
+        /// `selectors`. It passes when every number it holds was compared and
+        /// holds.
+        fn comparePositions(renderer: *Self, page: *const Page, selectors: []const []const u8, report: ?*Report) !Outcome {
+            const gpa = renderer.gpa;
+            if (report) |r| try r.take(page);
+            var shown: Shown = undefined;
+            try shown.init(renderer, page, report);
+            defer shown.deinit();
+            if (report) |r| try r.takeSkipped(&shown.window.core, shown.sheet_start);
+            const compared = try positions.compare(shown.arena.allocator(), &shown.plan, &shown.window.core, size, selectors);
+            if (compared.failed != 0) return .{ .misplaced = .{ .failed = compared.failed, .count = compared.count, .differences = try gpa.dupe(u8, compared.differences.items) } };
+            if (compared.gap) |gap| return notRun(gpa, .unmeasured, gap);
+            return if (compared.count == 0) notRun(gpa, .unmeasured, "no number") else .pass;
         }
 
         fn pairKey(arena: Allocator, a: []const u8, b: []const u8, relation: Page.Relation) Allocator.Error![]const u8 {
@@ -264,40 +300,69 @@ pub fn Renderer(comptime Backend: type) type {
             return drawn;
         }
 
+        /// A page in a window of its own, declared until the plan of its
+        /// elements holds.
+        const Shown = struct {
+            arena: std.heap.ArenaAllocator,
+            plan: declare.Plan,
+            context: void,
+            window: Window,
+            /// Whether the page was declared more than once.
+            is_redrawn: bool,
+            /// Where the page's own sheet starts in the window's.
+            sheet_start: usize,
+
+            /// Shows `page`, at a place that stays, since the window points
+            /// into it.
+            fn init(shown: *Shown, renderer: *Self, page: *const Page, report: ?*Report) !void {
+                shown.arena = .init(renderer.gpa);
+                errdefer shown.arena.deinit();
+                const arena = shown.arena.allocator();
+                shown.plan = try .init(arena, page);
+                shown.context = {};
+                shown.window = try .initShared(renderer.gpa, renderer.io, &shown.context, declare.Root, .{ .plan = &shown.plan }, .{
+                    .size = size,
+                    .background = .rgb(0xffffff),
+                }, renderer.text_options);
+                const window = &shown.window;
+                errdefer window.deinit();
+                window.core.scene.images.dir = renderer.root;
+                try renderer.giveFont(window, "fonts/Ahem.ttf");
+                for (page.fonts) |path| try renderer.giveFont(window, path);
+
+                // zui reads the page's sheets as they are: an error drops what
+                // CSS drops for it, and the diagnostics say what.
+                const own_sheet = if (page.has_namespaces) namespaces.html_ua_sheet else ua_sheet;
+                shown.sheet_start = own_sheet.len + 1;
+                const sheet = try std.mem.concat(arena, u8, &.{ own_sheet, "\n", page.sheet });
+                var diagnostics: zui.css.Diagnostics = .{};
+                try window.setSheet(sheet, &diagnostics);
+                if (report) |r| try r.takeErrors(diagnostics, shown.sheet_start);
+                try window.frame();
+                shown.is_redrawn = false;
+                for (1..max_passes) |_| {
+                    if (!try shown.plan.update(arena, &window.core)) break;
+                    shown.is_redrawn = true;
+                    window.invalidate();
+                    try window.frame();
+                }
+            }
+
+            fn deinit(shown: *Shown) void {
+                shown.window.deinit();
+                shown.arena.deinit();
+            }
+        };
+
         /// Draws `page`, and returns its pixels, which the caller owns.
         pub fn drawPage(renderer: *Self, page: *const Page, report: ?*Report) !Picture {
             const gpa = renderer.gpa;
-            var arena_state: std.heap.ArenaAllocator = .init(gpa);
-            defer arena_state.deinit();
-            const arena = arena_state.allocator();
-            var plan: declare.Plan = try .init(arena, page);
-
-            var none: void = {};
-            var window: Window = try .initShared(gpa, renderer.io, &none, declare.Root, .{ .plan = &plan }, .{
-                .size = size,
-                .background = .rgb(0xffffff),
-            }, renderer.text_options);
-            defer window.deinit();
-            window.core.scene.images.dir = renderer.root;
-            try renderer.giveFont(&window, "fonts/Ahem.ttf");
-            for (page.fonts) |path| try renderer.giveFont(&window, path);
-
-            // zui reads the page's sheets as they are: an error drops what
-            // CSS drops for it, and the diagnostics say what.
-            const own_sheet = if (page.has_namespaces) namespaces.html_ua_sheet else ua_sheet;
-            const sheet = try std.mem.concat(arena, u8, &.{ own_sheet, "\n", page.sheet });
-            var diagnostics: zui.css.Diagnostics = .{};
-            try window.setSheet(sheet, &diagnostics);
-            if (report) |r| try r.takeErrors(diagnostics, own_sheet.len + 1);
-            try window.frame();
-            var is_redrawn = false;
-            for (1..max_passes) |_| {
-                if (!try plan.update(arena, &window.core)) break;
-                is_redrawn = true;
-                window.invalidate();
-                try window.frame();
-            }
-            if (try canvasOf(arena, &plan, &window.core)) |canvas| {
+            var shown: Shown = undefined;
+            try shown.init(renderer, page, report);
+            defer shown.deinit();
+            const window = &shown.window;
+            var is_redrawn = shown.is_redrawn;
+            if (try canvasOf(shown.arena.allocator(), &shown.plan, &window.core)) |canvas| {
                 if (!std.meta.eql(canvas, window.core.scene.background)) {
                     // A resize to the same size makes the next frame draw
                     // every pixel, where it would draw only what changed.
@@ -315,7 +380,7 @@ pub fn Renderer(comptime Backend: type) type {
                 window.core.is_stale = true;
                 try window.frame();
             }
-            if (report) |r| try r.takeSkipped(&window.core, own_sheet.len + 1);
+            if (report) |r| try r.takeSkipped(&window.core, shown.sheet_start);
             return .{
                 .width = window.renderer.size[0],
                 .height = window.renderer.size[1],

@@ -32,12 +32,6 @@ pub fn declare(ui: *zui.Ui) void {
     }
     gray(ui);
     {
-        const capped = ui.open(.{ .display = .block, .max_height = .{ .fixed = 5 }, .background = .rgb(0xfde68a) });
-        defer ui.close(capped);
-        child(ui, 30, 0x713f12);
-    }
-    gray(ui);
-    {
         const sized = ui.open(.{ .display = .block, .height = .{ .fixed = 40 }, .margin = margins(0, 6), .background = .rgb(0x86efac) });
         defer ui.close(sized);
         child(ui, 50, 0x14532d);

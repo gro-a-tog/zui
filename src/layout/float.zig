@@ -207,6 +207,9 @@ pub const Scratch = struct {
     /// Where the left border edge of each float stood as the pass across
     /// placed what is inside it, by its element.
     starts: std.ArrayList(f32) = .empty,
+    /// For each block container, the content box in which the pass across
+    /// placed its children.
+    boxes: std.ArrayList(ContentBox) = .empty,
     /// For each element, how much further down a float goes than the flow
     /// puts it, where the columns around take it over a break. Empty where
     /// none does.
@@ -230,6 +233,15 @@ pub const Scratch = struct {
     /// in `text_areas`, so that paint cuts each again as layout did.
     texts: std.ArrayList(Text) = .empty,
     text_areas: std.ArrayList(Area) = .empty,
+
+    /// The content box of a block container across, before the edges of the
+    /// container moved to device pixels: how far it starts from the device
+    /// pixel of the container's left edge, and its width, which the percents
+    /// inside are of.
+    pub const ContentBox = struct {
+        start: f32,
+        width: f32,
+    };
 
     /// A text that layout cut around floats: its element, and its floats as
     /// a stretch of `text_areas`.
@@ -278,6 +290,7 @@ pub const Scratch = struct {
         scratch.offsets.deinit(gpa);
         scratch.widths.deinit(gpa);
         scratch.starts.deinit(gpa);
+        scratch.boxes.deinit(gpa);
         scratch.drops.deinit(gpa);
         scratch.asked.deinit(gpa);
         scratch.texts.deinit(gpa);
@@ -332,7 +345,7 @@ test "a float is no higher than any float before it (CSS 2.2 9.5.1 rule 5)" {
     try expectArea(.{ 70, 20, 30, 10 }, try testPlace(&areas, .{ .side = .right, .width = 30, .height = 10, .top = 0 }, 0, 100));
 }
 
-test "a float wider than its containing block stays at its side where no float stands beside it (CSS 2.2 9.5.1 rule 7)" {
+test "a float wider than its containing block stays at its side where no float stands beside it (CSS 2.2 §9.5.1)" {
     var areas: std.ArrayList(Area) = .empty;
     defer areas.deinit(testing.allocator);
     _ = try testPlace(&areas, .{ .side = .left, .width = 30, .height = 10, .top = 0 }, 0, 100);
@@ -824,6 +837,31 @@ test "the margin of an empty block that clears collapses with no bottom margin o
     try testing.expectEqual(80, rects[5].y);
 }
 
+/// A block cut to 15 high around a float and a child 20 high over a margin
+/// of 50, a block after it, and the same with a maximum that cuts nothing.
+fn declareCut(ui: *Ui) void {
+    for ([_]f32{ 15, 40 }) |most| {
+        {
+            const around = ui.open(.{ .display = .block, .max_height = .{ .fixed = most } });
+            defer ui.close(around);
+            ui.close(ui.open(box(20, 5, .{ .float = .left })));
+            ui.close(ui.open(box(100, 20, .{ .display = .block, .margin = vertical(0, 50) })));
+        }
+        ui.close(ui.open(box(100, 10, .{ .display = .block })));
+    }
+}
+
+test "a maximum that cuts a block beside a float keeps its last child's margin inside (CSS 2.2 8.3.1, 10.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareCut), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(15, rects[1].h);
+    try testing.expectEqual(15, rects[4].y);
+    try testing.expectEqual(20, rects[5].h);
+    try testing.expectEqual(25 + 20 + 50, rects[8].y);
+}
+
 fn declareContained(ui: *Ui) void {
     {
         const own = ui.open(.{ .display = .flow_root, .padding = .all(5) });
@@ -1068,6 +1106,32 @@ test "a box that shrinks to fit makes room for a new formatting context beside t
     try window.frame();
     // The box has 25 before it, of which the float takes 20, and 10 after.
     try testing.expectEqual(65, rectsOf(&window)[1].w);
+}
+
+/// Floats of shares that fill a block whose edges are between device pixels,
+/// and a box that starts a block formatting context beside such a float.
+fn declareShares(ui: *Ui) void {
+    inline for (.{ .{ 333.35, 2 }, .{ 200.07, 4 } }) |row| {
+        const width, const count = row;
+        const around = ui.open(.{ .display = .flow_root, .width = .{ .fixed = width }, .margin = .{ .left = .{ .fixed = 0.3 } } });
+        defer ui.close(around);
+        for (0..count) |_| ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .percent = 1.0 / @as(f32, count) }, .height = .{ .fixed = 10 } }));
+    }
+    const around = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 333.35 } });
+    defer ui.close(around);
+    ui.close(ui.open(.{ .display = .block, .float = .left, .width = .{ .percent = 0.5 }, .height = .{ .fixed = 10 } }));
+    ui.close(ui.open(.{ .display = .flow_root, .width = .{ .percent = 0.5 }, .height = .{ .fixed = 10 } }));
+}
+
+test "the shares of a width that fill their containing block stand beside each other, wherever its edges are on the device pixels (CSS 2.2 §9.5.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareShares), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    for ([_]usize{ 1, 4, 9 }, [_]usize{ 2, 4, 2 }) |around, count| {
+        for (rects[around + 1 ..][0..count]) |rect| try testing.expectEqual(rects[around].y, rect.y);
+        try testing.expectEqual(10, rects[around].h);
+    }
 }
 
 /// A float in a block narrower than its context, beside a float outside it.

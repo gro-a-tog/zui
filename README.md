@@ -45,11 +45,10 @@ the first frames.
 
 ## Requirements
 
-- zui follows Zig master. This version is tested with 0.18.0-dev.1936
-  ([x86_64 Linux](https://ziglang.org/builds/zig-x86_64-linux-0.18.0-dev.1936+475c4cee8.tar.xz)),
-  the newest build on ziglang.org on 2026-12-22. Builds from
-  0.18.0-dev.1977 on renamed `std.lang.assert`, so this version does
-  not build with them yet.
+- zui follows Zig master. This version is tested with 0.18.0-dev.2015
+  ([x86_64 Linux](https://ziglang.org/builds/zig-x86_64-linux-0.18.0-dev.2015+515fccac4.tar.xz)),
+  the newest build on ziglang.org on 2026-12-24, and needs that build or a
+  newer one.
 - The development files of Wayland, wayland-protocols, xkbcommon, the
   Vulkan loader, Fontconfig, FreeType and HarfBuzz, and `pkg-config`.
 - With `-Dvideo`, libpipewire-0.3 from PipeWire 1.4 or newer. FFmpeg is
@@ -173,7 +172,7 @@ notes app, a video player and menus. `zig build example-<name>` builds one.
 | `zig build programs` | Compiles every program that a step installs, without writing binaries. |
 | `zig build test-vulkan`, `test-wayland`, `test-text-stack` | Run the tests that need a GPU, a Wayland display or the system libraries. `zig build --help` lists the rest. |
 | `zig build reftest` | Compares zui's rendering of each page in `tests/reftest/` with WebKitGTK's. |
-| `zig build wpt` | Runs the CSS reference tests of web-platform-tests and fails on a crash or on a test that passed before. |
+| `zig build wpt` | Runs the CSS tests of web-platform-tests that compare pictures or positions, and fails on a crash or on a test that passed before. |
 | `zig build bench` | Builds the benchmark program `zui-bench` in release mode. |
 | `zig build bench-check` | Fails when a benchmark scene costs over 0.1% more instructions per frame than `bench/baseline.zon`. |
 

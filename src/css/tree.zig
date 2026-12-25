@@ -25,7 +25,8 @@ pub const Element = struct {
 /// children stand in its place to selectors. The runner of
 /// web-platform-tests is built with it, and declares such a box around the
 /// inline content between two blocks, where a browser has an anonymous
-/// block (CSS 2.2 §9.2.1.1). No program pays for it.
+/// block (CSS 2.2 §9.2.1.1), and around a page's root that does not fill the
+/// window. No program pays for it.
 pub const has_anonymous = options.anonymous_boxes or builtin.is_test;
 
 pub const anonymous: Tape.Tag = .named("zui-anonymous");
@@ -36,10 +37,11 @@ pub inline fn isAnonymous(tape: *const Tape, node: u32) bool {
 }
 
 /// The element around the one at `node` of `tape` to selectors, or `node`
-/// for the first of the tape.
+/// for one that no element of the tape is around.
 pub inline fn parentNode(tape: *const Tape, parents: []const u32, node: u32) u32 {
     var up = parents[node];
     if (has_anonymous) while (isAnonymous(tape, up)) {
+        if (parents[up] == up) return node;
         up = parents[up];
     };
     return up;
