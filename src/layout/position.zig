@@ -1748,7 +1748,7 @@ fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: s
     const cb = containingBlock(against, scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
     const own = nodes.items(.layout)[n];
-    const offsets = insetsIn(tape, &rareLayoutOf(tape, n), .{ .w = cb.w, .h = cb.h });
+    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
     const left = resolveLength(record.inset.left, offsets.left, cb.w);
     const right = resolveLength(record.inset.right, offsets.right, cb.w);
     const top = resolveLength(record.inset.top, offsets.top, cb.h);
@@ -2028,10 +2028,12 @@ fn moveRelative(scratch: *Scratch, tape: *Tape, begin: u32, end: u32, space: lay
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
     const records = scratch.records.items;
-    for (records[std.sort.lowerBound(Tape.Position, records, begin, orderRecord)..]) |*record| {
+    var next = std.sort.lowerBound(Tape.Position, records, begin, orderRecord);
+    while (findRelativePos(records, next, end)) |i| {
+        next = i + 1;
+        const record = &records[i];
         const n = record.node;
-        if (n >= end) break;
-        if (record.position != .relative or scratch.isHidden(ends, n)) continue;
+        if (scratch.isHidden(ends, n)) continue;
         const shift = relativeShift(scratch, tape, record, space);
         if (shift.x == 0 and shift.y == 0) continue;
         if (isInlineBox(tape, n)) try scratch.shifts.append(scratch.gpa, .{ .node = n, .by = shift });
@@ -2040,6 +2042,16 @@ fn moveRelative(scratch: *Scratch, tape: *Tape, begin: u32, end: u32, space: lay
             rect.y += shift.y;
         }
     }
+}
+
+/// The index of the first `relative` record from `start_index` on whose
+/// element is before `end`. Returns null when there is none.
+fn findRelativePos(records: []const Tape.Position, start_index: usize, end: u32) ?usize {
+    for (records[start_index..], start_index..) |*record, i| {
+        if (record.node >= end) return null;
+        if (record.position == .relative) return i;
+    }
+    return null;
 }
 
 /// Whether the lines of a paragraph of `tape` hold element `n`.
