@@ -10,13 +10,15 @@ const Rect = geometry.Rect;
 const scene = @import("../scene.zig");
 const Atlas = @import("../text/Atlas.zig");
 const Tape = @import("../Tape.zig");
+const style = @import("../style.zig");
 const fit = @import("fit.zig");
 const Store = @import("Store.zig");
 
 /// Appends the records of `entry`, the picture that element `n` of `tape`
 /// draws, to `segment`, and returns a rectangle that holds them, or null when
 /// nothing shows or the atlas has no room. Its texels go to `target.uploads`
-/// the first time a frame draws it.
+/// the first time a frame draws it. `view_box` is the part of the picture that
+/// shows, or null for all of it.
 pub fn paint(
     target: *scene.Scene,
     gpa: Allocator,
@@ -25,6 +27,7 @@ pub fn paint(
     tape: *Tape,
     segment: *scene.Segment,
     n: usize,
+    view_box: ?*const style.ClipPath,
 ) Allocator.Error!?Rect {
     const store = &target.images;
     const picture = store.at(entry.picture);
@@ -42,8 +45,11 @@ pub fn paint(
         .h = @max(rect.h - insets.top - insets.bottom, 0),
     };
     const size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
-    const placed = fit.place(entry.fit, entry.position, size, content);
-    const shown = scene.intersect(placed, content);
+    const placed, const cut = if (view_box) |shape| viewed: {
+        const viewed = fit.placeView(entry.fit, entry.position, size, shape.viewOf(size), content);
+        break :viewed .{ viewed.whole, scene.intersect(viewed.view, content) };
+    } else .{ fit.place(entry.fit, entry.position, size, content), content };
+    const shown = scene.intersect(placed, cut);
     if (!(shown.w > 0 and shown.h > 0)) return null;
     const level = try store.uploadFor(gpa, atlas, entry.picture, placed.w * target.scale, placed.h * target.scale, target, &segment.records) orelse return null;
 
@@ -52,9 +58,9 @@ pub fn paint(
     try scene.ensureUnusedRecords(&segment.records, gpa, columns * rows + (nodes.len - n) + tape.decors.items.len);
     const scale: geometry.Size = .{ .w = placed.w / @as(f32, @floatFromInt(level.width)), .h = placed.h / @as(f32, @floatFromInt(level.height)) };
     for (0..rows) |row| {
-        const down = span(placed.y, placed.h, scale.h, row, level.height, content.y, content.h) orelse continue;
+        const down = span(placed.y, placed.h, scale.h, row, level.height, cut.y, cut.h) orelse continue;
         for (0..columns) |column| {
-            const across = span(placed.x, placed.w, scale.w, column, level.width, content.x, content.w) orelse continue;
+            const across = span(placed.x, placed.w, scale.w, column, level.width, cut.x, cut.w) orelse continue;
             const cell = level.tiles[row * columns + column];
             const record: scene.Record = .image(
                 .{ .x = across.start, .y = down.start, .w = across.length, .h = down.length },

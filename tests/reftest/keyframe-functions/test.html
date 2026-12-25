@@ -1,0 +1,66 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+}
+</style>
+<style id="sheet">
+/* Transforms that move function by function (css-transforms-2
+   §interpolation-of-transforms), each held on its way. The first six run
+   paused keyframes. The orbit is a quarter of the way round its center and
+   keeps upright. The card is turned over a quarter of its way beside the
+   middle, so it is narrower. The third box is skewed half way. The fourth
+   is half way to a matrix, so it turns 45 degrees. The fifth sits centered
+   by a transform of its own, which its keyframes leave out at the end. The
+   sixth turns in a list that is shorter at the end. A click starts the
+   transitions of the last row, and both sides hold them 600 milliseconds
+   after it: an orbit, a card that turns over once and a quarter, a turn
+   past 180 degrees and a skew. */
+@keyframes orbit { from { transform: rotate(0deg) translateX(24px) rotate(0deg); } to { transform: rotate(360deg) translateX(24px) rotate(-360deg); } }
+@keyframes flip { from { transform: translateX(10px) rotateY(0deg) translateX(8px); } to { transform: translateX(10px) rotateY(180deg) translateX(8px); } }
+@keyframes lean { from { transform: skew(0deg, 0deg); } to { transform: skew(40deg, 20deg); } }
+@keyframes place { from { transform: matrix(1, 0, 0, 1, 0, 0); } to { transform: matrix(0, 1, -1, 0, 20, 0); } }
+@keyframes pop { from { transform: translate(-50%, -50%) scale(0.5); } }
+@keyframes shorter { from { transform: translateY(20px) rotate(270deg); } to { transform: translateY(-20px); } }
+.page { width: 400px; height: 300px; padding: 20px; gap: 10px; }
+.row { flex-direction: row; gap: 10px; }
+.cell { position: relative; width: 80px; height: 80px; align-items: center; justify-content: center; background-color: #e5e7eb; }
+.box { width: 32px; height: 20px; background-color: #2563eb; animation: 2s linear -500ms paused; }
+.orbit { animation-name: orbit; animation-delay: -250ms; }
+.flip { animation-name: flip; }
+.lean { animation-name: lean; animation-delay: -1s; }
+.place { animation-name: place; animation-delay: -1s; }
+.pop { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); animation-name: pop; animation-delay: -1s; }
+.shorter { animation-name: shorter; }
+.turn { background-color: #dc2626; animation: none; transition: transform 1s linear; }
+.t1 { transform: rotate(0deg) translateX(24px) rotate(0deg); }
+.t2 { transform: translateX(10px) rotateY(0deg) translateX(8px); }
+.t3 { transform: rotate(0deg); }
+.t4 { transform: skewX(0deg) scale(1); }
+.page.on .t1 { transform: rotate(360deg) translateX(24px) rotate(-360deg); }
+.page.on .t2 { transform: translateX(10px) rotateY(450deg) translateX(8px); }
+.page.on .t3 { transform: rotate(270deg) translateX(10px); }
+.page.on .t4 { transform: skewX(40deg) scale(1.5); }
+</style>
+<meta name="input" content="click 390 290; wait 600">
+<div class="page" onclick="this.classList.toggle('on')">
+  <div class="row">
+    <div class="cell"><div class="box orbit"></div></div>
+    <div class="cell"><div class="box flip"></div></div>
+    <div class="cell"><div class="box lean"></div></div>
+    <div class="cell"><div class="box place"></div></div>
+  </div>
+  <div class="row">
+    <div class="cell"><div class="box pop"></div></div>
+    <div class="cell"><div class="box shorter"></div></div>
+  </div>
+  <div class="row">
+    <div class="cell"><div class="box turn t1"></div></div>
+    <div class="cell"><div class="box turn t2"></div></div>
+    <div class="cell"><div class="box turn t3"></div></div>
+    <div class="cell"><div class="box turn t4"></div></div>
+  </div>
+</div>

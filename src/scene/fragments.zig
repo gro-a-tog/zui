@@ -198,6 +198,12 @@ const Clippers = struct {
     }
 };
 
+/// Whether columns break element `n` of `tape`, or an element that cuts it.
+pub fn isBroken(tape: *const Tape, n: u32) bool {
+    const columns = tape.columnScratch() orelse return false;
+    return columns.cut.fragmentsOf(n).len != 0 or hasBrokenClip(tape, columns, n);
+}
+
 /// Whether an element that is broken cuts element `n`, or one that does so
 /// at another edge than its padding edge. `n` then shows in each column
 /// inside the fragment there alone (css-break-3 §5).
@@ -928,6 +934,25 @@ test "a transition turns every fragment of a broken box, and runs no body" {
     const planes = spatialOf(driver).planes.items;
     try testing.expectEqual(2, planes.len);
     for (planes) |plane| try testing.expectApproxEqAbs(@sqrt(0.5), plane.transform.r0.x, 0.01);
+}
+
+test "a fade shows on every fragment of a turned box that is broken, and gives each 3D context a new stamp" {
+    var is_turned = true;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Turned, .{ .is_turned = &is_turned, .transition = &Turned.linear }, .{ .size = .{ .w = 300, .h = 200 } });
+    const spatial = spatialOf(driver);
+    try testing.expectEqual(2, spatial.contexts.items.len);
+    const stamps = [_]u32{ spatial.contexts.items[0].stamp, spatial.contexts.items[1].stamp };
+    try driver.moveTo(.{ .x = 155, .y = 50 });
+    try harness.advance(.fromMilliseconds(500));
+    const records = driver.window.core.scene.segments.items[spatial.segment].records.items;
+    try testing.expectEqual(2, records.len);
+    try testing.expect(!std.meta.eql(at_rest, records[0].color));
+    try testing.expect(!std.meta.eql(pointed_at, records[0].color));
+    try testing.expectEqual(records[0].color, records[1].color);
+    for (spatial.contexts.items, stamps) |context, stamp| try testing.expect(context.stamp != stamp);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
 }
 
 /// A box of the class `cut` in two columns 100 wide and 60 high, with two

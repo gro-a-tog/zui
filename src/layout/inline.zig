@@ -159,6 +159,10 @@ pub const Look = struct {
     /// and `bidi-override` and `isolate-override` read every character in
     /// the paragraph's direction (css-writing-modes-4 §2.2).
     unicode_bidi: UnicodeBidi = .normal,
+    /// Whether the paragraph stands for the anonymous box around text among
+    /// blocks, so that a percent height inside it is of the element around it
+    /// (CSS 2.2 §9.2.1.1).
+    is_anonymous: bool = false,
 };
 
 /// What a typographic pseudo-element of css-pseudo-4 §2 puts over the text
@@ -5101,6 +5105,7 @@ fn orderAlignment(node: u32, record: Tape.InlineAlign) std.math.Order {
 
 const testing = std.testing;
 const accessibility = @import("../accessibility.zig");
+const FallbackBackend = @import("../testing.zig").FallbackBackend;
 const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
 const Core = @import("../Window.zig");
@@ -5567,67 +5572,6 @@ test "a run in a larger font makes its line as tall as its layout bounds, and th
     // Every glyph's bottom is the baseline, 24 down.
     for (glyphs) |glyph| try testing.expectEqual(24, glyph.y + glyph.h);
 }
-
-/// A text stack that draws "W" in a face of its own, half as tall again
-/// as the font's, as a stack draws a character its font lacks in another
-/// face, and "V" in one of the font's metrics, as the first face of a list
-/// is. Counts each glyph it draws so, as the FreeType stack counts its runs.
-/// Every other call passes to the testing stack.
-const FallbackText = struct {
-    inner: TestText,
-    runs: u32 = 0,
-
-    const TestText = @import("../testing.zig").Backend.Text;
-    const face: text.FontId = @fromBackingInt(std.math.maxInt(u16));
-    const twin: text.FontId = @fromBackingInt(std.math.maxInt(u16) - 1);
-
-    pub const Options = TestText.Options;
-
-    pub fn init(gpa: Allocator, io: std.Io, options: Options) !FallbackText {
-        return .{ .inner = try .init(gpa, io, options) };
-    }
-
-    pub fn deinit(stack: *FallbackText) void {
-        stack.inner.deinit();
-    }
-
-    pub fn matchFont(stack: *FallbackText, font: text.Font) !text.FontId {
-        return stack.inner.matchFont(font);
-    }
-
-    pub fn metrics(stack: *FallbackText, font: text.FontId, px: f32) text.Metrics {
-        if (font == face) return .{ .ascent = px, .descent = px / 2, .line_gap = 0 };
-        return stack.inner.metrics(font, px);
-    }
-
-    pub fn shape(stack: *FallbackText, gpa: Allocator, bytes: []const u8, font: text.FontId, px: f32, direction: text.Direction, out: *std.ArrayList(text.ShapedGlyph)) !void {
-        const first = out.items.len;
-        try stack.inner.shape(gpa, bytes, font, px, direction, out);
-        for (out.items[first..]) |*glyph| {
-            glyph.font = switch (glyph.glyph) {
-                'V' => twin,
-                'W' => face,
-                else => continue,
-            };
-            stack.runs +%= 1;
-        }
-    }
-
-    pub fn rasterize(stack: *FallbackText, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) !text.GlyphImage {
-        return stack.inner.rasterize(gpa, key, out);
-    }
-
-    pub fn fallbacks(stack: *const FallbackText) u32 {
-        return stack.runs;
-    }
-};
-
-/// The testing backend with `FallbackText` for its text stack.
-const FallbackBackend = struct {
-    pub const Platform = @import("../testing.zig").Backend.Platform;
-    pub const Renderer = @import("../testing.zig").Backend.Renderer;
-    pub const Text = FallbackText;
-};
 
 /// A view whose root holds one text of one row, which `FallbackText`
 /// draws partly in its fallback face.

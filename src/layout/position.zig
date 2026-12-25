@@ -55,6 +55,10 @@ pub const Scratch = struct {
     /// Written by layout: where each element that has a record stood across
     /// before its edges moved to device pixels, by its index in `records`.
     across: std.ArrayList(Across) = .empty,
+    /// Written by layout and by `plan`: whether an element of the tape may be
+    /// a containing block by its transform or its filter, for which
+    /// `containerAround` looks only then.
+    has_containers: bool = false,
     /// Scratch of layout: the element whose padding box was the last
     /// containing block, or `none`, and that box, since most of a tape's
     /// boxes out of flow share one, which is in place before all of them.
@@ -110,6 +114,20 @@ pub const Scratch = struct {
     /// order-modified document order.
     children: std.ArrayList(u32) = .empty,
     sequence: std.ArrayList(u32) = .empty,
+    /// Written by the caller of `plan`: the outlines that `plan` writes a step
+    /// for, in declaration order of their elements.
+    outlines: std.ArrayList(Outline) = .empty,
+    /// Scratch of paint: the steps of a walk in flow, and which of
+    /// `outlines` it has met and not drawn.
+    flowing: std.ArrayList(Step) = .empty,
+    outlined: std.ArrayList(u32) = .empty,
+    /// Scratch of paint: the elements that paint whole and the runs around a
+    /// step of `flowing`, each with how many of `outlined` were met before it.
+    wholes: std.ArrayList(struct {
+        /// The element, or `none` for a run.
+        node: u32,
+        outlined: u32,
+    }) = .empty,
     /// Written by paint: whether the last paint followed `plan` for a tape
     /// with nothing positioned, one with a float or an `order`, which hit
     /// testing then follows too.
@@ -176,6 +194,10 @@ pub const Scratch = struct {
         scratch.floats.deinit(gpa);
         scratch.children.deinit(gpa);
         scratch.sequence.deinit(gpa);
+        scratch.outlines.deinit(gpa);
+        scratch.flowing.deinit(gpa);
+        scratch.outlined.deinit(gpa);
+        scratch.wholes.deinit(gpa);
         scratch.proxies.deinit(gpa);
         scratch.shifts.deinit(gpa);
         scratch.lifts.deinit(gpa);
@@ -749,26 +771,34 @@ fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
 
 /// The element around `n`, which is `absolute` or `fixed` by `position`,
 /// whose padding box is its containing block: the nearest positioned
-/// element or transform container for an `absolute` element, and the
-/// nearest transform container for a `fixed` one (css-position-3 §2.1,
-/// css-transforms-1 §2). Null for the initial containing block.
+/// element, transform container or filtered element for an `absolute`
+/// element, and the nearest of the last two for a `fixed` one
+/// (css-position-3 §2.1, css-transforms-1 §2, filter-effects-1 §5). Null for
+/// the initial containing block.
 pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
-    if (tape.declaredTransforms().len != 0) return transformedAround(scratch, tape, n, position);
+    if (scratch.has_containers) return containedAround(scratch, tape, n, position);
     return if (position == .absolute) positionedAround(scratch, tape.nodes.items(.parent), n) else null;
 }
 
-/// `containerAround` for a tape that declares some of CSS's 3D space. Out
-/// of line, since most tapes declare none, and in line its calls cost each
-/// absolute box of those the registers they save.
-noinline fn transformedAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
+/// `containerAround` for a tape that declares some of CSS's 3D space or has a
+/// filter. Out of line, since most tapes have neither, and in line its calls
+/// cost each absolute box of those the registers they save.
+noinline fn containedAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     if (n == 0) return null;
     const parents = tape.nodes.items(.parent);
+    const has_filter = tape.hasFilter();
     var at = parents[n];
     while (true) : (at = parents[at]) {
         if (position == .absolute and (scratch.positionOf(at) != .static or willChangeOf(tape, at).contains_absolute)) return at;
         if (isTransformContainer(tape, at)) return at;
+        // The filter of the root element makes no containing block.
+        if (has_filter and at != 0) if (tape.decorOf(at)) |found| if (tape.decors.items[found].effect.isFilter() and rareLayoutOf(tape, at).display != .contents) return at;
         if (at == 0) return null;
     }
+}
+
+fn hasContainers(tape: *const Tape) bool {
+    return tape.declaredTransforms().len != 0 or tape.hasFilter();
 }
 
 /// `containerAround` in a tape with columns, whose layout and paint ask it.
@@ -795,19 +825,24 @@ pub noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n
 /// Whether element `n` of `tape` is the containing block of the `absolute`
 /// and `fixed` elements inside it by what it declares of CSS's 3D space: a
 /// transform other than `none` (css-transforms-1 section 2), an individual
-/// transform (css-transforms-2 section 5), a perspective,
-/// or `preserve-3d` (css-transforms-2 sections 8 and 9), by layout or paint
-/// containment (css-contain-2 section 3), or by a `will-change` that names
-/// one of them or a filter (css-will-change-1 section 3). A transition or an
-/// animation of its transform, with none declared, makes it no containing
+/// transform (css-transforms-2 section 5), a perspective or `preserve-3d`
+/// (css-transforms-2 sections 8 and 9), by layout or paint containment
+/// (css-contain-2 section 3), or by a `will-change` that names one of them
+/// or a filter (css-will-change-1 section 3). Of these an inline box takes
+/// the filter alone, and an element that makes no box none. A transition or
+/// an animation of its transform, with none declared, makes it no containing
 /// block, as `transform: none` makes none.
 pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
     const found = tape.transformOf(n) orelse return false;
     const declared = tape.declaredTransforms()[found];
-    if (declared.individual.isSet() or declared.is_contained) return true;
-    if (declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d) return true;
     const will = declared.individual.will_change;
-    return will.contains_fixed or (will.transforms and isTransformable(tape, n));
+    const is_transformed = declared.individual.isSet() or declared.is_contained or declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d or will.transforms;
+    if (!is_transformed and !will.contains_fixed) return false;
+    return switch (rareLayoutOf(tape, n).display) {
+        .@"inline" => will.contains_fixed or !isInlineBox(tape, n),
+        .contents => false,
+        else => true,
+    };
 }
 
 /// What `will-change` makes element `n`.
@@ -876,6 +911,7 @@ pub fn run(
     // against in a view mounted in another.
     scratch.viewport = if (comptime std.meta.hasMethod(@TypeOf(context), "viewport")) context.viewport() else null;
 
+    scratch.has_containers = hasContainers(tape);
     scratch.is_cut = if (tape.layout_scratch.?.columns) |columns| columns.is_running else false;
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
@@ -1871,14 +1907,15 @@ fn isPlainLeaf(tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice,
 }
 
 /// The size of a leaf with no content along one axis, from the sizing and
-/// the space that `along` gives: its padding where it fits its content, and
-/// the whole space where it grows.
+/// the space that `along` gives: its padding where it fits its content, the
+/// whole space where it grows, and a length or a share that is no less than
+/// its padding.
 fn leafExtent(sizing: style.Sizing, space: f32, padding: f32) f32 {
     return switch (sizing) {
         .fit => |fit| @max(@min(padding, fit.max), fit.min),
         .grow => @max(space, 0),
-        .fixed => |length| @max(length, 0),
-        .percent => |fraction| @max(fraction * space, 0),
+        .fixed => |length| layout.atLeast(length, padding),
+        .percent => |fraction| layout.atLeast(fraction * space, padding),
         .min_content, .max_content, .fit_content => padding,
     };
 }
@@ -2508,7 +2545,23 @@ pub const Step = struct {
         /// Paint the collapsed borders of the table of element `index`, faded by
         /// `alpha`.
         borders,
+        /// Draw the outline that is `index` of `Scratch.outlines`, faded by
+        /// `alpha`.
+        outline,
     };
+};
+
+/// An outline that paint draws in a step of its own, and not with its
+/// element.
+pub const Outline = struct {
+    /// Its decor, as an index into the tape's `decors`.
+    decor: u32,
+    node: u32,
+    outline: style.Outline,
+
+    fn order(node: u32, held: Outline) std.math.Order {
+        return std.math.order(node, held.node);
+    }
 };
 
 /// An element that paints away from its place in declaration order: one
@@ -2678,7 +2731,7 @@ fn contextOutsidePlanes(scratch: *const Scratch, tape: *const Tape, slot: u32, c
 /// Leaves in the scratch what layout leaves of a tape that positions
 /// nothing, which `run` did not lay out: no record for any element, no
 /// sticky element, and the hidden elements that `layout.run` found.
-fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+pub fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     try scratch.index.resize(scratch.gpa, tape.nodes.len);
     @memset(scratch.index.items, none);
     scratch.stickies.clearRetainingCapacity();
@@ -2713,6 +2766,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const ends = nodes.items(.end);
     const len = nodes.len;
     if (scratch.records.items.len == 0) try forgetLayout(scratch, tape);
+    scratch.has_containers = hasContainers(tape);
     scratch.steps.clearRetainingCapacity();
     const is_layered = isLayered(tape);
     const has_order = isOrdered(tape);
@@ -2852,7 +2906,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -3060,6 +3114,9 @@ const Planner = struct {
     has_late_columns: bool,
     /// Whether a paragraph of the tape has a block-level box among its runs.
     has_line_blocks: bool,
+    /// Whether the elements in flow paint in layers or in the order their
+    /// `order` gives, or an outline goes over them.
+    is_rare: bool,
     /// The next element's place in paint order.
     next_rank: u32 = 0,
     /// Where the stacked elements of the root's stacking context start in
@@ -3109,7 +3166,7 @@ const Planner = struct {
         while (at < order.len and stacked[order[at]].context == n) : (at += 1) {
             if (!stacked[order[at]].is_lifted) try planner.member(has_cuts, order[at], n, alpha);
         }
-        if (clips) try planner.step(.close, 0);
+        if (clips) try planner.closeOwn(n, alpha);
         if (is_cut) try planner.step(.close, 0);
         if (plane != none) try planner.step(.plane_close, plane);
     }
@@ -3123,22 +3180,9 @@ const Planner = struct {
         const scratch = planner.scratch;
         const stacked = scratch.stacked.items[index];
         if (stacked.proxy != none) return planner.proxy(has_cuts, stacked, around, alpha);
-        const mark = scratch.pending.items.len;
         // A tape with no clip has none to copy, and the walk finds the
         // containing block of each element out of flow.
-        if (has_cuts) {
-            try planner.pushCuts(stacked.node, around);
-        } else if (planner.has_clips) {
-            try planner.pushClips(stacked.node, around);
-        }
-        var opened: u32 = 0;
-        var i = scratch.pending.items.len;
-        while (i > mark) {
-            i -= 1;
-            if (has_cuts) try planner.copy(scratch.pending.items[i]) else try planner.step(.copy, scratch.pending.items[i]);
-            opened += 1;
-        }
-        scratch.pending.shrinkRetainingCapacity(mark);
+        var opened: u32 = if (has_cuts or planner.has_clips) try planner.copyClips(has_cuts, stacked.node, around, false) else 0;
         if (stacked.sticky != none) opened += try planner.openRuns(stacked, around);
         if (stacked.is_context) {
             try planner.context(has_cuts, stacked.node, alpha);
@@ -3151,9 +3195,19 @@ const Planner = struct {
             const clips = scratch.clip_of.items[stacked.node] != none;
             if (clips) try planner.step(.open, stacked.node);
             try planner.flow(stacked.node, alpha);
-            if (clips) try planner.step(.close, 0);
+            if (clips) try planner.closeOwn(stacked.node, alpha);
         }
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+    }
+
+    /// Closes the run of the clip of element `n`, which its outline is
+    /// outside of.
+    fn closeOwn(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        try planner.step(.close, 0);
+        const outlines = planner.scratch.outlines.items;
+        if (outlines.len == 0) return;
+        const held = std.sort.binarySearch(Outline, outlines, n, Outline.order) orelse return;
+        try planner.scratch.steps.append(planner.scratch.gpa, .{ .kind = .outline, .index = @intCast(held), .alpha = alpha });
     }
 
     /// Opens the runs of `stacked`, whose stacking context is `around`, for
@@ -3196,31 +3250,28 @@ const Planner = struct {
         try planner.step(.copy, pending);
     }
 
-    /// Pushes the clips that apply to element `n` between it and `around`,
-    /// from the innermost out.
-    inline fn pushClips(planner: *Planner, n: u32, around: u32) Allocator.Error!void {
+    /// Opens copies of the clips that apply to element `n` between it and
+    /// `around`, with `with_own` its own too, and with `has_cuts` those of
+    /// each element that `clip` cuts, the outermost first, and returns how many.
+    noinline fn copyClips(planner: *Planner, comptime has_cuts: bool, n: u32, around: u32, with_own: bool) Allocator.Error!u32 {
         const scratch = planner.scratch;
+        const mark = scratch.pending.items.len;
+        defer scratch.pending.shrinkRetainingCapacity(mark);
+        if (with_own and scratch.clip_of.items[n] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[n]);
         var walk: Applying = .init(scratch, planner.tape, n);
         while (walk.next()) |outer| {
             if (outer.node == around) break;
             const clip = scratch.clip_of.items[outer.node];
             if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+            if (has_cuts and cutOf(planner.tape, outer.node) != null) try scratch.pending.append(scratch.gpa, cut_mark | outer.node);
         }
-    }
-
-    /// Pushes what cuts element `n` between it and `around`, from the
-    /// innermost out: the clips that apply to it, and every element that
-    /// `clip` cuts, which cuts what it holds wherever its containing block is
-    /// (css-masking-1 §clip-property). Out of line, as few tapes have one.
-    noinline fn pushCuts(planner: *Planner, n: u32, around: u32) Allocator.Error!void {
-        const scratch = planner.scratch;
-        var walk: Applying = .init(scratch, planner.tape, n);
-        while (walk.next()) |outer| {
-            if (outer.node == around) break;
-            const clip = scratch.clip_of.items[outer.node];
-            if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
-            if (cutOf(planner.tape, outer.node) != null) try scratch.pending.append(scratch.gpa, cut_mark | outer.node);
+        const copied = scratch.pending.items[mark..];
+        var i = copied.len;
+        while (i > 0) {
+            i -= 1;
+            if (has_cuts) try planner.copy(copied[i]) else try planner.step(.copy, copied[i]);
         }
+        return @intCast(copied.len);
     }
 
     /// Places what a mounted view hands, the proxy `stacked`, among the
@@ -3231,19 +3282,7 @@ const Planner = struct {
     fn proxy(planner: *Planner, comptime has_cuts: bool, stacked: Stacked, around: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const slot = stacked.node;
-        const mark = scratch.pending.items.len;
-        if (stacked.position != .fixed and slot != around) {
-            if (scratch.clip_of.items[slot] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[slot]);
-            if (has_cuts) try planner.pushCuts(slot, around) else try planner.pushClips(slot, around);
-        }
-        var opened: u32 = 0;
-        var i = scratch.pending.items.len;
-        while (i > mark) {
-            i -= 1;
-            if (has_cuts) try planner.copy(scratch.pending.items[i]) else try planner.step(.copy, scratch.pending.items[i]);
-            opened += 1;
-        }
-        scratch.pending.shrinkRetainingCapacity(mark);
+        var opened: u32 = if (stacked.position != .fixed and slot != around) try planner.copyClips(has_cuts, slot, around, true) else 0;
         scratch.proxy_rank.items[stacked.proxy] = planner.next_rank;
         planner.next_rank += 1;
         try scratch.steps.append(scratch.gpa, .{ .kind = .lift, .index = stacked.proxy, .alpha = alpha });
@@ -3258,8 +3297,112 @@ const Planner = struct {
     /// step 4. A float inside a box that clips paints at the end of that
     /// box's run, inside its clip.
     fn flow(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
-        if (planner.is_layered) return planner.flowInLayers(n, alpha);
-        if (planner.has_order) return planner.flowOrdered(n, alpha);
+        if (planner.is_rare) return planner.flowRarely(n, alpha);
+        return planner.flowInTree(n, alpha);
+    }
+
+    /// `flow` in the order that the tape asks for, with the outlines among the
+    /// steps over them.
+    noinline fn flowRarely(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
+        const first = planner.scratch.steps.items.len;
+        if (planner.is_layered) {
+            try planner.flowInLayers(n, alpha);
+        } else if (planner.has_order) {
+            try planner.flowOrdered(n, alpha);
+        } else {
+            try planner.flowInTree(n, alpha);
+        }
+        if (planner.scratch.outlines.items.len != 0) try planner.placeOutlines(n, first, alpha);
+    }
+
+    /// Writes a step for each outline of the elements that the steps from
+    /// `first` on paint, all in flow inside element `n`, and for that of `n`,
+    /// unless it clips: after the last step of the nearest element around it
+    /// that paints whole, or of the flow, and outside the run of its own clip
+    /// (CSS 2.2 Appendix E, step 10).
+    fn placeOutlines(planner: *Planner, n: u32, first: usize, alpha: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const gpa = scratch.gpa;
+        const ends = planner.tape.nodes.items(.end);
+        scratch.flowing.clearRetainingCapacity();
+        try scratch.flowing.appendSlice(gpa, scratch.steps.items[first..]);
+        scratch.steps.shrinkRetainingCapacity(first);
+        scratch.outlined.clearRetainingCapacity();
+        scratch.wholes.clearRetainingCapacity();
+        if (scratch.clip_of.items[n] == none) try planner.meetOutline(n);
+        for (scratch.flowing.items) |flowing| {
+            if (flowing.kind == .close) {
+                // What paints whole inside a run ends before the run does.
+                while (scratch.wholes.pop()) |open| {
+                    try planner.drawOutlines(open.outlined, alpha);
+                    if (open.node == none) break;
+                }
+                try scratch.steps.append(gpa, flowing);
+                continue;
+            }
+            const node = flowing.index;
+            while (scratch.wholes.getLastOrNull()) |open| {
+                if (open.node == none or (node >= open.node and node < ends[open.node])) break;
+                try planner.drawOutlines(open.outlined, alpha);
+                _ = scratch.wholes.pop();
+            }
+            try scratch.steps.append(gpa, flowing);
+            const outlined: u32 = @intCast(scratch.outlined.items.len);
+            switch (flowing.kind) {
+                .own => {
+                    if (planner.isWhole(node)) try scratch.wholes.append(gpa, .{ .node = node, .outlined = outlined });
+                    try planner.meetOutline(node);
+                },
+                .open, .floor => try scratch.wholes.append(gpa, .{ .node = none, .outlined = outlined }),
+                .borders => {},
+                .close, .copy, .sticky, .cut, .cell, .outline, .top, .lift, .lift_open, .lift_close, .forward, .plane_open, .plane_close => unreachable,
+            }
+        }
+        try planner.drawOutlines(0, alpha);
+    }
+
+    /// Whether element `n`, in flow, paints with everything inside it before
+    /// anything after it, outlines too, as though it made a stacking context: a
+    /// float, an atomic inline, or an item of a flex or a grid container.
+    fn isWhole(planner: *const Planner, n: u32) bool {
+        const tape = planner.tape;
+        const record = rareLayoutOf(tape, n);
+        if (record.float != .none or record.display.isAtomicInline()) return true;
+        if (tape.paragraphScratch()) |paragraphs| if (paragraphs.standingOf(tape, n) != null) return false;
+        return !holdsBlocks(tape, boxParent(tape, n));
+    }
+
+    /// Notes the outline of element `n`, if paint holds one, for the next
+    /// `drawOutlines`.
+    fn meetOutline(planner: *Planner, n: u32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const held = std.sort.binarySearch(Outline, scratch.outlines.items, n, Outline.order) orelse return;
+        try scratch.outlined.append(scratch.gpa, @intCast(held));
+    }
+
+    /// Writes a step for each outline met since there were `mark` of them, that
+    /// of an element after those inside it, and forgets them.
+    fn drawOutlines(planner: *Planner, mark: usize, alpha: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const met = scratch.outlined.items[mark..];
+        std.mem.sort(u32, met, planner, isInnerFirst);
+        for (met) |held| {
+            try scratch.steps.append(scratch.gpa, .{ .kind = .outline, .index = held, .alpha = alpha });
+        }
+        scratch.outlined.shrinkRetainingCapacity(mark);
+    }
+
+    fn isInnerFirst(planner: *const Planner, a: u32, b: u32) bool {
+        const outlines = planner.scratch.outlines.items;
+        const ends = planner.tape.nodes.items(.end);
+        const left = outlines[a].node;
+        const right = outlines[b].node;
+        return if (ends[left] != ends[right]) ends[left] < ends[right] else left > right;
+    }
+
+    /// `flow` in declaration order. Inline, so that `flow` is this walk and
+    /// one test for a tape that asks for nothing else.
+    inline fn flowInTree(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const ends = planner.tape.nodes.items(.end);
         const mark = scratch.pending.items.len;
@@ -3715,14 +3858,21 @@ pub const Applying = struct {
     /// Leaves out the clips that do not apply past element `n` when it is
     /// out of flow: those up to its containing block, which a transformed
     /// element may be for a `fixed` element too.
-    fn skipFor(walk: *Applying, n: u32) void {
+    inline fn skipFor(walk: *Applying, n: u32) void {
         if (walk.resume_at != none) return;
-        const placed = walk.scratch.positionOf(n);
-        switch (placed) {
-            .absolute, .fixed => walk.resume_at = containerAround(walk.scratch, walk.tape, n, placed) orelse all,
-            .anchored => walk.resume_at = all,
+        const record = walk.scratch.recordOf(n) orelse return;
+        switch (record.position) {
             .static, .relative, .sticky => {},
+            .absolute, .fixed, .anchored => walk.skipOut(n),
         }
+    }
+
+    /// `skipFor` for an element out of flow. Out of line, so that a walk asks
+    /// each of the others, which are most, without a call.
+    noinline fn skipOut(walk: *Applying, n: u32) void {
+        const placed = walk.scratch.positionOf(n);
+        const container = if (placed == .anchored) null else containerAround(walk.scratch, walk.tape, n, placed);
+        walk.resume_at = container orelse all;
     }
 
     /// The next element around, or null past the root.
@@ -3761,8 +3911,9 @@ pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermos
     const clips = tape.clips.items;
     // What every mover around the element adds, then each clip's rectangle
     // checked in the coordinates of the movers around it alone.
-    var total: Point = .{};
     var walk: Movers = .init(scratch, tape, n, scale, outermost);
+    // Nothing moves or cuts most elements.
+    var total: Point = (walk.next() orelse return point).by;
     while (walk.next()) |moved| total = .{ .x = total.x + moved.by.x, .y = total.y + moved.by.y };
     var within: Point = .{};
     walk = .init(scratch, tape, n, scale, outermost);
@@ -5739,6 +5890,44 @@ test "a transformed element is the containing block of an absolute element insid
     const rects = driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
     // Against the box from 40,20 to 140,80, and not the positioned root.
     try testing.expectEqual(Rect{ .x = 65, .y = 50, .w = 50, .h = 15 }, rects[2]);
+}
+
+/// A box 40 from the left and 20 from the top of the window, in a root,
+/// which holds a red box in its bottom right corner.
+const Filtered = struct {
+    pub const Props = struct {
+        root: []const style.Filter = &.{},
+        filter: []const style.Filter = &.{},
+        backdrop_filter: []const style.Filter = &.{},
+        position: style.Position,
+    };
+
+    pub fn render(_: *Filtered, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .display = .block, .filter = props.root });
+        defer ui.close(root);
+        const box = ui.open(sized(100, 60, gray, .{ .display = .block, .margin = .{ .left = fixed(40), .top = fixed(20) }, .filter = props.filter, .backdrop_filter = props.backdrop_filter }));
+        defer ui.close(box);
+        declare(ui, sized(30, 20, red, .{ .position = props.position, .inset = &.{ .right = fixed(0), .bottom = fixed(0) } }));
+    }
+};
+
+test "an element with a filter or a backdrop filter is the containing block of an absolute and of a fixed element inside it, except the root (filter-effects-1 5)" {
+    const dim: []const style.Filter = &.{.{ .brightness = 0.5 }};
+    for ([_]style.Position{ .absolute, .fixed }) |position| {
+        for ([_]Filtered.Props{
+            .{ .position = position },
+            .{ .position = position, .root = dim },
+            .{ .position = position, .filter = dim },
+            .{ .position = position, .backdrop_filter = dim },
+        }, 0..) |props, i| {
+            var harness: Harness = .init(testing.allocator, testing.io, .{});
+            defer harness.deinit();
+            const driver = try harness.openWindow(Filtered, props, small);
+            const rects = driver.window.core.views.items(.tape)[TestCore.root].nodes.items(.rect);
+            const expected: Rect = if (i < 2) .{ .x = 170, .y = 80, .w = 30, .h = 20 } else .{ .x = 110, .y = 60, .w = 30, .h = 20 };
+            try testing.expectEqual(expected, rects[2]);
+        }
+    }
 }
 
 /// Two boxes out of flow, sized by percentages, whose sizes leave out their

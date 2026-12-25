@@ -163,7 +163,7 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
 
 /// `apply` for an element whose record a plane of CSS's 3D space holds, or
 /// a segment its view hands to the view around it, where `scene.heldLook`
-/// finds it. Damage covers where the view's 3D contexts show, since
+/// finds it. Damage covers where the 3D context that draws it shows, since
 /// `compose` never places the plane segment, or where the handed segment
 /// showed. Returns false for an element that neither holds. Out of line,
 /// and outside `refresh`, so that LLVM still inlines what a sheet's restyle
@@ -176,13 +176,15 @@ noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     const tape = &views.items(.tape)[at.view];
     const target = tape.targets.items[at.target];
     const nodes = tape.nodes.slice();
+    if (target.flags.animates or animation.movesLook(&core.scene.animations, nodes.items(.key)[target.node])) return animation.restate(core, at, state);
     const paint = resolve(nodes.items(.paint)[target.node], target, state);
     const none: Tape.Decor = .{ .node = target.node, .shadow = null, .gradient = null, .opacity = 1 };
     const base = if (tape.decorOf(target.node)) |found| tape.decors.items[found] else none;
     const decor = resolveDecor(base, target, state);
     const segment = &core.scene.segments.items[held];
-    const is_changed = scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha) orelse scene.repaint(segment, record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
-    if (is_changed) scene.damageHeld(&core.scene, index, held);
+    const broken = scene_fragments.repaint(tape, segment, target.node, paint, decor.shadow, decor.gradient, target.alpha);
+    const is_changed = broken orelse scene.repaint(segment, record, nodes.items(.rect)[target.node], paint, decor.shadow, decor.gradient, target.alpha);
+    if (is_changed) scene.damageHeld(&core.scene, index, held, if (broken == null) record else null);
     return is_changed;
 }
 
@@ -655,6 +657,7 @@ test colorOf {
 }
 
 const Harness = @import("testing.zig").Harness;
+const TestWindow = @import("testing.zig").Window;
 const Ui = @import("Ui.zig");
 
 /// The colors of a button that a render may disable.
@@ -1137,4 +1140,44 @@ test "a hover look on an element inside a turned plane rewrites the plane's reco
     try driver.moveTo(.{ .x = 150, .y = 150 });
     try testing.expectEqual(TurnedButton.rest, try heldColor(driver));
     try testing.expectEqual(1, runs);
+}
+
+/// Two tiles turned a little, each in a 3D context of its own, 10 by 10 at
+/// (10, 10) and at (40, 10), in a group. A hover makes a tile green.
+const TurnedTiles = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TurnedTiles, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 30 }, .padding = .all(10), .gap = 20, .direction = .row, .filter = &.{.{ .brightness = 1 }} });
+        defer ui.close(row);
+        for (0..2) |i| ui.close(ui.open(.{
+            .id = .index(i),
+            .width = .{ .fixed = 10 },
+            .height = .{ .fixed = 10 },
+            .background = .rgb(0xff0000),
+            .transform = .rotationX(0.2),
+            .hover = .{ .background = .rgb(0x00ff00) },
+        }));
+    }
+};
+
+test "a look in a 3D context gives that context alone a new stamp and damages where it shows" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, TurnedTiles, .{}, .{ .has_damage = true, .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    const index = window.core.views.items(.segment)[Core.root];
+    const contexts = drawn.spatial.items[index].contexts.items;
+    try testing.expectEqual(2, contexts.len);
+    const before = [2]u32{ contexts[0].stamp, contexts[1].stamp };
+    drawn.damage.clear();
+    try window.dispatch(.{ .pointer_move = .{ .x = 45, .y = 15 } });
+    try testing.expectEqual(before[0], contexts[0].stamp);
+    try testing.expectEqual(before[1] +% 1, contexts[1].stamp);
+    // Its record in the view's segment, which a renderer hashes, says so too.
+    const record = drawn.segments.items[index].records.items[contexts[1].record];
+    try testing.expectEqual(scene.Record.context(1, contexts[1].box, contexts[1].stamp), record);
+    const size = drawn.pixelSize();
+    try testing.expect(drawn.damage.holds(.of(.{ .x = 40, .y = 11, .w = 10, .h = 8 }, drawn.scale, size)));
+    for (drawn.damage.rects()) |rect| try testing.expect(!rect.overlaps(.of(.{ .x = 10, .y = 10, .w = 10, .h = 10 }, drawn.scale, size)));
 }

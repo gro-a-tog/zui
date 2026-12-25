@@ -13,11 +13,16 @@ const image_element = @import("image/element.zig");
 const inline_layout = @import("layout/inline.zig");
 const attached_layers = @import("scene/attached_layers.zig");
 const inline_fragments = @import("scene/inline_fragments.zig");
+const late_outlines = @import("scene/late_outlines.zig");
 const layers = @import("scene/layers.zig");
 const contour = @import("scene/contour.zig");
 const contoured = @import("scene/contoured.zig");
+const plane_clip = @import("scene/plane_clip.zig");
 const border_image = @import("scene/border_image.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
+pub const filter_reach = @import("scene/filter_reach.zig");
+pub const Stops = @import("scene/Stops.zig");
+pub const context_stamp = @import("scene/context_stamp.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
@@ -250,7 +255,7 @@ pub const Record = extern struct {
     /// the border box of `rect` and `corner_radii` less `border_widths`, as
     /// a quad's border surrounds it. The hole is the padding box moved by
     /// `offset` and shrunk by `spread` on every side, each rounded corner
-    /// with it, as WebKit's `RoundedRect::inflateWithRadii` shrinks one.
+    /// with it, as `grownRadius` moves one.
     pub const InsetShadow = struct {
         rect: Rect,
         corner_radii: geometry.Corners = .{},
@@ -517,6 +522,29 @@ pub const Record = extern struct {
 
     /// The `padding` of a curve record whose run stands in the window.
     const window_flag = 2;
+
+    /// The `padding` of a curve record that cuts nothing.
+    const filter_flag = 3;
+
+    /// The record that starts the run of what a group draws whose filter
+    /// reaches `reach` past what it reads, for an element with the border
+    /// box `box`. It takes the place of a curve record, and what the run
+    /// holds draws as far past the clip around it.
+    pub fn filterRun(box: Rect, reach: f32) Record {
+        const bits: u32 = @bitCast(reach);
+        var record: Record = .quad(.{ .rect = box });
+        record.a = .{ @truncate(bits), @truncate(bits >> 16), 0, 0 };
+        record.padding = filter_flag;
+        record.end_color = curve_mark;
+        return record;
+    }
+
+    /// How far past the clip around it the run draws that the curve record
+    /// starts, or null for a run that a curve cuts.
+    fn filterReach(record: Record) ?f32 {
+        if (record.padding != filter_flag) return null;
+        return @bitCast(@as(u32, record.a[0]) | (@as(u32, record.a[1]) << 16));
+    }
 
     /// Whether the run that the curve record starts stands in the window.
     fn isInWindow(record: Record) bool {
@@ -1012,8 +1040,8 @@ pub const Extras = bitpack struct(u8) {
     /// A paint wrote a run of a clip whose element rounds its corners. It
     /// stays set once a paint did, as `Scene.has_scroller` does.
     curves: bool = false,
-    /// The scene has effect groups and planes both, so that a plane may hold
-    /// a group, which `PlaneGroups.spread` looks for. It stays set too.
+    /// A paint put an effect group into a plane, or a view, which may hold
+    /// one. `PlaneGroups.spread` looks for groups there. It stays set too.
     plane_groups: bool = false,
     reserved: u5 = 0,
 };
@@ -1375,6 +1403,8 @@ pub const PixelRect = struct {
 pub const Damage = struct {
     rects_buffer: [capacity]PixelRect = undefined,
     rects_len: u8 = 0,
+    /// Whether an `add` found nothing to add, since whoever set it to false.
+    passed_over: bool = false,
 
     /// The most rectangles it keeps. A renderer draws the scene once for
     /// each, and a compositor composites each.
@@ -1414,7 +1444,10 @@ pub const Damage = struct {
     /// more than `capacity`, the nearest two merge, which are the two whose
     /// merged rectangle holds the fewest pixels that neither held.
     pub fn add(damage: *Damage, rect: PixelRect) void {
-        if (damage.holds(rect)) return;
+        if (damage.holds(rect)) {
+            damage.passed_over = true;
+            return;
+        }
         var next = rect;
         while (true) {
             next = damage.absorb(next);
@@ -1529,6 +1562,11 @@ pub const Group = struct {
     backdrop_alpha: f32 = 1,
     /// Whether the records of a mask follow those of its element.
     has_mask: bool = false,
+    /// How far its filter reaches past what it reads, for a group whose
+    /// records are in a run that `filter_reach.open` opened, and a rectangle
+    /// that holds all it reads, what it draws and reads again too.
+    reach: f32 = 0,
+    source: Rect = .{},
     /// What the group draws but for its 3D contexts, whose boxes the sort
     /// adds to the rectangle of its open record, or null for a group that
     /// can hold none, such as one of an element's layers.
@@ -2212,41 +2250,59 @@ noinline fn paintPositioned(
 /// its text painted, of the size and at the place WebKit's
 /// `RenderListMarker` gives the bullet of disc, circle and square, which
 /// css-counter-styles-3 §6.1 lets a user agent draw. A tape with bullets
-/// has a list of transforms, so only `paintPositioned` calls it, and a
-/// tape that transforms an element shows the bullets' glyphs.
+/// has a list of transforms, so only `paintPositioned` and `paintSpatial`
+/// call it.
 noinline fn paintBullets(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, index: u32) @TypeOf(system.*).Error!void {
     const bullets = tape.bullets orelse return;
     const segment = &scene.segments.items[index];
-    const records = segment.records.items;
-    const nodes = tape.nodes.slice();
     for (bullets.items) |bullet| {
-        const n = bullet.node;
-        if (n >= nodes.len or nodes.items(.kind)[n] != .text) continue;
-        const run = tape.texts.items[nodes.items(.payload)[n]];
-        if (run.first_record >= run.end_record or run.end_record > records.len) continue;
-        const glyph = records[run.first_record];
-        if (glyph.kind != .glyph) continue;
-        const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
-        const box = nodes.items(.parent)[n];
-        const rect = nodes.items(.rect)[box];
-        // An outside marker hangs before its item's border box, and an
-        // inside one stands in it.
-        const item = nodes.items(.rect)[nodes.items(.parent)[box]];
-        const reads_left = run.bidi.direction == .right_to_left;
-        // One out of flow may stand in a later column than its item starts in.
-        const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
-        const drawn = bulletRecord(bullet.shape, .{
-            .rect = rect,
-            .text = nodes.items(.rect)[n],
-            .is_inside = !is_out and (if (reads_left) rect.x < item.x + item.w - 0.5 else rect.x + rect.w > item.x + 0.5),
-            .reads_left = reads_left,
-            .metrics = metrics,
-            .scale = scene.scale,
-        }, glyph.color);
-        records[run.first_record] = drawn;
-        for (records[run.first_record + 1 .. run.end_record]) |*record| record.* = .quad(.{ .rect = .{ .x = drawn.rect.x, .y = drawn.rect.y, .w = 0, .h = 0 } });
-        segment.bounds = hull(segment.bounds, drawn.rect);
+        const drawn = try paintBullet(scene, gpa, system, tape, segment.records.items, bullet) orelse continue;
+        segment.bounds = hull(segment.bounds, drawn);
     }
+}
+
+/// Draws the text `n` of `tape`, whose records are in the plane segment
+/// `held`, as the bullet it is, if it is one, before it forgets its records.
+noinline fn paintHeldBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, held: *Segment, n: u32) @TypeOf(system.*).Error!void {
+    const bullets = tape.bullets.?.items;
+    const found = std.sort.binarySearch(Tape.Bullet, bullets, n, struct {
+        fn order(node: u32, bullet: Tape.Bullet) std.math.Order {
+            return std.math.order(node, bullet.node);
+        }
+    }.order) orelse return;
+    _ = try paintBullet(scene, gpa, system, tape, held.records.items, bullets[found]);
+}
+
+/// Puts the shape of `bullet` in the place of its glyphs in `records`, and
+/// returns what it draws, or null when its text painted none.
+fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, records: []Record, bullet: Tape.Bullet) @TypeOf(system.*).Error!?Rect {
+    const nodes = tape.nodes.slice();
+    const n = bullet.node;
+    if (n >= nodes.len or nodes.items(.kind)[n] != .text) return null;
+    const run = tape.texts.items[nodes.items(.payload)[n]];
+    if (run.first_record >= run.end_record or run.end_record > records.len) return null;
+    const glyph = records[run.first_record];
+    if (glyph.kind != .glyph) return null;
+    const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
+    const box = nodes.items(.parent)[n];
+    const rect = nodes.items(.rect)[box];
+    // An outside marker hangs before its item's border box, and an
+    // inside one stands in it.
+    const item = nodes.items(.rect)[nodes.items(.parent)[box]];
+    const reads_left = run.bidi.direction == .right_to_left;
+    // One out of flow may stand in a later column than its item starts in.
+    const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
+    const drawn = bulletRecord(bullet.shape, .{
+        .rect = rect,
+        .text = nodes.items(.rect)[n],
+        .is_inside = !is_out and (if (reads_left) rect.x < item.x + item.w - 0.5 else rect.x + rect.w > item.x + 0.5),
+        .reads_left = reads_left,
+        .metrics = metrics,
+        .scale = scene.scale,
+    }, glyph.color);
+    records[run.first_record] = drawn;
+    for (records[run.first_record + 1 .. run.end_record]) |*record| record.* = .quad(.{ .rect = .{ .x = drawn.rect.x, .y = drawn.rect.y, .w = 0, .h = 0 } });
+    return drawn.rect;
 }
 
 /// Where a bullet goes: its `::marker` box, the box's text, whether the
@@ -2366,7 +2422,7 @@ inline fn paintPositionedTape(
     if (tape.columnScratch() != null) return paintBroken(scene, gpa, system, frame, tape, index, segments);
     if (tape.hasRoundClip()) return paintRounded(scene, gpa, system, frame, tape, index, segments);
     if (tape.declaredPositions().len != 0 or hasLifts(scene, tape)) return paintOrdered(scene, gpa, system, frame, tape, index, segments);
-    if (position.isLayered(tape) or hasParagraphFloat(tape) or position.isOrdered(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
+    if (isOutOfTreeOrder(tape)) return paintFloated(scene, gpa, system, frame, tape, index, segments);
     forgetStacking(&scene.segments.items[index]);
     forgetTops(tape);
     dropHands(scene, index);
@@ -2379,6 +2435,14 @@ inline fn paintPositionedTape(
     }
     if (isHiding(tape)) return paintHidingTape(scene, gpa, system, frame, tape, index, segments);
     return paintDecoratedTape(scene, gpa, system, frame, tape, index, segments);
+}
+
+/// Whether what `tape` has in flow paints in another order than its tree's,
+/// which `position.plan` then gives: it paints in the layers of CSS 2.2
+/// Appendix E, a paragraph holds a float or an atomic inline, or an item has
+/// an `order`.
+fn isOutOfTreeOrder(tape: *const Tape) bool {
+    return position.isLayered(tape) or hasParagraphFloat(tape) or position.isOrdered(tape);
 }
 
 /// Whether lines cut an inline box of `tape` with a decor, whose pieces take
@@ -2420,7 +2484,7 @@ pub fn tablePieces(tape: *const Tape, n: u32) ?u32 {
 
 /// What the elements of the tables of `tape` paint in place of what they
 /// declared, once `prepareTables` found some, or null.
-fn substitutesOf(tape: *const Tape) ?*const css_table.Scratch {
+pub fn substitutesOf(tape: *const Tape) ?*const css_table.Scratch {
     const scratch = tape.layout_scratch orelse return null;
     const tables = scratch.tables orelse return null;
     return if (tables.substitutes.items.len != 0) tables else null;
@@ -2531,7 +2595,7 @@ noinline fn paintSubstituteDecor(
         look.border_widths = substitute.halves;
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 2);
         drawn = if (hasOwnEffect(bare.effect))
-            try appendEffect(scene, gpa, system, frame, tape, segment, index, n, substitute.rect, look, tape.nodes.items(.layout)[n].padding, bare, has_look)
+            try appendEffect(scene, gpa, system, frame, tape, segment, index, n, substitute.rect, look, tape.nodes.items(.layout)[n].padding, &bare, has_look)
         else
             appendDecorated(&segment.records, substitute.rect, look, bare.shadow, bare.gradient, has_look);
         const borders = tables.bordersAfter(substitute);
@@ -2707,6 +2771,8 @@ fn paintStacked(
     try gatherProxies(scene, gpa, tape, scratch, segments);
     scratch.is_nested = index != root_segment;
     scratch.hands = scratch.is_nested and !position.rootMakesContext(scratch, tape);
+    if (tape.hasOutline()) try late_outlines.hold(scratch, tape);
+    defer if (scratch.outlines.items.len != 0) late_outlines.release(scratch, tape);
     try position.plan(scratch, tape);
     try readyLifts(scene, gpa, scratch, index);
     if (broken) tape.columnScratch().?.cut.copies.clearRetainingCapacity();
@@ -2721,13 +2787,11 @@ fn paintStacked(
     var runs: usize = 0;
     var tops: usize = 0;
     for (steps) |step| {
-        runs += @intFromBool(step.kind == .open or step.kind == .copy or step.kind == .sticky or step.kind == .floor or step.kind == .top or (curves and step.kind == .cell));
+        // One `close` ends each run, whichever kind of step opens it, and a
+        // test of each of those kinds keeps the loop out of vectors.
+        runs += @intFromBool(step.kind == .close);
         tops += @intFromBool(step.kind == .top);
     }
-    // A loop of its own, since a fifth kind keeps the first out of vectors.
-    if (scratch.has_cuts) for (steps) |step| {
-        runs += @intFromBool(step.kind == .cut);
-    };
     const nodes = tape.nodes.slice();
     // A context's record in the view's segment stands for each plane.
     const contexts = if (planes) scene.spatial.items[index].contexts.capacity else 0;
@@ -2747,6 +2811,7 @@ fn paintStacked(
     if (isHiding(tape)) forgetHidden(tape, tape.layout_scratch.?.block.hidden.items);
     if (index < scene.effects.items.len) scene.effects.items[index].groups.clearRetainingCapacity();
     if (planes) if (spatial.segment < scene.effects.items.len) scene.effects.items[spatial.segment].groups.clearRetainingCapacity();
+    if (planes) if (spatial.segment < scene.contours.items.len) scene.contours.items[spatial.segment].clearRetainingCapacity();
     if (curves and index < scene.contours.items.len) scene.contours.items[index].clearRetainingCapacity();
 
     // Where the steps write: the view's segment, or the segment of what it
@@ -2771,6 +2836,8 @@ fn paintStacked(
     var inner_plane: u32 = Tape.Transform.none;
     // Such a tape opens no group, so that an `own` step only paints.
     const is_bare = !planes and !curves and !broken and tape.decors.items.len == 0;
+    // Without one, `paintOwn` would hand each element on to `paintAnyOwn`.
+    const has_plain = tape.declaredParagraphs().len == 0 and substitutesOf(tape) == null;
     var at: usize = 0;
     while (at < steps.len) {
         if (is_bare and steps[at].kind == .own) {
@@ -2782,6 +2849,7 @@ fn paintStacked(
         }
         const step = steps[at];
         at += 1;
+        const first_run = if (curves) out.clips.items.len else {};
         while (open_groups != 0 and groups[open_groups - 1].endsAt(tape, scratch, step)) {
             open_groups -= 1;
             if (planes) if (groups[open_groups].is_held) {
@@ -2795,15 +2863,18 @@ fn paintStacked(
             high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
         }
         const is_held = planes and inner_plane != Tape.Transform.none;
-        const into = if (is_held) held else out;
-        const into_index = if (is_held) spatial.segment else out_index;
         if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (tape.decors.items[found].isGroup()) {
+            const into = if (is_held) held else out;
+            const into_index = if (is_held) spatial.segment else out_index;
             try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .node = step.index, .decor = found, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
+            if (curves and !is_held) groups[open_groups].run = try openFilterRun(scene, gpa, tape, out, out_index, found);
             open_groups += 1;
         };
-        if (curves and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
+        if (curves and isolating.len != 0 and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
+            const into = if (is_held) held else out;
+            const into_index = if (is_held) spatial.segment else out_index;
             const group = try openIsolated(scene, gpa, into, into_index, nodes.items(.rect)[step.index]);
             try into.records.ensureTotalCapacity(gpa, into.records.items.len + nodes.len + tape.decors.items.len);
             groups[open_groups] = .{ .node = step.index, .group = group, .depth = @intCast(scratch.pending.items.len), .is_held = is_held };
@@ -2819,11 +2890,13 @@ fn paintStacked(
             .own => drawn: {
                 const rect = if (broken)
                     try scene_fragments.paintOwn(true, scene, gpa, system, frame, tape, .{ .segment = out }, segments, step.index, step.alpha)
+                else if (has_plain)
+                    try paintOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha)
                 else
-                    try paintOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha);
-                // A contoured element, and the cuts of a broken one, took runs
-                // that no step opened.
-                if (curves) {
+                    try paintAnyOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha);
+                // A contoured element, the filter of a group and the cuts of a
+                // broken element took runs that no step opened.
+                if (curves and out.clips.items.len != first_run) {
                     try out.clips.ensureTotalCapacity(gpa, out.clips.items.len + runs);
                     try out.stacking.sources.ensureTotalCapacity(gpa, out.stacking.sources.items.len + runs);
                 }
@@ -2936,6 +3009,7 @@ fn paintStacked(
             // Only a plane that is open closes, and it holds the step.
             .plane_close => unreachable,
             .cell, .borders => if (curves) try paintTableStep(gpa, tape, out, &scratch.pending, step) else unreachable,
+            .outline => try late_outlines.paint(gpa, tape, out, scratch.outlines.items[step.index], step.alpha, scene.scale),
         };
         if (drawn) |rect| {
             low = @min(low, @Vector(2, f32){ rect.x, rect.y });
@@ -3214,6 +3288,8 @@ const StackedGroup = struct {
     /// Whether a plane holds it, so that its records are in the view's plane
     /// segment.
     is_held: bool = false,
+    /// The run of what a filter of its element spreads, or `Tape.Clip.none`.
+    run: u32 = Tape.Clip.none,
 
     /// Whether the group's stacking context ends before `step`: a step
     /// that paints an element outside the group's element, opens a run for
@@ -3226,6 +3302,7 @@ const StackedGroup = struct {
             .own, .floor, .cut, .cell, .borders => step.index,
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
+            .outline => scratch.outlines.items[step.index].node,
             .open => return false,
             // A lift's segment, the top layer and what is handed on stand
             // outside every group of the view's segment.
@@ -3241,6 +3318,7 @@ const StackedGroup = struct {
 
     /// Closes the group and returns a rectangle that holds what it draws.
     fn close(stacked: StackedGroup, scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, segment: *Segment, index: u32) Allocator.Error!Rect {
+        if (stacked.run != Tape.Clip.none) filter_reach.close(segment, stacked.run);
         if (stacked.decor != Tape.Decor.none) return closeGroup(scene, gpa, system, tape, segment, index, !stacked.is_held, &tape.decors.items[stacked.decor]);
         const open, const bounds = boundsOfGroup(tape, segment, stacked.group, stacked.node);
         try segment.records.append(gpa, .group(stacked.group, tape.nodes.items(.rect)[stacked.node], .close));
@@ -3301,6 +3379,20 @@ fn isOnOpaque(tape: *const Tape, node: u32, context: u32) bool {
         if (decor.opacity >= 1 and (layers_below.len == 0 or layers_below[layers_below.len - 1].clip == .border_box)) return true;
     }
     return false;
+}
+
+/// Opens the run of `filter_reach.open` for the group that decor `decor` of `tape`
+/// just opened in `segment`, segment `index`, and returns it, or
+/// `Tape.Clip.none` when the filter of its element spreads nothing.
+fn openFilterRun(scene: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, index: u32, decor: u32) Allocator.Error!u32 {
+    const opened = &tape.decors.items[decor];
+    if (opened.effect.filter.len == 0) return Tape.Clip.none;
+    const reach = style.Filter.reachOf(opened.effect.filter, scene.filters);
+    if (!(reach > 0)) return Tape.Clip.none;
+    scene.effects.items[index].groups.items[opened.group].reach = reach;
+    const run = try filter_reach.open(scene, gpa, segment, tape.nodes.items(.rect)[opened.node], reach);
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len);
+    return run;
 }
 
 /// Opens a group of no effect in segment `index`, for a stacking context
@@ -3373,21 +3465,27 @@ fn paintHeldStep(
                 try scene_fragments.paintOwn(false, scene, gpa, system, frame, tape, .{ .segment = held, .view = view, .spatial = spatial }, segments, step.index, step.alpha)
             else
                 try paintOwn(false, scene, gpa, system, frame, tape, held, segments, step.index, step.alpha);
+            if (tape.bullets != null) try paintHeldBullet(scene, gpa, system, tape, held, step.index);
             forgetHeld(tape, step.index);
         },
         .borders => _ = try paintBorders(gpa, tape, held, step.index, step.alpha),
+        .outline => _ = try late_outlines.paint(gpa, tape, held, scratch.outlines.items[step.index], step.alpha, scene.scale),
         .cell => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, tape.nodes.items(.rect)[step.index], position.none, false),
         .open => {
             const clip = scratch.clip_of.items[step.index];
             const rect = measureClip(scene, tape, clip);
             const placed = tape.clips.items[clip].placed(scene.scale);
             const is_slot = tape.nodes.items(.kind)[step.index] == .slot;
+            const group = try plane_clip.open(scene, gpa, tape, held, spatial.segment, &tape.clips.items[clip], is_slot);
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, clip, is_slot);
+            spatial.runs.items[spatial.runs.items.len - 1].group = group;
         },
         .copy => {
             const rect = measureClip(scene, tape, step.index);
             const placed = tape.clips.items[step.index].placed(scene.scale);
+            const group = try plane_clip.open(scene, gpa, tape, held, spatial.segment, &tape.clips.items[step.index], false);
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{ .x = -placed.x, .y = -placed.y }, rect, step.index, false);
+            spatial.runs.items[spatial.runs.items.len - 1].group = group;
         },
         .sticky => {
             const sticky = scratch.stickies.items[step.index];
@@ -3403,6 +3501,7 @@ fn paintHeldStep(
             closed.end = @intCast(held.records.items.len);
             closed.end_child = @intCast(held.children.items.len);
             closed.end_run = @intCast(spatial.runs.items.len);
+            if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
         },
         .lift => _ = try placeProxy(gpa, tape, held, scratch.proxies.items[step.index], step.alpha),
         .plane_open => if (broken) try scene_fragments.openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index) else try openPlane(gpa, tape, view, held, spatial, &scene.animations, step.index),
@@ -3440,7 +3539,7 @@ fn openHeldRun(gpa: Allocator, view: *Segment, held: *Segment, spatial: *Spatial
 /// again, after an element took more than its own. What paints it leaves room
 /// for the elements after it alone, and paint by the steps of `position.plan`
 /// may take one before it next.
-fn reserveAll(gpa: Allocator, tape: *const Tape, segment: *Segment) Allocator.Error!void {
+pub fn reserveAll(gpa: Allocator, tape: *const Tape, segment: *Segment) Allocator.Error!void {
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + tape.nodes.len + tape.decors.items.len);
 }
 
@@ -3877,8 +3976,8 @@ noinline fn appendChildAssumeCapacity(nodes: *const std.MultiArrayList(Tape.Elem
 /// slot of a video. Out of line, so that `paintDecorated` holds none of
 /// its code: inlined there, it costs each element with a decor eight
 /// instructions of saved registers, whether or not a window shows a video.
-noinline fn paintVideo(scene: *Scene, gpa: Allocator, picture: Tape.Image, tape: *Tape, segment: *Segment, n: usize, drawn: ?Rect) Allocator.Error!?Rect {
-    const video_rect = try video.element.paint(scene, gpa, picture, tape, segment, n) orelse return drawn;
+noinline fn paintVideo(scene: *Scene, gpa: Allocator, picture: Tape.Image, tape: *Tape, segment: *Segment, n: usize, view_box: ?*const style.ClipPath, drawn: ?Rect) Allocator.Error!?Rect {
+    const video_rect = try video.element.paint(scene, gpa, picture, tape, segment, n, view_box) orelse return drawn;
     return if (drawn) |inside| hull(inside, video_rect) else video_rect;
 }
 
@@ -3901,10 +4000,10 @@ noinline fn paintDecorated(
 ) @TypeOf(system.*).Error!?Rect {
     const nodes = tape.nodes.slice();
     const n = run.start;
-    const decor = tape.decors.items[run.decor];
+    const decor = &tape.decors.items[run.decor];
     const rect = nodes.items(.rect)[n];
     var drawn: ?Rect = undefined;
-    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], alpha);
+    if (groups and decor.isGroup()) try openGroup(scene, gpa, tape, segment, index, decor, alpha);
     if (hasOwnEffect(decor.effect)) {
         drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
@@ -3928,7 +4027,7 @@ inline fn paintHeld(
     segments: []const u32,
     n: usize,
     rect: Rect,
-    decor: Tape.Decor,
+    decor: *const Tape.Decor,
     painted: ?Rect,
     alpha: f32,
 ) @TypeOf(system.*).Error!?Rect {
@@ -3937,12 +4036,13 @@ inline fn paintHeld(
     switch (nodes.items(.kind)[n]) {
         .box => if (decor.image) |picture| {
             const first = segment.records.items.len;
-            if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n)) |image_rect| {
+            const view_box = if (decor.effect.images) |images| images.view_box else null;
+            if (try image_element.paint(scene, gpa, &system.atlas, picture, tape, segment, n, view_box)) |image_rect| {
                 if (picture.rendering.isNearest()) sampleNearest(segment.records.items[first..]);
                 drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
             } else if (scene.videos.entries.items.len != 0) {
                 @branchHint(.cold);
-                drawn = try paintVideo(scene, gpa, picture, tape, segment, n, drawn);
+                drawn = try paintVideo(scene, gpa, picture, tape, segment, n, view_box, drawn);
             }
         } else if (decor.path != Tape.Decor.none) {
             if (try path.element.paint(scene, gpa, system, tape, decor.path, segment, n)) |path_rect| {
@@ -3989,12 +4089,18 @@ noinline fn paintContoured(
     const widths = borderWidthsOf(own.border_widths, decor.effect.border_styles);
     const edge: contour.Edge = .init(rect, declared, own.radius, widths, insets);
     const first = segment.records.items.len;
-    const ordinary = edge.plainOf(rect, widths) orelse if (has_runs) null else contoured.roundOf(edge.corners);
+    const inner = edge.innerOf(rect, declared, widths, insets);
+    const rounded = contoured.roundedOf(decor.effect, own.border_color, run.has_look);
+    const plain = if (inner == null and rounded != null) edge.plainOf(rect, widths) else null;
+    const ordinary = plain orelse if (has_runs) null else contoured.roundOf(edge.corners);
     if (ordinary) |radii| {
         const radius = &nodes.items(.paint)[n].radius;
         const kept = radius.*;
         radius.* = radii;
         defer radius.* = kept;
+        const effect = &tape.decors.items[run.decor].effect;
+        effect.* = rounded orelse decor.effect;
+        defer effect.* = decor.effect;
         const looks = segment.effect_looks.items.len;
         const drawn = try paintDecorated(false, scene, gpa, system, frame, tape, segment, index, segments, run, alpha);
         if (!run.has_look) return drawn;
@@ -4006,6 +4112,7 @@ noinline fn paintContoured(
     }
     const element: contoured.Element = .{
         .edge = edge,
+        .inner = inner,
         .rect = rect,
         .look = nodes.items(.paint)[n],
         .insets = insets,
@@ -4017,15 +4124,20 @@ noinline fn paintContoured(
         .quad = painted.quad,
         .sides = painted.sides,
         .sides_len = painted.sides_len,
-        .geometry = .contoured(decor.effect, element.insets, scene.scale),
+        .geometry = .contoured(contoured.borderOf(decor.effect), element.insets, scene.scale),
         .painted = segment.records.items[painted.quad],
         .shadow = painted.shadow,
         .edge = edge,
     });
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
-    if (decor.image == null) return paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, decor, painted.drawn, alpha);
+    if (decor.image == null) return paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, &decor, painted.drawn, alpha);
     const content = try contoured.openContent(scene, gpa, segment, index, element);
-    const drawn = try paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, decor, painted.drawn, alpha);
+    // The run cuts the picture, whose own cut by the radius would be another.
+    const radius = &nodes.items(.paint)[n].radius;
+    const kept = radius.*;
+    radius.* = .{};
+    defer radius.* = kept;
+    const drawn = try paintHeld(scene, gpa, system, frame, tape, segment, segments, n, rect, &decor, painted.drawn, alpha);
     contoured.closeRun(segment, content);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
     return drawn;
@@ -4097,14 +4209,9 @@ noinline fn paintPieces(
         .run = run,
         .alpha = alpha,
     });
-    if (outline) |ring| {
-        var it = pieces;
-        while (it.next()) |piece| {
-            try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len - n + tape.decors.items.len);
-            const outer = appendOutline(&segment.records, piece.rect, piece.slice(tape.nodes.items(.paint)[n]).radius, ring) orelse continue;
-            drawn = if (drawn) |inside| hull(inside, outer) else outer;
-        }
-    }
+    if (outline) |ring| if (try late_outlines.paintPieces(gpa, tape, segment, n, ring, pieces)) |outer| {
+        drawn = if (drawn) |inside| hull(inside, outer) else outer;
+    };
     return drawn;
 }
 
@@ -4205,10 +4312,10 @@ fn appendEffect(
     rect: Rect,
     look: Tape.Paint,
     insets: geometry.Edges,
-    decor: Tape.Decor,
+    decor: *const Tape.Decor,
     always: bool,
 ) @TypeOf(system.*).Error!?Rect {
-    const effect = decor.effect;
+    const effect = &decor.effect;
     const records = &segment.records;
     const more = effect.moreShadows();
     try records.ensureTotalCapacity(gpa, records.items.len + 4 + more.len);
@@ -4230,13 +4337,14 @@ fn appendEffect(
         }
     }
     const has_layers = effect.backgrounds.len != 0;
-    var quad: EffectQuad = .of(effect, has_inset, insets, scene.scale);
+    var quad: EffectQuad = .of(effect.*, has_inset, insets, scene.scale);
     const layer_paint: LayerPaint = if (has_layers) .of(effect.backgrounds) else .plain;
-    quad.is_blended = layer_paint == .blended;
+    quad.is_blended = layer_paint == .blended or layer_paint == .clipped_and_blended;
     if (layer_paint == .attached) quad.clip = attached_layers.colorBox(tape, @intCast(n), effect.backgrounds[effect.backgrounds.len - 1]);
     const pictures: layers.Pictures = .{ .target = scene, .atlas = &system.atlas, .images = effect.images };
-    const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
-    if (imaged) |border| quad.is_imaged = border_image.isReady(pictures, border);
+    if (effect.images) |images| if (images.border) |*border| {
+        quad.is_imaged = border_image.isReady(pictures, border.*);
+    };
     const has_border = quad.showsBorder(look);
     const border_apart = quad.isBorderApart(decor.gradient);
     const shows = decor.gradient != null or look.background.a != 0 or (has_border and !border_apart);
@@ -4252,12 +4360,12 @@ fn appendEffect(
     }
     if (has_border and !border_apart and effect.border_colors != null) {
         try records.ensureTotalCapacity(gpa, records.items.len + 4);
-        appendSides(records, rect, look, effect, false);
+        appendSides(records, rect, look, effect.*, false);
     }
     if (has_layers) {
         const painted = switch (layer_paint) {
             .plain => try layers.append(gpa, records, pictures, boxes, effect.backgrounds),
-            .clipped_to_text => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, effect.backgrounds, rect, look, quad.border_styles, null),
+            .clipped_to_text, .clipped_and_blended => try appendClippedToText(scene, gpa, system, frame, tape, segment, index, n, pictures, boxes, effect.backgrounds, rect, look, quad.border_styles, null),
             .blended => try appendBlended(scene, gpa, segment, index, pictures, boxes, effect.backgrounds, look.background),
             .attached => try attached_layers.append(gpa, .{ .target = scene, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes }, effect.backgrounds),
         };
@@ -4277,13 +4385,13 @@ fn appendEffect(
     }
     if (has_border and border_apart) {
         if (looked) |*found| found.sides = @intCast(records.items.len);
-        appendSides(records, rect, look, effect, true);
+        appendSides(records, rect, look, effect.*, true);
         if (looked) |*found| found.sides_len = @intCast(records.items.len - found.sides);
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     if (quad.is_imaged) {
         const unshrunk: layers.Boxes = .of(rect, look.radius, borderWidthsOf(look.border_widths, effect.border_styles), insets);
-        if (try border_image.append(gpa, records, pictures, unshrunk, imaged.?)) |image_rect| {
+        if (try border_image.append(gpa, records, pictures, unshrunk, effect.images.?.border.?)) |image_rect| {
             drawn = if (drawn) |inside| hull(inside, image_rect) else image_rect;
         }
         try records.ensureTotalCapacity(gpa, records.items.len + 2);
@@ -4295,24 +4403,24 @@ fn appendEffect(
     return drawn;
 }
 
+/// Whether `outline` draws anything.
+pub fn showsOutline(outline: style.Outline) bool {
+    return outline.width > 0 and !outline.style.isNone() and outline.color.a != 0;
+}
+
 /// Appends `outline` around the border box `rect`, whose corners `radii`
 /// round, and returns its outer edge, or null when it shows nothing.
-fn appendOutline(out: *std.ArrayList(Record), rect: Rect, radii: geometry.Corners, outline: style.Outline) ?Rect {
-    if (!(outline.width > 0) or outline.style.isNone() or outline.color.a == 0) return null;
+pub fn appendOutline(out: *std.ArrayList(Record), rect: Rect, radii: geometry.Corners, outline: style.Outline) ?Rect {
+    if (!showsOutline(outline)) return null;
     // css-ui-4 §outline-props: the outline follows the border box's corners,
     // out by its offset.
-    const grow = outline.offset + outline.width;
-    const outer: Rect = .{ .x = rect.x - grow, .y = rect.y - grow, .w = @max(rect.w + 2 * grow, 0), .h = @max(rect.h + 2 * grow, 0) };
+    const reach = outline.reach(.{ .w = rect.w, .h = rect.h });
+    const outer: Rect = .{ .x = rect.x - reach.w, .y = rect.y - reach.h, .w = rect.w + 2 * reach.w, .h = rect.h + 2 * reach.h };
     out.appendAssumeCapacity(.styledQuad(.{
         .rect = outer,
         .border_color = outline.color,
         .border_widths = .all(outline.width),
-        .corner_radii = .{
-            .top_left = grownRadius(radii.top_left, grow),
-            .top_right = grownRadius(radii.top_right, grow),
-            .bottom_right = grownRadius(radii.bottom_right, grow),
-            .bottom_left = grownRadius(radii.bottom_left, grow),
-        },
+        .corner_radii = grownCorners(radii, rect, @max(reach.w, reach.h)),
     }, .all(outline.style)));
     return outer;
 }
@@ -4326,6 +4434,8 @@ pub const LayerPaint = enum {
     /// css-backgrounds-4 §background-clip's `text` and `border-area` do,
     /// and `appendClippedToText` draws them, each layer normally.
     clipped_to_text,
+    /// `clipped_to_text` where a layer blends too.
+    clipped_and_blended,
     /// A layer blends with the layers and the color under it, as
     /// compositing-1 §background-blend-mode says, and `appendBlended` draws
     /// them.
@@ -4344,14 +4454,15 @@ pub const LayerPaint = enum {
     /// `of` for layers of which one is not plain. Out of line, as few
     /// elements have any.
     noinline fn ofRare(backgrounds: []const style.Background) LayerPaint {
-        var blends = false;
+        var is_clipped = false;
         var is_attached = false;
         for (backgrounds) |layer| {
-            if (layer.clip.isShape()) return .clipped_to_text;
-            blends = blends or layer.blend != .normal;
+            is_clipped = is_clipped or layer.clip.isShape();
             is_attached = is_attached or layer.attachment != .scroll;
         }
-        if (blends) return .blended;
+        const is_blended = mixes(backgrounds);
+        if (is_clipped) return if (is_blended) .clipped_and_blended else .clipped_to_text;
+        if (is_blended) return .blended;
         return if (is_attached) .attached else .plain;
     }
 };
@@ -4395,20 +4506,32 @@ pub noinline fn appendBlended(
     var i = backgrounds.len;
     while (i > 0) {
         i -= 1;
-        const layer = backgrounds[i];
-        // A layer of `none` draws nothing to blend.
-        if (layer.blend == .normal or layer.image == .none) {
-            if (try layers.appendLayer(gpa, records, pictures, boxes, layer)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
-            continue;
-        }
-        try groups.append(gpa, .{ .box = box, .radii = .{}, .blend = layer.blend });
-        const group: u32 = @intCast(groups.items.len - 1);
-        try records.append(gpa, .group(group, box, .open));
-        if (try layers.appendLayer(gpa, records, pictures, boxes, layer)) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
-        try records.append(gpa, .group(group, box, .close));
+        if (try appendMixed(gpa, records, groups, pictures, boxes, box, backgrounds[i])) |rect| drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     try records.append(gpa, .group(outer, box, .close));
     return drawn;
+}
+
+/// Appends `layer` as `layers.appendLayer` does, in a group of its own among
+/// `groups`, those of the segment, that mixes with what is under it when its
+/// blend mode is not `normal`. `box` holds what it draws.
+fn appendMixed(gpa: Allocator, records: *std.ArrayList(Record), groups: *std.ArrayList(Group), pictures: layers.Pictures, boxes: layers.Boxes, box: Rect, layer: style.Background) Allocator.Error!?Rect {
+    // A layer of `none` draws nothing to blend.
+    if (layer.blend == .normal or layer.image == .none) return layers.appendLayer(gpa, records, pictures, boxes, layer);
+    try groups.append(gpa, .{ .box = box, .radii = .{}, .blend = layer.blend });
+    const group: u32 = @intCast(groups.items.len - 1);
+    try records.append(gpa, .group(group, box, .open));
+    const drawn = try layers.appendLayer(gpa, records, pictures, boxes, layer);
+    try records.append(gpa, .group(group, box, .close));
+    return drawn;
+}
+
+/// Whether a layer mixes with those under it.
+fn mixes(backgrounds: []const style.Background) bool {
+    for (backgrounds) |layer| {
+        if (layer.blend != .normal) return true;
+    }
+    return false;
 }
 
 /// Appends the layers `backgrounds` of element `n` of `tape`, painted in
@@ -4422,9 +4545,11 @@ pub noinline fn appendBlended(
 /// together. `rect` is the element's border box and `look` its paint. The
 /// element's background color, of `look`, paints in the group of the
 /// bottom layer when that one clips to a shape, as css-backgrounds-3
-/// §background-color clips it. `contoured_painter` draws the border of an
-/// element with a contour. Returns a rectangle that holds what the
-/// records draw, or null.
+/// §background-color clips it. Where a layer mixes with those under it, all
+/// of them and the color paint in one group, as `appendBlended` says, in
+/// which the last layer of a run mixes the whole run with what is under it.
+/// `contoured_painter` draws the border of an element with a contour.
+/// Returns a rectangle that holds what the records draw, or null.
 pub noinline fn appendClippedToText(
     scene: *Scene,
     gpa: Allocator,
@@ -4447,7 +4572,24 @@ pub noinline fn appendClippedToText(
     // The marks of a group, the color, the border's mask, and the glyphs.
     const room = 7 + nodes.len - n + tape.decors.items.len;
     const color = look.background;
+    // The area of a border shape may reach out of the border box.
+    const area = if (contoured_painter != null) hull(boxes.border, boxes.border_clip) else boxes.border;
     var drawn: ?Rect = null;
+    const has_mix = mixes(backgrounds);
+    var outer: ?u32 = null;
+    if (has_mix) {
+        if (scene.effects.items.len <= index) try growEffects(scene, gpa, index);
+        const groups = &scene.effects.items[index].groups;
+        try groups.append(gpa, .{ .box = area, .radii = .{} });
+        outer = @intCast(groups.items.len - 1);
+        try records.ensureTotalCapacity(gpa, records.items.len + room);
+        records.appendAssumeCapacity(.group(outer.?, area, .open));
+        const bottom = backgrounds[backgrounds.len - 1].clip;
+        if (color.a != 0 and !bottom.isShape()) {
+            drawn = boxes.clipOf(bottom);
+            records.appendAssumeCapacity(.quad(.{ .rect = drawn.?, .background = color, .corner_radii = boxes.radiiOf(bottom) }));
+        }
+    }
     var end = backgrounds.len;
     while (end > 0) {
         const clip = backgrounds[end - 1].clip;
@@ -4456,14 +4598,23 @@ pub noinline fn appendClippedToText(
         const run = backgrounds[start..end];
         defer end = start;
         if (!clip.isShape()) {
-            if (try layers.append(gpa, records, pictures, boxes, run)) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
+            if (!has_mix) {
+                if (try layers.append(gpa, records, pictures, boxes, run)) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
+                continue;
+            }
+            const groups = &scene.effects.items[index].groups;
+            var at = run.len;
+            while (at > 0) {
+                at -= 1;
+                if (try appendMixed(gpa, records, groups, pictures, boxes, area, run[at])) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
+            }
             continue;
         }
         if (scene.effects.items.len <= index) try growEffects(scene, gpa, index);
         const groups = &scene.effects.items[index].groups;
-        // The area of a border shape may reach out of the border box.
-        const box = if (clip.isBorderArea() and contoured_painter != null) hull(boxes.border, boxes.border_clip) else boxes.border;
-        try groups.append(gpa, .{ .box = box, .radii = .{} });
+        const box = if (clip.isBorderArea()) area else boxes.border;
+        const is_over = end != backgrounds.len;
+        try groups.append(gpa, .{ .box = box, .radii = .{}, .blend = if (is_over) run[run.len - 1].blend else .normal });
         const group: u32 = @intCast(groups.items.len - 1);
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         const open = records.items.len;
@@ -4475,6 +4626,9 @@ pub noinline fn appendClippedToText(
         // paints them, with the whole border box as the border's clip.
         var shaped = boxes;
         if (clip.isBorderArea()) shaped.border_clip = box;
+        // The border alone has the corners of the box, which would else cut
+        // the pixels on them twice.
+        if (clip == .border_area) shaped.radii = .{};
         if (end == backgrounds.len and color.a != 0) {
             records.appendAssumeCapacity(.quad(.{ .rect = shaped.clipOf(.text), .background = color, .corner_radii = shaped.radiiOf(.text) }));
         }
@@ -4483,31 +4637,35 @@ pub noinline fn appendClippedToText(
             at -= 1;
             var layer = run[at];
             layer.clip = .text;
-            _ = try layers.appendLayer(gpa, records, pictures, shaped, layer);
+            // The run's group mixes the last layer of one over others.
+            if (is_over and at == run.len - 1) layer.blend = .normal;
+            _ = try appendMixed(gpa, records, groups, pictures, shaped, box, layer);
         }
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         records.appendAssumeCapacity(.maskLayer(group, box, .{}));
+        const masked = records.items.len;
         if (clip.isBorderArea()) {
             if (contoured_painter) |painter|
                 try painter.maskBorder(look.border_widths, styles)
             else
                 appendBorderMask(records, rect, look, styles);
         }
-        if (clip.isText()) try appendTextMask(scene, gpa, system, frame, tape, segment, n);
+        if (clip.isText()) try appendTextMask(scene, gpa, system, frame, tape, segment, n, layers.tintOf(run, if (end == backgrounds.len) color else .transparent));
         try records.ensureTotalCapacity(gpa, records.items.len + room);
         records.appendAssumeCapacity(.group(group, box, .close));
-        // The glyphs cut the layers to the border box and to themselves,
-        // and a border reaches every side of its box.
+        // The text cuts the layers to the border box and to itself, and a
+        // border reaches every side of its box.
         var bounds: ?Rect = if (clip.isBorderArea()) box else null;
-        if (bounds == null) for (records.items[open + 1 ..]) |record| {
-            if (record.kind != .glyph and record.kind != .image) continue;
-            const glyph = intersect(drawnRect(record), box);
-            if (glyph.w > 0 and glyph.h > 0) bounds = if (bounds) |inside| hull(inside, glyph) else glyph;
+        if (bounds == null) for (records.items[masked..]) |record| {
+            if (record.groupOf() != null) continue;
+            const mark = intersect(drawnRect(record), box);
+            if (mark.w > 0 and mark.h > 0) bounds = if (bounds) |inside| hull(inside, mark) else mark;
         };
         records.items[open].rect = bounds orelse .{ .x = box.x, .y = box.y, .w = 0, .h = 0 };
         if (bounds) |painted| drawn = if (drawn) |inside| hull(inside, painted) else painted;
     }
     try records.ensureTotalCapacity(gpa, records.items.len + room);
+    if (outer) |group| records.appendAssumeCapacity(.group(group, area, .close));
     return drawn;
 }
 
@@ -4530,11 +4688,13 @@ fn appendBorderMask(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, s
 }
 
 /// Appends the glyphs of the texts of element `n` of `tape` and its
-/// descendants that layout shows, with their emphasis marks, opaque, as the mask that cuts a layer
-/// clipped to the text: as `paintText` and `paintInlineText` paint them,
-/// but in white, since a text of `color: transparent` shows its layer all
-/// the same. The texts keep the records their own paint gives them.
-fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, tape: *Tape, segment: *Segment, n: usize) @TypeOf(system.*).Error!void {
+/// descendants that layout shows, with their emphasis marks and the lines
+/// across them, opaque, as the mask that cuts a layer clipped to the text:
+/// as `paintText` and `paintInlineText` paint them, but in `color`, the
+/// opaque color of the layer, since a text of `color: transparent` shows its
+/// layer all the same. A renderer corrects their coverage by it, and leaves
+/// it with null. The texts keep the records their own paint gives them.
+fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, tape: *Tape, segment: *Segment, n: usize, color: ?Color) @TypeOf(system.*).Error!void {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
@@ -4542,6 +4702,7 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
     var next_hidden: usize = 0;
     const paragraphs: InlineCursor = .{ .declared = tape.declaredParagraphs(), .ends = ends };
     const first = segment.records.items.len;
+    const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     var m = n;
     while (m < ends[n]) {
         while (next_hidden < hidden.len and hidden[next_hidden] < m) next_hidden += 1;
@@ -4566,16 +4727,18 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
             .none => own.declared.len,
         };
         const start = segment.records.items.len;
+        const has_lines = tape.decorations != null;
+        if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .under, color orelse white);
         _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
         if (marks.isOn(tape)) _ = try emphasis.paint(scene, gpa, system, tape, segment, own.find(m), @intCast(m));
+        if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .over, color orelse white);
         if (position.hasShift(tape)) _ = moveRun(tape, segment, &own, m, start, nodes.items(.rect)[m]);
         if (holder == .paragraph) _ = scene_fragments.moveLines(tape, segment, holder.paragraph, @intCast(m), start, scene.scale, null);
     }
-    const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
     for (segment.records.items[first..]) |*record| {
         if (record.kind != .glyph and record.kind != .image) continue;
-        record.color = white;
-        if (record.kind == .glyph) record.padding &= ~Record.corrected_flag;
+        record.color = color orelse white;
+        if (record.kind == .glyph and color == null) record.padding &= ~Record.corrected_flag;
     }
 }
 
@@ -4807,12 +4970,17 @@ pub fn appendSides(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, ef
     }
 }
 
-/// A side that no record of its border draws.
+/// A side that no record of its border draws, since it has no width or no
+/// style.
 const no_owner = std.math.maxInt(u8);
 
+/// A side with a width and a style that no record draws, since its color is
+/// transparent.
+const clear_owner = no_owner - 1;
+
 /// Which record of an element's border draws each side, top, right, bottom
-/// and left, numbered in the order they paint, or `no_owner` for a side
-/// that shows nothing. With `in_quad`, the element's quad draws the sides
+/// and left, numbered in the order they paint, or `clear_owner` or `no_owner`
+/// for a side that shows nothing. With `in_quad`, the element's quad draws the sides
 /// of the border's own color, as record 0, and `appendSides` the other
 /// colors after it, in the order it meets them.
 fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
@@ -4824,8 +4992,7 @@ fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
     var done: [4]bool = @splat(false);
     for (colors, 0..) |color, side| {
         if (done[side]) continue;
-        if (color.a == 0) continue;
-        const owner = if (in_quad and std.meta.eql(color, look.border_color)) 0 else owner: {
+        const owner = if (color.a == 0) clear_owner else if (in_quad and std.meta.eql(color, look.border_color)) 0 else owner: {
             next += 1;
             break :owner next - 1;
         };
@@ -4848,6 +5015,8 @@ fn sideOwners(look: Tape.Paint, effect: Tape.Effect, in_quad: bool) [4]u8 {
 /// antialiased, even between two sides of one color, which leaves a seam
 /// that WebKit's picture shows. A square corner stays hard, as `sideAt`
 /// gives each pixel to one side: WebKit draws one so between solid sides.
+/// The line beside a transparent side is antialiased at every corner, unlike
+/// WebKit's, as it is the edge of the triangle that such a border draws.
 /// Between sides of two styles WebKit draws a seam at some corners, by a
 /// rule this does not follow.
 fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geometry.Corners) u8 {
@@ -4860,7 +5029,7 @@ fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geo
     var first_owner: u8 = no_owner;
     var several = false;
     for (owners) |owner| {
-        if (owner == no_owner) continue;
+        if (owner >= clear_owner) continue;
         if (first_owner == no_owner) first_owner = owner else if (owner != first_owner) several = true;
     }
     var flags: u8 = 0;
@@ -4872,12 +5041,15 @@ fn cornerFlags(owners: [4]u8, record: u8, styles: style.BorderStyles, radii: geo
         if (owner_h != record and owner_v != record) continue;
         const is_apart = owner_h != owner_v;
         const shades_differ = !is_apart and sides[h] == sides[v] and isShaded(sides[h]) and corner % 2 == 1;
-        const blends = rounded[corner] and (is_apart or shades_differ or several);
+        const is_edge = owner_h == clear_owner or owner_v == clear_owner;
+        const blends = is_edge or (rounded[corner] and (is_apart or shades_differ or several));
         if (!blends) continue;
         const bit = @as(u8, 1) << @intCast(corner);
         flags |= bit;
         const other = if (owner_h == record) owner_v else owner_h;
-        if (is_apart and other < record) flags |= bit << 4;
+        // Beside a transparent side, each draws its own share of the pixel:
+        // the top or the bottom as if it came first, the others last.
+        if (if (is_edge) owner_v == record else is_apart and other < record) flags |= bit << 4;
     }
     return flags;
 }
@@ -4905,7 +5077,7 @@ inline fn isOpaque(look: Tape.Paint, gradient: ?style.Gradient) bool {
 
 /// `isOpaque` for an element with an effect, a layer of which may cut the
 /// color to its own box.
-inline fn isOpaqueUnder(look: Tape.Paint, decor: Tape.Decor) bool {
+inline fn isOpaqueUnder(look: Tape.Paint, decor: *const Tape.Decor) bool {
     return decor.effect.backgrounds.len == 0 and isOpaque(look, decor.gradient);
 }
 
@@ -4935,12 +5107,7 @@ fn appendShadow(out: *std.ArrayList(Record), rect: Rect, look: Tape.Paint, cast:
     const blur = @max(cast.blur, 0);
     var record: Record = .shadow(.{
         .rect = shape,
-        .corner_radii = .{
-            .top_left = grownRadius(radii.top_left, spread),
-            .top_right = grownRadius(radii.top_right, spread),
-            .bottom_right = grownRadius(radii.bottom_right, spread),
-            .bottom_left = grownRadius(radii.bottom_left, spread),
-        },
+        .corner_radii = if (spread == 0) radii else grownCorners(radii, rect, spread),
         .blur = blur,
         .color = cast.color,
     });
@@ -4977,9 +5144,8 @@ fn indexOf(scene: *const Scene, segment: *Segment) u32 {
 }
 
 /// Makes room for the effect groups of segment `index`.
-noinline fn growEffects(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
+pub noinline fn growEffects(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
     try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
-    if (scene.spatial.items.len != 0) scene.extras.plane_groups = true;
 }
 
 /// Opens the effect group of `decor`, an element of `tape` painted into
@@ -5033,12 +5199,12 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const records = &segment.records;
     const open, var bounds = boundsOfGroup(tape, segment, group, n);
     const effect = decor.effect;
-    const reach = style.Filter.reachOf(effect.filter, scene.filters);
-    bounds = .{ .x = bounds.x - reach, .y = bounds.y - reach, .w = bounds.w + 2 * reach, .h = bounds.h + 2 * reach };
+    scene.effects.items[index].groups.items[group].source = filter_reach.grown(bounds, style.Filter.innerReachOf(effect.filter, scene.filters));
+    bounds = filter_reach.grown(bounds, style.Filter.reachOf(effect.filter, scene.filters));
     const mask: ?*const style.Images = if (effect.images) |images| (if (images.hasMask()) images else null) else null;
     // A clip path paints nothing outside its shape, nor does a mask outside
     // the border box unless a layer of it paints past it.
-    if (effect.clip_path) |shape| bounds = intersect(bounds, clipReach(shape, rect));
+    if (effect.clip_path) |shape| bounds = intersect(bounds, shape.extent(rect));
     if (mask) |images| {
         var reached = maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds);
         if (inline_fragments.iterate(tape, n, scene.scale)) |pieces| {
@@ -5118,39 +5284,6 @@ noinline fn appendMask(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     try records.ensureTotalCapacity(gpa, records.items.len + room);
 }
 
-/// A box around the shape a clip path cuts an element to, whose border box
-/// is `rect` and which the shape may reach past.
-fn clipReach(shape: *const style.ClipPath, rect: Rect) Rect {
-    switch (shape.*) {
-        .inset => |inset| return inset.within(rect),
-        .circle => |circle| return aroundCenter(rect, circle.center, circle.radius, circle.radius, @sqrt((rect.w * rect.w + rect.h * rect.h) / 2), null),
-        .ellipse => |ellipse| return aroundCenter(rect, ellipse.center, ellipse.x, ellipse.y, rect.w, rect.h),
-        .polygon => |points| {
-            var low: Point = .{ .x = std.math.inf(f32), .y = std.math.inf(f32) };
-            var high: Point = .{ .x = -std.math.inf(f32), .y = -std.math.inf(f32) };
-            for (points) |point| {
-                const x = rect.x + point.x.resolve(rect.w);
-                const y = rect.y + point.y.resolve(rect.h);
-                low = .{ .x = @min(low.x, x), .y = @min(low.y, y) };
-                high = .{ .x = @max(high.x, x), .y = @max(high.y, y) };
-            }
-            if (points.len == 0) return .{ .x = rect.x, .y = rect.y };
-            return .{ .x = low.x, .y = low.y, .w = high.x - low.x, .h = high.y - low.y };
-        },
-    }
-}
-
-/// A box around a circle or an ellipse of `rect` about `center`, a share of
-/// whose radii is of `width` and `height`, or of `width` alone for both. A
-/// side's keyword reaches no further than the farthest side of any axis.
-fn aroundCenter(rect: Rect, center: style.paint.Position, x: style.paint.ShapeRadius, y: style.paint.ShapeRadius, width: f32, height: ?f32) Rect {
-    const at: Point = .{ .x = center.x.resolve(rect.w), .y = center.y.resolve(rect.h) };
-    const farthest = @max(@max(@abs(at.x), @abs(rect.w - at.x)), @max(@abs(at.y), @abs(rect.h - at.y)));
-    const across = @max(if (x == .length) x.length.resolve(width) else farthest, 0);
-    const down = @max(if (y == .length) y.length.resolve(height orelse width) else farthest, 0);
-    return .{ .x = rect.x + at.x - across, .y = rect.y + at.y - down, .w = 2 * across, .h = 2 * down };
-}
-
 /// Paints one image of the mask of element `n` where its rectangle is.
 const MaskPainter = struct {
     gpa: Allocator,
@@ -5197,10 +5330,29 @@ pub fn borderWidthsOf(widths: geometry.Edges, styles: style.BorderStyles) geomet
     };
 }
 
-/// A rounded corner of a shadow grows with its spread, and a square one
-/// stays square.
-fn grownRadius(radius: f32, spread: f32) f32 {
-    return if (radius > 0) @max(radius + spread, 0) else 0;
+/// The radii `radii` of the box `rect` moved `distance` out of it, or into it
+/// below zero.
+noinline fn grownCorners(radii: geometry.Corners, rect: Rect, distance: f32) geometry.Corners {
+    const edge = @min(rect.w, rect.h);
+    return .{
+        .top_left = grownRadius(radii.top_left, edge, distance),
+        .top_right = grownRadius(radii.top_right, edge, distance),
+        .bottom_right = grownRadius(radii.bottom_right, edge, distance),
+        .bottom_left = grownRadius(radii.bottom_left, edge, distance),
+    };
+}
+
+/// The radius of a corner of `radius` moved `distance` out of a box whose
+/// shorter side is `edge`, or into it below zero. A small radius grows by less
+/// than the distance and a square corner stays square, the "outset-adjusted
+/// border radius" of css-borders-4 §corner-shaping.
+pub fn grownRadius(radius: f32, edge: f32, distance: f32) f32 {
+    if (radius <= 0) return 0;
+    if (distance <= 0) return @max(radius + distance, 0);
+    const coverage = 2 * radius / edge;
+    if (radius > distance or coverage > 1) return radius + distance;
+    const short = 1 - (radius / distance);
+    return radius + distance * (1 - (short * short * short * (1 - (coverage * coverage * coverage))));
 }
 
 /// Asks a renderer to draw each of the image records `records` by the
@@ -5436,11 +5588,13 @@ fn repaintContoured(
         painted.color = cast.color;
         if (rewrite(&records[found.shadow], painted, alpha)) is_changed = true;
     };
-    if (found.sides != EffectLook.none and hasBorder(edge.widths)) {
+    if (found.sides != EffectLook.none and hasBorder(edge.widths) and found.sides + found.sides_len <= records.len) {
         var buffer: [4]Record = undefined;
         var sides: std.ArrayList(Record) = .initBuffer(&buffer);
-        contoured.appendRing(&sides, edge.corners.rect, edge.widths, found.geometry.borderEffect(), look.border_color, edge.corners);
-        if (sides.items.len == found.sides_len and found.sides + found.sides_len <= records.len) {
+        // A shaded side in a quad of one color is the one of a border shape.
+        const has_one_side = records[found.sides].page == 0;
+        contoured.appendRing(&sides, edge.corners.rect, edge.widths, found.geometry.borderEffect(), look.border_color, edge.corners, has_one_side);
+        if (sides.items.len == found.sides_len) {
             for (records[found.sides..][0..found.sides_len], sides.items) |*record, painted| {
                 if (rewrite(record, painted, alpha)) is_changed = true;
             }
@@ -5567,14 +5721,14 @@ noinline fn paintLinedText(
 ) @TypeOf(system.*).Error!Rect {
     const element: u32 = @intCast(n);
     const lines: u32 = @intCast(segment.records.items.len);
-    const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under);
+    const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under, null);
     var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
     // The marks paint with the glyphs, before the lines through them.
     if (marks.isOn(tape)) {
         const p = if (paragraphs) |cursor| cursor.find(n) else null;
         if (try emphasis.paint(scene, gpa, system, tape, segment, p, element)) |rect| drawn = hull(drawn, rect);
     }
-    const over = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .over);
+    const over = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .over, null);
     // The shadows go under all of it, the lines among what they copy.
     if (tape.text_shadows != null) if (try text_shadow.cast(scene, gpa, tape, segment, element, lines)) |shadows| {
         drawn = hull(drawn, shadows.rect);
@@ -5661,7 +5815,7 @@ fn hasParagraphFloat(tape: *const Tape) bool {
 /// the elements of a tape that positions one in the order of its stacking
 /// contexts. Inlined, as a call costs each positioned box about twenty
 /// instructions.
-inline fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
+pub inline fn inlineBoxOf(tape: *const Tape, n: usize) ?u32 {
     const declared = tape.declaredParagraphs();
     if (declared.len == 0 or tape.nodes.items(.kind)[n] != .box) return null;
     var paragraphs: InlineCursor = .{ .declared = declared, .ends = tape.nodes.items(.end) };
@@ -6019,11 +6173,20 @@ fn curveRun(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, segme
 /// the elements after it as the paint reserved it.
 fn appendCurveRecord(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, index: u32, shape: ClipShape) Allocator.Error!void {
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len + tape.decors.items.len);
-    segment.records.appendAssumeCapacity(if (shape.edge) |edge|
-        try contoured.cut(scene, gpa, index, edge.corners, edge.widths, .{}, false)
-    else
-        .curve(shape.rect, shape.radii, shape.widths));
+    segment.records.appendAssumeCapacity(if (shape.edge != null) try contourRecord(scene, gpa, index, &shape) else .curve(shape.rect, shape.radii, shape.widths));
     scene.extras.curves = true;
+}
+
+/// The curve record of a clip of segment `index` that cuts along the contour
+/// of `shape`. Out of line, as few clips follow one.
+noinline fn contourRecord(scene: *Scene, gpa: Allocator, index: u32, shape: *const ClipShape) Allocator.Error!Record {
+    const edge = &shape.edge.?;
+    return contoured.cut(scene, gpa, index, edge.corners, edge.widths, .{}, false, .{
+        .x = shape.rect.x + shape.widths.left,
+        .y = shape.rect.y + shape.widths.top,
+        .w = @max(shape.rect.w - shape.widths.left - shape.widths.right, 0),
+        .h = @max(shape.rect.h - shape.widths.top - shape.widths.bottom, 0),
+    });
 }
 
 /// The box along whose padding edge a clip cuts: its element's own, or one
@@ -6041,8 +6204,15 @@ pub const ClipShape = struct {
         const look = &nodes.items(.paint)[clip.node];
         var shape: ClipShape = .{ .rect = nodes.items(.rect)[clip.node], .radii = look.radius, .widths = look.border_widths };
         if (tape.contourOf(clip.node)) |declared| {
-            const edge: contour.Edge = .init(shape.rect, declared, shape.radii, shape.widths, nodes.items(.layout)[clip.node].padding);
-            if (edge.plainOf(shape.rect, shape.widths)) |radii| shape.radii = radii else shape.edge = edge;
+            const insets = nodes.items(.layout)[clip.node].padding;
+            const edge: contour.Edge = .init(shape.rect, declared, shape.radii, shape.widths, insets);
+            if (edge.innerOf(shape.rect, declared, shape.widths, insets)) |inner| {
+                shape.edge = .{ .corners = inner, .widths = .{} };
+            } else if (edge.plainOf(shape.rect, shape.widths)) |radii| {
+                shape.radii = radii;
+            } else {
+                shape.edge = edge;
+            }
         }
         return if (clip.edge == Tape.Clip.Edge{}) shape else shape.moved(tape, clip);
     }
@@ -6081,23 +6251,12 @@ pub const ClipShape = struct {
         const radii = fitCorners(result.radii, .{ .w = rect.w, .h = rect.h });
         const edge = @min(rect.w, rect.h);
         result.radii = .{
-            .top_left = outset(radii.top_left, edge, @max(out.left, out.top)),
-            .top_right = outset(radii.top_right, edge, @max(out.right, out.top)),
-            .bottom_right = outset(radii.bottom_right, edge, @max(out.right, out.bottom)),
-            .bottom_left = outset(radii.bottom_left, edge, @max(out.left, out.bottom)),
+            .top_left = grownRadius(radii.top_left, edge, @max(out.left, out.top)),
+            .top_right = grownRadius(radii.top_right, edge, @max(out.right, out.top)),
+            .bottom_right = grownRadius(radii.bottom_right, edge, @max(out.right, out.bottom)),
+            .bottom_left = grownRadius(radii.bottom_left, edge, @max(out.left, out.bottom)),
         };
         return result;
-    }
-
-    /// The radius of a corner of `radius` moved `distance` out of a box whose
-    /// shorter side is `edge`. A sharp corner follows less, so that it stays
-    /// one, and a circle stays a circle (css-borders-4 §corner-shaping).
-    fn outset(radius: f32, edge: f32, distance: f32) f32 {
-        if (distance <= 0) return radius;
-        const coverage = 2 * radius / edge;
-        if (radius > distance or coverage > 1) return radius + distance;
-        const short = 1 - (radius / distance);
-        return radius + distance * (1 - (short * short * short * (1 - (coverage * coverage * coverage))));
     }
 
     /// Whether `point` is inside the curve, away from which the clip's
@@ -6596,7 +6755,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
             inline else => |curves| composeSegment(has_damage, .{ .bars = bars, .curves = curves }, scene, root, .{}, whole, 1, is_damaged, if (curves) Curve.none else {}),
         },
     }
-    if (scene.extras.plane_groups) try PlaneGroups.spread(scene, gpa, 0, .compose);
+    if (scene.extras.plane_groups and scene.effects.items.len != 0) try PlaneGroups.spread(scene, gpa, 0, .compose);
 }
 
 /// Draws the runs of `scene.top_layer` after what `compose` drew, in order:
@@ -6644,7 +6803,7 @@ pub fn composeTop(scene: *Scene, gpa: Allocator, comptime has_damage: bool) Allo
             },
         }
     }
-    if (extras.plane_groups) try PlaneGroups.spread(scene, gpa, first_item, .top);
+    if (extras.plane_groups and scene.effects.items.len != 0) try PlaneGroups.spread(scene, gpa, first_item, .top);
 }
 
 /// The top run that run `run` of segment `index` is, or null when it is
@@ -6837,9 +6996,17 @@ fn composeSpan(comptime has_damage: bool, comptime extras: Extras, scene: *Scene
         var inner_curve = curve;
         var is_in_window = false;
         if (extras.curves and hasCurve(segment, next_clip)) {
-            inner_curve = appendCurve(scene, index, segment.records.items[run.first], offset, curve);
+            const record = segment.records.items[run.first];
             inner_first += 1;
-            is_in_window = segment.records.items[run.first].isInWindow();
+            if (record.filterReach()) |reach| {
+                composeFilterRun(has_damage, extras, scene, index, next_clip, offset, filter_reach.grown(clip, reach), opacity, is_cut_damaged);
+                first = run.end;
+                child = run.end_child;
+                next_clip = run.end_clip;
+                continue;
+            }
+            inner_curve = appendCurve(scene, index, record, offset, curve);
+            is_in_window = record.isInWindow();
         }
         composeSpan(has_damage, extras, scene, index, .{
             .first = inner_first,
@@ -6857,6 +7024,29 @@ fn composeSpan(comptime has_damage: bool, comptime extras: Extras, scene: *Scene
     if (is_visible and span.end > first) {
         scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = span.end - first, .placement = placement });
     }
+}
+
+/// Composes run `run` of segment `index`, which `filter_reach.open` opened,
+/// inside `clip`, which reaches past the clip around it. No curve around the
+/// run cuts what the group draws, only what it composites.
+fn composeFilterRun(comptime has_damage: bool, comptime extras: Extras, scene: *Scene, index: u32, run: u32, offset: Point, clip: Rect, opacity: f32, is_damaged: Damaged(has_damage)) void {
+    const segment = &scene.segments.items[index];
+    const opened = segment.clips.items[run];
+    const passed_over = scene.damage.passed_over;
+    if (has_damage) scene.damage.passed_over = false;
+    composeSpan(has_damage, extras, scene, index, .{
+        .first = opened.first + 1,
+        .end = opened.end,
+        .first_child = opened.first_child,
+        .end_child = opened.end_child,
+        .first_clip = run + 1,
+        .end_clip = opened.end_clip,
+    }, offset, clip, opacity, opened.end > opened.first + 1 and clip.w > 0 and clip.h > 0, is_damaged, if (extras.curves) Curve.none else {});
+    if (!has_damage) return;
+    // A change that damaged no pixel may still show through the filter, and
+    // the record before the run, which opens the group, holds what it shows.
+    if (scene.damage.passed_over) scene.damageRect(placeRecord(scene, index, opened.first - 1, segment.records.items[opened.first - 1].rect));
+    if (passed_over) scene.damage.passed_over = true;
 }
 
 /// The most records of a painted segment that damage names one by one.
@@ -7056,26 +7246,83 @@ fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
             at = run.end_clip;
             continue;
         }
-        enterRun(scene, index, at, &offset, &clip);
+        if (enterRun(scene, index, at, &offset, &clip) != 0) return throughFilters(scene, index, .{ .record = record }, rect);
         at += 1;
     }
     return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
 }
 
+/// What the runs of a segment hold: a record, or another run.
+const Held = union(enum) {
+    record: u32,
+    run: u32,
+
+    fn isIn(held: Held, run: Segment.Clip) bool {
+        return switch (held) {
+            .record => |record| record >= run.first and record < run.end,
+            .run => |inner| inner < run.end_clip,
+        };
+    }
+};
+
+/// Where `rect`, the rectangle of `held` in segment `index`, shows once the
+/// filters of the groups around it spread it and what is around each group
+/// clips it. For what a run of `filter_reach.open` holds, which few scenes
+/// have.
+noinline fn throughFilters(scene: *const Scene, index: u32, held: Held, rect: Rect) Rect {
+    const segment = &scene.segments.items[index];
+    const drawn = scene.drawn.items[index];
+    var offset = drawn.placement.offset;
+    var clip = drawn.placement.clip;
+    var around: [max_stacked_groups]struct { clip: Rect, reach: f32 } = undefined;
+    var depth: usize = 0;
+    var at: u32 = 0;
+    const end = switch (held) {
+        .record => segment.clips.items.len,
+        .run => |run| run,
+    };
+    while (at < end) {
+        const run = segment.clips.items[at];
+        if (!held.isIn(run)) {
+            at = run.end_clip;
+            continue;
+        }
+        const outside = clip;
+        const reach = enterRun(scene, index, at, &offset, &clip);
+        if (reach != 0 and depth < around.len) {
+            around[depth] = .{ .clip = outside, .reach = reach };
+            depth += 1;
+        }
+        at += 1;
+    }
+    var shown = intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
+    while (depth != 0) {
+        depth -= 1;
+        shown = intersect(around[depth].clip, filter_reach.grown(shown, around[depth].reach));
+    }
+    return shown;
+}
+
 /// Moves `offset` and cuts `clip` as run `run` of segment `index` moves and
 /// cuts what it holds, where the runs around it moved and cut them to. A
 /// top run starts afresh where `composeTop` placed it, cut by the window.
-fn enterRun(scene: *const Scene, index: u32, run: u32, offset: *Point, clip: *Rect) void {
+/// Returns how far past that the filter of a run of `filter_reach.open`
+/// reaches, and 0 for any other run.
+fn enterRun(scene: *const Scene, index: u32, run: u32, offset: *Point, clip: *Rect) f32 {
     const entered = scene.segments.items[index].clips.items[run];
     if (scene.top_layer.items.len != 0) if (topOf(scene, index, run)) |top| {
         offset.* = .{ .x = top.offset.x + entered.origin.x, .y = top.offset.y + entered.origin.y };
         clip.* = .{ .w = scene.viewport.w, .h = scene.viewport.h };
-        return;
+        return 0;
     };
     clip.* = intersect(clip.*, .{ .x = offset.x + entered.rect.x, .y = offset.y + entered.rect.y, .w = entered.rect.w, .h = entered.rect.h });
     offset.* = .{ .x = offset.x + entered.origin.x, .y = offset.y + entered.origin.y };
-    if (!scene.extras.curves or !hasCurve(&scene.segments.items[index], run)) return;
-    if (scene.segments.items[index].records.items[entered.first].isInWindow()) offset.* = .{};
+    if (!scene.extras.curves or !hasCurve(&scene.segments.items[index], run)) return 0;
+    const record = scene.segments.items[index].records.items[entered.first];
+    if (record.isInWindow()) offset.* = .{};
+    const reach = record.filterReach() orelse return 0;
+    clip.* = filter_reach.grown(clip.*, reach);
+    return reach;
 }
 
 /// Where the run of clip `run_index` of segment `index` showed when
@@ -7087,16 +7334,16 @@ pub fn shownClip(scene: *const Scene, index: u32, run_index: u32) Rect {
     var clip = drawn.placement.clip;
     var outer: u32 = 0;
     const clips = scene.segments.items[index].clips.items;
+    const rect = clips[run_index].rect;
     while (outer < run_index) {
         const run = clips[outer];
         if (run_index >= run.end_clip) {
             outer = run.end_clip;
             continue;
         }
-        enterRun(scene, index, outer, &offset, &clip);
+        if (enterRun(scene, index, outer, &offset, &clip) != 0) return throughFilters(scene, index, .{ .run = run_index }, rect);
         outer += 1;
     }
-    const rect = clips[run_index].rect;
     return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
 }
 
@@ -7235,6 +7482,8 @@ pub const PlaneRun = struct {
     /// For a clip's run, nothing in it draws outside this, in the plane's
     /// coordinates before the scroll moves anything.
     rect: Rect,
+    /// For a clip's run, the group of `plane_clip.open` around it.
+    group: u32 = plane_clip.none,
 
     /// A plane's run, a clip's, or a sticky element's, which moves what it
     /// holds by the origin of its run in the view's segment, as a clip's
@@ -7399,14 +7648,34 @@ fn orderLiftedLook(target: u32, look: LiftedLook) std.math.Order {
 }
 
 /// Adds to the damage what segment `held`, which `heldLook` found for the
-/// view whose segment is `index`, showed, after a look rewrote a record in
-/// it: where each 3D context of the view shows, for its plane segment, and
-/// where the segment showed, for one of what the view hands, which no paint
-/// set aside for `compose` to compare.
-pub fn damageHeld(scene: *Scene, index: u32, held: u32) void {
+/// view whose segment is `index`, showed, after a look rewrote its record
+/// `record`: where the 3D context that draws the record shows, for the view's
+/// plane segment, and where the segment showed, for one of what the view
+/// hands, which no paint set aside for `compose` to compare. The context
+/// takes a new stamp, by which a renderer finds that the texture of an effect
+/// group around it is out of date. A null `record` stands for one in each
+/// context, as an element that columns break may have.
+pub fn damageHeld(scene: *Scene, index: u32, held: u32, record: ?u32) void {
+    if (index < scene.spatial.items.len and scene.spatial.items[index].segment == held) return stampContext(scene, index, record);
     if (!scene.has_damage) return;
-    if (index < scene.spatial.items.len and scene.spatial.items[index].segment == held) return damageContexts(scene, index);
     if (held < scene.drawn.items.len) scene.damageRect(scene.drawn.items[held].covered);
+}
+
+/// Gives the 3D context of the view whose segment is `index` that draws
+/// record `record` of its plane segment a new stamp, or each context for
+/// null, and adds to the damage where it shows.
+fn stampContext(scene: *Scene, index: u32, record: ?u32) void {
+    const spatial = &scene.spatial.items[index];
+    const records = scene.segments.items[index].records.items;
+    for (spatial.contexts.items, 0..) |*context, which| {
+        const run = spatial.runs.items[spatial.planes.items[context.root].run];
+        if (context.record >= records.len) continue;
+        if (record) |at| if (at < run.first or at >= run.end) continue;
+        context.stamp +%= 1;
+        records[context.record] = .context(@intCast(which), context.box, context.stamp);
+        if (scene.has_damage and index < scene.drawn.items.len) scene.damageRect(placeRecord(scene, index, context.record, context.box));
+        if (record != null) return;
+    }
 }
 
 /// `paint` for a tape that declares something of CSS's 3D space. What its
@@ -7434,8 +7703,11 @@ noinline fn paintSpatial(
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
     const tabled = try prepareTables(tape, scene.scale);
-    const is_layered = !broken and position.isLayered(tape);
-    const is_stacked = broken or is_layered or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
+    var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
+    if (!is_stacked and isOutOfTreeOrder(tape)) {
+        try tape.markStepped(gpa);
+        is_stacked = true;
+    }
     if (is_stacked) {
         _ = try readyPositions(tape);
     } else {
@@ -7454,7 +7726,6 @@ noinline fn paintSpatial(
         // `drawn` keeps one for each segment, as the window keeps it.
         if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
     }
-    if (scene.effects.items.len != 0) scene.extras.plane_groups = true;
     const spatial = &scene.spatial.items[index];
     spatial.gpa = gpa;
     const declared = tape.declaredTransforms();
@@ -7480,7 +7751,13 @@ noinline fn paintSpatial(
     } else {
         try paintPlanes(false, scene, gpa, system, frame, tape, index, segments);
     }
+    if (tape.bullets != null) {
+        try paintBullets(scene, gpa, system, tape, index);
+        scene.spatial.items[index].flat_bounds = scene.segments.items[index].bounds;
+    }
     try animation.takeIn(scene, gpa, tape, index);
+    const held = scene.spatial.items[index].segment;
+    if (scene.segments.items[held].children.items.len != 0 or PlaneGroups.hasGroups(scene, held)) scene.extras.plane_groups = true;
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
 }
@@ -7508,6 +7785,8 @@ inline fn placePlanes(tape: *Tape) void {
     const none = Tape.Transform.none;
     var hidden = hiddenOf(tape);
     var innermost: u32 = none;
+    // The last plane that joined a context.
+    var joined: u32 = none;
     for (transforms, 0..) |*declared, i| {
         while (innermost != none and ends[transforms[innermost].node] <= declared.node) innermost = transforms[innermost].outer;
         while (hidden.len != 0 and ends[hidden[0]] <= declared.node) hidden = hidden[1..];
@@ -7525,7 +7804,7 @@ inline fn placePlanes(tape: *Tape) void {
         }
         const parent = parents[declared.node];
         const is_participant = parent != declared.node and if (tape.transformOf(parent)) |found|
-            transforms[found].style == .preserve_3d and !isGrouping(tape, parent)
+            transforms[found].style == .preserve_3d and !isGrouping(tape, parent) and !isUntransformable(tape, parent)
         else
             false;
         // An element whose transition or animation moves its transform has
@@ -7535,21 +7814,36 @@ inline fn placePlanes(tape: *Tape) void {
         declared.outer = innermost;
         declared.plane = none;
         declared.role = if (is_participant)
-            (if (is_transformed or declared.backface == .hidden) .participant else .none)
+            (if (is_transformed or declared.backface == .hidden or (declared.style == .preserve_3d and isAfterPlane(transforms, joined, innermost))) .participant else .none)
         else if (is_transformed or (declared.style == .preserve_3d and !isGrouping(tape, declared.node)))
             (if (innermost == none) .root else .flattened)
         else
             .none;
         if (declared.role != .none) innermost = @intCast(i);
+        if (declared.role == .participant) joined = @intCast(i);
     }
 }
 
-/// Whether the element at `node` is an inline box of a paragraph or a ruby
-/// annotation, which no transform applies to (css-transforms-1 §terminology).
+/// Whether `joined`, the last plane that joined a context, or a plane around
+/// it, joined the context of the plane `around`. What its element paints
+/// after such a plane and at the same depth goes over it, so an element with
+/// no transform there needs a plane for the sort to place.
+fn isAfterPlane(transforms: []const Tape.Transform, joined: u32, around: u32) bool {
+    var plane = joined;
+    while (plane != Tape.Transform.none) : (plane = transforms[plane].outer) {
+        if (transforms[plane].outer == around) return transforms[plane].role == .participant;
+    }
+    return false;
+}
+
+/// Whether no transform applies to the element at `node`: an inline box of
+/// a paragraph or a ruby annotation (css-transforms-1 §terminology), or an
+/// element that makes no box, whose `display` is `contents`.
 pub fn isUntransformable(tape: *const Tape, node: u32) bool {
-    if (tape.declaredParagraphs().len == 0) return false;
+    const scratch = tape.layout_scratch orelse return false;
+    if (!scratch.lacks_boxes and tape.declaredParagraphs().len == 0) return false;
     const display = displayOf(tape, node);
-    return display == .ruby_text or (display.isInlineBox() and lineHolderOf(tape, node) == .paragraph);
+    return display == .contents or display == .ruby_text or (display.isInlineBox() and lineHolderOf(tape, node) == .paragraph);
 }
 
 fn displayOf(tape: *const Tape, node: u32) style.Display {
@@ -7590,6 +7884,55 @@ noinline fn paintTabledPlanes(
     return paintPlanes(true, scene, gpa, system, frame, tape, index, segments);
 }
 
+/// Moves clip `clip` of `tape`, which `paintPlanes` just opened in the view's
+/// segment `index` for an element inside a plane and which cuts to `rect`, to
+/// the view's plane segment. Out of line, as `closeHeldClip` is.
+noinline fn holdClip(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, clip: u32, rect: Rect) Allocator.Error!void {
+    const spatial = &scene.spatial.items[index];
+    const view = &scene.segments.items[index];
+    const held = &scene.segments.items[spatial.segment];
+    // The run that stays in the view's segment holds nothing and reaches
+    // everywhere, so that a scroll, which moves it, damages all the view
+    // shows: a transition moves the plane with no paint.
+    const kept = &view.clips.items[view.clips.items.len - 1];
+    // Only a run of the view's own takes its curve.
+    view.records.shrinkRetainingCapacity(kept.first);
+    const is_slot = tape.nodes.items(.kind)[tape.clips.items[clip].node] == .slot;
+    const group = try plane_clip.open(scene, gpa, tape, held, spatial.segment, &tape.clips.items[clip], is_slot);
+    spatial.clip_runs.items[clip] = @intCast(spatial.runs.items.len);
+    try spatial.runs.append(gpa, .{
+        .first = @intCast(held.records.items.len),
+        .end = 0,
+        .first_child = @intCast(held.children.items.len - @intFromBool(is_slot)),
+        .end_child = 0,
+        .end_run = 0,
+        .kind = .clip,
+        .index = clip,
+        .rect = rect,
+        .group = group,
+    });
+    kept.* = .{
+        .first = kept.first,
+        .end = kept.first,
+        .first_child = @intCast(view.children.items.len),
+        .end_child = @intCast(view.children.items.len),
+        .end_clip = @intCast(view.clips.items.len),
+        .origin = kept.origin,
+        .rect = everywhere,
+    };
+}
+
+/// Ends what clip `clip` of `tape`, which `holdClip` moved, holds.
+noinline fn closeHeldClip(scene: *Scene, gpa: Allocator, tape: *const Tape, index: u32, clip: u32) Allocator.Error!void {
+    const spatial = &scene.spatial.items[index];
+    const held = &scene.segments.items[spatial.segment];
+    const closed = &spatial.runs.items[spatial.clip_runs.items[clip]];
+    closed.end = @intCast(held.records.items.len);
+    closed.end_child = @intCast(held.children.items.len);
+    closed.end_run = @intCast(spatial.runs.items.len);
+    if (closed.group != plane_clip.none) try plane_clip.close(scene, gpa, tape, held, spatial.segment, closed.group);
+}
+
 /// The walk of `paint` for a tape with planes: `paintTape`'s walk of a tape
 /// with decors, which writes what is inside a plane to the view's plane
 /// segment. A copy of its own, so that the walk of a tape with no plane
@@ -7616,6 +7959,7 @@ fn paintPlanes(
     for ([2]u32{ index, spatial.segment }) |segment| {
         if (segment < scene.effects.items.len) scene.effects.items[segment].groups.clearRetainingCapacity();
     }
+    if (spatial.segment < scene.contours.items.len) scene.contours.items[spatial.segment].clearRetainingCapacity();
     for ([2]*Segment{ view, held }) |segment| {
         segment.records.clearRetainingCapacity();
         segment.children.clearRetainingCapacity();
@@ -7707,50 +8051,16 @@ fn paintPlanes(
                 const clip: u32 = @intCast(run.start);
                 const rect = try openCurvedClip(scene, gpa, tape, view, index, clip);
                 if (is_held) {
-                    // The clip's records and children go to the plane
-                    // segment, and its run in the view's segment holds
-                    // nothing. That run reaches everywhere, so that a
-                    // scroll, which moves it, damages all the view shows:
-                    // the plane draws what the clip holds through a matrix
-                    // that a transition changes with no paint, and compose
-                    // passes over a run with no records whatever it cuts.
-                    const kept = &view.clips.items[view.clips.items.len - 1];
-                    // Only a run of the view's own takes its curve.
-                    view.records.shrinkRetainingCapacity(kept.first);
-                    const is_slot = kinds[tape.clips.items[clip].node] == .slot;
-                    spatial.clip_runs.items[clip] = @intCast(spatial.runs.items.len);
-                    try spatial.runs.append(gpa, .{
-                        .first = @intCast(held.records.items.len),
-                        .end = 0,
-                        .first_child = @intCast(held.children.items.len - @intFromBool(is_slot)),
-                        .end_child = 0,
-                        .end_run = 0,
-                        .kind = .clip,
-                        .index = clip,
-                        .rect = rect,
-                    });
-                    kept.* = .{
-                        .first = kept.first,
-                        .end = kept.first,
-                        .first_child = @intCast(view.children.items.len),
-                        .end_child = @intCast(view.children.items.len),
-                        .end_clip = @intCast(view.clips.items.len),
-                        .origin = kept.origin,
-                        .rect = everywhere,
-                    };
+                    try holdClip(scene, gpa, tape, index, clip, rect);
                 } else {
                     low = @min(low, @Vector(2, f32){ rect.x, rect.y });
                     high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
                 }
             },
             .close => {
-                const clip = run.start;
-                const held_run = spatial.clip_runs.items[clip];
-                if (held_run != Plane.none) {
-                    const closed = &spatial.runs.items[held_run];
-                    closed.end = @intCast(held.records.items.len);
-                    closed.end_child = @intCast(held.children.items.len);
-                    closed.end_run = @intCast(spatial.runs.items.len);
+                const clip: u32 = @intCast(run.start);
+                if (spatial.clip_runs.items[clip] != Plane.none) {
+                    try closeHeldClip(scene, gpa, tape, index, clip);
                 } else {
                     const closed = &view.clips.items[clip];
                     closed.end = @intCast(view.records.items.len);
@@ -7825,6 +8135,7 @@ inline fn paintContent(
         .text => {
             const drawn = try paintLaidText(scene, gpa, system, frame, tape, out, @intCast(n));
             if (is_held) {
+                if (tape.bullets != null) try paintHeldBullet(scene, gpa, system, tape, out, @intCast(n));
                 const run = &tape.texts.items[nodes.items(.payload)[n]];
                 run.first_record = 0;
                 run.end_record = 0;
@@ -8038,14 +8349,18 @@ fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
     const gpa = spatial.gpa.?;
     const planes = spatial.planes.items;
     const s = scene.scale;
-    const base: space.Mat4 = .scaling(.{ .x = s, .y = s, .z = s });
     spatial.pieces.clearRetainingCapacity();
     spatial.half_planes.clearRetainingCapacity();
     for (planes) |*plane| {
         const outer: ?*const Plane = if (plane.outer == Plane.none) null else &planes[plane.outer];
         // A perspective has an inverse, so the transform alone decides.
         plane.is_collapsed = (outer != null and outer.?.is_collapsed) or plane.transform.isSingular();
-        plane.placed = if (plane.is_collapsed) .scaling(.{ .x = 0, .y = 0, .z = 0 }) else (if (outer) |around| around.placed else base).times(plane.step());
+        plane.placed = if (plane.is_collapsed)
+            .scaling(.{ .x = 0, .y = 0, .z = 0 })
+        else if (outer) |around|
+            around.placed.times(plane.step())
+        else
+            plane.step().scaled(s);
     }
     const view = &scene.segments.items[index];
     var bounds = spatial.flat_bounds;
@@ -8780,13 +9095,17 @@ test {
     _ = @import("scene/text_clip_test.zig");
     _ = @import("scene/border_area_test.zig");
     _ = @import("scene/layers_test.zig");
+    _ = @import("scene/composed_image_test.zig");
     _ = @import("scene/contour.zig");
     _ = @import("scene/contoured_test.zig");
     _ = @import("scene/images_test.zig");
     _ = @import("scene/border_image.zig");
+    _ = @import("scene/composed_image.zig");
     _ = @import("scene/inline_fragments_test.zig");
+    _ = @import("scene/late_outlines_test.zig");
     _ = @import("scene/PlaneGroups.zig");
     _ = @import("scene/plane_groups_test.zig");
+    _ = @import("scene/stops_test.zig");
     _ = @import("scene/planes_test.zig");
     _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/ink_test.zig");
@@ -8794,6 +9113,8 @@ test {
     _ = @import("scene/text_decoration.zig");
     _ = @import("scene/text_shadow_test.zig");
     _ = @import("scene/text_decoration_motion_test.zig");
+    _ = @import("scene/filter_reach_test.zig");
+    _ = @import("scene/plane_clip_test.zig");
     _ = @import("scene/round_clip_test.zig");
     _ = @import("scene/round_clip_repaint_test.zig");
 }

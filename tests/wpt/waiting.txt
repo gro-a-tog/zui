@@ -49,12 +49,6 @@ css/css-grid/subgrid/grid-gap-008.html
 css/css-grid/subgrid/grid-gap-009.html
 css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 
-# Waits for the baseline alignment of the items of a grid whose rows are sized by those items (css-grid-1 `#row-align`). Only Chrome passes. (FPF)
-css/css-grid/alignment/grid-baseline-align-cycles-001.html
-
-# Waits for `filter` to make its element the containing block of the boxes out of flow inside it (filter-effects-1 §5). The test passed while its reference, a relative inline box as the containing block, was placed as wrongly as it was. (PPP)
-css/filter-effects/filtered-inline-is-container-with-block-content.html
-
 # Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
 css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
 css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
@@ -100,12 +94,6 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-a
 
 # Waits for `clip-path: border-box` (css-masking-1).
 css/css-borders/corner-shape/corner-shape-clip-path-border-box.html
-
-# Waits for the marker of a transformed list item to stand where that of any other does.
-css/css-transforms/transform-transformable-list-item.html
-
-# Waits for a blur to read what a box holds past the edge of the window (filter-effects-1).
-css/filter-effects/filter-outsets-clipped-by-document-edge.html
 
 # Contradict css-lists-3 §4.4: they want the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
 css/css-lists/li-value-reversed-007a.html
@@ -192,6 +180,9 @@ css/css-overflow/text-overflow-string-005.html
 
 # Waits for an inline block to round its edges from where its line puts it on the page, as a float does: one that stands at 11.2 pixels and is 136.4 wide ends at 147 where the float ends at 148. It passed while zui read no `border: thin solid`, which both pages draw. (PPP)
 css/CSS2/floats-clear/floats-141.xht
+
+# Waits for a picture under `filter()` to be scaled so that its edge and the edge of its shadow add up to opaque. zui scales the picture smoothly and draws its shadow after, so four columns where the two edges meet stay half transparent, as in WebKitGTK. The test passed while zui did not read `filter()` as an image and dropped the mask. (FPP)
+css/filter-effects/filter-function/filter-function-008.html
 
 # Waits for a vertical writing mode (css-writing-modes-4). The break in this column flexbox starts a third column (css-flexbox-1 §10), and the reference covers that column with a white box below the second, where the columns of a vertical page stand. zui lays the page out as a horizontal one, where the third column stands at the right, in sight. The test passed while zui broke no such flexbox between its items.
 css/css-break/flexbox/multi-line-column-flex-fragmentation-046.html
