@@ -640,7 +640,7 @@ fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Sl
 noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
     const nodes = tape.nodes.slice();
     if (containerPastSpans(scratch, tape, n, position)) |at| {
-        if (blockOverLines(tape, at, space.scale)) |block| return block;
+        if (blockOverLines(scratch, tape, at, space.scale)) |block| return block;
         const rect = exactRect(scratch, nodes, at);
         const padding_box = inside(rect, nodes.items(.paint)[at].border_widths);
         if (tape.grids.items.len == 0) return padding_box;
@@ -654,9 +654,10 @@ noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, p
 /// several fragments, or in one after the line it starts at the end of (CSS
 /// 2.2 §10.1): from the start and the top of its padding box in the first to
 /// the end and the bottom of it in the last, with no width where the end
-/// stands before the start. Null for any other element, which its rectangle
-/// holds whole.
-noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
+/// stands before the start. Where columns cut the paragraph, it reaches as far
+/// down as they moved the last fragment. Null for any other element, which its
+/// rectangle holds whole.
+noinline fn blockOverLines(scratch: *const Scratch, tape: *const Tape, n: u32, scale: f32) ?Rect {
     const paragraphs = tape.paragraphScratch() orelse return null;
     const own = paragraphs.fragmentsOf(tape, n) orelse return null;
     const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(own.paragraph).?];
@@ -666,20 +667,43 @@ noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     const origin = lineOrigin(tape, own.paragraph, own.inset, n);
     const borders = tape.nodes.items(.paint)[n].border_widths;
     var start: ?Rect = null;
-    if (before) |fragment| start = inside(inline_layout.Fragments.rectOf(fragment, origin, own.at, scale), borders);
+    var first: Rect = undefined;
+    if (before) |fragment| {
+        start = inside(inline_layout.Fragments.rectOf(fragment, origin, own.at, scale), borders);
+        first = fragment.rect;
+    }
     var end: Rect = undefined;
+    var last: Rect = undefined;
     // The parts of one line come from the end of the box to its start, which
     // has the index 0.
     var is_line_done = true;
+    // `clone` gives every fragment an end edge.
+    const is_cloned = own.lines.isCloned(own.box);
+    var is_last = false;
     for (own.all) |fragment| {
         if (fragment.box != own.box) continue;
         const rect = inside(inline_layout.Fragments.rectOf(fragment, origin, own.at, scale), borders);
-        if (is_line_done) end = rect;
+        if (is_line_done) {
+            end = rect;
+            last = fragment.rect;
+            is_last = !is_cloned and switch (own.direction) {
+                .left_to_right => fragment.has_right,
+                .right_to_left => fragment.has_left,
+            };
+        }
         is_line_done = fragment.index == 0;
-        if (is_line_done and start == null) start = rect;
+        if (!is_line_done) continue;
+        if (start == null) {
+            start = rect;
+            first = fragment.rect;
+        }
+        // An empty box at the start of the next line has a fragment of this
+        // one there, past its end edge.
+        if (is_last) break;
     }
     const top = start.?.y;
-    const height = @max(end.y + end.h - top, 0);
+    const fall = if (scratch.is_cut) fragments.fallBetween(tape, own.paragraph, first, last) else 0;
+    const height = @max(end.y + end.h + fall - top, 0);
     switch (own.direction) {
         .left_to_right => {
             const left = start.?.x;
@@ -709,7 +733,7 @@ noinline fn hasBlockInLines(scratch: *const Scratch, tape: *const Tape) bool {
 noinline fn holdBlockOverLines(scratch: *Scratch, tape: *const Tape, n: u32, scale: f32) void {
     const at = containerAround(scratch, tape, n, scratch.positionOf(n)) orelse return;
     if (at == scratch.around) return;
-    scratch.around_box = blockOverLines(tape, at, scale) orelse return;
+    scratch.around_box = blockOverLines(scratch, tape, at, scale) orelse return;
     scratch.around = at;
 }
 
@@ -756,7 +780,7 @@ pub noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n
     const parents = tape.nodes.items(.parent);
     var at = parents[n];
     while (true) {
-        if (position == .absolute and scratch.positionOf(at) != .static) return at;
+        if (position == .absolute and (scratch.positionOf(at) != .static or willChangeOf(tape, at).contains_absolute)) return at;
         if (isTransformContainer(tape, at)) return at;
         if (at == 0) return null;
         const spanned = columns.spannedBy(&rareLayoutOf(tape, at));
@@ -951,7 +975,7 @@ noinline fn runCut(
     if (has_grid) try grid_area.gather(scratch, tape);
     try gather(scratch, tape, 0);
     const size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
-    try fragments.cutFlow(tape, space.scale, &.{});
+    try fragments.cutFlow(tape, space.scale);
     const columns = tape.layout_scratch.?.columns.?;
     if (columns.is_changed and !columns.is_last) return null;
     try moveRelative(scratch, tape, 0, @intCast(tape.nodes.len), space);
@@ -4789,6 +4813,39 @@ test "a box out of flow where a line wraps stands at its end, unless an inline b
     }
 }
 
+/// A paragraph with a relative inline box of three lines, which holds an
+/// absolute box as large as its containing block.
+const SpanOfLines = struct {
+    pub const Props = struct { direction: @import("../text.zig").bidi.Direction };
+
+    pub fn render(_: *SpanOfLines, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        ui.styleDirection(props.direction);
+        const p = ui.openParagraph(.{ .width = .{ .fixed = 80 } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16, .line_height = 20 });
+        ui.write("aa", .{});
+        const span = ui.open(.{ .display = .@"inline", .position = .relative });
+        defer ui.close(span);
+        ui.write("bbbb\ncccccccc\nddd", .{});
+        ui.close(ui.open(.{ .display = .block, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 }, .left = .{ .fixed = 0 } }, .background = red }));
+    }
+};
+
+test "an inline box contains what is out of flow from the start of its first line to the end of its last (css-position-3 2.1)" {
+    for ([_]@FieldType(SpanOfLines.Props, "direction"){ .left_to_right, .right_to_left }, [_]Rect{
+        .{ .x = 16, .y = 2, .w = 8, .h = 56 },
+        .{ .x = 56, .y = 2, .w = 24, .h = 56 },
+    }) |direction, expected| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, SpanOfLines, .{ .direction = direction }, small);
+        defer window.deinit();
+        try window.frame();
+        const tape = &window.core.views.items(.tape)[0];
+        try testing.expectEqual(expected, tape.nodes.items(.rect)[tape.positionScratch().?.outs.items[0]]);
+    }
+}
+
 /// A paragraph with a `contents` element that would float and one that would
 /// be absolute.
 const ContentsInParagraph = struct {
@@ -5948,4 +6005,60 @@ test "an aspect ratio gives a box out of flow its height between its insets, unl
     try testing.expectEqual(Rect{ .x = 10, .w = 180, .h = 60 }, (try driver.find(.{ .id = .named("wide") })).rect);
     try testing.expectEqual(Rect{ .x = 10, .w = 150, .h = 100 }, (try driver.find(.{ .id = .named("high") })).rect);
     try testing.expectEqual(Rect{ .x = 10, .w = 80, .h = 40 }, (try driver.find(.{ .id = .named("held") })).rect);
+}
+
+/// A relative inline box that holds an absolute box, which holds another as
+/// large as its containing block.
+const OutOfLine = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutOfLine, ui: *Ui, _: Props) !void {
+        const paragraph = ui.openParagraph(.{ .display = .block, .width = .fill }, .{});
+        defer ui.closeParagraph(paragraph);
+        const span = ui.open(.{ .display = .@"inline", .position = .relative });
+        defer ui.close(span);
+        {
+            const out = ui.open(.{ .id = .named("out"), .display = .block, .position = .absolute, .width = .{ .fixed = 50 }, .height = .{ .fixed = 80 }, .background = red });
+            defer ui.close(out);
+            declare(ui, .{ .id = .named("inside"), .position = .absolute, .inset = &.{ .left = fixed(0), .right = fixed(0), .top = fixed(0), .bottom = fixed(0) }, .background = blue });
+        }
+        ui.write("aa", .{ .size = 20, .line_height = 20 });
+    }
+};
+
+test "a box out of flow in an inline box is a containing block by its own box, not by its place on the line (css-position-3 §2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(OutOfLine, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    try testing.expectEqual(Rect{ .w = 50, .h = 80 }, (try driver.find(.{ .id = .named("out") })).rect);
+    try testing.expectEqual(Rect{ .w = 50, .h = 80 }, (try driver.find(.{ .id = .named("inside") })).rect);
+}
+
+/// A relative inline box of `text` that ends in an absolute box as large as
+/// its containing block, before `after`.
+const EndsAtBreak = struct {
+    pub const Props = struct { text: []const u8, after: []const u8 };
+
+    pub fn render(_: *EndsAtBreak, ui: *Ui, props: Props) !void {
+        const paragraph = ui.openParagraph(.{ .display = .block, .width = .fill }, .{});
+        defer ui.closeParagraph(paragraph);
+        ui.styleText(.{ .size = 20, .line_height = 20 });
+        {
+            const span = ui.open(.{ .id = .named("span"), .display = .@"inline", .position = .relative });
+            defer ui.close(span);
+            ui.write(props.text, .{});
+            declare(ui, .{ .id = .named("inside"), .position = .absolute, .inset = &.{ .left = fixed(0), .right = fixed(0), .top = fixed(0), .bottom = fixed(0) }, .background = blue });
+        }
+        ui.write(props.after, .{});
+    }
+};
+
+test "the containing block of an inline box ends at its end edge, before the line that a break after it starts (css-position-3 §2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    // A line feed ends the first line of the first, and that of the second wraps.
+    for ([_]EndsAtBreak.Props{ .{ .text = "aaaa", .after = "\nb" }, .{ .text = "aaaa ", .after = "bbbb" } }) |props| {
+        const driver = try harness.openWindow(EndsAtBreak, props, .{ .size = .{ .w = 60, .h = 200 } });
+        try testing.expectEqual(Rect{ .w = 40, .h = 20 }, (try driver.find(.{ .id = .named("inside") })).rect);
+    }
 }

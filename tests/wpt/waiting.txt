@@ -194,3 +194,6 @@ css/css-overflow/text-overflow-string-005.html
 
 # Waits for an inline block to round its edges from where its line puts it on the page, as a float does: one that stands at 11.2 pixels and is 136.4 wide ends at 147 where the float ends at 148. It passed while zui read no `border: thin solid`, which both pages draw. (PPP)
 css/CSS2/floats-clear/floats-141.xht
+
+# Waits for a vertical writing mode (css-writing-modes-4). The break in this column flexbox starts a third column (css-flexbox-1 §10), and the reference covers that column with a white box below the second, where the columns of a vertical page stand. zui lays the page out as a horizontal one, where the third column stands at the right, in sight. The test passed while zui broke no such flexbox between its items.
+css/css-break/flexbox/multi-line-column-flex-fragmentation-046.html
