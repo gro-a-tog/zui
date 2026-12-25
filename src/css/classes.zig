@@ -6243,29 +6243,17 @@ const Values = struct {
         if (token.tag == .url) return .{ .url = v.urlOf(token) orelse return null };
         if (token.tag != .function) return null;
         const name = v.textOf(token);
-        if (tokenizer.eqlKeyword(name, "url(")) {
-            // A quoted URL is a function whose one argument is a string.
-            const string = v.next() orelse return null;
-            if (string.tag != .string or !v.isClose()) return null;
-            return .{ .url = unquoted(v.textOf(string)) orelse return null };
-        }
-        if (tokenizer.eqlKeyword(name, "image-set(") or tokenizer.eqlKeyword(name, "-webkit-image-set(")) return v.imageSet();
-        if (tokenizer.eqlKeyword(name, "image(")) return v.plainImage();
-        if (tokenizer.eqlKeyword(name, "filter(")) return v.filteredImage();
-        if (tokenizer.eqlKeyword(name, "cross-fade(")) return v.crossFade();
-        if (tokenizer.eqlKeyword(name, "light-dark(")) {
-            v.context = true;
-            return null;
-        }
         const Kind = enum { linear, radial, conic };
         const functions = [_]struct { []const u8, Kind, bool }{
             .{ "linear-gradient(", .linear, false }, .{ "repeating-linear-gradient(", .linear, true },
             .{ "radial-gradient(", .radial, false }, .{ "repeating-radial-gradient(", .radial, true },
             .{ "conic-gradient(", .conic, false },   .{ "repeating-conic-gradient(", .conic, true },
         };
+        // A gradient is asked first, since a value with a `var()` in it is read
+        // again whenever the property changes.
         const kind, const repeating = for (functions) |entry| {
             if (tokenizer.eqlKeyword(name, entry[0])) break .{ entry[1], entry[2] };
-        } else return null;
+        } else return v.otherImage(name);
         switch (kind) {
             .linear => {
                 var linear: style.paint.Linear = .{ .stops = &.{}, .repeating = repeating };
@@ -6341,6 +6329,25 @@ const Values = struct {
                 return .{ .conic = conic };
             },
         }
+    }
+
+    /// Reads the rest of an image that is the function `name` and no gradient.
+    fn otherImage(v: *Values, name: []const u8) ?style.paint.Image {
+        if (tokenizer.eqlKeyword(name, "url(")) {
+            // A quoted URL is a function whose one argument is a string.
+            const string = v.next() orelse return null;
+            if (string.tag != .string or !v.isClose()) return null;
+            return .{ .url = unquoted(v.textOf(string)) orelse return null };
+        }
+        if (tokenizer.eqlKeyword(name, "image-set(") or tokenizer.eqlKeyword(name, "-webkit-image-set(")) return v.imageSet();
+        if (tokenizer.eqlKeyword(name, "image(")) return v.plainImage();
+        if (tokenizer.eqlKeyword(name, "filter(")) return v.filteredImage();
+        if (tokenizer.eqlKeyword(name, "cross-fade(")) return v.crossFade();
+        if (tokenizer.eqlKeyword(name, "light-dark(")) {
+            v.context = true;
+            return null;
+        }
+        return null;
     }
 
     /// An image, or the string of a `url()`.
