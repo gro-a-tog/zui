@@ -812,16 +812,21 @@ pub const Margin = struct {
         return margin.top.isNegative() or margin.bottom.isNegative();
     }
 
-    /// Whether the box may keep room to its right or below it, which a
-    /// scroll container around it scrolls to.
-    pub inline fn hasEnd(margin: Margin) bool {
-        return isRoom(margin.right) or isRoom(margin.bottom);
+    /// The longer of the margins to the right of the box and below it, 0 for
+    /// a negative one and infinity for a percentage, which waits for layout.
+    /// Null where neither moves what comes after the box.
+    pub inline fn longestEnd(margin: Margin) ?f32 {
+        const right = room(margin.right);
+        const bottom = room(margin.bottom);
+        if (right == null and bottom == null) return null;
+        return @max(right orelse 0, bottom orelse 0);
     }
 
-    /// Whether `length`, a margin, is another than zero, which an `auto` one
-    /// is past the edge of a containing block.
-    pub inline fn isRoom(length: Length) bool {
-        return length != .auto and !length.isZero();
+    /// The room that a margin of `length` keeps, or null for zero and for
+    /// `auto`, which is zero past the edge of a containing block.
+    pub fn room(length: Length) ?f32 {
+        if (length == .auto or length.isZero()) return null;
+        return if (length == .fixed) @max(length.fixed, 0) else std.math.inf(f32);
     }
 };
 

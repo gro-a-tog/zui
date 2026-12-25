@@ -2114,9 +2114,9 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (view.handed_direction != was_direction) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
-    if (styles.rules.may_overlap or styles.rules.has_end_margin or styles.rules.trims_margins) if (tape.layout_scratch) |scratch| {
+    if (styles.rules.may_overlap or styles.rules.end_margin != null or styles.rules.trims_margins) if (tape.layout_scratch) |scratch| {
         scratch.may_overlap = scratch.may_overlap or styles.rules.may_overlap;
-        scratch.has_end_margin = scratch.has_end_margin or styles.rules.has_end_margin;
+        if (styles.rules.end_margin) |longest| scratch.noteEndMargin(longest);
         scratch.trims_margins = styles.rules.trims_margins;
     };
     if (writes_shadows) change = change.max(text_shadows.finish(tape));

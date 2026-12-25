@@ -440,6 +440,8 @@ test "a scroll container scrolls to where the transforms inside it draw a box (c
         box("flat", &.{box("flattened", &.{box("behind", &.{})})}),
         box("individual", &.{box("translated", &.{})}),
         box("shut", &.{box("nothing", &.{})}),
+        box("above", &.{box("raised", &.{})}),
+        box("before", &.{ box("raised", &.{}), box("lowered", &.{}) }),
     }),
         \\.root { display: block }
         \\.root > * { display: block; position: relative; width: 100px; height: 100px; overflow: auto }
@@ -459,6 +461,8 @@ test "a scroll container scrolls to where the transforms inside it draw a box (c
         \\.root .behind { width: 100px; transform: translateZ(50px); transform-origin: 0 0 }
         \\.translated { translate: 80px 0 }
         \\.nothing { transform: translateX(500px) scale(0) }
+        \\.raised { transform: translate(300px, -50px) }
+        \\.root .lowered { width: 60px; position: absolute; left: -60px; top: 400px }
     , &.{
         .{ "moved", .{ .w = 250, .h = 350 } },
         .{ "back", .{ .w = 100, .h = 100 } },
@@ -471,5 +475,8 @@ test "a scroll container scrolls to where the transforms inside it draw a box (c
         .{ "flat", .{ .w = 100, .h = 100 } },
         .{ "individual", .{ .w = 130, .h = 100 } },
         .{ "shut", .{ .w = 100, .h = 100 } },
+        // No scrolling reaches a box that ends at the top or the left edge.
+        .{ "above", .{ .w = 100, .h = 100 } },
+        .{ "before", .{ .w = 100, .h = 100 } },
     });
 }

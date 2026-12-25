@@ -18,7 +18,6 @@ const Rect = geometry.Rect;
 /// of `inner`, which it covers. `scale` is how many device pixels make one
 /// pixel of layout.
 pub inline fn contentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32) geometry.Size {
-    if (isRare(tape)) return rareContentOf(tape, index, inner, scale);
     const nodes = tape.nodes.slice();
     const clip = &tape.clips.items[index];
     const n = clip.node;
@@ -26,32 +25,45 @@ pub inline fn contentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32) 
     const rects = nodes.items(.rect);
     const padding = nodes.items(.layout)[n].padding;
     const widths = nodes.items(.paint)[n].border_widths;
-    var far: Point = .{ .x = inner.x + inner.w, .y = inner.y + inner.h };
+    var laid: Point = .{ .x = inner.x, .y = inner.y };
     var child = n + 1;
     while (child < ends[n]) : (child = ends[child]) {
         // The layout's padding holds the border, which is outside the
         // clip.
-        far.x = @max(far.x, rects[child].x + rects[child].w + padding.right - widths.right);
-        far.y = @max(far.y, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
+        laid.x = @max(laid.x, rects[child].x + rects[child].w + padding.right - widths.right);
+        laid.y = @max(laid.y, rects[child].y + rects[child].h + padding.bottom - widths.bottom);
     }
+    const port_far: Point = .{ .x = inner.x + inner.w, .y = inner.y + inner.h };
+    if (isRare(tape, clip.scroll, laid, port_far)) return rareContentOf(tape, index, inner, scale, laid);
+    var far = farther(port_far, laid);
     if (clip.list) |list| {
         far.y = @max(far.y, rowsBottom(list, inner, padding, widths));
     } else if (reachPast(rects[n + 1 .. ends[n]], far)) {
-        far = farther(far, farCornerInside(tape, index));
+        far = farther(far, farCornerInside(tape, index, .{ .x = inner.x, .y = inner.y }));
     }
     return .{ .w = far.x - inner.x, .h = far.y - inner.y };
 }
 
-/// Whether the boxes of `tape` may have margins to their right or below them,
-/// positions or transforms, which its scroll containers then count.
-inline fn isRare(tape: *const Tape) bool {
+/// Whether a scroll container of `tape` whose children reach `laid`, with its
+/// padding past them, may hold margins that reach past `far` where `scroll`
+/// moves them, or positions or transforms.
+inline fn isRare(tape: *const Tape, scroll: style.Scroll, laid: Point, far: Point) bool {
     const scratch = tape.layout_scratch orelse return false;
-    if (scratch.has_end_margin or tape.declaredTransforms().len != 0) return true;
-    return if (scratch.position) |positions| positions.records.items.len != 0 else false;
+    if (tape.declaredTransforms().len != 0) return true;
+    if (scratch.position) |positions| if (positions.records.items.len != 0) return true;
+    return hasMarginPast(scratch, scroll, laid, far);
 }
 
-/// `contentOf` for a tape that `isRare`.
-noinline fn rareContentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32) geometry.Size {
+/// Whether the margins of what reaches `laid` may reach past `far` where
+/// `scroll` moves them.
+fn hasMarginPast(scratch: *const Tape.LayoutScratch, scroll: style.Scroll, laid: Point, far: Point) bool {
+    const longest = scratch.end_margin orelse return false;
+    return (scroll.isHorizontal() and laid.x + longest >= far.x + 1) or (scroll.isVertical() and laid.y + longest >= far.y + 1);
+}
+
+/// `contentOf` for a scroll container that `isRare`, whose children reach
+/// `laid` with its padding past them.
+noinline fn rareContentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32, laid: Point) geometry.Size {
     const nodes = tape.nodes.slice();
     const clip = &tape.clips.items[index];
     const n = clip.node;
@@ -60,17 +72,22 @@ noinline fn rareContentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32
     const padding = nodes.items(.layout)[n].padding;
     const widths = nodes.items(.paint)[n].border_widths;
     const flow: Flow = .init(tape, scale);
-    const end = flow.end(n);
+    const near: Point = .{ .x = inner.x, .y = inner.y };
     const is_moved = hasMoved(tape, n);
     var far: Point = .{ .x = inner.x + inner.w, .y = inner.y + inner.h };
-    // Every edge stands on a device pixel, so the margin after one may end
-    // less than a pixel past the box that was made to hold it.
-    if (end.x + padding.right - widths.right >= far.x + 1) far.x = end.x + padding.right - widths.right;
-    if (end.y + padding.bottom - widths.bottom >= far.y + 1) far.y = end.y + padding.bottom - widths.bottom;
+    if (hasMarginPast(tape.layout_scratch.?, clip.scroll, laid, far) or flow.isPlacedInside(n)) {
+        const end = flow.end(n);
+        // Every edge stands on a device pixel, so the margin after one may end
+        // less than a pixel past the box that was made to hold it.
+        if (end.x + padding.right - widths.right >= far.x + 1) far.x = end.x + padding.right - widths.right;
+        if (end.y + padding.bottom - widths.bottom >= far.y + 1) far.y = end.y + padding.bottom - widths.bottom;
+    } else {
+        far = farther(far, laid);
+    }
     if (clip.list) |list| {
         far.y = @max(far.y, rowsBottom(list, inner, padding, widths));
     } else if (is_moved or reachPast(rects[n + 1 .. ends[n]], far)) {
-        far = farther(far, farCornerInside(tape, index));
+        far = farther(far, farCornerInside(tape, index, near));
     }
     if (flow.positions) |positions| {
         // The boxes out of flow whose containing block is the container or a
@@ -82,7 +99,7 @@ noinline fn rareContentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32
             if (placed != .absolute and placed != .fixed) continue;
             const around = position.containerAround(positions, tape, out, placed) orelse continue;
             if (around < n or position.isInContained(tape, out, n)) continue;
-            if (is_moved or reachPast(rects[out..ends[out]], far)) far = farther(far, farCorner(tape, n, out, ends[out]));
+            if (is_moved or reachPast(rects[out..ends[out]], far)) far = farther(far, farCorner(tape, n, out, ends[out], near));
         }
     }
     return .{ .w = far.x - inner.x, .h = far.y - inner.y };
@@ -156,8 +173,10 @@ const Flow = struct {
         const width = flow.contentWidth(n);
         const content_top = flow.rects[n].y + flow.layouts[n].padding.top;
         var far: Point = .{ .x = flow.rects[n].x, .y = content_top };
-        // The bottom edge that the margins in `pending` adjoin.
+        // The bottom edge of the last block that has one, and the margins of
+        // those after it, which meet its own.
         var edge = content_top;
+        var last: ?Child = null;
         var pending: block.Strut = .empty;
         const lines_right = linesRight(flow.tape, n);
         if (lines_right) |right| far.x = @max(far.x, right);
@@ -170,7 +189,7 @@ const Flow = struct {
                 far.y = @max(far.y, rect.y + rect.h);
                 continue;
             }
-            const margin = position.marginOf(flow.tape, &child.record, width);
+            const margin = position.marginOf(flow.tape, child.record, width);
             far.x = @max(far.x, rect.x + rect.w + margin.right);
             if (!stacks or child.record.float != .none) {
                 far.y = @max(far.y, rect.y + rect.h + margin.bottom);
@@ -179,11 +198,23 @@ const Flow = struct {
             } else {
                 edge = rect.y + rect.h;
                 far.y = @max(far.y, edge);
-                pending = flow.marginsBelow(child, margin.bottom);
+                last = child;
+                pending = .empty;
             }
         }
-        if (stacks and !own.contain.trims_end) far.y = @max(far.y, edge + pending.collapsed());
+        if (stacks and !own.contain.trims_end) {
+            if (last) |lowest| pending.join(flow.marginsBelow(lowest, position.marginOf(flow.tape, lowest.record, width).bottom));
+            far.y = @max(far.y, edge + pending.collapsed());
+        }
         return far;
+    }
+
+    /// Whether an element inside `n` has a position of its own.
+    fn isPlacedInside(flow: Flow, n: u32) bool {
+        const positions = flow.positions orelse return false;
+        const records = positions.records.items;
+        const next = std.sort.upperBound(Tape.Position, records, n, orderPosition);
+        return next < records.len and records[next].node < flow.ends[n];
     }
 
     fn contentWidth(flow: Flow, n: u32) f32 {
@@ -219,7 +250,7 @@ const Flow = struct {
                     pending.join(flow.marginsThrough(inner.node, width));
                 } else {
                     last = inner;
-                    pending = .of(position.marginOf(flow.tape, &inner.record, width).bottom);
+                    pending = .of(position.marginOf(flow.tape, inner.record, width).bottom);
                 }
             }
             const lowest = last orelse break;
@@ -249,7 +280,7 @@ const Flow = struct {
     }
 
     fn isBlockInContext(flow: Flow, child: Child) bool {
-        const record = &child.record;
+        const record = child.record;
         return flow.kinds[child.node] == .box and record.isInContext(flow.layouts[child.node].scroll) and
             record.contain.size == .none and !record.isDerived() and position.isBlockContainer(flow.tape, child.node);
     }
@@ -261,12 +292,13 @@ const Flow = struct {
         var strut: block.Strut = .empty;
         var at = n;
         while (at < flow.ends[n]) {
-            const child: Child = .{ .node = at, .record = position.rareLayoutOf(flow.tape, at) };
-            if (!flow.isInFlow(child) or child.record.float != .none) {
+            const record = position.rareLayoutOf(flow.tape, at);
+            const child: Child = .{ .node = at, .record = &record };
+            if (!flow.isInFlow(child) or record.float != .none) {
                 at = flow.ends[at];
                 continue;
             }
-            const margin = position.marginOf(flow.tape, &child.record, width);
+            const margin = position.marginOf(flow.tape, &record, width);
             strut.add(margin.top);
             strut.add(margin.bottom);
             at += 1;
@@ -283,28 +315,37 @@ const Flow = struct {
 
 const Child = struct {
     node: u32,
-    record: Tape.RareLayout,
+    /// What it declares, or `undeclared`.
+    record: *const Tape.RareLayout,
 };
+
+const undeclared: Tape.RareLayout = .{ .node = Tape.RareLayout.none };
 
 /// The boxes in flow that `n` holds, past the elements that make none.
 const Children = struct {
     flow: Flow,
     index: u32,
     end: u32,
+    /// The rare layout records from the first that `index` has not passed.
+    records: []const Tape.RareLayout,
 
     fn of(flow: Flow, n: u32) Children {
-        return .{ .flow = flow, .index = n + 1, .end = flow.ends[n] };
+        const records = flow.tape.rare_layouts.items;
+        return .{ .flow = flow, .index = n + 1, .end = flow.ends[n], .records = records[std.sort.upperBound(Tape.RareLayout, records, n, orderRareLayout)..] };
     }
 
     fn next(children: *Children) ?Child {
         const flow = children.flow;
         while (children.index < children.end) {
-            const child: Child = .{ .node = children.index, .record = position.rareLayoutOf(flow.tape, children.index) };
+            const n = children.index;
+            while (children.records.len != 0 and children.records[0].node < n) children.records = children.records[1..];
+            const is_declared = children.records.len != 0 and children.records[0].node == n;
+            const child: Child = .{ .node = n, .record = if (is_declared) &children.records[0] else &undeclared };
             if (child.record.display == .contents) {
                 children.index += 1;
                 continue;
             }
-            children.index = flow.ends[child.node];
+            children.index = flow.ends[n];
             if (flow.isInFlow(child)) return child;
         }
         return null;
@@ -314,19 +355,22 @@ const Children = struct {
 /// The far corner of the boxes in flow inside the element of clip `index`
 /// of `tape`, as far as no clip inside it cuts them, which add to its
 /// scrollable overflow. What stands past the edges of a box with layout
-/// containment is ink and adds none (css-contain-2 §containment-layout).
-pub noinline fn farCornerInside(tape: *const Tape, index: u32) Point {
+/// containment is ink and adds none (css-contain-2 §containment-layout), and
+/// neither does a box that ends above or to the left of `near`, the corner of
+/// the element's padding box, which no scrolling reaches (css-overflow-3
+/// §unreachable-scrollable-overflow-region).
+pub noinline fn farCornerInside(tape: *const Tape, index: u32, near: Point) Point {
     const n = tape.clips.items[index].node;
-    return farCorner(tape, n, n + 1, tape.nodes.items(.end)[n]);
+    return farCorner(tape, n, n + 1, tape.nodes.items(.end)[n], near);
 }
 
 /// The far corner of the boxes in flow from element `begin` up to `end`, all
-/// inside `around`, in whose plane it is.
-fn farCorner(tape: *const Tape, around: u32, begin: u32, end: u32) Point {
-    return if (hasMoved(tape, around)) farCornerOf(true, tape, around, begin, end) else farCornerOf(false, tape, around, begin, end);
+/// inside `around`, in whose plane it is, that end past `near` both ways.
+fn farCorner(tape: *const Tape, around: u32, begin: u32, end: u32, near: Point) Point {
+    return if (hasMoved(tape, around)) farCornerOf(true, tape, around, begin, end, near) else farCornerOf(false, tape, around, begin, end, near);
 }
 
-noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, begin: u32, end: u32) Point {
+noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, begin: u32, end: u32, near: Point) Point {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
@@ -335,7 +379,7 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
         if (scratch.records.items.len != 0 and scratch.outs.items.len != 0) scratch else null
     else
         null;
-    var reach: Reach = .{};
+    var reach: Reach = .{ .near = near };
     var map: ?space.Homography = null;
     var next = std.sort.lowerBound(Tape.Clip, clips, begin, orderClip);
     // A box with containment keeps a record of its transform.
@@ -377,7 +421,7 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
         while (next < clips.len and clips[next].node < at) next += 1;
         const is_cut = next < clips.len and clips[next].node == at;
         if (is_cut and clips[next].edge != Tape.Clip.Edge{}) {
-            const past = farCornerPast(tape, @intCast(next));
+            const past = farCornerPast(tape, @intCast(next), if (moves and map != null) nowhere else near);
             reach.add(if (moves) map else null, .{ .x = rects[at].x, .y = rects[at].y, .w = past.x - rects[at].x, .h = past.y - rects[at].y });
         }
         const is_contained = is_declared and transforms[0].is_contained;
@@ -386,14 +430,18 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
     return reach.far;
 }
 
-/// How far right and down rectangles reach.
+/// A corner that every box ends past.
+const nowhere: Point = .{ .x = -std.math.inf(f32), .y = -std.math.inf(f32) };
+
+/// How far right and down the rectangles that end past `near` reach.
 const Reach = struct {
+    near: Point,
     far: Point = .{},
 
     /// Adds `rect`, which `map` draws elsewhere, or null where it stands.
     inline fn add(reach: *Reach, map: ?space.Homography, rect: Rect) void {
         const drawn = if (map) |moved| farDrawn(moved, rect) orelse return else Point{ .x = rect.x + rect.w, .y = rect.y + rect.h };
-        reach.far = farther(reach.far, drawn);
+        if (drawn.x > reach.near.x and drawn.y > reach.near.y) reach.far = farther(reach.far, drawn);
     }
 };
 
@@ -475,6 +523,14 @@ fn isMoving(tape: *const Tape, declared: Tape.Transform) bool {
     return (declared.matrix != null or declared.individual.isSet()) and !scene.isUntransformable(tape, declared.node);
 }
 
+fn orderPosition(node: u32, placed: Tape.Position) std.math.Order {
+    return std.math.order(node, placed.node);
+}
+
+fn orderRareLayout(node: u32, record: Tape.RareLayout) std.math.Order {
+    return std.math.order(node, record.node);
+}
+
 fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
     return std.math.order(node, transform.node);
 }
@@ -496,11 +552,11 @@ fn linesRight(tape: *const Tape, n: u32) ?f32 {
 
 /// The farthest right and the farthest down that clip `index` of `tape`, whose
 /// edge is another than its element's padding edge, leaves of what is inside
-/// it.
-noinline fn farCornerPast(tape: *const Tape, index: u32) Point {
+/// it, for boxes that end past `near`.
+noinline fn farCornerPast(tape: *const Tape, index: u32, near: Point) Point {
     const clip = &tape.clips.items[index];
     if (clip.edge.kind == .nothing) return .{};
-    const far = farCornerInside(tape, index);
+    const far = farCornerInside(tape, index, near);
     const shape: scene.ClipShape = .of(tape, clip);
     return .{
         .x = if (clip.edge.is_open_across) far.x else @min(far.x, shape.rect.x + shape.rect.w - shape.widths.right),

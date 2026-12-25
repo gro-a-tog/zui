@@ -3237,7 +3237,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                     if (lengths) |found_lengths| found_lengths.calculations.margin = .{};
                     record.margin = sidesOf(style.Margin, shown, if (lengths) |found_lengths| &found_lengths.margin else null);
                     if (record.margin.mayOverlap()) tape.layout_scratch.?.may_overlap = true;
-                    if (record.margin.hasEnd()) tape.layout_scratch.?.has_end_margin = true;
+                    if (record.margin.longestEnd()) |longest| tape.layout_scratch.?.noteEndMargin(longest);
                 },
                 inline .min_width, .max_width, .min_height, .max_height => |limit| {
                     const name = @tagName(limit);

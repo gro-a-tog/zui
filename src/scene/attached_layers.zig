@@ -110,7 +110,7 @@ fn appendLocal(gpa: Allocator, element: Element, layer: Background) Allocator.Er
     const placed = clip.placed(element.target.scale);
     var area = port;
     if (clip.scroll == .none) {
-        const far = scrollable_overflow.farCornerInside(element.tape, index);
+        const far = scrollable_overflow.farCornerInside(element.tape, index, .{ .x = port.x, .y = port.y });
         area.w = @max(area.w, far.x - port.x);
         area.h = @max(area.h, far.y - port.y);
     } else {
