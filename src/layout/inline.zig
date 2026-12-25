@@ -4852,7 +4852,24 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     // §containment-paint).
     const is_contained = rare_layouts[found].contain.paint and rare_layouts[found].context != .scroll_container;
     if (takes_last and !is_contained and tape.clipOf(n) != null) return null;
+    if (rare_layouts[found].display == .inline_table and !rare_layouts[found].contain.layout) return tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, scale);
     return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, takes_last, scale);
+}
+
+/// The baseline of table `n`, as `atomicBaseline` measures it: that of a line
+/// in its first row, or the bottom of the row where it holds none (CSS 2.2
+/// §17.5.1, css-align-3 §9.1).
+noinline fn tableBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
+    const rects = kept.float_rects.items;
+    var cells: css_baseline.FirstRow = .init(tape, rects, paragraph + 1, n);
+    var edge: ?f32 = null;
+    while (cells.next()) |cell| {
+        if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, cell, false, scale)) |line| return line;
+        const rect = rects[cell - paragraph - 1];
+        edge = @min(edge orelse std.math.inf(f32), (rect.y + rect.h) * scale);
+    }
+    // What stands in a table without a cell is in none of its rows.
+    return edge orelse baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, false, scale);
 }
 
 /// The first baseline inside element `n` of an atomic inline, or the last
@@ -5852,6 +5869,39 @@ test "an inline-flex stands on the baseline of its first item in order, whose bo
     // "cd" at the top of its item.
     try testing.expectEqual(28, glyphs[0].y);
     try testing.expectEqual(0, glyphs[2].y);
+}
+
+/// Declares a table of two rows on a line of text, whose first row is 20 high
+/// and holds nothing, and whose second holds what `held` says.
+fn declareEmptyRow(comptime held: []const u8) fn (ui: *Ui, _: TestProps) void {
+    return struct {
+        fn declare(ui: *Ui, _: TestProps) void {
+            const table = ui.open(.{ .display = .inline_table, .padding = .{ .top = 3 } });
+            for ([_]f32{ 20, 50 }, 0..) |height, r| {
+                const row = ui.open(.{ .display = .table_row });
+                const cell = ui.open(.{ .display = .table_cell, .width = .{ .fixed = 20 }, .height = .{ .fixed = height } });
+                if (r == 1 and held.len != 0) ui.write(held, .{});
+                ui.close(cell);
+                if (r == 0) ui.close(ui.open(.{ .display = .table_cell, .row_span = 2 }));
+                ui.close(row);
+            }
+            ui.close(table);
+            ui.write("ab", .{});
+        }
+    }.declare;
+}
+
+test "an inline table stands on the bottom of its first row where that holds no line (css-align-3 §9.1)" {
+    inline for (.{ "", "c" }) |held| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareEmptyRow(held)), .{ .width = 200 }, .{});
+        defer window.deinit();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(held.len + 2, glyphs.len);
+        // The row ends 3 + 20 down, and the text starts 12 above its baseline.
+        for (glyphs[held.len..]) |glyph| try testing.expectEqual(23 - 12, glyph.y);
+    }
 }
 
 fn declareMargins(ui: *Ui, _: TestProps) void {
