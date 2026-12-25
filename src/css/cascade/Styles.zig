@@ -181,6 +181,8 @@ custom_entries: usize = 0,
 /// `Ui.setCustom`. Set for each view, so that an element of a view with
 /// neither pays one test.
 steps_customs: bool = false,
+/// Whether a rule or a keyframe of the sheet declares a custom property.
+declares_customs: bool = false,
 /// The transitions of custom properties, and whether the sheet's
 /// transitions may move any: an item names one or allows discrete motion,
 /// or the sheet registers properties, which `all` moves.
@@ -711,9 +713,7 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     errdefer styles.linear_points.deinit(gpa);
     styles.motions = try .init(gpa, &styles.rules, &styles.linear_points);
     errdefer styles.motions.deinit(gpa);
-    styles.moves_customs = styles.movesCustoms();
-    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
-    if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
+    styles.noteMotions();
     styles.sets = try .init(gpa, &styles.rules.index);
     errdefer styles.sets.deinit(gpa);
     styles.media_open = try gpa.alloc(bool, styles.rules.gates.gates.len);
@@ -925,9 +925,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.customs.tests = styles.rules.tests;
     styles.custom_motions.reset(gpa);
     styles.live_readers.clear();
-    styles.moves_customs = styles.movesCustoms();
-    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
-    if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
+    styles.noteMotions();
     styles.matched.reset();
     styles.seen.reset();
     styles.has_followers = false;
@@ -1058,6 +1056,14 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
         view.customs.clearRetainingCapacity();
         view.handed_customs = .empty;
     }
+}
+
+/// Notes what the motions of a sheet that was just read ask of a restyle.
+fn noteMotions(styles: *Styles) void {
+    styles.moves_customs = styles.movesCustoms();
+    styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
+    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
 }
 
 /// Whether the sheet's transitions may move custom properties.
@@ -1975,7 +1981,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     const kinds = nodes.items(.kind);
     const parents = nodes.items(.parent);
     const payloads = nodes.items(.payload);
-    styles.steps_customs = stepsCustoms(&styles.rules, tape);
+    styles.steps_customs = styles.stepsCustoms(tape);
     try core.restyles.reserve(gpa, nodes.len);
     try view.customs.resize(gpa, nodes.len);
     view.handed_customs = styles.handedCustoms(core, row);
@@ -3082,7 +3088,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     view.reach |= opened.reach;
     try setQueried(gpa, view, node, if (opened.isQueried()) queryHash(core, element, opened) else null);
     const outer_customs = if (parent == node) view.handed_customs else view.customs.items[parent];
-    styles.steps_customs = stepsCustoms(&styles.rules, tape);
+    styles.steps_customs = styles.stepsCustoms(tape);
     const own_customs = if (styles.steps_customs) try styles.stepCustoms(core, element, entries, outer_customs) else outer_customs;
     // A custom property inherits, so a change of the element's reaches
     // every element inside it.
@@ -4267,10 +4273,9 @@ fn rebase(own: []Customs.Own, before: []const Token, after: []const Token) void 
     }
 }
 
-/// Whether the elements of `tape` may declare custom properties, with a
-/// sheet of `rules`.
-fn stepsCustoms(rules: *const Rules, tape: *const Tape) bool {
-    return rules.custom_applications.len != 0 or Tape.CustomValues.entriesOf(tape.customs).len != 0;
+/// Whether the elements of `tape` may declare custom properties.
+fn stepsCustoms(styles: *const Styles, tape: *const Tape) bool {
+    return styles.declares_customs or Tape.CustomValues.entriesOf(tape.customs).len != 0;
 }
 
 /// Offers the custom properties that `element` declared with
