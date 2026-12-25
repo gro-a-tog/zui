@@ -85,6 +85,7 @@ FRAMES = {
     "seek": (100, 30),
     "blocks": (50, 10),
     "damage": (100, 30),
+    "variables": (50, 10),
 }
 
 # Parts of a function's name that differ from one build to the next: the
@@ -246,7 +247,7 @@ def arguments(scene, frames, warmup):
         return [words[1], words[2], str(frames), str(warmup), words[3]]
     if kind == "table" and len(words) == 1:
         return ["table", str(frames), str(warmup)]
-    if kind in ("paragraph", "sheet", "damage") and len(words) == 2:
+    if kind in ("paragraph", "sheet", "damage", "variables") and len(words) == 2:
         return [kind, words[1], str(frames), str(warmup)]
     if kind == "gradients" and len(words) <= 2:
         return ["gradients", str(frames), str(warmup)]

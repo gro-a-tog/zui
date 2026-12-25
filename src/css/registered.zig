@@ -114,13 +114,14 @@ fn registrationOf(sheet: *const Sheet, rule: Sheet.Rule) ?Registration {
         }
     }
     const kind = syntax orelse return null;
-    // The initial value needs nothing of an element (§3.3).
+    // The initial value needs nothing of an element (§3.3), and
+    // `currentcolor` computes to itself.
     if (initial) |range| {
         const tokens = sheet.tokens[range.start..range.end];
         if (values.hasVar(tokens, sheet.source)) return null;
         switch (compute(kind, tokens, sheet.source)) {
             .typed => {},
-            .kept => if (kind != .universal) return null,
+            .kept => if (kind != .universal and !(kind == .color and tokens.len == 1 and tokenizer.eqlKeyword(tokens[0].loc.slice(sheet.source), "currentcolor"))) return null,
             .invalid => return null,
         }
     } else if (kind != .universal) return null;
@@ -357,12 +358,14 @@ test "the last valid @property rule of a name registers it, and an invalid one r
         \\@property --no-inherits { syntax: '<number>'; initial-value: 1 }
         \\@property --list { syntax: '<length>+'; inherits: false; initial-value: 1px }
         \\@property --any { syntax: '*'; inherits: false }
+        \\@property --ink { syntax: '<color>'; inherits: false; initial-value: currentColor }
+        \\@property --mixed { syntax: '<color>'; inherits: false; initial-value: rgb(1em 0 0) }
     ;
     var sheet = try Sheet.parse(testing.allocator, source, null);
     defer sheet.deinit(testing.allocator);
     const found = try read(testing.allocator, &sheet);
     defer testing.allocator.free(found);
-    try testing.expectEqual(3, found.len);
+    try testing.expectEqual(4, found.len);
     try testing.expectEqualStrings("--c", found[0].name);
     try testing.expectEqual(Syntax.color, found[0].syntax);
     try testing.expectEqualStrings("--r", found[1].name);
@@ -370,4 +373,5 @@ test "the last valid @property rule of a name registers it, and an invalid one r
     try testing.expectEqualStrings("2px", sheet.tokenText(found[1].initial.?.start));
     try testing.expectEqualStrings("--any", found[2].name);
     try testing.expectEqual(null, found[2].initial);
+    try testing.expectEqualStrings("--ink", found[3].name);
 }

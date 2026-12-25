@@ -1187,7 +1187,8 @@ noinline fn keepsBaselines(
 /// they change no glyph. A sink declares `update`, as `std.hash.Wyhash` does,
 /// and the `Error` with which it ends the walk, so the same walk notes the
 /// inputs once and compares them every render after, which cost a sixth of
-/// hashing every byte.
+/// hashing every byte. The bytes of the texts come after the elements, whose
+/// values say how long each text is.
 fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32, limit: f32, sink: anytype) @TypeOf(sink.*).Error!void {
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
@@ -1196,6 +1197,7 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     const ends = nodes.items(.end);
     const payloads = nodes.items(.payload);
     const layouts = nodes.items(.layout);
+    const texts = tape.texts.items;
     // Where an element declared a direction, each run may read its own way,
     // and the runs' directions are inputs too. Elsewhere every run reads as
     // the anchor does.
@@ -1210,6 +1212,11 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     }
     try sinkValue(sink, scale);
     try sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
+    // Where the bytes of the texts end, which follow the anchor's in one piece
+    // unless something else kept bytes between two texts.
+    const bytes_start = texts[declared.anchor].start;
+    var bytes_end = bytes_start;
+    var is_apart = false;
     for (declared.node + 1..ends[declared.node]) |n| {
         const kind = @backingInt(kinds[n]);
         const place: [2]u32 = .{ ends[n] - @as(u32, @intCast(n)), paragraphs.placeOf(@intCast(n)) };
@@ -1218,7 +1225,7 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
         if (kinds[n] != .text) try sinkValue(sink, place ++ [_]u32{kind});
         switch (kinds[n]) {
             .text => {
-                const run = tape.texts.items[payloads[n]];
+                const run = &texts[payloads[n]];
                 try sinkValue(sink, place ++ [_]u32{
                     @bitCast([_]u8{ kind, @backingInt(run.font.weight), @intFromBool(run.font.italic), 0 }),
                     @backingInt(run.font.family),
@@ -1226,7 +1233,11 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
                     @bitCast(run.line_height),
                     run.len,
                 });
-                try sink.update(tape.textBytes(run));
+                if (run.start != bytes_end) {
+                    @branchHint(.unlikely);
+                    is_apart = true;
+                }
+                bytes_end = run.start + run.len;
             },
             .box => {
                 const edges = inlineEdges(tape, @intCast(n), layouts[n].padding, scale, limit);
@@ -1240,8 +1251,32 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             },
         }
     }
+    if (is_apart) try visitBytes(tape, declared, sink) else try sink.update(tape.bytes.items[bytes_start..bytes_end]);
     if (tape.spacings != null) try visitSpacings(tape, declared, sink);
     if (paragraphs.firsts.items.len != 0) try typographic.visitInputs(paragraphs, p, sink);
+}
+
+/// Hands `sink` the bytes of the texts of the paragraph `declared`, those
+/// that lie one after another in one piece.
+noinline fn visitBytes(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) @TypeOf(sink.*).Error!void {
+    const nodes = tape.nodes.slice();
+    const kinds = nodes.items(.kind);
+    const payloads = nodes.items(.payload);
+    const texts = tape.texts.items;
+    const bytes = tape.bytes.items;
+    var start = texts[declared.anchor].start;
+    var end = start;
+    for (declared.node + 1..nodes.items(.end)[declared.node]) |n| {
+        if (kinds[n] != .text) continue;
+        const run = &texts[payloads[n]];
+        if (run.start != end) {
+            @branchHint(.unlikely);
+            try sink.update(bytes[start..end]);
+            start = run.start;
+        }
+        end = run.start + run.len;
+    }
+    try sink.update(bytes[start..end]);
 }
 
 /// Hands `sink` the spacing of each run of the paragraph `declared`, as the
