@@ -6071,6 +6071,7 @@ css/css-color/a98rgb-001.html
 css/css-color/a98rgb-002.html
 css/css-color/a98rgb-003.html
 css/css-color/a98rgb-004.html
+css/css-color/animation/contrast-color-interpolation.html
 css/css-color/background-color-hsl-001.html
 css/css-color/background-color-hsl-002.html
 css/css-color/background-color-hsl-003.html
