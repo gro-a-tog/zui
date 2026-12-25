@@ -65,6 +65,9 @@ pub const Scratch = struct {
     /// Written by layout: whether the tape has columns, which cut what is in
     /// flow before what is out of it is placed.
     is_cut: bool = false,
+    /// Written by layout: whether an outside marker stands out of flow, in an
+    /// item that is no paragraph.
+    has_marker: bool = false,
     /// Written by layout: the sticky elements, in declaration order.
     stickies: std.ArrayList(Sticky) = .empty,
     /// Scratch of layout: a part of the tape laid out on its own, the
@@ -797,6 +800,7 @@ pub fn run(
     @memset(scratch.across.items, .{});
     scratch.around = none;
     scratch.outs.clearRetainingCapacity();
+    scratch.has_marker = false;
     scratch.shifts.clearRetainingCapacity();
     try scratch.outs.ensureUnusedCapacity(gpa, scratch.records.items.len);
     indexRecords(scratch, tape);
@@ -1555,7 +1559,10 @@ fn placeOut(
     var static = (if (across_static or down_static) lineStatic(scratch, tape, n, outer, space) else null) orelse
         staticPosition(against, scratch, tape, n, parent, content, outer, across_static, down_static);
     const is_marker = down_static and Tape.generatedOf(nodes, n) == .marker;
-    if (is_marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0, space.scale) orelse static.y;
+    if (is_marker) {
+        static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0, space.scale) orelse static.y;
+        scratch.has_marker = true;
+    }
     const x = cb.x + if (!fills[0] and left != null and right != null)
         alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, justify, containerAround(scratch, tape, n, record.position) orelse 0, n)
     else
@@ -2503,6 +2510,24 @@ fn forgetLayout(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     if (tape.rare_layouts.items.len != 0) try scratch.hidden.appendSlice(scratch.gpa, tape.layout_scratch.?.block.hidden.items);
 }
 
+/// Takes the outside markers out of the stacked elements: layout places one
+/// as a box out of flow, but it is positioned by nothing and paints with its
+/// item's content, which it comes before (css-lists-3 §3.4).
+noinline fn unstackMarkers(scratch: *Scratch, tape: *const Tape) void {
+    const nodes = tape.nodes.slice();
+    var kept: usize = 0;
+    for (scratch.stacked.items) |stacked| {
+        if (stacked.proxy == none) {
+            const is_marker = !stacked.is_context and stacked.position == .absolute and Tape.generatedOf(nodes, stacked.node) == .marker;
+            scratch.member.items[stacked.node] = if (is_marker) none else @intCast(kept);
+            if (is_marker) continue;
+        }
+        scratch.stacked.items[kept] = stacked;
+        kept += 1;
+    }
+    scratch.stacked.shrinkRetainingCapacity(kept);
+}
+
 /// Writes the steps by which paint walks `tape` in the order of CSS 2.2
 /// Appendix E, and each element's place in that order. Reads what the last
 /// layout left in the scratch.
@@ -2597,6 +2622,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             .sticky = if (position == .sticky) scratch.stickyOf(n) orelse none else none,
         });
     }
+    if (scratch.has_marker) unstackMarkers(scratch, tape);
     const has_clamp = tape.layout_scratch.?.clamp != null;
     if (has_clamp) markMaybeCut(scratch);
 

@@ -619,6 +619,37 @@ test "an outside marker stands as far before an item that is a paragraph as befo
     try testing.expectEqual([2]f32{ 17, 17 }, starts);
 }
 
+/// A list item that is no paragraph, whose content a negative margin pulls
+/// over its marker.
+const Covered = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Covered, ui: *Ui, _: Props) !void {
+        const item_box = ui.open(.{ .classes = &.{.named("li")}, .width = .fill });
+        defer ui.close(item_box);
+        const line = ui.openParagraph(.{ .display = .block, .width = .fill }, .{});
+        defer ui.closeParagraph(line);
+        ui.close(ui.open(.{ .id = .named("cover"), .display = .inline_block, .margin = .{ .left = .{ .fixed = -40 } }, .width = .{ .fixed = 80 }, .height = .{ .fixed = 20 }, .background = .rgb(0x102030) }));
+    }
+};
+
+test "an outside marker paints with its item's content, under what comes after it there (css-lists-3 §3.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Covered, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.li { display: list-item; list-style-type: decimal; margin-left: 40px }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var marker: ?usize = null;
+    var cover: ?usize = null;
+    for (records, 0..) |record, i| {
+        if (record.kind == .glyph and marker == null) marker = i;
+        if (record.kind == .quad and std.meta.eql(record.rect, examples.rect(&window, .named("cover")))) cover = i;
+    }
+    try testing.expect(marker.? < cover.?);
+}
+
 /// A paragraph with an inline block of text in it, beside an element out
 /// of flow.
 const Beside = struct {
