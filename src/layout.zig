@@ -4133,12 +4133,9 @@ fn Pass(
             }
         }
 
-        /// Gives each growing child of plain row `n` its share of the free
-        /// space of a content box `inner` wide by weight, and no less than
-        /// its automatic minimum, and returns how wide the children and
-        /// their gaps are. A minimum costs a walk of the child's content,
-        /// so only a child whose share is narrower than its content has it
-        /// worked out.
+        /// Shares the free space of a content box `inner` wide among the
+        /// growing children of plain row `n` by weight, none under its
+        /// automatic minimum. Returns the width of the children and gaps.
         fn growRow(pass: Self, n: usize, inner: f32) Error!f32 {
             const columns = pass.columns;
             const end = columns.end[n];
@@ -4730,9 +4727,8 @@ fn Pass(
         }
 
         /// `minContent`, where a slot answers with its content and is noted as
-        /// held unless the scratch says to ask it. It walks the subtree up and
-        /// leaves the least width of each descendant in its `x`, which nothing
-        /// has placed yet.
+        /// held unless the scratch says to ask it. Leaves the least width of
+        /// each descendant in its `x`, which nothing has placed yet.
         fn leastContent(pass: Self, c: usize) Error!f32 {
             const columns = pass.columns;
             var i: usize = columns.end[c];
@@ -5586,11 +5582,9 @@ fn Pass(
             return true;
         }
 
-        /// Lowers the least widths of the `count` items of a line from
-        /// `first` as `loosen` does, where they take more than the `space`
-        /// between its gaps, and returns what the items then take. An item
-        /// that fits what the others leave it keeps its own, unless they
-        /// still do not fit.
+        /// Calls `loosen` for the `count` items of a line from `first` where
+        /// they take more than the `space` between its gaps, last for those
+        /// that fit what the others leave. Returns what the items then take.
         noinline fn loosenLine(pass: *const Self, first: Items, count: u32, space: f32, inner: f32, basis: ?f32) Error!f32 {
             var free = space;
             var weight: f32 = 0;

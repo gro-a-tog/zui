@@ -4037,9 +4037,8 @@ test "a static position is under the margins that collapse before it, past no fl
 }
 
 /// Block containers side by side, each with a block that holds a child 10
-/// high over a margin of 20, and a red absolute box after it with auto
-/// insets: a block cut to 6 high, one cut by a share of its container's
-/// height, one that a minimum raises, and one with a maximum it fits.
+/// high over a margin of 20 and a red absolute box after it: a block cut by
+/// a length, one by a percent, one that a minimum raises, one that fits.
 const StaticAfterLimit = struct {
     pub const Props = struct {};
 
