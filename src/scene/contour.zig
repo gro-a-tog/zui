@@ -234,9 +234,10 @@ pub const Edge = struct {
         return .{ .corners = outer, .widths = .all(width) };
     }
 
-    /// What cuts the background that a row or a column paints under the cell
-    /// at `rect`, which declares what `init` takes: its edge, or a border
-    /// shape of one shape itself, which the border is drawn along.
+    /// The corners of the background that a row or a column paints under the
+    /// cell at `rect`, which declares what `init` takes: those of its edge,
+    /// or, of a border shape of one shape, those of the shape, which the
+    /// border is drawn along.
     pub fn underCell(rect: Rect, contour: Contour, own: geometry.Corners, widths: geometry.Edges, insets: geometry.Edges) Corners {
         const declared = contour.border_shape orelse return .init(rect, contour, own);
         return shaped(declared.outer, rect, widths, insets);

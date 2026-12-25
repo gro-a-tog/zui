@@ -4858,6 +4858,30 @@ test "a row paints its background with the round corners of each cell (css-backg
     }
 }
 
+test "a row under a cell that a column breaks has the round corners at the ends of the cell alone (css-break-3 §5.4)" {
+    const columns: style.Lengths = .{ .columns = .{ .column_count = 2, .column_fill = .auto } };
+    const red: Color = comptime .rgb(0xff0000);
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Boxes(&.{.{
+        .box = .{ .display = .block, .height = .{ .fixed = 60 }, .lengths = &columns },
+        .inside = &.{.{
+            .box = .{ .display = .table, .width = .{ .fixed = 50 } },
+            .inside = &.{.{
+                .box = .{ .display = .table_row, .background = red },
+                .inside = &.{.{ .box = .{ .display = .table_cell, .radius = .all(8) }, .inside = &.{comptime blockOf("tall", 20, 90)} }},
+            }},
+        }},
+    }}), .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const Record = @import("../scene.zig").Record;
+    try testing.expectEqualSlices(Record, &.{
+        .quad(.{ .rect = .{ .w = 50, .h = 60 }, .background = red, .corner_radii = .{ .top_left = 8, .top_right = 8 } }),
+        .quad(.{ .rect = .{ .x = 100, .w = 50, .h = 30 }, .background = red, .corner_radii = .{ .bottom_left = 8, .bottom_right = 8 } }),
+    }, records);
+}
+
 const RoundingRow = struct {
     pub const Props = struct { on: *const bool };
 

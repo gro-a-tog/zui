@@ -403,18 +403,31 @@ pub fn openContent(target: *scene.Scene, gpa: Allocator, segment: *Segment, inde
     return painter.open(element.content(), .{}, false);
 }
 
-/// Opens a run cut by the corners of the cell that `piece` lies under, for
-/// `closeRun`, or returns null where `Piece.radii` rounds the piece.
-pub fn openCell(target: *scene.Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, index: u32, piece: table.Piece) Allocator.Error!?u32 {
-    const cell = piece.contoured;
-    if (cell == table.none) return null;
-    const nodes = tape.nodes.slice();
-    const effect = tape.decors.items[tape.decorOf(cell).?].effect;
-    const widths = scene.borderWidthsOf(nodes.items(.paint)[cell].border_widths, effect.border_styles);
-    const corners = contour.Edge.underCell(piece.rect, effect.images.?.contour.?, piece.radii, widths, nodes.items(.layout)[cell].padding);
-    const painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = corners };
-    return try painter.open(.{}, .{}, false);
-}
+/// Where a row or a column paints its background under one cell.
+pub const Under = struct {
+    rect: Rect,
+    radii: geometry.Corners,
+    /// The run that cuts what is painted there, where no radii do.
+    run: ?u32 = null,
+
+    /// Finds the corners of the cell of `piece`, and opens a run where a
+    /// contour gives them, which `close` ends.
+    pub fn open(target: *scene.Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, index: u32, piece: table.Piece) Allocator.Error!Under {
+        const cell = piece.contoured;
+        if (cell == table.none) return .{ .rect = piece.rect, .radii = piece.radii };
+        const nodes = tape.nodes.slice();
+        const effect = tape.decors.items[tape.decorOf(cell).?].effect;
+        const widths = scene.borderWidthsOf(nodes.items(.paint)[cell].border_widths, effect.border_styles);
+        const corners = contour.Edge.underCell(piece.rect, effect.images.?.contour.?, piece.radii, widths, nodes.items(.layout)[cell].padding);
+        if (corners.plain()) |radii| return .{ .rect = corners.rect, .radii = radii };
+        const painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = corners };
+        return .{ .rect = corners.rect, .radii = .{}, .run = try painter.open(.{}, .{}, false) };
+    }
+
+    pub fn close(under: Under, segment: *Segment) void {
+        if (under.run) |run| closeRun(segment, run);
+    }
+};
 
 /// Draws the backdrop filter of the element at `rect` inside its edge
 /// `corners`, faded by `alpha`, in a group that holds nothing else.
