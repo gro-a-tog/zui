@@ -635,10 +635,19 @@ css/CSS2/colors/color-174.xht
 css/CSS2/colors/color-175.xht
 css/CSS2/colors/color-176.xht
 css/CSS2/colors/color-177.xht
+css/CSS2/colors/color-applies-to-001.xht
+css/CSS2/colors/color-applies-to-002.xht
+css/CSS2/colors/color-applies-to-003.xht
+css/CSS2/colors/color-applies-to-004.xht
+css/CSS2/colors/color-applies-to-005.xht
+css/CSS2/colors/color-applies-to-006.xht
 css/CSS2/colors/color-applies-to-007.xht
 css/CSS2/colors/color-applies-to-008.xht
 css/CSS2/colors/color-applies-to-009.xht
 css/CSS2/colors/color-applies-to-012.xht
+css/CSS2/colors/color-applies-to-013.xht
+css/CSS2/colors/color-applies-to-014.xht
+css/CSS2/colors/color-applies-to-015.xht
 css/CSS2/colors/colors-007.xht
 css/CSS2/css-e-notation-test-2.html
 css/CSS2/css1/c11-import-000.xht
@@ -4090,6 +4099,7 @@ css/CSS2/text/white-space-applies-to-012.xht
 css/CSS2/text/white-space-applies-to-013.xht
 css/CSS2/text/white-space-applies-to-014.xht
 css/CSS2/text/white-space-applies-to-015.xht
+css/CSS2/text/white-space-bidirectionality-001.xht
 css/CSS2/text/white-space-collapsing-001.xht
 css/CSS2/text/white-space-collapsing-002.xht
 css/CSS2/text/white-space-collapsing-003.xht
@@ -9978,6 +9988,7 @@ css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
 css/css-properties-values-api/registered-property-computation-color-004.html
+css/css-properties-values-api/registered-property-computation-color-006.html
 css/css-pseudo/before-as-flex-container.html
 css/css-pseudo/first-letter-002.html
 css/css-pseudo/first-letter-003.html
