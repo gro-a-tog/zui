@@ -159,6 +159,9 @@ pub const Plan = struct {
     /// Whether the viewport has taken the `overflow` of the root or the body,
     /// if one gives it any, and the plan knows whether the root is placed.
     is_viewport_known: bool = false,
+    /// Whether the last frame laid something out in columns, which hold a block
+    /// among a paragraph's runs whole.
+    has_columns: bool = false,
     /// The font size of a page's root that has a width or a place of its own
     /// and stands inside the window's, and null where it is the window's.
     placed_root_size: ?f32 = null,
@@ -168,9 +171,6 @@ pub const Plan = struct {
     /// Whether the page's sheet names `:empty`, which white space that no
     /// line shows keeps from matching.
     asks_empty: bool,
-    /// Whether the last frame laid something out in columns, which hold a block
-    /// among a paragraph's runs whole.
-    has_columns: bool = false,
     /// What the lists of a declaration live in.
     arena: Allocator,
 
