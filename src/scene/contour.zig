@@ -137,16 +137,11 @@ pub const Corners = struct {
             .w = @max(box.w - insets.left - insets.right, 0),
             .h = @max(box.h - insets.top - insets.bottom, 0),
         } };
-        const size: Vec2 = .{ @max(box.w, 0), @max(box.h, 0) };
         for (&shape.cuts, corners.radii, corners.shapes, 0..) |*cut, radius, curve, corner| {
             if (radius[0] == 0 or curve == Contour.square) continue;
-            const inset: Vec2 = .{
-                if (isLeft(corner)) insets.left else insets.right,
-                if (isTop(corner)) insets.top else insets.bottom,
-            };
             const first = points.items.len;
             try points.ensureUnusedCapacity(gpa, max_points);
-            traceCorner(points, radius, radius - outsetRadius(size, radius, -inset), curve, scale);
+            corners.traceAt(corner, points, insets, scale);
             const traced = points.items[first..];
             if (traced.len == 0) continue;
             cut.first = @intCast(first);
@@ -154,6 +149,19 @@ pub const Corners = struct {
             for (traced) |point| cut.reach = @max(cut.reach, @as(Vec2, point));
         }
         return shape;
+    }
+
+    /// Appends the points that `trace` takes for `corner`, which has a radius
+    /// and is not square, to `points`, which has room for `max_points`.
+    pub fn traceAt(corners: Corners, corner: usize, points: *std.ArrayList([2]f32), insets: geometry.Edges, scale: f32) void {
+        const radius = corners.radii[corner];
+        const curve = corners.shapes[corner];
+        const size: Vec2 = .{ @max(corners.rect.w, 0), @max(corners.rect.h, 0) };
+        const inset: Vec2 = .{
+            if (isLeft(corner)) insets.left else insets.right,
+            if (isTop(corner)) insets.top else insets.bottom,
+        };
+        traceCorner(points, radius, radius - outsetRadius(size, radius, -inset), curve, scale);
     }
 
     /// Whether `point` is inside the edge `insets` inside the border box.
@@ -235,47 +243,17 @@ pub const Edge = struct {
 
     /// The rounded box that `edge` draws for the element at `rect`.
     fn shaped(edge: style.paint.BorderShape.Edge, rect: Rect, widths: geometry.Edges, insets: geometry.Edges) Corners {
-        const box = switch (edge.box) {
-            .border_box => rect,
-            .padding_box => shrunk(rect, widths),
-            .content_box => shrunk(rect, insets),
-            .half_border_box => shrunk(rect, .{ .top = widths.top / 2, .right = widths.right / 2, .bottom = widths.bottom / 2, .left = widths.left / 2 }),
-        };
-        switch (edge.shape) {
-            .inset => |inset| return .init(shrunk(box, .{
-                .top = inset.top.resolve(box.h),
-                .right = inset.right.resolve(box.w),
-                .bottom = inset.bottom.resolve(box.h),
-                .left = inset.left.resolve(box.w),
-            }), .{}, inset.radius),
-            .circle => |circle| {
-                const center: geometry.Point = .{ .x = circle.center.x.resolve(box.w), .y = circle.center.y.resolve(box.h) };
-                return oval(box, center, @splat(circle.radius.ofCircle(center, .{ .w = box.w, .h = box.h })));
+        const boxes: style.shape.Boxes = .{ .border = rect, .widths = widths, .insets = insets };
+        const box = boxes.rectOf(edge.box);
+        const figure: style.shape.Figure = .of(edge.shape, box);
+        return switch (figure) {
+            .box => |placed| placed.corners,
+            .oval => |oval| .{
+                .rect = figure.bounds(),
+                .radii = @splat(if (oval.radii.w == 0 or oval.radii.h == 0) zero2 else .{ oval.radii.w, oval.radii.h }),
+                .shapes = @splat(Contour.round),
             },
-            .ellipse => |ellipse| {
-                const center: geometry.Point = .{ .x = ellipse.center.x.resolve(box.w), .y = ellipse.center.y.resolve(box.h) };
-                const size: geometry.Size = .{ .w = box.w, .h = box.h };
-                return oval(box, center, .{ ellipse.x.ofEllipse(false, center, size), ellipse.y.ofEllipse(true, center, size) });
-            },
-            .polygon => return .init(box, .{}, .{}),
-        }
-    }
-
-    fn oval(box: Rect, center: geometry.Point, given: Vec2) Corners {
-        const radii = @max(given, zero2);
-        return .{
-            .rect = .{ .x = box.x + center.x - radii[0], .y = box.y + center.y - radii[1], .w = 2 * radii[0], .h = 2 * radii[1] },
-            .radii = @splat(if (radii[0] == 0 or radii[1] == 0) zero2 else radii),
-            .shapes = @splat(Contour.round),
-        };
-    }
-
-    fn shrunk(rect: Rect, by: geometry.Edges) Rect {
-        return .{
-            .x = rect.x + by.left,
-            .y = rect.y + by.top,
-            .w = @max(rect.w - by.left - by.right, 0),
-            .h = @max(rect.h - by.top - by.bottom, 0),
+            .polygon, .path => .init(box, .{}, .{}),
         };
     }
 };
@@ -333,7 +311,7 @@ const Hull = struct {
 
 /// The most points one corner has: a curve of `max_steps` steps, and the
 /// miter at each end of it.
-const max_points = max_steps + 3;
+pub const max_points = max_steps + 3;
 const max_steps = 48;
 
 /// Appends the line that cuts a corner of the used radius `radius` out of
@@ -492,11 +470,11 @@ fn normalized(v: Vec2) Vec2 {
     return if (length > 0) v / @as(Vec2, @splat(length)) else v;
 }
 
-fn isLeft(corner: usize) bool {
+pub fn isLeft(corner: usize) bool {
     return corner == 0 or corner == 3;
 }
 
-fn isTop(corner: usize) bool {
+pub fn isTop(corner: usize) bool {
     return corner < 2;
 }
 
@@ -587,13 +565,13 @@ test "a border shape alone is stroked by the border, and two hold it between the
     const BorderShape = style.paint.BorderShape;
     const rect: Rect = .{ .w = 100, .h = 60 };
     const border: geometry.Edges = .all(10);
-    const circle: style.ClipPath = .{ .circle = .{ .radius = .{ .length = .pixels(20) } } };
+    const circle: style.Shape = .{ .circle = .{ .radius = .{ .length = .pixels(20) } } };
     const alone: BorderShape = .{ .outer = .{ .shape = circle, .box = .half_border_box } };
     const stroked: Edge = .init(rect, .{ .border_shape = &alone }, .all(4), border, border);
     try testing.expectEqual(Rect{ .x = 25, .y = 5, .w = 50, .h = 50 }, stroked.corners.rect);
     try testing.expectEqual(@as([4]Vec2, @splat(.{ 25, 25 })), stroked.corners.radii);
     try testing.expectEqual(border, stroked.widths);
-    const small: style.ClipPath = .{ .circle = .{ .radius = .{ .length = .pixels(12) } } };
+    const small: style.Shape = .{ .circle = .{ .radius = .{ .length = .pixels(12) } } };
     const two: BorderShape = .{ .outer = .{ .shape = circle, .box = .border_box }, .inner = .{ .shape = small, .box = .padding_box } };
     const between: Edge = .init(rect, .{ .border_shape = &two }, .{}, border, border);
     try testing.expectEqual(Rect{ .x = 30, .y = 10, .w = 40, .h = 40 }, between.corners.rect);

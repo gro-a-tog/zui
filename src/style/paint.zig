@@ -7,6 +7,7 @@ const std = @import("std");
 const geometry = @import("../geometry.zig");
 const space = @import("../space.zig");
 const images = @import("../image.zig");
+const shape = @import("shape.zig");
 const Color = geometry.Color;
 
 /// How one side of a border or an outline is drawn, as css-backgrounds-3
@@ -574,10 +575,8 @@ pub const BorderShape = struct {
     outer: Edge,
     inner: ?Edge = null,
 
-    /// A shape that is no polygon, and the box it is of.
-    pub const Edge = struct { shape: ClipPath, box: Box };
-
-    pub const Box = enum { border_box, padding_box, content_box, half_border_box };
+    /// A shape that is no polygon and no path, and the box it is of.
+    pub const Edge = struct { shape: shape.Shape, box: shape.Box };
 };
 
 /// The images an element paints past its background layers, and the corners
@@ -618,96 +617,6 @@ pub const Images = struct {
     /// first.
     pub fn hasMask(group: Images) bool {
         return group.mask.len != 0 or group.mask_border != null;
-    }
-};
-
-/// A radius of a circle or an ellipse of a clip path, as css-shapes-1
-/// §typedef-shape-radius gives one.
-pub const ShapeRadius = union(enum) {
-    closest_side,
-    farthest_side,
-    closest_corner,
-    farthest_corner,
-    length: Distance,
-
-    /// The radius of a circle whose center is at `center` of a box of
-    /// `size`.
-    pub fn ofCircle(radius: ShapeRadius, center: geometry.Point, size: geometry.Size) f32 {
-        return switch (radius) {
-            .closest_side => @min(near(center.x, size.w), near(center.y, size.h)),
-            .farthest_side => @max(far(center.x, size.w), far(center.y, size.h)),
-            // A share is of the diagonal over the square root of two,
-            // css-shapes-1 §funcdef-basic-shape-circle.
-            .length => |length| length.resolve(@sqrt(size.w * size.w + size.h * size.h) / std.math.sqrt2),
-            .closest_corner, .farthest_corner => radius.toCorner(center, size),
-        };
-    }
-
-    /// The radius across, or down when `is_down`, of an ellipse whose center
-    /// is at `center` of a box of `size`.
-    pub fn ofEllipse(radius: ShapeRadius, is_down: bool, center: geometry.Point, size: geometry.Size) f32 {
-        const at = if (is_down) center.y else center.x;
-        const length = if (is_down) size.h else size.w;
-        return switch (radius) {
-            .closest_side => near(at, length),
-            .farthest_side => far(at, length),
-            .length => |given| given.resolve(length),
-            .closest_corner, .farthest_corner => radius.toCorner(center, size),
-        };
-    }
-
-    fn toCorner(radius: ShapeRadius, center: geometry.Point, size: geometry.Size) f32 {
-        if (radius == .closest_corner) return std.math.hypot(near(center.x, size.w), near(center.y, size.h));
-        return std.math.hypot(far(center.x, size.w), far(center.y, size.h));
-    }
-
-    fn near(at: f32, length: f32) f32 {
-        return @min(@abs(at), @abs(length - at));
-    }
-
-    fn far(at: f32, length: f32) f32 {
-        return @max(@abs(at), @abs(length - at));
-    }
-};
-
-/// The shape that cuts an element and everything it paints, as `clip-path`
-/// of css-masking-1, with shapes of css-shapes-1 §basic-shape-functions.
-/// The reference box is the border box, and a share is of that box.
-pub const ClipPath = union(enum) {
-    /// The box moved in by each side's distance, with rounded corners.
-    inset: Inset,
-    circle: struct { radius: ShapeRadius = .closest_side, center: Position = .center },
-    ellipse: struct { x: ShapeRadius = .closest_side, y: ShapeRadius = .closest_side, center: Position = .center },
-    /// The points, in order, filled by the nonzero rule.
-    polygon: []const Point,
-
-    pub const Inset = struct {
-        top: Distance = .{},
-        right: Distance = .{},
-        bottom: Distance = .{},
-        left: Distance = .{},
-        radius: geometry.Corners = .{},
-        /// Whether `clip` gave it, which cuts an element and makes no
-        /// stacking context of it (css-masking-1 §clip-property).
-        is_clip: bool = false,
-
-        /// The box it leaves of `box`, whose corners it may round.
-        pub fn within(inset: Inset, box: geometry.Rect) geometry.Rect {
-            const x = inset.left.resolve(box.w);
-            const y = inset.top.resolve(box.h);
-            return .{
-                .x = box.x + x,
-                .y = box.y + y,
-                .w = @max(box.w - inset.right.resolve(box.w) - x, 0),
-                .h = @max(box.h - inset.bottom.resolve(box.h) - y, 0),
-            };
-        }
-    };
-    pub const Point = struct { x: Distance, y: Distance };
-
-    /// Whether `clip` gave the shape, as `Inset.is_clip` says.
-    pub fn isClip(path: *const ClipPath) bool {
-        return path.* == .inset and path.inset.is_clip;
     }
 };
 
@@ -891,25 +800,6 @@ test "a set takes its lowest resolution that is no less than the window's, and e
     }
     try std.testing.expectEqual(3, set.resolved(4).resolution);
     try std.testing.expectEqual(.none, (Image{ .set = &.{} }).resolved(1).image);
-}
-
-test "a shape's radius reaches a side or a corner of its box, in a circle and in an ellipse (css-shapes-1 §typedef-shape-radius)" {
-    const size: geometry.Size = .{ .w = 300, .h = 400 };
-    const center: geometry.Point = .{ .x = 60, .y = 80 };
-    const cases = [_]struct { ShapeRadius, f32, f32, f32 }{
-        .{ .closest_side, 60, 60, 80 },
-        .{ .farthest_side, 320, 240, 320 },
-        .{ .closest_corner, 100, 100, 100 },
-        .{ .farthest_corner, 400, 400, 400 },
-        .{ .{ .length = .pixels(7) }, 7, 7, 7 },
-    };
-    for (cases) |case| {
-        const radius, const circle, const across, const down = case;
-        try std.testing.expectEqual(circle, radius.ofCircle(center, size));
-        try std.testing.expectEqual(across, radius.ofEllipse(false, center, size));
-        try std.testing.expectEqual(down, radius.ofEllipse(true, center, size));
-    }
-    try std.testing.expectApproxEqAbs(25 * @sqrt(2.0), (ShapeRadius{ .length = .share(0.1) }).ofCircle(center, size), 0.001);
 }
 
 test "a distance adds its pixels to its share of the basis" {

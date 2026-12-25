@@ -24,7 +24,10 @@ pub const Conic = paint.Conic;
 pub const Background = paint.Background;
 pub const Images = paint.Images;
 pub const BorderImage = paint.BorderImage;
-pub const ClipPath = paint.ClipPath;
+/// The basic shapes that `clip-path`, `offset-path` and `border-shape` name.
+pub const shape = @import("style/shape.zig");
+pub const Shape = shape.Shape;
+pub const ClipPath = shape.ClipPath;
 pub const Filter = paint.Filter;
 pub const DropShadow = paint.DropShadow;
 pub const Blend = paint.Blend;
@@ -1563,49 +1566,7 @@ pub const WillChange = bitpack struct(u8) {
     });
 };
 
-/// A path that an element follows, as css-motion-1's `offset-path`,
-/// `offset-rotate`, `offset-anchor` and `offset-position` give it, which
-/// `offset-distance` places the element along. The path is in the
-/// coordinates of the border box of the element's parent.
-pub const Offset = struct {
-    path: Path,
-    rotate: Rotation = .{},
-    /// The point of the element's border box that goes on the path, or
-    /// null for `auto`, its transform origin.
-    anchor: ?paint.Position = null,
-    /// Where a ray or a shape with no center of its own starts, or null for
-    /// `normal`, the middle of the parent (css-motion-1 §offset-position).
-    position: ?paint.Position = null,
-
-    /// CSS's `offset-path`.
-    pub const Path = union(enum) {
-        /// `ray()`: a line from the start at `angle` degrees clockwise from
-        /// up, as long as `size` says, a share of which `distance` is.
-        ray: struct { angle: f32, size: RaySize = .closest_side, at: ?paint.Position = null },
-        /// `path()`: the points of its lines, its curves made lines, in
-        /// pixels, and whether it closes.
-        points: struct { points: []const Point, is_closed: bool },
-        /// `circle()`, from its rightmost point clockwise, around `at` or
-        /// else the start.
-        circle: struct { radius: paint.ShapeRadius = .closest_side, at: ?paint.Position = null },
-    };
-
-    pub const Point = struct { x: f32, y: f32 };
-
-    /// How long a ray is: to the nearest or the farthest side or corner of
-    /// the parent's box (css-motion-1 §ray-function).
-    pub const RaySize = enum(u3) { closest_side, closest_corner, farthest_side, farthest_corner, sides };
-
-    /// CSS's `offset-rotate`: along the path's direction, `auto`, or the
-    /// other way, `reverse`, turned on by `angle` degrees, or by `angle`
-    /// alone.
-    pub const Rotation = struct {
-        follows: Follows = .auto,
-        angle: f32 = 0,
-
-        pub const Follows = enum(u2) { fixed, auto, reverse };
-    };
-};
+pub const Offset = @import("style/Offset.zig");
 
 /// One keyframe of `Keyframes`: where it stands in an iteration, the easing
 /// that leads from it to the next keyframe, and the values it sets, null

@@ -72,7 +72,7 @@ fn expectSame(expected: *const Window, actual: *const Window, tolerance: u8) !vo
     }
 }
 
-const circle: style.ClipPath = .{ .circle = .{} };
+const circle: style.ClipPath = .{ .shape = .{ .circle = .{} } };
 const mask: style.Images = .{ .mask = &.{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = .rgba(0x000000ff) }, .{ .color = .rgba(0x00000000) } } } } }} };
 
 /// A box of each effect.
@@ -128,9 +128,10 @@ test "a quarter turn turns the clip path, the mask and the shadow of an element 
     // About the middle of a square, a quarter turn puts each side where the
     // next one was.
     const quarter: space.Mat4 = .rotationZ(std.math.pi / 2.0);
+    const fifteen: style.Shape.CornerRadius = .{ .x = .pixels(15), .y = .pixels(15) };
     const pairs = [_][2]style.Box{
-        .{ .{ .clip_path = &.{ .inset = .{ .left = .pixels(10) } } }, .{ .clip_path = &.{ .inset = .{ .top = .pixels(10) } } } },
-        .{ .{ .clip_path = &.{ .inset = .{ .radius = .{ .top_left = 15 } } } }, .{ .clip_path = &.{ .inset = .{ .radius = .{ .top_right = 15 } } } } },
+        .{ .{ .clip_path = &.{ .shape = .{ .inset = .{ .left = .pixels(10) } } } }, .{ .clip_path = &.{ .shape = .{ .inset = .{ .top = .pixels(10) } } } } },
+        .{ .{ .clip_path = &.{ .shape = .{ .inset = .{ .radii = .{ fifteen, .{}, .{}, .{} } } } } }, .{ .clip_path = &.{ .shape = .{ .inset = .{ .radii = .{ .{}, fifteen, .{}, .{} } } } } } },
         .{ .{ .images = &mask }, .{ .images = &.{ .mask = &.{.{ .image = .{ .linear = .{ .angle = 180, .stops = &.{ .{ .color = .rgba(0x000000ff) }, .{ .color = .rgba(0x00000000) } } } } }} } } },
         .{ .{ .filter = &.{.{ .drop_shadow = .{ .offset = .{ .x = 6 }, .blur = 1 } }} }, .{ .filter = &.{.{ .drop_shadow = .{ .offset = .{ .y = 6 }, .blur = 1 } }} } },
     };

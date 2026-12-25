@@ -366,13 +366,13 @@ noinline fn findStacked(comptime is_flat: bool, views: *const Views, drawn: *con
 
 /// Whether `tape` paints in the order of its stacking contexts only since a
 /// clip of it rounded its padding edge, as `Tape.markRoundClip` says: it
-/// positions, floats and orders nothing, no view in its slots hands it an
-/// element, and it hands its own view none, so that `position.plan`
+/// positions, floats and orders nothing, has no clip path, no view in its
+/// slots hands it an element, and it hands its own view none, so that `position.plan`
 /// walked it in declaration order.
 fn isRoundOnly(tape: *const Tape) bool {
     if (!tape.hasRoundClip()) return false;
     const scratch = tape.positionScratch().?;
-    return scratch.records.items.len == 0 and scratch.proxies.items.len == 0 and scratch.lifts.items.len == 0 and
+    return !scratch.cuts_pointer and scratch.records.items.len == 0 and scratch.proxies.items.len == 0 and scratch.lifts.items.len == 0 and
         !position.isLayered(tape) and !position.isOrdered(tape);
 }
 

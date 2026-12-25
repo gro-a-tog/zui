@@ -2792,9 +2792,9 @@ noinline fn appendDecor(ui: *Ui, decor: Tape.Decor) Allocator.Error!void {
     // An event pass paints nothing.
     if (ui.mode == .event) return;
     try ui.tape.decors.append(ui.core.gpa, decor);
-    if (decor.effect.backgrounds.len != 0 or decor.effect.images != null or decor.effect.blend != .normal) {
+    if (decor.effect.backgrounds.len != 0 or decor.effect.images != null or decor.effect.blend != .normal or decor.effect.clip_path != null) {
         const has_contour = if (decor.effect.images) |group| group.contour != null else false;
-        if (has_contour or decor.effect.blend != .normal or attached_layers.isAttached(decor.effect.backgrounds)) try ui.tape.markStepped(ui.core.gpa);
+        if (has_contour or decor.effect.blend != .normal or decor.effect.clip_path != null or attached_layers.isAttached(decor.effect.backgrounds)) try ui.tape.markStepped(ui.core.gpa);
         try layers.waitForPictures(&ui.core.scene, ui.core.gpa, ui.core.io, ui.core.wake, decor.effect, ui.core.views.items(.key)[ui.current]);
     }
 }

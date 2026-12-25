@@ -292,7 +292,7 @@ test "a backdrop's picture fades with its element, takes the element's other eff
     const halves = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red }, .{ .color = red, .at = .pixels(10) }, .{ .color = blue, .at = .pixels(10) } } } } }};
     const under: style.Box = .{ .width = .fill, .height = .fill, .padding = .all(10), .backgrounds = &halves };
     const invert = [_]style.Filter{.{ .invert = 1 }};
-    const cut: style.ClipPath = .{ .inset = .{ .right = .pixels(15) } };
+    const cut: style.ClipPath = .{ .shape = .{ .inset = .{ .right = .pixels(15) } } };
     // What each box shows at its left end and at its right end.
     const cases = [_]struct { style.Box, Color, Color }{
         .{ .{ .backdrop_filter = &invert }, .rgb(0xffff00), .rgb(0xffff00) },
@@ -362,7 +362,7 @@ test "an element mixes with its stacking context alone, which isolation makes to
 }
 
 test "a clip path cuts the element and what is inside it to its shape" {
-    const circle: style.ClipPath = .{ .circle = .{} };
+    const circle: style.ClipPath = .{ .shape = .{ .circle = .{} } };
     const child: style.Box = sized(60, 60, .{ .background = red });
     const box = sized(40, 40, .{ .background = blue, .clip_path = &circle });
     var drawn = try draw(.{ .box = &box, .child = &child }, .{ .w = 60, .h = 60 });
@@ -378,7 +378,7 @@ test "a clip path cuts the element and what is inside it to its shape" {
 test "a clip path cuts in a tape that positions an element, the positioned element inside it too" {
     // css-masking-1 makes the element a stacking context, so its
     // positioned child paints inside its group.
-    const circle: style.ClipPath = .{ .circle = .{} };
+    const circle: style.ClipPath = .{ .shape = .{ .circle = .{} } };
     const child: style.Box = sized(60, 60, .{ .background = red, .position = .relative });
     const box = sized(40, 40, .{ .background = blue, .clip_path = &circle, .position = .relative });
     var drawn = try draw(.{ .box = &box, .child = &child }, .{ .w = 60, .h = 60 });
@@ -394,7 +394,7 @@ test "a clip path cuts in a tape that positions an element, the positioned eleme
 const Spatial = struct {
     pub const Props = struct {};
 
-    const circle: style.ClipPath = .{ .circle = .{} };
+    const circle: style.ClipPath = .{ .shape = .{ .circle = .{} } };
 
     pub fn render(_: *Spatial, ui: *Ui, _: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });

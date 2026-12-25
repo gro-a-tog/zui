@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A box on each kind of path that offset-path names (motion-1): along the
+   edge of a box of its containing block and past the end of it, on each basic
+   shape, on a ray from the box's own corner and on one that a coord-box and
+   contain shorten, and on a path() that starts where the box stands. */
+.page { flex-direction: row; flex-wrap: wrap; gap: 14px; padding: 14px; width: 400px }
+.block { position: relative; width: 82px; height: 78px; border: 6px solid #cbd5e1; padding: 8px; border-radius: 24px; background-color: #f1f5f9 }
+.box { width: 20px; height: 12px; background-color: #dc2626 }
+.edge { offset-path: border-box; offset-distance: 45% }
+.square { border-radius: 0 }
+.around { offset-path: content-box; offset-distance: 130% }
+.inset { offset-path: inset(10px round 12px); offset-distance: 30% }
+.oval { offset-path: ellipse(30px 20px at 50% 50%) padding-box; offset-distance: 60% }
+.polygon { offset-path: polygon(10% 10%, 90% 20%, 50% 90%); offset-distance: 50% }
+.rect { offset-path: rect(10px 70px 60px 5px); offset-distance: 80px }
+.xywh { offset-path: xywh(10px 10px 50px 40px round 10px); offset-distance: 40%; offset-rotate: reverse }
+.shape { offset-path: shape(from 10px 60px, curve to 70px 60px with 40px -20px); offset-distance: 70% }
+.own { offset-position: auto; offset-path: ray(120deg); offset-distance: 12px }
+.contain { offset-path: ray(45deg farthest-corner contain at 40% 60%) border-box; offset-distance: 100% }
+.sides { offset-path: ray(300deg sides at 60% 50%) padding-box; offset-distance: 100%; offset-rotate: 30deg }
+.path { margin: 10px 0 0 20px; offset-path: path("M0 0 Q 40 0 40 40"); offset-distance: 50% }
+</style>
+<div class="page">
+  <div class="block"><div class="box edge"></div></div>
+  <div class="block square"><div class="box around"></div></div>
+  <div class="block"><div class="box inset"></div></div>
+  <div class="block"><div class="box oval"></div></div>
+  <div class="block"><div class="box polygon"></div></div>
+  <div class="block"><div class="box rect"></div></div>
+  <div class="block"><div class="box xywh"></div></div>
+  <div class="block"><div class="box shape"></div></div>
+  <div class="block"><div class="box own"></div></div>
+  <div class="block"><div class="box contain"></div></div>
+  <div class="block"><div class="box sides"></div></div>
+  <div class="block"><div class="box path"></div></div>
+</div>
