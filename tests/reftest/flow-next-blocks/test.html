@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+@layer zui { div, span { box-sizing: border-box; } }
+</style>
+<style id="sheet">
+.page { display: flex; flex-direction: row; align-items: flex-start; padding: 8px; gap: 8px; }
+.column { display: flex; flex-direction: column; align-items: stretch; width: 188px; gap: 8px; }
+.row { display: flex; flex-direction: row; align-items: flex-start; }
+.paragraph { display: block; background: #e2e8f0; }
+.indented { text-indent: 20px; }
+.centered { text-align: center; }
+.reversed { direction: rtl; }
+.link { display: inline; background: #fde68a; border: 1px solid #1e3a8a; padding: 0 4px; text-decoration: underline; }
+.plain { border: none; padding: 0; }
+.block { display: block; background: #bfdbfe; text-indent: 0; line-height: 20px; }
+.apart { margin: 10px 0 6px; }
+.narrow { width: 80px; }
+.deep { padding: 6px; }
+</style>
+<div class="page">
+  <div class="column">
+    <div class="paragraph indented">Some words and a <span class="link">link around<span class="block">a block that wraps in the paragraph</span>and more</span> words after it.</div>
+    <div class="paragraph centered">Two in a row<span class="block apart">One</span><span class="block apart narrow">Two</span>and a line</div>
+  </div>
+  <div class="column">
+    <div class="paragraph"><span class="link plain"><span class="block deep">Alone in it</span></span></div>
+    <div class="row"><div class="paragraph fitting">A note<span class="block">with a wider block</span><span class="block">and one more</span></div></div>
+    <div class="paragraph reversed">Right to left<span class="block narrow">a block</span>and after</div>
+  </div>
+</div>

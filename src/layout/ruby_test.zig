@@ -560,3 +560,26 @@ test "a screen reader reads an annotation after its base" {
         \\
     );
 }
+
+test "a block in a ruby is an atomic inline, in a base, in an annotation and in an inline box of one (css-ruby-1 §2.2)" {
+    const Case = struct { base: style.Display, table: style.Display };
+    var expected: [32]Rect = undefined;
+    inline for ([_]Case{ .{ .base = .inline_block, .table = .inline_table }, .{ .base = .block, .table = .table }, .{ .base = .flow_root, .table = .table } }, 0..) |case, index| {
+        const base = comptime inside(.ruby_base, only("b") ++ boxed(case.base, "c c"));
+        const annotation = comptime [_]Item{.{ .paragraph_kind = .{ "t", .ruby_text } }} ++ only("1") ++ boxed(case.base, "2") ++ [_]Item{.close};
+        const nested = comptime inside(.ruby, inside(.@"inline", only("d") ++ boxed(case.table, "e")));
+        const items = comptime only("a") ++ inside(.ruby, base ++ annotation) ++ nested ++ only("f");
+        var window = try open(items, ".i { padding: 2px; width: 12px }");
+        defer window.deinit();
+        const rects = window.core.tapeOf(Core.root).nodes.items(.rect);
+        if (index == 0) @memcpy(expected[0..rects.len], rects) else try testing.expectEqualSlices(Rect, expected[0..rects.len], rects);
+    }
+}
+
+fn only(comptime bytes: []const u8) []const Item {
+    return &.{.{ .text = bytes }};
+}
+
+fn boxed(comptime display: style.Display, comptime bytes: []const u8) []const Item {
+    return &.{ .{ .paragraph_kind = .{ "i", display } }, .{ .text = bytes }, .close };
+}

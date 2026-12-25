@@ -103,13 +103,13 @@ pub const Iterator = struct {
     }
 };
 
-/// The fragments of element `n` of `tape`, at `scale`, or null when it is
-/// no inline box that lines cut or end before.
+/// The fragments of element `n` of `tape`, at `scale`, or null when it is no
+/// inline box or stands whole on one line. One that holds only blocks has none.
 pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     const scratch = tape.paragraphScratch() orelse return null;
     if (tape.nodes.items(.kind)[n] != .box) return null;
     const fragments = scratch.fragmentsOf(tape, n) orelse return null;
-    if (fragments.count() < 2 and !fragments.is_open) return null;
+    if (fragments.count() == 1 and !fragments.is_open) return null;
     var it: Iterator = .{
         .fragments = fragments,
         .origin = position.lineOrigin(tape, fragments.paragraph, fragments.inset, n),
@@ -173,9 +173,7 @@ pub fn paint(gpa: Allocator, tape: *Tape, segment: *Segment, n: u32, given: Iter
             if (!piece.has_left) padding.left = 0;
             padding.right = if (piece.has_right) insets.right else 0;
         }
-        // Not `ensureUnusedCapacity`, for the reason `scene.paintInlineText`
-        // gives.
-        try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
+        try segment.records.ensureUnusedCapacity(gpa, room);
         const looks = segment.effect_looks.items.len;
         const run = segment.clips.items.len;
         if (has_runs) try openBand(gpa, segment, piece.band);

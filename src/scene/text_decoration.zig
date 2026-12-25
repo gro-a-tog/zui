@@ -38,7 +38,8 @@ const max_around = 16;
 /// element `n` of `tape` draw across it, the outermost first, and returns a
 /// rectangle that holds them, or null when it draws none. Paint calls it with
 /// `.under` before the text's glyphs and `.over` after. What fades the text
-/// fades its lines too.
+/// fades its lines too. With `mask` the lines are part of a mask, in that
+/// color whatever theirs is.
 pub fn paintAround(
     target: *scene.Scene,
     gpa: Allocator,
@@ -48,6 +49,7 @@ pub fn paintAround(
     segment: *scene.Segment,
     n: u32,
     part: Part,
+    mask: ?Color,
 ) @TypeOf(system.*).Error!?Rect {
     var found: [max_around]u32 = undefined;
     const around = decoratingAround(tape, n, &found);
@@ -58,7 +60,7 @@ pub fn paintAround(
     var i = around.len;
     while (i > 0) {
         i -= 1;
-        painter.look = lookOf(tape, around[i], n, part) orelse continue;
+        painter.look = lookOf(tape, around[i], n, part, mask) orelse continue;
         paragraphs.next = 0;
         const first = segment.records.items.len;
         try painter.paintText(system, tape, &paragraphs, n, tape.decors.items[around[i]].node);
@@ -73,8 +75,9 @@ pub fn paintAround(
 }
 
 /// What the element of decor `decor` in `tape` draws of `part` across
-/// text element `n`, or null when it draws none of it.
-fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part) ?Look {
+/// text element `n`, or null when it draws none of it, in the color of `mask`
+/// for a mask.
+fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part, mask: ?Color) ?Look {
     const entry = Declared.get(tape, decor) orelse return null;
     const declared = entry.declared;
     const lines = declared.line;
@@ -83,9 +86,9 @@ fn lookOf(tape: *const Tape, decor: u32, n: u32, part: Part) ?Look {
         .over => lines.line_through,
     };
     if (!draws) return null;
-    const color = declared.color orelse restColor(tape, decor, n);
+    const color = mask orelse declared.color orelse restColor(tape, decor, n);
     if (color.a == 0) return null;
-    return .{ .declared = declared, .inherited = inheritedOf(tape, decor), .color = color, .follows = declared.color == null };
+    return .{ .declared = declared, .inherited = inheritedOf(tape, decor), .color = color, .follows = declared.color == null and mask == null };
 }
 
 /// The color of the lines in `currentcolor` that the element of decor `decor`
@@ -199,6 +202,12 @@ pub const Declared = struct {
     pub const Entry = struct {
         declared: TextDecoration,
         color: Color,
+        /// The element whose motion writes it, which shares it with none.
+        owner: u32 = Tape.Decor.none,
+
+        fn eql(a: Entry, b: Entry) bool {
+            return std.meta.eql(a.declared, b.declared) and std.meta.eql(a.color, b.color);
+        }
     };
 
     /// The most decorations a tape keeps, which an index in the padding of
@@ -254,18 +263,47 @@ pub const Declared = struct {
         if (declared.last_decor == Tape.Decor.none or decor >= declared.last_decor) declared.last_decor = decor;
     }
 
-    /// The index past `entry` in the decorations `held` points at, for a decor a
-    /// sheet restyled to name: of an equal entry, which it shares, or of one
-    /// appended, so that a sheet that gives one decoration to many elements keeps
-    /// one. 0 when the tape keeps `capacity` already.
-    pub fn intern(gpa: Allocator, held: *?*Declared, entry: Entry) Allocator.Error!u16 {
+    /// The index past `entry` in the decorations `held` points at, for the decor
+    /// of element `node` that a sheet restyled to name: of an equal entry, which
+    /// it shares, or of one appended, so that a sheet that gives one decoration
+    /// to many elements keeps one. 0 when the tape keeps `capacity` already.
+    pub fn intern(gpa: Allocator, held: *?*Declared, node: u32, entry: Entry) Allocator.Error!u16 {
         const declared = try of(gpa, held);
         for (declared.entries.items, 1..) |kept, index| {
-            if (std.meta.eql(kept, entry)) return @intCast(index);
+            if (kept.eql(entry) and (kept.owner == Tape.Decor.none or kept.owner == node)) return @intCast(index);
         }
         if (declared.entries.items.len >= capacity) return 0;
         try declared.entries.append(gpa, entry);
         return @intCast(declared.entries.items.len);
+    }
+
+    /// Gives the decor at `decor` of `decors`, the tape's, a decoration that no
+    /// other element shares or comes to share, for a motion to write. A tape
+    /// that keeps `capacity` leaves it shared.
+    pub fn own(declared: *Declared, gpa: Allocator, decors: []Tape.Decor, decor: u32) Allocator.Error!void {
+        const node = decors[decor].node;
+        const named = &decors[decor].effect.text_decoration;
+        if (named.* == 0) return;
+        const held = &declared.entries.items[named.* - 1];
+        if (held.owner == node) return;
+        const is_shared = for (decors, 0..) |other, i| {
+            if (i != decor and other.effect.text_decoration == named.*) break true;
+        } else false;
+        if (!is_shared) {
+            held.owner = node;
+            return;
+        }
+        const made: Entry = .{ .declared = held.declared, .color = held.color, .owner = node };
+        // An earlier motion of the element may have left one.
+        for (declared.entries.items, 1..) |*kept, index| {
+            if (kept.owner != node) continue;
+            kept.* = made;
+            named.* = @intCast(index);
+            return;
+        }
+        if (declared.entries.items.len >= capacity) return;
+        try declared.entries.append(gpa, made);
+        named.* = @intCast(declared.entries.items.len);
     }
 
     /// Says that a decor was put at `at` in the tape's decors, which moves
@@ -292,7 +330,7 @@ pub const Declared = struct {
             const a_entries = (a orelse return false).entries.items;
             const b_entries = (b orelse return false).entries.items;
             if (index > a_entries.len or index > b_entries.len) return false;
-            if (!std.meta.eql(a_entries[index - 1], b_entries[index - 1])) return false;
+            if (!a_entries[index - 1].eql(b_entries[index - 1])) return false;
         }
         return true;
     }
@@ -1531,8 +1569,8 @@ fn lineColor(driver: *const Harness.Driver, rect: Rect) !Color {
 
 test "a restyle that gives an element the decoration a motion writes for another keeps its own" {
     // The animation starts at the green a declares, and b's hover gives b an
-    // underline in that green, so the restyle interns b's decoration as a's. The
-    // take-in after it gives a a copy of its own, which the animation writes.
+    // underline in that green, which must not share the decoration of a, since
+    // the animation writes it.
     const sheet =
         \\@keyframes lines { from { text-decoration-color: #00ff00 } to { text-decoration-color: #0000ff } }
         \\.a { text-decoration: underline #00ff00; animation: lines 1s linear }

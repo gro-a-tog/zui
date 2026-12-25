@@ -5,8 +5,10 @@
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
+const luminanceOf = @import("../color.zig").luminance;
 const space = @import("../space.zig");
 const images = @import("../image.zig");
+const Calculation = @import("calculation.zig").Calculation;
 const Color = geometry.Color;
 
 /// How one side of a border or an outline is drawn, as css-backgrounds-3
@@ -44,6 +46,54 @@ pub const BorderStyle = enum(u4) {
     }
 };
 
+/// Which way the color of a border goes on a side that looks sunk into the
+/// page or raised from it.
+pub const Shade = enum {
+    darken,
+    lighten,
+
+    /// `color` in the shade, as WebKit's `calculateBorderStyleColor` makes it:
+    /// a dark color is lightened even where it sinks, a very light one kept
+    /// where it rises.
+    pub fn of(shade: Shade, color: Color) Color {
+        const luminance = luminanceOf(color);
+        if (luminance <= 0.014443844) {
+            const once = lightened(color);
+            return if (shade == .darken) once else lightened(once);
+        }
+        return switch (shade) {
+            .darken => darkened(color),
+            .lighten => if (luminance > 0.83077) color else lightened(color),
+        };
+    }
+
+    fn lightened(color: Color) Color {
+        if (color.r == 0 and color.g == 0 and color.b == 0) return .{ .r = 84, .g = 84, .b = 84, .a = color.a };
+        const largest = largestOf(color);
+        return scaled(color, @min(1, largest + 0.33) / largest);
+    }
+
+    fn darkened(color: Color) Color {
+        if (std.meta.eql(color, Color.rgb(0xffffff))) return .rgb(0xababab);
+        const largest = largestOf(color);
+        return scaled(color, @max(0, (largest - 0.33) / largest));
+    }
+
+    /// The largest channel, from 0 to 1.
+    fn largestOf(color: Color) f32 {
+        return @as(f32, @floatFromInt(@max(color.r, color.g, color.b))) / 255;
+    }
+
+    fn scaled(color: Color, factor: f32) Color {
+        var result = color;
+        inline for (.{ "r", "g", "b" }) |channel| {
+            const byte: f32 = @floatFromInt(@field(color, channel));
+            @field(result, channel) = @round(std.math.clamp(byte / 255 * (factor * 255), 0, 255));
+        }
+        return result;
+    }
+};
+
 /// The style of each side of a border.
 pub const BorderStyles = struct {
     top: BorderStyle = .solid,
@@ -55,6 +105,15 @@ pub const BorderStyles = struct {
 
     pub fn all(border_style: BorderStyle) BorderStyles {
         return .{ .top = border_style, .right = border_style, .bottom = border_style, .left = border_style };
+    }
+
+    /// Whether a side is drawn in a shade of its color.
+    pub fn isShaded(styles: BorderStyles) bool {
+        inline for (.{ styles.top, styles.right, styles.bottom, styles.left }) |side| switch (side) {
+            .groove, .ridge, .inset, .outset => return true,
+            else => {},
+        };
+        return false;
     }
 
     /// Whether every side is solid, as zui draws a border unless told
@@ -98,6 +157,15 @@ pub const Outline = struct {
     /// How far outside the border box the line starts, in logical pixels.
     /// A negative offset draws it inside.
     offset: f32 = 0,
+
+    /// How far the line's outer edge stands from the edges of a box of
+    /// `size`, across and down: out by its offset and its width, and no
+    /// farther in than leaves it twice its width long on each axis (css-ui-4
+    /// §outline-offset).
+    pub fn reach(outline: Outline, size: geometry.Size) geometry.Size {
+        const out = outline.offset + outline.width;
+        return .{ .w = @max(out, outline.width - size.w / 2), .h = @max(out, outline.width - size.h / 2) };
+    }
 };
 
 /// A length that may be a share of something else, as CSS's
@@ -156,7 +224,7 @@ pub const Stop = struct {
 
 /// A color space that a gradient mixes its colors in, as css-color-4 §12.1
 /// names the spaces of `<color-interpolation-method>`.
-pub const ColorSpace = enum(u4) {
+pub const ColorSpace = enum(u5) {
     srgb,
     srgb_linear,
     display_p3,
@@ -164,6 +232,9 @@ pub const ColorSpace = enum(u4) {
     a98_rgb,
     prophoto_rgb,
     rec2020,
+    rec2100_pq,
+    rec2100_hlg,
+    rec2100_linear,
     xyz_d50,
     xyz_d65,
     lab,
@@ -297,6 +368,9 @@ pub const Image = union(enum) {
     /// The images of an `image-set()`, of which `resolved` takes one. None of
     /// them is a set. A set of none draws nothing.
     set: []const SetOption,
+    /// An image made of others, all of them behind one pointer, since few
+    /// layers draw one.
+    composed: *const ComposedImage,
 
     /// The image that a window of `scale` device pixels to a logical one
     /// draws, never a set, and how many of its pixels lie in a logical one:
@@ -320,16 +394,93 @@ pub const Image = union(enum) {
 
     pub const Resolved = struct { image: Image, resolution: f32 };
 
-    /// Whether it names a picture by `url()`, or an image of its set does.
+    /// Whether it names a picture by `url()`, or an image that it is made of
+    /// does.
     pub fn namesPicture(image: Image) bool {
         return switch (image) {
             .url => true,
             .set => |options| for (options) |option| {
-                if (option.image == .url) break true;
+                if (option.image.namesPicture()) break true;
             } else false,
-            else => false,
+            .composed => |composed| composed.namesPicture(),
+            .none, .linear, .radial, .conic, .picture => false,
         };
     }
+
+    /// Whether a filter in it may draw past the image that it filters.
+    pub fn spreads(image: Image) bool {
+        return switch (image) {
+            .set => |options| for (options) |option| {
+                if (option.image.spreads()) break true;
+            } else false,
+            .composed => |composed| composed.spreads(),
+            .none, .linear, .radial, .conic, .picture, .url => false,
+        };
+    }
+};
+
+/// An image made of others.
+pub const ComposedImage = union(enum) {
+    /// What `filter()` makes of an image.
+    filter: FilteredImage,
+    /// The images of a `cross-fade()`, all drawn at one size and added up,
+    /// each by its share.
+    cross_fade: []const FadedImage,
+    /// An `image()` that names a picture, and the color it fills its size
+    /// with while the picture is not ready.
+    fallback: FallbackImage,
+
+    /// `Image.namesPicture` for the images it is made of.
+    pub fn namesPicture(composed: *const ComposedImage) bool {
+        return switch (composed.*) {
+            .filter => |filtered| filtered.image.namesPicture(),
+            .cross_fade => |all| for (all) |faded| {
+                if (faded.image.namesPicture()) break true;
+            } else false,
+            .fallback => |backed| backed.image.namesPicture(),
+        };
+    }
+
+    /// `Image.spreads` for the images it is made of.
+    pub fn spreads(composed: *const ComposedImage) bool {
+        return switch (composed.*) {
+            .filter => |filtered| Filter.spreads(filtered.filter) or filtered.image.spreads(),
+            .cross_fade => |all| for (all) |faded| {
+                if (faded.image.spreads()) break true;
+            } else false,
+            .fallback => |backed| backed.image.spreads(),
+        };
+    }
+};
+
+/// An image and what filters it, as `filter()` of filter-effects-1
+/// §FilterCSSImageValue holds them. The result is as large as the image and
+/// cut to it.
+pub const FilteredImage = struct {
+    image: Image,
+    filter: []const Filter,
+};
+
+/// One image of a `cross-fade()` (css-images-4 §cross-fade-function).
+pub const FadedImage = struct {
+    image: Image,
+    /// The filter that leaves the image's share of what shows.
+    fade: [1]Filter,
+
+    /// `image` with `at`, from 0 to 1, as its share.
+    pub fn of(image: Image, at: f32) FadedImage {
+        return .{ .image = image, .fade = .{.{ .opacity = at }} };
+    }
+
+    pub fn share(faded: FadedImage) f32 {
+        return faded.fade[0].opacity;
+    }
+};
+
+/// A picture, and the one color stop of the image that stands in for it.
+pub const FallbackImage = struct {
+    image: Image,
+    color: [1]Stop,
 };
 
 /// One image of an `image-set()`, and how many of its pixels lie in a logical
@@ -345,6 +496,18 @@ pub const LayerLength = union(enum) {
     /// other side when that is given: a gradient fills the box.
     auto,
     length: Distance,
+    /// The length that a math function gives, such as `min(100%, 300px)`,
+    /// where no `Distance` holds it.
+    calculation: *const Calculation,
+
+    /// The length, in logical pixels, against `basis`, or null for `auto`.
+    pub fn resolve(length: LayerLength, basis: f32) ?f32 {
+        return switch (length) {
+            .auto => null,
+            .length => |distance| distance.resolve(basis),
+            .calculation => |calculation| calculation.resolve(basis, 0),
+        };
+    }
 };
 
 /// How large a background layer's image is, as `background-size`.
@@ -356,6 +519,11 @@ pub const LayerSize = union(enum) {
     size: struct { width: LayerLength = .auto, height: LayerLength = .auto },
 
     pub const auto: LayerSize = .{ .size = .{} };
+
+    /// Whether it gives neither side a length, as most layers' does.
+    pub inline fn isAuto(size: LayerSize) bool {
+        return size == .size and size.size.width == .auto and size.size.height == .auto;
+    }
 };
 
 /// Whether a background layer's image tiles along one axis, as
@@ -599,10 +767,12 @@ pub const Images = struct {
     /// `image-orientation`, of every picture they name by `url()`.
     turn: images.Store.Turn = .from_image,
     contour: ?Contour = null,
+    /// `object-view-box`, of the picture that the element draws.
+    view_box: ?*const ClipPath = null,
 
     /// Whether it says nothing that an element without one does not do.
     pub fn isEmpty(group: Images) bool {
-        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image and group.contour == null;
+        return group.border == null and !group.hasMask() and group.rendering == .auto and group.turn == .from_image and group.contour == null and group.view_box == null;
     }
 
     /// Whether it says the radii of corners and nothing else.
@@ -612,6 +782,12 @@ pub const Images = struct {
         var rest = group;
         rest.contour = null;
         return rest.isEmpty();
+    }
+
+    /// The size of what the element shows of a picture of `size`.
+    pub fn viewSize(group: Images, size: geometry.Size) geometry.Size {
+        const view = (group.view_box orelse return size).viewOf(size);
+        return .{ .w = view.w, .h = view.h };
     }
 
     /// Whether it masks the element, which then draws into a texture
@@ -704,6 +880,60 @@ pub const ClipPath = union(enum) {
         }
     };
     pub const Point = struct { x: Distance, y: Distance };
+
+    /// A rectangle that holds the shape cut from `box`, which may reach past
+    /// the box.
+    pub fn extent(shape: ClipPath, box: geometry.Rect) geometry.Rect {
+        const size: geometry.Size = .{ .w = box.w, .h = box.h };
+        switch (shape) {
+            .inset => |inset| return inset.within(box),
+            .circle => |circle| {
+                const center: geometry.Point = .{ .x = circle.center.x.resolve(box.w), .y = circle.center.y.resolve(box.h) };
+                const radius = circle.radius.ofCircle(center, size);
+                return around(box, center, .{ radius, radius });
+            },
+            .ellipse => |ellipse| {
+                const center: geometry.Point = .{ .x = ellipse.center.x.resolve(box.w), .y = ellipse.center.y.resolve(box.h) };
+                return around(box, center, .{ ellipse.x.ofEllipse(false, center, size), ellipse.y.ofEllipse(true, center, size) });
+            },
+            .polygon => |points| {
+                if (points.len == 0) return .{ .x = box.x, .y = box.y, .w = 0, .h = 0 };
+                var least: @Vector(2, f32) = @splat(std.math.inf(f32));
+                var most: @Vector(2, f32) = @splat(-std.math.inf(f32));
+                for (points) |point| {
+                    const at: @Vector(2, f32) = .{ point.x.resolve(box.w), point.y.resolve(box.h) };
+                    least = @min(least, at);
+                    most = @max(most, at);
+                }
+                return .{ .x = box.x + least[0], .y = box.y + least[1], .w = most[0] - least[0], .h = most[1] - least[1] };
+            },
+        }
+    }
+
+    /// The part of a picture of `size` that the shape shows as an
+    /// `object-view-box`, in the picture's own pixels, which is all of it
+    /// where the shape has no area (css-images-5 §object-view-box).
+    pub fn viewOf(shape: ClipPath, size: geometry.Size) geometry.Rect {
+        const whole: geometry.Rect = .{ .w = size.w, .h = size.h };
+        const view = shape.extent(whole);
+        return if (view.w > 0 and view.h > 0) view else whole;
+    }
+
+    fn around(box: geometry.Rect, center: geometry.Point, radii: [2]f32) geometry.Rect {
+        return .{ .x = box.x + center.x - radii[0], .y = box.y + center.y - radii[1], .w = 2 * radii[0], .h = 2 * radii[1] };
+    }
+
+    test extent {
+        const box: geometry.Rect = .{ .x = 10, .y = 20, .w = 40, .h = 20 };
+        const inset: ClipPath = .{ .inset = .{ .top = .pixels(5), .left = .pixels(-20), .right = .share(0.25) } };
+        try std.testing.expectEqual(geometry.Rect{ .x = -10, .y = 25, .w = 50, .h = 15 }, inset.extent(box));
+        const circle: ClipPath = .{ .circle = .{ .radius = .{ .length = .pixels(30) } } };
+        try std.testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 60, .h = 60 }, circle.extent(box));
+        const ellipse: ClipPath = .{ .ellipse = .{ .center = .top_left } };
+        try std.testing.expectEqual(geometry.Rect{ .x = 10, .y = 20, .w = 0, .h = 0 }, ellipse.extent(box));
+        const polygon: ClipPath = .{ .polygon = &.{ .{ .x = .pixels(-5), .y = .{} }, .{ .x = .share(1), .y = .{} }, .{ .x = .{}, .y = .share(2) } } };
+        try std.testing.expectEqual(geometry.Rect{ .x = 5, .y = 20, .w = 45, .h = 40 }, polygon.extent(box));
+    }
 
     /// Whether `clip` gave the shape, as `Inset.is_clip` says.
     pub fn isClip(path: *const ClipPath) bool {
@@ -801,6 +1031,35 @@ pub const Filter = union(enum) {
         var total: f32 = 0;
         for (filters) |filter| total += filter.reach(elements);
         return total;
+    }
+
+    /// How far past what they filter `filters` draw what they read again:
+    /// `reachOf` without the last step that spreads, after which each filter
+    /// reads a pixel alone.
+    pub fn innerReachOf(filters: []const Filter, elements: []const FilterElement) f32 {
+        var total: f32 = 0;
+        var inner: f32 = 0;
+        for (filters) |filter| {
+            const own = switch (filter) {
+                .blur => 0,
+                // A shadow moves before it blurs.
+                .drop_shadow => |cast| if (cast.blur == 0) 0 else @max(@abs(cast.offset.x), @abs(cast.offset.y)),
+                .url => |id| if (FilterElement.find(elements, id)) |element| innerReachOf(element.primitives, &.{}) else 0,
+                else => continue,
+            };
+            inner = total + own;
+            total += filter.reach(elements);
+        }
+        return inner;
+    }
+
+    /// Whether `filters` may draw past what they filter.
+    pub fn spreads(filters: []const Filter) bool {
+        for (filters) |filter| switch (filter) {
+            .blur, .drop_shadow, .url => return true,
+            else => {},
+        };
+        return false;
     }
 
     /// Whether each `url` of `filters` names an element of `elements`, so
@@ -920,6 +1179,22 @@ test "a filter reaches past what it filters by three deviations of its blur" {
     try std.testing.expectEqual(12, (Filter{ .blur = 4 }).reach(&.{}));
     try std.testing.expectEqual(11, (Filter{ .drop_shadow = .{ .offset = .{ .x = 2, .y = -5 }, .blur = 2 } }).reach(&.{}));
     try std.testing.expectEqual(0, (Filter{ .sepia = 1 }).reach(&.{}));
+}
+
+test "what filters read again reaches no further than their last step that spreads begins (filter-effects-1 §FilterProperty)" {
+    const cast: Filter = .{ .drop_shadow = .{ .offset = .{ .x = -5, .y = 4 }, .color = .rgb(0x000000) } };
+    var blurred = cast;
+    blurred.drop_shadow.blur = 2;
+    const named: FilterElement = .{ .id = "soft", .primitives = &.{ .{ .blur = 1 }, blurred } };
+    for ([_]struct { []const Filter, f32 }{
+        .{ &.{}, 0 },
+        .{ &.{ .{ .brightness = 2 }, .{ .blur = 2 }, .{ .invert = 1 } }, 0 },
+        .{ &.{cast}, 0 },
+        .{ &.{blurred}, 5 },
+        .{ &.{ .{ .blur = 2 }, cast, .{ .sepia = 1 } }, 6 },
+        .{ &.{ blurred, .{ .blur = 1 } }, 11 },
+        .{ &.{ .{ .blur = 2 }, .{ .url = "soft" } }, 14 },
+    }) |case| try std.testing.expectEqual(case[1], Filter.innerReachOf(case[0], &.{named}));
 }
 
 test "a url() reaches as far as the primitives of the filter element it names, and one that names none draws nothing" {

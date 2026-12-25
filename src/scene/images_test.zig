@@ -1,9 +1,10 @@
-//! Tests of the pictures that a sheet's layers name, read from the software
-//! renderer: `image-set()`, `image-rendering` and `image-orientation`.
+//! Tests of the pictures that a sheet's layers name and of what a sheet asks
+//! of an element that draws one, read from the software renderer.
 
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
+const style = @import("../style.zig");
 const image = @import("../image.zig");
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
@@ -112,4 +113,68 @@ test "a layer's picture is upright by its file's Exif data, and as the file keep
     defer kept.deinit();
     try expectPixel(&kept, 5, 35, red);
     try expectPixel(&kept, 35, 5, lime);
+}
+
+/// A line of two elements that draw the picture `bytes`, of the class
+/// `picture`.
+const Line = struct {
+    pub const Props = struct { bytes: []const u8, images: ?*const style.Images };
+
+    pub fn render(_: *Line, ui: *Ui, props: Props) !void {
+        const line = ui.openParagraph(.{}, .{});
+        defer ui.closeParagraph(line);
+        for (0..2) |_| _ = ui.image(.{ .bytes = props.bytes }, .{ .classes = &.{.fromName("picture")}, .images = props.images }, .{});
+    }
+};
+
+const white: Color = .rgb(0xffffff);
+const black: Color = .rgb(0x000000);
+
+/// Draws a `Line` of a picture whose quarters, 2 texels square, are red, blue,
+/// lime and black from the top left on, whose body gives it `images`, under
+/// `sheet`, and compares the pixel at each place.
+fn expectPictures(images: ?*const style.Images, sheet: []const u8, expected: []const struct { u8, u8, Color }) !void {
+    const quarters = [_]Color{ red, blue, lime, black };
+    var texels: [16][4]u8 = undefined;
+    for (&texels, 0..) |*texel, i| {
+        const color = quarters[(i / 8) * 2 + (i % 4) / 2];
+        texel.* = .{ color.r, color.g, color.b, 255 };
+    }
+    const bytes = try image.encodePng(testing.allocator, 4, 4, std.mem.sliceAsBytes(&texels));
+    defer testing.allocator.free(bytes);
+    var window: Window = try .init(testing.allocator, testing.io, Line, .{ .bytes = bytes, .images = images }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = sheet });
+    defer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    for (expected) |place| {
+        errdefer std.debug.print("{s}\nat {d}, {d}\n", .{ sheet, place[0], place[1] });
+        try expectPixel(&window, place[0], place[1], place[2]);
+    }
+}
+
+test "a line holds an inline picture whole" {
+    try expectPictures(null, ".picture { display: inline; vertical-align: top }", &.{
+        .{ 0, 0, red }, .{ 3, 0, blue }, .{ 0, 3, lime }, .{ 4, 0, red }, .{ 7, 3, black }, .{ 8, 0, white },
+    });
+}
+
+test "object-view-box sizes and draws a picture as the rectangle it shows, which has an area (css-images-5 §object-view-box)" {
+    try expectPictures(null, ".picture { display: inline-block; vertical-align: top; object-view-box: inset(50% 0 0 50%) }", &.{ .{ 0, 0, black }, .{ 1, 1, black }, .{ 0, 2, white } });
+    inline for (.{ "xywh(50% 0 2px 2px)", "rect(auto 4px 2px 2px)", "inset(0 0 50% 50%)" }) |view| {
+        try expectPictures(null, ".picture { display: inline-block; vertical-align: top; width: 10px; height: 10px; object-fit: none; object-position: right 1px bottom 2px; object-view-box: " ++ view ++ " }", &.{
+            .{ 7, 6, blue }, .{ 8, 7, blue }, .{ 6, 6, white }, .{ 9, 6, white }, .{ 7, 5, white }, .{ 7, 8, white },
+        });
+    }
+    try expectPictures(null, ".picture { display: inline-block; vertical-align: top; object-view-box: inset(50%) }", &.{ .{ 0, 0, red }, .{ 3, 3, black } });
+}
+
+test "a body gives the part of a picture that shows, which a sheet's border image keeps" {
+    const lower_right: style.Images = .{ .view_box = &.{ .inset = .{ .top = .share(0.5), .left = .share(0.5) } } };
+    const line = ".picture { display: inline-block; vertical-align: top";
+    try expectPictures(&lower_right, line ++ " }", &.{ .{ 0, 0, black }, .{ 1, 1, black }, .{ 2, 0, black }, .{ 4, 0, white }, .{ 0, 2, white } });
+    try expectPictures(&lower_right, line ++ "; border: 1px solid; border-image: linear-gradient(lime, lime) 1 }", &.{ .{ 0, 0, lime }, .{ 1, 1, black }, .{ 2, 2, black }, .{ 3, 3, lime }, .{ 8, 0, white } });
+}
+
+test "the shape of an element's corners cuts its picture, and its radii do not cut it again" {
+    try expectPictures(null, ".picture { display: inline-block; vertical-align: top; width: 40px; height: 40px; image-rendering: pixelated; border-radius: 20px; corner-shape: superellipse(3) }", &.{ .{ 2, 2, red }, .{ 37, 2, blue }, .{ 0, 0, white } });
 }

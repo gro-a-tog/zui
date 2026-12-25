@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const uucode = @import("uucode");
 const autospace = @import("../text/autospace.zig");
+const block_item = @import("block_item.zig");
 const element = @import("../text/element.zig");
 const emphasis = @import("../text/emphasis.zig");
 const geometry = @import("../geometry.zig");
@@ -218,6 +219,7 @@ fn partOf(tape: *const Tape, n: u32) Part {
         .none => .contents,
         .hidden => .none,
         .atomic => if (display == .ruby_text) .annotation else .atomic,
+        .block => .atomic,
         .box => .content,
         .ruby => switch (display) {
             .ruby => .ruby,
@@ -244,6 +246,31 @@ fn spanOf(tape: *const Tape, n: u32) u16 {
 
 fn orderRareLayout(n: u32, record: Tape.RareLayout) std.math.Order {
     return std.math.order(n, record.node);
+}
+
+/// Whether block-level box `n` of `tape` stands in a ruby with nothing but
+/// inline boxes between them, which makes it an atomic inline (css-ruby-1 §2.2,
+/// css-display-3 §2.7).
+pub noinline fn isInlinized(tape: *const Tape, n: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (at != 0) {
+        at = parents[at];
+        const display = displayOf(tape, at);
+        if (display == .@"inline" or display == .contents) continue;
+        return display == .ruby_text or display.isInlineBox();
+    }
+    return false;
+}
+
+/// Gives each block-level box of `part` that `isInlinized` in `tape`, whose
+/// elements from `first` it holds, the display of the atomic inline it is, since
+/// the root of a part is no ruby.
+pub noinline fn inlinize(part: *Tape, tape: *const Tape, first: u32) void {
+    for (part.rare_layouts.items) |*record| {
+        if (record.node == 0 or record.float != .none or !block_item.isBlockLevel(record.display)) continue;
+        if (isInlinized(tape, first + record.node)) record.display = if (record.display == .table) .inline_table else .inline_block;
+    }
 }
 
 /// Whether atomic inline `n` of `tape` is an annotation, which stands on no
@@ -273,7 +300,7 @@ pub const FloatIterator = struct {
             if (kinds[n] != .box) continue;
             const is_float = inline_layout.floatOf(it.tape, n) != .none;
             // Any other block container keeps its own floats.
-            if (is_float or inline_layout.isOutOfFlow(it.tape, n) or (inline_layout.isAtomic(it.tape, n) and !isAnnotation(it.tape, n))) it.next_node = ends[n];
+            if (is_float or inline_layout.isOutOfFlow(it.tape, n) or (inline_layout.isWhole(it.tape, n) and !isAnnotation(it.tape, n))) it.next_node = ends[n];
             if (is_float) return n;
         }
         return null;

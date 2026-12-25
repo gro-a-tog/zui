@@ -10,6 +10,7 @@ const geometry = @import("../geometry.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const css_clamp = @import("../layout/clamp.zig");
 const float = @import("../layout/float.zig");
+const block_item = @import("../layout/block_item.zig");
 const inline_layout = @import("../layout/inline.zig");
 const phantom = @import("../layout/phantom.zig");
 const position = @import("../layout/position.zig");
@@ -819,6 +820,8 @@ pub const Clamped = struct {
     max_rows: u32 = wrap.Cut.unlimited,
     has_ellipsis: bool = false,
     goes_on: bool = false,
+    /// Whether the block is a container of columns, which no clamp cuts.
+    is_lifted: bool = false,
     /// Whether lines that `text-wrap-style` balances wait for the clamp point.
     is_unbalanced: bool = false,
     /// The edges that the `text-box-trim` of an element around a
@@ -867,6 +870,9 @@ fn clampOf(system: anytype, gpa: Allocator, tape: *Tape, index: u32, scale: f32,
             before += try rowsOf(system, gpa, tape, at, scale, frame, may_shape);
         }
         const t = target orelse continue;
+        // A clamp has no effect on a container of columns (css-overflow-4
+        // §line-clamp).
+        if (tape.columnScratch()) |columns| if (columns.containerAt(owner) != null) return .{ .is_lifted = true };
         const clamp = wrapping.clamp;
         const is_own = parents[t] == owner;
         const own_rows: ?u32 = if (run.max_lines == Tape.paragraph_lines or run.declared.is_clamped) null else run.max_lines;
@@ -949,7 +955,7 @@ pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, 
         const limit = kept.placedLimit(width * scale);
         if (may_shape and kept.limit != limit) {
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale, limit);
-            try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
+            try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .is_lifted = !kept.lines.wrapping.isClamped(), .trim = kept.lines.trim });
         }
         return kept.lines.natural_count;
     }
@@ -1184,10 +1190,10 @@ fn shapeParagraph(
     kept.is_shaped = true;
 }
 
-/// Whether each atomic inline of paragraph `p` has its baseline where the
-/// paragraph was built with it. What moves inside one may leave its size as it
-/// was, which is all that layout compares. Out of line, as few paragraphs hold
-/// one.
+/// Whether each atomic inline of paragraph `p` has its baseline, and each
+/// block-level box its margins, as the paragraph was built with them. What moves
+/// inside one may leave its size as it was, which is all that layout compares.
+/// Out of line, as few paragraphs hold one.
 noinline fn keepsBaselines(
     system: anytype,
     gpa: Allocator,
@@ -1209,7 +1215,7 @@ noinline fn keepsBaselines(
         const ascent = try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, first + unit.element, scale) orelse unit.height;
         if (ascent != unit.ascent) return false;
     }
-    return true;
+    return block_item.keepsMargins(kept, scale);
 }
 
 /// Hands `sink` everything that building the content of paragraph `p` reads,
@@ -1540,6 +1546,7 @@ fn buildParagraph(
     const is_trimming = paragraphs.is_trimming;
     kept.lines.rubies.clearRetainingCapacity();
     kept.lines.gaps.clearRetainingCapacity();
+    kept.lines.blocks.clearRetainingCapacity();
     if (is_trimming) {
         try white_space_trim.gather(own_gpa, tape, declared, paragraphs, &paragraphs.cuts);
         if (paragraphs.has_rubies) try ruby.gather(own_gpa, tape, declared, &kept.lines.rubies, paragraphs.cuts.items, &paragraphs.unbroken);
@@ -1597,6 +1604,11 @@ fn buildParagraph(
                     },
                     .atomic => {
                         try appendAtomic(system, gpa, tape, paragraphs, kept, first, n, box, scale);
+                        floated_end = ends[n];
+                        continue;
+                    },
+                    .block => {
+                        try block_item.append(system, gpa, tape, paragraphs, kept, first, n, box, scale);
                         floated_end = ends[n];
                         continue;
                     },
@@ -1741,6 +1753,7 @@ fn buildParagraph(
         }
         u = end;
     }
+    if (kept.lines.blocks.items.len != 0 and block_item.endsInBlock(kept)) builder.ends_at_break = true;
     if (edges.items.len != 0 and builder.ends_at_break) builder.ends_at_break = !endsInBox(kept, edges.items);
     try builder.finish(own_gpa);
     if (!shaped.tailored.isNone()) markBreaks(paragraphs.opportunities.items, shaped);
@@ -1769,6 +1782,7 @@ fn buildParagraph(
         kept.lines.hangs.clearRetainingCapacity();
         if (hanging.isOn(tape)) try hanging.gather(own_gpa, tape, paragraphs, p);
     }
+    if (kept.lines.blocks.items.len != 0 and kept.floats.items.len != 0) shaped.ends_in_floats = phantom.endsInFloats(shaped);
     if (paragraphs.has_rubies) ruby.holdBases(shaped, paragraphs.unbroken.items);
     if (kept.lines.rubies.items.len != 0) try ruby.widenBases(tape, paragraphs, p);
     kept.lines.avoids.clearRetainingCapacity();
@@ -2116,7 +2130,8 @@ fn tailorBoundaries(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u3
     // The rules of the last collapsed space that lets a line break where it
     // stood (css-text-3 §4.1.1).
     var lost_space: ?line_break.Rules = null;
-    var is_past_float = false;
+    // Where the floats between that unit and the next one start.
+    var floats_start: ?u32 = null;
     for (units) |unit| {
         if (unit.has_lost_space) {
             const rules = rulesOf(tape, spacingOfUnit(tape, declared, shaped, unit));
@@ -2124,20 +2139,26 @@ fn tailorBoundaries(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u3
         }
         if (unit.text_start == unit.text_end) continue;
         if (unit.float != .none) {
-            is_past_float = true;
+            if (floats_start == null) floats_start = unit.text_start;
             continue;
         }
         defer last = unit;
         defer lost_space = null;
-        defer is_past_float = false;
+        defer floats_start = null;
         const before = last orelse continue;
         const at = unit.text_start;
+        // The floats start the line that a forced break before them opens, and
+        // no line ends between them and what follows.
+        if (floats_start) |start| {
+            const index = std.sort.binarySearch(line_break.Break, paragraphs.opportunities.items, start, orderOpportunity);
+            if (index) |i| if (paragraphs.opportunities.items[i].mandatory) continue;
+        }
         if (lost_space) |rules| {
             _ = try line_break.retailor(own_gpa, bytes, before.text_end, at, .{ .offset = at, .mandatory = false }, @splat(rules), &paragraphs.opportunities);
             continue;
         }
         const is_beside_atomic = before.is_atomic or unit.is_atomic;
-        const is_kept = !is_beside_atomic and !is_past_float;
+        const is_kept = !is_beside_atomic and floats_start == null;
         if (is_kept and before.box == unit.box) continue;
         const is_after_space = !before.is_atomic and white_space.isHanging(bytes, grapheme.previousBoundary(bytes, before.text_end));
         if (is_kept and is_after_space) continue;
@@ -2615,6 +2636,7 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     kept.lines.is_unbalanced = clamped.is_unbalanced;
     if (anchor_spacing != .none) {
         setStyled(kept, tape.spacings.?.get(anchor_spacing), scale);
+        if (clamped.is_lifted) kept.lines.wrapping.clamp = .none;
     } else if (kept.shaped.tailored.emergency) {
         // A run inside may still ask for breaks inside a word.
         kept.lines.indent = .{};
@@ -2878,10 +2900,7 @@ pub fn paintRun(
     const u = paintedUnit(kept, element) orelse return;
     const range = kept.unit_records.items[u];
     const records = kept.records.items[range[0]..range[1]];
-    // Neither `addManyAsSlice` nor `ensureUnusedCapacity`, which paint
-    // calls on the path of every text: a second caller kept LLVM from
-    // inlining them there.
-    try out.ensureTotalCapacity(gpa, out.items.len + records.len);
+    try scene.ensureUnusedRecords(out, gpa, records.len);
     text_system.placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
     run.end_record = @intCast(out.items.len);
 }

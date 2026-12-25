@@ -1,0 +1,79 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* `stretch` on items of a column that wraps, as large as their lines
+   (css-sizing-4 section 6.1), shares of a height that nothing makes
+   definite, which limit no item of a column (CSS 2.2 section 10.7), limits
+   of `fit-content`, which fit two words in what the margins leave (css-sizing-3
+   section 3.2), and a grid item of `fit-content`, which its track holds to no
+   less than its longer word (css-grid-2 section 12.5). */
+.page { flex-direction: row; flex-wrap: wrap; align-content: flex-start; gap: 14px; padding: 12px; width: 400px }
+.page > * { background: #e2e8f0 }
+.columns { flex-flow: column wrap; align-content: flex-start; width: 90px; height: 64px; margin-right: 40px }
+.across { width: -webkit-fill-available; width: stretch; height: 30px; margin: 0 5px; border: 2px solid #0f766e; background: #5eead4 }
+.wide { width: 60px; height: 34px; background: #f59e0b }
+.column { width: 60px }
+.low { width: 20px; height: 8px; background: #0f766e }
+.high { width: 30px; height: 40px; background: #5eead4 }
+.least { min-height: 50% }
+.most { max-height: 25% }
+.around { width: 70px }
+.around > * { margin: 3px 5px; background: #5eead4 }
+.words { flex-flow: wrap }
+.word { width: 40px; height: 8px; background: #0f766e }
+.short { width: 20px; background: #f59e0b }
+.none { width: 0; min-width: fit-content }
+.large { width: 300px; max-width: fit-content }
+.half { width: 10%; min-width: fit-content }
+.grid { display: grid; grid-template-columns: minmax(auto, 25px) 10px }
+.fitted { width: fit-content; background: #5eead4 }
+.beside { width: 10px; height: 16px; background: #f59e0b }
+</style>
+<div class="page">
+  <div class="columns">
+    <div class="across"></div>
+    <div class="wide"></div>
+    <div class="across"></div>
+  </div>
+  <div class="column">
+    <div class="low least"></div>
+    <div class="high most"></div>
+    <div class="low"></div>
+  </div>
+  <div class="around">
+    <div class="none">
+      <div class="words">
+        <div class="word"></div>
+        <div class="word short"></div>
+      </div>
+    </div>
+    <div class="large">
+      <div class="words">
+        <div class="word"></div>
+        <div class="word short"></div>
+      </div>
+    </div>
+    <div class="half">
+      <div class="words">
+        <div class="word"></div>
+        <div class="word short"></div>
+      </div>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="fitted">
+      <div class="words">
+        <div class="word"></div>
+        <div class="word short"></div>
+      </div>
+    </div>
+    <div class="beside"></div>
+  </div>
+</div>

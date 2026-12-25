@@ -84,6 +84,8 @@ pub fn heightLimits(flexbox: *const Tape.RareLayout, lengths: *const style.Lengt
 /// of its insets are lengths.
 pub noinline fn holdOut(root: *Tape.Layout, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, room: geometry.Size, block_height: f32, is_between: [2]bool) void {
     const padding = root.padding;
+    // Two insets stretch no picture (css-position-3 §4.2).
+    const is_replaced = flexbox.isReplaced();
     if (std.meta.eql(root.height, style.Sizing.auto)) {
         const is_stretched = is_between[1] and flexbox.align_self.isStretch();
         root.height = if (is_stretched) .{ .fixed = @max(room.h - layout.boxExtra(flexbox, padding.top + padding.bottom), 0) } else .max_content;
@@ -95,7 +97,9 @@ pub noinline fn holdOut(root: *Tape.Layout, flexbox: *const Tape.RareLayout, len
             // where the minimum is `auto`.
             root.width = .min_content;
         },
-        .fit, .grow, .min_content, .max_content, .fit_content => if (is_between[0]) {
+        .fit, .grow, .min_content, .max_content, .fit_content => if (is_replaced) {
+            root.width = .max_content;
+        } else if (is_between[0]) {
             const width = transferLimits(flexbox, lengths, padding, block_height, .{}).hold(room.w);
             root.width = .{ .fixed = @max(width - layout.boxExtra(flexbox, padding.left + padding.right), 0) };
         },

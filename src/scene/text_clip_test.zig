@@ -8,6 +8,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
+const layers = @import("layers.zig");
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
 
@@ -85,6 +86,24 @@ test "an opacity around a gradient clipped to the text fades it once" {
     try expectPixel(&window, 5, 7, .rgb(0xe88097));
 }
 
+test "the glyphs that cut a layer take its color, by which a renderer corrects their coverage" {
+    const over = [_]style.Background{ .{ .image = .none, .clip = .text }, ramp[0] };
+    for ([_][]const style.Background{ &ramp, &over, &.{.{ .image = .none, .clip = .text }}, &.{.{ .image = .{ .url = "missing" }, .clip = .text }} }, [_]?Color{ .rgb(0x7f007f), .rgb(0x7f007f), blue, null }) |run, color| {
+        try testing.expectEqual(color, layers.tintOf(run, blue));
+    }
+    try testing.expectEqual(null, layers.tintOf(&.{.{ .image = .none, .clip = .text }}, .transparent));
+    var window: Window = try .init(testing.allocator, testing.io, Clipped, .{}, .{ .size = .{ .w = 40, .h = 24 } });
+    defer window.deinit();
+    try window.frame();
+    var glyphs: u32 = 0;
+    for (window.core.scene.segments.items) |segment| for (segment.records.items) |record| {
+        if (record.kind != .glyph or record.color.a == 0) continue;
+        try testing.expectEqual(Color.rgb(0x7f007f), record.color);
+        glyphs += 1;
+    };
+    try testing.expectEqual(2, glyphs);
+}
+
 /// The box of `Clipped` styled by a sheet.
 const Styled = struct {
     pub const Props = struct {};
@@ -107,6 +126,25 @@ test "a sheet clips a gradient to the text" {
     try window.frame();
     try expectPixel(&window, 5, 7, .rgb(0xd0002f));
     try expectPixel(&window, 15, 7, white);
+}
+
+test "the lines across a text are part of what cuts a layer to it" {
+    for ([_][]const u8{ "underline", "line-through", "overline" }) |line| {
+        const sheet = try testing.allocator.printSentinel(".clipped {{ font-size: 20px; background: #0000ff; background-clip: text; color: transparent; text-decoration: {s} }}", .{line}, 0);
+        defer testing.allocator.free(sheet);
+        var window: Window = try .init(testing.allocator, testing.io, Styled, .{}, .{ .size = .{ .w = 40, .h = 24 }, .sheet = sheet });
+        defer window.deinit();
+        window.core.scene.background = white;
+        try window.frame();
+        errdefer std.log.err("{s}", .{line});
+        // The space between the letters, where the line alone is.
+        var covered: usize = 0;
+        for (0..24) |at| {
+            const bytes = window.renderer.pixels()[(at * window.renderer.size[0] + 15) * 4 ..][0..4];
+            if (std.mem.eql(u8, bytes, &.{ 0, 0, 255, 255 })) covered += 1;
+        }
+        try testing.expect(covered != 0 and covered < 4);
+    }
 }
 
 /// A row of a table, styled by a sheet, whose first cell holds a letter and

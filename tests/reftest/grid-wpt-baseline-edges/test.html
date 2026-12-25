@@ -1,0 +1,174 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* What a container gives the row it is in as its first and as its last
+   baseline (css-align-3 section 9.1): a grid that of its first or last row,
+   from the item that shares one (css-grid-2 section 10.7), a subgrid that of
+   the rows it stands in, a column that wraps that of its first or last line
+   (css-flexbox-1 section 8.5), a table that of its first or last row, and a
+   scroll container none past its border edges. The column has a width, since
+   WebKit makes one that wraps as wide as one line, and the subgrid of the
+   last row shares no baseline, since WebKit takes the last of its own then
+   and not the one it shares. */
+.page { padding: 12px 20px; gap: 12px; width: 400px }
+.text { width: 360px; background: #f1f5f9 }
+.row { flex-direction: row; gap: 8px; align-items: baseline; background: #f1f5f9 }
+.last { align-items: last baseline }
+.mark { width: 20px; height: 70px; background: #94a3b8 }
+.low { width: 20px; height: 10px; background: #f59e0b }
+.high { width: 20px; height: 30px; background: #0f766e }
+.shared { align-self: baseline }
+.grid { display: grid; grid-template-columns: 20px 20px; row-gap: 4px; align-items: start; background: #bae6fd }
+.inline { display: inline-grid }
+.nested { display: grid; grid-template-columns: 20px 20px 20px; align-items: baseline; background: #bae6fd }
+.last .nested { align-items: start }
+.subgrid { display: grid; grid-column: span 2; grid-template-columns: subgrid; align-items: start; padding: 2px 0; background: #7dd3fc }
+.wrapped { flex-flow: column wrap; width: 40px; height: 46px; background: #bae6fd }
+.back { flex-flow: wrap-reverse; align-items: stretch; width: 40px; background: #bae6fd }
+.table { display: table; background: #bae6fd }
+.table-row { display: table-row }
+.cell { display: table-cell; padding: 4px }
+.under { flex-direction: row; overflow: hidden; height: 24px; background: #bae6fd }
+.under .high { margin-top: 14px }
+.over { display: block; overflow: hidden; height: 24px; background: #bae6fd }
+.over .high { display: flex; margin-top: -40px }
+</style>
+<div class="page">
+  <p class="text">On <span class="grid inline"><span class="low"></span><span class="high shared"></span></span> a line <span class="grid inline"><span class="high"></span><span class="low shared"></span></span> of text</p>
+  <div class="row">
+    <div class="mark"></div>
+    <div class="grid">
+      <div class="low"></div>
+      <div class="high shared"></div>
+      <div class="low shared"></div>
+      <div class="high"></div>
+    </div>
+    <div class="nested">
+      <div class="subgrid">
+        <div class="low"></div>
+        <div class="high shared"></div>
+        <div class="low"></div>
+      </div>
+      <div class="high"></div>
+    </div>
+    <div class="wrapped">
+      <div class="low"></div>
+      <div class="high"></div>
+      <div class="high"></div>
+      <div class="low"></div>
+    </div>
+    <div class="back">
+      <div class="wrap">
+        <div class="low"></div>
+      </div>
+      <div class="wrap">
+        <div class="high"></div>
+      </div>
+      <div class="wrap">
+        <div class="high"></div>
+      </div>
+      <div class="wrap">
+        <div class="low"></div>
+      </div>
+    </div>
+    <div class="table">
+      <div class="table-row">
+        <div class="cell">
+          <div class="low"></div>
+        </div>
+        <div class="cell">
+          <div class="high"></div>
+        </div>
+      </div>
+      <div class="table-row">
+        <div class="cell">
+          <div class="high"></div>
+        </div>
+        <div class="cell">
+          <div class="low"></div>
+        </div>
+      </div>
+    </div>
+    <div class="under">
+      <div class="high"></div>
+    </div>
+    <div class="over">
+      <div class="high">
+        <div class="low"></div>
+      </div>
+    </div>
+  </div>
+  <div class="row last">
+    <div class="mark"></div>
+    <div class="grid">
+      <div class="low"></div>
+      <div class="high shared"></div>
+      <div class="low shared"></div>
+      <div class="high"></div>
+    </div>
+    <div class="nested">
+      <div class="subgrid">
+        <div class="low"></div>
+        <div class="high shared"></div>
+        <div class="low"></div>
+      </div>
+      <div class="high"></div>
+    </div>
+    <div class="wrapped">
+      <div class="low"></div>
+      <div class="high"></div>
+      <div class="high"></div>
+      <div class="low"></div>
+    </div>
+    <div class="back">
+      <div class="wrap">
+        <div class="low"></div>
+      </div>
+      <div class="wrap">
+        <div class="high"></div>
+      </div>
+      <div class="wrap">
+        <div class="high"></div>
+      </div>
+      <div class="wrap">
+        <div class="low"></div>
+      </div>
+    </div>
+    <div class="table">
+      <div class="table-row">
+        <div class="cell">
+          <div class="low"></div>
+        </div>
+        <div class="cell">
+          <div class="high"></div>
+        </div>
+      </div>
+      <div class="table-row">
+        <div class="cell">
+          <div class="high"></div>
+        </div>
+        <div class="cell">
+          <div class="low"></div>
+        </div>
+      </div>
+    </div>
+    <div class="under">
+      <div class="high"></div>
+    </div>
+    <div class="over">
+      <div class="high">
+        <div class="low"></div>
+      </div>
+    </div>
+  </div>
+</div>

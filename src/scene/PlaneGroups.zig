@@ -9,6 +9,7 @@ const PlaneGroups = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const filter_reach = @import("filter_reach.zig");
 const geometry = @import("../geometry.zig");
 const scenes = @import("../scene.zig");
 const space = @import("../space.zig");
@@ -84,7 +85,7 @@ pub noinline fn spread(scene: *Scene, gpa: Allocator, first: usize, pass: Pass) 
                 if (!try self.addContext(scene, gpa, item.segment, @intCast(which))) continue;
                 has_spread = true;
                 if (record > at) try self.items.append(gpa, .{ .segment = item.segment, .first = at, .len = record - at, .placement = item.placement });
-                try self.items.append(gpa, .{ .segment = self.segment, .first = before, .len = self.recordsLen(scene) - before, .placement = item.placement });
+                try self.addItems(scene, gpa, before, item.placement);
                 at = record + 1;
             }
         }
@@ -98,6 +99,45 @@ pub noinline fn spread(scene: *Scene, gpa: Allocator, first: usize, pass: Pass) 
     if (self.stamps[@backingInt(pass)] == stamp) return;
     self.stamps[@backingInt(pass)] = stamp;
     segment.generation +%= 1;
+}
+
+/// Adds the items of the records from `first` on, which `addContext` wrote
+/// for a context in `placement`. What a filter reads past what shows of it
+/// is an item of its own, in a placement that cuts as far outside.
+fn addItems(self: *PlaneGroups, scene: *Scene, gpa: Allocator, first: u32, placement: u32) Allocator.Error!void {
+    const records = scene.segments.items[self.segment].records.items;
+    // The placement of what each open group draws, outermost first.
+    var placements: [max_depth + 1]u32 = undefined;
+    placements[0] = placement;
+    var depth: usize = 0;
+    var at = first;
+    for (records[first..], first..) |record, index| {
+        const mark = record.groupOf() orelse continue;
+        const i: u32 = @intCast(index);
+        if (mark.part == .open) {
+            const outer = placements[depth];
+            depth += 1;
+            placements[depth] = outer;
+            const reach = scene.effects.items[self.segment].groups.items[mark.index].reach;
+            if (!(reach > 0)) continue;
+            try self.items.append(gpa, .{ .segment = self.segment, .first = at, .len = i + 1 - at, .placement = outer });
+            at = i + 1;
+            var inner = scene.placements.items[outer];
+            inner.clip = filter_reach.grown(inner.clip, reach);
+            placements[depth] = @intCast(scene.placements.items.len);
+            try scene.placements.append(gpa, inner);
+            if (scene.extras.curves) try scene.placement_curves.append(gpa, scenes.Curve.none);
+            continue;
+        }
+        if (placements[depth] != placements[depth - 1]) {
+            if (i > at) try self.items.append(gpa, .{ .segment = self.segment, .first = at, .len = i - at, .placement = placements[depth] });
+            at = i;
+            placements[depth] = placements[depth - 1];
+        }
+        if (mark.part == .close) depth -= 1;
+    }
+    const end: u32 = @intCast(records.len);
+    if (end > at) try self.items.append(gpa, .{ .segment = self.segment, .first = at, .len = end - at, .placement = placement });
 }
 
 /// Hands `visitor` the runs of records of part `index`, as
@@ -127,9 +167,7 @@ fn recordsLen(self: *const PlaneGroups, scene: *const Scene) u32 {
 /// Writes the marks and the parts of context `context` of the view whose
 /// segment is `segment`, and returns whether it holds a group.
 fn addContext(self: *PlaneGroups, scene: *Scene, gpa: Allocator, segment: u32, context: u32) Allocator.Error!bool {
-    const held = scene.spatial.items[segment].segment;
-    // A group in a view that a plane mounts is found only on the way.
-    if (!hasGroups(scene, held) and scene.segments.items[held].children.items.len == 0) return false;
+    if (!reachesGroup(scene, scene.spatial.items[segment].segment)) return false;
     if (self.segment == none) try self.addSegment(scene, gpa);
     var arena = self.arena.promote(gpa);
     defer self.arena = arena.state;
@@ -160,8 +198,18 @@ fn addSegment(self: *PlaneGroups, scene: *Scene, gpa: Allocator) Allocator.Error
     self.segment = segment;
 }
 
-fn hasGroups(scene: *const Scene, segment: u32) bool {
+/// Whether the records of segment `segment` hold effect groups.
+pub fn hasGroups(scene: *const Scene, segment: u32) bool {
     return segment < scene.effects.items.len and scene.effects.items[segment].groups.items.len != 0;
+}
+
+/// Whether segment `segment` holds a group, or a view mounted in it does.
+fn reachesGroup(scene: *const Scene, segment: u32) bool {
+    if (hasGroups(scene, segment)) return true;
+    for (scene.segments.items[segment].children.items) |child| {
+        if (reachesGroup(scene, child.segment)) return true;
+    }
+    return false;
 }
 
 /// The records of a plane item, cut at each mark among them.
@@ -303,6 +351,8 @@ const Splitter = struct {
             drawn = .{ .x = drawn.x - around.reach, .y = drawn.y - around.reach, .w = drawn.w + 2 * around.reach, .h = drawn.h + 2 * around.reach };
             const rect = &splitter.scene.segments.items[segment].records.items[around.record].rect;
             rect.* = scenes.hull(rect.*, drawn);
+            const source = &splitter.scene.effects.items[segment].groups.items[around.group].source;
+            source.* = scenes.hull(source.*, drawn);
         }
     }
 
@@ -336,11 +386,12 @@ const Splitter = struct {
             const index: u32 = @intCast(placed.items.len);
             try placed.append(splitter.gpa, try map.group(splitter.arena, splitter.scene.effects.items[item.segment].groups.items[named.index], splitter.scene.filters));
             placed.items[index].backdrop_alpha *= item.opacity;
+            placed.items[index].reach = Filter.reachOf(placed.items[index].filter, splitter.scene.filters);
             splitter.open[splitter.depth] = .{
                 .group = index,
                 .record = @intCast(records.items.len),
                 .matrix = item.matrix,
-                .reach = Filter.reachOf(placed.items[index].filter, splitter.scene.filters),
+                .reach = placed.items[index].reach,
             };
             try records.append(splitter.gpa, .group(index, map.bounds(mark.rect), .open));
             splitter.depth += 1;
@@ -391,9 +442,12 @@ const Map = struct {
         if (map.shift()) |by| {
             placed.box.x += by.x;
             placed.box.y += by.y;
+            placed.source.x += by.x;
+            placed.source.y += by.y;
             return placed;
         }
         placed.box = map.bounds(given.box);
+        placed.source = map.bounds(given.source);
         const lengths: Lengths = .at(map, given.box);
         placed.filter = try lengths.filters(arena, given.filter, elements);
         placed.backdrop_filter = try lengths.filters(arena, given.backdrop_filter, elements);

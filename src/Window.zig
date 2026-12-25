@@ -287,8 +287,8 @@ pub const FrameStats = struct {
     segments_painted: u32 = 0,
     /// Segments placed, which is what composing cost.
     placements: u32 = 0,
-    /// How many times a look rewrote a record, in this frame and in the
-    /// events before it.
+    /// How many times a look or a step of a motion rewrote an element's
+    /// records, in this frame and in the events before it.
     records_patched: u32 = 0,
     /// Event passes run since the frame before.
     event_passes: u32 = 0,
@@ -1052,7 +1052,8 @@ pub fn render(core: *Self) Allocator.Error!void {
         if (!core.views.items(.dirty)[root].render) break;
     }
     const animations = &core.scene.animations;
-    if (animations.declared.items.len != 0 or animations.entries.count() != 0) try animation.takeDeclared(core, false);
+    if (core.styles == null and animations.entries.count() != 0) try animation.noteRuns(core);
+    if (animations.isNoted()) try animation.takeDeclared(core, false);
     if (core.kept.items.len != 0 or core.keep_marks != 0) core.keepUnchanged();
     if (core.element_states.entries.count() != 0) element_state.sweep(core);
     // A debug build keeps why each body ran, and any other only while an
@@ -1377,6 +1378,10 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
             const views = leaf.views;
             if (views.items(.dirty)[index].layout or (views.items(.space)[index].width != width and !leaf.core.keepsLayout(views, index, width))) return null;
             const tape = &views.items(.tape)[index];
+            if (tape.grids.items.len != 0 and !tape.layout_scratch.?.grid_edges.is_asked) {
+                @branchHint(.unlikely);
+                leaf.askGrids(index) catch return null;
+            }
             const nodes = tape.nodes.slice();
             const inner: @This() = .{
                 .core = leaf.core,
@@ -1387,6 +1392,15 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
                 .payloads = nodes.items(.payload),
             };
             return layout.laidOutBaselines(tape, inner);
+        }
+
+        /// Lays view `index` out again in its space, now that something takes
+        /// a baseline of its grids, which layout notes only for what asks.
+        noinline fn askGrids(leaf: @This(), index: u32) System.Error!void {
+            leaf.views.items(.tape)[index].layout_scratch.?.grid_edges.is_asked = true;
+            leaf.views.items(.dirty)[index].layout = true;
+            const space = leaf.views.items(.space)[index];
+            _ = try leaf.core.layoutView(leaf.system, leaf.views, index, space.width, space.height);
         }
 
         /// The least width of the view a slot mounts, as `layout.run` asks
@@ -1555,7 +1569,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size);
+    // In line, so that the passes keep the columns of `leaf` in registers, and
+    // not as LLVM weighs the two, which any change to either tips over.
+    const size = try @call(.always_inline, layout.run, .{ System.Error, tape, layout.Space{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size });
     marks.layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
@@ -1687,7 +1703,11 @@ noinline fn standIn(views: *const Rows.Slice, tape: *Tape) bool {
             const scratch = tape.layout_scratch.?;
             scratch.lengths.items[record.lengths] = if (lengths) |held| held.* else .{};
             if (scratch.lengths.items[record.lengths].calculations.isAny()) scratch.has_calculation = true;
-        } else stand.has_padding_share = false;
+        } else {
+            stand.has_padding_share = false;
+            // The slot asks its view for what a picture's lengths hold.
+            stand.contain.is_replaced = false;
+        }
         const direction = nodes.items(.layout)[nodes.items(.parent)[slot]].direction;
         if (first.width == .grow) growStandIn(direction, layouts, &stand);
         // The slot has a record where the element has none, and a row shrinks
@@ -1743,7 +1763,7 @@ const Filling = struct {
         const kept: Filling = .{ .layout = first.*, .flexbox = if (record) |found| found.* else null };
         first.width = .fill;
         first.height = .fill;
-        if (record) |found| found.* = .{ .node = 0, .display = found.display, .reverse = found.reverse, .wrap = found.wrap, .line_gap = found.line_gap, .align_content = found.align_content, .contain = found.contain };
+        if (record) |found| found.* = .{ .node = 0, .display = found.display, .reverse = found.reverse, .wrap = found.wrap, .line_gap = found.line_gap, .align_content = found.align_content, .contain = found.contain, .lengths = if (found.isReplaced()) found.lengths else Tape.RareLayout.none };
         return kept;
     }
 
@@ -1877,7 +1897,7 @@ fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!
     core.scene.images.wants.is_rescaled = false;
     const tape = core.tapeOf(index);
     for (tape.decors.items) |decor| {
-        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, decor.effect, core.views.items(.key)[index]);
+        try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, &core.views.items(.tape)[index], decor.effect, core.views.items(.key)[index]);
     }
     const segments = core.views.items(.segment);
     if (core.scene.has_damage) core.keepDrawn(segments[index]);
@@ -4445,6 +4465,48 @@ test "a slot in a row stands on the first baseline of its view's content, and on
     try testing.expectEqual(18, rects[1].y);
     try testing.expectEqual(8, rects[2].y);
     try testing.expectEqual(0, rects[3].y);
+}
+
+/// A row that lines up its first baselines and one that lines up its last,
+/// each of a box and a mounted view whose root is a grid of two rows.
+const GridBaselined = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *GridBaselined, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        for ([_]@import("style.zig").AlignCross{ .baseline, .last_baseline }, 0..) |alignment, index| {
+            const row = ui.open(.{ .id = .index(index), .direction = .row, .align_cross = alignment });
+            defer ui.close(row);
+            ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 100 } }));
+            _ = ui.mount(Two, .{}, .{});
+        }
+    }
+
+    const Two = struct {
+        pub const Props = struct {};
+
+        const template: @import("layout/grid.zig").Template = .{ .columns = &.{ .{ .track = .auto }, .{ .track = .auto } }, .align_items = .start };
+
+        pub fn render(_: *Two, ui: *Ui, _: Two.Props) !void {
+            const grid = ui.open(.{ .grid = &template });
+            defer ui.close(grid);
+            for ([_]f32{ 10, 30, 40, 20 }, 0..) |height, index| {
+                ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = height }, .align_self = if (index % 2 == 1) .baseline else .auto }));
+            }
+        }
+    };
+};
+
+test "a slot in a row stands on the baselines of the first and the last row of a grid in its view (css-grid-2 §10.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, GridBaselined, .{}, .{ .size = .{ .w = 300, .h = 400 } });
+    defer window.deinit();
+    try window.frame();
+    const rects = window.core.tapeOf(0).nodes.items(.rect);
+    // A box stands on its bottom edge, 100 down, and the items that share a
+    // baseline end 30 below the top of the grid and 20 below its second row.
+    try testing.expectEqual(70, rects[3].y - rects[1].y);
+    try testing.expectEqual(50, rects[6].y - rects[4].y);
 }
 
 /// A grid of three columns that share 98 pixels, each holding a text of
