@@ -708,7 +708,7 @@ noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     styles.fonts.is_wanting = false;
     for (styles.fonts.list.items) |*entry| {
         if (entry.is_measured) continue;
-        entry.proportions = proportionsOf(system, core.gpa, entry.font, styles.rules.has_water_unit);
+        entry.proportions = proportionsOf(system, core.gpa, entry.font, entry.variant, styles.rules.has_water_unit);
         entry.is_measured = true;
     }
     try styles.restyleAll(core);
@@ -2077,30 +2077,29 @@ fn measureOwnFont(core: *Self, system: anytype) void {
     const styles = core.styles orelse return;
     const has_water = styles.rules.has_water_unit;
     if (core.font_proportions) |known| if (known.water_advance != null or !has_water) return;
-    core.font_proportions = proportionsOf(system, core.gpa, .{}, has_water);
+    core.font_proportions = proportionsOf(system, core.gpa, .{}, .none, has_water);
     // What an earlier sheet had measured lacks the "水" too.
     for (styles.fonts.list.items) |*entry| entry.is_measured = false;
     styles.fonts.is_wanting = styles.fonts.list.items.len != 0;
 }
 
-/// What `font` measures on `system`, a pointer to a `text.System`, for
-/// each pixel of its size, read at a size so large that no metric rounds,
-/// with the advance of "水" when `has_water`, or null when the text stack
-/// cannot match the font, which leaves a sheet's `cap` and `lh` to wait and
-/// its `ex` and `ch` at half the size.
-fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, has_water: bool) ?css_values.Proportions {
+/// What `font` with `variant` measures on `system`, a pointer to a
+/// `text.System`, for each pixel of its size, read at a size so large that
+/// no metric rounds, with the advance of "水" when `has_water`, or null when
+/// the text stack cannot match the font, which leaves a sheet's `cap` and
+/// `lh` to wait and its `ex` and `ch` at half the size.
+fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, variant: text.Variant, has_water: bool) ?css_values.Proportions {
     const px = 2048;
-    const metrics = system.fontMetrics(gpa, font, px) catch return null;
-    const x_height = system.xHeight(gpa, font, px) catch return null;
-    const cap_height = system.capHeight(gpa, font, px) catch return null;
-    const zero_advance = system.zeroAdvance(gpa, font, px) catch return null;
+    const face = system.matchVariant(gpa, font, &variant) catch return null;
+    const metrics = system.fontMetrics(face, px);
+    const zero_advance = system.zeroAdvance(gpa, face, px) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
     const size = px * system.text_scale;
     return .{
-        .x_height = x_height / size,
-        .water_advance = if (has_water) (system.waterAdvance(gpa, font, px) catch return null) / size else null,
-        .cap_height = cap_height / size,
+        .x_height = system.xHeight(face, px) / size,
+        .water_advance = if (has_water) (system.waterAdvance(gpa, face, px) catch return null) / size else null,
+        .cap_height = system.capHeight(face, px) / size,
         .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,
         .descent = metrics.descent / size,

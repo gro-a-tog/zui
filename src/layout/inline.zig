@@ -21,6 +21,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
+const text_element = @import("../text/element.zig");
 const autospace = @import("../text/autospace.zig");
 const hanging = @import("../text/hanging.zig");
 const wrap = @import("../text/wrap.zig");
@@ -4783,7 +4784,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
             .text => {
                 const run = tape.texts.items[nodes.items(.payload)[c]];
                 const px = run.size * scale;
-                const metrics = try system.fontMetrics(gpa, run.font, px);
+                const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, run), px);
                 const ascent = @round(metrics.ascent);
                 const descent = @round(metrics.descent);
                 const distance = style.line_height.of(run.line_height, run.size);

@@ -2215,7 +2215,7 @@ noinline fn paintBullets(scene: *Scene, gpa: Allocator, system: anytype, tape: *
         if (run.first_record >= run.end_record or run.end_record > records.len) continue;
         const glyph = records[run.first_record];
         if (glyph.kind != .glyph) continue;
-        const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
+        const metrics = try text_element.boxMetrics(system, gpa, tape, run, scene.scale);
         const box = nodes.items(.parent)[n];
         const rect = nodes.items(.rect)[box];
         // An outside marker hangs before its item's border box, and an

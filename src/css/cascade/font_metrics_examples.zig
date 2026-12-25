@@ -73,6 +73,28 @@ test "an element's ex and ic measure its own font, and only ic has the window me
     try testing.expectEqual(20, examples.rect(&window, .named("mono")).w);
 }
 
+test "an element's ex measures the face that its style and its axes choose" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = classes(&.{ "mono", "slanted" }) } },
+        .{ .box = .{ .classes = classes(&.{ "mono", "narrow" }) }, .children = &.{.{ .box = .{ .classes = classes(&.{"inner"}) } }} },
+    } };
+    var window = try open(&root,
+        \\.mono { font-family: monospace; width: 2ex; letter-spacing: 1px }
+        \\.slanted { font-style: italic }
+        \\.narrow { font-variation-settings: "wdth" 75 }
+        \\.inner { width: 2ex }
+    );
+    defer window.deinit();
+    const measured = window.core.styles.?.fonts.list.items;
+    try testing.expectEqual(2, measured.len);
+    try testing.expectEqual(text.Font{ .family = .mono, .italic = true }, measured[0].font);
+    try testing.expect(measured[0].variant.isNone());
+    // The inner element inherits the face with the axis.
+    try testing.expectEqual(text.Font{ .family = .mono }, measured[1].font);
+    try testing.expect(measured[1].variant.variations != .none);
+    try testing.expectEqual(measured[1].variant, measured[1].variant.faceOnly());
+}
+
 test "an element's ex measures its own font, and rex the root's" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .classes = classes(&.{"mono"}) } },

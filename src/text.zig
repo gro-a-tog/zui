@@ -269,6 +269,18 @@ pub const Variant = extern struct {
         return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or variant.variations != .none or variant.language.han() != null;
     }
 
+    /// What of it chooses the face of a font for text of any language, with
+    /// all else at its initial value, so that two variants of one face are
+    /// equal.
+    pub fn faceOnly(variant: *const Variant) Variant {
+        return .{
+            .stretch = variant.stretch,
+            .oblique = variant.oblique,
+            .synthesis = variant.synthesis,
+            .variations = variant.variations,
+        };
+    }
+
     /// Whether it names an OpenType language system with
     /// `font-language-override`.
     pub fn overridesLanguage(variant: *const Variant) bool {
