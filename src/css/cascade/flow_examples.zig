@@ -236,18 +236,19 @@ test "a percent height of a float and of an atomic inline is of a height that on
     ;
     var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = plain });
     defer window.deinit();
-    for ([_]struct { []const u8, ?f32 }{
-        .{ ".outer { display: flex; height: 200px }", 200 },
-        .{ ".outer { display: flex; flex-direction: column; height: 200px } .item { flex: 1 }", 100 },
+    // The sheet, the height it makes definite, and that of the paragraph.
+    for ([_]struct { []const u8, ?f32, f32 }{
+        .{ ".outer { display: flex; height: 200px }", 200, 200 },
+        .{ ".outer { display: flex; flex-direction: column; height: 200px } .item { flex: 1 }", 100, 100 },
         // A line that takes its height from its items, whose percents count
         // as `auto` until it has one.
-        .{ ".outer { display: flex }", 60 },
+        .{ ".outer { display: flex }", 60, 60 },
         // The lines that grow with it leave it as high as it was.
-        .{ ".outer { display: flex } .item { width: 15px }", 80 },
-        .{ ".outer { display: block }", null },
-        .{ ".outer { display: grid; grid-template: 80px / 1fr 1fr }", 80 },
-        .{ ".outer { display: grid; grid-template: 80px / 1fr 1fr; align-items: start }", null },
-        .{ ".outer { display: block; position: relative; height: 200px } .item { position: absolute; inset: 20px 0 }", 160 },
+        .{ ".outer { display: flex } .item { width: 15px }", 80, 80 },
+        .{ ".outer { display: block }", null, 10 },
+        .{ ".outer { display: grid; grid-template: 80px / 1fr 1fr }", 80, 80 },
+        .{ ".outer { display: grid; grid-template: 80px / 1fr 1fr; align-items: start }", null, 60 },
+        .{ ".outer { display: block; position: relative; height: 200px } .item { position: absolute; inset: 20px 0 }", 160, 160 },
     }) |case| {
         const sheet = try std.mem.concat(testing.allocator, u8, &.{ plain, case[0] });
         defer testing.allocator.free(sheet);
@@ -262,7 +263,8 @@ test "a percent height of a float and of an atomic inline is of a height that on
                 try testing.expectEqual(height, examples.rect(&window, .named(name)).h);
             }
             try testing.expectEqual(if (case[1]) |of| of / 2 else 10, examples.rect(&window, .named("deep")).h);
-            if (case[1]) |of| inline for (.{ "lines", "box" }) |name| try testing.expectEqual(of, examples.rect(&window, .named(name)).h);
+            try testing.expectEqual(case[2], examples.rect(&window, .named("lines")).h);
+            if (case[1]) |of| try testing.expectEqual(of, examples.rect(&window, .named("box")).h);
         }
     }
 }
