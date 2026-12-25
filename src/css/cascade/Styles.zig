@@ -2144,10 +2144,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             groups[node] = try core.groups.step(gpa, outer, own);
             if (own.color != null) sources[node] = node;
         }
-        if (row == Core.root and node == 0) {
-            const font = core.groups.get(groups[node]);
-            styles.root_font = if (styles.rules.has_zoom) zooming.unzoomedFont(styles, core, element, font) else font;
-        }
+        if (row == Core.root and node == 0) zooming.keepRootFont(styles, core, element, groups[node]);
         if (styles_firsts and kinds[node] == .box) try followFirsts(styles, core, tape, view, element, groups, own_customs);
         if (kinds[node] == .slot) {
             const child = payloads[node];
@@ -2191,7 +2188,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
-    if (features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
+    if (extended and features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
 }
 
 /// Styles the first line and the first letter of `element`, as

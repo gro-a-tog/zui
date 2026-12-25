@@ -37,5 +37,7 @@
         .{ .name = "variables hover", .instructions_per_frame = 209063 },
         .{ .name = "variables accent", .instructions_per_frame = 5910587 },
         .{ .name = "variables typing", .instructions_per_frame = 358000 },
+        .{ .name = "sizes width", .instructions_per_frame = 131000 },
+        .{ .name = "sizes font", .instructions_per_frame = 770000 },
     },
 }
