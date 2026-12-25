@@ -16,10 +16,6 @@ fn open(ui: *zui.Ui, comptime names: []const []const u8) zui.Ui.Node {
     return ui.open(.{ .classes = classes(names) });
 }
 
-fn leaf(ui: *zui.Ui, comptime names: []const []const u8) void {
-    ui.close(open(ui, names));
-}
-
 fn popover(ui: *zui.Ui, comptime names: []const []const u8, to: zui.Ui.Node) void {
     ui.close(ui.open(.{ .classes = classes(names), .position = .{ .anchored = .{ .to = to } } }));
 }

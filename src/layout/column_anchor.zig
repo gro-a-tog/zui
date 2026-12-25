@@ -4,7 +4,6 @@
 //! in the flow of those, unbroken, and one outside them meets the box around
 //! every fragment of it (css-anchor-position-1 §3.2).
 
-const std = @import("std");
 const css_columns = @import("columns.zig");
 const fragments = @import("fragments.zig");
 const geometry = @import("../geometry.zig");
