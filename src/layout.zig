@@ -558,13 +558,16 @@ fn runAs(
     if (flexible) whole.whole = &whole;
     var pass = whole;
 
-    // Each pass reads the length again. Held from one pass to the next, it
-    // took a register that LLVM loaded for every element.
-    var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, tape.nodes.len, context });
+    // The root ends where the tape does, and each pass reads that again from
+    // the column its loop walks. A length or a tape held through a loop takes
+    // a register there that LLVM copies or loads for every element.
+    const ends = whole.columns.end;
+    assert(ends[0] == nodes.len);
+    var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, ends[0], context });
     try pass.placeRoot(.horizontal, space.corner.x, space.width, content, space.width);
-    try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, tape.nodes.len });
+    try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, ends[0] });
 
-    content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, tape.nodes.len, context });
+    content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, ends[0], context });
     try pass.placeRoot(.vertical, space.corner.y, space.height, content, space.width);
     // The cut of a tape with columns rounds its heights, and needs the
     // fractions of a device pixel that this pass would drop.
@@ -573,7 +576,7 @@ fn runAs(
         pass.scale *= css_columns.detail;
         whole.scale = pass.scale;
     };
-    try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, tape.nodes.len });
+    try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, ends[0] });
     if (flexible and has_share) {
         @branchHint(.unlikely);
         try pass.whole.alignTexts();
