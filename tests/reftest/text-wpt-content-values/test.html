@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* `content`, the counter properties and `list-style` take the custom
+   properties of each element. An empty string makes a box with no line
+   (css-variables-1 section 3). */
+.column { padding: 12px 12px 12px 40px; gap: 6px }
+.list { display: block; width: 200px; counter-reset: list-item var(--from) }
+.dashes { --from: 6; --mark: "- "; list-style-type: var(--mark) }
+.roman { --from: 3; --mark: inside lower-roman; list-style: var(--mark) }
+.li { display: list-item; line-height: 20px }
+.li::marker { font-variant-numeric: normal }
+.red { --mark: "+ " }
+.red::marker { content: var(--mark); color: #dc2626 }
+.note { background-color: #f1f5f9 }
+.note::before { content: var(--before, "> ") }
+.note::after { content: var(--after); padding: 2px; background-color: #2563eb }
+.long { --before: "a longer text "; --after: "" }
+.short { --after: "and its end" }
+</style>
+<div class="column">
+<div class="list dashes"><p class="li">Seven</p><p class="li red">Eight</p></div>
+<div class="list roman"><p class="li">Four</p><p class="li">Five</p></div>
+<p class="note long">of a note</p>
+<p class="note short">of a note</p>
+</div>

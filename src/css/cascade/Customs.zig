@@ -883,6 +883,17 @@ pub fn substitute(customs: *Customs, gpa: Allocator, sheet_source: []const u8, m
     return substitution.substitute(tokens);
 }
 
+/// A hash of what `tokens`, which point into `source`, say.
+pub fn digestOf(source: []const u8, tokens: []const Token) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    for (tokens) |token| {
+        hasher.update(&.{@backingInt(token.tag)});
+        if (token.tag != .whitespace) hasher.update(token.loc.slice(source));
+        hasher.update(&.{0});
+    }
+    return hasher.final();
+}
+
 /// A substitution over `properties` and the initial values of the
 /// registered properties they leave out, with a memo of its own.
 fn substitutionOver(customs: *Customs, gpa: Allocator, sheet_source: []const u8, properties: []const values.Custom) Allocator.Error!values.Substitution {
@@ -910,7 +921,7 @@ pub fn keywordOf(tokens: []const Token, source: []const u8) ?Style.Value {
 
 /// `tokens` without the whitespace at either end, as `values.Substitution`
 /// trims a property's value.
-fn trimTokens(tokens: []const Token) []const Token {
+pub fn trimTokens(tokens: []const Token) []const Token {
     var start: usize = 0;
     var end = tokens.len;
     while (start < end and tokens[start].tag == .whitespace) start += 1;

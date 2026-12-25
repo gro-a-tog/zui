@@ -971,7 +971,7 @@ fn restyleNow(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.flipped |= styles.followEnvironment(core);
     try styles.matched.input.refresh(core.gpa, core);
     try styles.matched.refresh(core.gpa, core, &styles.rules.index);
-    const is_forgetting = styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull();
+    const is_forgetting = styles.isFull();
     if (is_forgetting) try styles.forgetCustoms(core);
     for (styles.matched.rematched.items) |row| try styles.restyleView(core, row);
     if (is_forgetting) {
@@ -992,6 +992,29 @@ fn walkCounters(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.counters.is_active) try styles.counters.walk(styles, core);
 }
 
+/// What `element`, whose custom properties are `map`, gives the values that
+/// `Generated` and `Counters` read.
+fn readingWith(styles: *Styles, core: *const Core, element: tree.Element, map: Customs.Map) Resolver.Reading {
+    return .{
+        .gpa = core.gpa,
+        .resolver = &styles.resolver,
+        .customs = &styles.customs,
+        .map = map,
+        .declared = tree.declaredBy(core, tree.originating(core, element)),
+    };
+}
+
+/// `readingWith` for the custom properties the last restyle gave `element`.
+pub fn readingOf(styles: *Styles, core: *const Core, element: tree.Element) Resolver.Reading {
+    const maps = if (element.view < styles.views.items.len) styles.views.items[element.view].customs.items else &.{};
+    return styles.readingWith(core, element, if (element.node < maps.len) maps[element.node] else .empty);
+}
+
+/// Whether the values that `forgetCustoms` forgets fill what keeps them.
+fn isFull(styles: *const Styles) bool {
+    return styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull() or styles.generated.isFull() or styles.counters.isFull();
+}
+
 /// Forgets the custom properties of every element and the contextual
 /// values computed from them, once values that changed from frame to frame
 /// have filled the customs or the resolver, as `Window.render` forgets the
@@ -1001,6 +1024,8 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.customs.forget(core.gpa, &styles.rules.sheet);
     try styles.resolver.forget(core.gpa);
     styles.own_keyframes.forget(core.gpa);
+    styles.generated.forget();
+    styles.counters.forgetSubstituted();
     styles.custom_motions.forgetMaps();
     styles.live_readers.clear();
     for (styles.views.items) |*view| {
@@ -1032,7 +1057,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     styles.pass +%= 1;
     styles.resolver.trim();
-    if (styles.customs.isFull() or styles.resolver.isFull() or styles.own_keyframes.isFull()) {
+    if (styles.isFull()) {
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
         styles.resolver.freeForgotten(gpa);
@@ -2001,14 +2026,14 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             const is_styled = entries.len != 0 or generated != null;
             const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
             if (tracks_align and is_styled) own_align = computed.text_align;
-            if (counts) try styles.counters.noteElement(gpa, &styles.rules, row, if (is_styled) shared.applicable.items else &.{}, .{
+            if (counts) try styles.counters.noteElement(&styles.rules, row, if (is_styled) shared.applicable.items else &.{}, .{
                 .node = node,
                 .end = nodes.items(.end)[node],
                 .is_item = computed.display == .list_item,
                 .has_box = computed.display != .none,
                 .is_scope = contain.style and computed.display != .contents,
                 .use = use,
-            }, &subject);
+            }, &subject, styles.readingWith(core, element, own_customs));
             pointer = shared.pointer;
             if (is_styled) {
                 looks = shared.styled.looks;
@@ -2098,7 +2123,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     }
     // A target the sheet changed has a record only once paint reaches it.
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
-    if (counts) styles.counters.endView(&styles.generated, tape, &view.rooms, row, has_run);
+    if (counts) try styles.counters.endView(gpa, &styles.generated, tape, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
     // Each element whose transition moves custom properties noted what it
@@ -2308,8 +2333,10 @@ fn styleGenerated(
     slot.styled.follows = conditional;
     const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
     var made: GeneratedStyle = .{ .shared = slot, .content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner) };
-    if (which == .marker) made = try styles.styleMarker(core, element, parent, slot, &owner);
+    if (which == .marker) made = try styles.styleMarker(core, element, parent, slot, &owner, customs);
+    made.content = try styles.generated.resolve(&styles.rules, styles.readingWith(core, element, customs), made.content);
     switch (made.content) {
+        .pending => unreachable,
         .none, .normal => if (made.use == .none) {
             slot.styled.computed.display = .none;
         },
@@ -2328,13 +2355,13 @@ fn styleGenerated(
 /// `normal`, what `list-style-type` gives (css-lists-3 §3.3). An element
 /// that is no list item, or whose type is `none`, has no marker. Out of
 /// line, as few sheets make a list item.
-noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
+noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, owner: *const Rules.Subject, customs: Customs.Map) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
     slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared);
-    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
+    made.content = try styles.generated.resolve(&styles.rules, styles.readingWith(core, element, customs), styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal);
     const item: tree.Element = .{ .view = element.view, .node = parent };
-    const marker = styles.counters.markerOf(styles, core, item);
+    const marker = try styles.counters.markerOf(styles, core, item);
     if (made.content == .normal) {
         if (marker.marker == .style and marker.marker.style == .none) return .{ .shared = slot, .content = .none };
         made.use = .{ .marker = marker.marker };
@@ -2366,15 +2393,11 @@ fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *Vie
     const nodes = tape.nodes.slice();
     const child = node + 1;
     if (nodes.items(.end)[node] <= child or nodes.items(.kind)[child] != .text) return false;
-    const room = if (has_run) room: {
-        const len = tape.texts.items[nodes.items(.payload)[child]].len;
-        try view.rooms.list.append(gpa, .{ .node = child, .len = len });
-        break :room len;
-    } else view.rooms.of(child);
+    if (has_run) try view.rooms.list.append(gpa, .{ .node = child, .len = tape.texts.items[nodes.items(.payload)[child]].len });
     var buffer: [Generated.max_room]u8 = undefined;
     const text = switch (content) {
         .none => "",
-        .normal => return false,
+        .normal, .pending => return false,
         .text => styles.generated.textOf(content).?,
         .parts => |range| text: {
             if (styles.generated.hasCounters(range)) return false;
@@ -2385,7 +2408,7 @@ fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *Vie
             break :text w.buffered();
         },
     };
-    return Generated.writeText(tape, node, text, room);
+    return Generated.writeText(gpa, tape, &view.rooms, node, text);
 }
 
 /// The counters of a text that shows none, for `Generated.writeParts`.
@@ -2931,14 +2954,14 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     } else {
         styled = .{ .computed = declared_style };
     }
-    if (styles.counters.is_active) try styles.counters.noteAlone(gpa, &styles.rules, row, applicable, .{
+    if (styles.counters.is_active) try styles.counters.noteAlone(&styles.rules, row, applicable, .{
         .node = node,
         .end = nodes.items(.end)[node],
         .is_item = styled.computed.display == .list_item,
         .has_box = styled.computed.display != .none,
         .is_scope = contain.style and styled.computed.display != .contents,
         .use = use,
-    }, &subject);
+    }, &subject, styles.readingWith(core, element, own_customs));
     // The transitions the element's new values call for start as a body's
     // change starts them.
     var moves = try styles.motions.resolve(gpa, &styles.rules, applicable, &subject);
@@ -3022,7 +3045,7 @@ fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, applica
     const view = &styles.views.items[element.view];
     const tape = &views.items(.tape)[element.view];
     const source = styles.customs.sourceOf(styles.rules.sheet.source);
-    const has_own_var = !styles.steps_customs or for (styles.own_customs.items) |own| {
+    const has_own_var = !styles.steps_customs or styles.counters.hasPending(&styles.rules, applicable) or for (styles.own_customs.items) |own| {
         if (own.value) |tokens| if (css_values.hasVar(tokens, source)) break true;
     } else false;
     try styles.live_readers.record(core.gpa, .{

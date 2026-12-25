@@ -226,6 +226,85 @@ const Button = struct {
     }
 };
 
+test "a `var()` in `content` gives each box the text of its own custom properties, and no box where it is invalid (css-variables-1 §invalid-variables)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("own"), .classes = examples.classes(&.{"mark"}) } },
+        .{ .box = .{ .id = .named("around"), .classes = examples.classes(&.{ "mark", "long" }) } },
+        .{ .box = .{ .id = .named("empty"), .classes = examples.classes(&.{ "mark", "empty" }) } },
+        .{ .box = .{ .id = .named("off"), .classes = examples.classes(&.{ "mark", "off" }) } },
+        .{ .box = .{ .id = .named("bad"), .classes = examples.classes(&.{ "mark", "bad" }) } },
+        .{ .box = .{ .id = .named("tip"), .classes = examples.classes(&.{"tip"}), .attributes = &.{.{ .name = .named("data-label"), .value = "Save" }} } },
+    } };
+    var window = try examples.open(&root,
+        \\.mark::before { content: var(--mark, "x") "." }
+        \\.long { --mark: "a text " var(--more); --more: "as long as this" }
+        \\.empty::before { --mark: ""; content: var(--mark); display: block }
+        \\.off::before { --mark: none; content: var(--mark) }
+        \\.bad::before { --mark: 12px }
+        \\.tip::before { --label: attr(data-label); content: "[" var(--label) "]" }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    try testing.expectEqualStrings("x.", textOf(core, boxesOf(&window, .named("own"))[0].?));
+    try testing.expectEqualStrings("a text as long as this.", textOf(core, boxesOf(&window, .named("around"))[0].?));
+    try testing.expectEqualStrings("[Save]", textOf(core, boxesOf(&window, .named("tip"))[0].?));
+    for ([_]Tape.Id{ .named("off"), .named("bad") }) |id| {
+        try testing.expectEqual(.none, styleOf(core, boxesOf(&window, id)[0].?).display);
+    }
+    // An empty string makes a box with no line.
+    const empty = boxesOf(&window, .named("empty"))[0].?;
+    try testing.expectEqual(.block, styleOf(core, empty).display);
+    try testing.expectEqual(0, rectOf(core, empty).h);
+}
+
+/// A page whose element sets `--label` to a text of its own at each step.
+const Labels = struct {
+    pub const Props = struct { step: *const u32 };
+
+    pub fn render(_: *Labels, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .classes = examples.classes(&.{"page"}) });
+        defer ui.close(page);
+        ui.setCustom(page, "--label", ([_][]const u8{ "\"a\"", "\"a longer label\"", "counter(n)", "\"b\"" })[props.step.* % 4]);
+        ui.setCustom(page, "--n", ([_][]const u8{ "1", "20", "300", "4000" })[props.step.* % 4]);
+    }
+};
+
+test "a warm frame allocates nothing while a body changes the custom properties that `content` and `counter-reset` read" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var step: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Labels, .{ .step = &step }, .{
+        .sheet = ".page { counter-reset: n var(--n) } .page::after { content: var(--label) }",
+    });
+    defer window.deinit();
+    const texts = [_][]const u8{ "a", "a longer label", "300", "b" };
+    for (0..4) |next| {
+        step = @intCast(next);
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqualStrings(texts[next], textOf(&window.core, boxesOf(&window, .named("page"))[1].?));
+    }
+    for (0..8) |next| {
+        step = @intCast(next % 4);
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqualStrings(texts[step], textOf(&window.core, boxesOf(&window, .named("page"))[1].?));
+    }
+    // One that holds all the values it may forgets them and reads the next.
+    const styles = window.core.styles.?;
+    styles.generated.limit = 1;
+    styles.counters.limit = 1;
+    for (0..4) |next| {
+        step = @intCast(next);
+        window.invalidate();
+        try window.frame();
+        try testing.expect(styles.generated.substituted.count() <= 2 and styles.counters.substituted.count() <= 2);
+        try testing.expectEqualStrings(texts[next], textOf(&window.core, boxesOf(&window, .named("page"))[1].?));
+    }
+}
+
 test "a hover that gives an element an `::after` box restyles it alone, and runs no body" {
     var renders: u32 = 0;
     var harness: Harness = .init(testing.allocator, testing.io, .{});

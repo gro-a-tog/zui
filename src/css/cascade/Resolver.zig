@@ -265,6 +265,26 @@ inline fn substituted(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, 
     };
 }
 
+/// What one element gives the `var()`s and the `attr()`s of a value that
+/// the cascade reads outside `Style`.
+pub const Reading = struct {
+    gpa: Allocator,
+    resolver: *Resolver,
+    customs: *Customs,
+    map: Customs.Map,
+    declared: Tape.Declared,
+
+    /// The value in `range` of the tokens of `sheet` with what the element
+    /// gives it and no whitespace at either end, as `substituted` finds it.
+    pub noinline fn substitute(reading: Reading, sheet: *const Sheet, range: Sheet.Range) Allocator.Error!?[]const Token {
+        const tokens = sheet.tokens[range.start..range.end];
+        var needs: Rules.Needs = .initOne(.customs);
+        needs.setPresent(.attributes, attributes.holdsAttr(tokens, sheet.source));
+        reading.resolver.declared = reading.declared;
+        return Customs.trimTokens(try reading.resolver.substituted(reading.gpa, sheet, reading.customs, reading.map, needs, tokens) orelse return null);
+    }
+};
+
 /// Writes the declaration of `contextual` to `out` with what `resolve` would
 /// put in the place of what it needs, or nothing where it computes to no
 /// value.

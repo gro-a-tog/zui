@@ -12,7 +12,10 @@ const Index = @import("../match/Index.zig");
 const properties = @import("../properties.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
+const css_values = @import("../values.zig");
 const Tape = @import("../../Tape.zig");
+const Customs = @import("Customs.zig");
+const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Token = tokenizer.Token;
 const Generated = @This();
@@ -21,10 +24,19 @@ const Generated = @This();
 /// in `declarations`.
 runs: []const Sheet.Range = &.{},
 declarations: []const Declaration = &.{},
-/// The texts the declarations give, end to end.
-bytes: []const u8 = "",
-/// The parts of the values that hold a counter or an attribute.
-parts: []const Part = &.{},
+/// The texts the declarations give, end to end, and past `own_bytes` those
+/// of `substituted`.
+bytes: std.ArrayList(u8) = .empty,
+own_bytes: u32 = 0,
+/// The parts of the values that hold a counter or an attribute, and past
+/// `own_parts` those of `substituted`.
+parts: std.ArrayList(Part) = .empty,
+own_parts: u32 = 0,
+/// What `resolve` read of each value with its `var()`s substituted, by the
+/// hash of its tokens, so that a steady frame allocates nothing.
+substituted: std.hash_map.Auto(u64, Content) = .empty,
+/// How many values `substituted` holds before `isFull`.
+limit: usize = 4096,
 /// The room a marker's text needs: a counter's value in the longest style
 /// a `list-style-type` of the sheet names, with its prefix and suffix, or
 /// the longest string one gives.
@@ -39,16 +51,19 @@ pub const empty: Generated = .{};
 
 /// What `content` computes to on `::before` and `::after`.
 pub const Content = union(enum) {
-    /// No box: `none`, and the CSS-wide keywords.
+    /// No box: `none`.
     none,
     /// No box on `::before` and `::after`, and on `::marker` the marker
-    /// that `list-style-type` gives.
+    /// that `list-style-type` gives. The CSS-wide keywords give it.
     normal,
     /// A box with the text in `bytes`, which may be empty.
     text: Sheet.Range,
     /// A box with a text of its own for each element, from the parts in
     /// `parts`.
     parts: Sheet.Range,
+    /// The sheet's tokens of a value that holds a `var()`, or an `attr()`
+    /// that no part is, which `resolve` reads for each element.
+    pending: Sheet.Range,
 };
 
 /// A piece of a value of `content` that holds a counter or an attribute.
@@ -168,14 +183,17 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Generated {
         runs[r] = .{ .start = start, .end = @intCast(reader.declarations.items.len) };
     }
     const owned_declarations = try reader.declarations.toOwnedSlice(gpa);
-    errdefer gpa.free(owned_declarations);
-    const owned_parts = try reader.parts.toOwnedSlice(gpa);
-    errdefer gpa.free(owned_parts);
+    defer {
+        reader.bytes = .empty;
+        reader.parts = .empty;
+    }
     return .{
         .runs = runs,
         .declarations = owned_declarations,
-        .parts = owned_parts,
-        .bytes = try reader.bytes.toOwnedSlice(gpa),
+        .bytes = reader.bytes,
+        .own_bytes = @intCast(reader.bytes.items.len),
+        .parts = reader.parts,
+        .own_parts = @intCast(reader.parts.items.len),
         .marker_room = reader.marker_room,
         .quote_room = reader.quote_room,
         .counter_styles = counter_styles,
@@ -189,8 +207,9 @@ const min_marker_room = 18;
 pub fn deinit(generated: *Generated, gpa: Allocator) void {
     gpa.free(generated.runs);
     gpa.free(generated.declarations);
-    gpa.free(generated.bytes);
-    gpa.free(generated.parts);
+    generated.bytes.deinit(gpa);
+    generated.parts.deinit(gpa);
+    generated.substituted.deinit(gpa);
     generated.counter_styles.deinit(gpa);
     generated.* = undefined;
 }
@@ -251,23 +270,21 @@ const Reader = struct {
                 continue;
             }
             if (declaration.property != names.content) continue;
-            const content = try reader.read(declaration.value) orelse continue;
+            const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
+            const content = try reader.read(sheet.source, tokens) orelse if (css_values.hasVar(tokens, sheet.source)) Content{ .pending = declaration.value } else continue;
             try reader.declarations.append(reader.gpa, .{ .order = @intCast(d), .is_important = declaration.important, .content = content });
         }
     }
 
-    /// What the value in `range` of the sheet's tokens gives, with the
+    /// What the value `tokens`, which point into `source`, gives, with the
     /// texts of its strings appended to `bytes` and its parts to `parts`,
     /// or null for a value zui does not read.
-    fn read(reader: *Reader, range: Sheet.Range) Allocator.Error!?Content {
-        const sheet = &reader.rules.sheet;
-        const tokens = sheet.tokens[range.start..range.end];
-        const source = sheet.source;
+    fn read(reader: *Reader, source: []const u8, tokens: []const Token) Allocator.Error!?Content {
         if (tokens.len == 1 and tokens[0].tag == .ident and Part.Quote.of(tokens[0].loc.slice(source)) == null) {
             const word = tokens[0].loc.slice(source);
-            if (tokenizer.eqlKeyword(word, "normal")) return .normal;
-            for ([_][]const u8{ "none", "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
-                if (tokenizer.eqlKeyword(word, keyword)) return .none;
+            if (tokenizer.eqlKeyword(word, "none")) return .none;
+            for ([_][]const u8{ "normal", "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
+                if (tokenizer.eqlKeyword(word, keyword)) return .normal;
             }
             return null;
         }
@@ -300,7 +317,7 @@ const Reader = struct {
                     // The strings before the function end where its own
                     // arguments' strings start.
                     const end: u32 = @intCast(reader.bytes.items.len);
-                    const part = try reader.readFunction(token.loc.slice(source), tokens[i..close]) orelse return reader.unread(start, first_part);
+                    const part = try reader.readFunction(source, token.loc.slice(source), tokens[i..close]) orelse return reader.unread(start, first_part);
                     if (end > run) try reader.parts.append(gpa, .{ .text = .{ .start = run, .end = end } });
                     try reader.parts.append(gpa, part);
                     run = @intCast(reader.bytes.items.len);
@@ -321,10 +338,10 @@ const Reader = struct {
     }
 
     /// Reads `counter()`, `counters()` or `attr()`, whose name and `(` are
-    /// `function` and whose arguments are `arguments`, with the strings of
-    /// its arguments appended to `bytes`, or gives null.
-    fn readFunction(reader: *Reader, function: []const u8, arguments: []const Token) Allocator.Error!?Part {
-        const source = reader.rules.sheet.source;
+    /// `function` and whose arguments are `arguments`, which point into
+    /// `source`, with the strings of its arguments appended to `bytes`, or
+    /// gives null.
+    fn readFunction(reader: *Reader, source: []const u8, function: []const u8, arguments: []const Token) Allocator.Error!?Part {
         const name = function[0 .. function.len - 1];
         var args = Arguments{ .tokens = arguments, .source = source };
         const first = args.ident() orelse return null;
@@ -485,12 +502,63 @@ pub fn winnerOf(generated: *const Generated, rules: *const Rules, entries: []con
     return best;
 }
 
+/// What `content` computes to on the element of `reading`: the value with
+/// each `var()` substituted, or `normal` where that makes it invalid at
+/// computed-value time (css-variables-1 §invalid-variables).
+pub noinline fn resolve(generated: *Generated, rules: *const Rules, reading: Resolver.Reading, content: Content) Allocator.Error!Content {
+    const range = switch (content) {
+        .pending => |range| range,
+        else => return content,
+    };
+    const gpa = reading.gpa;
+    const tokens = try reading.substitute(&rules.sheet, range) orelse return .normal;
+    const source = reading.customs.sourceOf(rules.sheet.source);
+    const digest = Customs.digestOf(source, tokens);
+    if (generated.substituted.get(digest)) |found| return found;
+    try generated.substituted.ensureUnusedCapacity(gpa, 1);
+    var reader: Reader = .{
+        .gpa = gpa,
+        .rules = rules,
+        .counter_styles = &generated.counter_styles,
+        .bytes = generated.bytes,
+        .parts = generated.parts,
+        .marker_room = 0,
+    };
+    defer {
+        generated.bytes = reader.bytes;
+        generated.parts = reader.parts;
+    }
+    const computed = try reader.read(source, tokens) orelse .normal;
+    generated.substituted.putAssumeCapacity(digest, computed);
+    return computed;
+}
+
+/// Whether `substituted` holds all it may, after which `Styles` forgets it.
+pub fn isFull(generated: *const Generated) bool {
+    return generated.substituted.count() >= generated.limit;
+}
+
+/// Forgets what `resolve` read. Every view is restyled after it.
+pub fn forget(generated: *Generated) void {
+    generated.substituted.clearRetainingCapacity();
+    generated.bytes.shrinkRetainingCapacity(generated.own_bytes);
+    generated.parts.shrinkRetainingCapacity(generated.own_parts);
+}
+
+/// Whether a value of `content` holds a `var()`, which may give a counter.
+pub fn hasPending(generated: *const Generated) bool {
+    for (generated.declarations) |declaration| {
+        if (declaration.content == .pending) return true;
+    }
+    return false;
+}
+
 /// The text `content` gives where it is the same for every element, or
 /// null for no box and for a text of parts.
 pub fn textOf(generated: *const Generated, content: Content) ?[]const u8 {
     return switch (content) {
-        .none, .normal, .parts => null,
-        .text => |range| generated.bytes[range.start..range.end],
+        .none, .normal, .parts, .pending => null,
+        .text => |range| generated.bytes.items[range.start..range.end],
     };
 }
 
@@ -498,7 +566,7 @@ pub fn textOf(generated: *const Generated, content: Content) ?[]const u8 {
 /// counters writes in document order, where the cascade writes one of
 /// strings and attributes.
 pub fn hasCounters(generated: *const Generated, range: Sheet.Range) bool {
-    for (generated.parts[range.start..range.end]) |part| {
+    for (generated.parts.items[range.start..range.end]) |part| {
         switch (part) {
             .counter, .counters, .quote => return true,
             .text, .attr => {},
@@ -509,7 +577,7 @@ pub fn hasCounters(generated: *const Generated, range: Sheet.Range) bool {
 
 /// Whether a text of parts holds a quote.
 pub fn hasQuotes(generated: *const Generated, range: Sheet.Range) bool {
-    for (generated.parts[range.start..range.end]) |part| {
+    for (generated.parts.items[range.start..range.end]) |part| {
         if (part == .quote) return true;
     }
     return false;
@@ -518,7 +586,7 @@ pub fn hasQuotes(generated: *const Generated, range: Sheet.Range) bool {
 /// Whether a part in `range` shows an attribute, whose value a body may
 /// change while it declares the same elements.
 pub fn hasAttr(generated: *const Generated, range: Sheet.Range) bool {
-    for (generated.parts[range.start..range.end]) |part| {
+    for (generated.parts.items[range.start..range.end]) |part| {
         if (part == .attr) return true;
     }
     return false;
@@ -533,13 +601,13 @@ pub fn hasAttr(generated: *const Generated, range: Sheet.Range) bool {
 /// depth of quotes.
 pub fn writeParts(generated: *const Generated, range: Sheet.Range, declared: Tape.Declared, values: anytype, w: *Writer) Writer.Error!void {
     const counter_styles = &generated.counter_styles;
-    for (generated.parts[range.start..range.end]) |part| {
+    for (generated.parts.items[range.start..range.end]) |part| {
         switch (part) {
-            .text => |text| try w.writeAll(generated.bytes[text.start..text.end]),
-            .attr => |attr| try w.writeAll(declared.attribute(attr.name) orelse generated.bytes[attr.fallback.start..attr.fallback.end]),
+            .text => |text| try w.writeAll(generated.bytes.items[text.start..text.end]),
+            .attr => |attr| try w.writeAll(declared.attribute(attr.name) orelse generated.bytes.items[attr.fallback.start..attr.fallback.end]),
             .counter => |counter| try counter_styles.write(counter.style, values.counter(counter.name), w),
             .counters => |counter| for (values.counters(counter.name), 0..) |value, i| {
-                if (i != 0) try w.writeAll(generated.bytes[counter.separator.start..counter.separator.end]);
+                if (i != 0) try w.writeAll(generated.bytes.items[counter.separator.start..counter.separator.end]);
                 try counter_styles.write(counter.style, value, w);
             },
             .quote => |quote| try w.writeAll(values.quote(quote)),
@@ -551,12 +619,12 @@ pub fn writeParts(generated: *const Generated, range: Sheet.Range, declared: Tap
 /// `declared`: its text, or what its parts may write, at most `max_room`.
 fn roomOf(generated: *const Generated, content: Content, declared: Tape.Declared) ?usize {
     const range = switch (content) {
-        .none, .normal => return null,
+        .none, .normal, .pending => return null,
         .text => |text| return text.len(),
         .parts => |range| range,
     };
     var room: usize = 0;
-    for (generated.parts[range.start..range.end]) |part| {
+    for (generated.parts.items[range.start..range.end]) |part| {
         room += switch (part) {
             .text => |text| text.len(),
             .attr => |attr| if (declared.attribute(attr.name)) |value| value.len else attr.fallback.len(),
@@ -600,6 +668,13 @@ const Planner = struct {
         };
         const run = planner.generated.runs[planner.index.entries[filing.entry].rule];
         for (planner.generated.declarations[run.start..run.end]) |declaration| {
+            // `writeText` makes the room of a text that waits for the
+            // element's custom properties.
+            if (declaration.content == .pending) {
+                if (box.* == null) box.* = .{};
+                if (box.*.?.text == null) box.*.?.text = "";
+                continue;
+            }
             const room = planner.generated.roomOf(declaration.content, planner.declared) orelse continue;
             // A rule that sets no `content`, as a reset of every box does,
             // makes none.
@@ -614,8 +689,8 @@ const Planner = struct {
 };
 
 /// The room of each generated box's text in one view's tape: how many bytes
-/// its text child holds where the body declared it, which the cascade
-/// writes the winner's text into. Kept from the restyle after a run of the
+/// its text child holds where the body declared it or `writeText` made more,
+/// which the cascade writes the winner's text into. Kept from the restyle after a run of the
 /// body for the restyles with no body after it, in declaration order.
 pub const Rooms = struct {
     list: std.ArrayList(Room) = .empty,
@@ -637,22 +712,42 @@ pub const Rooms = struct {
         return rooms.list.items[at].len;
     }
 
+    /// Makes the room of the text at `node`, which `run` of `tape` holds,
+    /// at least `len` bytes, twice what it was so that a text that grows
+    /// from restyle to restyle moves a few times alone.
+    noinline fn grow(rooms: *Rooms, gpa: Allocator, tape: *Tape, node: u32, run: *Tape.Text, len: u32) Allocator.Error!void {
+        const at = std.sort.binarySearch(Room, rooms.list.items, node, orderRoom) orelse return;
+        const room = &rooms.list.items[at];
+        const new_len = @min(@max(len, 2 * room.len), max_room);
+        const start: u32 = @intCast(tape.bytes.items.len);
+        try tape.bytes.appendSlice(gpa, blanks[0..new_len]);
+        run.start = start;
+        run.len = 0;
+        room.len = new_len;
+    }
+
     fn orderRoom(node: u32, room: Room) std.math.Order {
         return std.math.order(node, room.node);
     }
 };
 
 /// Writes `text` into the text child of the generated box at `node` of
-/// `tape`, within the room `room` that its body declared, and returns
-/// whether the text changed. A box with no text child shows none.
-pub fn writeText(tape: *Tape, node: u32, text: []const u8, room: u32) bool {
+/// `tape`, whose room `rooms` holds and makes larger for a longer text, and
+/// returns whether the text changed. A text past `max_room` is cut, and a box
+/// with no text child shows none.
+pub fn writeText(gpa: Allocator, tape: *Tape, rooms: *Rooms, node: u32, text: []const u8) Allocator.Error!bool {
     const nodes = tape.nodes.slice();
     const child = node + 1;
     if (nodes.items(.end)[node] <= child or nodes.items(.kind)[child] != .text) return false;
     const run = &tape.texts.items[nodes.items(.payload)[child]];
-    const len: u32 = @intCast(@min(text.len, room));
+    const wanted: u32 = @intCast(@min(text.len, max_room));
+    if (wanted > rooms.of(child)) try rooms.grow(gpa, tape, child, run, wanted);
+    const len = @min(wanted, rooms.of(child));
     const shown = tape.bytes.items[run.start..][0..len];
-    if (run.len == len and std.mem.eql(u8, shown, text[0..len])) return false;
+    // An empty text makes no line (css-inline-3 §2.1).
+    const max_lines: ?u32 = if (run.declared.is_clamped) run.max_lines else if (len == 0) 0 else null;
+    if (run.len == len and run.max_lines == max_lines and std.mem.eql(u8, shown, text[0..len])) return false;
+    run.max_lines = max_lines;
     @memcpy(shown, text[0..len]);
     run.len = len;
     // The line the text was shaped into and its size are of other bytes.
