@@ -4362,23 +4362,28 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
         }
         parent.note(property, computed);
     }
-    var properties = order.iterator();
-    while (properties.next()) |property| {
-        // A part goes over its field only where it ranks above the
-        // declaration that set the field whole, which came before it.
-        if (property.whole()) |whole| {
-            if (winners.set.contains(whole) and !winners.ranks[@backingInt(whole)].isBelow(winners.ranks[@backingInt(property)])) continue;
+    // Word by word, since std's iterator keeps a slice of the words left, at a
+    // cost to each element that grows with each word.
+    for (order.bits.masks, 0..) |mask, word| {
+        var left = mask;
+        while (left != 0) : (left &= left - 1) {
+            const property: Style.Property = @fromBackingInt(@intCast(word * @bitSizeOf(@TypeOf(mask)) + @ctz(left)));
+            // A part goes over its field only where it ranks above the
+            // declaration that set the field whole, which came before it.
+            if (property.whole()) |whole| {
+                if (winners.has(whole) and !winners.ranks[@backingInt(whole)].isBelow(winners.ranks[@backingInt(property)])) continue;
+            }
+            const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
+            try computed.set(parent.arena, property, value);
+            if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
         }
-        const value = resolve(rules, entries, &winners, property, declared, parent, computed.color orelse parent.color) orelse continue;
-        try computed.set(parent.arena, property, value);
-        if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
     }
     if (parent.own) |own| finishOwn(&winners, declared, parent, own, computed);
     if (is_rare and rules.has_widthless_borders) widenBorders(rules, &winners, declared, parent, computed);
     // No origin sets `border-color` in CSS, so a border that no rule and
     // not the element colors takes the initial `currentcolor`, where zui's
     // default is transparent.
-    if (!winners.set.contains(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
+    if (!winners.has(.border_color) and isLeft(declared, .border_color) and !isAttached(parent, .border_color) and !std.meta.eql(computed.border_widths, geometry.Edges{})) {
         computed.border_color = computed.color orelse parent.color;
     }
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
@@ -4396,7 +4401,7 @@ noinline fn inheritCurrent(rules: *const Rules, winners: *const Winners, parent:
     const own = computed.color orelse parent.color;
     inline for (.{ "border_color", "border_top_color", "border_right_color", "border_bottom_color", "border_left_color" }) |name| {
         const property = @field(Style.Property, name);
-        if (winners.set.contains(property) and rules.isInherit(winners.values[@backingInt(property)]) and isCurrentAbove(rules, property, parent)) @field(computed, name) = own;
+        if (winners.has(property) and rules.isInherit(winners.values[@backingInt(property)]) and isCurrentAbove(rules, property, parent)) @field(computed, name) = own;
     }
 }
 
@@ -4430,7 +4435,7 @@ noinline fn widenBorders(rules: *const Rules, winners: *const Winners, declared:
         const named: Style.Property = @field(Style.Property, "border_" ++ side ++ "_style");
         const part = comptime Style.borderWidthOf(named).?;
         const width = &@field(computed.border_widths, side);
-        if (width.* == 0 and winners.set.contains(named) and !@field(computed, @tagName(named)).isNone()) {
+        if (width.* == 0 and winners.has(named) and !@field(computed, @tagName(named)).isNone()) {
             const value = winners.largestOf(part);
             const is_initial = if (value) |at| rules.isInitial(at) else isLeftWith(declared, parent, .border_widths);
             if (is_initial) width.* = 3;
@@ -4530,7 +4535,7 @@ noinline fn offerScoped(rules: *const Rules, entries: []const u32, parent: *cons
 /// elements ask anything.
 noinline fn finishOwn(winners: *const Winners, declared: *const Style, parent: *const Parent, own: *const Own, computed: *Style) void {
     if (own.keeps_gap or own.keeps_line_gap) keepGaps(winners, declared, own, computed);
-    if (own.text_align != .start and computed.text_align != own.text_align and !winners.set.contains(.text_align) and isLeftWith(declared, parent, .text_align)) computed.text_align = own.text_align;
+    if (own.text_align != .start and computed.text_align != own.text_align and !winners.has(.text_align) and isLeftWith(declared, parent, .text_align)) computed.text_align = own.text_align;
 }
 
 /// Puts back the gaps the element put over its box where no important rule
@@ -4543,7 +4548,7 @@ fn keepGaps(winners: *const Winners, declared: *const Style, own: *const Own, co
     for ([_]struct { bool, Style.Property, style.Distance }{ .{ own.keeps_gap, along, gap }, .{ own.keeps_line_gap, across, line_gap } }) |kept| {
         const keeps, const property, const value = kept;
         if (!keeps) continue;
-        if (winners.set.contains(property) and !winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) continue;
+        if (winners.has(property) and !winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) continue;
         if (property == .row_gap) computed.row_gap = value else computed.column_gap = value;
     }
 }
@@ -4658,7 +4663,7 @@ pub noinline fn inheritedFrom(rules: *const Rules, property: Style.Property, par
 noinline fn inheritTable(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) Allocator.Error!void {
     if (computed.display != .table and computed.display != .inline_table) return;
     for ([_]Style.Property{ .border_spacing, .border_collapse }) |property| {
-        if (winners.set.contains(property)) continue;
+        if (winners.has(property)) continue;
         if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
     }
 }
@@ -4867,7 +4872,7 @@ const Winners = struct {
     noinline fn dropBelowAttached(winners: *Winners, own: *const attached_fields.Properties) void {
         var attached = own.iterator();
         while (attached.next()) |property| {
-            if (winners.set.contains(property) and winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) winners.set.remove(property);
+            if (winners.has(property) and winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) winners.set.remove(property);
         }
     }
 
@@ -4877,21 +4882,30 @@ const Winners = struct {
         const whole = part.whole().?;
         const own = @backingInt(part);
         const all = @backingInt(whole);
-        if (!winners.set.contains(whole)) return if (winners.set.contains(part)) winners.values[own] else null;
-        if (!winners.set.contains(part) or !winners.ranks[all].isBelow(winners.ranks[own])) return winners.values[all];
+        if (!winners.has(whole)) return if (winners.has(part)) winners.values[own] else null;
+        if (!winners.has(part) or !winners.ranks[all].isBelow(winners.ranks[own])) return winners.values[all];
         return winners.values[own];
     }
 
     /// What wins for `property` alone, or null where nothing was offered.
     fn winnerOf(winners: *const Winners, property: Style.Property) ?Winner {
-        if (!winners.set.contains(property)) return null;
+        if (!winners.has(property)) return null;
         const index = @backingInt(property);
         return .{ .rank = winners.ranks[index], .value = winners.values[index] };
     }
 
+    /// Whether `property` has a winner. Reads one word of the set through the
+    /// pointer, where `std.EnumSet.contains` takes a copy of every word.
+    fn has(winners: *const Winners, property: Style.Property) bool {
+        const Bits = @TypeOf(winners.set.bits);
+        const index: usize = @backingInt(property);
+        const mask = winners.set.bits.masks[index / @bitSizeOf(Bits.MaskInt)];
+        return mask & (@as(Bits.MaskInt, 1) << @intCast(index % @bitSizeOf(Bits.MaskInt))) != 0;
+    }
+
     fn offer(winners: *Winners, property: Style.Property, rank: Rules.Rank, value: u32) void {
         const index = @backingInt(property);
-        if (winners.set.contains(property) and !winners.ranks[index].isBelow(rank)) return;
+        if (winners.has(property) and !winners.ranks[index].isBelow(rank)) return;
         winners.set.insert(property);
         winners.ranks[index] = rank;
         winners.values[index] = value;

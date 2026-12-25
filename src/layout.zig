@@ -27,6 +27,7 @@ const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
 const Extreme = inline_layout.Extreme;
 const phantom = @import("layout/phantom.zig");
+const ruby = @import("layout/ruby.zig");
 const margin_trim = @import("layout/margin_trim.zig");
 const wrap = @import("text/wrap.zig");
 const LineCache = @import("text/LineCache.zig");
@@ -6037,6 +6038,12 @@ fn sizeFloats(
             }
             if (at == 0) break;
             if (inline_layout.floatOf(tape, at) != .none or inline_layout.isAtomicInPart(tape, at)) {
+                // The paragraph around a ruby places the floats of its
+                // annotations.
+                if (record.float != .none and !is_past_part and ruby.isAnnotation(tape, at)) {
+                    paragraph = null;
+                    continue;
+                }
                 if (paragraph == null) break;
                 is_past_part = true;
             }
@@ -6075,6 +6082,7 @@ fn sizeFloats(
         const counted = if (is_float) &met else &met_atomics;
         if (counted.* >= list.len or list[counted.*] != offset) kept.is_shaped = false;
         counted.* += 1;
+        if (record.display == .ruby_text) paragraphs.noteRuby();
         const has_extremes = !is_float and kept.is_least_asked;
         const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, n, kept, scale, context, leafSize) else null;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
@@ -6082,6 +6090,7 @@ fn sizeFloats(
         if (has_extremes) try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(extent.w));
         if (!std.meta.eql(had, extent)) kept.is_shaped = false;
         if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = extent.size();
+        if (record.display == .ruby_text and !is_float) ruby.noteLayouts(paragraphs, tape, kept, n, offset);
     }
     if (current) |done| {
         if (met != done.floats.items.len or met_atomics != done.atomics.items.len) done.is_shaped = false;
@@ -6121,11 +6130,12 @@ fn boundParts(
         kept.part_height = height;
         kept.is_shaped = false;
         is_sized = true;
-        for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
         for (kept.atomics.items) |offset| {
             try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
             kept.sizes.items[offset - 1] = kept.float_extents.items[offset - 1].size();
         }
+        // After the annotations of a ruby, which may hold some.
+        for (kept.floats.items) |offset| try sizeFloat(Error, paragraphs, tape, found.node + offset, found.node, kept, scale, context, leafSize);
     }
     return is_sized;
 }
@@ -6289,6 +6299,7 @@ fn sizePartIn(
     part.grids.clearRetainingCapacity();
     try part.nodes.ensureTotalCapacity(gpa, end - n);
     var holds_paragraph = false;
+    var is_annotation = false;
     var extent: inline_layout.PartSize = .{};
     for (n..end) |at| {
         var element = nodes.get(at);
@@ -6309,9 +6320,10 @@ fn sizePartIn(
         if (record.node == 0) {
             extent.float = record.float;
             extent.clear = record.clear;
+            is_annotation = record.display == .ruby_text and record.float == .none;
             record.float = .none;
             record.display = switch (record.display) {
-                .@"inline", .inline_block, .block => .flow_root,
+                .@"inline", .inline_block, .block, .ruby, .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container => .flow_root,
                 .inline_flex => .flex,
                 .inline_table => .table,
                 else => |display| display,
@@ -6319,6 +6331,7 @@ fn sizePartIn(
         }
         try part.rare_layouts.append(gpa, record);
     }
+    if (is_annotation) ruby.dropFloats(part, tape, n);
     for (tape.grids.items) |grid| {
         if (grid.node < n or grid.node >= end) continue;
         var record = grid;
@@ -6591,8 +6604,7 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
         }
         var record = flexbox;
         record.node = before[flexbox.node];
-        if (record.display == .@"inline" and isInBlock(tape, flexbox.node)) record.display = .block;
-        if (record.display == .inline_block) record.display = .flow_root;
+        if (record.display.isInlineContainer()) record.display = displayOutside(tape, flexbox.node, record.display);
         try copy.rare_layouts.append(gpa, record);
     }
     for (tape.grids.items) |grid| {
@@ -6604,6 +6616,16 @@ fn gatherParagraphsOf(comptime tabled: bool, paragraphs: *inline_layout.Scratch,
     try copy.copyDirections(gpa, tape, .{ .nodes = kept.items });
 }
 
+/// What element `n` of `tape`, an inline kind that no paragraph holds, lays
+/// out as (css-display-3 §2.7).
+fn displayOutside(tape: *const Tape, n: u32, display: style.Display) style.Display {
+    return switch (display) {
+        .@"inline" => if (isInBlock(tape, n)) .block else .@"inline",
+        .inline_block, .ruby_text => .flow_root,
+        else => .block,
+    };
+}
+
 /// Marks the paragraph on whose lines float `n` is, in the copy that
 /// `gatherParagraphs` makes. One in an inline block is on no line of it.
 noinline fn noteFloat(paragraphs: *inline_layout.Scratch, tape: *const Tape, n: u32) void {
@@ -6613,7 +6635,7 @@ noinline fn noteFloat(paragraphs: *inline_layout.Scratch, tape: *const Tape, n: 
     while (before[at + 1] == before[at]) : (at = parents[at]) {
         const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout) orelse return;
         const display = tape.rare_layouts.items[found].display;
-        if (display != .@"inline" and display != .contents) return;
+        if (!display.isInlineBox() and display != .contents and display != .ruby_text) return;
     }
     // Its record is the last one copied, as what is inside it comes after it.
     const records = paragraphs.copy.rare_layouts.items;
@@ -6632,7 +6654,7 @@ noinline fn isInBlock(tape: *const Tape, n: u32) bool {
         at = parents[at];
         const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, at, orderRareLayout) orelse return false;
         const display = tape.rare_layouts.items[found].display;
-        if (display != .@"inline" and display != .contents) return display.isBlockContainer();
+        if (!display.isInlineBox() and display != .contents) return display.isBlockContainer();
     }
     // The root is a block, whatever it displays as (css-display-3 §2.8).
     return true;
@@ -6983,6 +7005,7 @@ fn placeParagraphs(
             to.* = .{ .x = x + from.x, .y = y + from.y, .w = from.w, .h = from.h };
         }
         @memset(inside[placed.len..], .{ .x = x, .y = y });
+        if (kept.lines.rubies.items.len != 0) ruby.noteCorners(tape, kept, n);
     }
 }
 
