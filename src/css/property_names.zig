@@ -7,6 +7,7 @@
 pub const names = [_][]const u8{
     "-webkit-box-orient",
     "-webkit-line-clamp",
+    "-webkit-text-fill-color",
     "accent-color",
     "align-content",
     "align-items",

@@ -15,7 +15,9 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
    each open-quote makes one deeper and each close-quote one shallower,
    no-open-quote and no-close-quote move the depth and show nothing, and
    quotes: auto takes the quotes of the element's language (css-content-3
-   sections 1.1 and 2.1). */
+   sections 1.1 and 2.1). The page has a language, since WebKitGTK gives a
+   text without one straight quotes, where Blink, Gecko and zui give it the
+   curly ones of CLDR's root. */
 .page { padding: 16px; gap: 10px }
 .q { flex-direction: row }
 .q::before { content: open-quote; color: #1d4ed8 }
@@ -27,7 +29,7 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .none { quotes: none }
 .de { quotes: auto }
 </style>
-<div class="page">
+<div class="page" lang="en">
   <div class="q"><span>she said </span><div class="q"><span>no</span></div><span> twice</span></div>
   <div class="q custom"><span>outer </span><div class="q"><span>inner</span></div><span> outer</span></div>
   <div class="skip"><div class="q"><span>skipped a level</span></div></div>

@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../../geometry.zig");
+const inherit = @import("../../inherit.zig");
 const space = @import("../../space.zig");
 const style = @import("../../style.zig");
 const grid = @import("../../layout/grid.zig");
@@ -145,6 +146,18 @@ pub noinline fn unzoomed(core: *const Core, element: tree.Element, size: geometr
     const styles = core.styles.?;
     const inside = insideOf(styles, core, element);
     return .{ .w = size.w / inside, .h = size.h / inside };
+}
+
+/// Keeps the font that the root `element` hands down in `group` as the one
+/// `rem` and `rlh` measure, with its lengths as if nothing were zoomed, since
+/// the zoom of the element that says one multiplies it.
+pub noinline fn keepRootFont(styles: *Styles, core: *const Core, element: tree.Element, group: inherit.Group) void {
+    const own = if (styles.rules.has_zoom) ownOf(styles, core, element) else 1;
+    styles.root_font = core.groups.get(group);
+    if (own == 1) return;
+    styles.root_font.size /= own;
+    // Below 0 it is a number.
+    if (styles.root_font.line_height > 0) styles.root_font.line_height /= own;
 }
 
 /// The effective zoom of `element`, which multiplies its lengths.
@@ -312,6 +325,14 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
         space.Mat4 => {
             inline for (.{ "r0", "r1", "r2" }) |row| @field(scaled, row).w *= factor;
             inline for (.{ "x", "y", "z" }) |column| @field(scaled.r3, column) /= factor;
+        },
+        style.Keyframe.Lengths => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, Field| switch (Field) {
+            f32 => {
+                @field(scaled, name) *= factor;
+                @field(scaled.calculations, name) = try scaleCalculation(arena, @field(value.calculations, name), factor);
+            },
+            geometry.Edges => @field(scaled, name) = try scale(Field, arena, @field(value, name), factor),
+            else => {},
         },
         geometry.Edges, geometry.Corners, geometry.Point, style.Offset.Point, style.BorderSpacing => {
             inline for (@typeInfo(T).@"struct".field_names) |name| @field(scaled, name) *= factor;

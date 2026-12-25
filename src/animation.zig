@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const css_values = @import("css/values.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const inherit = @import("inherit.zig");
@@ -140,13 +141,25 @@ pub const Shown = struct {
     /// Of a filter list, which functions its numbers are of: the tag of each
     /// plus one in four bits, the first function in the lowest.
     filters: u32 = 0,
+    /// Of a width, a height or a limit, the calculations that its third and
+    /// its fourth number say how much of it shows, over its pixels and its
+    /// share: the first alone at rest, and both on the way between two. Each
+    /// is one of nodes.
+    calculations: [2]?*const style.Calculation = @splat(null),
 
-    pub const Class = enum(u2) {
+    pub const Class = enum {
         /// Numbers that move: a color, a length, edges, corners, a shadow.
         number,
-        /// A size of `.fixed` logical pixels.
+        /// Numbers that move among themselves and to no `number`: the circle
+        /// of a clip path, an angle that follows a path.
+        other,
+        /// A width or a height of logical pixels, which its first number
+        /// holds.
         fixed,
-        /// A size of `.percent` of the parent.
+        /// A width or a height with a share of the parent's in its second
+        /// number, beside the pixels in its first. It moves to and from
+        /// `fixed`, as CSS interpolates a `<length-percentage>`
+        /// (css-values-4 §combine-mixed).
         percent,
         /// A size that does not move, such as `auto`, whose kind and numbers
         /// the vector holds, and which a transition jumps to or from.
@@ -158,7 +171,13 @@ pub const Shown = struct {
             const pair = pairFilters(a, b) orelse return false;
             return css.eql(pair[0].vector, pair[1].vector);
         }
-        return a.class == b.class and a.is_none == b.is_none and a.autos == b.autos and a.is_calc_size == b.is_calc_size and css.eql(a.vector, b.vector);
+        return a.class == b.class and a.is_none == b.is_none and a.autos == b.autos and a.is_calc_size == b.is_calc_size and css.eql(a.vector, b.vector) and
+            (a.calculations[0] == null or (eqlCalculations(a.calculations[0], b.calculations[0]) and eqlCalculations(a.calculations[1], b.calculations[1])));
+    }
+
+    /// Whether it is a width or a height that moves: pixels, a share, or both.
+    fn isLength(shown: Shown) bool {
+        return shown.class == .fixed or shown.class == .percent;
     }
 
     /// Whether a value can move from `a` to `b`, which CSS asks before it
@@ -167,7 +186,7 @@ pub const Shown = struct {
     /// two hidden visibilities, do not.
     pub fn isInterpolable(a: Shown, b: Shown) bool {
         if (a.filters != b.filters and pairFilters(a, b) == null) return false;
-        return a.class == b.class and a.class != .discrete and !(a.is_none and b.is_none and !css.eql(a.vector, b.vector));
+        return (a.class == b.class or (a.isLength() and b.isLength())) and a.class != .discrete and !(a.is_none and b.is_none and !css.eql(a.vector, b.vector));
     }
 };
 
@@ -198,6 +217,9 @@ pub const Moving = struct {
     /// allow-discrete` asks (css-transitions-2 §transition-behavior). Null for
     /// a transition that interpolates.
     flips: ?Shown = null,
+    /// The calculations of its size that the numbers of `running` weigh, as
+    /// `Shown.calculations` holds them, which its `Stored` keeps.
+    calculations: [2]?*const style.Calculation = @splat(null),
     /// Whether it waits for layout to find the size its keyword target lays
     /// out at, which `measure` starts it toward. Until then it shows the keyword.
     measures: bool = false,
@@ -214,8 +236,25 @@ pub const Moving = struct {
         if (running.isDone(now)) return moving.target;
         const shown = running.at(now);
         if (moving.flips) |from| return if (shown[0] < 0.5) from else moving.target;
-        // A size on its way to or from a keyword moves as a length.
-        return .{ .vector = shown, .class = if (moving.target.class == .discrete) .fixed else moving.target.class, .autos = moving.target.autos, .filters = moving.target.filters };
+        const class: Shown.Class = switch (moving.target.class) {
+            // A size on its way to or from a keyword moves as a length.
+            .discrete => .fixed,
+            // The share it leaves goes with the way it has left.
+            .fixed => if (shown[1] == 0 and moving.calculations[0] == null) .fixed else .percent,
+            else => |class| class,
+        };
+        return .{ .vector = shown, .class = class, .autos = moving.target.autos, .filters = moving.target.filters, .calculations = moving.calculations };
+    }
+
+    /// Whether it moves a size that has pixels and a share on its way, which
+    /// `style.Lengths` holds the pixels of.
+    fn isMixed(moving: *const Moving) bool {
+        if (!moving.target.isLength()) return false;
+        if (moving.target.calculations[0] != null) return true;
+        const running = moving.running orelse return false;
+        if (moving.calculations[0] != null) return true;
+        const either = @abs(running.from) + @abs(running.to);
+        return either[0] != 0 and (either[1] != 0 or moving.target.class == .percent);
     }
 };
 
@@ -330,7 +369,10 @@ pub const Table = struct {
             hearing.deinit(gpa);
             gpa.destroy(hearing);
         }
-        for (table.stored.values()) |stored| gpa.destroy(stored);
+        for (table.stored.values()) |stored| {
+            stored.deinit(gpa);
+            gpa.destroy(stored);
+        }
         table.stored.deinit(gpa);
         table.entries.deinit(gpa);
         table.declared.deinit(gpa);
@@ -351,6 +393,38 @@ pub const Stored = struct {
     /// The element's motion path as it declares it, with the turn that
     /// `offset-rotate` moves.
     offset: style.Offset = .{ .path = .{ .ray = .{ .angle = 0 } } },
+    /// The calculations that a motion of a size goes between, copied, since
+    /// the sheet or the tape that they come from may go first: two under way
+    /// and the one declared since.
+    calculations: [3]Copy = @splat(.{}),
+    /// The size on its way between two of them, which the lengths of the
+    /// element point at.
+    mix: style.Calculation = .stretch,
+
+    const Copy = struct {
+        nodes: std.ArrayList(css_values.Node) = .empty,
+        calculation: style.Calculation = .stretch,
+    };
+
+    fn deinit(stored: *Stored, gpa: Allocator) void {
+        for (&stored.calculations) |*copy| copy.nodes.deinit(gpa);
+        stored.* = undefined;
+    }
+
+    /// The copy of `calculation`, made where none is equal, in the place of
+    /// one that `used` does not hold.
+    fn keep(stored: *Stored, gpa: Allocator, calculation: *const style.Calculation, used: [2]?*const style.Calculation) Allocator.Error!*const style.Calculation {
+        for (&stored.calculations) |*copy| {
+            if (copy.calculation == .nodes and eqlCalculations(&copy.calculation, calculation)) return &copy.calculation;
+        }
+        const copy = for (&stored.calculations) |*copy| {
+            if (used[0] != &copy.calculation and used[1] != &copy.calculation) break copy;
+        } else unreachable;
+        copy.nodes.clearRetainingCapacity();
+        try copy.nodes.appendSlice(gpa, calculation.nodes);
+        copy.calculation = .{ .nodes = copy.nodes.items };
+        return &copy.calculation;
+    }
 
     pub const Key = struct { element: Tape.Key, property: Property };
 };
@@ -580,8 +654,7 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     wanted.remove(.transform);
     if (wanted.contains(.visibility) and inheritedOf(tape, node) == null) try tape.declareVisibility(gpa, node, null);
     if (wanted.intersectWith(mixed_properties).count() != 0) {
-        try ensureRareLayout(tape, gpa, node);
-        try ensureLengths(tape, gpa, node);
+        try ensureOffsets(tape, gpa, node);
     } else if (showsContentSize(animated, starting)) {
         try ensureRareLayout(tape, gpa, node);
     }
@@ -607,6 +680,10 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
     var fresh: [property_count]Shown = undefined;
     var wanted_each = wanted.iterator();
     while (wanted_each.next()) |property| fresh[@backingInt(property)] = read(tape, node, property);
+    if (wanted.intersectWith(size_properties).count() != 0) {
+        try keepCalculations(table, gpa, key, wanted, animated, &fresh);
+        if (mixesSizes(animated, &fresh)) try ensureOffsets(tape, gpa, node);
+    }
 
     var moved_each = wanted.iterator();
     if (transition) |list| while (moved_each.next()) |property| {
@@ -629,7 +706,10 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             // change, or with no before-change style from its starting style
             // (css-transitions-1 §starting, css-transitions-2
             // §defining-before-change-style).
-            const start = startOf(core, row, key, node, property, starting, is_hidden);
+            var start = startOf(core, row, key, node, property, starting, is_hidden);
+            if (start) |*from| if (from.calculations[0]) |calculation| {
+                from.calculations[0] = try keepCalculation(table, gpa, key, property, calculation, after.calculations);
+            };
             if (start) |from| if (isSize(property) and from.class == .discrete and sizingOf(from).isIntrinsic()) try ensureRareLayout(tape, gpa, node);
             found.value_ptr.* = .{ .segment = segment, .seen = table.pass, .value = .{ .property = .{
                 .view = row,
@@ -662,7 +742,9 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
             moving.running = null;
             moving.target = after;
             if (!is_hidden) {
-                if (startingOf(starting, property, tape, node)) |start| {
+                if (startingOf(starting, property, tape, node)) |from| {
+                    var start = from;
+                    if (from.calculations[0]) |calculation| start.calculations[0] = try keepCalculation(table, gpa, key, property, calculation, after.calculations);
                     moving.target = start;
                     restart(moving, after, now);
                 }
@@ -686,7 +768,9 @@ fn takeInElement(core: *Core, row: u32, node: u32, transition: ?*const style.Tra
                 sendOn(table, moving, after, now, between, past);
             }
         }
-        _ = write(table, tape, node, property, found.value_ptr.value.property.at(now));
+        const entered = &found.value_ptr.value.property;
+        if (isSize(property) and entered.isMixed()) try ensureOffsets(tape, gpa, node);
+        _ = write(table, tape, node, property, entered.at(now));
     };
 
     var index: u8 = 1;
@@ -758,8 +842,8 @@ fn markShown(core: *Core, row: u32, keyframes: *const style.Keyframes) Allocator
     try inherit.mark(core, row, .paint);
 }
 
-/// Makes what element `key` shows of `property`, a filter list or a clip
-/// path, while it moves, unless it has it.
+/// Makes what element `key` shows of `property`, a filter list, a clip path
+/// or a size with a calculation, while it moves, unless it has it.
 fn ensureStored(table: *Table, gpa: Allocator, key: Tape.Key, property: Property) Allocator.Error!void {
     const found = try table.stored.getOrPut(gpa, .{ .element = key, .property = property });
     if (found.found_existing) return;
@@ -768,8 +852,8 @@ fn ensureStored(table: *Table, gpa: Allocator, key: Tape.Key, property: Property
     found.value_ptr.*.* = .{};
 }
 
-/// Lets go of what each element that no motion moves the filter or the
-/// clip path of any more showed, once the take-in found every motion.
+/// Lets go of what each element showed of a property of `ensureStored` that
+/// no motion moves any more, once the take-in found every motion.
 fn pruneStored(table: *Table, gpa: Allocator) void {
     var at = table.stored.count();
     while (at != 0) {
@@ -784,7 +868,9 @@ fn pruneStored(table: *Table, gpa: Allocator) void {
             }
         } else false;
         if (is_live) continue;
-        gpa.destroy(table.stored.values()[at]);
+        const stored = table.stored.values()[at];
+        stored.deinit(gpa);
+        gpa.destroy(stored);
         table.stored.swapRemoveAt(at);
     }
 }
@@ -793,6 +879,43 @@ fn pruneStored(table: *Table, gpa: Allocator) void {
 /// beside the rare layout record, which a motion between a length and a
 /// percentage writes, as `calc()` holds both parts.
 const mixed_properties: Property.Set = .initMany(&.{ .margin, .inset, .min_width, .max_width, .min_height, .max_height });
+
+/// The properties that a calculation may stand in for.
+const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
+
+/// Makes the `Stored` of each size among `wanted` that element `key` gives a
+/// calculation in `fresh` or that a keyframe of `animated` gives one, and has
+/// `fresh` point at the copy it keeps. Out of line, as few sizes have one.
+noinline fn keepCalculations(table: *Table, gpa: Allocator, key: Tape.Key, wanted: Property.Set, animated: ?*const style.Animation, fresh: *[property_count]Shown) Allocator.Error!void {
+    inline for (.{ Property.width, Property.height, Property.min_width, Property.max_width, Property.min_height, Property.max_height }) |property| {
+        if (wanted.contains(property)) {
+            const own = &fresh[@backingInt(property)].calculations[0];
+            var at = animated;
+            const is_kept = own.* != null or while (at) |item| : (at = item.next) {
+                const is_framed = for (item.keyframes.frames) |*frame| {
+                    if (@field(frame.lengthsOf().calculations, @tagName(property)) != null) break true;
+                } else false;
+                if (is_framed) break true;
+            } else false;
+            if (is_kept) try ensureStored(table, gpa, key, property);
+            if (own.*) |calculation| {
+                const entry = table.entries.getPtr(.{ .element = key, .property = property });
+                const used: [2]?*const style.Calculation = if (entry) |found| switch (found.value) {
+                    .property => |*moving| if (moving.running != null) moving.calculations else moving.target.calculations,
+                    else => @splat(null),
+                } else @splat(null);
+                own.* = try keepCalculation(table, gpa, key, property, calculation, used);
+            }
+        }
+    }
+}
+
+/// The copy of `calculation` that the `Stored` of `property` of element `key`
+/// keeps, in the place of one that `used` does not hold.
+fn keepCalculation(table: *Table, gpa: Allocator, key: Tape.Key, property: Property, calculation: *const style.Calculation, used: [2]?*const style.Calculation) Allocator.Error!*const style.Calculation {
+    try ensureStored(table, gpa, key, property);
+    return table.stored.get(.{ .element = key, .property = property }).?.keep(gpa, calculation, used);
+}
 
 /// Whether a keyframe of `animated` or `starting` gives a width or a height
 /// a size of content, which layout sizes only for an element with a rare
@@ -807,6 +930,30 @@ fn showsContentSize(animated: ?*const style.Animation, starting: ?*const Startin
     }
     const found = starting orelse return false;
     return isContentSize(found.values.width) or isContentSize(found.values.height);
+}
+
+/// Whether a width or a height that the keyframes of `animated` move over the
+/// element's own, which `fresh` holds of each property they set, has pixels
+/// and a share on its way, as `Moving.isMixed` asks of a transition.
+fn mixesSizes(animated: ?*const style.Animation, fresh: *const [property_count]Shown) bool {
+    if (animated == null) return false;
+    inline for (.{ Property.width, Property.height }) |property| {
+        var has_pixels = false;
+        var has_share = false;
+        var at = animated;
+        while (at) |item| : (at = item.next) {
+            for (item.keyframes.frames) |*frame| {
+                if (!frame.sets(property)) continue;
+                inline for (.{ keyframeSize(frame, property), fresh[@backingInt(property)] }) |shown| {
+                    if (shown.calculations[0] != null) return true;
+                    if (shown.isLength() and shown.vector[0] != 0) has_pixels = true;
+                    if (shown.class == .percent) has_share = true;
+                }
+            }
+        }
+        if (has_pixels and has_share) return true;
+    }
+    return false;
 }
 
 fn isContentSize(sizing: ?style.Sizing) bool {
@@ -868,7 +1015,8 @@ fn declareFunctions(core: *Core, key: Tape.Key, segment: u32, rest: Mat4, rest_f
 fn startOf(core: *const Core, row: u32, key: Tape.Key, node: u32, property: Property, starting: ?*const Starting, is_hidden: bool) ?Shown {
     if (is_hidden) return null;
     if (beforeOf(core, row, key, property)) |before| switch (before) {
-        .shown => |shown| return shown,
+        // What held its calculation may have gone.
+        .shown => |shown| return if (shown.calculations[0] != null) calculated else shown,
         .transform => return null,
         .none => {},
     };
@@ -1136,6 +1284,38 @@ pub fn measure(core: *Core) bool {
     return started;
 }
 
+/// The transition that sends `moving` on toward `after` at `now`, where one
+/// of them has a calculation, and `running` is the one under way: the
+/// calculation takes the number it has already, or one that is free. With
+/// none free, on the way between two others, it jumps.
+noinline fn restartCalculated(moving: *Moving, after: Shown, running: ?css.Transition, now: Io.Timestamp) ?css.Transition {
+    var calculations = if (running == null) moving.target.calculations else moving.calculations;
+    defer moving.calculations = calculations;
+    var to = after.vector;
+    if (after.calculations[0]) |calculation| {
+        const place = for (calculations, 0..) |held, i| {
+            if (held != null and eqlCalculations(held, calculation)) break i;
+        } else for (calculations, 0..) |held, i| {
+            if (held == null) break i;
+        } else return null;
+        calculations[place] = calculation;
+        if (place == 1) to = numbers(4, .{ 0, 0, 0, 1 }).vector;
+    }
+    const found = running orelse return css.Transition.init(moving.target.vector, to, now, moving.timing, moving.delay);
+    return found.change(to, now, moving.timing, moving.delay);
+}
+
+/// Whether `a` and `b`, each of nodes or none, are one calculation.
+fn eqlCalculations(a: ?*const style.Calculation, b: ?*const style.Calculation) bool {
+    if (a == b) return true;
+    const first = (a orelse return false).nodes;
+    const second = (b orelse return false).nodes;
+    if (first.len != second.len) return false;
+    return for (first, second) |one, other| {
+        if (!std.meta.eql(one, other)) break false;
+    } else true;
+}
+
 /// Sends `moving` on toward `after`, which the element now declares or
 /// shows, at `now`, as css-transitions-1 §3 says: a value it cannot move to
 /// it jumps to, a running transition reverses or starts again from where it
@@ -1155,6 +1335,10 @@ fn restart(moving: *Moving, next: Shown, now: Io.Timestamp) void {
         moving.target, after = pairFilters(shown, after).?;
     }
     const running: ?css.Transition = if (moving.running) |found| (if (found.isDone(now)) null else found) else null;
+    if (moving.target.calculations[0] != null or moving.calculations[0] != null or after.calculations[0] != null) {
+        moving.running = restartCalculated(moving, after, running, now);
+        return;
+    }
     if (moving.target.autos == after.autos) {
         moving.running = if (running) |found|
             found.change(after.vector, now, moving.timing, moving.delay)
@@ -1261,7 +1445,31 @@ fn keyframeValue(keyframed: *const Keyframed, tape: *const Tape, property: Prope
         const pair = pairFilters(from, to).?;
         return .{ .vector = css.lerp(pair[0].vector, pair[1].vector, interval.fraction), .filters = pair[0].filters };
     }
-    return .{ .vector = css.lerp(from.vector, to.vector, interval.fraction), .class = from.class, .autos = from.autos, .filters = from.filters };
+    if (from.calculations[0] != null or to.calculations[0] != null) return betweenCalculations(from, to, interval.fraction);
+    const class = if (to.class == .percent) to.class else from.class;
+    return .{ .vector = css.lerp(from.vector, to.vector, interval.fraction), .class = class, .autos = from.autos, .filters = from.filters };
+}
+
+/// The size `fraction` of the way from `from` to `to`, of which one has a
+/// calculation. Two that together have more than two flip half way.
+noinline fn betweenCalculations(from: Shown, to: Shown, fraction: f32) Shown {
+    const start, const end = pairCalculations(from, to) orelse return if (fraction < 0.5) from else to;
+    return .{ .vector = css.lerp(start.vector, end.vector, fraction), .class = start.class, .calculations = start.calculations };
+}
+
+/// `a` and `b`, two sizes, with the calculations of both in the same places,
+/// or null where that is more than two.
+fn pairCalculations(a: Shown, b: Shown) ?[2]Shown {
+    const class = if (a.class == .percent) a.class else b.class;
+    if (b.calculations[0] == null) return .{ a, .{ .vector = b.vector, .class = class, .calculations = a.calculations } };
+    if (a.calculations[0] == null) return .{ .{ .vector = a.vector, .class = class, .calculations = b.calculations }, b };
+    if (a.calculations[1] != null or b.calculations[1] != null) return null;
+    const both: [2]?*const style.Calculation = .{ a.calculations[0], b.calculations[0] };
+    const last: [@typeInfo(Vector).vector.len]f32 = b.vector;
+    return .{
+        .{ .vector = a.vector, .class = class, .calculations = both },
+        .{ .vector = numbers(4, .{ last[0], last[1], 0, last[2] }).vector, .class = class, .calculations = both },
+    };
 }
 
 /// The sides of a margin or an inset `fraction` of the way from `from` to
@@ -1303,7 +1511,12 @@ fn compose(property: Property, under: Shown, value: Shown, composition: style.An
         else => {},
     }
     if (!under.isInterpolable(value) or under.autos != value.autos or under.is_none or value.is_none) return value;
-    return .{ .vector = under.vector + value.vector, .class = value.class, .autos = value.autos };
+    if (under.calculations[0] != null or value.calculations[0] != null) {
+        const a, const b = pairCalculations(under, value) orelse return value;
+        return .{ .vector = a.vector + b.vector, .class = a.class, .calculations = a.calculations };
+    }
+    const class = if (under.class == .percent) under.class else value.class;
+    return .{ .vector = under.vector + value.vector, .class = class, .autos = value.autos };
 }
 
 /// The turn of `first` and then `second`, each an axis and an angle in
@@ -2645,13 +2858,17 @@ fn pseudoScale(frame: *const style.Keyframe, _: geometry.Size) ?[2]f32 {
 
 fn pseudoSize(frame: *const style.Keyframe, size: geometry.Size) ?[2]f32 {
     if (frame.width == null and frame.height == null) return null;
-    return .{ pseudoLength(frame.width, size.w), pseudoLength(frame.height, size.h) };
+    const lengths = frame.lengthsOf();
+    return .{
+        if (lengths.calculations.width) |calculation| calculation.resolve(size.w, 0) else pseudoLength(frame.width, lengths.width, size.w),
+        if (lengths.calculations.height) |calculation| calculation.resolve(size.h, 0) else pseudoLength(frame.height, lengths.height, size.h),
+    };
 }
 
-fn pseudoLength(sizing: ?style.Sizing, whole: f32) f32 {
+fn pseudoLength(sizing: ?style.Sizing, offset: f32, whole: f32) f32 {
     return switch (sizing orelse return whole) {
         .fixed => |length| length,
-        .percent => |fraction| whole * fraction,
+        .percent => |fraction| (whole * fraction) + offset,
         else => whole,
     };
 }
@@ -2784,13 +3001,13 @@ fn distanceShown(distance: style.Distance) Shown {
 fn rotationShown(rotation: style.Offset.Rotation) Shown {
     return switch (rotation.follows) {
         .fixed => numbers(1, .{rotation.angle}),
-        .auto => .{ .vector = numbers(1, .{rotation.angle}).vector, .class = .fixed },
-        .reverse => .{ .vector = numbers(1, .{rotation.angle + 180}).vector, .class = .fixed },
+        .auto => .{ .vector = numbers(1, .{rotation.angle}).vector, .class = .other },
+        .reverse => .{ .vector = numbers(1, .{rotation.angle + 180}).vector, .class = .other },
     };
 }
 
 fn rotationOf(shown: Shown) style.Offset.Rotation {
-    return .{ .follows = if (shown.class == .fixed) .auto else .fixed, .angle = shown.vector[0] };
+    return .{ .follows = if (shown.class == .other) .auto else .fixed, .angle = shown.vector[0] };
 }
 
 fn isStored(property: Property) bool {
@@ -2923,14 +3140,14 @@ fn composeFilters(under: Shown, value: Shown, composition: style.Animation.Compo
 /// each distance by its pixels and its share. `none` moves as an inset of
 /// nothing, and at rest makes no group. Any other shape does not move.
 fn clipShown(clip: ?*const style.ClipPath) Shown {
-    const shape = clip orelse return .{ .class = .fixed, .is_none = true };
+    const shape = clip orelse return .{ .is_none = true };
     return switch (shape.*) {
         .inset => |inset| if (!std.meta.eql(inset.radius, geometry.Corners{}))
             .{ .class = .discrete }
         else
-            .{ .vector = numbers(8, .{ inset.top.px, inset.top.percent, inset.right.px, inset.right.percent, inset.bottom.px, inset.bottom.percent, inset.left.px, inset.left.percent }).vector, .class = .fixed },
+            numbers(8, .{ inset.top.px, inset.top.percent, inset.right.px, inset.right.percent, inset.bottom.px, inset.bottom.percent, inset.left.px, inset.left.percent }),
         .circle => |circle| switch (circle.radius) {
-            .length => |radius| .{ .vector = numbers(6, .{ radius.px, radius.percent, circle.center.x.px, circle.center.x.percent, circle.center.y.px, circle.center.y.percent }).vector, .class = .percent },
+            .length => |radius| .{ .vector = numbers(6, .{ radius.px, radius.percent, circle.center.x.px, circle.center.x.percent, circle.center.y.px, circle.center.y.percent }).vector, .class = .other },
             else => .{ .class = .discrete },
         },
         else => .{ .class = .discrete },
@@ -2941,7 +3158,7 @@ fn clipShown(clip: ?*const style.ClipPath) Shown {
 fn clipOf(shown: Shown) style.ClipPath {
     const v = shown.vector;
     return switch (shown.class) {
-        .percent => .{ .circle = .{ .radius = .{ .length = .{ .px = @max(v[0], 0), .percent = @max(v[1], 0) } }, .center = .{ .x = .{ .px = v[2], .percent = v[3] }, .y = .{ .px = v[4], .percent = v[5] } } } },
+        .other => .{ .circle = .{ .radius = .{ .length = .{ .px = @max(v[0], 0), .percent = @max(v[1], 0) } }, .center = .{ .x = .{ .px = v[2], .percent = v[3] }, .y = .{ .px = v[4], .percent = v[5] } } } },
         else => .{ .inset = .{ .top = .{ .px = v[0], .percent = v[1] }, .right = .{ .px = v[2], .percent = v[3] }, .bottom = .{ .px = v[4], .percent = v[5] }, .left = .{ .px = v[6], .percent = v[7] } } },
     };
 }
@@ -2953,8 +3170,8 @@ fn rareLayoutShown(tape: *const Tape, node: u32, property: Property) Shown {
     const lengths = tape.lengthsOf(&record) orelse &no_lengths;
     return switch (property) {
         .margin => if (lengths.calculations.margin.isAny()) calculated else sidesShown(record.margin, lengths.margin),
-        inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(lengths.calculations, @tagName(limit)) != null)
-            calculated
+        inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(lengths.calculations, @tagName(limit))) |calculation|
+            calculationShown(calculation, .number)
         else
             lengthShown(@field(record, @tagName(limit)), @field(lengths, @tagName(limit))),
         else => unreachable,
@@ -3022,6 +3239,12 @@ fn ensureLengths(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
     const found = rareLayoutOf(tape, node) orelse return;
     if (tape.rare_layouts.items[found].lengths != Tape.RareLayout.none) return;
     try tape.putLengths(gpa, found, &no_lengths);
+}
+
+/// `ensureLengths` for an element that may have no rare layout record.
+fn ensureOffsets(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
+    try ensureRareLayout(tape, gpa, node);
+    try ensureLengths(tape, gpa, node);
 }
 
 /// The individual transforms of element `node` of `tape`, or none for an
@@ -3189,12 +3412,16 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             tape.decors.items[index].opacity = std.math.clamp(v[0], 0, 1);
         },
         inline .width, .height => |size| {
-            if (shown.eql(calculated)) return false;
+            if (shown.class == .discrete and shown.eql(calculated)) return false;
             @field(layout, @tagName(size)) = shownSizing(tape, node, shown);
+            // The take-in gave an element whose size has pixels beside its
+            // share, or a calculation, lengths of its own.
             if (shown.class == .percent) if (lengthsAt(tape, node)) |lengths| {
-                if (@field(lengths.calculations, @tagName(size)) != null) {
-                    @field(lengths.calculations, @tagName(size)) = null;
-                    @field(lengths, @tagName(size)) = 0;
+                @field(lengths.calculations, @tagName(size)) = null;
+                @field(lengths, @tagName(size)) = v[0];
+                if (shown.calculations[0] != null) {
+                    @field(layout, @tagName(size)) = .{ .percent = 0 };
+                    writeCalculation(table, tape, nodes.items(.key)[node], size, lengths, shown);
                 }
             };
         },
@@ -3237,6 +3464,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                         @field(record, name) = mixed.length;
                         @field(found_lengths, name) = mixed.offset;
                         @field(found_lengths.calculations, name) = null;
+                        if (shown.calculations[0] != null) {
+                            @field(record, name) = .{ .percent = 0 };
+                            writeCalculation(table, tape, nodes.items(.key)[node], limit, found_lengths, shown);
+                        }
                     } else {
                         @field(record, name) = lengthOf(v, 0);
                     }
@@ -3382,12 +3613,12 @@ fn minus(a: geometry.Edges, b: geometry.Edges) geometry.Edges {
     return .{ .top = a.top - b.top, .right = a.right - b.right, .bottom = a.bottom - b.bottom, .left = a.left - b.left };
 }
 
-/// A size as CSS interpolates it: two lengths or two percentages move, and
+/// A size as CSS interpolates it: a length and a percentage move, and
 /// anything else, such as `auto`, does not.
 fn sizingShown(sizing: style.Sizing) Shown {
     return switch (sizing) {
         .fixed => |length| .{ .vector = numbers(1, .{length}).vector, .class = .fixed },
-        .percent => |fraction| .{ .vector = numbers(1, .{fraction}).vector, .class = .percent },
+        .percent => |fraction| .{ .vector = numbers(2, .{ 0, fraction }).vector, .class = .percent },
         .fit => |bounds| .{ .vector = numbers(3, .{ 0, bounds.min, bounds.max }).vector, .class = .discrete },
         .grow => |weight| .{ .vector = numbers(2, .{ 1, weight }).vector, .class = .discrete },
         .min_content => .{ .vector = numbers(1, .{2}).vector, .class = .discrete },
@@ -3400,13 +3631,45 @@ fn sizingShown(sizing: style.Sizing) Shown {
 /// out. It moves to no other, and `write` leaves what the element declares.
 const calculated: Shown = .{ .vector = numbers(1, .{-1}).vector, .class = .discrete };
 
+/// A size that `calculation` stands in for, which moves when it is one of
+/// nodes (css-values-4 §combine-math).
+fn calculationShown(calculation: *const style.Calculation, class: Shown.Class) Shown {
+    if (calculation.* != .nodes) return calculated;
+    return .{ .vector = numbers(3, .{ 0, 0, 1 }).vector, .class = class, .calculations = .{ calculation, null } };
+}
+
+/// Gives the size `property` of `lengths`, those of the element of `tape` with
+/// `key`, the calculation that `shown` has, or a mix of its two that the element's
+/// `Stored` keeps.
+noinline fn writeCalculation(table: *const Table, tape: *Tape, key: Tape.Key, comptime property: Property, lengths: *style.Lengths, shown: Shown) void {
+    const name = @tagName(property);
+    @field(lengths, name) = style.Calculation.placeholder;
+    tape.layout_scratch.?.has_calculation = true;
+    const v = shown.vector;
+    if (shown.calculations[1] == null and v[0] == 0 and v[1] == 0 and v[2] == 1) {
+        @field(lengths.calculations, name) = shown.calculations[0];
+        return;
+    }
+    const stored = table.stored.get(.{ .element = key, .property = property }) orelse return;
+    stored.mix = .{ .mix = .{
+        .px = v[0],
+        .percent = v[1],
+        .weights = .{ v[2], v[3] },
+        .parts = .{ shown.calculations[0].?.nodes, if (shown.calculations[1]) |second| second.nodes else &.{} },
+    } };
+    @field(lengths.calculations, name) = &stored.mix;
+}
+
 /// The width or the height `sizing` of element `node` of `tape`, marked
 /// when its lengths say that it was written as `calc-size()`.
 fn sizeShown(tape: *const Tape, node: u32, sizing: style.Sizing, comptime property: Property) Shown {
     var shown = sizingShown(sizing);
     if (lengthsAt(tape, node)) |lengths| {
         const name = @tagName(property);
-        if (sizing == .percent and @field(lengths.calculations, name) != null) return calculated;
+        if (sizing == .percent) {
+            if (@field(lengths.calculations, name)) |calculation| return calculationShown(calculation, .percent);
+            shown.vector[0] = @field(lengths, name);
+        }
         shown.is_calc_size = @field(lengths, "is_" ++ name ++ "_calc_size");
     }
     return shown;
@@ -3435,8 +3698,9 @@ fn shownSizing(tape: *const Tape, node: u32, shown: Shown) style.Sizing {
 fn sizingOf(shown: Shown) style.Sizing {
     const v = shown.vector;
     return switch (shown.class) {
-        .fixed, .number => .{ .fixed = @max(v[0], 0) },
-        .percent => .{ .percent = @max(v[0], 0) },
+        .fixed, .number, .other => .{ .fixed = @max(v[0], 0) },
+        // Layout bounds the sum of a share and pixels.
+        .percent => .{ .percent = if (v[0] == 0) @max(v[1], 0) else v[1] },
         .discrete => if (v[0] == 0)
             .{ .fit = .{ .min = v[1], .max = v[2] } }
         else if (v[0] == 1)
@@ -3460,8 +3724,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .radius => numbers(4, .{ keyframe.radius.?.top_left, keyframe.radius.?.top_right, keyframe.radius.?.bottom_right, keyframe.radius.?.bottom_left }),
         .shadow => shadowShown(keyframe.shadow.?),
         .opacity => numbers(1, .{keyframe.opacity.?}),
-        .width => sizingShown(keyframe.width.?),
-        .height => sizingShown(keyframe.height.?),
+        inline .width, .height => |size| keyframeSize(keyframe, size),
         .padding => edgesShown(keyframe.padding.?),
         .gap => numbers(1, .{keyframe.gap.?}),
         .border_widths => edgesShown(keyframe.border_widths.?),
@@ -3469,12 +3732,11 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .translate => translateShown(keyframe.translate.?),
         .rotate => rotateShown(keyframe.rotate.?),
         .scale => scaleShown(keyframe.scale.?),
-        .margin => sidesShown(keyframe.margin.?, .{}),
-        .inset => sidesShown(keyframe.inset.?, .{}),
-        .min_width => lengthShown(keyframe.min_width.?, 0),
-        .max_width => lengthShown(keyframe.max_width.?, 0),
-        .min_height => lengthShown(keyframe.min_height.?, 0),
-        .max_height => lengthShown(keyframe.max_height.?, 0),
+        inline .margin, .inset => |sides| sidesShown(@field(keyframe, @tagName(sides)).?, @field(keyframe.lengthsOf(), @tagName(sides))),
+        inline .min_width, .max_width, .min_height, .max_height => |limit| if (@field(keyframe.lengthsOf().calculations, @tagName(limit))) |calculation|
+            calculationShown(calculation, .number)
+        else
+            lengthShown(@field(keyframe, @tagName(limit)).?, @field(keyframe.lengthsOf(), @tagName(limit))),
         .filter => filterShown(keyframe.filter.?),
         .backdrop_filter => filterShown(keyframe.backdrop_filter.?),
         .clip_path => clipShown(&keyframe.clip_path.?),
@@ -3487,6 +3749,15 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .text_shadow => textShadowVector(keyframe.text_shadow.?, if (keyframe.text_shadow.?.color == null) colorOf(textColorShown(tape, node).vector, 0) else .transparent),
         .visibility => visibilityShown(keyframe.visibility.?),
     };
+}
+
+/// The width or the height that `keyframe` sets.
+fn keyframeSize(keyframe: *const style.Keyframe, comptime property: Property) Shown {
+    const lengths = keyframe.lengthsOf();
+    if (@field(lengths.calculations, @tagName(property))) |calculation| return calculationShown(calculation, .percent);
+    var shown = sizingShown(@field(keyframe, @tagName(property)).?);
+    if (shown.class == .percent) shown.vector[0] = @field(lengths, @tagName(property));
+    return shown;
 }
 
 /// A length as CSS interpolates a `<length-percentage>`: its pixels and its

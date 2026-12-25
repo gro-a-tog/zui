@@ -762,6 +762,23 @@ pub fn readKerning(r: *Reader) ?Features.Kerning {
     return r.keyword(Features.Kerning, &.{ .{ "auto", .auto }, .{ "normal", .normal }, .{ "none", .none } });
 }
 
+/// The value of a longhand of `font-synthesis` (css-fonts-4 §2.8): whether a
+/// font may have a face of its kind made up for it.
+pub const Synthesis = enum(u1) {
+    auto,
+    none,
+
+    /// `none` where `is_off`, and else `auto`.
+    pub fn of(is_off: bool) Synthesis {
+        return if (is_off) .none else .auto;
+    }
+
+    /// Reads the value, or returns null where `r` holds another.
+    pub fn read(r: *Reader) ?Synthesis {
+        return r.keyword(Synthesis, &.{ .{ "auto", .auto }, .{ "none", .none } });
+    }
+};
+
 /// `font-synthesis` (css-fonts-4 §2.8): `none`, or the kinds of face a
 /// font may have made up for it, each true in `text.Synthesis` where the
 /// value leaves it out.
