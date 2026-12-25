@@ -98,7 +98,7 @@ noinline fn tallBaselines(line: *LineCache.Line, run: Tape.Text, width: f32, sca
 fn paragraphBaselines(tape: *const Tape, index: u32, scale: f32) ?Baselines {
     const paragraphs = tape.paragraphScratch() orelse return null;
     const p = paragraphs.paragraphOfAnchor(index) orelse return null;
-    const lines = paragraphs.kept.items[p].lines.lines.items;
+    const lines = paragraphs.kept.items[p].lines.lineBoxes();
     if (lines.len == 0) return null;
     const first = lines[0];
     const last = lines[lines.len - 1];
@@ -918,7 +918,7 @@ pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, 
         const kept = &paragraphs.kept.items[p];
         const limit = kept.limitFor(width * scale);
         if (may_shape and kept.limit != limit) {
-            try shapeParagraph(system, gpa, tape, paragraphs, p, scale);
+            try shapeParagraph(system, gpa, tape, paragraphs, p, scale, limit);
             try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .trim = kept.lines.trim });
         }
         return kept.lines.natural_count;
@@ -971,7 +971,7 @@ fn measureParagraph(
     // left `shapeParagraph` out of line, a paragraph that did not change cost
     // about 380 instructions more a frame.
     while (true) {
-        try @call(.always_inline, shapeParagraph, .{ system, gpa, tape, paragraphs, p, scale });
+        try @call(.always_inline, shapeParagraph, .{ system, gpa, tape, paragraphs, p, scale, limit });
         try @call(.always_inline, layOutParagraph, .{ tape, paragraphs, p, limit, scale, clamped });
         if (paragraphs.firsts.items.len == 0 or !typographic.isLineEndMoved(paragraphs, p, limit)) break;
     }
@@ -1117,7 +1117,9 @@ fn holdsEdgeLine(tape: *const Tape, index: u32, owner: u16, comptime edge: enum 
 }
 
 /// Builds the content of paragraph `p` of `tape` again, unless what it was
-/// built from is as it was.
+/// built from is as it was. The percents of its inline boxes are of `limit`,
+/// its width in device pixels, and of nothing where that is infinite, as it is
+/// while its content sizes it (css-sizing-3 §5.2.1).
 fn shapeParagraph(
     system: anytype,
     gpa: Allocator,
@@ -1125,36 +1127,68 @@ fn shapeParagraph(
     paragraphs: *inline_layout.Scratch,
     p: u32,
     scale: f32,
+    limit: f32,
 ) @TypeOf(system.*).Error!void {
     const kept = &paragraphs.kept.items[p];
     if (kept.is_shaped) {
         var same: Compare = .{ .noted = kept.inputs.items };
         // In line, as LLVM took it before `measureParagraph` asked for a
         // clamp, after which it left it out of line.
-        @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, &same });
-        if (same.isSame()) return;
+        if (@call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, limit, &same })) {
+            if (same.isAtEnd() and (kept.atomics.items.len == 0 or try keepsBaselines(system, gpa, tape, paragraphs, p, scale))) return;
+        } else |err| switch (err) {
+            error.InputChanged => {},
+        }
     }
     kept.is_shaped = false;
     kept.limit = std.math.nan(f32);
     // Out of line: it runs only when the paragraph changed, and inlined it
     // left the comparison above too few registers, which cost a paragraph
     // that did not change about twenty-five instructions a frame.
-    try @call(.never_inline, buildParagraph, .{ system, gpa, tape, paragraphs, p, scale });
+    try @call(.never_inline, buildParagraph, .{ system, gpa, tape, paragraphs, p, scale, limit });
     kept.inputs.clearRetainingCapacity();
     var note: Note = .{ .gpa = paragraphs.gpa, .inputs = &kept.inputs };
-    @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, &note });
-    try note.check();
+    try @call(.always_inline, visitInputs, .{ tape, paragraphs, p, scale, limit, &note });
     kept.contents +%= 1;
     kept.is_shaped = true;
+}
+
+/// Whether each atomic inline of paragraph `p` has its baseline where the
+/// paragraph was built with it. What moves inside one may leave its size as it
+/// was, which is all that layout compares. Out of line, as few paragraphs hold
+/// one.
+noinline fn keepsBaselines(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *const inline_layout.Scratch,
+    p: u32,
+    scale: f32,
+) @TypeOf(system.*).Error!bool {
+    const kept = &paragraphs.kept.items[p];
+    const first = paragraphs.declared.items[p].node;
+    const atomics = kept.atomics.items;
+    var met: usize = 0;
+    for (kept.shaped.units.items) |*unit| {
+        // The annotation of a ruby is an atomic inline without a unit.
+        while (met < atomics.len and atomics[met] < unit.element) met += 1;
+        if (met == atomics.len) break;
+        if (unit.element != atomics[met]) continue;
+        met += 1;
+        const ascent = try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, first + unit.element, scale) orelse unit.height;
+        if (ascent != unit.ascent) return false;
+    }
+    return true;
 }
 
 /// Hands `sink` everything that building the content of paragraph `p` reads,
 /// as bytes: the scale, and for each element inside it its kind, place in the
 /// tree, and what shaping and line layout read. Colors are left out, since
 /// they change no glyph. A sink declares `update`, as `std.hash.Wyhash` does,
-/// so the same walk notes the inputs once and compares them every render
-/// after, which cost a sixth of hashing every byte.
-fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32, sink: anytype) void {
+/// and the `Error` with which it ends the walk, so the same walk notes the
+/// inputs once and compares them every render after, which cost a sixth of
+/// hashing every byte.
+fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u32, scale: f32, limit: f32, sink: anytype) @TypeOf(sink.*).Error!void {
     const declared = paragraphs.declared.items[p];
     const kept = &paragraphs.kept.items[p];
     const nodes = tape.nodes.slice();
@@ -1167,48 +1201,47 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     // the anchor does.
     if (declaresDirection(tape)) {
         for (declared.node + 1..ends[declared.node]) |n| {
-            if (kinds[n] == .text) sinkValue(sink, @as(u8, @bitCast(tape.texts.items[payloads[n]].bidi)));
+            if (kinds[n] == .text) try sinkValue(sink, @as(u8, @bitCast(tape.texts.items[payloads[n]].bidi)));
         }
     }
     if (paragraphs.is_trimming) {
-        sinkValue(sink, paragraphs.placeOf(declared.node));
-        if (paragraphs.has_rubies) ruby.visitInputs(tape, declared, sink);
+        try sinkValue(sink, paragraphs.placeOf(declared.node));
+        if (paragraphs.has_rubies) try ruby.visitInputs(tape, declared, sink);
     }
-    sinkValue(sink, scale);
-    sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
+    try sinkValue(sink, scale);
+    try sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
     for (declared.node + 1..ends[declared.node]) |n| {
         const kind = @backingInt(kinds[n]);
         const place: [2]u32 = .{ ends[n] - @as(u32, @intCast(n)), paragraphs.placeOf(@intCast(n)) };
         // A text, which most elements are, is one value of at most 32 bytes,
         // the longest that `std.mem.eql` compares in line.
-        if (kinds[n] != .text) sinkValue(sink, place ++ [_]u32{kind});
+        if (kinds[n] != .text) try sinkValue(sink, place ++ [_]u32{kind});
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
-                sinkValue(sink, place ++ [_]u32{
+                try sinkValue(sink, place ++ [_]u32{
                     @bitCast([_]u8{ kind, @backingInt(run.font.weight), @intFromBool(run.font.italic), 0 }),
                     @backingInt(run.font.family),
                     @bitCast(run.size),
                     @bitCast(run.line_height),
                     run.len,
                 });
-                sink.update(tape.textBytes(run));
+                try sink.update(tape.textBytes(run));
             },
             .box => {
-                const margin = horizontalMargins(tape, @intCast(n));
-                const edges = layouts[n].padding;
-                sinkValue(sink, [6]f32{ edges.top, edges.right, edges.bottom, edges.left, margin[0], margin[1] });
+                const edges = inlineEdges(tape, @intCast(n), layouts[n].padding, scale, limit);
+                try sinkValue(sink, [6]f32{ edges.padding.top, edges.padding.right, edges.padding.bottom, edges.padding.left, edges.margin[0], edges.margin[1] });
             },
-            .icon => sinkValue(sink, iconSize(layouts[n])),
+            .icon => try sinkValue(sink, iconSize(layouts[n])),
             .slot => {
                 const offset = n - declared.node - 1;
                 const size: geometry.Size = if (offset < kept.sizes.items.len) kept.sizes.items[offset] else .{};
-                sinkValue(sink, size);
+                try sinkValue(sink, size);
             },
         }
     }
-    if (tape.spacings != null) visitSpacings(tape, declared, sink);
-    if (paragraphs.firsts.items.len != 0) typographic.visitInputs(paragraphs, p, sink);
+    if (tape.spacings != null) try visitSpacings(tape, declared, sink);
+    if (paragraphs.firsts.items.len != 0) try typographic.visitInputs(paragraphs, p, sink);
 }
 
 /// Hands `sink` the spacing of each run of the paragraph `declared`, as the
@@ -1216,57 +1249,48 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
 /// every run, it cost a paragraph that did not change about ten instructions a
 /// run. A table made after the paragraph was noted makes it build once more.
 /// Out of line, as few windows set a spacing.
-noinline fn visitSpacings(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) void {
+noinline fn visitSpacings(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) @TypeOf(sink.*).Error!void {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const payloads = nodes.items(.payload);
     for (declared.node + 1..nodes.items(.end)[declared.node]) |n| {
-        if (kinds[n] == .text) sinkValue(sink, tape.texts.items[payloads[n]].spacing);
+        if (kinds[n] == .text) try sinkValue(sink, tape.texts.items[payloads[n]].spacing);
     }
 }
 
-fn sinkValue(sink: anytype, value: anytype) void {
-    sink.update(std.mem.asBytes(&value));
+fn sinkValue(sink: anytype, value: anytype) @TypeOf(sink.*).Error!void {
+    return sink.update(std.mem.asBytes(&value));
 }
 
-/// A sink of `visitInputs` that tells whether the inputs are those noted.
+/// A sink of `visitInputs` that ends the walk at the first input that is not
+/// the one noted.
 const Compare = struct {
     noted: []const u8,
     at: usize = 0,
-    is_different: bool = false,
 
-    pub fn update(compare: *Compare, bytes: []const u8) void {
-        if (compare.is_different) return;
+    pub const Error = error{InputChanged};
+
+    pub fn update(compare: *Compare, bytes: []const u8) Error!void {
         const end = compare.at + bytes.len;
-        if (end > compare.noted.len or !std.mem.eql(u8, compare.noted[compare.at..end], bytes)) {
-            compare.is_different = true;
-            return;
-        }
+        if (end > compare.noted.len or !std.mem.eql(u8, compare.noted[compare.at..end], bytes)) return error.InputChanged;
         compare.at = end;
     }
 
-    fn isSame(compare: *const Compare) bool {
-        return !compare.is_different and compare.at == compare.noted.len;
+    /// Whether the walk met all that is noted.
+    fn isAtEnd(compare: *const Compare) bool {
+        return compare.at == compare.noted.len;
     }
 };
 
-/// A sink of `visitInputs` that notes the inputs, for `Compare` to read. It
-/// keeps the first failure to grow, since `update` returns nothing, as a
-/// `std.Io.Writer` keeps its sink's error for the flush.
+/// A sink of `visitInputs` that notes the inputs, for `Compare` to read.
 const Note = struct {
     gpa: Allocator,
     inputs: *std.ArrayList(u8),
-    failure: ?Allocator.Error = null,
 
-    pub fn update(note: *Note, bytes: []const u8) void {
-        if (note.failure != null) return;
-        note.inputs.appendSlice(note.gpa, bytes) catch |err| {
-            note.failure = err;
-        };
-    }
+    pub const Error = Allocator.Error;
 
-    fn check(note: *const Note) Allocator.Error!void {
-        if (note.failure) |err| return err;
+    pub fn update(note: *Note, bytes: []const u8) Error!void {
+        return note.inputs.appendSlice(note.gpa, bytes);
     }
 };
 
@@ -1284,13 +1308,36 @@ fn iconSize(layout: Tape.Layout) geometry.Size {
     return .{ .w = width, .h = height };
 }
 
-/// The left and the right margins element `n` declared in logical pixels.
-/// An inline box takes no room from a margin that is `auto` or a fraction.
-pub fn horizontalMargins(tape: *const Tape, n: u32) [2]f32 {
+/// What an inline box keeps clear around its content, in logical pixels: its
+/// padding, and its left and right margins.
+pub const InlineEdges = struct { padding: geometry.Edges, margin: [2]f32 = .{ 0, 0 } };
+
+/// The edges of inline box `n`, whose padding has the lengths `padding`, in a
+/// paragraph `limit` device pixels wide. An `auto` margin takes no room (CSS
+/// 2.2 §10.3.1).
+pub fn inlineEdges(tape: *const Tape, n: u32, padding: geometry.Edges, scale: f32, limit: f32) InlineEdges {
     const rare_layouts = tape.rare_layouts.items;
-    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .{ 0, 0 };
-    const margin = rare_layouts[found].margin;
-    return .{ fixedLength(margin.left), fixedLength(margin.right) };
+    const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .{ .padding = padding };
+    const margin = &rare_layouts[found].margin;
+    if (rare_layouts[found].lengths != Tape.RareLayout.none or margin.left == .percent or margin.right == .percent) {
+        return inlineShares(tape, &rare_layouts[found], padding, if (std.math.isInf(limit)) 0 else limit / scale);
+    }
+    return .{ .padding = padding, .margin = .{ fixedLength(margin.left), fixedLength(margin.right) } };
+}
+
+/// `inlineEdges` for a box that may have shares of `basis`, the paragraph's
+/// width in logical pixels. Out of line, as few inline boxes have any.
+noinline fn inlineShares(tape: *const Tape, record: *const Tape.RareLayout, padding: geometry.Edges, basis: f32) InlineEdges {
+    const none: style.Lengths = .{};
+    const lengths = tape.lengthsOf(record) orelse &none;
+    var edges: InlineEdges = .{ .padding = padding };
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        @field(edges.padding, side) = @max(@field(padding, side) + @field(lengths.padding, side) * basis, 0);
+    }
+    for (&edges.margin, [_]style.Length{ record.margin.left, record.margin.right }, [_]f32{ lengths.margin.left, lengths.margin.right }) |*edge, margin, offset| {
+        edge.* = if (margin == .percent) margin.percent * basis + offset else fixedLength(margin);
+    }
+    return edges;
 }
 
 fn orderRareLayout(n: u32, flexbox: Tape.RareLayout) std.math.Order {
@@ -1366,7 +1413,8 @@ pub fn boxRun(tape: *const Tape, n: u32) ?Tape.Text {
 /// each item. A paragraph with a first line or a first letter has its runs
 /// split by `typographic.splitUnits`. One function for both, since a second
 /// copy kept LLVM from inlining `System.item` into the one every other
-/// paragraph uses.
+/// paragraph uses. The percents of an inline box are of `limit`, as
+/// `inlineEdges` takes them.
 fn buildParagraph(
     system: anytype,
     gpa: Allocator,
@@ -1374,6 +1422,7 @@ fn buildParagraph(
     paragraphs: *inline_layout.Scratch,
     p: u32,
     scale: f32,
+    limit: f32,
 ) @TypeOf(system.*).Error!void {
     const own_gpa = paragraphs.gpa;
     const declared = paragraphs.declared.items[p];
@@ -1456,7 +1505,7 @@ fn buildParagraph(
                         // Its white space shows nowhere that a text of it
                         // appended before may have kept.
                         paragraphs.noteRuby();
-                        return buildParagraph(system, gpa, tape, paragraphs, p, scale);
+                        return buildParagraph(system, gpa, tape, paragraphs, p, scale, limit);
                     },
                     .atomic => {
                         try appendAtomic(system, gpa, tape, paragraphs, kept, first, n, box, scale);
@@ -1475,18 +1524,18 @@ fn buildParagraph(
                 // stood, as tall as the box around it, and what is inside it
                 // is no run of this paragraph.
                 const is_out = inline_layout.isOutOfFlow(tape, n);
+                const own: InlineEdges = if (is_out) .{ .padding = .{} } else inlineEdges(tape, n, layouts[n].padding, scale, limit);
                 const shown = if (is_out) null else boxRun(tape, n);
                 var made: inline_layout.Box = if (shown) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
-                const margin: [2]f32 = if (is_out) .{ 0, 0 } else horizontalMargins(tape, n);
                 made.element = n - first;
                 made.parent = box;
                 made.vertical_align = if (is_out) .baseline else paragraphs.alignmentOf(n);
-                made.padding = if (is_out) .{} else scaled(layouts[n].padding, scale);
+                made.padding = scaled(own.padding, scale);
                 if (shown) |run| {
                     if (run.spacing != .none) try trimBox(system, gpa, tape, run, n, scale, &made);
                 }
-                made.margin_left = margin[0] * scale;
-                made.margin_right = margin[1] * scale;
+                made.margin_left = own.margin[0] * scale;
+                made.margin_right = own.margin[1] * scale;
                 if (is_out) {
                     try kept.outs.append(own_gpa, n - first);
                     floated_end = ends[n];
@@ -2601,8 +2650,10 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
     const paragraph = declared[p].node;
     const end = ends[paragraph + offset];
     const Pair = @Vector(2, f32);
-    const stood: Pair = .{ corner.x, corner.y };
-    const shift: LineCache.Corner = .fromParts(@floatCast(stood - @floor(stood + @as(Pair, @splat(0.5)))));
+    const around = &paragraphs.kept.items[p];
+    if (offset - 1 >= around.float_rects.items.len) return;
+    const stands: Pair = .{ around.partLeft(offset, scale, corner.x), @floor(corner.y + 0.5) };
+    const shift: LineCache.Corner = .fromParts(@floatCast(@as(Pair, .{ corner.x, corner.y }) - stands));
     // The paragraphs of the box itself: each declared inside it that no
     // paragraph declared before it there holds, which takes its own shift
     // from the paragraph around it.

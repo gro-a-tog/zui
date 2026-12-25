@@ -1154,6 +1154,14 @@ pub const Lines = struct {
         if (spreads and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, lines.spreadEnd(content, line.*), room, line.offset - left, reach, first_fragment);
     }
 
+    /// The lines that are line boxes, which one that holds nothing or floats
+    /// alone is not (CSS 2.2 §9.4.2).
+    pub fn lineBoxes(lines: *const Lines) []const Line {
+        if (lines.is_phantom) return &.{};
+        const all = lines.lines.items;
+        return all[0 .. all.len - @intFromBool(lines.ends_in_floats and all.len != 0)];
+    }
+
     /// The most lines that `line-clamp` and `max_lines` leave the
     /// paragraph.
     fn mostLines(lines: *const Lines) u32 {
@@ -3734,7 +3742,8 @@ pub const Kept = struct {
     /// For each element inside the paragraph, by its offset less one: for
     /// an element inside a float or a box that is an atomic inline, the
     /// rectangle layout gave it from the corner of that box's margin box,
-    /// and for such a box, the size of its margin box. Zero elsewhere.
+    /// that of the box itself from its exact left margin, and for such a
+    /// box, the size of its margin box. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(PartSize) = .empty,
     /// Whether layout met a float of the paragraph as it sized floats in
@@ -3816,6 +3825,15 @@ pub const Kept = struct {
         }
     }
 
+    /// The device pixel that the elements inside the float or the atomic
+    /// inline at `offset` stand from, whose margin box starts at `x` on its
+    /// line: the one that keeps them where they were in the box, whose left
+    /// border edge layout had moved to a device pixel.
+    pub fn partLeft(kept: *const Kept, offset: u32, scale: f32, x: f32) f32 {
+        const margin = kept.float_rects.items[offset - 1].x * scale;
+        return @floor(x + margin + 0.5) - @round(margin);
+    }
+
     /// Puts each element of the float or the atomic inline at `offset` from
     /// the paragraph's element where its margin box's corner stands `corner`
     /// device pixels from the device pixel of the content box's corner. The
@@ -3825,10 +3843,10 @@ pub const Kept = struct {
     pub fn placePart(kept: *Kept, tape: *const Tape, paragraph: u32, offset: u32, scale: f32, corner: geometry.Point) void {
         const ends = tape.nodes.items(.end);
         if (offset - 1 >= kept.float_rects.items.len) return;
-        const x = @floor(corner.x + 0.5) / scale;
         const y = @floor(corner.y + 0.5) / scale;
         const box = kept.float_rects.items[offset - 1];
         const left = @floor(corner.x + box.x * scale + 0.5);
+        const x = kept.partLeft(offset, scale, corner.x) / scale;
         kept.placed.items[offset - 1] = .{
             .x = left / scale,
             .y = y + box.y,
@@ -4214,10 +4232,12 @@ pub const Scratch = struct {
 
     /// The corner at the start of a box out of flow among a paragraph's
     /// lines, in device pixels from the corner of the paragraph's content
-    /// box. `x` is null at the start of the content box.
+    /// box, and the height of the line it is on. `x` is null at the start of
+    /// the content box, for one that is on no line.
     pub const Static = struct {
         x: ?f32 = null,
         y: f32,
+        height: f32 = 0,
     };
 
     /// The static position of the box out of flow that `standing` stands for
@@ -4242,7 +4262,7 @@ pub const Scratch = struct {
             const line = lines.lines.items[index];
             const is_first = breaks > 0 or above == 0;
             if (is_block) return .{ .y = if (is_first) line.top else line.top + line.height };
-            return .{ .x = line.offset + if (is_first == is_reversed) line.width else 0, .y = line.top };
+            return .{ .x = line.offset + if (is_first == is_reversed) line.width else 0, .y = line.top, .height = line.height };
         }
         if (rect.w < 0) return null;
         const middle = rect.y + rect.h / 2;
@@ -4253,7 +4273,7 @@ pub const Scratch = struct {
             // A run that reads the other way starts at its far side.
             const levels = kept.shaped.levels.items;
             const is_far = is_reversed and is_first and levels.len > 0 and levels[box.first] % 2 == 0;
-            return .{ .x = if (is_far) line.offset + line.width else rect.x, .y = line.top };
+            return .{ .x = if (is_far) line.offset + line.width else rect.x, .y = line.top, .height = line.height };
         }
         return null;
     }
@@ -4639,7 +4659,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                     c = ends[c];
                     continue;
                 };
-                const lines = scratch.kept.items[q].lines.lines.items;
+                const lines = scratch.kept.items[q].lines.lineBoxes();
                 if (lines.len != 0) {
                     const line = if (takes_last) lines[lines.len - 1] else lines[0];
                     // The anchor stands at the top of the content box, where
@@ -5588,6 +5608,31 @@ test "an inline-flex stands on the baseline of its first item in order, whose bo
     // "cd" at the top of its item.
     try testing.expectEqual(28, glyphs[0].y);
     try testing.expectEqual(0, glyphs[2].y);
+}
+
+fn declareMargins(ui: *Ui, _: TestProps) void {
+    for ([_]f32{ 10, 50 }) |width| {
+        const part = ui.openParagraph(.{ .display = .inline_block, .width = .{ .fixed = width }, .margin = .{ .left = .{ .fixed = 46.625 } } }, .{});
+        defer ui.closeParagraph(part);
+        ui.write("a", .{});
+    }
+}
+
+test "an inline block and its text round once, from where its margin puts it on the line (CSS 2.2 §10.3.9)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareMargins), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    // The second starts at 46.625 + 10 + 46.625.
+    var starts: std.ArrayList(f32) = .empty;
+    defer starts.deinit(testing.allocator);
+    for (window.core.tapeOf(Core.root).nodes.items(.rect)) |rect| if (rect.w == 10 or rect.w == 50) try starts.append(testing.allocator, rect.x);
+    // Each is a node with its text.
+    try testing.expectEqualSlices(f32, &.{ 47, 47, 103, 103 }, starts.items);
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    try testing.expectEqual(2, glyphs.len);
+    try testing.expectEqual(46, glyphs[0].x);
+    try testing.expectEqual(103, glyphs[1].x);
 }
 
 fn declareLeastChild(ui: *Ui, _: TestProps) void {
@@ -6622,6 +6667,37 @@ test "a float among a paragraph's runs leaves the line and goes to the top of it
     }
 }
 
+test "a float after a forced break goes to the top of the line that the break starts (CSS 2.2 §9.5.1)" {
+    // The text before the float and the text after it, and where the float
+    // and the glyph after it stand.
+    const Case = struct { before: []const u8, after: []const u8, y: f32, next: ?Rect };
+    inline for ([_]Case{
+        .{ .before = "aaa\n", .after = "bbb", .y = 16, .next = .{ .x = 16, .y = 16, .w = 8, .h = 12 } },
+        .{ .before = "aaa\n", .after = "", .y = 16, .next = null },
+        .{ .before = "aaa\n\n", .after = "bbb", .y = 32, .next = .{ .x = 16, .y = 32, .w = 8, .h = 12 } },
+        .{ .before = "aaa\nb", .after = "bb", .y = 16, .next = .{ .x = 24, .y = 16, .w = 8, .h = 12 } },
+    }) |case| {
+        const declare = struct {
+            fn declare(ui: *Ui, _: TestProps) void {
+                ui.write(case.before, .{});
+                ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 16 }, .height = .{ .fixed = 20 }, .background = red }));
+                if (case.after.len != 0) ui.write(case.after, .{});
+            }
+        }.declare;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declare), .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        const rects = rectsOf(&window);
+        try testing.expectEqual(Rect{ .y = case.y, .w = 16, .h = 20 }, rects[4]);
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        // No glyph stands for the line feed.
+        const count = comptime case.before.len - std.mem.countScalar(u8, case.before, '\n') + case.after.len;
+        try testing.expectEqual(count, glyphs.len);
+        if (case.next) |next| try testing.expectEqual(next, glyphs[count - case.after.len]);
+    }
+}
+
 /// A paragraph whose float the test changes between frames.
 const Changing = struct {
     pub const Props = struct { side: *const style.Float, width: *const f32 };
@@ -6660,6 +6736,90 @@ test "a float among a paragraph's runs that changes its size or goes lays the li
     window.invalidate();
     try window.frame();
     try testing.expectEqual(0, try first_x(&window));
+}
+
+/// A paragraph whose width the test changes, around an inline box whose
+/// margin and padding are shares of it, one of them with a length beside.
+const Shared = struct {
+    pub const Props = struct { width: *const ?f32 };
+
+    pub fn render(_: *Shared, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = if (props.width.*) |width| .{ .fixed = width } else .{ .fit = .{} } }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("a", .{});
+        const box = ui.open(.{
+            .margin = .{ .left = .{ .percent = 0.1 } },
+            .lengths = &.{ .margin = .{ .left = 6 }, .padding = .{ .left = 0.2, .right = 0.1 } },
+            .background = blue,
+        });
+        ui.write("b", .{});
+        ui.close(box);
+        ui.write("c", .{});
+    }
+};
+
+test "a percent margin and padding of an inline box are of the paragraph's width, and nothing while its content sizes it (CSS 2.2 §8.3, §8.4, css-sizing-3 §5.2.1)" {
+    var width: ?f32 = 80;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Shared, .{ .width = &width }, .{});
+    defer window.deinit();
+    const Case = struct { width: ?f32, box: f32, b: f32, c: f32, whole: f32 };
+    for ([_]Case{
+        .{ .width = 80, .box = 22, .b = 38, .c = 54, .whole = 80 },
+        .{ .width = 120, .box = 26, .b = 50, .c = 70, .whole = 120 },
+        .{ .width = 80, .box = 22, .b = 38, .c = 54, .whole = 80 },
+        // The letters and the length, and then shares of the 30px they make.
+        .{ .width = null, .box = 17, .b = 23, .c = 34, .whole = 30 },
+    }) |case| {
+        width = case.width;
+        window.invalidate();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(case.b, glyphs[1].x);
+        try testing.expectEqual(case.c, glyphs[2].x);
+        try testing.expectEqual(case.whole, rectsOf(&window)[1].w);
+        try testing.expectEqual(case.box, rectsOf(&window)[4].x);
+    }
+}
+
+/// A line around an inline block of one size whose text the test moves down.
+const Dropping = struct {
+    pub const Props = struct { drop: *const f32 };
+
+    pub fn render(_: *Dropping, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        ui.styleText(.{ .size = 16 });
+        ui.write("aaa", .{});
+        const block = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 60 } });
+        defer ui.close(block);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = props.drop.* } }));
+        ui.write("b", .{});
+    }
+};
+
+test "an inline block of one size whose baseline moves moves the line it stands on (CSS 2.2 §10.8.1)" {
+    var drop: f32 = 4;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Dropping, .{ .drop = &drop }, .{});
+    defer window.deinit();
+    const topOf = struct {
+        fn topOf(w: *TestWindow) !f32 {
+            try w.frame();
+            const glyphs = try glyphRects(w, testing.allocator);
+            defer testing.allocator.free(glyphs);
+            try testing.expectEqual(glyphs[0].y, glyphs[3].y);
+            return glyphs[0].y;
+        }
+    }.topOf;
+    const before = try topOf(&window);
+    drop = 24;
+    window.invalidate();
+    try testing.expectEqual(before + 20, try topOf(&window));
 }
 
 fn declareSplitLink(ui: *Ui, _: TestProps) void {

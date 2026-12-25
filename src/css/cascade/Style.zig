@@ -2067,7 +2067,7 @@ pub const Records = struct {
         const x = a orelse return b == null;
         const y = b orelse return false;
         return x.template == y.template and std.meta.eql(x.subgrid, y.subgrid) and std.meta.eql(x.column, y.column) and
-            std.meta.eql(x.row, y.row) and x.justify_self == y.justify_self;
+            std.meta.eql(x.row, y.row) and x.justify_self == y.justify_self and x.justify_items == y.justify_items;
     }
 
     fn eqlTransform(a: ?*const Tape.Transform, b: ?*const Tape.Transform) bool {
@@ -2209,6 +2209,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
             .grid_row_end = record.row.end,
         });
         result.justify_self = record.justify_self;
+        if (record.justify_items != .auto) result.justify_items = record.justify_items;
     }
     if (records.transform) |transform| {
         try result.setRare(arena, .transforms, .{
@@ -2948,7 +2949,7 @@ pub fn nextRecords(
     }
 
     // Most elements are no grid and name no line or area of one.
-    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto) {
+    if (declared_records.grid != null or s.display.isGrid() or s.hasRare(.grid_lines) or s.justify_self != .auto or s.justify_items != .normal) {
         const lines = s.rare(.grid_lines);
         var record: Tape.Grid = .{
             .node = node,
@@ -2956,6 +2957,7 @@ pub fn nextRecords(
             .row = .{ .start = lines.grid_row_start, .end = lines.grid_row_end },
             .justify_self = s.justify_self,
         };
+        if (s.justify_items != .normal and s.display.box().isBlockOrPart()) record.justify_items = s.justify_items;
         if (s.display.isGrid()) {
             const l = s.gridLonghands();
             const template = l.template();
@@ -2969,7 +2971,7 @@ pub fn nextRecords(
             record.first = held.first;
             record.last = held.last;
         }
-        const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or
+        const is_grid = record.template != null or record.subgrid.isAny() or record.justify_self != .auto or record.justify_items != .auto or
             record.column.start != .auto or record.column.end != .auto or record.row.start != .auto or record.row.end != .auto;
         if (declared_records.grid != null or is_grid) result.grid = try Records.copyOne(arena, record);
     }

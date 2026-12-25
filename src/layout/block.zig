@@ -8,6 +8,7 @@ const std = @import("std");
 const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const Tape = @import("../Tape.zig");
+const SelfAlignment = @import("grid.zig").SelfAlignment;
 
 /// Margins that adjoin, which collapse into one margin: the largest of the
 /// positive margins less the largest magnitude of the negative ones, as
@@ -253,6 +254,8 @@ pub const Entry = struct {
     has_definite_height: bool = false,
     /// For a block container, whether it reads from right to left.
     is_right_to_left: bool = false,
+    /// For a block-level box, the `justify-self` that moves it, or `auto`.
+    justify: SelfAlignment = .auto,
 };
 
 /// What layout keeps for block flow and for the elements that make no box
