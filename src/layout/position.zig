@@ -418,15 +418,25 @@ fn lengthsOf(tape: *const Tape, flexbox: *const Tape.RareLayout) *const style.Le
 
 const no_lengths: style.Lengths = .{};
 
-/// What the insets of `record` add in a containing block of `size`. Most
-/// records name no lengths, and ask for no calculation.
+/// What the insets of `record` add in a containing block of `size`. The rest
+/// is out of line, as few records name lengths, and the loops that place the
+/// others then run in registers.
 fn insetsIn(tape: *const Tape, record: *const Tape.RareLayout, size: geometry.Size) geometry.Edges {
-    return if (tape.lengthsOf(record)) |lengths| lengths.insetIn(size) else .{};
+    return if (record.lengths == Tape.RareLayout.none) .{} else addedInsets(tape, record.lengths, size);
 }
 
-/// What the margins of `record` add in a containing block `width` wide.
+noinline fn addedInsets(tape: *const Tape, index: u32, size: geometry.Size) geometry.Edges {
+    return tape.layout_scratch.?.lengths.items[index].insetIn(size);
+}
+
+/// What the margins of `record` add in a containing block `width` wide, as
+/// `insetsIn` gives the insets.
 fn marginsIn(tape: *const Tape, record: *const Tape.RareLayout, width: f32) geometry.Edges {
-    return if (tape.lengthsOf(record)) |lengths| lengths.marginIn(width) else .{};
+    return if (record.lengths == Tape.RareLayout.none) .{} else addedMargins(tape, record.lengths, width);
+}
+
+noinline fn addedMargins(tape: *const Tape, index: u32, width: f32) geometry.Edges {
+    return tape.layout_scratch.?.lengths.items[index].marginIn(width);
 }
 
 /// Where the clip of element `n` of `tape` cuts, for one that says so.

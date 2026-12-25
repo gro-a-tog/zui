@@ -2031,8 +2031,8 @@ fn isHiding(tape: *const Tape) bool {
 /// `isHiding`, or whether `tape` has no plane and an element declares a
 /// float or an `order`: what takes a tape with no list of transforms out of
 /// the walk that `paint` inlines. A tape with no rare layout record pays what
-/// it paid for `isHiding` alone.
-fn isReordered(tape: *const Tape) bool {
+/// it paid for `isHiding` alone. Inline, as every view painted asks.
+inline fn isReordered(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (tape.rare_layouts.items.len == 0 or tape.declaredTransforms().len != 0) return false;
     return scratch.block.hidden.items.len != 0 or position.isLayeredInFlow(tape) or position.isOrdered(tape);
