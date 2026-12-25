@@ -1702,7 +1702,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         .backdrop_filter = l.backdrop_filter,
         .images = l.images,
         .blend = classes.isolated(l.blend, l.isolation),
-        .text_decoration = try decorationIndex(gpa, tape, l, declared_style.rare(.layers), declared_decor, current_color),
+        .text_decoration = try decorationIndex(gpa, tape, node, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;
     // What the element paints now, whose lists a motion's next layers take
@@ -1804,15 +1804,15 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);
 }
 
-/// The index in `tape` of the decoration of an element whose computed
+/// The index in `tape` of the decoration of element `node`, whose computed
 /// layers are `computed` and declared ones `declared_layers`: the body's
 /// when no sheet set any part of it, and else the sheet's. A null color is
 /// `currentcolor`, with `current`, the element's color, beside it.
-fn decorationIndex(gpa: Allocator, tape: *Tape, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
+fn decorationIndex(gpa: Allocator, tape: *Tape, node: u32, computed: *const Layers, declared_layers: *const Layers, declared_decor: ?Tape.Decor, current: Color) Allocator.Error!u16 {
     const own = computed.decoration();
     if (std.meta.eql(own, declared_layers.decoration())) return if (declared_decor) |found| found.effect.text_decoration else 0;
     const made = own orelse return 0;
-    return text_decoration.Declared.intern(gpa, &tape.decorations, .{ .declared = made, .color = made.color orelse current });
+    return text_decoration.Declared.intern(gpa, &tape.decorations, node, .{ .declared = made, .color = made.color orelse current });
 }
 
 /// `shape`, which `clip` gives, where the element is absolutely positioned,
@@ -1968,6 +1968,11 @@ pub const Records = struct {
                 return if (value) |found| @fromBackingInt(@as(Int, @backingInt(found)) + 1) else .none;
             }
         };
+    }
+
+    /// Whether they give the element `display: none`.
+    pub fn isHidden(records: *const Records) bool {
+        return if (records.flexbox) |flexbox| flexbox.display == .none else false;
     }
 
     /// The records of the element at `node`, the rare ones in the tape.

@@ -4,13 +4,17 @@
 const std = @import("std");
 const testing = std.testing;
 const animation = @import("../../animation.zig");
+const geometry = @import("../../geometry.zig");
+const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
 const font_size_examples = @import("font_size_examples.zig");
 const Card = font_size_examples.Card;
 const Dial = font_size_examples.Dial;
 const stepTo = font_size_examples.stepTo;
+const Color = geometry.Color;
 
 /// What the sheet gives the element named `id` of the first view, or null
 /// for no motion.
@@ -220,4 +224,258 @@ test "a transition under way keeps the points of its linear() when the sheet is 
     try expectInner(&dial, 120, 10);
     try dial.step(750);
     try expectInner(&dial, 160, 10);
+}
+
+/// Notes that move nothing over rows of buttons that a sheet gives
+/// transitions, each row a view.
+const Board = struct {
+    const rows = 20;
+    const buttons = 4;
+
+    pub const Props = struct {};
+
+    pub fn render(_: *Board, ui: *Ui, _: Props) !void {
+        const board = ui.open(.{ .classes = examples.classes(&.{"board"}) });
+        defer ui.close(board);
+        for ([_]Tape.Id{ .named("first"), .named("second") }) |id| {
+            const note = ui.open(.{ .id = id, .classes = examples.classes(&.{"note"}) });
+            defer ui.close(note);
+            ui.close(ui.open(.{ .classes = examples.classes(&.{"mark"}) }));
+        }
+        for (0..rows) |row| _ = ui.mount(Row, .{}, .{ .id = .index(row) });
+    }
+
+    const Row = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Row, ui: *Ui, _: Row.Props) !void {
+            const row = ui.open(.{ .classes = examples.classes(&.{"row"}) });
+            defer ui.close(row);
+            for (0..buttons) |button| ui.close(ui.open(.{ .id = .index(button), .classes = examples.classes(&.{"button"}) }));
+        }
+    };
+
+    /// Notes 10 high, and then rows 10 high whose buttons are 20 wide.
+    const sheet =
+        \\.board { align-items: flex-start }
+        \\.note, .mark, .button { width: 20px; height: 10px }
+        \\.mark { opacity: 0 }
+        \\.note:hover .mark { opacity: 1 }
+        \\.row { flex-direction: row; transition: background-color 1s linear }
+        \\.button { background-color: #000000; opacity: 0.5; transition: background-color 1s linear, opacity 1s linear }
+        \\.button:hover { background-color: #ff0000; opacity: 1 }
+    ;
+
+    fn overNote(note: f32) geometry.Point {
+        return .{ .x = 5, .y = (note * 10) + 5 };
+    }
+
+    fn overButton(row: f32, button: f32) geometry.Point {
+        return .{ .x = (button * 20) + 5, .y = 20 + (row * 10) + 5 };
+    }
+
+    /// Moves the pointer to `point`, draws the frame that shows it, and
+    /// returns what that did to the window's motions.
+    fn hover(window: *TestWindow, point: geometry.Point) !animation.Stats {
+        const table = &window.core.scene.animations;
+        table.stats = .{};
+        try window.dispatch(.{ .pointer_move = point });
+        try window.frame();
+        try testing.expectEqual(0, window.core.stats.views_rendered);
+        try testing.expectEqual(0, window.core.stats.layouts);
+        return table.stats;
+    }
+};
+
+test "a hover does work for the motions of the elements it restyles, and for none at rest" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Board, .{}, .{ .sheet = Board.sheet });
+    defer window.deinit();
+    try window.frame();
+    const table = &window.core.scene.animations;
+    // Two for each button and one for each row.
+    try testing.expectEqual(Board.rows * ((2 * Board.buttons) + 1), table.entries.count());
+    const styles = window.core.styles.?;
+    styles.stats = .{};
+    try testing.expectEqual(animation.Stats{}, try Board.hover(&window, Board.overNote(0)));
+    try testing.expectEqual(animation.Stats{}, try Board.hover(&window, Board.overNote(1)));
+    // The mark of each note the pointer left or came to was restyled.
+    try testing.expectEqual(3, styles.stats.alone);
+
+    // A button that fades is taken in alone, and beside it the one that the
+    // pointer left, whose two values were put back.
+    try testing.expectEqual(animation.Stats{ .elements = 1 }, try Board.hover(&window, Board.overButton(4, 1)));
+    try stepTo(&window, 500);
+    const back = try Board.hover(&window, Board.overButton(5, 2));
+    try testing.expectEqual(2, back.elements);
+    try testing.expectEqual(2, back.restored);
+    try testing.expectEqual(0, back.views);
+    // While both fade, a hover of a note does nothing for either.
+    try stepTo(&window, 600);
+    try testing.expectEqual(1, (try Board.hover(&window, Board.overNote(0))).elements);
+    try testing.expectEqual(animation.Stats{}, try Board.hover(&window, Board.overNote(1)));
+    // A frame of the fades looks at the four values that move, and one after
+    // them at none.
+    table.stats = .{};
+    try stepTo(&window, 700);
+    try testing.expectEqual(animation.Stats{ .stepped = 4 }, table.stats);
+    try stepTo(&window, 2000);
+    try testing.expectEqual(0, table.active.items.len);
+    table.stats = .{};
+    try stepTo(&window, 2100);
+    try testing.expectEqual(animation.Stats{}, table.stats);
+}
+
+test "a warm hover and the frames of its fade allocate nothing" {
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Board, .{}, .{ .sheet = Board.sheet });
+    defer window.deinit();
+    try window.frame();
+    var allocations: usize = 0;
+    var time: i96 = 0;
+    for (0..4) |round| {
+        if (round == 2) allocations = failing.allocations;
+        for ([_]geometry.Point{ Board.overNote(0), Board.overButton(3, 0), Board.overButton(4, 0), Board.overNote(1) }) |point| {
+            _ = try Board.hover(&window, point);
+            for (0..3) |_| {
+                time += 100;
+                try stepTo(&window, time);
+            }
+        }
+    }
+    try testing.expectEqual(allocations, failing.allocations);
+}
+
+/// A card with a box inside it and a view that shows two more.
+const Family = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Family, ui: *Ui, _: Props) !void {
+        const card = ui.open(.{ .id = .named("card"), .classes = examples.classes(&.{"card"}) });
+        defer ui.close(card);
+        const inner = ui.open(.{ .id = .named("inner"), .classes = examples.classes(&.{"inner"}) });
+        ui.close(ui.open(.{ .id = .named("leaf"), .classes = examples.classes(&.{"leaf"}) }));
+        ui.close(inner);
+        _ = ui.mount(Below, .{}, .{ .width = .fill });
+    }
+
+    const Below = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Below, ui: *Ui, _: Below.Props) !void {
+            const below = ui.open(.{});
+            defer ui.close(below);
+            ui.close(ui.open(.{ .classes = examples.classes(&.{"tinted"}) }));
+            ui.close(ui.open(.{ .classes = examples.classes(&.{"sized"}) }));
+        }
+    };
+
+    fn open(sheet: []const u8) !TestWindow {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Family, .{}, .{ .sheet = sheet });
+        errdefer window.deinit();
+        try window.frame();
+        return window;
+    }
+
+    fn hover(window: *TestWindow, x: f32, y: f32) !void {
+        try window.dispatch(.{ .pointer_move = .{ .x = x, .y = y } });
+        try window.frame();
+        try testing.expectEqual(0, window.core.stats.views_rendered);
+    }
+
+    fn opacity(window: *const TestWindow, id: Tape.Id) f32 {
+        const tape = &window.core.views.items(.tape)[Core.root];
+        return tape.decors.items[tape.decorOf(examples.find(window, id)) orelse return 1].opacity;
+    }
+};
+
+test "what a hovered element hands down moves what is inside it, in the views below too, and turns around" {
+    var window = try Family.open(
+        \\.card { width: 200px; height: 60px; font-size: 10px; color: #000000; --size: 10px }
+        \\.card:hover { font-size: 30px; color: #ff0000; --size: 50px }
+        \\.inner { width: var(--size); height: 10px; transition: width 1s linear }
+        \\.tinted { width: 10px; height: 10px; background-color: currentColor; transition: background-color 1s linear }
+        \\.sized { width: 10px; height: 1em; transition: height 1s linear }
+    );
+    defer window.deinit();
+    const nodes = &window.core.views.items(.tape)[1].nodes;
+    const expect = struct {
+        fn expect(shown: *const TestWindow, below: @TypeOf(nodes), width: f32, red: u8, height: f32) !void {
+            try testing.expectApproxEqAbs(width, examples.rect(shown, .named("inner")).w, 0.01);
+            try testing.expectEqual(Color.rgb(@as(u24, red) << 16), below.items(.paint)[1].background);
+            try testing.expectApproxEqAbs(height, below.items(.rect)[2].h, 0.01);
+        }
+    }.expect;
+    try Family.hover(&window, 5, 5);
+    try expect(&window, nodes, 10, 0, 10);
+    try stepTo(&window, 500);
+    try expect(&window, nodes, 30, 0x80, 20);
+    // Back over half the way takes half the time (css-transitions-1
+    // §reversing).
+    try Family.hover(&window, 500, 500);
+    try expect(&window, nodes, 30, 0x80, 20);
+    try stepTo(&window, 750);
+    try expect(&window, nodes, 20, 0x40, 15);
+    try stepTo(&window, 1000);
+    try expect(&window, nodes, 10, 0, 10);
+    try testing.expectEqual(0, window.core.scene.animations.active.items.len);
+}
+
+test "an element inside one that a hover displays starts from its starting style each time (css-transitions-2 §defining-before-change-style)" {
+    var window = try Family.open(
+        \\.card { width: 200px; height: 60px }
+        \\.inner { display: none }
+        \\.card:hover .inner { display: flex }
+        \\.leaf { width: 10px; height: 10px; opacity: 1; transition: opacity 1s linear }
+        \\@starting-style { .leaf { opacity: 0 } }
+    );
+    defer window.deinit();
+    for ([_]i96{ 0, 2000 }) |start| {
+        try stepTo(&window, start);
+        try Family.hover(&window, 5, 5);
+        try testing.expectEqual(0, Family.opacity(&window, .named("leaf")));
+        try stepTo(&window, start + 500);
+        try testing.expectEqual(0.5, Family.opacity(&window, .named("leaf")));
+        try Family.hover(&window, 500, 500);
+        try testing.expectEqual(0, window.core.scene.animations.active.items.len);
+    }
+}
+
+test "a hover that takes an element's transition away drops it, and one that gives it back starts it" {
+    var window = try Family.open(
+        \\.card { width: 200px; height: 60px }
+        \\.inner, .leaf { width: 10px; height: 10px; transition: width 1s linear, height 1s linear }
+        \\.inner:hover { width: 50px; transition: height 1s linear }
+    );
+    defer window.deinit();
+    const table = &window.core.scene.animations;
+    try testing.expectEqual(4, table.entries.count());
+    try Family.hover(&window, 5, 5);
+    try testing.expectEqual(50, examples.rect(&window, .named("inner")).w);
+    try testing.expectEqual(3, table.entries.count());
+    try Family.hover(&window, 500, 500);
+    try testing.expectEqual(4, table.entries.count());
+    try stepTo(&window, 500);
+    try testing.expectEqual(30, examples.rect(&window, .named("inner")).w);
+}
+
+test "inherit reads what an element in motion declares, in a restyle that does not reach that element" {
+    var window = try Family.open(
+        \\.card { width: 200px; height: 60px; background-color: #000000; opacity: 0.9; transition: background-color 1s linear }
+        \\.card:hover { background-color: #ffffff; opacity: 1 }
+        \\.inner { width: 50px; height: 50px; background-color: inherit }
+        \\.inner:hover { opacity: 0.5 }
+    );
+    defer window.deinit();
+    const paint = window.core.views.items(.tape)[Core.root].nodes.items(.paint);
+    const card = examples.find(&window, .named("card"));
+    const inner = examples.find(&window, .named("inner"));
+    try Family.hover(&window, 150, 5);
+    try stepTo(&window, 500);
+    try testing.expectEqual(Color.rgb(0x808080), paint[card].background);
+    try Family.hover(&window, 5, 5);
+    try testing.expectEqual(Color.rgb(0xffffff), paint[inner].background);
+    // The card moves on from where it was.
+    try testing.expectEqual(Color.rgb(0x808080), paint[card].background);
+    try stepTo(&window, 1000);
+    try testing.expectEqual(Color.rgb(0xffffff), paint[card].background);
 }
