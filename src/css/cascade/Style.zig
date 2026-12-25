@@ -296,7 +296,8 @@ pub const Layers = struct {
     outline_width: f32 = 3,
     outline_style: style.BorderStyle = .none,
     outline_color: ?Color = null,
-    outline_offset: f32 = 0,
+    /// Null for `inset`, which draws the outline inside the border box.
+    outline_offset: ?f32 = 0,
     /// The lines the element draws across the text inside it, as
     /// `style.TextDecoration` holds them. A null color is `currentcolor`, kept
     /// so that the lines follow the text's color. The three properties CSS
@@ -1700,7 +1701,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
-        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset },
+        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset orelse -l.outline_width },
         .backgrounds = l.backgrounds,
         .more_shadows_ptr = l.more_shadows.ptr,
         .more_shadows_len = @intCast(l.more_shadows.len),

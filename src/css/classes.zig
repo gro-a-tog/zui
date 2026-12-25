@@ -546,7 +546,8 @@ pub const Longhands = struct {
     outline_width: ?f32 = null,
     outline_style: ?style.BorderStyle = null,
     outline_color: ??Color = null,
-    outline_offset: ?f32 = null,
+    /// Null inside is `inset`.
+    outline_offset: ??f32 = null,
     /// The lists of css-backgrounds-3 §backgrounds that make the layers of
     /// `style.Box.backgrounds`: an image for each layer, and the sizes,
     /// places, tiling and boxes that the layers take in turn.
@@ -2546,8 +2547,8 @@ const Builder = struct {
             return values.isEnd();
         }
         if (eql(u8, property, "outline-offset")) {
-            const token = values.next() orelse return false;
-            setLonghand(entry, .outline_offset, values.signedLengthOf(token) orelse return false, at);
+            const offset: ?f32 = if (values.isKeyword("inset")) null else values.signedLengthOf(values.next() orelse return false) orelse return false;
+            setLonghand(entry, .outline_offset, offset, at);
             return values.isEnd();
         }
         if (eql(u8, property, "mix-blend-mode")) {
@@ -3577,7 +3578,8 @@ const Builder = struct {
         }
         if (l.outline_width != null or l.outline_style != null or l.outline_color != null or l.outline_offset != null) {
             if (l.outline_style) |named| {
-                const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = (l.outline_color orelse null) orelse (style.Outline{}).color, .offset = l.outline_offset orelse 0 };
+                const width = l.outline_width orelse 3;
+                const outline: style.Outline = .{ .width = width, .style = named, .color = (l.outline_color orelse null) orelse (style.Outline{}).color, .offset = (l.outline_offset orelse 0) orelse -width };
                 box.outline = if (named.isNone()) @as(?*const style.Outline, null) else b.keepOne(style.Outline, outline) orelse return;
             } else for ([_]Longhands.Name{ .outline_width, .outline_color, .outline_offset }) |name| switch (name) {
                 // Whether the element draws an outline is the cascade's to

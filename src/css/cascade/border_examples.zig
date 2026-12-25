@@ -125,6 +125,20 @@ test "an outline that names no color takes the element's own (css-ui-4 §outline
     try testing.expectEqual(Color.rgb(0x0000ff), decorOf(&window, .named("blue")).?.effect.outline.?.color);
 }
 
+test "an outline inset by its own width follows the width that wins (css-ui-4 §outline-offset)" {
+    const root = comptime boxes(&.{ "inset", "wide", "child", "back" });
+    var window = try open(&root,
+        \\div, .inset, .wide, .child, .back { outline: 3px solid; outline-offset: inset }
+        \\.wide { outline-width: 8px }
+        \\.child { outline-offset: inherit; outline-width: 5px }
+        \\.back { outline-offset: -1em; font-size: 10px }
+    );
+    defer window.deinit();
+    inline for (.{ "inset", "wide", "child", "back" }, [_]f32{ -3, -8, 0, -10 }) |name, offset| {
+        try testing.expectEqual(offset, decorOf(&window, .named(name)).?.effect.outline.?.offset);
+    }
+}
+
 test "a border that inherits currentcolor takes the element's own color (css-color-4 §resolving-other-colors)" {
     const inner: Element = .{ .box = .{ .id = .named("inner"), .classes = classes(&.{"inner"}) } };
     const other: Element = .{ .box = .{ .id = .named("other"), .classes = classes(&.{"inner"}) } };
