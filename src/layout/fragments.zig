@@ -508,6 +508,9 @@ const State = struct {
     widows: u32 = 2,
     /// The least height that holds one more thing than some column does.
     shortage: f32 = inf,
+    /// While a row is measured, where the flow goes on after the last place to
+    /// break it.
+    run: f32 = 0,
     /// The tallest thing that cannot be cut, and the lowest bottom of what
     /// stands beside the flow.
     tallest: f32 = 0,
@@ -748,6 +751,16 @@ const Walk = struct {
         walk.state.tallest = @max(walk.state.tallest, height + walk.state.over + walk.state.under);
     }
 
+    /// Notes that a break may go between what ends at `bottom` and what starts
+    /// at `top`: a column has to hold whole what is between that place and the
+    /// one before, with the edges of the boxes that end or start there
+    /// (css-break-3 §4.1).
+    fn endRun(walk: *Walk, bottom: f32, top: f32) void {
+        if (walk.state.is_avoiding or !walk.isMeasured(&walk.state)) return;
+        walk.noteWhole(bottom - walk.state.run - walk.state.hang);
+        walk.state.run = top;
+    }
+
     /// The column after `k`, for content whose flow stands at `y`. Walks the
     /// container again where its columns can grow to hold what is left.
     fn next(walk: *Walk, k: u32, y: f32) Error!u32 {
@@ -817,7 +830,10 @@ const Walk = struct {
             plan.* = .{ .skips = plan.skips };
             return walk.restart(walk.state.flow);
         }
-        return walk.next(k, y);
+        walk.endRun(y, y);
+        const column = try walk.next(k, y);
+        walk.state.run = walk.startOf(column);
+        return column;
     }
 
     /// Whether columns that do not fit beside each other in `c` go on in
@@ -971,6 +987,7 @@ const Walk = struct {
         const least = @max(height, least_height);
         try c.columns.append(gpa, .{ .start = start, .height = least, .room = least, .row = @intCast(r) });
         walk.state.shortage = plan.shortage;
+        walk.state.run = start;
         walk.state.tallest = 0;
         walk.state.hang = 0;
         walk.state.lowest = start;
@@ -1296,6 +1313,7 @@ const Walk = struct {
         try cut.apart.append(gpa, apart);
         defer cut.apart.shrinkRetainingCapacity(count);
         var at: End = .{ .bottom = walk.clearOf(apart, k, top), .column = k };
+        if (at.bottom > top + tolerance) walk.endRun(top, at.bottom);
         var pinned = is_pinned;
         if (at.bottom > top + tolerance and at.bottom > walk.endOf(k) - tolerance) {
             at.column = try walk.next(k, walk.endOf(k));
@@ -1441,6 +1459,9 @@ const Walk = struct {
         const shift = inner.bottom - rect.y - padding.top;
         // What goes past a box whose own height has room does not move it.
         const is_held = !is_pinned and !walk.state.is_whole and walk.hasOwnHeight(n) and top + rect.h <= walk.endOf(k) + tolerance;
+        // `State.over` holds the edge that each fragment draws.
+        if (is_clone) walk.state.run += padding.top;
+        if (content == .paragraph) walk.endRunOverLines(n, content, inner.bottom);
         const cursor = try walk.flowOf(n, content, shift, lift, inner.column, is_pinned or is_held);
         const reach = if (is_root) walk.lowestFrom(base) else null;
         if (is_root) walk.cutOf().floats.shrinkRetainingCapacity(base);
@@ -1473,12 +1494,14 @@ const Walk = struct {
         const is_margin = margin > tolerance and @abs(found.natural + found.shift + margin - end.bottom) <= tolerance;
         const stop = if (walk.hasOwnHeight(n) and walk.rowUnderSpan() != row_before) end.bottom + padding.bottom else inf;
         end = walk.pastSpan(if (is_margin) try walk.slideWithMargin(end.bottom - margin, end.bottom, end.column) else try walk.slide(end), row_before);
+        const is_apart = found.natural + found.shift + margin + tolerance < end.bottom;
+        if (is_apart) walk.endRun(found.natural + found.shift + margin, end.bottom);
         walk.state.over, walk.state.under, walk.state.until = outer;
+        if (is_clone) walk.state.run -= padding.top;
         if (found.has_content and walk.state.best != null and !walk.state.is_whole and padding.bottom > tolerance) {
             // No break goes between the content and an edge that touches it
             // (css-break-3 §4.1).
             const over = end.bottom + padding.bottom - walk.endOf(end.column);
-            const is_apart = found.natural + found.shift + margin + tolerance < end.bottom;
             if (over > tolerance and !is_apart and padding.bottom <= walk.container().columns.items[end.column].height) {
                 walk.noteShortage(over);
                 try walk.takeBreak(.last_resort);
@@ -1513,6 +1536,17 @@ const Walk = struct {
         if (walk.displayOf(n) != .table_cell) return 0;
         const first = walk.edgeChild(n, .first) orelse return 0;
         return @max(walk.rects[first].y - walk.topMargin(first) - walk.contentTop(n), 0);
+    }
+
+    /// Notes the place to break over the lines of `n`, whose content box
+    /// starts at `top`, where its alignment moved them down.
+    fn endRunOverLines(walk: *Walk, n: u32, content: Content, top: f32) void {
+        const fall = walk.fallOf(n);
+        if (fall > tolerance) return walk.endRun(top, top + fall);
+        const record = walk.recordOf(n) orelse return;
+        if (record.align_content == .stretch) return;
+        const offset = walk.alignedBy(record, content);
+        if (offset > tolerance) walk.endRun(top - offset, top);
     }
 
     /// How far down the `align-content` of the block container of `record`
@@ -2078,7 +2112,10 @@ const Walk = struct {
                     } else if (top - lead <= walk.startOf(column) + tolerance) {
                         // A break here would leave the column empty.
                         pinned = true;
-                    } else walk.offer(c, 0, appeal);
+                    } else {
+                        walk.offer(c, 0, appeal);
+                        if (appeal == .perfect) walk.endRun(cursor.natural + cursor.shift, top - lead);
+                    }
                 }
             }
             const end = try walk.box(c, top, column, pinned) orelse moved: {
@@ -2183,6 +2220,7 @@ const Walk = struct {
         }
         if (walk.isMonolithic(c)) walk.noteWhole(rect.h + margin[0] + margin[1]);
         const best = walk.state.best;
+        const run = walk.state.run;
         const mark = .{ walk.cutOf().pieces.items.len, floats.items.len };
         var k = cursor.column;
         const slack: f32 = if (rect.h > tolerance) tolerance else -tolerance;
@@ -2196,12 +2234,15 @@ const Walk = struct {
         const under = if (walk.isMonolithic(c) or walk.declaredOf(c).break_inside == .avoid) rect.h + margin[1] else 0;
         const is_past = !walk.state.is_whole and (if (is_pinned or top <= walk.startOf(k) + tolerance) false else (top > walk.endOf(k) - tolerance and rect.h > tolerance) or (under != 0 and top + under > walk.endOf(k) + tolerance));
         if (is_past) walk.noteShortage(top + under - walk.endOf(k));
+        walk.state.run = top;
         const end = (if (is_past) null else try walk.box(c, top, k, is_pinned or (!walk.state.is_whole and top <= walk.startOf(k) + tolerance))) orelse dropped: {
             const end = try walk.afterBreak(c, k, top);
             walk.cutOf().places.items[c].is_dropped = true;
             break :dropped end;
         };
         walk.state.best = best;
+        walk.endRun(end.bottom, run);
+        walk.state.run = run;
         const bottom = end.bottom + margin[1];
         try floats.append(walk.gpaOf(), .{
             .node = c,
@@ -2331,7 +2372,10 @@ const Walk = struct {
                     is_top = true;
                 } else {
                     is_top = top <= walk.startOf(column) + tolerance;
-                    if (!is_top) walk.offer(n, line, appeal);
+                    if (!is_top) {
+                        walk.offer(n, line, appeal);
+                        if (appeal == .perfect) walk.endRunOverBand(b, cursor.shift, top);
+                    }
                 }
             }
             const end = try walk.bandAt(b, range[0], top, column, is_top, is_cut) orelse moved: {
@@ -2344,6 +2388,17 @@ const Walk = struct {
             cursor = .{ .shift = end.bottom - band.bottom, .column = end.column, .natural = band.bottom, .has_content = true };
         }
         return cursor;
+    }
+
+    /// Notes the place to break over band `b`, which starts at `top` under one
+    /// that `shift` moves. A break there cuts off the margins on both sides
+    /// (css-break-3 §5.2).
+    fn endRunOverBand(walk: *Walk, b: usize, shift: f32, top: f32) void {
+        const above = walk.cutOf().bands.items[b - 1];
+        const band = walk.cutOf().bands.items[b];
+        var least: f32 = if (band.count == 0) 0 else inf;
+        for (walk.cutOf().items.items[band.first..][0..band.count]) |item| least = @min(least, walk.marginOver(item.node));
+        walk.endRun((if (above.solid == -inf) above.bottom else above.solid) + shift, top + least);
     }
 
     /// What the header and the footer of table `n` take of each column that it
@@ -2411,13 +2466,25 @@ const Walk = struct {
         var has_placed = false;
         // How much less the band takes with those margins cut off.
         var least: f32 = if (is_cut and band.count != 0) std.math.inf(f32) else 0;
+        // The run that goes on under the band is the longest of its boxes that
+        // reach its bottom.
+        var run: f32 = band.bottom + shift;
         for (band.first..band.first + band.count) |i| {
             walk.state.best = was.best;
+            walk.state.run = was.run;
             const over = if (is_cut) walk.marginOver(cut.items.items[i].node) else 0;
             least = @min(least, over);
             const at = try walk.itemTop(cut.items.items[i].node, shift - over, k);
             const is_pinned = (is_top and at.column == k and at.bottom <= top + tolerance) or at.bottom <= walk.startOf(at.column) + tolerance;
+            const lead = @max(walk.marginOf(cut.items.items[i].node, .top), 0);
+            if (at.bottom - lead > top + tolerance) walk.endRun(top, at.bottom - lead);
             const end = try walk.box(cut.items.items[i].node, at.bottom, at.column, is_pinned);
+            if (end) |own| {
+                const under = @max(walk.marginOf(cut.items.items[i].node, .bottom), 0);
+                if (cut.items.items[i].span == 1 and own.bottom + under >= band.bottom + shift - tolerance) {
+                    run = @min(run, walk.state.run);
+                } else walk.endRun(own.bottom, own.bottom);
+            }
             // Its row goes to the next column whole, where that holds more.
             if (end == null) has_room = has_room or at.column != k or walk.rects[cut.items.items[i].node].y > band.top + tolerance;
             if (end == null and !is_top and !has_room) {
@@ -2436,6 +2503,7 @@ const Walk = struct {
         }
         // A break inside the only box of the band is one that a later break may
         // go back to.
+        walk.state.run = run;
         const inner: ?Candidate = if (band.count == 1 and has_placed) walk.state.best else null;
         walk.state.best = was.best;
         if (!has_placed and !has_room and !is_top and band.count != 0) return null;
@@ -2782,6 +2850,7 @@ const Walk = struct {
             m.plan.items[r] = .{ .skips = m.plan.items[r].skips };
             return walk.restart(walk.state.flow);
         }
+        walk.endRun(y, y);
         const bottom = try walk.closeRow(y, k);
         m.rows.items[r].is_apart = !is_empty and walk.parents[c] == m.node;
         if (m.floor > 0 and m.floor_row == r) {
@@ -2821,6 +2890,7 @@ const Walk = struct {
             column = try walk.next(column, at);
             at = walk.startOf(column);
         }
+        walk.state.run = at;
         var end = try walk.box(c, at, column, is_first and !walk.state.is_whole and at <= walk.startOf(column) + tolerance) orelse try walk.afterBreak(c, column, at);
         inner.tier.pass(walk.cutOf().places.items[c].top - placed);
         const is_ended = !walk.state.is_whole and walk.endsForced(c, m);
@@ -2876,6 +2946,8 @@ const Walk = struct {
             walk.state.under += padding.bottom;
             if (walk.hasOwnHeight(n)) height = walk.cloneHeight(n, top + padding.top, k, height);
         }
+        // The columns inside break as those around need.
+        walk.endRun(top + padding.top, top + padding.top);
         const original = walk.state;
         var outer = original;
         const mark = .{ cut.pieces.items.len, cut.floats.items.len };
@@ -2948,6 +3020,7 @@ const Walk = struct {
         walk.state.over = around.over;
         walk.state.under = around.under;
         walk.state.until = around.until;
+        walk.state.run = end.bottom;
         end.bottom += padding.bottom;
         end = try walk.slide(end);
         walk.put(n, top, end.bottom, k, end.column);
@@ -2968,6 +3041,7 @@ const Walk = struct {
         const end = natural + cursor.shift;
         const margin = if (content == .children and cursor.has_content and !walk.state.is_after_span) walk.bottomMargin(n) else 0;
         const y = @max(if (margin > 0) @max(@min(end + margin, walk.endOf(cursor.column)), end) else end, walk.state.lowest);
+        walk.endRun(end, end);
         const c = walk.container();
         const last = c.rows.items[c.rows.items.len - 1];
         walk.state.tier.is_empty = c.rows.items.len > 1 and cursor.column == last.first and y <= c.columns.items[last.first].start + tolerance and last.y == walk.state.tier.top;
@@ -3225,7 +3299,9 @@ const Walk = struct {
                     pinned = true;
                     continue;
                 }
-                walk.offer(n, i, walk.appealOfLines(i >= first + orphans and all.count - i >= widows));
+                const appeal = walk.appealOfLines(i >= first + orphans and all.count - i >= widows);
+                walk.offer(n, i, appeal);
+                if (appeal == .perfect) walk.endRun(all.of(i - 1, walk.scale)[1] - all.below(i - 1, walk.scale) + by, line[0] + all.above(i, walk.scale) + by);
             }
             if (float < all.floats.len) float = try walk.floatsAbove(n, all, float, line[0], by, column);
             const hang = all.below(i, walk.scale);
@@ -3236,6 +3312,7 @@ const Walk = struct {
             if (line[0] > (if (i == 0) all.top else all.of(i - 1, walk.scale)[1]) + tolerance and !walk.state.is_whole) {
                 // A float left the line no room higher up (CSS 2.2 §9.5).
                 var under = walk.underFloat(line[0], .{ .bottom = line[0] + by, .column = column });
+                walk.endRun((if (i == 0) all.top else all.of(i - 1, walk.scale)[1]) + by, under.bottom);
                 while (under.bottom > walk.endOf(under.column) - tolerance) {
                     walk.noteShortage(under.bottom + height - walk.endOf(under.column));
                     under.column = try walk.next(under.column, under.bottom);
@@ -4821,6 +4898,54 @@ test "nothing between a box that spans the columns and their container contains 
     const wide: Tree = .block(.{ .height = .{ .fixed = 10 } }, &spanning, &.{out});
     const around: Tree = .{ .box = .{ .display = .block, .position = .relative }, .of = &.{wide} };
     try expectCut(&.{ &.{ .{ 0, 0, 100, 10 }, .{ 100, 0, 100, 10 } }, &.{ .{ 100, 10, 100, 0 }, .{ 0, 20, 100, 0 } }, &.{.{ 0, 10, 200, 10 }}, &.{.{ 0, 0, 30, 5 }} }, .block(.{}, &two, &.{ .high(20), around }));
+}
+
+/// Checks how high `count` balanced columns with `of` in them are.
+fn expectBalanced(expected: f32, count: u16, of: Tree) !void {
+    var tape: Tape = .{};
+    defer tape.deinit(testing.allocator);
+    const root: Tree = .block(.{ .width = .{ .fixed = 200 } }, &.{ .columns = .{ .column_count = count } }, &.{of});
+    try root.append(&tape, null);
+    try layOut(&tape);
+    try testing.expectApproxEqAbs(expected, tape.nodes.items(.rect)[0].h, tolerance);
+}
+
+test "balanced columns hold the edges of a box with what touches them, css-break-3 §4.1" {
+    const Of = struct {
+        fn edges(top: f32, bottom: f32, border: bool, of: []const Tree) Tree {
+            const padding: geometry.Edges = .{ .top = top, .bottom = bottom };
+            return .{ .box = .{ .display = .block, .padding = padding, .border = if (border) .{ .widths = padding } else .{} }, .of = of };
+        }
+
+        fn whole(height: f32) Tree {
+            return .{ .box = .{ .display = .block, .scroll = .vertical, .height = .{ .fixed = height } } };
+        }
+
+        fn under(margin: f32, of: []const Tree) Tree {
+            return .{ .box = .{ .display = .block, .margin = .{ .top = .{ .fixed = margin } } }, .of = of };
+        }
+    };
+    try expectBalanced(100, 2, Of.edges(25, 25, false, &.{Of.whole(50)}));
+    try expectBalanced(100, 4, Of.under(50, &.{ Of.whole(50), Of.whole(25) }));
+    try expectBalanced(100, 2, Of.edges(50, 0, true, &.{}));
+    try expectBalanced(100, 2, Of.edges(0, 50, true, &.{}));
+    try expectBalanced(100, 10, Of.edges(40, 40, true, &.{ Of.whole(20), Of.whole(20) }));
+    try expectBalanced(100, 10, Of.edges(20, 20, true, &.{Of.whole(20)}));
+    // A row of a flex container holds what is in it with the edges around.
+    const row: Tree = .{ .box = .{ .display = .flex, .direction = .row, .padding = .{ .top = 25, .bottom = 25 } }, .of = &.{ Of.whole(50), .high(10) } };
+    try expectBalanced(100, 2, row);
+    // A break goes through a height that holds nothing, and between the end of
+    // the content and an edge that does not touch it.
+    try expectBalanced(50, 2, Of.edges(25, 25, false, &.{.high(50)}));
+    const tall: Tree = .{ .box = .{ .display = .block, .height = .{ .fixed = 150 }, .padding = .{ .top = 25, .bottom = 25 } }, .of = &.{Of.whole(50)} };
+    try expectBalanced(75, 2, tall);
+    // Columns in the columns, a float, and the margin over a flex item that a
+    // break cuts off hold nothing together.
+    try expectBalanced(50, 2, .block(.{}, &.{ .columns = .{ .column_count = 1 } }, &.{ Of.whole(50), Of.whole(50) }));
+    const float: Tree = .{ .box = .{ .display = .block, .float = .left, .width = .{ .fixed = 20 } }, .of = &.{ Of.whole(20), Of.whole(20) } };
+    try expectBalanced(50, 2, .{ .box = .{ .display = .block }, .of = &.{ Of.whole(50), float } });
+    const item: Tree = .{ .box = .{ .display = .block, .scroll = .vertical, .height = .{ .fixed = 40 }, .margin = .{ .top = .{ .fixed = 20 } } } };
+    try expectBalanced(50, 2, .{ .box = .{ .display = .flex }, .of = &.{ Of.whole(40), item } });
 }
 
 test "balanced columns grow until what is out of flow ends in one of them" {
