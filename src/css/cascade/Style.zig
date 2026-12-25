@@ -2657,6 +2657,43 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
         .text_direction => s.text_direction = if (value == .inherit) null else value.text_direction,
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => try s.setText(arena, property, value),
+        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => try s.setWrap(arena, property, value),
+        .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => try s.setEmphasis(arena, property, value),
+        .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
+        .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
+        // `display` comes before these in the order the cascade sets a style.
+        inline .overflow_x, .overflow_y => |tag| {
+            const scrolls = value.overflow == .auto or value.overflow == .scroll;
+            @field(s, @tagName(tag)) = if (scrolls and s.display.isTableBox()) .visible else value.overflow;
+        },
+        .transform => try s.setTransform(arena, value),
+        // A side of no style has no width (css-backgrounds-3
+        // §border-width). The widths are set whole before the styles, and
+        // one by one after them.
+        inline .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => |tag| {
+            @field(s, @tagName(tag)) = value.border_style;
+            if (value.border_style.isNone()) @field(s.border_widths, @tagName(tag.side())) = 0;
+        },
+        inline .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => |tag| {
+            const side = comptime @tagName(tag.side());
+            @field(s.border_widths, side) = if (@field(s, "border_" ++ side ++ "_style").isNone()) 0 else value.length;
+        },
+        inline else => |tag| if (comptime tag.whole() != null) {
+            @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;
+        } else if (comptime rareOf(tag) != null) {
+            try s.setGrouped(arena, property, value);
+        } else {
+            @field(s, @tagName(tag)) = value.as(FieldOf(tag));
+        },
+    }
+}
+
+/// Sets `property`, a property of a rare group that has no function of its
+/// own here, to `value`, as `set` does. Out of line, so that `set` writes a
+/// plain field without the room and the registers that a copy of a group takes.
+noinline fn setGrouped(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
+    switch (property) {
         inline .border_collapse, .border_spacing, .caption_side, .empty_cells => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else @field(value, if (tag == .border_spacing) "spacing" else @tagName(tag));
             if (s.table == null and field == null) return;
@@ -2671,17 +2708,6 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => try s.setText(arena, property, value),
-        .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => try s.setWrap(arena, property, value),
-        .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip => try s.setEmphasis(arena, property, value),
-        .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
-        .width, .height, .flex_basis, .padding, .padding_top, .padding_right, .padding_bottom, .padding_left, .aspect_ratio => try s.setLength(arena, property, value),
-        // `display` comes before these in the order the cascade sets a style.
-        inline .overflow_x, .overflow_y => |tag| {
-            const scrolls = value.overflow == .auto or value.overflow == .scroll;
-            @field(s, @tagName(tag)) = if (scrolls and s.display.isTableBox()) .visible else value.overflow;
-        },
-        .transform => try s.setTransform(arena, value),
         inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color, .orphans, .widows => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
@@ -2690,29 +2716,18 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             @field(group, @tagName(tag)) = field;
             try s.setRare(arena, name, group);
         },
-        // A side of no style has no width (css-backgrounds-3
-        // §border-width). The widths are set whole before the styles, and
-        // one by one after them.
-        inline .border_top_style, .border_right_style, .border_bottom_style, .border_left_style => |tag| {
-            @field(s, @tagName(tag)) = value.border_style;
-            if (value.border_style.isNone()) @field(s.border_widths, @tagName(tag.side())) = 0;
-        },
-        inline .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => |tag| {
-            const side = comptime @tagName(tag.side());
-            @field(s.border_widths, side) = if (@field(s, "border_" ++ side ++ "_style").isNone()) 0 else value.length;
-        },
-        inline else => |tag| if (comptime tag.whole() != null) {
-            @field(@field(s, @tagName(tag.whole().?)), @tagName(tag.side())) = value.length;
-        } else if (comptime rareOf(tag)) |name| {
-            const field = value.as(FieldOf(tag));
-            // A group at its defaults that keeps its default here stays
-            // none, as the `background` shorthand leaves the layers.
-            if (!s.hasRare(name) and eqlDeep(field, @field(Group(name){}, @tagName(tag)))) return;
-            var group = s.rare(name).*;
-            @field(group, @tagName(tag)) = field;
-            try s.setRare(arena, name, group);
-        } else {
-            @field(s, @tagName(tag)) = value.as(FieldOf(tag));
+        .transform => unreachable,
+        inline else => |tag| switch (comptime rareOf(tag) orelse .text_spacing) {
+            .text_spacing, .text_wrap, .emphasis => unreachable,
+            inline else => |name| {
+                const field = value.as(FieldOf(tag));
+                // A group at its defaults that keeps its default here stays
+                // none, as the `background` shorthand leaves the layers.
+                if (!s.hasRare(name) and eqlDeep(field, @field(Group(name){}, @tagName(tag)))) return;
+                var group = s.rare(name).*;
+                @field(group, @tagName(tag)) = field;
+                try s.setRare(arena, name, group);
+            },
         },
     }
 }
