@@ -320,6 +320,32 @@ test "the margins of a paragraph's blocks collapse with its own in a context wit
     });
 }
 
+/// Two links around two tall blocks, the first with no text before them.
+fn declareTall(ui: *Ui) void {
+    for ([_][]const u8{ "", "aa" }) |before| {
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        const link = ui.open(.{ .classes = &.{.fromName("link")} });
+        defer ui.close(link);
+        if (before.len != 0) ui.write(before, .{});
+        for ([_][]const u8{ "bb", "dd" }) |inside| {
+            const inner = ui.openParagraph(.{ .classes = &.{.fromName("tall")} }, .{});
+            ui.write(inside, .{});
+            ui.closeParagraph(inner);
+            ui.write("cc", .{});
+        }
+    }
+}
+
+test "an inline box with a block first in it has the line height of its own text after the block (CSS 2.2 10.8.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page(declareTall), .{}, .{ .sheet = ".link { display: inline; color: #1e3a8a } .tall { display: block; line-height: 40px; margin: 10px 0 14px }" });
+    defer window.deinit();
+    try window.frame();
+    const rects = window.core.tapeOf(Core.root).nodes.items(.rect);
+    // The texts after the blocks of the first link, then of the second.
+    for ([_]usize{ 7, 11, 19, 23 }, [_]f32{ 64, 144, 240, 320 }) |n, y| try testing.expectEqual(Rect{ .y = y, .w = 16, .h = 16 }, rects[n]);
+}
+
 /// An empty block that clears a float and one with a height, each before text.
 fn declareCleared(ui: *Ui) void {
     for ([_]f32{ 0, 5 }) |height| {

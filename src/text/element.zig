@@ -1461,19 +1461,27 @@ fn endsAtBreak(tape: *const Tape, anchor: u32) bool {
     return id != .none and !tape.spacings.?.get(id).wrapping.isNone();
 }
 
-/// The run whose font an inline box at element `n` takes its metrics from:
-/// the first text inside it that sets none of the font, the weight, the
-/// size and the line height itself, and so shows what the box hands down.
+/// The run whose font an inline box at element `n` takes its metrics from: a
+/// text that sets none of the font, the weight, the size and the line height
+/// itself, and so shows what the box hands down. A text right inside the box
+/// comes before one inside a box in it, which may set its own.
 pub fn boxRun(tape: *const Tape, n: u32) ?Tape.Text {
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const payloads = nodes.items(.payload);
-    for (n + 1..nodes.items(.end)[n]) |c| {
-        if (kinds[c] != .text) continue;
-        const run = tape.texts.items[payloads[c]];
-        if (!run.own.font and !run.own.weight and !run.own.size and !run.own.line_height) return run;
+    const ends = nodes.items(.end);
+    var c = n + 1;
+    while (c < ends[n]) : (c = ends[c]) {
+        if (kinds[c] == .text and takesFont(tape.texts.items[payloads[c]].own)) return tape.texts.items[payloads[c]];
+    }
+    for (n + 1..ends[n]) |inside| {
+        if (kinds[inside] == .text and takesFont(tape.texts.items[payloads[inside]].own)) return tape.texts.items[payloads[inside]];
     }
     return null;
+}
+
+fn takesFont(own: Tape.Own) bool {
+    return !own.font and !own.weight and !own.size and !own.line_height;
 }
 
 /// Builds the content of paragraph `p` of `tape`: its text, its units and
