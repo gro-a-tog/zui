@@ -243,7 +243,8 @@ custom_runs: []const Sheet.Range = &.{},
 
 /// What one declaration of a custom property says, in the sheet's tokens.
 pub const CustomApplication = struct {
-    /// The token of its name.
+    /// The token of its name in the first of the applications that declare
+    /// it, so that two of one name hold one number.
     name: u32,
     /// The tokens of its value.
     value: Sheet.Range,
@@ -856,6 +857,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     errdefer rules.starting_rules.deinit(gpa);
     rules.container_applications = try builder.containers.toOwnedSlice(gpa);
     errdefer gpa.free(rules.container_applications);
+    try shareNames(gpa, &rules.sheet, builder.customs.items);
     rules.custom_applications = try builder.customs.toOwnedSlice(gpa);
     errdefer gpa.free(rules.custom_applications);
     try listErrors(gpa, &rules.sheet, builder.skipped.items);
@@ -1130,6 +1132,34 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
     });
     return features;
 }
+
+/// Gives each of `customs` the name token of the first that declares the
+/// same property.
+fn shareNames(gpa: Allocator, sheet: *const Sheet, customs: []CustomApplication) Allocator.Error!void {
+    var firsts: std.hash_map.Custom(u32, void, NameContext, std.hash_map.default_max_load_percentage) = .empty;
+    defer firsts.deinit(gpa);
+    for (customs) |*custom| {
+        const entry = try firsts.getOrPutContext(gpa, custom.name, .{ .sheet = sheet });
+        custom.name = entry.key_ptr.*;
+    }
+}
+
+/// Compares the custom property names of two tokens with their escapes
+/// decoded.
+const NameContext = struct {
+    sheet: *const Sheet,
+
+    pub fn eql(ctx: @This(), a: u32, b: u32) bool {
+        return css_values.eqlCustomName(ctx.sheet.tokenText(a), ctx.sheet.tokenText(b));
+    }
+
+    pub fn hash(ctx: @This(), name: u32) u64 {
+        var hasher: std.hash.Wyhash = .init(0);
+        var points: tokenizer.CodePoints = .{ .raw = ctx.sheet.tokenText(name) };
+        while (points.next()) |point| hasher.update(std.mem.asBytes(&point));
+        return hasher.final();
+    }
+};
 
 /// Finds the `media()` and `supports()` tests of `if()` in the contextual
 /// values and the custom properties, deciding each `supports()` test once
@@ -1851,6 +1881,12 @@ pub fn scaledOf(rules: *const Rules, value: u32) query.Units.Scaled {
 pub fn customsOf(rules: *const Rules, entry: u32) []const CustomApplication {
     const run = rules.custom_runs[rules.index.entries[entry].rule];
     return rules.custom_applications[run.start..run.end];
+}
+
+/// Whether entry `entry` is of a rule inside `@scope`, whose ranks `ranksAt`
+/// reads for an element.
+pub fn isScoped(rules: *const Rules, entry: u32) bool {
+    return rules.index.scopes.len != 0 and rules.index.scopeOf(rules.index.entries[entry].rule) != Index.none;
 }
 
 /// The container applications of the rule that entry `entry` belongs to.

@@ -157,6 +157,17 @@ fonts: Fonts = .{},
 /// and the rank of each.
 own_customs: std.ArrayList(Customs.Own) = .empty,
 own_ranks: std.ArrayList(CustomDeclaration) = .empty,
+/// Room for the names of those its rules declare, as `Rules.CustomApplication`
+/// numbers them.
+own_names: std.ArrayList(u32) = .empty,
+/// Whether `own_customs` is of the element being restyled, which one whose
+/// map was found among those kept gathered nothing of.
+has_own_customs: bool = false,
+/// Room for what the element being restyled declares custom properties in:
+/// `custom_entries` entries that apply to it, then a word no entry is and
+/// what `keyDeclaredCustoms` adds.
+custom_key: std.ArrayList(u32) = .empty,
+custom_entries: usize = 0,
 /// Whether the elements being restyled may declare custom properties: the
 /// sheet declares some, or the view's body gave its elements some with
 /// `Ui.setCustom`. Set for each view, so that an element of a view with
@@ -661,6 +672,9 @@ pub const Stats = struct {
     /// Elements restyled alone after a layout gave a query container they
     /// query another size.
     requeried: u64 = 0,
+    /// Elements whose declarations of custom properties were gathered and
+    /// substituted, which those with rules and a parent met before spare.
+    gathered: u64 = 0,
     /// Elements whose moving custom properties a frame followed with no
     /// restyle, by writing only what their live values reach.
     followed: u64 = 0,
@@ -717,6 +731,8 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.fonts.list.deinit(gpa);
     styles.own_customs.deinit(gpa);
     styles.own_ranks.deinit(gpa);
+    styles.own_names.deinit(gpa);
+    styles.custom_key.deinit(gpa);
     styles.sharing.deinit(gpa);
     styles.rare.deinit();
     gpa.free(styles.media_open);
@@ -1138,14 +1154,23 @@ fn followEnvironment(styles: *Styles, core: *const Core) u64 {
         if (was.eql(environment)) return 0;
     }
     styles.environment = environment;
-    if (styles.rules.evaluateTests(environment)) styles.resolver.forgetSubstitutions();
+    if (styles.rules.evaluateTests(environment)) {
+        styles.resolver.forgetSubstitutions();
+        styles.customs.forgetKept();
+    }
     // A test that flipped in a value an app declared changes what every
     // element that reads it computes, which a restyle of every view finds.
     const declared: u64 = if (styles.customs.evaluateTests(environment)) 1 else 0;
-    if (declared != 0) styles.is_reordered = true;
+    if (declared != 0) {
+        styles.is_reordered = true;
+        styles.customs.forgetKept();
+    }
     if (!styles.rules.gates.has_media) return declared;
     const flipped = styles.rules.gates.evaluateMedia(environment, styles.media_open);
-    if (flipped & styles.rules.layer_order.reach != 0 and styles.rules.placeLayers(styles.media_open)) styles.is_reordered = true;
+    if (flipped & styles.rules.layer_order.reach != 0 and styles.rules.placeLayers(styles.media_open)) {
+        styles.is_reordered = true;
+        styles.customs.forgetKept();
+    }
     // No element has the rules of its first line among its own.
     if (flipped & styles.rules.typographic_reach != 0) styles.is_reordered = true;
     if (styles.motions.gated.len != 0 and flipped != 0 and styles.motions.followMedia(core.gpa, &styles.rules, styles.media_open)) styles.is_reordered = true;
@@ -3012,7 +3037,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
-    if (is_noting and generated == null) try styles.recordLive(core, element, applicable, &subject);
+    if (is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
     try inherit.mark(core, row, change);
 }
 
@@ -3033,12 +3058,13 @@ fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) bool {
 /// and found the entries `applicable` apply to it, when
 /// `LiveReaders.record` finds that what reads its live values lands where
 /// a frame can write it alone.
-fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, applicable: []const u32, subject: *const Rules.Subject) Allocator.Error!void {
+fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, outer: Customs.Map, applicable: []const u32, subject: *const Rules.Subject) Allocator.Error!void {
     // The motions the restyle gave the element, which `Motions` keeps.
     const moves = try styles.motions.resolve(core.gpa, &styles.rules, applicable, subject);
     const views = core.views.slice();
     const view = &styles.views.items[element.view];
     const tape = &views.items(.tape)[element.view];
+    if (styles.steps_customs and !styles.has_own_customs) _ = try styles.gatherCustoms(core, element, outer);
     const source = styles.customs.sourceOf(styles.rules.sheet.source);
     const has_own_var = !styles.steps_customs or for (styles.own_customs.items) |own| {
         if (own.value) |tokens| if (css_values.hasVar(tokens, source)) break true;
@@ -3807,35 +3833,104 @@ fn handedCustoms(styles: *const Styles, core: *const Core, row: u32) Customs.Map
 /// The custom properties of `element`, whose parent has `outer` and whose
 /// open entries are `entries`: the declaration of the largest rank for
 /// each name among the entries that apply in the element's states, over
-/// its parent's (css-variables-1 §defining-variables). `initial` gives
-/// the guaranteed-invalid value, `inherit`, `unset` and `revert` leave the
-/// parent's, and `revert-layer` and `revert-rule` roll back to the
-/// declarations below their own layer or rule.
+/// its parent's (css-variables-1 §defining-variables), and in motion what
+/// `followCustomMotions` shows in the place of those.
 fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
-    const rules = &styles.rules;
     if (!styles.steps_customs) return outer;
+    const target = try styles.computeCustoms(core, element, entries, outer);
+    if (!styles.moves_customs) return target;
+    return styles.followCustomMotions(core, element, entries, outer, target);
+}
+
+/// The custom properties that the declarations of `element` make over its
+/// parent's `outer`. An element whose declarations and whose parent's map
+/// were met before takes the map they made, and leaves `own_customs` as it
+/// was.
+fn computeCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
+    const gpa = core.gpa;
+    const rules = &styles.rules;
+    const now = styles.matched.input.of(element);
+    // What the map depends on beside the declarations keeps it from being
+    // found.
+    var is_findable = !styles.customs.isLive(outer);
+    const key = &styles.custom_key;
+    key.clearRetainingCapacity();
+    for (entries) |entry| {
+        if (rules.customsOf(entry).len == 0 or !rules.index.entries[entry].requires.subsetOf(now)) continue;
+        if (rules.isScoped(entry)) is_findable = false;
+        try key.append(gpa, entry);
+    }
+    styles.custom_entries = key.items.len;
+    if (core.views.items(.tape)[element.view].customsOf(element.node).len != 0) {
+        if (!try styles.keyDeclaredCustoms(core, element)) is_findable = false;
+    }
+    if (key.items.len == 0) {
+        styles.own_customs.clearRetainingCapacity();
+        styles.own_ranks.clearRetainingCapacity();
+        styles.has_own_customs = true;
+        return styles.customs.step(gpa, rules.sheet.source, outer, &.{});
+    }
+    if (is_findable) {
+        if (styles.customs.find(outer, key.items)) |map| {
+            styles.has_own_customs = false;
+            return map;
+        }
+    }
+    const reads_attributes = try styles.gatherCustoms(core, element, outer);
+    const map = try styles.customs.step(gpa, rules.sheet.source, outer, styles.own_customs.items);
+    if (is_findable and !reads_attributes) try styles.customs.keep(gpa, outer, key.items, map);
+    return map;
+}
+
+/// Appends to `custom_key` the custom properties that `element` declared
+/// with `Ui.setCustom`, each name and value by where the customs keep it.
+/// Returns whether that names all that `offerDeclaredCustoms` reads.
+noinline fn keyDeclaredCustoms(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!bool {
+    const gpa = core.gpa;
+    const held = core.views.items(.tape)[element.view].customs.?;
+    const declared = held.ofNode(element.node);
+    const source = styles.rules.sheet.source;
+    try styles.custom_key.append(gpa, std.math.maxInt(u32));
+    if (declared.len > max_declared_customs) return false;
+    styles.customs.environment = core.environment();
+    for (declared) |entry| {
+        const value = try styles.customs.declare(gpa, source, held.valueOf(entry)) orelse continue;
+        const name = try styles.customs.declare(gpa, source, held.nameOf(entry)) orelse return false;
+        try styles.custom_key.appendSlice(gpa, &.{ name.start, value.start, value.end });
+    }
+    return true;
+}
+
+/// Gathers in `own_customs` what `element` declares of each custom property,
+/// in the rules of `custom_key` and with `Ui.setCustom`. `initial` gives
+/// the guaranteed-invalid value, `inherit`, `unset` and `revert` leave the
+/// parent's of `outer`, and `revert-layer` and `revert-rule` roll back to
+/// the declarations below their own layer or rule. Returns whether a value
+/// took an attribute of the element.
+fn gatherCustoms(styles: *Styles, core: *const Core, element: tree.Element, outer: Customs.Map) Allocator.Error!bool {
+    const rules = &styles.rules;
     const gpa = core.gpa;
     const sheet = &rules.sheet;
     const now = styles.matched.input.of(element);
+    const entries = styles.custom_key.items[0..styles.custom_entries];
+    styles.stats.gathered += 1;
+    styles.has_own_customs = true;
     styles.own_customs.clearRetainingCapacity();
     styles.own_ranks.clearRetainingCapacity();
+    styles.own_names.clearRetainingCapacity();
     for (entries) |entry| {
-        if (!rules.index.entries[entry].requires.subsetOf(now)) continue;
         const ranks = rules.ranksAt(entry, &.{ .core = core, .element = element });
         for (rules.customsOf(entry)) |custom| {
             var rank = if (custom.is_important) ranks.important else ranks.normal;
             rank.order = custom.order;
-            const name = sheet.tokenText(custom.name);
             const declaration: CustomDeclaration = .{ .value = sheet.tokens[custom.value.start..custom.value.end], .rank = rank, .rule = rules.index.entries[entry].rule };
-            const at = for (styles.own_customs.items, 0..) |own, i| {
-                if (css_values.eqlCustomName(own.name, name)) break i;
-            } else null;
-            if (at) |i| {
+            if (std.mem.findScalar(u32, styles.own_names.items, custom.name)) |i| {
                 if (rank.isBelow(styles.own_ranks.items[i].rank)) continue;
                 styles.own_customs.items[i].value = declaration.value;
                 styles.own_ranks.items[i] = declaration;
             } else {
-                try styles.own_customs.append(gpa, .{ .name = name, .value = declaration.value });
+                try styles.own_names.append(gpa, custom.name);
+                try styles.own_customs.append(gpa, .{ .name = sheet.tokenText(custom.name), .value = declaration.value });
                 try styles.own_ranks.append(gpa, declaration);
             }
         }
@@ -3886,26 +3981,27 @@ fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entrie
             _ = styles.own_ranks.swapRemove(i);
         }
     }
-    if (rules.features.contains(.attributes)) try styles.readAttributes(core, element);
-    const target = try styles.customs.step(gpa, sheet.source, outer, styles.own_customs.items);
-    if (!styles.moves_customs) return target;
-    return styles.followCustomMotions(core, element, entries, outer, target);
+    if (!rules.features.contains(.attributes)) return false;
+    return styles.readAttributes(core, element);
 }
 
 /// Puts what the attributes of `element` give each `attr()` in the place of
 /// it in the custom properties the element declares (css-values-5
-/// §attr-notation).
-noinline fn readAttributes(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!void {
+/// §attr-notation). Returns whether one holds an `attr()`.
+noinline fn readAttributes(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!bool {
     const sheet = &styles.rules.sheet;
     const declared = tree.declaredBy(core, tree.originating(core, element));
+    var has_attribute = false;
     for (styles.own_customs.items) |*own| {
         const value = own.value orelse continue;
         if (!attributes.holdsAttr(value, styles.customs.sourceOf(sheet.source))) continue;
+        has_attribute = true;
         const before = styles.customs.tokens.items;
         const run = try attributes.substitute(core.gpa, styles.rare.allocator(), &styles.customs, sheet, declared, value);
         rebase(styles.own_customs.items, before, styles.customs.tokens.items);
         own.value = if (run) |found| styles.customs.tokensOf(found) else null;
     }
+    return has_attribute;
 }
 
 /// The custom properties `element` shows, whose declarations make
@@ -3929,9 +4025,11 @@ fn followCustomMotions(styles: *Styles, core: *const Core, element: tree.Element
     const shown = try motions.follow(gpa, &styles.customs, sheet_source, place, built.customs, built.custom_animations, outer, target, core.scene.animations.now);
     var map = target;
     if (shown.len != 0) {
-        // Keeping the values shown may have moved the tokens of the values
-        // the body declared.
-        rebase(styles.own_customs.items, tokens_before, styles.customs.tokens.items);
+        if (styles.has_own_customs) {
+            // Keeping the values shown may have moved the tokens of the
+            // values the body declared.
+            rebase(styles.own_customs.items, tokens_before, styles.customs.tokens.items);
+        } else _ = try styles.gatherCustoms(core, element, outer);
         for (shown) |one| {
             const value = if (one.run) |run| styles.customs.tokensOf(run) else null;
             const at = for (styles.own_customs.items, 0..) |own, i| {

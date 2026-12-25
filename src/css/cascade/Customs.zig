@@ -23,6 +23,10 @@ maps: std.ArrayList(Entry) = .empty,
 by_hash: std.hash_map.Auto(u64, Map) = .empty,
 /// Where the maps keep their names, properties and tokens.
 data: std.heap.ArenaAllocator.State = .init,
+/// The map kept for each list of declarations that an element in each map
+/// had, whose words `kept_words` holds.
+kept: std.hash_map.Custom(Kept, Map, KeptContext, std.hash_map.default_max_load_percentage) = .empty,
+kept_words: std.ArrayList(u32) = .empty,
 /// Room for `step` and `substitute`: the properties a substitution reads,
 /// one memo for each, the tokens it writes, the properties a step finds,
 /// and the values it computes for registered properties.
@@ -178,7 +182,43 @@ const Entry = struct {
     /// Whether it holds a registered property that does not inherit, which
     /// an element inside one that has it does not take.
     resets: bool,
+    /// Whether it holds a live value, whose bytes change.
+    is_live: bool,
 };
+
+/// An element's parent's map and what it declares custom properties in, a
+/// run of `kept_words`.
+const Kept = struct { outer: Map, words: Sheet.Range };
+
+const KeptContext = struct {
+    words: *const std.ArrayList(u32),
+
+    pub fn eql(_: @This(), a: Kept, b: Kept) bool {
+        return a.outer == b.outer and a.words.start == b.words.start;
+    }
+
+    pub fn hash(ctx: @This(), key: Kept) u64 {
+        return hashWords(key.outer, ctx.words.items[key.words.start..key.words.end]);
+    }
+};
+
+const KeptAdapter = struct {
+    words: *const std.ArrayList(u32),
+
+    pub const Key = struct { outer: Map, words: []const u32 };
+
+    pub fn eql(ctx: @This(), a: Key, b: Kept) bool {
+        return a.outer == b.outer and std.mem.eql(u32, a.words, ctx.words.items[b.words.start..b.words.end]);
+    }
+
+    pub fn hash(_: @This(), key: Key) u64 {
+        return hashWords(key.outer, key.words);
+    }
+};
+
+fn hashWords(outer: Map, words: []const u32) u64 {
+    return std.hash.Wyhash.hash(@backingInt(outer), std.mem.sliceAsBytes(words));
+}
 
 /// A computed value of a registered property that `step` found, by its
 /// place in `found`: a run of `tokens`, or null to take it out.
@@ -193,6 +233,8 @@ pub fn deinit(customs: *Customs, gpa: Allocator) void {
     customs.maps.deinit(gpa);
     customs.by_hash.deinit(gpa);
     customs.data.promote(gpa).deinit();
+    customs.kept.deinit(gpa);
+    customs.kept_words.deinit(gpa);
     customs.scratch.deinit(gpa);
     customs.memo.deinit(gpa);
     gpa.free(customs.buffer);
@@ -239,6 +281,7 @@ pub fn forget(customs: *Customs, gpa: Allocator, sheet: *const Sheet) Allocator.
 fn forgetMaps(customs: *Customs, gpa: Allocator) void {
     customs.maps.clearRetainingCapacity();
     customs.by_hash.clearRetainingCapacity();
+    customs.forgetKept();
     var arena = customs.data.promote(gpa);
     _ = arena.reset(.retain_capacity);
     customs.data = arena.state;
@@ -256,7 +299,30 @@ fn forgetMaps(customs: *Customs, gpa: Allocator) void {
 /// Whether the customs hold more maps or values than `limit` allows, after
 /// which the cascade calls `forget` and computes every map again.
 pub fn isFull(customs: *const Customs) bool {
-    return customs.maps.items.len > customs.limit or customs.text.items.len - customs.sheet_len > 16 * customs.limit;
+    return customs.maps.items.len > customs.limit or customs.kept_words.items.len > 16 * customs.limit or
+        customs.text.items.len - customs.sheet_len > 16 * customs.limit;
+}
+
+/// The map that `keep` was given for an element whose parent has `outer` and
+/// whose declarations of custom properties `words` name, or null.
+pub fn find(customs: *const Customs, outer: Map, words: []const u32) ?Map {
+    return customs.kept.getAdapted(KeptAdapter.Key{ .outer = outer, .words = words }, KeptAdapter{ .words = &customs.kept_words });
+}
+
+/// Keeps `map` for `find`, which must have found none.
+pub fn keep(customs: *Customs, gpa: Allocator, outer: Map, words: []const u32, map: Map) Allocator.Error!void {
+    const start: u32 = @intCast(customs.kept_words.items.len);
+    try customs.kept_words.appendSlice(gpa, words);
+    errdefer customs.kept_words.shrinkRetainingCapacity(start);
+    const key: Kept = .{ .outer = outer, .words = .{ .start = start, .end = @intCast(customs.kept_words.items.len) } };
+    try customs.kept.putNoClobberContext(gpa, key, map, .{ .words = &customs.kept_words });
+}
+
+/// Forgets what `keep` was given, once the ranks of the rules or a
+/// `media()` test changed what their declarations make.
+pub fn forgetKept(customs: *Customs) void {
+    customs.kept.clearRetainingCapacity();
+    customs.kept_words.clearRetainingCapacity();
 }
 
 /// Takes the registrations of `sheet`'s `@property` rules, over any taken
@@ -704,6 +770,13 @@ fn resets(customs: *const Customs, map: Map) bool {
     return customs.maps.items[@backingInt(map) - 1].resets;
 }
 
+/// Whether `map` holds a live value, whose bytes change while the map
+/// stays the same.
+pub fn isLive(customs: *const Customs, map: Map) bool {
+    if (map == .empty) return false;
+    return customs.maps.items[@backingInt(map) - 1].is_live;
+}
+
 /// The map of an element whose parent has `parent` and whose own
 /// declarations of custom properties, one for each name, are `own`.
 /// `sheet_source` is the sheet's text, which `sourceOf` reads the tokens
@@ -997,12 +1070,14 @@ fn intern(customs: *Customs, gpa: Allocator, source: []const u8, properties: []c
     const data = arena.allocator();
     const copy = try data.alloc(values.Custom, properties.len);
     var has_reset = false;
+    var is_live = false;
     for (properties, copy) |property, *slot| {
+        for (property.value.?) |token| is_live = is_live or customs.regionAt(token.loc.start) != null;
         slot.* = .{ .name = try data.dupe(u8, property.name), .value = try data.dupe(Token, property.value.?) };
         if (customs.registrationOf(property.name)) |registration| has_reset = has_reset or !registration.inherits;
     }
     const map: Map = @fromBackingInt(@as(u32, @intCast(customs.maps.items.len + 1)));
-    customs.maps.appendAssumeCapacity(.{ .properties = copy, .hash = hash, .next = customs.by_hash.get(hash), .resets = has_reset });
+    customs.maps.appendAssumeCapacity(.{ .properties = copy, .hash = hash, .next = customs.by_hash.get(hash), .resets = has_reset, .is_live = is_live });
     customs.by_hash.putAssumeCapacity(hash, map);
     return map;
 }
@@ -1338,6 +1413,7 @@ test "a live value of each syntax reads back as the value written, in tokens tha
 test {
     _ = registered;
     _ = @import("custom_examples.zig");
+    _ = @import("kept_customs_examples.zig");
     _ = @import("holes_examples.zig");
     _ = @import("live_examples.zig");
 }
