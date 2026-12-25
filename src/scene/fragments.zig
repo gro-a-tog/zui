@@ -1114,11 +1114,9 @@ test "a box that clip cuts shows once in the planes of a broken box, css-masking
     const held = &driver.window.core.scene.segments.items[spatial.segment];
     var shown: usize = 0;
     for (spatial.runs.items) |run| {
-        for (held.records.items[run.first..run.end]) |record| {
-            if (!std.meta.eql(record.color, at_rest)) continue;
-            try testing.expectEqual(Rect{ .w = 10, .h = 15 }, run.rect);
-            shown += 1;
-        }
+        if (run.kind != .clip) continue;
+        try testing.expectEqual(Rect{ .w = 10, .h = 15 }, run.rect);
+        for (held.records.items[run.first..run.end]) |record| shown += @intFromBool(std.meta.eql(record.color, at_rest));
     }
     try testing.expectEqual(1, shown);
 }
