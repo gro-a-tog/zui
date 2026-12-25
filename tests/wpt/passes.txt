@@ -817,6 +817,7 @@ css/CSS2/floats-clear/floats-136.xht
 css/CSS2/floats-clear/floats-138.xht
 css/CSS2/floats-clear/floats-139.xht
 css/CSS2/floats-clear/floats-142.xht
+css/CSS2/floats-clear/floats-143.xht
 css/CSS2/floats-clear/floats-144.xht
 css/CSS2/floats-clear/floats-146.xht
 css/CSS2/floats-clear/floats-147.xht
@@ -4288,6 +4289,7 @@ css/CSS2/values/numbers-units-019.xht
 css/CSS2/values/numbers-units-021.xht
 css/CSS2/values/units-001.xht
 css/CSS2/values/units-004.xht
+css/CSS2/values/units-005.xht
 css/CSS2/values/units-006.xht
 css/CSS2/values/units-008.xht
 css/CSS2/values/units-009.xht
@@ -8613,6 +8615,7 @@ css/css-grid/subgrid/line-names-007.html
 css/css-grid/subgrid/line-names-008.html
 css/css-grid/subgrid/line-names-009.html
 css/css-grid/subgrid/line-names-010.html
+css/css-grid/subgrid/line-names-011.html
 css/css-grid/subgrid/line-names-012.html
 css/css-grid/subgrid/line-names-013.html
 css/css-grid/subgrid/line-names-014.html
@@ -8624,6 +8627,8 @@ css/css-grid/subgrid/orthogonal-writing-mode-006.html
 css/css-grid/subgrid/overflow-hidden-does-not-prohibit-subgrid.html
 css/css-grid/subgrid/percentage-track-sizing.html
 css/css-grid/subgrid/placement-implicit-001.html
+css/css-grid/subgrid/repeat-auto-fill-002.html
+css/css-grid/subgrid/repeat-auto-fill-005.html
 css/css-grid/subgrid/repeat-auto-fill-007.html
 css/css-grid/subgrid/row-subgrid-intrinsic-size-transfer-001.html
 css/css-grid/subgrid/row-subgrid-intrinsic-size-transfer-002.html
@@ -9960,6 +9965,7 @@ css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
 css/css-properties-values-api/registered-property-computation-color-004.html
+css/css-properties-values-api/registered-property-computation-color-006.html
 css/css-pseudo/before-as-flex-container.html
 css/css-pseudo/first-letter-002.html
 css/css-pseudo/first-letter-003.html
@@ -10380,6 +10386,7 @@ css/css-sizing/calc-margins-block.html
 css/css-sizing/calc-margins-flex.html
 css/css-sizing/calc-margins-percent-flex.html
 css/css-sizing/calc-margins-table-caption.html
+css/css-sizing/clone-intrinsic-size.html
 css/css-sizing/clone-nowrap-intrinsic-size-bidi.html
 css/css-sizing/clone-nowrap-intrinsic-size.html
 css/css-sizing/contain-intrinsic-size/contain-intrinsic-size-001.html
@@ -10472,7 +10479,9 @@ css/css-sizing/margin-collapse-with-indefinite-block-size-004.html
 css/css-sizing/margin-collapse-with-indefinite-block-size-005.html
 css/css-sizing/min-content-le-max-content.tentative.html
 css/css-sizing/min-content-min-width-000.html
+css/css-sizing/percentage-width-subpixels.tentative.html
 css/css-sizing/shrink-to-fit-sizing-max-width-min-content.html
+css/css-sizing/slice-intrinsic-size.html
 css/css-sizing/slice-nowrap-intrinsic-size-bidi.html
 css/css-sizing/slice-nowrap-intrinsic-size.html
 css/css-sizing/stretch/abspos-1.html
