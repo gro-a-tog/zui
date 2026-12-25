@@ -433,8 +433,25 @@ const Loader = struct {
         };
         const served = try loader.servedAs(path);
         if (!isCssType(served.type)) return;
-        const found = encoding.sniff(bytes, served.charset, environment orelse .utf_8);
-        try loader.appendSheet(std.Io.Dir.path.dirnamePosix(path) orelse "", try encoding.decode(loader.arena, bytes, found), depth);
+        const found = encoding.sniff(bytes, served.charset, environment orelse loader.document.encoding);
+        const text = try encoding.decode(loader.arena, bytes, found, try loader.indexesOf(found));
+        try loader.appendSheet(std.Io.Dir.path.dirnamePosix(path) orelse "", text, depth);
+    }
+
+    /// The indexes of `found`, as the tests of the encodings hold them, each
+    /// empty where the root has none.
+    fn indexesOf(loader: *Loader, found: encoding.Encoding) InitError!encoding.Indexes {
+        var indexes: encoding.Indexes = .{};
+        for (found.indexPaths(), [_]*[]const u21{ &indexes.first, &indexes.second }) |maybe_path, index| {
+            const path = maybe_path orelse continue;
+            const source = loader.root.readFileAlloc(loader.io, path, loader.arena, .limited(1 << 20)) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.Canceled => return error.Canceled,
+                else => continue,
+            };
+            index.* = try encoding.Indexes.parse(loader.arena, source);
+        }
+        return indexes;
     }
 
     /// Appends the sheet in `url` when it is a `data:` url of one

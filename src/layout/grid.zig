@@ -68,12 +68,17 @@ pub const Length = union(enum) {
     pub const Mixed = struct {
         percent: f32,
         px: f32,
-        /// What gives a size in place of the fraction, or null.
+        /// What gives a size or a margin in place of the fraction, or null.
         calculation: ?*const style.Calculation = null,
+
+        /// The fraction beside a calculation whose length may be negative,
+        /// as a margin's may. That of a size holds 0.
+        pub const of_either_sign: f32 = 1;
 
         fn resolve(mixed: Mixed, basis: f32) f32 {
             const calculation = mixed.calculation orelse return mixed.percent * basis + mixed.px;
-            return @max(calculation.resolve(basis, 0), 0) + mixed.px;
+            const length = calculation.resolve(basis, 0);
+            return (if (mixed.percent == of_either_sign) length else @max(length, 0)) + mixed.px;
         }
     };
 

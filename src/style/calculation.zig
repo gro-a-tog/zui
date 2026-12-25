@@ -3,6 +3,7 @@
 //! std/zig/Ast.zig, whose nodes stand in one list and name each other.
 
 const std = @import("std");
+const geometry = @import("../geometry.zig");
 const values = @import("../css/values.zig");
 
 /// A length that only layout knows. It stands where a percentage stands,
@@ -23,6 +24,14 @@ pub const Calculation = union(enum) {
     /// and this, since a length that adds nothing has no `Lengths`.
     pub const placeholder: f32 = 1;
 
+    /// What a side of a margin or an inset adds while its containing block is
+    /// not known, where a percentage counts for nothing (css-sizing-3
+    /// §5.2.1). Never 0, for the reason of `placeholder`.
+    pub fn unresolved(calculation: *const Calculation) f32 {
+        const length = calculation.resolve(0, 0);
+        return if (length == 0) std.math.floatMin(f32) else length;
+    }
+
     /// Its length in pixels where a percentage is of `basis` and the margins,
     /// with the padding where the size leaves that out, take `around`.
     pub fn resolve(calculation: *const Calculation, basis: f32, around: f32) f32 {
@@ -41,8 +50,32 @@ pub const Calculation = union(enum) {
     }
 };
 
-/// The calculations of an element's sizes, by the name of the field in
-/// `style.Lengths` that each stands in for.
+/// The calculations of the sides of a margin, an inset or a padding.
+pub const Sides = struct {
+    top: ?*const Calculation = null,
+    right: ?*const Calculation = null,
+    bottom: ?*const Calculation = null,
+    left: ?*const Calculation = null,
+
+    /// Whether a side has a calculation.
+    pub fn isAny(sides: *const Sides) bool {
+        return sides.top != null or sides.right != null or sides.bottom != null or sides.left != null;
+    }
+
+    /// `edges` with each side that has a calculation at what it comes to,
+    /// where a percentage of `top` and `bottom` is of `basis.h` and one of
+    /// `left` and `right` of `basis.w`. Out of line, as few sides have one.
+    pub noinline fn resolve(sides: *const Sides, edges: geometry.Edges, basis: geometry.Size) geometry.Edges {
+        var result = edges;
+        inline for (@typeInfo(Sides).@"struct".field_names, .{ "h", "w", "h", "w" }) |side, along| {
+            if (@field(sides, side)) |calculation| @field(result, side) = calculation.resolve(@field(basis, along), 0);
+        }
+        return result;
+    }
+};
+
+/// The calculations of an element's lengths. That of a size has the name of
+/// the field in `style.Lengths` that it stands in for.
 pub const Calculations = struct {
     width: ?*const Calculation = null,
     height: ?*const Calculation = null,
@@ -51,20 +84,24 @@ pub const Calculations = struct {
     min_height: ?*const Calculation = null,
     max_height: ?*const Calculation = null,
     basis: ?*const Calculation = null,
+    margin: Sides = .{},
+    inset: Sides = .{},
+    padding: Sides = .{},
 
-    pub const Name = std.meta.FieldEnum(Calculations);
+    /// The sizes that may have one.
+    pub const Name = enum { width, height, min_width, max_width, min_height, max_height, basis };
 
-    /// Whether a size has a calculation.
+    /// Whether a size or a side has a calculation.
     pub fn isAny(calculations: *const Calculations) bool {
-        inline for (@typeInfo(Calculations).@"struct".field_names) |name| {
+        inline for (@typeInfo(Name).@"enum".field_names) |name| {
             if (@field(calculations, name) != null) return true;
         }
-        return false;
+        return calculations.margin.isAny() or calculations.inset.isAny() or calculations.padding.isAny();
     }
 
     /// Whether one of them is over a size of content.
     pub fn areOverContent(calculations: *const Calculations) bool {
-        inline for (@typeInfo(Calculations).@"struct".field_names) |name| {
+        inline for (@typeInfo(Name).@"enum".field_names) |name| {
             if (@field(calculations, name)) |calculation| if (calculation.* == .of_content) return true;
         }
         return false;
