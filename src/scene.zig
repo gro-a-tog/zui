@@ -1035,8 +1035,8 @@ pub const Extras = bitpack struct(u8) {
     /// A paint wrote a run of a clip whose element rounds its corners. It
     /// stays set once a paint did, as `Scene.has_scroller` does.
     curves: bool = false,
-    /// The scene has effect groups and planes both, so that a plane may hold
-    /// a group, which `PlaneGroups.spread` looks for. It stays set too.
+    /// A paint put an effect group into a plane, or a view, which may hold
+    /// one. `PlaneGroups.spread` looks for groups there. It stays set too.
     plane_groups: bool = false,
     reserved: u5 = 0,
 };
@@ -5105,7 +5105,6 @@ fn indexOf(scene: *const Scene, segment: *Segment) u32 {
 /// Makes room for the effect groups of segment `index`.
 pub noinline fn growEffects(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!void {
     try scene.effects.appendNTimes(gpa, .{}, index + 1 - scene.effects.items.len);
-    if (scene.spatial.items.len != 0) scene.extras.plane_groups = true;
 }
 
 /// Opens the effect group of `decor`, an element of `tape` painted into
@@ -6859,7 +6858,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
             inline else => |curves| composeSegment(has_damage, .{ .bars = bars, .curves = curves }, scene, root, .{}, whole, 1, is_damaged, if (curves) Curve.none else {}),
         },
     }
-    if (scene.extras.plane_groups) try PlaneGroups.spread(scene, gpa, 0, .compose);
+    if (scene.extras.plane_groups and scene.effects.items.len != 0) try PlaneGroups.spread(scene, gpa, 0, .compose);
 }
 
 /// Draws the runs of `scene.top_layer` after what `compose` drew, in order:
@@ -6907,7 +6906,7 @@ pub fn composeTop(scene: *Scene, gpa: Allocator, comptime has_damage: bool) Allo
             },
         }
     }
-    if (extras.plane_groups) try PlaneGroups.spread(scene, gpa, first_item, .top);
+    if (extras.plane_groups and scene.effects.items.len != 0) try PlaneGroups.spread(scene, gpa, first_item, .top);
 }
 
 /// The top run that run `run` of segment `index` is, or null when it is
@@ -7774,7 +7773,6 @@ noinline fn paintSpatial(
         // `drawn` keeps one for each segment, as the window keeps it.
         if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
     }
-    if (scene.effects.items.len != 0) scene.extras.plane_groups = true;
     const spatial = &scene.spatial.items[index];
     spatial.gpa = gpa;
     const declared = tape.declaredTransforms();
@@ -7803,6 +7801,8 @@ noinline fn paintSpatial(
         scene.spatial.items[index].flat_bounds = scene.segments.items[index].bounds;
     }
     try animation.takeIn(scene, gpa, tape, index);
+    const held = scene.spatial.items[index].segment;
+    if (scene.segments.items[held].children.items.len != 0 or PlaneGroups.hasGroups(scene, held)) scene.extras.plane_groups = true;
     try sortContexts(scene, index);
     if (scene.has_damage) damageContexts(scene, index);
 }

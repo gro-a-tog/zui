@@ -167,9 +167,7 @@ fn recordsLen(self: *const PlaneGroups, scene: *const Scene) u32 {
 /// Writes the marks and the parts of context `context` of the view whose
 /// segment is `segment`, and returns whether it holds a group.
 fn addContext(self: *PlaneGroups, scene: *Scene, gpa: Allocator, segment: u32, context: u32) Allocator.Error!bool {
-    const held = scene.spatial.items[segment].segment;
-    // A group in a view that a plane mounts is found only on the way.
-    if (!hasGroups(scene, held) and scene.segments.items[held].children.items.len == 0) return false;
+    if (!reachesGroup(scene, scene.spatial.items[segment].segment)) return false;
     if (self.segment == none) try self.addSegment(scene, gpa);
     var arena = self.arena.promote(gpa);
     defer self.arena = arena.state;
@@ -200,8 +198,18 @@ fn addSegment(self: *PlaneGroups, scene: *Scene, gpa: Allocator) Allocator.Error
     self.segment = segment;
 }
 
-fn hasGroups(scene: *const Scene, segment: u32) bool {
+/// Whether the records of segment `segment` hold effect groups.
+pub fn hasGroups(scene: *const Scene, segment: u32) bool {
     return segment < scene.effects.items.len and scene.effects.items[segment].groups.items.len != 0;
+}
+
+/// Whether segment `segment` holds a group, or a view mounted in it does.
+fn reachesGroup(scene: *const Scene, segment: u32) bool {
+    if (hasGroups(scene, segment)) return true;
+    for (scene.segments.items[segment].children.items) |child| {
+        if (reachesGroup(scene, child.segment)) return true;
+    }
+    return false;
 }
 
 /// The records of a plane item, cut at each mark among them.
