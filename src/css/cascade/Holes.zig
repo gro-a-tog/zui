@@ -542,6 +542,13 @@ fn predicts(compiled: *const Holes, first: []const Leaf, values: []const registe
     return true;
 }
 
+/// The leaf that the move at `cursor` moves, or a number past every leaf.
+fn leafFrom(compiled: *const Holes, cursor: usize) u32 {
+    return if (cursor < compiled.moves.len) compiled.moves[cursor].leaf else no_leaf;
+}
+
+const no_leaf = std.math.maxInt(u32);
+
 /// The leaf at `l`, read first as `was`, with the holes at `values`, and
 /// the moves from `cursor.*` on, which it moves past those of the leaf.
 fn leafAt(compiled: *const Holes, l: u32, was: Leaf, values: []const registered.Typed, cursor: *usize) Leaf {
@@ -586,7 +593,7 @@ pub fn isInside(compiled: *const Holes, values: []const registered.Typed) bool {
 /// `arena`, or null when a hole lies past where the moves hold.
 pub fn fill(compiled: *const Holes, arena: Allocator, values: []const registered.Typed) Allocator.Error!?Style.Value {
     if (!compiled.isInside(values)) return null;
-    var filler: Fill(.cascade) = .{ .arena = arena, .compiled = compiled, .values = values };
+    var filler: Fill(.cascade) = .{ .arena = arena, .compiled = compiled, .values = values, .next = compiled.leafFrom(0) };
     return switch (compiled.prototype) {
         .images => |images| .{ .images = try filler.copy(images) },
         else => try filler.copyPlain(&compiled.prototype),
@@ -601,10 +608,40 @@ pub fn copy(comptime caller: Caller, allocator: Allocator, value: anytype) Alloc
     return filler.copy(value);
 }
 
-/// What copies a value: the cascade, for each frame of a motion, `zoom`,
-/// which few sheets set, or the copy of an image made of others, which few
-/// layers name.
-pub const Caller = enum { cascade, zoom, composed };
+/// What copies a value.
+pub const Caller = enum {
+    /// The cascade, which fills the holes of a value.
+    cascade,
+    /// `MovingLayers`, for each frame of a motion.
+    moving,
+    /// `zoom`, which few sheets set.
+    zoom,
+    /// The copy of what a pointer names: an image made of others or the size
+    /// that a math function gives, which few layers have.
+    pointed,
+
+    /// Whether it fills holes, and so counts the leaves it passes.
+    fn isFilling(caller: Caller) bool {
+        return switch (caller) {
+            .cascade, .pointed => true,
+            .moving, .zoom => false,
+        };
+    }
+};
+
+/// Whether a value of type `T` may point to more of itself. One that does not
+/// is its own copy.
+fn hasPointer(comptime T: type) bool {
+    return switch (@typeInfo(T)) {
+        .pointer => true,
+        .optional => |info| hasPointer(info.child),
+        .array => |info| hasPointer(info.child),
+        inline .@"struct", .@"union" => |info| inline for (info.field_types) |Field| {
+            if (hasPointer(Field)) break true;
+        } else false,
+        else => false,
+    };
+}
 
 /// Reads the leaves of a value, and hashes the rest of it, its shape.
 const Scan = struct {
@@ -664,16 +701,19 @@ fn Fill(comptime caller: Caller) type {
         values: []const registered.Typed = &.{},
         leaf: u32 = 0,
         cursor: usize = 0,
+        /// The next leaf that a move names, which `leafFrom` gives.
+        next: u32 = no_leaf,
 
-        /// `copy` of an image made of others. Out of line, as `copyPlain` is,
+        /// `copy` of what few layers point to. Out of line, as `copyPlain` is,
         /// and with functions of its own, since LLVM takes the copy of an
         /// image into its caller only while one place calls it.
-        noinline fn copyComposed(filler: *@This(), value: *const style.paint.ComposedImage) Allocator.Error!*const style.paint.ComposedImage {
-            var inner: Fill(.composed) = .{ .arena = filler.arena, .compiled = filler.compiled, .values = filler.values, .leaf = filler.leaf, .cursor = filler.cursor };
-            const out = try filler.arena.create(style.paint.ComposedImage);
+        noinline fn copyPointed(filler: *@This(), value: anytype) Allocator.Error!@TypeOf(value) {
+            var inner: Fill(.pointed) = .{ .arena = filler.arena, .compiled = filler.compiled, .values = filler.values, .leaf = filler.leaf, .cursor = filler.cursor, .next = filler.next };
+            const out = try filler.arena.create(@typeInfo(@TypeOf(value)).pointer.child);
             out.* = try inner.copy(value.*);
             filler.leaf = inner.leaf;
             filler.cursor = inner.cursor;
+            filler.next = inner.next;
             return out;
         }
 
@@ -691,15 +731,19 @@ fn Fill(comptime caller: Caller) type {
 
         fn copy(filler: *@This(), value: anytype) Allocator.Error!@TypeOf(value) {
             const T = @TypeOf(value);
-            if (T == *const style.paint.ComposedImage) return filler.copyComposed(value);
+            if (comptime !caller.isFilling() and !hasPointer(T)) return value;
+            if (T == *const style.paint.ComposedImage or T == *const style.Calculation) return filler.copyPointed(value);
+            // It holds no leaf.
+            if (T == style.paint.LayerSize and value.isAuto()) return value;
             if (T == Color or T == f32 or T == i32) {
                 const l = filler.leaf;
                 filler.leaf += 1;
-                const compiled = filler.compiled orelse return value;
                 // Most leaves have no move.
-                if (filler.cursor == compiled.moves.len or compiled.moves[filler.cursor].leaf != l) return value;
+                if (filler.next != l) return value;
                 const was: Leaf = if (T == Color) .{ .color = value } else if (T == f32) .{ .number = value } else .{ .integer = value };
+                const compiled = filler.compiled.?;
                 const leaf = compiled.leafAt(l, was, filler.values, &filler.cursor);
+                filler.next = compiled.leafFrom(filler.cursor);
                 return if (T == Color) leaf.color else if (T == f32) leaf.number else leaf.integer;
             }
             switch (@typeInfo(T)) {
