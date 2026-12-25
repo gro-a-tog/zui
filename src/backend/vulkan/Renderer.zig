@@ -1355,9 +1355,10 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
                 .edge => |by| .{ by, 0 },
                 .stroke => |stroke| .{ stroke.half, if (stroke.dash == null) 2 else 6 },
             };
-            const is_even_odd = @intFromBool(its.rule == .even_odd);
+            const is_even_odd: u32 = @intFromBool(its.rule == .even_odd);
+            const is_calm_inside: u32 = @intFromBool(its.is_calm_inside);
             vectors.appendAssumeCapacity(.{ -2, @floatFromInt(lines.?), @floatFromInt(curve.is_outside), @floatFromInt(its.len) });
-            vectors.appendAssumeCapacity(.{ by * drawn.scale, @floatFromInt(its.drawn), its.miter, @floatFromInt(flags | is_even_odd) });
+            vectors.appendAssumeCapacity(.{ by * drawn.scale, @floatFromInt(its.drawn), its.miter, @floatFromInt(flags | is_even_odd | (is_calm_inside << 3)) });
         } else if (lines) |at| {
             vectors.appendAssumeCapacity(.{ -1, @floatFromInt(at), @floatFromInt(curve.is_outside), 0 });
             vectors.appendAssumeCapacity(@splat(0));
@@ -1420,14 +1421,16 @@ fn appendTraced(vectors: *std.ArrayList([4]f32), gpa: Allocator, drawn: *const s
 
 /// Appends to `vectors` the lines of `outline`, the traced edge of `curve`,
 /// each as its two ends from the corner of its box in device pixels, and
-/// returns where. The dashes of a stroke go before them: how long each is,
-/// their period, and whether they are dots.
+/// returns where. Its calm rectangle goes before them, and before that the
+/// dashes of a stroke: how long each is, their period, and whether they are
+/// dots.
 fn appendOutline(vectors: *std.ArrayList([4]f32), gpa: Allocator, drawn: *const scene.Scene, curve: scene.Curve, outline: Outline) Allocator.Error!u32 {
     const points = drawn.contours.items[curve.traced].points.items[outline.first..][0 .. 2 * @as(usize, outline.len)];
-    try vectors.ensureUnusedCapacity(gpa, 1 + @as(usize, outline.len));
+    try vectors.ensureUnusedCapacity(gpa, 2 + @as(usize, outline.len));
     if (outline.form == .stroke) if (outline.form.stroke.dash) |dash| {
         vectors.appendAssumeCapacity(.{ dash.on * drawn.scale, dash.period * drawn.scale, @floatFromInt(@intFromBool(dash.is_dotted)), 0 });
     };
+    vectors.appendAssumeCapacity(@as(@Vector(4, f32), outline.calm) * @as(@Vector(4, f32), @splat(drawn.scale)));
     const at: u32 = @intCast(vectors.items.len);
     var i: usize = 0;
     while (i < points.len) : (i += 2) {

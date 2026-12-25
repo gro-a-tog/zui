@@ -108,7 +108,7 @@ struct Meter {
 };
 
 void take(inout Meter meter, float distance, float along) {
-    if (distance >= meter.nearest) return;
+    if (distance + 0.0009765625 >= meter.nearest) return;
     meter.nearest = distance;
     meter.along = along;
 }
@@ -158,13 +158,16 @@ void endContour(inout Meter meter, vec2 start, vec2 start_way, vec2 end, vec2 wa
 // the third vector of its curve: where the lines are and how many, how far
 // outside them the edge is or half the width of a stroke along them, how
 // many the figure draws, its miter limit, and 1 for the even-odd rule, 2
-// for a stroke and 4 for dashes, whose vector is before the lines.
-// `coverage` of `scene/Outline.zig` measures the same.
+// for a stroke, 4 for dashes and 8 where its calm rectangle is inside. The
+// vector before the lines is that rectangle, and the one before it the
+// dashes'. `coverage` of `scene/Outline.zig` measures the same.
 float outlineCoverage(vec4 head, vec4 form, vec2 p) {
     uint first = uint(head.y + 0.5);
     uint n = uint(head.w + 0.5);
     uint drawn = uint(form.y + 0.5);
     uint flags = uint(form.w + 0.5);
+    vec4 calm = planes[first - 1u];
+    if (all(greaterThan(p, calm.xy)) && all(lessThan(p, calm.zw))) return (flags & 8u) != 0u ? 1.0 : 0.0;
     bool is_even_odd = (flags & 1u) != 0u;
     float by = form.x;
     if (by == 0.0 && (flags & 2u) == 0u) return linesCoverage(first, n, is_even_odd, p);
@@ -197,7 +200,7 @@ float outlineCoverage(vec4 head, vec4 form, vec2 p) {
     if ((flags & 2u) != 0u) {
         float share = clamp(0.5 + by - meter.nearest, 0.0, 1.0);
         if ((flags & 4u) == 0u) return share;
-        vec4 dash = planes[first - 1u];
+        vec4 dash = planes[first - 2u];
         float from = abs(meter.along - dash.y * floor(meter.along / dash.y + 0.5));
         if (dash.z > 0.5) return clamp(0.5 + dash.x * 0.5 - length(vec2(from, meter.nearest)), 0.0, 1.0);
         return share * clamp(0.5 + dash.x * 0.5 - from, 0.0, 1.0);

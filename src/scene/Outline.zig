@@ -29,6 +29,11 @@ form: Form = .{ .edge = 0 },
 /// How long a miter is at most where two lines meet, as a multiple of the
 /// stroke's width, and 0 where the joins are round.
 miter: f32 = no_limit,
+/// The left, the top, the right and the bottom of a rectangle that no line
+/// comes near, and whether it is inside the edge. A pixel with its middle
+/// there needs no measuring.
+calm: [4]f32 = @splat(0),
+is_calm_inside: bool = false,
 
 pub const Form = union(enum) {
     /// How far outside the lines the edge is, below zero for inside them.
@@ -119,6 +124,10 @@ pub const curved_limit: f32 = 4;
 /// How far the lines stray from a curve at most, in device pixels.
 const tolerance = 0.05;
 
+/// Two lines that are this near to equally far from a point are as near to
+/// it, in device pixels.
+const tie = 1.0 / 1024.0;
+
 /// The longest miter of a stroke along `figure`.
 pub fn miterOf(figure: *const Figure) f32 {
     switch (figure.*) {
@@ -160,7 +169,62 @@ pub fn trace(figure: *const Figure, gpa: Allocator, points: *std.ArrayList([2]f3
     if (outline.len == 0) return .{ outline, .{ .x = figure.start().x, .y = figure.start().y } };
     const rect = extent.rect(1 / scale);
     for (points.items[outline.first..]) |*point| point.* = @as(Vec2, point.*) - Vec2{ rect.x, rect.y };
+    outline.calm = outline.calmOf(points.items[outline.first..], .{ rect.w, rect.h }, 1 / scale);
+    const middle = Vec2{ outline.calm[0] + outline.calm[2], outline.calm[1] + outline.calm[3] } * splat(scale / 2);
+    outline.is_calm_inside = outline.measured(points.items, middle, scale) > 0.5;
     return .{ outline, rect };
+}
+
+/// What stays of the rectangle of `size` that holds `outline` once each of
+/// its `lines` has cut off a side of it, with `around` between them. The long
+/// lines cut first, since the side that they cut off holds many short ones.
+fn calmOf(outline: *const Outline, lines: []const [2]f32, size: Vec2, around: f32) [4]f32 {
+    var low = zero2;
+    var high = size;
+    const half = outline.form.reach();
+    const long = @max(size[0], size[1]) / 4;
+    for ([2]f32{ long, 0 }) |shortest| {
+        var walk: Walk = .{};
+        var at: usize = 0;
+        while (at < lines.len) : (at += 2) {
+            const from: Vec2 = lines[at];
+            const to: Vec2 = lines[at + 1];
+            const length = lengthOf(to - from);
+            const joint = walk.add(from, to, (to - from) / splat(length));
+            if (length >= shortest) cutOff(&low, &high, @min(from, to) - splat(half + around), @max(from, to) + splat(half + around));
+            if (shortest == 0) cutOffJoint(&low, &high, joint, half, outline.miter, around);
+        }
+        if (shortest == 0) cutOffJoint(&low, &high, walk.finish(), half, outline.miter, around);
+    }
+    return .{ low[0], low[1], high[0], high[1] };
+}
+
+/// Cuts from the rectangle between `low` and `high` the side that holds what
+/// of the box from `from` to `to` is in it, the one that leaves most.
+fn cutOff(low: *Vec2, high: *Vec2, from: Vec2, to: Vec2) void {
+    if (@reduce(.Or, from >= high.*) or @reduce(.Or, to <= low.*)) return;
+    const size = high.* - low.*;
+    const after = @max(high.* - to, zero2) / size;
+    const before = @max(from - low.*, zero2) / size;
+    const most = @max(@reduce(.Max, after), @reduce(.Max, before));
+    inline for (0..2) |axis| {
+        if (after[axis] == most) {
+            low[axis] = @min(to[axis], high[axis]);
+            return;
+        }
+        if (before[axis] == most) {
+            high[axis] = @max(from[axis], low[axis]);
+            return;
+        }
+    }
+}
+
+/// `cutOff` for the miter of `joint`.
+fn cutOffJoint(low: *Vec2, high: *Vec2, joint: ?Joint, half: f32, limit: f32, around: f32) void {
+    if (half == 0) return;
+    const tip = (joint orelse return).tipOf(half, limit) orelse return;
+    const at = joint.?.bend.at;
+    cutOff(low, high, @min(at, tip) - splat(half + around), @max(at, tip) + splat(half + around));
 }
 
 /// A rectangle that holds the edge that `form` says of `figure`.
@@ -313,6 +377,13 @@ fn close(outline: *const Outline, gpa: Allocator, points: *std.ArrayList([2]f32)
 /// points of `points`, with `scale` device pixels to a length. `point` is in
 /// device pixels from the corner that the lines are measured from.
 pub fn coverage(outline: Outline, points: []const [2]f32, point: Vec2, scale: f32) f32 {
+    const calm = @as(@Vector(4, f32), outline.calm) * @as(@Vector(4, f32), @splat(scale));
+    if (point[0] > calm[0] and point[1] > calm[1] and point[0] < calm[2] and point[1] < calm[3]) return @floatFromInt(@intFromBool(outline.is_calm_inside));
+    return outline.measured(points, point, scale);
+}
+
+/// `coverage` by every line.
+fn measured(outline: *const Outline, points: []const [2]f32, point: Vec2, scale: f32) f32 {
     const lines: Scaled = .{ .points = points[outline.first..][0 .. 2 * @as(usize, outline.len)], .scale = @splat(scale) };
     const form = outline.form.scaled(scale);
     const reach = form.reach();
@@ -524,8 +595,10 @@ const Meter = struct {
         if (meter.walk.finish()) |joint| meter.join(joint);
     }
 
+    /// The line before keeps a point that is as near to both, so that no
+    /// rounding decides which it is.
     fn take(meter: *Meter, distance: f32, along: f32) void {
-        if (distance >= meter.nearest) return;
+        if (distance + tie >= meter.nearest) return;
         meter.nearest = distance;
         meter.along = along;
     }
@@ -682,6 +755,43 @@ test "a figure holds what its traced edge covers" {
             if (share > 0.1 and share < 0.9) continue;
             try testing.expectEqual(share > 0.5, holds(&figure, by, .{ .x = x, .y = y }));
         };
+    }
+}
+
+test "the calm rectangle of an edge holds most of a tab, and only pixels that no line comes near" {
+    const tab = [_]shape.Shape.Command{
+        .{ .move = place(0, 100) },                   .{ .quad = .{ place(10, 100), place(10, 90) } },   .{ .line = place(10, 10) },
+        .{ .quad = .{ place(10, 0), place(20, 0) } }, .{ .line = place(35, 0) },                         .{ .line = place(40, 6) },
+        .{ .line = place(45, 0) },                    .{ .line = place(80, 0) },                         .{ .quad = .{ place(90, 0), place(90, 10) } },
+        .{ .line = place(90, 90) },                   .{ .quad = .{ place(90, 100), place(100, 100) } },
+    };
+    const ring = [_]shape.Shape.Command{
+        .{ .move = place(0, 0) },   .{ .line = place(100, 0) }, .{ .line = place(100, 100) }, .{ .line = place(0, 100) }, .close,
+        .{ .move = place(20, 20) }, .{ .line = place(80, 20) }, .{ .line = place(80, 80) },   .{ .line = place(20, 80) }, .close,
+    };
+    const notched = [_]Position{ place(0, 0), place(50, 60), place(100, 0), place(100, 100), place(0, 100) };
+    const Case = struct { shape.Shape, f32, bool };
+    for ([_]Case{
+        .{ .{ .path = .{ .commands = &tab } }, 0.3, true },
+        .{ .{ .path = .{ .commands = &ring, .rule = .even_odd } }, 0.2, false },
+        .{ .{ .polygon = .{ .points = &notched } }, 0.08, true },
+    }) |case| {
+        const drawn, const least, const is_inside = case;
+        const figure: Figure = .of(drawn, .{ .w = 100, .h = 100 });
+        for ([_]Form{ .{ .edge = 0 }, .{ .edge = 6 }, .{ .edge = -6 }, .{ .stroke = .{ .half = 0.5 } }, .{ .stroke = .{ .half = 3, .out = 2, .dash = .of(6, false) } } }) |form| {
+            for ([_]f32{ 1, 1.5 }) |scale| {
+                var points: std.ArrayList([2]f32) = .empty;
+                defer points.deinit(testing.allocator);
+                const outline, const rect = try trace(&figure, testing.allocator, &points, form, scale);
+                const left, const top, const right, const bottom = outline.calm;
+                try testing.expect((right - left) * (bottom - top) > least * 100 * 100);
+                try testing.expectEqual(is_inside and form == .edge, outline.is_calm_inside);
+                for (0..@trunc(rect.h * scale)) |row| for (0..@trunc(rect.w * scale)) |column| {
+                    const at: Vec2 = .{ @as(f32, @floatFromInt(column)) + 0.3, @as(f32, @floatFromInt(row)) + 0.7 };
+                    try testing.expectEqual(outline.measured(points.items, at, scale), outline.coverage(points.items, at, scale));
+                };
+            }
+        }
     }
 }
 
