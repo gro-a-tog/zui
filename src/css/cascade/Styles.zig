@@ -2048,7 +2048,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (tracks_line) noteLine(view, tape, node, parent, own_align orelse declaredAlign(tape, node) orelse outer_align);
         const needed = styles.neededFlags(core, tape, element);
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
-        if ((scopes_overflow or marks_mode) and own.spacing == null) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
+        // The lines of an anonymous block are those of the block container it
+        // stands in, whose `text-overflow` they take.
+        const is_outer = tree.isAnonymous(tape, node) and position.isBlockContainer(tape, parent);
+        if ((scopes_overflow or marks_mode) and own.spacing == null and !is_outer) own.spacing = try styles.withoutScoped(core, outer, scopes_overflow, marks_mode);
         if (scopes_clamp) own.spacing = try styles.withoutClamp(core, tape, node, outer, own.spacing);
         if (hyphenates or reads_languages) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing, hyphenates);
         groups[node] = outer;
@@ -4563,6 +4566,8 @@ fn inheritedAlign(parent: *const Parent) Style.Value {
 noinline fn inheritedByName(rules: *const Rules, property: Style.Property, parent: *Parent) Style.Value {
     const held = parent.get().inheritedOf(property);
     if (property == .border_widths or property.whole() == .border_widths) return held;
+    // A tape keeps nothing of a property that only texts read.
+    if (held == .inherit) return inheritedFrom(rules, property, parent) orelse Style.initial.get(property);
     if (!parent.get().eqlProperty(&Style.initial, property)) return held;
     return inheritedFrom(rules, property, parent) orelse held;
 }

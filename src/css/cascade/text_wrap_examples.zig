@@ -14,6 +14,7 @@ const Harness = @import("../../testing/Harness.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
+const tree = @import("../tree.zig");
 const classes = examples.classes;
 const Element = examples.Element;
 const Wrapping = style.text_wrap.Wrapping;
@@ -253,7 +254,12 @@ test "text-wrap-style: balance balances what line-clamp and its ellipsis leave o
 /// across, as the renderer's records place them.
 fn glyphsEnd(comptime words: []const u8, comptime sheet: []const u8) !f32 {
     const root = page(words);
-    var window = try examples.open(&root, block ++ sheet);
+    return glyphsEndIn(&root, block ++ sheet);
+}
+
+/// Where the glyphs of the page of `root` styled by `sheet` end across.
+fn glyphsEndIn(root: *const Element, comptime sheet: []const u8) !f32 {
+    var window = try examples.open(root, sheet);
     defer window.deinit();
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
@@ -723,6 +729,21 @@ test "text-overflow acts on the lines of its own block, and not on those of a bl
 test "text-overflow has no effect on a block whose overflow is visible" {
     try testing.expect(try glyphsEnd("aaa bbb ccc", ".p { width: 40px; white-space: nowrap; text-overflow: ellipsis }") > 40);
     try testing.expect(try glyphsEnd("aaa bbb ccc", ".p { width: 40px; white-space: nowrap; overflow: clip; text-overflow: ellipsis }") <= 40);
+}
+
+test "text-overflow: inherit takes the value of a parent whose own overflow is visible" {
+    const root: Element = .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{page("aaa bbb ccc")} };
+    const sheet = block ++ ".outer { display: block; text-overflow: ellipsis }\n.p { width: 40px; white-space: nowrap; overflow: hidden";
+    try testing.expect(try glyphsEndIn(&root, sheet ++ " }") > 40);
+    try testing.expect(try glyphsEndIn(&root, sheet ++ "; text-overflow: inherit }") <= 40);
+}
+
+test "the lines of an anonymous block take the text-overflow of its block container, and those of an anonymous flex item do not" {
+    const anonymous: Element = .{ .box = .{ .tag = tree.anonymous, .display = .block }, .text = "aaa bbb ccc" };
+    const root: Element = .{ .box = .{ .classes = classes(&.{"p"}) }, .children = &.{anonymous} };
+    const sheet = ".p { font-size: 16px; width: 40px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis";
+    try testing.expect(try glyphsEndIn(&root, sheet ++ "; display: block }") <= 40);
+    try testing.expect(try glyphsEndIn(&root, sheet ++ "; display: flex }") > 40);
 }
 
 test "line-clamp counts the rows of the blocks inside its block together" {
