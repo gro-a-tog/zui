@@ -597,7 +597,8 @@ test "an outside marker hangs before its item's first line and takes no room on 
 }
 
 test "an outside marker stands as far before an item that is a paragraph as before one that is a box (css-lists-3 §3.4)" {
-    // The marker "1. " is 22.5 wide, so it starts between two device pixels.
+    // The marker "1. " is 22.5 wide, so its text starts at 17.5, between two
+    // device pixels.
     var window: TestWindow = try .init(testing.allocator, testing.io, Items, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
         \\.list { padding-left: 40px }
         \\.li { display: list-item; list-style-type: decimal; font-size: 15px }
@@ -615,7 +616,7 @@ test "an outside marker stands as far before an item that is a paragraph as befo
             if (record.rect.y >= area.y and record.rect.y < area.y + area.h) start.* = @min(start.*, record.rect.x);
         }
     }
-    try testing.expectEqual(starts[0], starts[1]);
+    try testing.expectEqual([2]f32{ 17, 17 }, starts);
 }
 
 /// A list item that is no paragraph, whose content a negative margin pulls

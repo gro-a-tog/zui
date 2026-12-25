@@ -24,6 +24,7 @@ const grid_area = @import("grid_area.zig");
 const ratio = @import("ratio.zig");
 const anchor = @import("../overlay/anchor.zig");
 const fragments = @import("fragments.zig");
+const text_element = @import("../text/element.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 
@@ -346,6 +347,10 @@ fn orderSticky(node: u32, sticky: Sticky) std.math.Order {
 
 fn orderRecord(node: u32, record: Tape.Position) std.math.Order {
     return std.math.order(node, record.node);
+}
+
+fn orderParagraph(node: u32, paragraph: Tape.Paragraph) std.math.Order {
+    return std.math.order(node, paragraph.node);
 }
 
 fn orderRareLayout(node: u32, flexbox: Tape.RareLayout) std.math.Order {
@@ -1580,9 +1585,11 @@ fn placeOut(
         placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, false);
     // A box with a text is laid out again from where it stands between
     // device pixels, so that the glyphs round as those of a box in flow do.
-    // A marker keeps its device pixel, as one that hangs from a line does.
+    // A marker holds one text alone, which starts at its corner.
     const corner: Point = .{ .x = offPixel(x - (margin_left orelse 0), space.scale), .y = offPixel(y - (margin_top orelse 0), space.scale) };
-    if (!is_marker and (corner.x != 0 or corner.y != 0) and holdsText(scratch.part.nodes.items(.kind))) {
+    if (is_marker) {
+        if (comptime layout.keepsCorners(@TypeOf(context))) layout.leafCorner(context, @fromBackingInt(n + 1)).* = .fromParts(.{ @floatCast(corner.x * space.scale), @floatCast(corner.y * space.scale) });
+    } else if ((corner.x != 0 or corner.y != 0) and holdsText(scratch.part.nodes.items(.kind))) {
         var from = room;
         from.corner = corner;
         _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
@@ -1726,8 +1733,8 @@ fn lineStatic(scratch: *const Scratch, tape: *const Tape, n: u32, outer: geometr
         const record = scratch.recordOf(around) orelse continue;
         if (record.position != .relative) continue;
         const shift = relativeShift(scratch, tape, record, space);
-        static.x += shift.x;
-        static.y += shift.y;
+        static.x += shift.whole.x;
+        static.y += shift.whole.y;
     }
     return static;
 }
@@ -2124,12 +2131,57 @@ fn moveRelative(scratch: *Scratch, tape: *Tape, begin: u32, end: u32, space: lay
         const n = record.node;
         if (scratch.isHidden(ends, n)) continue;
         const shift = relativeShift(scratch, tape, record, space);
-        if (shift.x == 0 and shift.y == 0) continue;
-        if (isInlineBox(tape, n)) try scratch.shifts.append(scratch.gpa, .{ .node = n, .by = shift });
+        if (!shift.rest.eql(.{})) try moveTexts(scratch, tape, n, shift.rest, space.scale);
+        if (shift.whole.x == 0 and shift.whole.y == 0) continue;
+        if (isInlineBox(tape, n)) try scratch.shifts.append(scratch.gpa, .{ .node = n, .by = shift.whole });
         for (rects[n..ends[n]]) |*rect| {
-            rect.x += shift.x;
-            rect.y += shift.y;
+            rect.x += shift.whole.x;
+            rect.y += shift.whole.y;
         }
+    }
+}
+
+/// Moves where the texts of element `n` start between two device pixels by
+/// `rest`, and places each paragraph in it again from there, as its layout
+/// placed it. The text of an inline box and one whose lines were cut into
+/// columns keep their pixels.
+noinline fn moveTexts(scratch: *const Scratch, tape: *Tape, n: u32, rest: LineCache.Corner, scale: f32) Allocator.Error!void {
+    const Corners = struct {
+        items: []LineCache.Corner,
+
+        pub fn corner(corners: @This(), node: Tape.Node) *LineCache.Corner {
+            return &corners.items[@backingInt(node)];
+        }
+    };
+    if (scratch.is_cut or isInlineBox(tape, n)) return;
+    const corners: Corners = .{ .items = tape.layout_scratch.?.corners.items };
+    if (corners.items.len < tape.nodes.len) return;
+    const paragraphs = tape.paragraphScratch() orelse return layout.moveCorners(null, tape, n, rest, corners);
+    layout.moveCorners(paragraphs, tape, n, rest, corners);
+
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const declared = paragraphs.declared.items;
+    var p = std.sort.lowerBound(Tape.Paragraph, declared, n, orderParagraph);
+    while (p < declared.len and declared[p].node < ends[n]) {
+        const node = declared[p].node;
+        const end = ends[node];
+        const kept = &paragraphs.kept.items[p];
+        if (kept.is_shaped and !std.math.isNan(kept.limit)) {
+            kept.corner = layout.shiftedCorner(kept.corner, rest);
+            kept.layouts +%= 1;
+            try text_element.placeInside(tape, paragraphs, @intCast(p), kept.limit, scale);
+            const x = rects[node].x + kept.inset.x;
+            const y = rects[node].y + kept.inset.y;
+            const inner = rects[node + 1 .. end];
+            const count = @min(inner.len, kept.placed.items.len);
+            for (inner[0..count], kept.placed.items[0..count]) |*to, from| {
+                to.* = .{ .x = x + from.x, .y = y + from.y, .w = from.w, .h = from.h };
+            }
+        }
+        // It took the paragraphs inside it along.
+        while (p < declared.len and declared[p].node < end) p += 1;
     }
 }
 
@@ -2154,9 +2206,16 @@ fn isInlineBox(tape: *const Tape, n: u32) bool {
     return false;
 }
 
-/// How far the insets of the `relative` element of `record` move it, in
-/// whole device pixels.
-inline fn relativeShift(scratch: *const Scratch, tape: *const Tape, record: *const Tape.Position, space: layout.Space) Point {
+/// How far insets move a `relative` element.
+const RelativeShift = struct {
+    /// The device pixels its boxes move by, in logical pixels.
+    whole: Point,
+    /// What is left, in device pixels, which its glyphs round with.
+    rest: LineCache.Corner,
+};
+
+/// How far the insets of the `relative` element of `record` move it.
+inline fn relativeShift(scratch: *const Scratch, tape: *const Tape, record: *const Tape.Position, space: layout.Space) RelativeShift {
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
     const n = record.node;
@@ -2174,9 +2233,15 @@ inline fn relativeShift(scratch: *const Scratch, tape: *const Tape, record: *con
     const prefers_right = left != null and right != null and tape.isRightToLeft(if (n == 0) 0 else boxParent(tape, n));
     const dx = if (prefers_right) -right.? else left orelse if (right) |distance| -distance else 0;
     const dy = top orelse if (bottom) |distance| -distance else 0;
-    const x = @round(dx * space.scale) / space.scale;
-    const y = @round(dy * space.scale) / space.scale;
-    return .{ .x = x, .y = y };
+    const Pair = @Vector(2, f32);
+    const by = Pair{ dx, dy } * @as(Pair, @splat(space.scale));
+    const whole = @round(by);
+    const rest = by - whole;
+    const is_whole = @abs(rest) <= @as(Pair, @splat(wrap.tolerance));
+    return .{
+        .whole = .{ .x = whole[0] / space.scale, .y = whole[1] / space.scale },
+        .rest = .fromParts(@floatCast(@select(f32, is_whole, @as(Pair, @splat(0)), rest))),
+    };
 }
 
 /// The height that a percentage down is of for a child of element `n`: of
@@ -4380,6 +4445,65 @@ test "a static position is under no margin that a limit keeps inside the box bef
         .{ red, .{ .x = 80, .y = 15, .w = 10, .h = 10 } },
         .{ red, .{ .x = 120, .y = 30, .w = 10, .h = 10 } },
     });
+}
+
+/// Four texts that insets move by a quarter of a pixel, the first by two
+/// pixels more: one alone in its box, one that is a paragraph, and one in a
+/// paragraph in an inline block, after which the last is moved twice.
+const RelativeText = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *RelativeText, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{});
+        defer ui.close(root);
+        ui.styleText(.{ .size = 15.5 });
+        const quarter: style.Box = .{ .position = .relative, .inset = &.{ .left = fixed(0.25) } };
+        {
+            const box = ui.open(.{ .position = .relative, .inset = &.{ .left = fixed(2.25) } });
+            defer ui.close(box);
+            ui.write("ab", .{});
+        }
+        {
+            const p = ui.openParagraph(quarter, .{});
+            defer ui.closeParagraph(p);
+            ui.write("ab", .{});
+        }
+        {
+            const p = ui.openParagraph(.{}, .{});
+            defer ui.closeParagraph(p);
+            var block = quarter;
+            block.display = .inline_block;
+            const inner = ui.openParagraph(block, .{});
+            defer ui.closeParagraph(inner);
+            ui.write("ab", .{});
+        }
+        const outer = ui.open(quarter);
+        defer ui.close(outer);
+        const inner = ui.openParagraph(quarter, .{});
+        defer ui.closeParagraph(inner);
+        ui.write("abcd", .{});
+    }
+};
+
+test "the text of a relative box starts where its insets put it, between two device pixels, in each layout (CSS 2.2 9.4.3)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, RelativeText, .{}, small);
+    defer window.deinit();
+    for (0..4) |_| {
+        window.invalidate();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var starts: [10]f32 = undefined;
+        var count: usize = 0;
+        for (records) |record| {
+            if (record.kind != .glyph) continue;
+            starts[count] = record.rect.x;
+            count += 1;
+        }
+        // A letter is 7.75 wide, so from a whole pixel the second pens would
+        // stand at 9.75 and 7.75, and the third of the last at 15.5.
+        try testing.expectEqual([10]f32{ 2, 10, 0, 8, 0, 8, 0, 8, 16, 23 }, starts);
+    }
 }
 
 /// A paragraph 80 wide whose green span breaks across two lines, moves by
