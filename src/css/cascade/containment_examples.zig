@@ -239,6 +239,108 @@ test "`content-visibility` adds its containment to that of `contain`, and `auto`
     try testing.expectEqual(0, examples.rect(&window, .named("both")).h);
 }
 
+/// A box that a pointer can hover, with a box inside it, whose body counts
+/// its runs.
+const Hovered = struct {
+    pub const Props = struct { renders: *u32 };
+
+    pub fn render(_: *Hovered, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const outer = ui.open(.{ .id = .named("outer"), .classes = &.{.named("outer")}, .clickable = true });
+        defer ui.close(outer);
+        const inner = ui.open(.{ .id = .named("inner"), .classes = &.{.named("inner")} });
+        ui.close(inner);
+    }
+};
+
+/// How tall the boxes of `Hovered` are.
+const Heights = struct { outer: f32, inner: f32 };
+
+/// Expects `Hovered` under `sheet` to stand as `rest` says while nothing
+/// hovers it, as `hovered` says while the pointer is over it, and as `rest`
+/// says once the pointer has left, with no run of its body.
+fn expectHovered(sheet: []const u8, rest: Heights, hovered: Heights) !void {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Hovered, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+    try expectHeights(driver, rest);
+    for (0..2) |_| {
+        try driver.moveTo(.{ .x = 10, .y = 5 });
+        try harness.advance(.zero);
+        try expectHeights(driver, hovered);
+        try driver.moveTo(.{ .x = 300, .y = 200 });
+        try harness.advance(.zero);
+        try expectHeights(driver, rest);
+    }
+    try testing.expectEqual(1, renders);
+}
+
+fn expectHeights(driver: anytype, expected: Heights) !void {
+    const found: Heights = .{
+        .outer = (try driver.find(.{ .id = .named("outer") })).rect.h,
+        .inner = (try driver.find(.{ .id = .named("inner") })).rect.h,
+    };
+    try testing.expectEqual(expected, found);
+}
+
+test "`contain` in a rule of a state contains the element only while it is in the state (selectors-4 §the-hover-pseudo)" {
+    try expectHovered(
+        \\.outer { display: block; width: 100px; min-height: 10px }
+        \\.inner { display: block; height: 40px }
+        \\.outer:hover { contain: size }
+    , .{ .outer = 40, .inner = 40 }, .{ .outer = 10, .inner = 40 });
+}
+
+test "`content-visibility` in a rule of a state skips what is inside only while the element is in the state" {
+    try expectHovered(
+        \\.outer { display: block; width: 100px; min-height: 10px }
+        \\.inner { display: block; height: 40px }
+        \\.outer:hover { content-visibility: hidden }
+    , .{ .outer = 40, .inner = 40 }, .{ .outer = 10, .inner = 40 });
+}
+
+test "`margin-trim` in a rule of a state trims only while the element is in the state" {
+    try expectHovered(
+        \\.outer { display: flow-root; width: 100px }
+        \\.inner { display: block; height: 40px; margin: 20px 0 5px }
+        \\.outer:hover { margin-trim: block-start }
+    , .{ .outer = 65, .inner = 40 }, .{ .outer = 45, .inner = 40 });
+}
+
+test "`container-type` in a rule of a state makes a query container only while the element is in the state" {
+    try expectHovered(
+        \\.outer { display: block; width: 100px }
+        \\.inner { display: block; height: 40px }
+        \\.outer:hover { container-type: inline-size }
+        \\@container (width = 100px) { .inner { height: 70px } }
+    , .{ .outer = 40, .inner = 40 }, .{ .outer = 70, .inner = 70 });
+    // The name alone, on a container that every state has.
+    try expectHovered(
+        \\.outer { display: block; width: 100px; container-type: inline-size }
+        \\.inner { display: block; height: 40px }
+        \\.outer:hover { container-name: hovered }
+        \\@container hovered (width = 100px) { .inner { height: 70px } }
+    , .{ .outer = 40, .inner = 40 }, .{ .outer = 70, .inner = 70 });
+}
+
+test "a containment in a rule of a state goes with a change of look, and that of `::before` follows its element" {
+    try expectHovered(
+        \\.outer { display: block; width: 100px; min-height: 10px; background: red }
+        \\.inner { display: block; height: 40px }
+        \\.outer:hover { background: green; contain: size }
+        \\.outer:hover { contain: none; content-visibility: hidden }
+    , .{ .outer = 40, .inner = 40 }, .{ .outer = 10, .inner = 40 });
+    try expectHovered(
+        \\.outer { display: block; width: 100px }
+        \\.outer::before { content: "x"; display: block; min-height: 10px; font-size: 16px; line-height: 30px }
+        \\.outer:hover::before { contain: size }
+        \\.inner { display: block; height: 40px }
+    , .{ .outer = 70, .inner = 40 }, .{ .outer = 50, .inner = 40 });
+}
+
 test "a steady frame of contained boxes allocates nothing" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

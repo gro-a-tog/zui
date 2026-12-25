@@ -13,6 +13,7 @@ const grid = @import("../../layout/grid.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
 const Index = @import("../match/Index.zig");
+const Input = @import("../match/Input.zig");
 const Look = @import("Look.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
@@ -170,6 +171,13 @@ may_overlap: bool = false,
 /// Whether a declaration sets a `margin-trim`, which
 /// `Tape.LayoutScratch.trims_margins` tells layout of.
 trims_margins: bool = false,
+/// Whether a rule whose subject requires a user action state sets a property
+/// of `container_applications`, so that the elements it matches are contained
+/// only in that state.
+has_stated_containment: bool = false,
+/// Whether a rule may set in a user action state what no look stands for: a
+/// custom property, or a property of `container_applications`.
+may_state_unlooked: bool = false,
 /// Every property a declaration of the sheet sets. The cascade reads an
 /// element's own `cursor` only when one sets it, and hands `text-align`
 /// and `direction` down only when one sets either.
@@ -213,9 +221,10 @@ moving: MovingLayers = .{},
 /// The `@media` and `@container` rules, and the innermost of them around
 /// each rule.
 gates: query.Gates = .{},
-/// What the declarations of `container-type`, `container-name` and
-/// `container` in rules that apply say, and for each rule of the sheet,
-/// its own, as `runs` holds its applications.
+/// What the declarations of `container-type`, `container-name`,
+/// `container`, `contain`, `content-visibility` and `margin-trim` in rules
+/// that apply say, and for each rule of the sheet, its own, as `runs` holds
+/// its applications.
 container_applications: []const ContainerApplication = &.{},
 container_runs: []const Sheet.Range = &.{},
 /// The custom properties the rules that apply declare, which a `style()`
@@ -867,6 +876,10 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.trims_margins = for (rules.container_applications) |application| {
         if (application.contain.trims_start or application.contain.trims_end) break true;
     } else false;
+    if (rules.container_applications.len != 0) rules.has_stated_containment = for (rules.index.entries, 0..) |entry, i| {
+        if (entry.requires.count() != 0 and rules.containersOf(@intCast(i)).len != 0) break true;
+    } else false;
+    rules.may_state_unlooked = rules.custom_applications.len != 0 or rules.has_stated_containment;
     rules.inherits_inset = inheritsInset(rules);
     rules.hands_down = for (rules.applications) |application| {
         if (rules.takesFromParent(application)) break true;
@@ -1740,6 +1753,16 @@ pub fn customsOf(rules: *const Rules, entry: u32) []const CustomApplication {
 pub fn containersOf(rules: *const Rules, entry: u32) []const ContainerApplication {
     const run = rules.container_runs[rules.index.entries[entry].rule];
     return rules.container_applications[run.start..run.end];
+}
+
+/// The user action states that those of `entries` require whose rules set a
+/// property of `container_applications`, which no look stands for.
+pub fn containmentStatesOf(rules: *const Rules, entries: []const u32) Input.States {
+    var states: Input.States = .empty;
+    for (entries) |entry| {
+        if (rules.containersOf(entry).len != 0) states = states.unionWith(rules.index.entries[entry].requires);
+    }
+    return states;
 }
 
 /// Places the layers again for the media gates that `media_open` says are

@@ -1602,16 +1602,48 @@ fn orderQueried(node: u32, record: Queried) std.math.Order {
     return std.math.order(node, record.node);
 }
 
-/// What the declarations of `container-type`, `container-name` and
-/// `container` among `entries` make of an element, each longhand taken by
-/// rank, or null when it is no query container. Inline so that a sheet
-/// with no container pays one branch; the rest is `containerAmong`.
-inline fn containerOf(rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) ?query.Container {
-    if (rules.container_applications.len == 0) return null;
-    return containerAmong(rules, entries, subject);
+/// What the rules of an element make of it as a query container, or null
+/// when it is none, and what they contain of it.
+const Contained = struct {
+    container: ?query.Container = null,
+    contain: Tape.RareLayout.Contain = .none,
+};
+
+/// What those of `entries` that apply to `subject` in its user action states
+/// make of it. Inline so that a sheet that contains nothing pays one branch.
+inline fn containedOf(styles: *Styles, entries: []const u32, subject: *const Rules.Subject) Allocator.Error!Contained {
+    if (styles.rules.container_applications.len == 0) return .{};
+    return styles.containedAmong(entries, subject);
 }
 
-noinline fn containerAmong(rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) ?query.Container {
+noinline fn containedAmong(styles: *Styles, entries: []const u32, subject: *const Rules.Subject) Allocator.Error!Contained {
+    const rules = &styles.rules;
+    const applying = if (rules.has_stated_containment) try styles.statedAmong(entries, subject) else entries;
+    const container = containerAmong(rules, applying, subject);
+    return .{ .container = container, .contain = containmentAmong(rules, applying, container, subject) };
+}
+
+/// Those of `entries` that apply to `subject` in its user action states,
+/// which for a generated box are its element's (css-pseudo-4 §3). They hold
+/// until `scratch` is written again.
+fn statedAmong(styles: *Styles, entries: []const u32, subject: *const Rules.Subject) Allocator.Error![]const u32 {
+    const index = &styles.rules.index;
+    if (conditionalOf(index, entries).count() == 0) return entries;
+    const element = subject.element;
+    const nodes = subject.core.views.items(.tape)[element.view].nodes.slice();
+    const owner = if (Tape.generatedOf(nodes, element.node) != null) nodes.items(.parent)[element.node] else element.node;
+    const now = styles.matched.input.of(.{ .view = element.view, .node = owner });
+    styles.scratch.clearRetainingCapacity();
+    for (entries) |entry| {
+        if (index.entries[entry].requires.subsetOf(now)) try styles.scratch.append(subject.core.gpa, entry);
+    }
+    return styles.scratch.items;
+}
+
+/// What the declarations of `container-type`, `container-name` and
+/// `container` among `entries` make of an element, each longhand taken by
+/// rank, or null when it is no query container.
+fn containerAmong(rules: *const Rules, entries: []const u32, subject: *const Rules.Subject) ?query.Container {
     var kind: ?struct { Rules.Rank, query.Container } = null;
     var names: ?struct { Rules.Rank, query.Container } = null;
     for (entries) |entry| {
@@ -1633,14 +1665,8 @@ noinline fn containerAmong(rules: *const Rules, entries: []const u32, subject: *
 /// What `contain`, `content-visibility` and `margin-trim` among `entries` do to
 /// an element, each declaration taken by its rank, with what the kind of
 /// `container` implies (css-contain-3 §contain-property, css-conditional-5
-/// §container-type). Inline, as `containerOf` is; the rest is
-/// `containmentAmong`.
-inline fn containmentOf(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
-    if (rules.container_applications.len == 0) return .none;
-    return containmentAmong(rules, entries, container, subject);
-}
-
-noinline fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
+/// §container-type).
+fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query.Container, subject: *const Rules.Subject) Tape.RareLayout.Contain {
     const kind: query.Container.Kind = if (container) |found| found.kind else .normal;
     const Won = struct { rank: Rules.Rank, contain: Tape.RareLayout.Contain };
     var contain: ?Won = null;
@@ -1934,11 +1960,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const own_customs = try styles.stepCustoms(core, element, entries, outer_customs);
         view.customs.items[node] = own_customs;
         const subject: Rules.Subject = .{ .core = core, .element = element };
-        const container = containerOf(&styles.rules, entries, &subject);
-        if (container) |found| {
+        const contained = try styles.containedOf(entries, &subject);
+        if (contained.container) |found| {
             try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
         }
-        const contain = containmentOf(&styles.rules, entries, container, &subject);
+        const contain = contained.contain;
         var looks: ?state_looks.Looks = null;
         var pointer: ?Pointer = null;
         // What the cascade aligned the element to, when a rule names it.
@@ -2415,12 +2441,16 @@ fn styleOne(
     }
     try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, has_view_inside, &styles.scratch, styled);
     // A custom property that a state's rule sets reaches what no look
-    // rewrites, the `var()` of the element and of what is inside it, so the
-    // element follows that state and a change of it restyles it.
-    if (styles.rules.custom_applications.len != 0) for (entries) |entry| {
-        const requires = index.entries[entry].requires;
-        if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
-    };
+    // rewrites, the `var()` of the element and of what is inside it, and so
+    // does a containment, so the element follows that state and a change of it
+    // restyles it.
+    if (styles.rules.may_state_unlooked) {
+        for (entries) |entry| {
+            const requires = index.entries[entry].requires;
+            if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
+        }
+        if (styles.rules.has_stated_containment) styled.follows = styled.follows.unionWith(styles.rules.containmentStatesOf(entries));
+    }
     // So does a counter or a list style that a state's rule sets, which
     // changes the numbers and the markers that no look rewrites.
     if (styles.counters.is_active) styled.follows = styled.follows.unionWith(styles.counters.statesOf(&styles.rules, entries));
@@ -2859,10 +2889,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // every element inside it.
     if (own_customs != view.customs.items[node]) return styles.restyleView(core, row);
     const subject: Rules.Subject = .{ .core = core, .element = element };
-    const container = containerOf(&styles.rules, entries, &subject);
-    const has_new_container = try setContainer(gpa, core, row, view, node, container);
+    const contained = try styles.containedOf(entries, &subject);
+    const has_new_container = try setContainer(gpa, core, row, view, node, contained.container);
     if (has_new_container) styles.has_container_change = true;
-    const contain = containmentOf(&styles.rules, entries, container, &subject);
+    const contain = contained.contain;
     var styled: state_looks.Styled = undefined;
     var own = attached;
     var applicable: []const u32 = &.{};
