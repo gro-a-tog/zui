@@ -717,3 +717,37 @@ test "a marker takes the counter style of the sheet that replaced the one before
     try harness.advance(.zero);
     try testing.expectEqualStrings("+ ", textAt(core, Core.root, boxOf(core, Core.root, li, .marker).?));
 }
+
+test "the properties that number and mark take a `var()`, and what it makes invalid leaves them unset (css-variables-1 §invalid-variables)" {
+    const list = examples.classes(&.{"list"});
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .classes = list }, .children = &.{
+            item("s1", &.{ "li", "dash" }), item("s2", &.{ "li", "roman" }), item("s3", &.{"li"}), item("s4", &.{ "li", "bad" }), item("s5", &.{ "li", "back" }), item("s6", &.{ "li", "again" }),
+        } },
+        .{ .box = .{ .classes = examples.classes(&.{ "list", "short" }) }, .children = &.{item("t1", &.{"li"})} },
+        item("n", &.{"number"}),
+    } };
+    var window = try examples.open(&root,
+        \\.list { counter-reset: list-item var(--from, 4); --type: square; list-style-type: var(--type) }
+        \\.short { --all: inside "+ "; list-style: var(--all) }
+        \\.li { display: list-item }
+        \\.dash { --mark: "- "; list-style-type: var(--mark) }
+        \\.roman { --mark: lower-roman; list-style-type: var(--mark) }
+        \\.bad { --mark: 3px; list-style-type: var(--mark) }
+        \\.back { list-style-type: disc }
+        \\.li.back { list-style-type: unset }
+        \\.again::marker { content: "x" }
+        \\.li.again::marker { content: initial }
+        \\.number { --step: 7; counter-set: n var(--step) }
+        \\.number::after { content: counter(n) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("- ", shown(&window, .named("s1"), .marker));
+    try testing.expectEqualStrings("vi. ", shown(&window, .named("s2"), .marker));
+    // Each of the rest takes the square of the list around it.
+    for ([_]Tape.Id{ .named("s3"), .named("s4"), .named("s5"), .named("s6") }) |id| try testing.expectEqualStrings("\u{25AA} ", shown(&window, id, .marker));
+    try testing.expectEqualStrings("+ ", shown(&window, .named("t1"), .marker));
+    const core = &window.core;
+    try testing.expectEqual(.@"inline", styleAt(core, Core.root, boxOf(core, Core.root, examples.find(&window, .named("t1")), .marker).?).display);
+    try testing.expectEqualStrings("7", shown(&window, .named("n"), .after));
+}

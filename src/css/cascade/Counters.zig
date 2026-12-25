@@ -82,6 +82,9 @@ pub const Declaration = struct {
     /// says only which property it sets and `settle` reads it for the
     /// element.
     is_substituted: bool = false,
+    /// Whether it is a CSS-wide keyword that takes the value of the parent, so
+    /// that `value` says only which property it sets.
+    is_inherited: bool = false,
     value: Value,
 
     pub const Value = union(enum) {
@@ -383,8 +386,10 @@ fn readRun(counters: *Counters, gpa: Allocator, rules: *const Rules, registry: *
         const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
         const is_substituted = css_values.hasVar(tokens, sheet.source);
         for (which) |each| {
-            const value = if (is_substituted) blank(each) else try counters.read(gpa, registry, each, which.len != 1, sheet.source, tokens, declaration.value.start) orelse continue;
-            try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .is_substituted = is_substituted, .value = value });
+            const read_value = if (is_substituted) blank(each) else try counters.read(gpa, registry, each, which.len != 1, sheet.source, tokens, declaration.value.start);
+            const is_inherited = read_value == null and tokens.len == 1 and Keyword.of(tokens[0].loc.slice(sheet.source)) != null;
+            const value = read_value orelse if (is_inherited) blank(each) else continue;
+            try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .is_substituted = is_substituted, .is_inherited = is_inherited, .value = value });
         }
     }
 }
@@ -555,7 +560,7 @@ fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u3
             if (is_set[at] and @backingInt(rank) <= ranks[at]) continue;
             is_set[at] = true;
             ranks[at] = @backingInt(rank);
-            found.put(declaration.value);
+            if (declaration.is_inherited) found.unset(declaration.value) else found.put(declaration.value);
             found.waiting.setPresent(declaration.value, declaration.is_substituted);
             found.orders.set(declaration.value, declaration.order);
         }

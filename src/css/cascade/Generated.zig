@@ -53,10 +53,10 @@ pub const empty: Generated = .{};
 
 /// What `content` computes to on `::before` and `::after`.
 pub const Content = union(enum) {
-    /// No box: `none`, and the CSS-wide keywords.
+    /// No box: `none`.
     none,
     /// No box on `::before` and `::after`, and on `::marker` the marker
-    /// that `list-style-type` gives.
+    /// that `list-style-type` gives. The CSS-wide keywords give it.
     normal,
     /// A box with the text in `bytes`, which may be empty.
     text: Sheet.Range,
@@ -295,9 +295,9 @@ const Reader = struct {
         const source = reader.source;
         if (tokens.len == 1 and tokens[0].tag == .ident and Part.Quote.of(tokens[0].loc.slice(source)) == null) {
             const word = tokens[0].loc.slice(source);
-            if (tokenizer.eqlKeyword(word, "normal")) return .normal;
-            for ([_][]const u8{ "none", "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
-                if (tokenizer.eqlKeyword(word, keyword)) return .none;
+            if (tokenizer.eqlKeyword(word, "none")) return .none;
+            for ([_][]const u8{ "normal", "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
+                if (tokenizer.eqlKeyword(word, keyword)) return .normal;
             }
             return null;
         }
@@ -701,9 +701,12 @@ pub fn writeText(tape: *Tape, node: u32, text: []const u8, room: u32) bool {
     const run = &tape.texts.items[nodes.items(.payload)[child]];
     const len: u32 = @intCast(@min(text.len, room));
     const shown = tape.bytes.items[run.start..][0..len];
-    if (run.len == len and std.mem.eql(u8, shown, text[0..len])) return false;
+    // An empty text makes no line (css-inline-3 §2.1).
+    const max_lines: ?u32 = if (run.declared.is_clamped) run.max_lines else if (len == 0) 0 else null;
+    if (run.len == len and run.max_lines == max_lines and std.mem.eql(u8, shown, text[0..len])) return false;
     @memcpy(shown, text[0..len]);
     run.len = len;
+    run.max_lines = max_lines;
     // The line the text was shaped into and its size are of other bytes.
     run.line = .none;
     run.has_content = false;

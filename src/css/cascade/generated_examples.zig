@@ -504,3 +504,71 @@ test "values that change without end keep the room of `content` and of the count
         try testing.expect(styles.counters.ops.items.len < 16);
     }
 }
+
+test "a custom property hands `content` the properties and the attributes that it reads itself (css-variables-1 §using-variables)" {
+    const root: Element = .{ .children = &.{
+        plain("around", &.{ "mark", "long" }),
+        .{ .box = .{ .id = .named("tip"), .classes = examples.classes(&.{"tip"}), .attributes = &.{.{ .name = .named("data-label"), .value = "Save" }} } },
+    } };
+    var window = try examples.open(&root,
+        \\.mark::before { content: var(--mark) "." }
+        \\.long { --mark: "a text " var(--more); --more: "as long as this" }
+        \\.tip::before { --label: attr(data-label); content: "[" var(--label) "]" }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("a text as long as this.", shownOf(&window, .named("around"), 0).?);
+    try testing.expectEqualStrings("[Save]", shownOf(&window, .named("tip"), 0).?);
+}
+
+test "a box whose `content` is an empty string has no line (css-inline-3 §2.1)" {
+    const root: Element = .{ .children = &.{ plain("empty", &.{"empty"}), plain("filled", &.{ "empty", "filled" }) } };
+    var window = try examples.open(&root,
+        \\.empty::before { content: var(--mark, ""); display: block }
+        \\.empty::after { content: ""; display: block }
+        \\.filled { --mark: "x" }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    for (boxesOf(&window, .named("empty"))) |box| {
+        try testing.expectEqual(.block, styleOf(core, box.?).display);
+        try testing.expectEqual(0, rectOf(core, box.?).h);
+    }
+    try testing.expect(rectOf(core, boxesOf(&window, .named("filled"))[0].?).h > 0);
+}
+
+/// A page whose element sets `--label` to a text of its own at each step.
+const Labels = struct {
+    pub const Props = struct { step: *const u32 };
+
+    pub fn render(_: *Labels, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .classes = examples.classes(&.{"page"}) });
+        defer ui.close(page);
+        ui.setCustom(page, "--label", ([_][]const u8{ "\"a\"", "\"a longer label\"", "counter(n)", "\"b\"" })[props.step.* % 4]);
+        ui.setCustom(page, "--n", ([_][]const u8{ "1", "20", "300", "4000" })[props.step.* % 4]);
+    }
+};
+
+test "a warm frame allocates nothing while a body changes the custom properties that `content` and `counter-reset` read" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var step: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Labels, .{ .step = &step }, .{
+        .sheet = ".page { counter-reset: n var(--n) } .page::after { content: var(--label) }",
+    });
+    defer window.deinit();
+    const texts = [_][]const u8{ "a", "a longer label", "300", "b" };
+    for (0..4) |next| {
+        step = @intCast(next);
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqualStrings(texts[next], textOf(&window.core, boxesOf(&window, .named("page"))[1].?));
+    }
+    for (0..8) |next| {
+        step = @intCast(next % 4);
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqualStrings(texts[step], textOf(&window.core, boxesOf(&window, .named("page"))[1].?));
+    }
+}
