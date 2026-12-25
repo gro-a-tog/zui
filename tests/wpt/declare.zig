@@ -102,9 +102,9 @@ const tag_displays = std.StaticStringMap(ComputedDisplay).initComptime(.{
     .{ "colgroup", .table_column_group }, .{ "col", .table_column },         .{ "thead", .table_header_group },
     .{ "tbody", .table_row_group },       .{ "tfoot", .table_footer_group }, .{ "tr", .table_row },
     .{ "td", .table_cell },               .{ "th", .table_cell },            .{ "details", .block },
-    .{ "summary", .list_item },           .{ "search", .block },             .{ "ruby", .ruby },
-    .{ "rb", .ruby_base },                .{ "rt", .ruby_text },             .{ "rtc", .ruby_text_container },
-    .{ "rp", .none },                     .{ "slot", .contents },
+    .{ "summary", .list_item },           .{ "search", .block },             .{ "img", .inline_block },
+    .{ "ruby", .ruby },                   .{ "rb", .ruby_base },             .{ "rt", .ruby_text },
+    .{ "rtc", .ruby_text_container },     .{ "rp", .none },                  .{ "slot", .contents },
 });
 
 /// The elements of a page as zui declares them, and what the walk takes
@@ -913,6 +913,7 @@ const Walk = struct {
     fn block(walk: *Walk, node: Document.Index) void {
         const display = walk.plan.displays[node];
         if (display.outer == .none or walk.isHidden(node)) return walk.unboxed(node);
+        if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
         switch (display.inner) {
             .flow => walk.flow(node),
             .direct, .table => {
@@ -921,6 +922,14 @@ const Walk = struct {
                 if (display.inner == .direct) walk.items(node) else walk.tableParts(node);
             },
         }
+    }
+
+    /// Declares element `node` as the picture that `bytes` hold, and nothing
+    /// when they do not decode.
+    fn picture(walk: *Walk, node: Document.Index, bytes: []const u8) void {
+        const tape_node = walk.ui.nodes.len;
+        const shown = walk.ui.image(.{ .bytes = bytes }, walk.plan.boxes[node], .{});
+        if (shown == .shown) walk.plan.tape_nodes[node] = @intCast(tape_node);
     }
 
     /// Declares element `node`, which makes no box, and the elements inside
@@ -1278,6 +1287,7 @@ const Walk = struct {
             walk.block(node);
             return;
         }
+        if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
         // An inline box, or an element with no box of its own.
         const opened = walk.open(node);
         defer walk.ui.close(opened);

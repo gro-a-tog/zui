@@ -2233,7 +2233,11 @@ noinline fn followFirsts(
 /// it, so that a side or a limit the sheet sets takes the other side along
 /// by the picture's ratio (CSS 2.2 §10.3.2, §10.4, §10.6.2). A side left to
 /// the picture within limits loses its limits, which the tape does not keep.
-fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
+/// A line holds a picture whole, so an inline one is an atomic inline
+/// (css-display-3 §inner-model). Out of line, so that the restyle of an
+/// element with no picture keeps its registers.
+noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture) Allocator.Error!void {
+    if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
     // Compared here, not with `Style.hasAgentValue`, whose one caller
     // `isLeft` keeps it in line on the path every element takes.
@@ -2241,6 +2245,7 @@ fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Ta
     const is_height_set = !std.meta.eql(computed.height, Style.agent.height);
     // A picture with no size gives no ratio. The store's state says nothing
     // here, since a video's slot has a size and never counts as ready.
+    var size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
     if (picture.width == 0 or picture.height == 0) {
         if (!is_width_set) computed.width = layout.width;
         if (!is_height_set) computed.height = layout.height;
@@ -2258,7 +2263,11 @@ fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Ta
     box.max_height = computed.max_height;
     box.lengths = computed.lengths;
     var lengths: style.Lengths = undefined;
-    const sized = Ui.imageBox(box, @floatFromInt(picture.width), @floatFromInt(picture.height), &lengths);
+    if (computed.rare(.more_layers).object_view_box) |shape| {
+        const view = shape.viewOf(size);
+        size = .{ .w = view.w, .h = view.h };
+    } else if (computed.rare(.layers).images) |images_declared| size = images_declared.viewSize(size);
+    const sized = Ui.imageBox(box, size.w, size.h, &lengths);
     computed.width = sized.width;
     computed.height = sized.height;
     computed.aspect_ratio = sized.aspect_ratio;
@@ -4448,10 +4457,11 @@ noinline fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void 
     const tape = &core.views.items(.tape)[row];
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
+    if (effect.isFilter()) try tape.markFilter(core.gpa, effect);
     if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal) return;
     const has_contour = if (effect.images) |group| group.contour != null else false;
     if (has_contour or effect.blend != .normal or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);
-    try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, effect, core.views.items(.key)[row]);
+    try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, tape, effect, core.views.items(.key)[row]);
 }
 
 fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
