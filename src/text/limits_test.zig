@@ -343,6 +343,14 @@ test "a collapsible space after a float at the start of a line goes, as the one 
     try testing.expectEqual(Rect{ .x = 0, .y = 60, .w = 100, .h = 40 }, rectOf(&window, 8));
 }
 
+test "a line height of no length is as low as the number 0, and not normal (CSS 2.2 §10.8.1)" {
+    inline for (.{ "0", "0px", "0em", "0%", "calc(4px - 4px)" }) |height| {
+        var window = try open(SpacedFloats, .{}, ".p { line-height: " ++ height ++ "; white-space: normal }");
+        defer window.deinit();
+        try testing.expectEqual(Rect{ .x = 0, .y = 50, .w = 100, .h = 10 }, rectOf(&window, 6));
+    }
+}
+
 /// A paragraph 100 wide of "x " and an inline-block that holds
 /// "aaa bbb ccc ddd", 120 wide. The inline-block is element 4 and its text
 /// element 5.

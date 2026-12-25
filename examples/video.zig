@@ -7,6 +7,7 @@
 //! - `--software` decodes on the processor where the GPU could;
 //! - `--play` starts playing at once, `--loop` starts looping, and
 //!   `--rate=2` starts at twice the file's rate, or the rate it names;
+//! - `--round=80` rounds the corners of the box by that many pixels;
 //! - `--sound` plays the sound through PipeWire, which the pictures then
 //!   follow, and adds buttons for the volume; without it nothing reaches a
 //!   sound daemon;
@@ -33,6 +34,7 @@ pub fn main(init: std.process.Init) !void {
     var loops = false;
     var sounds = false;
     var rate: f32 = 1;
+    var radius: f32 = 0;
     if (args.len > 1 and std.mem.eql(u8, args[1], "--probe")) {
         return probe.run(init.gpa, init.io, probe.parse(init.arena.allocator(), args[2..]));
     }
@@ -47,8 +49,10 @@ pub fn main(init: std.process.Init) !void {
             sounds = true;
         } else if (std.mem.cutPrefix(u8, arg, "--rate=")) |number| {
             rate = std.fmt.parseFloat(f32, number) catch std.process.fatal("{s} names no rate", .{arg});
+        } else if (std.mem.cutPrefix(u8, arg, "--round=")) |number| {
+            radius = std.fmt.parseFloat(f32, number) catch std.process.fatal("{s} names no radius", .{arg});
         } else if (std.mem.startsWith(u8, arg, "--") or path != null) {
-            std.process.fatal("usage: {s} [--software] [--play] [--loop] [--sound] [--rate=number] [file]", .{args[0]});
+            std.process.fatal("usage: {s} [--software] [--play] [--loop] [--sound] [--rate=number] [--round=pixels] [file]", .{args[0]});
         } else {
             path = arg;
         }
@@ -98,7 +102,7 @@ pub fn main(init: std.process.Init) !void {
         player.stats.dropped,
         player.stats.stalls,
     });
-    _ = try app.openWindow(Screen, .{ .player = player, .wakeups = &app.stats.wakeups }, .{ .title = "zui video", .size = .{ .w = 680, .h = if (player.sound != null) 528 else 480 } });
+    _ = try app.openWindow(Screen, .{ .player = player, .wakeups = &app.stats.wakeups, .radius = radius }, .{ .title = "zui video", .size = .{ .w = 680, .h = if (player.sound != null) 528 else 480 } });
     try app.run();
 }
 
@@ -131,6 +135,8 @@ const Screen = struct {
         player: *Player,
         /// How often the app has woken.
         wakeups: *const u64,
+        /// The radius of the corners of the video's box.
+        radius: f32,
     };
 
     const second: std.Io.Duration = .fromSeconds(1);
@@ -163,7 +169,7 @@ const Screen = struct {
 
         const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(20), .gap = 12, .background = page });
         defer ui.close(root);
-        ui.video(player, .{ .width = .{ .fixed = 640 }, .height = .{ .fixed = 360 }, .background = stage }, .{ .fit = .contain });
+        ui.video(player, .{ .width = .{ .fixed = 640 }, .height = .{ .fixed = 360 }, .background = stage, .radius = .all(props.radius) }, .{ .fit = .contain });
         {
             const row = ui.open(.{ .direction = .row, .gap = 8 });
             defer ui.close(row);

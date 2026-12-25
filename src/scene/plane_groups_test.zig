@@ -1,0 +1,233 @@
+//! Tests of the effect groups inside the planes of a 3D rendering context,
+//! read from the pixels of the software renderer.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const space = @import("../space.zig");
+const style = @import("../style.zig");
+const Ui = @import("../Ui.zig");
+const Color = geometry.Color;
+
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("../software/root.zig").Renderer;
+    pub const Text = @import("../testing/Text.zig");
+};
+const Window = @import("../Window.zig").Window(Software);
+
+const size: geometry.Size = .{ .w = 120, .h = 100 };
+const white: Color = .rgb(0xffffff);
+const red: Color = .rgb(0xff0000);
+const blue: Color = .rgb(0x0000ff);
+const green: Color = .rgb(0x00ff00);
+
+/// Stripes, and over them a box at its place, with a child that overflows it
+/// and is positioned when `is_positioned`.
+const Page = struct {
+    const stripes = [_]style.Inset{ .{ .left = .{ .fixed = 0 }, .top = .{ .fixed = 0 } }, .{ .left = .{ .fixed = 0 }, .top = .{ .fixed = 30 } }, .{ .left = .{ .fixed = 0 }, .top = .{ .fixed = 60 } } };
+
+    pub const Props = struct {
+        box: *const style.Box,
+        /// Around the box, or null for none.
+        around: ?*const style.Box = null,
+        is_positioned: bool = false,
+        has_child: bool = true,
+    };
+
+    pub fn render(_: *Page, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .{ .left = 20, .top = 10 } });
+        defer ui.close(root);
+        for (&stripes) |*inset| ui.close(ui.open(.{ .position = .absolute, .inset = inset, .width = .fill, .height = .{ .fixed = 15 }, .background = .rgb(0x40a0e0) }));
+        const around = if (props.around) |box| ui.open(box.*) else null;
+        defer if (around) |node| ui.close(node);
+        const node = ui.open(props.box.*);
+        defer ui.close(node);
+        if (props.has_child) ui.close(ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 20 }, .background = .rgb(0xe08040), .position = if (props.is_positioned) .relative else .static }));
+    }
+};
+
+fn open(props: Page.Props) !Window {
+    var window: Window = try .init(testing.allocator, testing.io, Page, props, .{ .size = size });
+    errdefer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    return window;
+}
+
+fn at(window: *const Window, x: usize, y: usize) Color {
+    const bytes = window.renderer.pixels()[(y * window.renderer.size[0] + x) * 4 ..][0..4];
+    return .{ .r = bytes[0], .g = bytes[1], .b = bytes[2], .a = bytes[3] };
+}
+
+/// Fails unless no channel of the two windows' pixels differs by more than
+/// `tolerance`.
+fn expectSame(expected: *const Window, actual: *const Window, tolerance: u8) !void {
+    for (expected.renderer.pixels(), actual.renderer.pixels(), 0..) |a, b, i| {
+        if (@max(a, b) - @min(a, b) <= tolerance) continue;
+        const x = (i / 4) % 120;
+        const y = i / 4 / 120;
+        std.debug.print("pixel ({d}, {d}): expected {any}, found {any}\n", .{ x, y, at(expected, x, y), at(actual, x, y) });
+        return error.TestExpectedEqual;
+    }
+}
+
+const circle: style.ClipPath = .{ .circle = .{} };
+const mask: style.Images = .{ .mask = &.{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = .rgba(0x000000ff) }, .{ .color = .rgba(0x00000000) } } } } }} };
+
+/// A box of each effect.
+const effects = [_]style.Box{
+    .{ .filter = &.{ .{ .blur = 2 }, .{ .brightness = 0.5 } } },
+    .{ .filter = &.{.{ .drop_shadow = .{ .offset = .{ .x = 5, .y = 3 }, .blur = 1 } }} },
+    .{ .clip_path = &circle },
+    .{ .images = &mask },
+    .{ .blend = .multiply },
+    .{ .backdrop_filter = &.{.{ .blur = 3 }}, .radius = .all(6), .background = .rgba(0xffffff40) },
+};
+
+fn sized(box: style.Box) style.Box {
+    var result = box;
+    result.width = .{ .fixed = 40 };
+    result.height = .{ .fixed = 30 };
+    if (result.background.a == 0) result.background = blue;
+    return result;
+}
+
+const shift: style.Inset = .{ .left = .{ .fixed = 12 }, .top = .{ .fixed = 7 } };
+const moved: space.Mat4 = .translation(.{ .x = 12, .y = 7, .z = 0 });
+const shift_by: geometry.Point = .{ .x = 12, .y = 7 };
+
+test "an effect of an element that a transform moves draws as at the place it moves to" {
+    for (effects) |effect| for ([_]bool{ false, true }) |is_positioned| {
+        const box = sized(effect);
+        var placed = box;
+        placed.position = .relative;
+        placed.inset = &shift;
+        var turned = box;
+        turned.transform = moved;
+        var expected = try open(.{ .box = &placed, .is_positioned = is_positioned });
+        defer expected.deinit();
+        var actual = try open(.{ .box = &turned, .is_positioned = is_positioned });
+        defer actual.deinit();
+        try expectSame(&expected, &actual, 0);
+    };
+}
+
+test "an effect inside an element that a transform moves draws as in a stacking context there" {
+    for (effects) |effect| for ([_]bool{ false, true }) |is_positioned| {
+        const box = sized(effect);
+        var expected = try open(.{ .box = &box, .around = &.{ .position = .relative, .z_index = 0, .inset = &shift }, .is_positioned = is_positioned });
+        defer expected.deinit();
+        var actual = try open(.{ .box = &box, .around = &.{ .transform = moved }, .is_positioned = is_positioned });
+        defer actual.deinit();
+        try expectSame(&expected, &actual, 0);
+    };
+}
+
+test "a quarter turn turns the clip path, the mask and the shadow of an element with it" {
+    // About the middle of a square, a quarter turn puts each side where the
+    // next one was.
+    const quarter: space.Mat4 = .rotationZ(std.math.pi / 2.0);
+    const pairs = [_][2]style.Box{
+        .{ .{ .clip_path = &.{ .inset = .{ .left = .pixels(10) } } }, .{ .clip_path = &.{ .inset = .{ .top = .pixels(10) } } } },
+        .{ .{ .clip_path = &.{ .inset = .{ .radius = .{ .top_left = 15 } } } }, .{ .clip_path = &.{ .inset = .{ .radius = .{ .top_right = 15 } } } } },
+        .{ .{ .images = &mask }, .{ .images = &.{ .mask = &.{.{ .image = .{ .linear = .{ .angle = 180, .stops = &.{ .{ .color = .rgba(0x000000ff) }, .{ .color = .rgba(0x00000000) } } } } }} } } },
+        .{ .{ .filter = &.{.{ .drop_shadow = .{ .offset = .{ .x = 6 }, .blur = 1 } }} }, .{ .filter = &.{.{ .drop_shadow = .{ .offset = .{ .y = 6 }, .blur = 1 } }} } },
+    };
+    for (pairs) |pair| {
+        var turned = pair[0];
+        var upright = pair[1];
+        for ([_]*style.Box{ &turned, &upright }) |box| {
+            box.width = .{ .fixed = 40 };
+            box.height = .{ .fixed = 40 };
+            box.background = blue;
+        }
+        turned.transform = quarter;
+        upright.transform = .identity;
+        var expected = try open(.{ .box = &upright, .has_child = false });
+        defer expected.deinit();
+        var actual = try open(.{ .box = &turned, .has_child = false });
+        defer actual.deinit();
+        try expectSame(&expected, &actual, 8);
+    }
+}
+
+test "a group reaches as far as what a transform moves inside it" {
+    const bar: style.Box = .{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red, .transform = .translation(.{ .x = 50, .y = 30, .z = 0 }) };
+    const dark: style.Box = .{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .filter = &.{.{ .brightness = 0.5 }} };
+    var lifted = dark;
+    lifted.transform = .translation(.{ .x = -10, .y = 0, .z = 0 });
+    for ([_]struct { style.Box, usize }{ .{ dark, 0 }, .{ lifted, 10 } }) |pair| {
+        const box, const back = pair;
+        var window = try open(.{ .box = &bar, .around = &box, .has_child = false });
+        defer window.deinit();
+        try testing.expectEqual(Color.rgb(0x800000), at(&window, 71 - back, 41));
+        try testing.expectEqual(Color.rgb(0x800000), at(&window, 88 - back, 58));
+        try testing.expectEqual(white, at(&window, 91 - back, 58));
+    }
+}
+
+test "a group reaches as far as the filter of a group inside it" {
+    const cast: style.Box = sized(.{ .filter = &.{.{ .drop_shadow = .{ .offset = .{ .x = 6, .y = 4 }, .color = green } }} });
+    for ([_]style.Box{ .{ .filter = &.{.{ .brightness = 0.5 }} }, .{ .filter = &.{.{ .brightness = 0.5 }}, .transform = moved } }, [2]geometry.Point{ .{}, shift_by }) |around, by| {
+        var window = try open(.{ .box = &cast, .around = &around, .has_child = false });
+        defer window.deinit();
+        const x: usize = @round(by.x);
+        const y: usize = @round(by.y);
+        try testing.expectEqual(Color.rgb(0x008000), at(&window, 64 + x, 42 + y));
+        try testing.expectEqual(Color.rgb(0x000080), at(&window, 40 + x, 20 + y));
+    }
+}
+
+test "a group in a plane keeps its texture while nothing in it changes, and a steady frame allocates nothing" {
+    const box = sized(.{ .filter = &.{.{ .blur = 2 }}, .transform = .rotationZ(0.3) });
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    var window: Window = try .init(failing.allocator(), testing.io, Page, .{ .box = &box }, .{ .size = size });
+    defer window.deinit();
+    for (0..3) |_| {
+        window.invalidate();
+        try window.frame();
+    }
+    try testing.expectEqual(1, window.renderer.groups_drawn + window.renderer.groups_kept);
+    const before = failing.allocations + failing.resize_index;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(before, failing.allocations + failing.resize_index);
+    window.core.scene.damageAll();
+    try window.renderer.draw(&window.core.scene);
+    try testing.expectEqual(0, window.renderer.groups_drawn);
+    try testing.expectEqual(1, window.renderer.groups_kept);
+}
+
+test "the drop shadow of an element that a perspective bends falls where the element would at its offset" {
+    const tilted: space.Mat4 = space.Mat4.perspective(60).times(.rotationY(0.6));
+    const offset: geometry.Point = .{ .x = 9, .y = 6 };
+    const box = sized(.{ .filter = &.{.{ .drop_shadow = .{ .offset = offset, .color = green } }}, .transform = tilted });
+    var shadowed = try open(.{ .box = &box, .has_child = false });
+    defer shadowed.deinit();
+    // The same plane without the shadow, and the shadow as a box in it.
+    const plain = sized(.{ .transform = tilted });
+    var element = try open(.{ .box = &plain, .has_child = false });
+    defer element.deinit();
+    const moved_box = sized(.{ .background = green, .transform = tilted.times(.translation(.{ .x = offset.x, .y = offset.y, .z = 0 })) });
+    var shadow = try open(.{ .box = &moved_box, .has_child = false });
+    defer shadow.deinit();
+    var compared: usize = 0;
+    for (1..99) |y| for (1..119) |x| {
+        // An edge mixes in another order in the two.
+        if (!isFlat(&element, x, y) or !isFlat(&shadow, x, y)) continue;
+        const above = at(&element, x, y);
+        const wanted = if (std.meta.eql(above, blue)) blue else at(&shadow, x, y);
+        try testing.expectEqual(wanted, at(&shadowed, x, y));
+        compared += @intFromBool(std.meta.eql(wanted, green));
+    };
+    try testing.expect(compared > 50);
+}
+
+/// Whether the pixel and the eight around it are of one color.
+fn isFlat(window: *const Window, x: usize, y: usize) bool {
+    for (y - 1..y + 2) |row| for (x - 1..x + 2) |column| {
+        if (!std.meta.eql(at(window, column, row), at(window, x, y))) return false;
+    };
+    return true;
+}

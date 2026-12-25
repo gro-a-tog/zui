@@ -29,7 +29,7 @@ pub fn areaOf(border: BorderImage, rect: Rect, widths: geometry.Edges) Rect {
 /// styles: a gradient always, and a picture once it is ready, as
 /// css-backgrounds-3 §border-image-source falls back to the styles.
 pub fn isReady(pictures: layers.Pictures, border: BorderImage) bool {
-    return switch (layers.pictureOf(pictures, border.source)) {
+    return switch (layers.find(pictures, border.source)[1]) {
         .missing => false,
         .gradient => border.source != .none,
         .picture => true,
@@ -41,7 +41,7 @@ pub fn isReady(pictures: layers.Pictures, border: BorderImage) bool {
 /// when they draw nothing.
 pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.Pictures, boxes: layers.Boxes, border: BorderImage) Allocator.Error!?Rect {
     if (border.source == .none) return null;
-    const found = layers.pictureOf(pictures, border.source);
+    const source, const found = layers.find(pictures, border.source);
     if (found == .missing) return null;
     const area = areaOf(border, boxes.border, boxes.widths);
     if (!(area.w > 0 and area.h > 0)) return null;
@@ -60,7 +60,8 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.
     // How much each side's slice scales across the side: the top's and
     // the bottom's by their heights, the left's and the right's by their
     // widths. The middle takes the top's, or the bottom's when the top's
-    // is none, and the left's, or the right's.
+    // is none, and the left's, or the right's, and keeps its size when
+    // neither has one.
     const top = ratio(widths[0], slices[0]);
     const bottom = ratio(widths[2], slices[2]);
     const left = ratio(widths[3], slices[3]);
@@ -82,19 +83,19 @@ pub fn append(gpa: Allocator, records: *std.ArrayList(Record), pictures: layers.
                 0 => scaled(slice.w, top),
                 2 => scaled(slice.w, bottom),
                 else => scaled(slice.w, across_middle),
-            } orelse region.w;
+            } orelse slice.w;
             const tile_h = if (row != 1) region.h else switch (column) {
                 0 => scaled(slice.h, left),
                 2 => scaled(slice.h, right),
                 else => scaled(slice.h, down_middle),
-            } orelse region.h;
+            } orelse slice.h;
             const across = if (column == 1) tilesAlong(border.repeat_x, region.x, region.w, tile_w) else Tiles.one(region.x, region.w);
             const down = if (row == 1) tilesAlong(border.repeat_y, region.y, region.h, tile_h) else Tiles.one(region.y, region.h);
             if (across.count == 0 or down.count == 0) continue;
             // The whole image as each tile places it.
             const placed: geometry.Size = .{ .w = image.w * across.size / slice.w, .h = image.h * down.size / slice.h };
             var prepared: layers.Prepared = undefined;
-            if (!try prepared.init(gpa, records, pictures, border.source, found, placed, image, @as(usize, across.count) * down.count)) return drawn;
+            if (!try prepared.init(gpa, records, pictures, source, found, placed, image, @as(usize, across.count) * down.count)) return drawn;
             for (0..down.count) |tile_row| {
                 for (0..across.count) |tile_column| {
                     const tile: Rect = .{

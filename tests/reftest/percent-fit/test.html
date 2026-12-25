@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+@font-face { font-family: Inter; font-style: italic; font-weight: 100 900; src: url("InterVariable-Italic.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+.row { flex-direction: row; }
+.text { display: block; }
+</style>
+<div style="padding: 10px; gap: 10px">
+  <div class="row" style="padding: 5px; gap: 10px; background: #dcfce7">
+    <div style="width: 60px; height: 30px; background: #15803d"></div>
+    <div style="width: 50%; height: 20px; background: #4ade80"><div style="width: 80px; height: 10px; background: #052e16"></div></div>
+  </div>
+  <div style="padding: 5px; gap: 5px; background: #e0e7ff">
+    <div style="width: 40px; height: 10px; background: #3730a3"></div>
+    <div style="width: 100%; padding: 5px; background: #a5b4fc"><div style="width: 120px; height: 10px; background: #1e1b4b"></div></div>
+    <div style="width: 25%; height: 10px; background: #6366f1"></div>
+  </div>
+  <div class="row" style="padding: 5px">
+    <div class="text" style="width: 100%">As wide as its words</div>
+  </div>
+  <div style="padding: 5px">
+    <div class="text" style="width: 50%">Half as wide as its words</div>
+  </div>
+</div>

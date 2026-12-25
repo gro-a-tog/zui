@@ -5,16 +5,20 @@
 // The rectangle and the radii are in device pixels, measured from the
 // target's top-left corner, as the record shader measures, so the viewport
 // must start at the target's origin and cover all of it. The fragment stage
-// reads the same block of push constants for the colors.
+// reads the same block of push constants for the colors and the curves.
 
 layout(push_constant) uniform Frame {
     // Where the picture draws: x, y, width, height.
     vec4 rect;
-    // The target's size.
-    vec2 target;
+    // The target's size: its width in the low half, its height in the high.
+    uint target;
+    // Where the curves of the rounded clips that cut the picture start in
+    // the frame's buffer of planes.
+    uint curves;
     // The quarter turns clockwise that show the stored picture upright,
     // and four more for a picture stored as red, green, blue and alpha.
-    float turns;
+    // The bits above those three are how many curves cut the picture.
+    uint turns;
     // How opaque the picture draws.
     float alpha;
     // The part of the video the rectangle shows: left, top, right, bottom,
@@ -43,12 +47,13 @@ layout(location = 1) out vec2 local;
 void main() {
     vec2 corner = vec2(gl_VertexIndex & 1, gl_VertexIndex >> 1);
     vec2 shown = mix(frame.part.xy, frame.part.zw, corner);
-    int turns = int(frame.turns) & 3;
-    stored = turns == 0 ? shown
-        : turns == 1 ? vec2(shown.y, 1.0 - shown.x)
-        : turns == 2 ? vec2(1.0) - shown
+    uint turns = frame.turns & 3u;
+    stored = turns == 0u ? shown
+        : turns == 1u ? vec2(shown.y, 1.0 - shown.x)
+        : turns == 2u ? vec2(1.0) - shown
         : vec2(1.0 - shown.y, shown.x);
     local = (corner - 0.5) * frame.rect.zw;
     vec2 position = frame.rect.xy + corner * frame.rect.zw;
-    gl_Position = vec4(position / frame.target * 2.0 - 1.0, 0.0, 1.0);
+    vec2 target = vec2(frame.target & 0xffffu, frame.target >> 16);
+    gl_Position = vec4(position / target * 2.0 - 1.0, 0.0, 1.0);
 }

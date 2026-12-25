@@ -12,15 +12,29 @@ const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Strut = @import("block.zig").Strut;
 const css_float = @import("float.zig");
+const css_table = @import("table.zig");
 const inline_layout = @import("inline.zig");
 const LineCache = @import("../text/LineCache.zig");
+const wrap = @import("../text/wrap.zig");
 const layout = @import("../layout.zig");
+const alignment = @import("alignment.zig");
+const grid_area = @import("grid_area.zig");
+const ratio = @import("ratio.zig");
 const anchor = @import("../overlay/anchor.zig");
+const fragments = @import("fragments.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 
 /// An index into a list that names nothing.
 pub const none = std.math.maxInt(u32);
+
+/// Where an element stood across before its edges moved to device pixels:
+/// how far its left edge was from the pixel it moved to, and its width, or
+/// null for one that a line placed.
+const Across = struct {
+    off: f32 = 0,
+    width: ?f32 = null,
+};
 
 /// What a tape's elements declare of positioning and stacking, and what
 /// layout and paint keep for them. Every list keeps its capacity, so that a
@@ -34,11 +48,22 @@ pub const Scratch = struct {
 
     /// Written by layout: each element's index in `records`, or `none`.
     index: std.ArrayList(u32) = .empty,
+    /// Written by layout: where each element that has a record stood across
+    /// before its edges moved to device pixels, by its index in `records`.
+    across: std.ArrayList(Across) = .empty,
+    /// Scratch of layout: the element whose padding box was the last
+    /// containing block, or `none`, and that box, since most of a tape's
+    /// boxes out of flow share one, which is in place before all of them.
+    around: u32 = none,
+    around_box: Rect = .{},
     /// Written by layout: the elements whose `display` is `none` and that
     /// are inside no other such element, in declaration order.
     hidden: std.ArrayList(u32) = .empty,
     /// Written by layout: the elements out of flow, in declaration order.
     outs: std.ArrayList(u32) = .empty,
+    /// Written by layout: whether the tape has columns, which cut what is in
+    /// flow before what is out of it is placed.
+    is_cut: bool = false,
     /// Written by layout: the sticky elements, in declaration order.
     stickies: std.ArrayList(Sticky) = .empty,
     /// Scratch of layout: a part of the tape laid out on its own, the
@@ -54,9 +79,12 @@ pub const Scratch = struct {
     /// paint, or `none` for one that paints nothing.
     rank: std.ArrayList(u32) = .empty,
     /// Scratch of paint: each element's clip, as an index into the tape's
-    /// `clips`, and its index in `stacked`, or `none`.
+    /// `clips` or a cell under `cell_mark`, and its index in `stacked`, or
+    /// `none`.
     clip_of: std.ArrayList(u32) = .empty,
     member: std.ArrayList(u32) = .empty,
+    /// Written by paint: whether `clip` cuts an element, as `cutOf` says.
+    has_cuts: bool = false,
     /// Scratch of paint: the stacked elements in declaration order, their
     /// indices sorted by stacking context and level, and a stack that the
     /// walks push to and pop from.
@@ -97,6 +125,10 @@ pub const Scratch = struct {
     /// handed it something at its last paint, which takes the tape to the
     /// order of `plan`.
     has_lifts: bool = false,
+    /// Written by paint: whether an element of the tape has a background
+    /// layer that `background-attachment` fixes to the window, for which the
+    /// view lays out and paints again when the window has another size.
+    has_fixed_layer: bool = false,
     /// Written by `run`, from its context: the window's size, which a
     /// `fixed` element of a nested view is placed against, or null for a
     /// root view, whose space is the window's.
@@ -116,6 +148,7 @@ pub const Scratch = struct {
         const gpa = scratch.gpa;
         scratch.records.deinit(gpa);
         scratch.index.deinit(gpa);
+        scratch.across.deinit(gpa);
         scratch.hidden.deinit(gpa);
         scratch.outs.deinit(gpa);
         scratch.stickies.deinit(gpa);
@@ -370,7 +403,7 @@ fn inside(rect: Rect, edges: geometry.Edges) Rect {
 }
 
 /// What the rare layout record of element `n` declares, or the defaults.
-fn rareLayoutOf(tape: *const Tape, n: u32) Tape.RareLayout {
+pub fn rareLayoutOf(tape: *const Tape, n: u32) Tape.RareLayout {
     const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return .{ .node = n };
     return tape.rare_layouts.items[found];
 }
@@ -387,6 +420,38 @@ const no_lengths: style.Lengths = .{};
 pub fn clipMarginOf(tape: *const Tape, n: u32) style.ClipMargin {
     const record = rareLayoutOf(tape, n);
     return lengthsOf(tape, &record).clip_margin;
+}
+
+/// The box around table `n` of `tape` that holds its captions and their
+/// margins (CSS 2.2 §17.4).
+pub fn tableWrapperOf(tape: *const Tape, n: u32) Rect {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const grid = rects[n];
+    var result = grid;
+    var c = n + 1;
+    while (c < ends[n]) {
+        const caption = rareLayoutOf(tape, c);
+        // Such an element gives the table its children in its place.
+        if (caption.display == .contents) {
+            c += 1;
+            continue;
+        }
+        if (caption.display == .table_caption) {
+            const offsets = lengthsOf(tape, &caption).margin;
+            const left = rects[c].x - (resolveLength(caption.margin.left, offsets.left, grid.w) orelse 0);
+            const top = rects[c].y - (resolveLength(caption.margin.top, offsets.top, grid.w) orelse 0);
+            const right = rects[c].x + rects[c].w + (resolveLength(caption.margin.right, offsets.right, grid.w) orelse 0);
+            const bottom = rects[c].y + rects[c].h + (resolveLength(caption.margin.bottom, offsets.bottom, grid.w) orelse 0);
+            const held = result;
+            const x = @min(held.x, left);
+            const y = @min(held.y, top);
+            result = .{ .x = x, .y = y, .w = @max(held.x + held.w, right) - x, .h = @max(held.y + held.h, bottom) - y };
+        }
+        c = ends[c];
+    }
+    return result;
 }
 
 /// Whether the lines of element `n` of `tape` are of another formatting
@@ -466,10 +531,17 @@ fn initialBlock(space: layout.Space, root: Rect) Rect {
 /// containing block when it finds none (css-position-3 section 2.1).
 /// `nodes` is the slice of the tape's columns that the caller made, since
 /// a slice costs about fifteen instructions to make.
-fn containingBlock(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, position: style.Position, space: layout.Space) Rect {
+fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, position: style.Position, space: layout.Space) Rect {
     if (position == .absolute or position == .fixed) {
         if (containerAround(scratch, tape, n, position)) |at| {
-            return inside(nodes.items(.rect)[at], nodes.items(.paint)[at].border_widths);
+            if (at != scratch.around) {
+                scratch.around = at;
+                scratch.around_box = inside(exactRect(scratch, nodes, at), nodes.items(.paint)[at].border_widths);
+            }
+            const padding_box = scratch.around_box;
+            if (against != .grids) return padding_box;
+            const content_box = inside(exactRect(scratch, nodes, at), nodes.items(.layout)[at].padding);
+            return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, content_box, space.scale);
         }
     }
     // The window's viewport is the initial containing block of a nested
@@ -478,6 +550,31 @@ fn containingBlock(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiA
     return initialBlock(space, nodes.items(.rect)[0]);
 }
 
+/// The rectangle of element `n` of the tape whose columns are `nodes`, as
+/// it stood across before its edges moved to device pixels.
+fn exactRect(scratch: *const Scratch, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) Rect {
+    var rect = nodes.items(.rect)[n];
+    const at = scratch.index.items[n];
+    if (at == none) return rect;
+    const across = scratch.across.items[at];
+    rect.x += across.off;
+    rect.w = across.width orelse return rect;
+    return rect;
+}
+
+/// `containingBlock` of an `absolute` or `fixed` element in a tape with
+/// columns.
+noinline fn blockPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position, space: layout.Space) Rect {
+    const nodes = tape.nodes.slice();
+    if (containerPastSpans(scratch, tape, n, position)) |at| {
+        const rect = exactRect(scratch, nodes, at);
+        const padding_box = inside(rect, nodes.items(.paint)[at].border_widths);
+        if (tape.grids.items.len == 0) return padding_box;
+        return grid_area.containingBlock(tape.layout_scratch.?.grid_areas.areas.items, n, padding_box, inside(rect, nodes.items(.layout)[at].padding), space.scale);
+    }
+    if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
+    return initialBlock(space, nodes.items(.rect)[0]);
+}
 /// The containing block of an element of the top layer that stands against
 /// the window, whatever stands around it (css-position-4 §2): the window's
 /// viewport, as `containingBlock` gives a nested view's `fixed` element,
@@ -493,14 +590,42 @@ fn topBlock(scratch: *const Scratch, space: layout.Space, root: Rect) Rect {
 /// nearest transform container for a `fixed` one (css-position-3 §2.1,
 /// css-transforms-1 §2). Null for the initial containing block.
 pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
-    const parents = tape.nodes.items(.parent);
-    if (tape.declaredTransforms().len == 0) return if (position == .absolute) positionedAround(scratch, parents, n) else null;
+    if (tape.declaredTransforms().len != 0) return transformedAround(scratch, tape, n, position);
+    return if (position == .absolute) positionedAround(scratch, tape.nodes.items(.parent), n) else null;
+}
+
+/// `containerAround` for a tape that declares some of CSS's 3D space. Out
+/// of line, since most tapes declare none, and in line its calls cost each
+/// absolute box of those the registers they save.
+noinline fn transformedAround(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
     if (n == 0) return null;
+    const parents = tape.nodes.items(.parent);
     var at = parents[n];
     while (true) : (at = parents[at]) {
+        if (position == .absolute and (scratch.positionOf(at) != .static or willChangeOf(tape, at).contains_absolute)) return at;
+        if (isTransformContainer(tape, at)) return at;
+        if (at == 0) return null;
+    }
+}
+
+/// `containerAround` in a tape with columns, whose layout and paint ask it.
+/// The containing block of an element that spans the columns is their
+/// container (css-multicol-1 §6.1), so what stands between the two contains
+/// nothing of the element.
+pub noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n: u32, position: style.Position) ?u32 {
+    if (n == 0) return null;
+    const columns = tape.columnScratch().?;
+    const parents = tape.nodes.items(.parent);
+    var at = parents[n];
+    while (true) {
         if (position == .absolute and scratch.positionOf(at) != .static) return at;
         if (isTransformContainer(tape, at)) return at;
         if (at == 0) return null;
+        const spanned = columns.spannedBy(&rareLayoutOf(tape, at));
+        at = parents[at];
+        if (spanned) |container| while (!columns.isSpanned(&rareLayoutOf(tape, at), container)) {
+            at = parents[at];
+        };
     }
 }
 
@@ -508,15 +633,39 @@ pub fn containerAround(scratch: *const Scratch, tape: *const Tape, n: u32, posit
 /// and `fixed` elements inside it by what it declares of CSS's 3D space: a
 /// transform other than `none` (css-transforms-1 section 2), an individual
 /// transform (css-transforms-2 section 5), a perspective,
-/// or `preserve-3d` (css-transforms-2 sections 8 and 9), or by layout or
-/// paint containment (css-contain-2 section 3). A transition or an animation
-/// of its transform, with none declared, makes it no containing block, as
-/// `transform: none` makes none.
+/// or `preserve-3d` (css-transforms-2 sections 8 and 9), by layout or paint
+/// containment (css-contain-2 section 3), or by a `will-change` that names
+/// one of them or a filter (css-will-change-1 section 3). A transition or an
+/// animation of its transform, with none declared, makes it no containing
+/// block, as `transform: none` makes none.
 pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
     const found = tape.transformOf(n) orelse return false;
     const declared = tape.declaredTransforms()[found];
     if (declared.individual.isSet() or declared.is_contained) return true;
-    return declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d;
+    if (declared.matrix != null or declared.perspective != null or declared.style == .preserve_3d) return true;
+    const will = declared.individual.will_change;
+    return will.contains_fixed or (will.transforms and isTransformable(tape, n));
+}
+
+/// What `will-change` makes element `n`.
+fn willChangeOf(tape: *const Tape, n: u32) style.WillChange {
+    const found = tape.transformOf(n) orelse return .none;
+    return tape.declaredTransforms()[found].individual.will_change;
+}
+
+/// Whether the box of element `n` takes a transform, which every box does
+/// but an inline box (css-transforms-1 section 1).
+fn isTransformable(tape: *const Tape, n: u32) bool {
+    return rareLayoutOf(tape, n).display != .@"inline" or n == 0 or isItem(tape, n) or inline_layout.floatOf(tape, n) != .none;
+}
+
+/// Whether the `will-change` of element `n`, whose position is `position`,
+/// makes it a stacking context (css-will-change-1 section 3).
+noinline fn willMakeContext(tape: *const Tape, n: u32, position: style.Position) bool {
+    const will = willChangeOf(tape, n);
+    if (will == style.WillChange.none) return false;
+    return will.makes_context or (will.transforms and isTransformable(tape, n)) or
+        (will.levels and (position != .static or isItem(tape, n)));
 }
 
 /// The nearest positioned element around `n`, or null when none is.
@@ -582,30 +731,28 @@ pub fn run(
     const gpa = scratch.gpa;
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
-    const ends = nodes.items(.end);
     // A context with a `viewport` method, as one with a `baseline` method
     // tells where baselines lie, says what a `fixed` element is placed
     // against in a view mounted in another.
     scratch.viewport = if (comptime std.meta.hasMethod(@TypeOf(context), "viewport")) context.viewport() else null;
 
+    scratch.is_cut = if (tape.layout_scratch.?.columns) |columns| columns.is_running else false;
     try findHidden(scratch, tape);
     try scratch.index.resize(gpa, nodes.len);
     @memset(scratch.index.items, none);
+    try scratch.across.resize(gpa, scratch.records.items.len);
+    @memset(scratch.across.items, .{});
+    scratch.around = none;
     scratch.outs.clearRetainingCapacity();
     scratch.shifts.clearRetainingCapacity();
     try scratch.outs.ensureUnusedCapacity(gpa, scratch.records.items.len);
-    const has_rare_layout = tape.rare_layouts.items.len != 0;
-    for (scratch.records.items, 0..) |*record, i| {
-        // An element that makes no box has nothing to place, and is no
-        // containing block (css-display-3 §2.5).
-        if (has_rare_layout and record.position != .static and rareLayoutOf(tape, record.node).display == .contents) continue;
-        scratch.index.items[record.node] = @intCast(i);
-        if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
-        scratch.outs.appendAssumeCapacity(record.node);
-    }
+    indexRecords(scratch, tape);
 
     var size: geometry.Size = undefined;
-    if (scratch.outs.items.len == 0) {
+    if (scratch.is_cut) {
+        @branchHint(.unlikely);
+        size = try runCut(Error, scratch, tape, space, context, leafSize) orelse return .{};
+    } else if (scratch.outs.items.len == 0) {
         // Through a leaf type of its own, so that the passes keep the one caller
         // with `context` that LLVM inlines: a second costs the benchmark's text
         // scene about 2,000 instructions a frame, on tapes that position nothing.
@@ -613,16 +760,22 @@ pub fn run(
         size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
+        const has_grid = tape.grids.items.len != 0;
+        if (has_grid) try grid_area.gather(scratch, tape);
         try gather(scratch, tape, 0);
         size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
-        for (scratch.outs.items) |n| {
-            // The check is here and not in `placeOut`, whose own slice of the
-            // tape costs a box with nothing inside more than its place does.
-            if (isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
-                placeLeaf(scratch, tape, nodes, n, space)
-            else
-                try placeOut(false, Error, scratch, tape, n, space, context, leafSize);
+        if (has_grid) {
+            @branchHint(.unlikely);
+            try placeInGrids(Error, scratch, tape, space, context, leafSize);
+        } else {
+            const outs = scratch.outs.items;
+            var at = placeLeaves(scratch, tape, outs, space);
+            while (at < outs.len) {
+                try placeOut(.boxes, Error, scratch, tape, nodes, outs[at], space, context, leafSize);
+                at += 1;
+                at += placeLeaves(scratch, tape, outs[at..], space);
+            }
         }
         try hideCutAway(scratch, tape);
     }
@@ -635,6 +788,83 @@ pub fn run(
     if (tape.rare_layouts.items.len != 0) try kept.appendSlice(tape.layout_scratch.?.gpa, scratch.hidden.items);
     if (tape.paragraphScratch()) |paragraphs| try paragraphs.hideCutAtomics(tape, tape.layout_scratch.?.gpa, kept);
     return size;
+}
+
+/// Writes which record each element has, and gathers into `outs` those out of
+/// flow. Out of line, since `run` holds too much in registers for a loop over
+/// every box to run well in it.
+noinline fn indexRecords(scratch: *Scratch, tape: *const Tape) void {
+    const ends = tape.nodes.items(.end);
+    const index = scratch.index.items;
+    const has_rare_layout = tape.rare_layouts.items.len != 0;
+    for (scratch.records.items, 0..) |*record, i| {
+        // An element that makes no box has nothing to place, and is no
+        // containing block (css-display-3 §2.5).
+        if (has_rare_layout and record.position != .static and rareLayoutOf(tape, record.node).display == .contents) continue;
+        index[record.node] = @intCast(i);
+        if (!record.position.isOutOfFlow() or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
+        scratch.outs.appendAssumeCapacity(record.node);
+    }
+}
+
+/// Places the elements of `outs`, on a tape with no grid, up to the first that
+/// needs a layout, which `placeOut` gives it, and returns how many it placed.
+/// Out of line, as `indexRecords` is.
+noinline fn placeLeaves(scratch: *Scratch, tape: *Tape, outs: []const u32, space: layout.Space) usize {
+    const nodes = tape.nodes.slice();
+    for (outs, 0..) |n, placed| {
+        if (!isPlainLeaf(tape, nodes, n) or scratch.recordOf(n).?.position == .anchored) return placed;
+        placeLeaf(.boxes, scratch, tape, nodes, n, space);
+    }
+    return outs.len;
+}
+
+/// Lays out a tape with columns: what is in flow, which is cut before what is
+/// out of flow takes its place from it, and then each element out of flow,
+/// cut before the next, which may stand in it. Returns the root's size with
+/// its margins, or null where the passes have to run again.
+noinline fn runCut(
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!?geometry.Size {
+    const has_grid = tape.grids.items.len != 0;
+    if (has_grid) try grid_area.gather(scratch, tape);
+    try gather(scratch, tape, 0);
+    const size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
+    try fragments.cutFlow(tape, space.scale, &.{});
+    const columns = tape.layout_scratch.?.columns.?;
+    if (columns.is_changed and !columns.is_last) return null;
+    try moveRelative(scratch, tape, 0, @intCast(tape.nodes.len), space);
+    for (scratch.outs.items) |n| {
+        if (has_grid) try grid_area.markEmpty(scratch, tape, n);
+        try placeOut(.columns, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize);
+        try cutOut(scratch, tape, n, space);
+    }
+    try hideCutAway(scratch, tape);
+    return size;
+}
+
+/// Cuts element `n`, which is out of flow and placed, in the columns that
+/// hold its containing block (css-break-3 §4.4), and moves what is relative
+/// in it, which goes after the cut.
+noinline fn cutOut(scratch: *Scratch, tape: *Tape, n: u32, space: layout.Space) Allocator.Error!void {
+    const record = scratch.recordOf(n).?;
+    const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
+    const inset = record.inset;
+    const is_static: [2]bool = .{
+        resolveLength(inset.left, offsets.left, 0) == null and resolveLength(inset.right, offsets.right, 0) == null,
+        resolveLength(inset.top, offsets.top, 0) == null and resolveLength(inset.bottom, offsets.bottom, 0) == null,
+    };
+    const is_placed = record.position == .absolute or record.position == .fixed;
+    try fragments.cutOut(tape, space.scale, n, .{
+        .around = if (is_placed) containerPastSpans(scratch, tape, n, record.position) else null,
+        .is_static = if (is_placed) is_static else .{ false, false },
+    });
+    try moveRelative(scratch, tape, n, tape.nodes.items(.end)[n], space);
 }
 
 /// Notes the elements whose `display` is `none` and that are inside no
@@ -864,12 +1094,22 @@ fn Part(
     return struct {
         context: Context,
         nodes: []const u32,
+        scratch: *Scratch,
         /// Whether the part's first element stands at its static position
         /// across, and down.
         is_static: [2]bool = .{ false, false },
 
         fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
+        }
+
+        pub const keeps_rects = true;
+
+        /// Notes where an element with a record stands across, for the
+        /// boxes out of flow whose containing block it makes.
+        pub fn keepRect(part: @This(), node: Tape.Node, rect: Rect, scale: f32) void {
+            const at = part.scratch.index.items[part.nodes[@backingInt(node)]];
+            if (at != none) part.scratch.across.items[at] = .{ .off = offPixel(rect.x, scale), .width = rect.w };
         }
 
         /// What a paragraph of the part takes of `shift`, how far the float or
@@ -916,7 +1156,7 @@ fn layOutPart(
 ) Error!geometry.Size {
     const part = &scratch.part;
     const Leaf = Part(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .is_static = is_static };
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .is_static = is_static };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     // The part's texts keep their payloads, which index the tape's texts,
@@ -924,9 +1164,28 @@ fn layOutPart(
     // paragraph.
     part.texts = tape.texts;
     defer part.texts = .empty;
+    // A root with nothing that layout computes a width for writes none.
+    tape.layout_scratch.?.root_width = std.math.nan(f32);
     const size = try layout.runInFlow(Error, part, space, leaf, Leaf.size);
     copyBack(scratch, tape, by);
     return size;
+}
+
+/// How wide the root of the part that `layOutPart` laid out last is, before
+/// its edges moved to device pixels where layout noted that.
+fn exactWidth(scratch: *const Scratch, tape: *const Tape) f32 {
+    const exact = tape.layout_scratch.?.root_width;
+    return if (std.math.isNan(exact)) scratch.part.nodes.items(.rect)[0].w else exact;
+}
+
+fn holdsText(kinds: []const Tape.Kind) bool {
+    return std.mem.findScalar(Tape.Kind, kinds, .text) != null;
+}
+
+/// How far `x` stands from the device pixel nearest it at `scale`.
+fn offPixel(x: f32, scale: f32) f32 {
+    const off = x - @floor(x * scale + 0.5) / scale;
+    return if (@abs(off) * scale <= wrap.tolerance) 0 else off;
 }
 
 /// The least width of the root of the part that `layOutPart` laid out last
@@ -941,7 +1200,7 @@ fn leastWidthOfPart(
 ) Error!f32 {
     const part = &scratch.part;
     const Leaf = Part(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items };
+    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     part.texts = tape.texts;
@@ -995,6 +1254,13 @@ fn along(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lead: 
         .grow => .{ .sizing = .{ .grow = 1 }, .space = basis - lead - (trailing orelse 0) },
         .fixed, .percent, .min_content, .max_content, .fit_content => .{ .sizing = sizing, .space = basis },
     };
+}
+
+/// Makes each size of `root` that `calculations` says is `stretch` one
+/// that grows, to which `along` gives the room between the insets.
+noinline fn growStretched(root: *Tape.Layout, calculations: *const style.Calculations) void {
+    if (layout.isStretch(calculations.width)) root.width = .{ .grow = 1 };
+    if (layout.isStretch(calculations.height)) root.height = .{ .grow = 1 };
 }
 
 /// Where an element out of flow goes along one axis, as the distance of its
@@ -1063,28 +1329,71 @@ fn topAlong(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lea
     return .{ .sizing = .{ .fit = .{ .max = @max(basis - lead - (trailing orelse 0) - margins, 0) } }, .space = basis };
 }
 
-/// Lays out element `n`, which is out of flow, after its containing block
-/// and its parent, and puts it in place. With `is_top`, `n` is an element
-/// of the top layer that stands against the window, which `placeTop` lays
-/// out.
-fn placeOut(
-    comptime is_top: bool,
+/// What an element out of flow is placed against.
+const Against = enum {
+    /// A box, on a tape with no grid, which so looks for none.
+    boxes,
+    /// A box or the grid area of one.
+    grids,
+    /// Either, on a tape with columns, which something may span.
+    columns,
+    /// The window, as an element of the top layer, which `placeTop` lays out.
+    window,
+
+    /// Whether a grid of `tape` may set where an element stands.
+    inline fn hasGrid(comptime against: Against, tape: *const Tape) bool {
+        return against == .grids or (against == .columns and tape.grids.items.len != 0);
+    }
+};
+
+/// Places the elements out of flow of a tape with a grid, whose areas `gather`
+/// has listed. Out of line, so that a tape with none runs its loop alone.
+noinline fn placeInGrids(
     comptime Error: type,
     scratch: *Scratch,
     tape: *Tape,
+    space: layout.Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!void {
+    const nodes = tape.nodes.slice();
+    for (scratch.outs.items) |n| {
+        try grid_area.markEmpty(scratch, tape, n);
+        // A call of `placeOut` costs a box with nothing inside more than its
+        // place does.
+        if (isPlainLeaf(tape, nodes, n) and scratch.recordOf(n).?.position != .anchored)
+            placeLeaf(.grids, scratch, tape, nodes, n, space)
+        else
+            try placeOut(.grids, Error, scratch, tape, nodes, n, space, context, leafSize);
+    }
+}
+
+/// Lays out element `n`, which is out of flow, after its containing block
+/// and its parent, and puts it in place. `nodes` is the slice of the tape's
+/// columns, which the caller makes once for all of its elements.
+fn placeOut(
+    comptime against: Against,
+    comptime Error: type,
+    scratch: *Scratch,
+    tape: *Tape,
+    nodes: std.MultiArrayList(Tape.Element).Slice,
     n: u32,
     space: layout.Space,
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
+    const is_top = against == .window;
     const record = scratch.recordOf(n).?;
     if (!is_top) switch (record.position) {
         .anchored => |anchored| return placeAnchored(Error, scratch, tape, n, anchored, space, context, leafSize),
         else => {},
     };
-    const nodes = tape.nodes.slice();
     try gather(scratch, tape, n);
-    const cb = if (is_top) topBlock(scratch, space, nodes.items(.rect)[0]) else containingBlock(scratch, tape, nodes, n, record.position, space);
+    const cb = switch (against) {
+        .boxes, .grids => containingBlock(against, scratch, tape, nodes, n, record.position, space),
+        .columns => blockPastSpans(scratch, tape, n, record.position, space),
+        .window => topBlock(scratch, space, nodes.items(.rect)[0]),
+    };
     const rects = nodes.items(.rect);
     const flexbox = rareLayoutOf(tape, n);
 
@@ -1108,11 +1417,21 @@ fn placeOut(
     // of its parent's content box, which is where the room it may take
     // across starts.
     const parent = boxParent(tape, n);
-    const content = inside(rects[parent], nodes.items(.layout)[parent].padding);
+    const content = if (against.hasGrid(tape)) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
     const start: Point = .{ .x = content.x - cb.x, .y = content.y - cb.y };
 
     const root = &scratch.part.nodes.items(.layout)[0];
+    keepRigid(scratch);
+    if (!is_top and flexbox.aspect_ratio > 0) {
+        const room: geometry.Size = .{
+            .w = cb.w - (left orelse 0) - (right orelse 0) - (margin_left orelse 0) - (margin_right orelse 0),
+            .h = cb.h - (top orelse 0) - (bottom orelse 0) - (margin_top orelse 0) - (margin_bottom orelse 0),
+        };
+        ratio.holdOut(root, &scratch.part.rare_layouts.items[0], lengthsOf(tape, &flexbox), room, cb.h, .{ left != null and right != null, top != null and bottom != null });
+    }
     const declared_width = root.width;
+    const declared_height = root.height;
+    if (declared_width == .percent or declared_height == .percent) growStretched(root, &lengthsOf(tape, &flexbox).calculations);
     // From where the block it stands in starts, the room across lies on
     // that block's other side.
     const is_reversed = tape.isRightToLeft(parent);
@@ -1122,7 +1441,13 @@ fn placeOut(
     const margins_down = (margin_top orelse 0) + (margin_bottom orelse 0);
     // A table fits its columns between two insets too (CSS 2.2 §17.5.2).
     const is_fitted = is_top or flexbox.display == .table;
-    const across = if (is_fitted) topAlong(root.width, cb.w, left, right, lead_across, margins_across, true) else along(root.width, cb.w, left, right, lead_across, margins_across, true);
+    const across = if (is_fitted) fitted: {
+        var made = topAlong(root.width, cb.w, left, right, lead_across, margins_across, true);
+        // Its room is never wider than its containing block, wherever its
+        // insets put it (css-tables-3 §abspos).
+        if (flexbox.display == .table and made.sizing == .fit) made.sizing.fit.max = @min(made.sizing.fit.max, cb.w);
+        break :fitted made;
+    } else along(root.width, cb.w, left, right, lead_across, margins_across, true);
     const down = if (is_fitted) topAlong(root.height, cb.h, top, bottom, lead_down, margins_down, false) else along(root.height, cb.h, top, bottom, lead_down, margins_down, false);
     root.width = across.sizing;
     root.height = down.sizing;
@@ -1133,32 +1458,51 @@ fn placeOut(
     const across_static = left == null and right == null;
     const down_static = top == null and bottom == null;
     const is_static: [2]bool = .{ across_static, down_static };
-    if (tape.paragraphScratch()) |paragraphs| paragraphs.holdRight(n, left == null and (right != null or is_reversed));
     _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
     // A width that shrinks to fit is the content's, bounded by the room the
     // insets leave but never narrower than the content's least width (CSS
     // 2.2 section 10.3.7). Only a box the room cut short asks for that.
     if (across.sizing == .fit and declared_width == .fit) {
         const cut = across.sizing.fit.max;
-        if (cut < declared_width.fit.max and scratch.part.nodes.items(.rect)[0].w >= cut) {
+        if (cut < declared_width.fit.max and exactWidth(scratch, tape) >= cut) {
             const least = try leastWidthOfPart(Error, scratch, tape, room, context, leafSize);
             root.width = .{ .fit = .{ .min = across.sizing.fit.min, .max = @min(declared_width.fit.max, @max(cut, least)) } };
             _ = try layOutPart(Error, scratch, tape, room, context, leafSize, .{}, is_static);
         }
     }
 
-    const placed = scratch.part.nodes.items(.rect)[0];
+    var placed = scratch.part.nodes.items(.rect)[0];
+    placed.w = exactWidth(scratch, tape);
     const outer: geometry.Size = .{
         .w = placed.w + (margin_left orelse 0) + (margin_right orelse 0),
         .h = placed.h + (margin_top orelse 0) + (margin_bottom orelse 0),
     };
     var static = (if (across_static or down_static) lineStatic(scratch, tape, n, outer.w, space) else null) orelse
-        staticPosition(scratch, tape, n, parent, content, outer, across_static, down_static);
-    if (top == null and bottom == null and Tape.generatedOf(nodes, n) == .marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0) orelse static.y;
+        staticPosition(against, scratch, tape, n, parent, content, outer, across_static, down_static);
+    const is_marker = down_static and Tape.generatedOf(nodes, n) == .marker;
+    if (is_marker) static.y = markerTop(scratch, tape, context, n, parent, margin_top orelse 0, space.scale) orelse static.y;
     const x = cb.x + placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position));
     const y = cb.y + placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, false);
+    // A box with a text is laid out again from where it stands between
+    // device pixels, so that the glyphs round as those of a box in flow do.
+    // A marker keeps its device pixel, as one that hangs from a line does.
+    const corner: Point = .{ .x = offPixel(x - (margin_left orelse 0), space.scale), .y = offPixel(y - (margin_top orelse 0), space.scale) };
+    if (!is_marker and (corner.x != 0 or corner.y != 0) and holdsText(scratch.part.nodes.items(.kind))) {
+        var from = room;
+        from.corner = corner;
+        _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
+        placed = scratch.part.nodes.items(.rect)[0];
+    }
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
-    try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+    if (against == .boxes or against == .grids or (is_top and !scratch.is_cut)) try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+}
+
+/// Takes the `flex` of the element whose part `gather` made last: a box out
+/// of flow is no flex item (css-flexbox-1 §4.1), and the root of a tape
+/// grows and shrinks as one.
+fn keepRigid(scratch: *Scratch) void {
+    const records = scratch.part.rare_layouts.items;
+    if (records.len > 0 and records[0].node == 0) records[0].flex = .{};
 }
 
 /// Lays out element `n`, which is anchored and stands against the window,
@@ -1175,7 +1519,7 @@ noinline fn placeTop(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!void {
-    return placeOut(true, Error, scratch, tape, n, space, context, leafSize);
+    return placeOut(.window, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize);
 }
 
 /// Lays out element `n`, which is anchored, as `placeOut` lays out a
@@ -1202,6 +1546,7 @@ fn placeAnchored(
     const rects = nodes.items(.rect);
     const bounds = initialBlock(space, rects[0]);
     const root = &scratch.part.nodes.items(.layout)[0];
+    keepRigid(scratch);
     if (root.width == .grow) root.width = .{ .grow = 1 };
     if (root.height == .grow) root.height = .{ .grow = 1 };
     // A size that fits the content takes as much as the content needs:
@@ -1214,7 +1559,7 @@ fn placeAnchored(
     const target = rects[anchorOf(tape, n, anchored)];
     const at = anchor.placeSpaced(target, .{ .w = placed.w, .h = placed.h }, anchored, bounds, spacingOf(scratch, tape, n, bounds));
     copyBack(scratch, tape, wayTo(.{ .x = at.x, .y = at.y }, .{ .x = placed.x, .y = placed.y }, space.scale));
-    try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
+    if (!scratch.is_cut) try moveRelative(scratch, tape, n, nodes.items(.end)[n], space);
 }
 
 /// The insets and the margins that anchored element `n` keeps from its
@@ -1319,6 +1664,14 @@ fn hide(scratch: *Scratch, tape: *const Tape, n: u32) Allocator.Error!void {
     return inline_layout.hide(&scratch.hidden, scratch.gpa, tape.nodes.items(.end), n);
 }
 
+/// The box that the static position of element `n` is in on a tape with a
+/// grid: the content box of `parent`, or `cb`, its own containing block,
+/// when `parent` is a grid container that makes it (css-grid-2 §9.2).
+fn staticBox(scratch: *const Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, parent: u32, position: style.Position, cb: Rect) Rect {
+    if (grid_area.templateOf(tape, parent) != null and containerAround(scratch, tape, n, position) == parent) return cb;
+    return inside(nodes.items(.rect)[parent], nodes.items(.layout)[parent].padding);
+}
+
 /// Whether element `n` is a box with no children and no flexbox or grid
 /// record, whose size its own fields give with no layout.
 fn isPlainLeaf(tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) bool {
@@ -1343,9 +1696,9 @@ fn leafExtent(sizing: style.Sizing, space: f32, padding: f32) f32 {
 /// `placeOut` for element `n`, which `isPlainLeaf` says needs no layout:
 /// its size and its place by the same sections, with no part to gather and
 /// lay out. Its edges land on device pixels as layout lands them.
-fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, space: layout.Space) void {
+fn placeLeaf(comptime against: Against, scratch: *Scratch, tape: *Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32, space: layout.Space) void {
     const record = scratch.recordOf(n).?;
-    const cb = containingBlock(scratch, tape, nodes, n, record.position, space);
+    const cb = containingBlock(against, scratch, tape, nodes, n, record.position, space);
     const rects = nodes.items(.rect);
     const own = nodes.items(.layout)[n];
     const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
@@ -1354,7 +1707,8 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
     const top = resolveLength(record.inset.top, offsets.top, cb.h);
     const bottom = resolveLength(record.inset.bottom, offsets.bottom, cb.h);
     const parent = boxParent(tape, n);
-    const content = inside(rects[parent], nodes.items(.layout)[parent].padding);
+    // The box of `staticBox`, from the columns that are at hand here.
+    const content = if (against.hasGrid(tape)) staticBox(scratch, tape, nodes, n, parent, record.position, cb) else inside(rects[parent], nodes.items(.layout)[parent].padding);
     const across = along(own.width, cb.w, left, right, left orelse if (right == null) content.x - cb.x else 0, 0, true);
     const down = along(own.height, cb.h, top, bottom, 0, 0, false);
     var w = leafExtent(across.sizing, across.space, own.padding.left + own.padding.right);
@@ -1367,7 +1721,7 @@ fn placeLeaf(scratch: *const Scratch, tape: *Tape, nodes: std.MultiArrayList(Tap
     // A box its insets place along both axes reads no static position, and the
     // call alone costs each such box about forty instructions.
     const static: Point = if (across_static or down_static)
-        lineStatic(scratch, tape, n, w, space) orelse staticPosition(scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
+        lineStatic(scratch, tape, n, w, space) orelse staticPosition(against, scratch, tape, n, parent, content, .{ .w = w, .h = h }, across_static, down_static)
     else
         .{ .x = content.x, .y = content.y };
     const x = cb.x + placeAlong(cb.w, left, right, w, 0, 0, static.x - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position));
@@ -1391,21 +1745,31 @@ fn isMarkerOnRight(tape: *const Tape, n: u32) bool {
 /// outside marker on its item's first line box (css-lists-3 §3.4). A line box
 /// that holds nothing gives no baseline (CSS 2.2 §9.4.2). Null when the item
 /// holds no text in flow, or `context` gives no baseline for it.
-fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u32, item: u32, margin_top: f32) ?f32 {
+fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u32, item: u32, margin_top: f32, scale: f32) ?f32 {
     const nodes = tape.nodes.slice();
-    const kinds = nodes.items(.kind);
-    const payloads = nodes.items(.payload);
-    const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
-    const layouts = nodes.items(.layout);
     const part = scratch.part.nodes.slice();
     if (part.len < 2 or part.items(.kind)[1] != .text) return null;
     const own = part.items(.rect)[1];
     const own_line = layout.leafBaselines(context, @fromBackingInt(n + 1), own.w) orelse return null;
     const below_top = own.y - part.items(.rect)[0].y + part.items(.layout)[1].padding.top + own_line.first;
+    const c = firstTextIn(scratch, tape, item) orelse return null;
+    const padding = nodes.items(.layout)[c].padding;
+    const line = layout.leafBaselines(context, @fromBackingInt(c), rects[c].w - padding.left - padding.right) orelse return null;
+    // Paint puts each baseline on the nearest device pixel.
+    const baseline = (rects[c].y + padding.top + line.first) * scale + tape.cornerOf(c).offset().y;
+    return (@floor(baseline + 0.5) - @floor(below_top * scale + 0.5)) / scale - margin_top;
+}
+
+/// The first text in flow inside element `item` that has a line box, which a
+/// marker of `item` stands beside, or null.
+pub fn firstTextIn(scratch: *const Scratch, tape: *const Tape, item: u32) ?u32 {
+    const kinds = tape.nodes.items(.kind);
+    const payloads = tape.nodes.items(.payload);
+    const ends = tape.nodes.items(.end);
     var c = item + 1;
     while (c < ends[item]) {
-        if (c == n or scratch.positionOf(c).isOutOfFlow() or scratch.isHidden(ends, c) or isFloating(tape, c)) {
+        if (scratch.positionOf(c).isOutOfFlow() or scratch.isHidden(ends, c) or isFloating(tape, c)) {
             c = ends[c];
             continue;
         }
@@ -1414,9 +1778,7 @@ fn markerTop(scratch: *const Scratch, tape: *const Tape, context: anytype, n: u3
                 c += 1;
                 continue;
             }
-            const padding = layouts[c].padding;
-            const line = layout.leafBaselines(context, @fromBackingInt(c), rects[c].w - padding.left - padding.right) orelse return null;
-            return rects[c].y + padding.top + line.first - below_top - margin_top;
+            return c;
         }
         c += 1;
     }
@@ -1472,9 +1834,10 @@ fn isHeldFrom(flexbox: *const Tape.RareLayout, own: *const Tape.Layout, bottom: 
 }
 
 /// Where a line at `y` before element `n` of block container `parent`
-/// starts beside the floats of `parent`, for a box `width` wide (CSS 2.2
-/// §9.5).
-fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f32, y: f32) f32 {
+/// puts a box of no width beside the floats of `parent`, when `text_align`
+/// aligns it (CSS 2.2 §9.5, css-text-3 §7.1): the left edge of an element
+/// `width` wide whose start edge stands there.
+fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f32, y: f32, text_align: inline_layout.TextAlign) f32 {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     var left = content.x;
@@ -1492,7 +1855,14 @@ fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f3
             right = @min(right, rect.x - (resolveLength(flexbox.margin.left, lengths.left, content.w) orelse 0));
         }
     }
-    return if (tape.isRightToLeft(parent)) right - width else left;
+    const is_rtl = tape.isRightToLeft(parent);
+    const start = switch (text_align.physical(is_rtl)) {
+        .left => left,
+        .right => right,
+        .center => left + ((right - left) / 2),
+        else => if (is_rtl) right else left,
+    };
+    return if (is_rtl) start - width else start;
 }
 
 /// Whether a box in flow stands from element `begin` up to `end`.
@@ -1516,6 +1886,7 @@ fn flowPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32,
         const is_trimmed = flexbox.contain.trims_end and !holdsFlow(scratch, tape, n, tape.nodes.items(.end)[parent]);
         return bottom + if (is_trimmed) 0 else passed.margins.collapsed();
     }
+    if (flexbox.align_content != .stretch) return alignedTop(scratch, tape, n, parent, content);
     if (flexbox.contain.trims_start) return content.y;
     const own = &tape.nodes.items(.layout)[parent];
     const is_joined = parent != 0 and own.padding.top == 0 and flexbox.float == .none and
@@ -1529,7 +1900,7 @@ fn flowPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32,
 /// where the container's only item would go (css-flexbox-1 §4.1, css-grid-2
 /// §10.2). An axis that `across` or `down` does not ask for is the content
 /// box's start, since the walk over the siblings costs time.
-fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect, outer: geometry.Size, across: bool, down: bool) Point {
+fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect, outer: geometry.Size, across: bool, down: bool) Point {
     // Its insets place it along both axes, so no caller reads this, and the
     // test for a marker below hashes three keys.
     if (!across and !down) return .{ .x = content.x, .y = content.y };
@@ -1544,39 +1915,67 @@ fn staticPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u3
         const x = if (tape.isRightToLeft(parent)) content.x + content.w - outer.w else content.x;
         const y = if (down) flowPosition(scratch, tape, n, parent, content) else content.y;
         const display = rareLayoutOf(tape, n).display;
-        if (display == .@"inline" or display.isAtomicInline()) return .{ .x = besideFloats(tape, n, parent, content, outer.w, y), .y = y };
+        if (display == .@"inline" or display.isAtomicInline()) {
+            const text_align = if (scratch.recordOf(n)) |record| record.text_align else .start;
+            return .{ .x = besideFloats(tape, n, parent, content, outer.w, y, text_align), .y = y };
+        }
         return .{ .x = x, .y = y };
     }
+    if (against != .boxes) {
+        if (grid_area.templateOf(tape, parent)) |template| return grid_area.staticPosition(tape, n, parent, template, content, outer);
+    }
     const own = &nodes.items(.layout)[parent];
-    const parent_flexbox = rareLayoutOf(tape, parent);
-    const main = share(own.align_main, parent_flexbox.reverse);
-    const cross: f32 = switch (rareLayoutOf(tape, n).align_self) {
-        .auto => switch (own.align_cross) {
-            .center => 0.5,
-            .end => 1,
-            .start, .stretch, .baseline, .last_baseline => 0,
-        },
-        .center => 0.5,
-        .end => 1,
-        .start, .stretch, .baseline, .last_baseline => 0,
+    const flexbox = rareLayoutOf(tape, parent);
+    const is_row = own.direction == .row;
+    const free: [2]f32 = .{ content.w - outer.w, content.h - outer.h };
+    // The one item of a flexbox with one line (css-flexbox-1 §4.1).
+    const is_main_mirrored = flexbox.reverse != (is_row and flexbox.is_rtl);
+    const is_cross_mirrored = (flexbox.wrap == .wrap_reverse) != (!is_row and flexbox.is_rtl);
+    const item = rareLayoutOf(tape, n);
+    // A box out of flow that does not fit stays centered under these, where
+    // the items of a flexbox go from its start.
+    const align_main: style.AlignMain = switch (own.align_main) {
+        .space_around, .space_evenly => .center_unsafe,
+        else => own.align_main,
     };
-    const free_x = content.w - outer.w;
-    const free_y = content.h - outer.h;
-    return switch (own.direction) {
-        .row => .{ .x = content.x + (main * free_x), .y = content.y + (cross * free_y) },
-        .column => .{ .x = content.x + (cross * free_x), .y = content.y + (main * free_y) },
+    const main = alignment.ofMain(align_main, .{
+        .is_reversed = flexbox.reverse,
+        .is_leftward = if (is_row) is_main_mirrored else null,
+    }).offset(free[if (is_row) 0 else 1]);
+    const cross = alignment.ofCross(item.align_self.over(own.align_cross), .{
+        .is_reversed = flexbox.wrap == .wrap_reverse,
+        .is_self_reversed = (!is_row and item.is_rtl) != is_cross_mirrored,
+    }).offset(free[if (is_row) 1 else 0]);
+    return if (is_row) .{
+        .x = content.x + if (is_main_mirrored) free[0] - main else main,
+        .y = content.y + if (is_cross_mirrored) free[1] - cross else cross,
+    } else .{
+        .x = content.x + if (is_cross_mirrored) free[0] - cross else cross,
+        .y = content.y + if (is_main_mirrored) free[1] - main else main,
     };
 }
 
-/// The share of the free space before a container's only item along its
-/// direction.
-fn share(alignment: style.AlignMain, reverse: bool) f32 {
-    const ahead: f32 = switch (alignment) {
-        .start, .space_between => 0,
-        .center, .space_around, .space_evenly => 0.5,
-        .end => 1,
-    };
-    return if (reverse) 1 - ahead else ahead;
+/// The top of the content of block container `parent`, which its
+/// `align-content` moves, for a box out of flow `n` that no child in flow
+/// comes before: over the first child in flow after it, or where content of
+/// no height goes (css-align-3 §5.1.1).
+noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect) f32 {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    var c = ends[n];
+    while (c < ends[parent]) {
+        const flexbox = rareLayoutOf(tape, c);
+        if (flexbox.display == .contents) {
+            c += 1;
+            continue;
+        }
+        if (!scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c) and flexbox.float == .none) {
+            return rects[c].y - (resolveLength(flexbox.margin.top, lengthsOf(tape, &flexbox).margin.top, content.w) orelse 0);
+        }
+        c = ends[c];
+    }
+    return content.y + alignment.ofBlocks(rareLayoutOf(tape, parent).align_content).offset(content.h);
 }
 
 /// Moves each `relative` element from `begin` up to `end` by its insets,
@@ -1650,7 +2049,10 @@ fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
     // box (CSS 2.2 §9.2.1.1).
     var at = n;
     while (at != 0 and rareLayoutOf(tape, at).display == .@"inline") at = boxParent(tape, at);
-    if (rareLayoutOf(tape, at).display.isTablePart()) return if (layouts[at].height == .fixed) layouts[at].height.fixed else null;
+    // Their content may make a table and its parts higher than they declare.
+    const own = rareLayoutOf(tape, at).display;
+    if (own.isTable() and layouts[at].height == .fixed) return layouts[at].height.fixed;
+    if (own.isTablePart()) return if (layouts[at].height == .fixed) layouts[at].height.fixed else null;
     const height = inside(tape.nodes.items(.rect)[at], layouts[at].padding).h;
     while (at != 0) : (at = boxParent(tape, at)) {
         const is_out = scratch.positionOf(at).isOutOfFlow();
@@ -1735,14 +2137,25 @@ pub fn stickyOffset(tape: *const Tape, n: u32, scale: f32) Point {
     return sticky.offset(port, scroll, scale);
 }
 
+/// Marks a clip of `Scratch.clip_of` as the box of a cell of
+/// `css_table.Scratch.cut`, by the cell's index into `nodes`: the tape
+/// declares no clip there.
+const cell_mark: u32 = 1 << 30;
+
+/// The cell whose box cuts, for `clip` of `Scratch.clip_of` that is no clip of
+/// the tape's own, or null.
+fn cellOf(clip: u32) ?u32 {
+    return if (clip & cell_mark != 0) clip & ~cell_mark else null;
+}
+
 /// One thing the paint loop does.
 pub const Step = struct {
     kind: Kind,
-    /// For `own`, `open` and `top`, the element, as an index into `nodes`. For
-    /// `copy`, the clip, as an index into `clips`. For `sticky`, the sticky
-    /// element, as an index into `Scratch.stickies`. For `plane_open` and
-    /// `plane_close`, the element's 3D record, as an index into the tape's
-    /// `transforms`.
+    /// For `own`, `open`, `cut`, `cell`, `borders` and `top`, the element, as
+    /// an index into `nodes`. For `copy`, the clip, as an index into the tape's
+    /// `clips`. For `sticky`, the sticky element, as an index into
+    /// `Scratch.stickies`. For `plane_open` and `plane_close`, the element's
+    /// 3D record, as an index into the tape's `transforms`.
     index: u32,
     /// For `own`, what multiplies the alpha of the element's records: its
     /// opacity and that of every element around it.
@@ -1759,6 +2172,9 @@ pub const Step = struct {
         /// Open a run that moves what it holds by the offset of a sticky
         /// element.
         sticky,
+        /// Open a run cut by what `clip` leaves of the element, as `cutOf`
+        /// says.
+        cut,
         /// Close the innermost run open.
         close,
         /// Open the run of an anchored element, which src/scene.zig
@@ -1781,6 +2197,12 @@ pub const Step = struct {
         /// Close the plane that `plane_open` opened, after the last step of
         /// its element's stacking context.
         plane_close,
+        /// Open a run that cuts what it holds at the box of a cell, and moves
+        /// nothing.
+        cell,
+        /// Paint the collapsed borders of the table of element `index`, faded by
+        /// `alpha`.
+        borders,
     };
 };
 
@@ -1821,7 +2243,7 @@ pub fn rootMakesContext(scratch: *const Scratch, tape: *const Tape) bool {
     if (tape.nodes.len == 0) return false;
     if (tape.decorOf(0)) |found| {
         const decor = tape.decors.items[found];
-        if (decor.opacity < 1 or decor.isGroup()) return true;
+        if (decor.opacity < 1 or decor.effect.isContext()) return true;
     }
     if (tape.transformOf(0) != null) return true;
     const records = scratch.records.items;
@@ -1832,6 +2254,24 @@ pub fn rootMakesContext(scratch: *const Scratch, tape: *const Tape) bool {
         .relative, .absolute => record.z_index != null,
         .static => false,
     };
+}
+
+/// The rectangle that `clip` cuts element `n` and everything inside it to
+/// (css-masking-1 §clip-property), or null when it cuts nothing, or cuts
+/// the group that the element's effects paint into.
+pub fn cutOf(tape: *const Tape, n: u32) ?Rect {
+    const effect = &tape.decors.items[tape.decorOf(n) orelse return null].effect;
+    const path = effect.clip_path orelse return null;
+    if (!path.isClip() or effect.isGroup()) return null;
+    return path.inset.within(tape.nodes.items(.rect)[n]);
+}
+
+/// Whether `decor`, which has a clip path, makes its element a stacking
+/// context. Notes in `scratch` one whose path is a `clip`, which cuts the
+/// element in place.
+noinline fn isFadedOrCut(scratch: *Scratch, decor: *const Tape.Decor) bool {
+    if (!decor.isGroup()) scratch.has_cuts = true;
+    return decor.opacity < 1 or decor.effect.isContext();
 }
 
 /// The opacity of element `n`, between 0 and 1.
@@ -1958,6 +2398,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     try scratch.clip_of.resize(gpa, len);
     @memset(scratch.clip_of.items, none);
     for (tape.clips.items, 0..) |clip, i| scratch.clip_of.items[clip.node] = @intCast(i);
+    if (cutCells(tape).len != 0) markCells(scratch, tape);
     try scratch.member.resize(gpa, len);
     @memset(scratch.member.items, none);
     if (len == 0 or scratch.isHidden(ends, 0)) return;
@@ -1966,6 +2407,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     // the proxies, all in declaration order. A slot's own record comes
     // before what its view hands, which is inside it.
     scratch.stacked.clearRetainingCapacity();
+    scratch.has_cuts = false;
     const records = scratch.records.items;
     const decors = tape.decors.items;
     const proxies = scratch.proxies.items;
@@ -1994,12 +2436,16 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             continue;
         }
         const record: ?*const Tape.Position = if (record_node == n) &records[r] else null;
-        const is_faded = decor_node == n and (decors[d].opacity < 1 or decors[d].isGroup());
+        const is_faded = decor_node == n and faded: {
+            if (decors[d].effect.clip_path != null) break :faded isFadedOrCut(scratch, &decors[d]);
+            break :faded decors[d].opacity < 1 or decors[d].effect.isContext();
+        };
         // css-transforms-1 section 2 and css-transforms-2 section 3.1: an
         // element with a plane, and one that contains what is positioned
         // inside it by what it declares of 3D space, makes a stacking
         // context, which keeps what its plane draws together.
-        const is_transformed = transform_node == n and (transforms[t].role != .none or isTransformContainer(tape, n));
+        const is_transformed = transform_node == n and (transforms[t].role != .none or isTransformContainer(tape, n) or
+            willMakeContext(tape, n, if (record) |found| found.position else .static));
         if (record_node == n) r += 1;
         if (decor_node == n) d += 1;
         if (transform_node == n) t += 1;
@@ -2074,8 +2520,10 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_order = has_order, .root_members = root_members };
-    try planner.context(0, 1);
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .root_members = root_members };
+    switch (scratch.has_cuts) {
+        inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
+    }
     // What the view hands to the view around it, each in a segment of its
     // own, in declaration order, which the view around it orders. A
     // `fixed` element that a mounted view handed goes on as it is.
@@ -2095,7 +2543,9 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
             continue;
         }
         try planner.step(.lift_open, ordinal);
-        try planner.member(@intCast(i), none, 1);
+        switch (scratch.has_cuts) {
+            inline else => |has_cuts| try planner.member(has_cuts, @intCast(i), none, 1),
+        }
         try planner.step(.lift_close, 0);
     }
     // The top layer: each anchored element in declaration order, faded by
@@ -2103,8 +2553,32 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     for (scratch.stacked.items) |stacked| {
         if (stacked.position != .anchored or stacked.context != none) continue;
         try planner.step(.top, stacked.node);
-        try planner.context(stacked.node, 1);
+        switch (scratch.has_cuts) {
+            inline else => |has_cuts| try planner.context(has_cuts, stacked.node, 1),
+        }
         try planner.step(.close, 0);
+    }
+    if (cutCells(tape).len != 0) nameCells(scratch);
+}
+
+/// Gives each cell of `tape` that cuts what it holds a clip for the planner,
+/// which writes its steps as those of a clip of the tape.
+noinline fn markCells(scratch: *Scratch, tape: *const Tape) void {
+    for (cutCells(tape)) |n| {
+        if (scratch.clip_of.items[n] == none) scratch.clip_of.items[n] = cell_mark | n;
+    }
+}
+
+/// Makes a `cell` of each step that opens or copies a clip that `markCells`
+/// gave.
+noinline fn nameCells(scratch: *Scratch) void {
+    for (scratch.steps.items) |*step| {
+        const clip = switch (step.kind) {
+            .open => scratch.clip_of.items[step.index],
+            .copy => step.index,
+            else => continue,
+        };
+        if (cellOf(clip)) |cell| step.* = .{ .kind = .cell, .index = cell };
     }
 }
 
@@ -2180,8 +2654,18 @@ fn isOrdering(tape: *const Tape, n: u32) bool {
     return tape.nodes.items(.kind)[n] == .box and !isBlockContainer(tape, n);
 }
 
+/// The `order` that paint gives child `n` of a flex or a grid container: a
+/// box out of flow is no item, and counts as 0 (css-flexbox-1 section 5.4).
+fn paintOrder(tape: *const Tape, n: u32) i32 {
+    if (tape.positionScratch()) |scratch| if (scratch.records.items.len != 0) switch (scratch.positionOf(n)) {
+        .absolute, .fixed, .anchored => return 0,
+        .static, .relative, .sticky => {},
+    };
+    return rareLayoutOf(tape, n).order;
+}
+
 fn lessOrder(tape: *const Tape, a: u32, b: u32) bool {
-    return rareLayoutOf(tape, a).order < rareLayoutOf(tape, b).order;
+    return paintOrder(tape, a) < paintOrder(tape, b);
 }
 
 /// Pushes the children of element `n` onto `Scratch.children`, in the
@@ -2221,6 +2705,8 @@ const Planner = struct {
     tape: *const Tape,
     /// Whether the elements in flow paint in layers, as `isLayered` says.
     is_layered: bool,
+    /// Whether an element of the tape clips or a cell of it cuts.
+    has_clips: bool,
     /// Whether some element of the tape declares an `order`.
     has_order: bool,
     /// The next element's place in paint order.
@@ -2241,14 +2727,18 @@ const Planner = struct {
     }
 
     /// Paints stacking context `n`, whose elements outside it are faded by
-    /// `outer`, in the phases of Appendix E.
-    fn context(planner: *Planner, n: u32, outer: f32) Allocator.Error!void {
+    /// `outer`, in the phases of Appendix E. With `has_cuts`, `clip` cuts an
+    /// element of the tape: a copy for each, so that a tape with no `clip`
+    /// tests nothing for one.
+    fn context(planner: *Planner, comptime has_cuts: bool, n: u32, outer: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const alpha = outer * opacityOf(planner.tape, n);
         // A plane holds its element and the whole of its stacking context,
         // which nothing else paints into.
         const plane = planeOf(planner.tape, n);
         if (plane != none) try planner.step(.plane_open, plane);
+        const is_cut = has_cuts and cutOf(planner.tape, n) != null;
+        if (is_cut) try planner.step(.cut, n);
         try planner.own(n, alpha);
         const clips = scratch.clip_of.items[n] != none;
         if (clips) try planner.step(.open, n);
@@ -2259,16 +2749,17 @@ const Planner = struct {
         // Step 2: the stacking contexts with a negative level. What the
         // view hands to the view around it paints there instead.
         while (at < order.len and stacked[order[at]].context == n and stacked[order[at]].z < 0) : (at += 1) {
-            if (!stacked[order[at]].is_lifted) try planner.member(order[at], n, alpha);
+            if (!stacked[order[at]].is_lifted) try planner.member(has_cuts, order[at], n, alpha);
         }
         // Steps 3 to 7: the elements in flow.
         try planner.flow(n, alpha);
         // Steps 8 and 9: the positioned elements and stacking contexts at
         // level 0, then those above.
         while (at < order.len and stacked[order[at]].context == n) : (at += 1) {
-            if (!stacked[order[at]].is_lifted) try planner.member(order[at], n, alpha);
+            if (!stacked[order[at]].is_lifted) try planner.member(has_cuts, order[at], n, alpha);
         }
         if (clips) try planner.step(.close, 0);
+        if (is_cut) try planner.step(.close, 0);
         if (plane != none) try planner.step(.plane_close, plane);
     }
 
@@ -2277,26 +2768,23 @@ const Planner = struct {
     /// apply to it, and the run of its sticky offset. With `around` of
     /// `none`, every clip around it that applies to it is copied, as for
     /// what the view hands to the view around it.
-    fn member(planner: *Planner, index: u32, around: u32, alpha: f32) Allocator.Error!void {
+    fn member(planner: *Planner, comptime has_cuts: bool, index: u32, around: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const stacked = scratch.stacked.items[index];
-        if (stacked.proxy != none) return planner.proxy(stacked, around, alpha);
+        if (stacked.proxy != none) return planner.proxy(has_cuts, stacked, around, alpha);
         const mark = scratch.pending.items.len;
         // A tape with no clip has none to copy, and the walk finds the
         // containing block of each element out of flow.
-        if (planner.tape.clips.items.len != 0) {
-            var walk: Applying = .init(scratch, planner.tape, stacked.node);
-            while (walk.next()) |outer| {
-                if (outer.node == around) break;
-                const clip = scratch.clip_of.items[outer.node];
-                if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
-            }
+        if (has_cuts) {
+            try planner.pushCuts(stacked.node, around);
+        } else if (planner.has_clips) {
+            try planner.pushClips(stacked.node, around);
         }
         var opened: u32 = 0;
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.step(.copy, scratch.pending.items[i]);
+            if (has_cuts) try planner.copy(scratch.pending.items[i]) else try planner.step(.copy, scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
@@ -2305,8 +2793,12 @@ const Planner = struct {
             opened += 1;
         }
         if (stacked.is_context) {
-            try planner.context(stacked.node, alpha);
+            try planner.context(has_cuts, stacked.node, alpha);
         } else {
+            if (has_cuts and cutOf(planner.tape, stacked.node) != null) {
+                try planner.step(.cut, stacked.node);
+                opened += 1;
+            }
             try planner.own(stacked.node, alpha);
             const clips = scratch.clip_of.items[stacked.node] != none;
             if (clips) try planner.step(.open, stacked.node);
@@ -2316,29 +2808,62 @@ const Planner = struct {
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
     }
 
+    /// Marks an index in `Scratch.pending` as an element that `clip` cuts,
+    /// rather than a clip to copy.
+    const cut_mark: u32 = 1 << 31;
+
+    /// Opens the run that copies `pending`, a clip, or an element that
+    /// `clip` cuts when `cut_mark` marks it.
+    fn copy(planner: *Planner, pending: u32) Allocator.Error!void {
+        if (pending & cut_mark != 0) return planner.step(.cut, pending & ~cut_mark);
+        try planner.step(.copy, pending);
+    }
+
+    /// Pushes the clips that apply to element `n` between it and `around`,
+    /// from the innermost out.
+    inline fn pushClips(planner: *Planner, n: u32, around: u32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        var walk: Applying = .init(scratch, planner.tape, n);
+        while (walk.next()) |outer| {
+            if (outer.node == around) break;
+            const clip = scratch.clip_of.items[outer.node];
+            if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+        }
+    }
+
+    /// Pushes what cuts element `n` between it and `around`, from the
+    /// innermost out: the clips that apply to it, and every element that
+    /// `clip` cuts, which cuts what it holds wherever its containing block is
+    /// (css-masking-1 §clip-property). Out of line, as few tapes have one.
+    noinline fn pushCuts(planner: *Planner, n: u32, around: u32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        var walk: Applying = .init(scratch, planner.tape, n);
+        while (walk.next()) |outer| {
+            if (outer.node == around) break;
+            const clip = scratch.clip_of.items[outer.node];
+            if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
+            if (cutOf(planner.tape, outer.node) != null) try scratch.pending.append(scratch.gpa, cut_mark | outer.node);
+        }
+    }
+
     /// Places what a mounted view hands, the proxy `stacked`, among the
     /// stacked elements of stacking context `around`, inside copies of the
     /// clips that apply to its slot's content: the slot's own, when the
     /// slot is not `around`, whose run is open already, and those between
     /// the slot and `around`. No clip applies to a `fixed` element.
-    fn proxy(planner: *Planner, stacked: Stacked, around: u32, alpha: f32) Allocator.Error!void {
+    fn proxy(planner: *Planner, comptime has_cuts: bool, stacked: Stacked, around: u32, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const slot = stacked.node;
         const mark = scratch.pending.items.len;
         if (stacked.position != .fixed and slot != around) {
             if (scratch.clip_of.items[slot] != none) try scratch.pending.append(scratch.gpa, scratch.clip_of.items[slot]);
-            var walk: Applying = .init(scratch, planner.tape, slot);
-            while (walk.next()) |outer| {
-                if (outer.node == around) break;
-                const clip = scratch.clip_of.items[outer.node];
-                if (outer.applies and clip != none) try scratch.pending.append(scratch.gpa, clip);
-            }
+            if (has_cuts) try planner.pushCuts(slot, around) else try planner.pushClips(slot, around);
         }
         var opened: u32 = 0;
         var i = scratch.pending.items.len;
         while (i > mark) {
             i -= 1;
-            try planner.step(.copy, scratch.pending.items[i]);
+            if (has_cuts) try planner.copy(scratch.pending.items[i]) else try planner.step(.copy, scratch.pending.items[i]);
             opened += 1;
         }
         scratch.pending.shrinkRetainingCapacity(mark);
@@ -2466,7 +2991,8 @@ const Planner = struct {
 
     /// Step 4 inside block container or table `n`: the backgrounds of its
     /// blocks in flow and of those inside them, in tree order, which sets the
-    /// floats among them aside, and those among the runs of its paragraphs.
+    /// floats among them aside, and those among the runs of its paragraphs. The
+    /// collapsed borders of a table go over the backgrounds in it.
     fn blockBackgrounds(planner: *Planner, n: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
         const scratch = planner.scratch;
@@ -2492,6 +3018,10 @@ const Planner = struct {
                 try planner.blockBackgrounds(c, alpha);
             }
         }
+        const tables = tape.layout_scratch.?.tables orelse return;
+        if (tables.bordersOf(n) == null) return;
+        tables.has_border_steps = true;
+        try scratch.steps.append(scratch.gpa, .{ .kind = .borders, .index = n, .alpha = alpha });
     }
 
     /// Sets aside the floats among the runs of paragraph `n`.
@@ -2586,16 +3116,47 @@ fn isParagraphBox(tape: *const Tape, n: u32) bool {
     return tape.texts.items[nodes.items(.payload)[n + 1]].max_lines == Tape.paragraph_lines;
 }
 
+/// The cells of `tape` that cut what they hold at their boxes, by its last
+/// paint.
+fn cutCells(tape: *const Tape) []const u32 {
+    const scratch = tape.layout_scratch orelse return &.{};
+    return if (scratch.tables) |tables| tables.cut.items else &.{};
+}
+
+/// Whether `plan` may write a step of kind `cell` or `borders` for `tape`, by
+/// its last paint.
+pub fn hasTableSteps(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    const tables = scratch.tables orelse return false;
+    return tables.cut.items.len != 0 or tables.borders.items.len != 0;
+}
+
 /// Whether paint takes the elements in flow of `tape` in the layers of CSS
-/// 2.2 Appendix E, by `plan`: an element floats, a negative margin pulls a
-/// block, or a paragraph reaches out of its box. A tape with neither a float
-/// nor a block container pays three tests.
+/// 2.2 Appendix E, by `plan`: as `isLayeredInFlow` says, or a block reaches
+/// over the collapsed borders around it, or a cell cuts what it holds.
 pub fn isLayered(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    if (scratch.has_tables and isTableLayered(scratch)) return true;
+    return isLayeredInFlow(tape);
+}
+
+/// `isLayered` for a tape without a list of transforms, which has no table: an
+/// element floats, a negative margin pulls a block, or a paragraph reaches out
+/// of its box. A tape with neither a float nor a block container pays three
+/// tests.
+pub fn isLayeredInFlow(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.floats != null and hasFloat(tape)) return true;
     if (!scratch.has_block) return false;
     if (scratch.may_overlap and hasPulledBlock(tape)) return true;
     return tape.declaredParagraphs().len != 0 and hasWideParagraph(tape);
+}
+
+/// Whether a table of the last layout, whose scratch is `scratch`, paints in
+/// layers.
+noinline fn isTableLayered(scratch: *const Tape.LayoutScratch) bool {
+    const tables = scratch.tables orelse return false;
+    return tables.has_covered_borders or tables.cut.items.len != 0;
 }
 
 fn hasFloat(tape: *const Tape) bool {
@@ -2741,6 +3302,7 @@ pub fn reach(tape: *const Tape, n: u32, point: Point, scale: f32) ?Point {
 /// came into the plane. With `outermost` of `none`, every one does.
 pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermost: u32) ?Point {
     const scratch = tape.positionScratch().?;
+    if (scratch.has_cuts and isOutsideCut(tape, n, point, scale, outermost)) return null;
     const clips = tape.clips.items;
     // What every mover around the element adds, then each clip's rectangle
     // checked in the coordinates of the movers around it alone.
@@ -2754,11 +3316,27 @@ pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermos
             within = .{ .x = within.x + moved.by.x, .y = within.y + moved.by.y };
             const seen: Point = .{ .x = point.x + total.x - within.x, .y = point.y + total.y - within.y };
             if (!contains(clips[clip].rect, seen) or !clips[clip].isInCurve(tape, seen)) return null;
+        } else if (moved.cell) |cell| {
+            const seen: Point = .{ .x = point.x + total.x - within.x, .y = point.y + total.y - within.y };
+            if (!contains(tape.nodes.items(.rect)[cell], seen)) return null;
         } else {
             within = .{ .x = within.x + moved.by.x, .y = within.y + moved.by.y };
         }
     }
     return .{ .x = point.x + total.x, .y = point.y + total.y };
+}
+
+/// Whether `clip` cuts away what `reachWithin` finds of element `n` at
+/// `point`. Out of line, as few tapes have a `clip`.
+noinline fn isOutsideCut(tape: *const Tape, n: u32, point: Point, scale: f32, outermost: u32) bool {
+    var at = n;
+    while (true) : (at = tape.nodes.items(.parent)[at]) {
+        if (cutOf(tape, at)) |rect| {
+            const shift = shiftWithin(tape, at, scale, outermost);
+            if (!contains(rect, .{ .x = point.x + shift.x, .y = point.y + shift.y })) return true;
+        }
+        if (at == 0 or at == outermost) return false;
+    }
 }
 
 /// How far paint moves element `n` up and to the left of where layout put
@@ -2814,18 +3392,22 @@ const Movers = struct {
     sticky_at: u32,
     /// The element past whose clip nothing moves, or `none`.
     stop: u32,
+    /// The tables of the tape, when a cell of one cuts what it holds.
+    tables: ?*const css_table.Scratch,
 
     const Moved = struct {
         /// What it adds to a point of the window to find the point among
         /// the rectangles of layout.
         by: Point,
         /// The clip that moves it, as an index into the tape's `clips`, or
-        /// null for a sticky offset.
+        /// null for a sticky offset and for `cell`.
         clip: ?u32,
+        /// The cell of a table whose box cuts it, which moves nothing.
+        cell: ?u32 = null,
     };
 
     fn init(scratch: *const Scratch, tape: *const Tape, n: u32, scale: f32, stop: u32) Movers {
-        return .{ .scratch = scratch, .tape = tape, .walk = .init(scratch, tape, n), .scale = scale, .sticky_at = n, .stop = stop };
+        return .{ .scratch = scratch, .tape = tape, .walk = .init(scratch, tape, n), .scale = scale, .sticky_at = n, .stop = stop, .tables = if (cutCells(tape).len != 0) tape.layout_scratch.?.tables else null };
     }
 
     fn next(movers: *Movers) ?Moved {
@@ -2844,7 +3426,11 @@ const Movers = struct {
             const outer = movers.walk.next() orelse return null;
             movers.sticky_at = outer.node;
             if (!outer.applies) continue;
-            const clip = movers.tape.clipOf(outer.node) orelse continue;
+            const clip = movers.tape.clipOf(outer.node) orelse {
+                const tables = movers.tables orelse continue;
+                if (!tables.isCut(outer.node)) continue;
+                return .{ .by = .{}, .clip = null, .cell = outer.node };
+            };
             return .{ .by = movers.tape.clips.items[clip].placed(movers.scale), .clip = clip };
         }
     }
@@ -3353,6 +3939,38 @@ test "an absolute element with auto insets keeps its static position, in block f
         .{ yellow, .{ .x = 100, .w = 100, .h = 50 } },
         .{ green, .{ .x = 10, .y = 35, .w = 30, .h = 30 } },
         .{ red, .{ .x = 140, .y = 20, .w = 20, .h = 10 } },
+    });
+}
+
+const Aligned = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Aligned, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        const out = sized(20, 10, red, .{ .position = .absolute });
+        {
+            const alone = ui.open(.{ .display = .block, .height = .{ .fixed = 50 }, .align_content = .end_auto });
+            defer ui.close(alone);
+            declare(ui, out);
+        }
+        const around = ui.open(.{ .display = .block, .height = .{ .fixed = 50 }, .align_content = .center_auto });
+        defer ui.close(around);
+        declare(ui, out);
+        declare(ui, sized(40, 10, blue, .{ .margin = .{ .top = .{ .fixed = 4 }, .bottom = .{ .fixed = 6 } } }));
+        declare(ui, sized(20, 10, green, .{ .position = .absolute }));
+    }
+};
+
+test "a box out of flow stands with the content that align-content moves (css-align-3 5.1.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Aligned, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ blue, .{ .y = 69, .w = 40, .h = 10 } },
+        .{ red, .{ .y = 50, .w = 20, .h = 10 } },
+        .{ red, .{ .y = 65, .w = 20, .h = 10 } },
+        .{ green, .{ .y = 85, .w = 20, .h = 10 } },
     });
 }
 
@@ -4007,6 +4625,25 @@ test "flex and grid items paint and take the pointer in the order their `order` 
     }
 }
 
+/// A row whose first item is out of flow and declares an `order`.
+const OrderedOut = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OrderedOut, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        declare(ui, sized(30, 20, red, .{ .order = 2, .position = .absolute }));
+        declare(ui, sized(30, 20, green, .{ .order = 1, .position = .relative }));
+    }
+};
+
+test "a box out of flow paints as if its order were 0 (css-flexbox-1 §5.4.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, OrderedOut, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{ .{ red, .{ .w = 30, .h = 20 } }, .{ green, .{ .w = 30, .h = 20 } } });
+}
+
 /// A row on a line, whose items stand over one another and go by `order`.
 const OrderedOnLine = struct {
     pub const Props = struct {};
@@ -4598,4 +5235,42 @@ test "a share of the padding of an absolutely positioned element with both inset
     try testing.expectEqual(Rect{ .x = 10, .w = 160, .h = 10 }, out);
     const child = (try driver.find(.{ .id = .named("inside") })).rect;
     try testing.expectEqual(Rect{ .x = 30, .w = 140, .h = 10 }, child);
+}
+
+/// Absolute boxes of a containing block 200 wide and 100 high, or of one with
+/// no height.
+const OutOfFlowSizes = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *OutOfFlowSizes, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        {
+            const flat = ui.open(sized(200, 0, gray, .{ .position = .relative }));
+            defer ui.close(flat);
+            declare(ui, .{ .id = .named("rigid"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 50 }, .min_height = .zero, .flex = .initial, .position = .absolute, .background = red });
+        }
+        const block = ui.open(sized(200, 100, gray, .{ .position = .relative }));
+        defer ui.close(block);
+        const edges: *const style.Inset = &.{ .left = fixed(10), .right = fixed(10), .top = fixed(0), .bottom = fixed(0) };
+        declare(ui, .{ .id = .named("wide"), .aspect_ratio = 3, .position = .absolute, .inset = edges, .background = red });
+        declare(ui, .{ .id = .named("high"), .aspect_ratio = 1.5, .align_self = .stretch, .position = .absolute, .inset = edges, .background = red });
+        declare(ui, .{ .id = .named("held"), .aspect_ratio = 2, .max_height = .{ .fixed = 40 }, .position = .absolute, .inset = edges, .background = red });
+    }
+};
+
+test "a box out of flow is no flex item, and shrinks to no containing block (css-flexbox-1 §4.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(OutOfFlowSizes, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    try testing.expectEqual(Rect{ .w = 20, .h = 50 }, (try driver.find(.{ .id = .named("rigid") })).rect);
+}
+
+test "an aspect ratio gives a box out of flow its height between its insets, unless it stretches down (css-position-3 §4.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(OutOfFlowSizes, .{}, .{ .size = .{ .w = 300, .h = 200 } });
+    try testing.expectEqual(Rect{ .x = 10, .w = 180, .h = 60 }, (try driver.find(.{ .id = .named("wide") })).rect);
+    try testing.expectEqual(Rect{ .x = 10, .w = 150, .h = 100 }, (try driver.find(.{ .id = .named("high") })).rect);
+    try testing.expectEqual(Rect{ .x = 10, .w = 80, .h = 40 }, (try driver.find(.{ .id = .named("held") })).rect);
 }

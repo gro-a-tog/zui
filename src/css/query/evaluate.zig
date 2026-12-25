@@ -255,7 +255,7 @@ const MediaLeaf = struct {
 
     fn feature(leaf: MediaLeaf, f: Node.Feature) Truth {
         const env = leaf.environment;
-        const context: values.Context = .{ .font = .{ .size = initial_font_size }, .root = .{ .size = initial_font_size }, .viewport = env.viewport() };
+        const context: values.Context = .{ .font = .{ .size = Node.initial_font_size }, .root = .{ .size = Node.initial_font_size }, .viewport = env.viewport() };
         const width: f64 = env.width;
         const height: f64 = env.height;
         return switch (f.name) {
@@ -312,7 +312,7 @@ fn ContainerLeaf(comptime Finder: type) type {
                 else => {},
             }
             const size = leaf.found.size orelse return .unknown;
-            const context: values.Context = .{ .font = .{ .size = initial_font_size }, .root = .{ .size = initial_font_size } };
+            const context: values.Context = .{ .font = .{ .size = Node.initial_font_size }, .root = .{ .size = Node.initial_font_size } };
             const width: f64 = size.w;
             const height: f64 = size.h;
             return switch (f.name) {
@@ -373,10 +373,6 @@ fn scrollable(can: Scrollable, check: Node.Check) Truth {
         }),
     };
 }
-
-/// The initial value of `font-size`, which `em` in a query is of
-/// (mediaqueries-5 §units).
-const initial_font_size = 16;
 
 /// The truth of `check` for a feature whose value is the number `value`.
 fn numeric(value: f64, check: Node.Check, context: values.Context) Truth {

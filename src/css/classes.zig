@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const css_alignment = @import("../layout/alignment.zig");
 const grid = @import("../layout/grid.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
@@ -96,6 +97,13 @@ pub const Class = struct {
         result.box.flex = mergeParts(style.Flex, class.box.flex, over.box.flex, over.parts, .{ "grow", "shrink", "basis" }, .{ .flex_grow, .flex_shrink, .flex_basis });
         result.box.radius = mergeParts(geometry.Corners, class.box.radius, over.box.radius, over.parts, corners, .{ .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left });
         result.box.lengths = mergeLengths(class.box, over.box, over.parts);
+        // Radii that `over` gives in the box stand over those `class` gives
+        // in its images.
+        if (over.box.radius != null and over.box.images == null) {
+            if (class.box.images) |held| if (held) |images| if (images.isRadiiAlone()) {
+                result.box.images = @as(?*const style.Images, null);
+            };
+        }
         inline for (@typeInfo(style.Inherited).@"struct".field_names) |name| {
             const property = @field(Inheritable, name);
             if (@field(over.text, name)) |value| {
@@ -161,23 +169,31 @@ pub const Class = struct {
         var merged = bottom;
         if (over.width != null) {
             merged.width = top.width;
+            merged.calculations.width = top.calculations.width;
             merged.is_width_calc_size = top.is_width_calc_size;
         }
         if (over.height != null) {
             merged.height = top.height;
+            merged.calculations.height = top.calculations.height;
             merged.is_height_calc_size = top.is_height_calc_size;
         }
         if (over.inset != null) merged.inset = top.inset;
         if (over.aspect_ratio != null) merged.is_ratio_auto = top.is_ratio_auto;
-        inline for (.{ "min_width", "max_width", "min_height", "max_height" }) |name| {
-            if (@field(over, name) != null) @field(merged, name) = @field(top, name);
+        inline for (.{ "min_width", "max_width", "min_height", "max_height", "transform_origin", "perspective_origin" }) |name| {
+            if (@field(over, name) != null) {
+                @field(merged, name) = @field(top, name);
+                if (comptime @hasField(style.Calculations, name)) @field(merged.calculations, name) = @field(top.calculations, name);
+            }
         }
         const sides = .{ "top", "right", "bottom", "left" };
         if (over.margin != null) merged.margin = mergeParts(geometry.Edges, merged.margin, top.margin, set, sides, .{ .margin_top, .margin_right, .margin_bottom, .margin_left }).?;
         if (over.padding != null) merged.padding = mergeParts(geometry.Edges, merged.padding, top.padding, set, sides, .{ .padding_top, .padding_right, .padding_bottom, .padding_left }).?;
         if (over.flex != null) {
             const flex_parts: Parts = .initMany(&.{ .flex_grow, .flex_shrink, .flex_basis });
-            if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) merged.basis = top.basis;
+            if (set.contains(.flex_basis) or set.intersectWith(flex_parts).count() == 0) {
+                merged.basis = top.basis;
+                merged.calculations.basis = top.calculations.basis;
+            }
         }
         return merged;
     }
@@ -207,7 +223,7 @@ pub const Class = struct {
 /// (css-flexbox-1 §flex-direction-property, §align-items-property,
 /// §flex-shrink-property, css-sizing-3 §box-sizing), which a class gives a
 /// property whose `var()` fails.
-const initial_box: style.Box = .{ .direction = .row, .align_cross = .stretch, .flex = .{ .shrink = 1 }, .box_sizing = .content_box };
+const initial_box: style.Box = .{ .direction = .row, .align_cross = .fill, .flex = .{ .shrink = 1 }, .box_sizing = .content_box };
 
 /// The initial value of longhand `name`, or null for one that keeps no
 /// value of its own here, such as a grid's template, which the class then
@@ -228,6 +244,7 @@ fn initialLonghand(comptime name: Longhands.Name) @FieldType(Longhands, @tagName
         .text_decoration_style => .solid,
         .text_decoration_color => @as(?Color, null),
         .text_decoration_thickness => .auto,
+        .contain_intrinsic_width, .contain_intrinsic_height => @as(?f32, null),
         .text_decoration_inset => .zero,
         else => null,
     };
@@ -295,6 +312,20 @@ const Corner = enum {
         switch (corner) {
             inline else => |tag| @field(radii, @tagName(tag)) = radius,
         }
+    }
+
+    /// Gives the corner of `entry` the radius `radius`, which its box holds
+    /// where it is one length and `Longhands.corner_radii` elsewhere.
+    fn setRadius(corner: Corner, entry: *Entry, radius: style.paint.Contour.Radius) void {
+        const is_length = radius.x.percent == 0 and std.meta.eql(radius.x, radius.y);
+        var radii = entry.class.box.radius orelse geometry.Corners{};
+        corner.set(&radii, if (is_length) radius.x.px else 0);
+        entry.class.box.radius = radii;
+        const longhands = &entry.longhands;
+        if (is_length and longhands.corner_radii == null) return;
+        var held: [4]?style.paint.Contour.Radius = longhands.corner_radii orelse @splat(null);
+        held[@backingInt(corner)] = if (is_length) null else radius;
+        longhands.corner_radii = held;
     }
 };
 
@@ -400,6 +431,12 @@ pub const Display = enum(u5) {
     /// pays one compare.
     pub fn isGrid(display: Display) bool {
         return @backingInt(display) >= @backingInt(Display.grid);
+    }
+
+    /// Whether it is a table or the columns, rows and groups of one, which
+    /// scroll nowhere (css-tables-3 §global-style-overrides).
+    pub fn isTableBox(display: Display) bool {
+        return @backingInt(display) >= @backingInt(Display.table) and @backingInt(display) <= @backingInt(Display.table_column);
     }
 
     /// The display a box of `display` takes once it holds a grid template.
@@ -516,7 +553,7 @@ pub const Longhands = struct {
     /// sets but its offset.
     outline_width: ?f32 = null,
     outline_style: ?style.BorderStyle = null,
-    outline_color: ?Color = null,
+    outline_color: ??Color = null,
     outline_offset: ?f32 = null,
     /// The lists of css-backgrounds-3 §backgrounds that make the layers of
     /// `style.Box.backgrounds`: an image for each layer, and the sizes,
@@ -561,13 +598,30 @@ pub const Longhands = struct {
     mask_border_outset: ?ImageWidths = null,
     mask_border_repeat: ?ImageRepeats = null,
     mask_border_mode: ?style.paint.MaskMode = null,
-    /// css-images-3's `object-fit`, `object-position` and
-    /// `image-rendering`, which an element that draws a picture takes. No
+    /// css-images-3's `object-fit`, `object-position`, `image-rendering` and
+    /// `image-orientation`, which an element that draws a picture takes. No
     /// field of the box holds them, since `Ui.image` takes its picture's
     /// look apart from its box, so the cascade composes them.
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
     image_rendering: ?style.paint.Rendering = null,
+    /// `clip`, null within for `auto`, which applies to an absolutely
+    /// positioned element. No field of the box holds it, so only the
+    /// cascade composes it.
+    clip: ??*const style.ClipPath = null,
+    image_orientation: ?pictures.Store.Turn = null,
+    /// compositing-1's `isolation`: `isolate`, or `normal` for `auto`.
+    isolation: ?style.Blend = null,
+    /// css-borders-4's shape of each corner, and the radii of the corners
+    /// that `Box.radius` cannot say, null for each it says: the parts of
+    /// `style.paint.Contour`.
+    corner_top_left_shape: ?f32 = null,
+    corner_top_right_shape: ?f32 = null,
+    corner_bottom_right_shape: ?f32 = null,
+    corner_bottom_left_shape: ?f32 = null,
+    corner_radii: ?[4]?style.paint.Contour.Radius = null,
+    /// css-borders-4's `border-shape`, null within for `none`.
+    border_shape: ??*const style.paint.BorderShape = null,
     /// The longhands of css-text-decor-4's `text-decoration`, and the three
     /// properties of an underline that CSS inherits. No field of the box
     /// holds a decoration, which `Ui.decorateText` declares, so the
@@ -656,9 +710,14 @@ pub const Longhands = struct {
     /// No field of the box holds them, so the cascade composes them into
     /// the element's 3D record, where each moves on its own.
     translate: ??style.Translate = null,
+    /// A `transform` that takes shares of the element's box, which
+    /// `Box.transform` cannot hold.
+    sized_transform: ?*const style.SizedTransform = null,
     rotate: ??style.Rotate = null,
     scale: ??style.Scale = null,
     transform_box: ?style.TransformBox = null,
+    will_change: ?style.WillChange = null,
+    zoom: ?f32 = null,
     offset_path: ??*const style.Offset.Path = null,
     offset_distance: ?style.Distance = null,
     offset_rotate: ?style.Offset.Rotation = null,
@@ -678,6 +737,11 @@ pub const Longhands = struct {
     scrollbar_width: ?scrollbar.Width = null,
     scrollbar_color: ?scrollbar.Colors = null,
     scrollbar_gutter: ?scrollbar.Gutter = null,
+    /// `contain-intrinsic-width` and `contain-intrinsic-height`, each null
+    /// in it for `none`, which layout reads where `contain` leaves the
+    /// content out.
+    contain_intrinsic_width: ??f32 = null,
+    contain_intrinsic_height: ??f32 = null,
     /// css-overflow-4's `overflow-clip-margin` (§3.2), by side. No field of
     /// the box holds it: the cascade writes it beside the element's clip.
     overflow_clip_margin_top: ?style.ClipMargin.Side = null,
@@ -703,6 +767,28 @@ pub const Longhands = struct {
     scroll_margin_right: ?f32 = null,
     scroll_margin_bottom: ?f32 = null,
     scroll_margin_left: ?f32 = null,
+    /// The columns of css-multicol-1 and the breaks of css-break-3 and -4,
+    /// which `style.Columns` holds, each named as its field. `column_em` is
+    /// the font size that `column-gap: normal` is, which a declaration that
+    /// makes a container reads for it, and `column_ink` the text color, which
+    /// one that draws a rule reads for a rule of no color.
+    column_width: ??f32 = null,
+    column_count: ?i32 = null,
+    column_em: ?f32 = null,
+    column_fill: ?style.columns.Fill = null,
+    column_height: ??f32 = null,
+    column_wrap: ?style.columns.Wrap = null,
+    column_span: ?style.columns.Span = null,
+    column_rule_width: ?f32 = null,
+    column_rule_style: ?style.BorderStyle = null,
+    column_rule_color: ??Color = null,
+    column_ink: ?Color = null,
+    break_before: ?style.columns.Break = null,
+    break_after: ?style.columns.Break = null,
+    break_inside: ?style.columns.Inside = null,
+    orphans: ??i32 = null,
+    widows: ??i32 = null,
+    box_decoration_break: ?style.columns.Decoration = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -725,10 +811,10 @@ pub const Longhands = struct {
 
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
-    pub const of_motion = [_]Name{ .translate, .rotate, .scale, .transform_box, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .will_change, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter } ++ of_clip_margin;
+    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
     /// The sides of `overflow-clip-margin`.
     pub const of_clip_margin = [_]Name{ .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom, .overflow_clip_margin_left };
     /// The longhands of scrolling, which the cascade gives the window and
@@ -737,6 +823,13 @@ pub const Longhands = struct {
         .scroll_behavior,   .overscroll_behavior_x, .overscroll_behavior_y, .scroll_snap_type,      .scroll_snap_align,
         .scroll_snap_stop,  .scroll_padding_top,    .scroll_padding_right,  .scroll_padding_bottom, .scroll_padding_left,
         .scroll_margin_top, .scroll_margin_right,   .scroll_margin_bottom,  .scroll_margin_left,
+    };
+
+    /// The longhands of columns and breaks, which no class composes.
+    pub const of_columns = [_]Name{
+        .column_width,  .column_count, .column_em,            .column_fill, .column_span,  .column_rule_width, .column_rule_style,
+        .column_height, .column_wrap,  .column_rule_color,    .column_ink,  .break_before, .break_after,       .break_inside,
+        .orphans,       .widows,       .box_decoration_break,
     };
 
     /// The lists of a background past its images, which a class composes
@@ -753,7 +846,7 @@ pub const Longhands = struct {
     pub const of_mask_border = [_]Name{ .mask_border_slice, .mask_border_width, .mask_border_outset, .mask_border_repeat, .mask_border_mode };
 
     /// The longhands of a picture's look, which no class composes.
-    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering };
+    pub const of_picture = [_]Name{ .object_fit, .object_position, .image_rendering, .image_orientation, .clip };
 
     /// The longhands that only a grid container reads.
     pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
@@ -928,11 +1021,28 @@ pub fn borderImageOf(source: style.paint.Image, slice: ?Slice, width: ?ImageWidt
     };
 }
 
+/// The corners that `l` gives past `Box.radius`, or null where it gives
+/// none.
+pub fn contourOf(l: Longhands) ?style.paint.Contour {
+    const contour: style.paint.Contour = .{
+        .radii = l.corner_radii orelse @splat(null),
+        .shapes = .{
+            l.corner_top_left_shape orelse style.paint.Contour.round,
+            l.corner_top_right_shape orelse style.paint.Contour.round,
+            l.corner_bottom_right_shape orelse style.paint.Contour.round,
+            l.corner_bottom_left_shape orelse style.paint.Contour.round,
+        },
+        .border_shape = l.border_shape orelse null,
+    };
+    return if (std.meta.eql(contour, style.paint.Contour{})) null else contour;
+}
+
 /// `layers` less each layer of `none` that changes nothing, moved to its
 /// front: a layer of `none` draws nothing, and only the bottom one counts,
 /// since the background color takes its clip (css-backgrounds-3
 /// §background-color). That one stays unless it is the only layer left and
-/// clips to the border box, where the color goes with no layer.
+/// clips to the border box, where the color goes with no layer, which a
+/// `local` one does only in an element that scrolls nothing.
 fn withoutBlankLayers(layers: []style.Background) []style.Background {
     if (layers.len == 0) return layers;
     const bottom = layers[layers.len - 1];
@@ -942,7 +1052,7 @@ fn withoutBlankLayers(layers: []style.Background) []style.Background {
         layers[kept] = layer;
         kept += 1;
     }
-    if (bottom.image == .none and kept == 0 and bottom.clip == .border_box) return layers[0..0];
+    if (bottom.image == .none and kept == 0 and bottom.clip == .border_box and bottom.attachment != .local) return layers[0..0];
     layers[kept] = bottom;
     return layers[0 .. kept + 1];
 }
@@ -963,6 +1073,7 @@ pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
         layer.attachment != .scroll or layer.blend != .normal) return null;
     const first = linear.stops[0];
     const last = linear.stops[1];
+    if (first.exact != null or last.exact != null) return null;
     if (first.at) |at| if (!std.meta.eql(at, style.Distance{})) return null;
     if (last.at) |at| if (!std.meta.eql(at, style.Distance.share(1))) return null;
     return .{ .angle = linear.angle, .from = first.color, .to = last.color };
@@ -976,11 +1087,17 @@ pub fn sideColors(color: Color, sides: [4]?Color) ?style.BorderColors {
     return each;
 }
 
-/// A grid's gutter from a gap: its share of the content box where it has
-/// one and no length, else its length, since a grid's gutter is one or the
-/// other.
+/// Whether `gap` is `normal`, which `Values.gapLength` tells from a length of
+/// zero by its sign.
+fn isNormalGap(gap: style.Distance) bool {
+    return gap.percent == 0 and @as(u32, @bitCast(gap.px)) == 0;
+}
+
+/// A grid's gutter from a gap: its length, its share of the content box, or
+/// both, and `auto` for `normal`.
 fn gridGap(gap: style.Distance) grid.Length {
-    return if (gap.percent != 0 and gap.px == 0) .{ .percent = gap.percent } else .{ .fixed = gap.px };
+    if (gap.percent == 0) return if (isNormalGap(gap)) .auto else .{ .fixed = gap.px };
+    return if (gap.px == 0) .{ .percent = gap.percent } else .{ .mixed = .{ .percent = gap.percent, .px = gap.px } };
 }
 
 /// A flex container's `gap` and `line_gap` from CSS's `row-gap` and
@@ -1073,6 +1190,9 @@ pub const Compiled = struct {
         /// The longhands it declares of the properties that `class`
         /// composes, for the run-time cascade.
         longhands: Longhands = .{},
+        /// The widths of its border as declared, which count for nothing in
+        /// `class` on a side whose style is `none`.
+        border_widths: ?geometry.Edges = null,
     };
 
     /// A math function of a class's declaration.
@@ -1309,7 +1429,7 @@ fn compileIn(comptime parsed_sheet: Sheet, comptime outcome: Outcome) Compiled {
             const final_names = names[0..builder.names_len].*;
             var classes: [builder.len]Compiled.Named = undefined;
             for (&classes, entries[0..builder.len]) |*named, entry| {
-                named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands };
+                named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands, .border_widths = entry.border_widths };
             }
             const final_classes = classes;
             const final_unmapped = unmapped[0..builder.unmapped_len].*;
@@ -1360,7 +1480,7 @@ pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
     errdefer gpa.free(final_nodes);
     const classes = try gpa.alloc(Compiled.Named, builder.len);
     for (classes, builder.entries[0..builder.len]) |*named, entry| {
-        named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands };
+        named.* = .{ .name = final_names[entry.name_start..][0..entry.name_len], .class = entry.class, .longhands = entry.longhands, .border_widths = entry.border_widths };
     }
     return .{
         .sheet = parsed.*,
@@ -1525,6 +1645,8 @@ const Entry = struct {
     /// The declaration that set each longhand last, which is listed when
     /// the class cannot compose it.
     sources: [longhand_count]u32 = @splat(0),
+    /// `Compiled.Named.border_widths`.
+    border_widths: ?geometry.Edges = null,
     /// The parts of its lengths that no field of the box has room for,
     /// which its declarations of a width, a height, the padding and an
     /// aspect ratio set as they come, and `compose` completes from the
@@ -1759,9 +1881,7 @@ const Builder = struct {
         }
         // The corner a corner's radius names goes to 0, and the rest stay.
         if (cornerOf(mapping.property)) |corner| {
-            var radii = box.radius orelse geometry.Corners{};
-            corner.set(&radii, 0);
-            box.radius = radii;
+            corner.setRadius(entry, .{});
             return;
         }
         // zui keeps no field for the initial `currentcolor` of a border,
@@ -1875,10 +1995,9 @@ const Builder = struct {
             }
         }
         // A percentage of these is of a size that only layout knows.
-        for ([_][]const u8{ "gap", "row-gap", "column-gap", "border-radius", "font-size" }) |name| {
+        for ([_][]const u8{ "gap", "row-gap", "column-gap", "font-size" }) |name| {
             if (eql(u8, property, name)) values.percentages = true;
         }
-        if (std.mem.endsWith(u8, property, "-radius")) values.percentages = true;
     }
 
     /// Reads the value of `property` in a state's rule and sets what it maps
@@ -1925,6 +2044,7 @@ const Builder = struct {
             if (parts.width) |width| {
                 if (!std.meta.eql(widths, geometry.Edges.all(width))) return .look;
             }
+            if (parts.styleOr().isNone()) return .look;
             look.border_color = parts.color orelse return .look;
         } else unreachable;
         return null;
@@ -1953,10 +2073,12 @@ const Builder = struct {
             if (eql(u8, property, "width")) {
                 box.width = read.length;
                 entry.lengths.width = read.offset;
+                entry.lengths.calculations.width = read.calculation;
                 entry.lengths.is_width_calc_size = is_calc_size;
             } else {
                 box.height = read.length;
                 entry.lengths.height = read.offset;
+                entry.lengths.calculations.height = read.calculation;
                 entry.lengths.is_height_calc_size = is_calc_size;
             }
         } else if (eql(u8, property, "background-color")) {
@@ -2004,22 +2126,19 @@ const Builder = struct {
             box.opacity = values.fraction() orelse return false;
         } else if (eql(u8, property, "border")) {
             const parts = values.border() orelse return false;
-            box.border.widths = .all(parts.width orelse 0);
+            box.border.widths = .all(parts.widthOr());
             const at = values.declaration;
             if (parts.color) |color| {
                 box.border.color = color;
                 inline for (.{ .border_top_color, .border_right_color, .border_bottom_color, .border_left_color }) |name| setLonghand(entry, name, @as(?Color, null), at);
             }
-            // The shorthand sets each side's style, solid where it names
-            // none, zui's default, so that the cascade gives no side its
-            // initial `none`.
-            const named = parts.border_style orelse .solid;
+            const named = parts.styleOr();
             inline for (.{ .border_top_style, .border_right_style, .border_bottom_style, .border_left_style }) |name| setLonghand(entry, name, named, at);
         } else if (eql(u8, property, "border-width")) {
-            box.border.widths = values.edges() orelse return false;
+            box.border.widths = values.lineWidths() orelse return false;
         } else if (eql(u8, property, "border-radius")) {
-            const l = values.lengths() orelse return false;
-            box.radius = .{ .top_left = l[0], .top_right = l[1], .bottom_right = l[2], .bottom_left = l[3] };
+            const radii = values.cornerRadii() orelse return false;
+            for (std.enums.values(Corner), radii) |corner, radius| corner.setRadius(entry, radius);
         } else if (std.mem.startsWith(u8, property, "padding-")) {
             var sides: Paddings = .{ .px = box.padding orelse .{}, .share = entry.lengths.padding };
             if (!values.paddingSides(&sides, property["padding-".len..])) return false;
@@ -2028,19 +2147,18 @@ const Builder = struct {
         } else if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
             const side = sideOf(property["border-".len .. property.len - "-width".len]).?;
             var widths = box.border.widths orelse geometry.Edges{};
-            side.set(&widths, values.length() orelse return false);
+            side.set(&widths, values.lineWidth() orelse return false);
             box.border.widths = widths;
         } else if (std.mem.startsWith(u8, property, "border-") and sideOf(property["border-".len..]) != null) {
-            // A side's shorthand gives what it leaves out its initial value,
-            // as `border` does: no width, `solid`, zui's default, and the
-            // border's own color.
+            // A side's shorthand gives what it leaves out what `border`
+            // gives it, and the border's own color.
             const side = sideOf(property["border-".len..]).?;
             const parts = values.border() orelse return false;
             var widths = box.border.widths orelse geometry.Edges{};
-            side.set(&widths, parts.width orelse 0);
+            side.set(&widths, parts.widthOr());
             box.border.widths = widths;
             const at = values.declaration;
-            const named = parts.border_style orelse .solid;
+            const named = parts.styleOr();
             switch (side) {
                 inline else => |tag| {
                     setLonghand(entry, @field(Longhands.Name, "border_" ++ @tagName(tag) ++ "_style"), named, at);
@@ -2074,7 +2192,7 @@ const Builder = struct {
             // `currentcolor` in `color` is the inherited color.
             inherited.color = if (values.isKeyword("currentcolor")) null else values.color() orelse return false;
         } else if (eql(u8, property, "font-size")) {
-            inherited.size = values.length() orelse return false;
+            inherited.size = values.fontSize() orelse return false;
         } else if (eql(u8, property, "font-weight")) {
             // `bolder` and `lighter` step from the inherited weight, which
             // the cascade resolves for each element.
@@ -2113,11 +2231,134 @@ const Builder = struct {
             }
         } else if (applyScrolling(entry, property, values)) |done| {
             return done;
+        } else if (applyColumns(entry, property, values)) |done| {
+            return done;
         } else if (eql(u8, property, "font")) {
             // Last, so that no other property compares its name with it.
             return applyFontShorthand(entry, values);
         } else unreachable;
         return true;
+    }
+
+    /// Reads a property of css-multicol-1 or css-break-3 into the
+    /// longhands. Returns null when `property` is none of them, and false
+    /// when zui cannot read the value.
+    fn applyColumns(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const at = values.declaration;
+        const name = std.meta.stringToEnum(Columnar, property) orelse return null;
+        const Named = struct { []const u8, style.columns.Break };
+        const breaks = [_]Named{
+            .{ "auto", .auto },          .{ "avoid", .avoid }, .{ "avoid-column", .avoid }, .{ "avoid-page", .other },
+            .{ "avoid-region", .other }, .{ "page", .other },  .{ "left", .other },         .{ "right", .other },
+            .{ "recto", .other },        .{ "verso", .other }, .{ "column", .column },      .{ "region", .other },
+            .{ "all", .column },
+        };
+        // css-break-4 §3.1 takes `always` as a break of the nearest kind,
+        // which `page-break-before` has only of pages (css-break-3 §3.4).
+        const own = breaks ++ [_]Named{.{ "always", .column }};
+        const of_page = breaks ++ [_]Named{.{ "always", .other }};
+        switch (name) {
+            .@"column-width", .@"column-count", .columns => {
+                var width: ?f32 = null;
+                var count: i32 = 0;
+                var autos: u2 = 0;
+                const most: u2 = if (name == .columns) 2 else 1;
+                var read: u2 = 0;
+                while (read < most and !values.isEnd() and !values.isAtDelim('/')) : (read += 1) {
+                    if (values.isKeyword("auto")) {
+                        autos += 1;
+                        continue;
+                    }
+                    const start = values.index;
+                    if (name != .@"column-width" and count == 0) {
+                        if (values.integer()) |found| {
+                            if (found > 0) {
+                                count = found;
+                                continue;
+                            }
+                            // The 0 of `columns` is a length.
+                            if (found < 0 or name == .@"column-count") return false;
+                        }
+                        values.index = start;
+                    }
+                    if (name == .@"column-count" or width != null) return false;
+                    width = values.length() orelse return false;
+                    if (width.? < 0) return false;
+                }
+                if (read == 0) return false;
+                if (name == .columns) {
+                    var height: ?f32 = null;
+                    if (values.isDelim('/')) height = values.columnHeight() orelse return false;
+                    setLonghand(entry, .column_height, height, at);
+                }
+                if (!values.isEnd()) return false;
+                if (name != .@"column-count") setLonghand(entry, .column_width, width, at);
+                if (name != .@"column-width") setLonghand(entry, .column_count, count, at);
+                if (width != null or count != 0) setLonghand(entry, .column_em, values.em() orelse return false, at);
+            },
+            .@"column-fill" => setLonghand(entry, .column_fill, values.keyword(style.columns.Fill, &.{
+                .{ "balance", .balance }, .{ "balance-all", .balance }, .{ "auto", .auto },
+            }) orelse return false, at),
+            .@"column-height" => setLonghand(entry, .column_height, values.columnHeight() orelse return false, at),
+            .@"column-wrap" => setLonghand(entry, .column_wrap, values.keyword(style.columns.Wrap, &.{
+                .{ "auto", .auto }, .{ "nowrap", .nowrap }, .{ "wrap", .wrap },
+            }) orelse return false, at),
+            .@"column-span" => setLonghand(entry, .column_span, values.keyword(style.columns.Span, &.{
+                .{ "none", .none }, .{ "all", .all },
+            }) orelse return false, at),
+            .@"column-rule" => {
+                var width: ?f32 = null;
+                var drawn: ?style.BorderStyle = null;
+                var color: ??Color = null;
+                while (!values.isEnd()) {
+                    const start = values.index;
+                    if (drawn == null) {
+                        if (values.borderStyle()) |found| {
+                            drawn = found;
+                            continue;
+                        }
+                        values.index = start;
+                    }
+                    if (width == null) {
+                        if (values.ruleWidth()) |found| {
+                            width = found;
+                            continue;
+                        }
+                        values.index = start;
+                    }
+                    if (color != null) return false;
+                    color = if (values.isKeyword("currentcolor")) @as(?Color, null) else values.color() orelse return false;
+                }
+                if (width == null and drawn == null and color == null) return false;
+                setLonghand(entry, .column_rule_width, width orelse style.columns.Columns.medium, at);
+                setLonghand(entry, .column_rule_style, drawn orelse .none, at);
+                setLonghand(entry, .column_rule_color, color orelse @as(?Color, null), at);
+                setLonghand(entry, .column_ink, values.ink() orelse return false, at);
+            },
+            .@"column-rule-width" => setLonghand(entry, .column_rule_width, values.ruleWidth() orelse return false, at),
+            .@"column-rule-style" => {
+                setLonghand(entry, .column_rule_style, values.borderStyle() orelse return false, at);
+                if (!values.isEnd()) return false;
+                setLonghand(entry, .column_ink, values.ink() orelse return false, at);
+            },
+            .@"column-rule-color" => setLonghand(entry, .column_rule_color, if (values.isKeyword("currentcolor")) null else values.color() orelse return false, at),
+            .@"break-before" => setLonghand(entry, .break_before, values.keyword(style.columns.Break, &own) orelse return false, at),
+            .@"break-after" => setLonghand(entry, .break_after, values.keyword(style.columns.Break, &own) orelse return false, at),
+            .@"page-break-before" => setLonghand(entry, .break_before, values.keyword(style.columns.Break, &of_page) orelse return false, at),
+            .@"page-break-after" => setLonghand(entry, .break_after, values.keyword(style.columns.Break, &of_page) orelse return false, at),
+            .@"break-inside", .@"page-break-inside" => setLonghand(entry, .break_inside, values.keyword(style.columns.Inside, &.{
+                .{ "auto", .auto }, .{ "avoid", .avoid }, .{ "avoid-column", .avoid }, .{ "avoid-page", .other }, .{ "avoid-region", .other },
+            }) orelse return false, at),
+            .orphans, .widows => {
+                const count = values.integer() orelse return false;
+                if (count < 1) return false;
+                if (name == .orphans) setLonghand(entry, .orphans, count, at) else setLonghand(entry, .widows, count, at);
+            },
+            .@"box-decoration-break" => setLonghand(entry, .box_decoration_break, values.keyword(style.columns.Decoration, &.{
+                .{ "slice", .slice }, .{ "clone", .clone },
+            }) orelse return false, at),
+        }
+        return values.isEnd();
     }
 
     /// Reads a flow-relative property as the physical property it names
@@ -2138,13 +2379,10 @@ const Builder = struct {
             return applyPair(entry, pair, values);
         }
         const corner = cornerOf(property) orelse return null;
-        // A second radius is the vertical one, which zui holds only where it
-        // is the horizontal one, as for `border-radius`.
-        const radius = values.length() orelse return false;
-        if (!values.isEnd() and (values.length() orelse return false) != radius) return false;
-        var radii = entry.class.box.radius orelse geometry.Corners{};
-        corner.set(&radii, radius);
-        entry.class.box.radius = radii;
+        // A second radius is the vertical one.
+        const across = values.padding() orelse return false;
+        const down = if (values.isEnd()) across else values.padding() orelse return false;
+        corner.setRadius(entry, .{ .x = across, .y = down });
         return true;
     }
 
@@ -2244,18 +2482,18 @@ const Builder = struct {
         }
         if (eql(u8, property, "outline")) {
             // A shorthand gives what it leaves out its initial value: a
-            // medium width, no style, and the color of the text. `border`
-            // reads `solid` as no style of its own, zui's default.
+            // medium width, no style, and the color of the text. zui draws
+            // one that names a width alone solid, as `border` does.
             const parts = values.border() orelse return false;
             if (!values.isEnd()) return false;
-            const named = parts.border_style orelse (if (parts.width != null and parts.width.? == 0) style.BorderStyle.none else .solid);
-            setLonghand(entry, .outline_width, parts.width orelse (style.Outline{}).width, at);
+            const named = if (parts.width != null and parts.width.? == 0) parts.border_style orelse .none else parts.styleOr();
+            setLonghand(entry, .outline_width, parts.widthOr(), at);
             setLonghand(entry, .outline_style, named, at);
-            setLonghand(entry, .outline_color, parts.color orelse (values.current orelse (style.Outline{}).color), at);
+            setLonghand(entry, .outline_color, parts.color orelse values.current, at);
             return true;
         }
         if (eql(u8, property, "outline-width")) {
-            setLonghand(entry, .outline_width, values.length() orelse return false, at);
+            setLonghand(entry, .outline_width, values.lineWidth() orelse return false, at);
             return values.isEnd();
         }
         if (eql(u8, property, "outline-style")) {
@@ -2263,7 +2501,7 @@ const Builder = struct {
             return values.isEnd();
         }
         if (eql(u8, property, "outline-color")) {
-            setLonghand(entry, .outline_color, values.color() orelse return false, at);
+            setLonghand(entry, .outline_color, if (values.isKeyword("auto")) null else values.color() orelse return false, at);
             return values.isEnd();
         }
         if (eql(u8, property, "outline-offset")) {
@@ -2272,12 +2510,16 @@ const Builder = struct {
             return values.isEnd();
         }
         if (eql(u8, property, "mix-blend-mode")) {
-            box.blend = values.keyword(style.Blend, &.{
-                .{ "normal", .normal },           .{ "multiply", .multiply },     .{ "screen", .screen },
-                .{ "overlay", .overlay },         .{ "darken", .darken },         .{ "lighten", .lighten },
-                .{ "color-dodge", .color_dodge }, .{ "color-burn", .color_burn }, .{ "hard-light", .hard_light },
-                .{ "soft-light", .soft_light },   .{ "difference", .difference }, .{ "exclusion", .exclusion },
-            }) orelse return false;
+            // `plus-lighter` is no blend mode of a background layer.
+            const blend = values.keyword(style.Blend, &(blend_keywords ++ .{.{ "plus-lighter", .plus_lighter }})) orelse return false;
+            box.blend = isolated(blend, entry.longhands.isolation orelse .normal);
+            return values.isEnd();
+        }
+        if (eql(u8, property, "isolation")) {
+            const isolation = values.keyword(style.Blend, &.{ .{ "auto", .normal }, .{ "isolate", .isolate } }) orelse return false;
+            setLonghand(entry, .isolation, isolation, at);
+            const blend = box.blend orelse .normal;
+            box.blend = isolated(if (blend == .isolate) .normal else blend, isolation);
             return values.isEnd();
         }
         if (eql(u8, property, "filter") or eql(u8, property, "backdrop-filter")) {
@@ -2289,7 +2531,10 @@ const Builder = struct {
             if (eql(u8, property, "filter")) box.filter = functions else box.backdrop_filter = functions;
             return true;
         }
-        return applyDecoration(entry, property, values) orelse b.applyTextShadow(entry, property, values) orelse b.applyTextOverflow(entry, property, values) orelse b.applyEmphasis(entry, property, values);
+        if (applyDecoration(entry, property, values)) |done| return done;
+        if (b.applyTextShadow(entry, property, values)) |done| return done;
+        if (b.applyTextOverflow(entry, property, values)) |done| return done;
+        return b.applyEmphasis(entry, property, values);
     }
 
     /// Reads `text-shadow`, as css-text-decor-3 §4.1 writes it, into its
@@ -2426,8 +2671,8 @@ const Builder = struct {
             setLonghand(entry, .text_decoration_thickness, values.decorationThickness() orelse return false, at);
         } else if (eql(u8, property, "text-decoration-inset")) {
             const inset: style.text_decoration.Inset = if (values.isKeyword("auto")) .auto else inset: {
-                const start = values.mixedDistance() orelse return false;
-                const end = if (values.isEnd()) start else values.mixedDistance() orelse return false;
+                const start = values.lengthPercentage() orelse return false;
+                const end = if (values.isEnd()) start else values.lengthPercentage() orelse return false;
                 break :inset .{ .ends = .{ .start = start, .end = end } };
             };
             setLonghand(entry, .text_decoration_inset, inset, at);
@@ -2444,10 +2689,10 @@ const Builder = struct {
     }
 
     /// Reads an individual transform of css-transforms-2
-    /// §individual-transforms, `translate`, `rotate` or `scale`, or
-    /// css-transforms-1's `transform-box`, into the longhands. Returns null
-    /// when `property` is none of them, and false when zui cannot read the
-    /// value.
+    /// §individual-transforms, `translate`, `rotate` or `scale`,
+    /// css-transforms-1's `transform-box`, a property of css-motion-1 or
+    /// `will-change` or `zoom`, into the longhands. Returns null when
+    /// `property` is none of them, and false when zui cannot read the value.
     fn applyMotion(entry: *Entry, property: []const u8, values: *Values) ?bool {
         const eql = std.mem.eql;
         const at = values.declaration;
@@ -2462,6 +2707,10 @@ const Builder = struct {
                 .{ "content-box", .content_box }, .{ "border-box", .border_box }, .{ "fill-box", .fill_box },
                 .{ "stroke-box", .stroke_box },   .{ "view-box", .view_box },
             }) orelse return false, at);
+        } else if (eql(u8, property, "will-change")) {
+            setLonghand(entry, .will_change, values.willChange() orelse return false, at);
+        } else if (eql(u8, property, "zoom")) {
+            setLonghand(entry, .zoom, values.zoom() orelse return false, at);
         } else if (eql(u8, property, "offset-path")) {
             setLonghand(entry, .offset_path, if (values.isKeyword("none")) null else values.offsetPath() orelse return false, at);
         } else if (eql(u8, property, "offset-distance")) {
@@ -2564,9 +2813,9 @@ const Builder = struct {
         const eql = std.mem.eql;
         const at = values.declaration;
         if (eql(u8, property, "letter-spacing")) {
-            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
+            setLonghand(entry, .letter_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
         } else if (eql(u8, property, "word-spacing")) {
-            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.mixedDistance() orelse return false, at);
+            setLonghand(entry, .word_spacing, if (values.isKeyword("normal")) .{} else values.lengthPercentage() orelse return false, at);
         } else if (eql(u8, property, "text-autospace")) {
             setLonghand(entry, .text_autospace, values.textAutospace() orelse return false, at);
         } else if (eql(u8, property, "text-autospace-size")) {
@@ -2902,7 +3151,7 @@ const Builder = struct {
             },
             .order => box.order = values.integer() orelse return false,
             .@"flex-grow", .@"flex-shrink" => {
-                const weight = values.number() orelse return false;
+                const weight = values.flexFactor() orelse return false;
                 if (property == .@"flex-grow") setLonghand(entry, .flex_grow, weight, at) else setLonghand(entry, .flex_shrink, weight, at);
             },
             .@"flex-basis" => setLonghand(entry, .flex_basis, values.flexBasis() orelse return false, at),
@@ -2997,6 +3246,14 @@ const Builder = struct {
                 box.aspect_ratio = ratio.ratio;
                 entry.lengths.is_ratio_auto = ratio.is_auto and ratio.ratio != 0;
             },
+            .@"contain-intrinsic-width" => setLonghand(entry, .contain_intrinsic_width, values.containIntrinsic() orelse return false, at),
+            .@"contain-intrinsic-height" => setLonghand(entry, .contain_intrinsic_height, values.containIntrinsic() orelse return false, at),
+            .@"contain-intrinsic-size" => {
+                const width = values.containIntrinsic() orelse return false;
+                const height = if (values.isEnd()) width else values.containIntrinsic() orelse return false;
+                setLonghand(entry, .contain_intrinsic_width, width, at);
+                setLonghand(entry, .contain_intrinsic_height, height, at);
+            },
             .@"box-sizing" => box.box_sizing = values.keyword(style.BoxSizing, &.{ .{ "border-box", .border_box }, .{ "content-box", .content_box } }) orelse return false,
             .@"grid-template-columns" => setLonghand(entry, .grid_template_columns, values.tracks(.{ .subgrid = true }) orelse return false, at),
             .@"grid-template-rows" => setLonghand(entry, .grid_template_rows, values.tracks(.{ .subgrid = true }) orelse return false, at),
@@ -3056,12 +3313,27 @@ const Builder = struct {
             },
             .@"overflow-x" => setLonghand(entry, .overflow_x, values.overflow() orelse return false, at),
             .@"overflow-y" => setLonghand(entry, .overflow_y, values.overflow() orelse return false, at),
-            .transform => box.transform = switch (values.transform() orelse return false) {
-                .none => @as(?space.Mat4, null),
-                .matrix => |matrix| matrix,
+            .transform => {
+                entry.longhands.sized_transform = null;
+                switch (values.transform() orelse return false) {
+                    .none => box.transform = @as(?space.Mat4, null),
+                    .matrix => |matrix| box.transform = matrix,
+                    .sized => |sized| {
+                        box.transform = null;
+                        setLonghand(entry, .sized_transform, sized, at);
+                    },
+                }
             },
-            .@"transform-origin" => box.transform_origin = values.origin(true) orelse return false,
-            .@"perspective-origin" => box.perspective_origin = values.origin(false) orelse return false,
+            .@"transform-origin" => {
+                const pivot = values.pivot() orelse return false;
+                box.transform_origin = pivot.shares();
+                entry.lengths.transform_origin = pivot.offset();
+            },
+            .@"perspective-origin" => {
+                const pivot: style.Pivot = .{ .at = values.position() orelse return false };
+                box.perspective_origin = pivot.shares();
+                entry.lengths.perspective_origin = pivot.offset();
+            },
             .@"transform-style" => box.transform_style = values.keyword(style.TransformStyle, &.{ .{ "flat", .flat }, .{ "preserve-3d", .preserve_3d } }) orelse return false,
             .@"backface-visibility" => box.backface_visibility = values.keyword(style.BackfaceVisibility, &.{ .{ "visible", .visible }, .{ "hidden", .hidden } }) orelse return false,
             .perspective => box.perspective = values.perspective() orelse return false,
@@ -3137,6 +3409,7 @@ const Builder = struct {
             const basis: style.Mixed(style.Basis) = l.flex_basis orelse .{ .length = .auto };
             box.flex = .{ .grow = l.flex_grow orelse 0, .shrink = l.flex_shrink orelse 0, .basis = basis.length };
             entry.lengths.basis = basis.offset;
+            entry.lengths.calculations.basis = basis.calculation;
         }
         if (l.margin_top != null or l.margin_right != null or l.margin_bottom != null or l.margin_left != null) {
             const zero: style.Mixed(style.Length) = .{ .length = .zero };
@@ -3148,6 +3421,7 @@ const Builder = struct {
             if (@field(l, name)) |limit| {
                 @field(box, name) = limit.length;
                 @field(entry.lengths, name) = limit.offset;
+                @field(entry.lengths.calculations, name) = limit.calculation;
             }
         }
         if (l.grid_column_start != null or l.grid_column_end != null) {
@@ -3225,16 +3499,20 @@ const Builder = struct {
     fn composePaint(b: *Builder, entry: *Entry) void {
         const box = &entry.class.box;
         const l = entry.longhands;
+        entry.border_widths = box.border.widths;
         const styles = [_]?style.BorderStyle{ l.border_top_style, l.border_right_style, l.border_bottom_style, l.border_left_style };
         if (styles[0] != null or styles[1] != null or styles[2] != null or styles[3] != null) {
             const composed: style.BorderStyles = .{ .top = styles[0] orelse .solid, .right = styles[1] orelse .solid, .bottom = styles[2] orelse .solid, .left = styles[3] orelse .solid };
             // Solid on every side is zui's default, which a class leaves
             // unset, as a box written in Zig does.
             if (!composed.isSolid() or box.border.styles != null) box.border.styles = composed;
+            if (box.border.widths) |*widths| inline for (.{ "top", "right", "bottom", "left" }) |side| {
+                if (@field(composed, side).isNone()) @field(widths, side) = 0;
+            };
         }
         if (l.outline_width != null or l.outline_style != null or l.outline_color != null or l.outline_offset != null) {
             if (l.outline_style) |named| {
-                const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = l.outline_color orelse .rgb(0x000000), .offset = l.outline_offset orelse 0 };
+                const outline: style.Outline = .{ .width = l.outline_width orelse 3, .style = named, .color = (l.outline_color orelse null) orelse (style.Outline{}).color, .offset = l.outline_offset orelse 0 };
                 box.outline = if (named.isNone()) @as(?*const style.Outline, null) else b.keepOne(style.Outline, outline) orelse return;
             } else for ([_]Longhands.Name{ .outline_width, .outline_color, .outline_offset }) |name| switch (name) {
                 // Whether the element draws an outline is the cascade's to
@@ -3258,7 +3536,7 @@ const Builder = struct {
         }
         // css-backgrounds-3 §background-image: no image is one layer of
         // `none`, whose clip still clips the color.
-        const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null) blank_images else null;
+        const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null or l.background_attachment != null) blank_images else null;
         if (background_images) |images| {
             var layers: [16]style.Background = undefined;
             const made = layersOf(&layers, backgroundLists(images, l));
@@ -3275,7 +3553,7 @@ const Builder = struct {
         b.composeImages(entry);
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling) |name| switch (name) {
+        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
         // Nor a text's shadows.
@@ -3313,8 +3591,12 @@ const Builder = struct {
         for (Longhands.of_picture) |name| switch (name) {
             inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
         };
+        if (contourOf(l)) |contour| {
+            group.contour = contour;
+            is_set = true;
+        }
         if (!is_set) return;
-        const has_any = group.border != null or group.hasMask();
+        const has_any = group.border != null or group.hasMask() or group.contour != null;
         box.images = if (has_any) (b.keepOne(style.Images, group) orelse return) else @as(?*const style.Images, null);
     }
 
@@ -3405,6 +3687,23 @@ const Builder = struct {
                 setLonghand(entry, .image_rendering, values.maybeKeyword(style.paint.Rendering, &.{
                     .{ "auto", .auto }, .{ "smooth", .smooth }, .{ "high-quality", .smooth }, .{ "pixelated", .pixelated }, .{ "crisp-edges", .crisp_edges },
                 }) orelse return false, at);
+            } else if (eql(u8, property, "clip")) {
+                setLonghand(entry, .clip, values.clip() orelse return false, at);
+            } else if (eql(u8, property, "image-orientation")) {
+                setLonghand(entry, .image_orientation, values.maybeKeyword(pictures.Store.Turn, &.{ .{ "from-image", .from_image }, .{ "none", .none } }) orelse return false, at);
+            } else if (eql(u8, property, "border-shape")) {
+                setLonghand(entry, .border_shape, values.borderShape() orelse return false, at);
+            } else if (std.mem.startsWith(u8, property, "corner-")) {
+                const names = longhandsOf(property);
+                var shapes: [4]f32 = undefined;
+                var len: usize = 0;
+                while (len < names.len and !values.isEnd()) : (len += 1) shapes[len] = values.cornerShape() orelse return false;
+                if (len == 0) return false;
+                // One to four values, as `margin` takes them, or one or two.
+                for (names, 0..) |name, i| switch (name) {
+                    inline .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape => |tag| setLonghand(entry, tag, shapes[if (i < len) i else if (i == 3 and len > 1) 1 else 0], at),
+                    else => unreachable,
+                };
             } else return null;
         }
         return values.isEnd();
@@ -3553,6 +3852,9 @@ const Layout = enum {
     @"max-width",
     @"max-height",
     @"aspect-ratio",
+    @"contain-intrinsic-width",
+    @"contain-intrinsic-height",
+    @"contain-intrinsic-size",
     @"box-sizing",
     @"grid-template-columns",
     @"grid-template-rows",
@@ -3633,6 +3935,7 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};
     if (clip_margin_longhands.get(property)) |names| return names;
     if (std.meta.stringToEnum(Scrolling, property)) |name| return name.longhands();
+    if (std.meta.stringToEnum(Columnar, property)) |name| return name.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -3660,6 +3963,9 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         .@"max-width" => &.{.max_width},
         .@"min-height" => &.{.min_height},
         .@"max-height" => &.{.max_height},
+        .@"contain-intrinsic-width" => &.{.contain_intrinsic_width},
+        .@"contain-intrinsic-height" => &.{.contain_intrinsic_height},
+        .@"contain-intrinsic-size" => &.{ .contain_intrinsic_width, .contain_intrinsic_height },
         .@"grid-template-columns" => &.{.grid_template_columns},
         .@"grid-template-rows" => &.{.grid_template_rows},
         .@"grid-template-areas" => &.{.grid_template_areas},
@@ -3772,6 +4078,19 @@ const paint_longhands = std.StaticStringMap([]const Longhands.Name).initComptime
     .{ "object-fit", &[_]Longhands.Name{.object_fit} },
     .{ "object-position", &[_]Longhands.Name{.object_position} },
     .{ "image-rendering", &[_]Longhands.Name{.image_rendering} },
+    .{ "clip", &[_]Longhands.Name{.clip} },
+    .{ "image-orientation", &[_]Longhands.Name{.image_orientation} },
+    .{ "isolation", &[_]Longhands.Name{.isolation} },
+    .{ "corner-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape } },
+    .{ "border-shape", &[_]Longhands.Name{.border_shape} },
+    .{ "corner-top-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_top_right_shape } },
+    .{ "corner-right-shape", &[_]Longhands.Name{ .corner_top_right_shape, .corner_bottom_right_shape } },
+    .{ "corner-bottom-shape", &[_]Longhands.Name{ .corner_bottom_left_shape, .corner_bottom_right_shape } },
+    .{ "corner-left-shape", &[_]Longhands.Name{ .corner_top_left_shape, .corner_bottom_left_shape } },
+    .{ "corner-top-left-shape", &[_]Longhands.Name{.corner_top_left_shape} },
+    .{ "corner-top-right-shape", &[_]Longhands.Name{.corner_top_right_shape} },
+    .{ "corner-bottom-right-shape", &[_]Longhands.Name{.corner_bottom_right_shape} },
+    .{ "corner-bottom-left-shape", &[_]Longhands.Name{.corner_bottom_left_shape} },
     .{ "text-decoration", &[_]Longhands.Name{ .text_decoration_line, .text_decoration_style, .text_decoration_color, .text_decoration_thickness } },
     .{ "text-decoration-line", &[_]Longhands.Name{.text_decoration_line} },
     .{ "text-decoration-style", &[_]Longhands.Name{.text_decoration_style} },
@@ -3847,6 +4166,55 @@ const Scrolling = enum {
     }
 };
 
+/// The properties of columns and breaks, by their names in CSS, as `Layout`
+/// names those of layout. css-break-3 §3.4 keeps the `page-break-*` names
+/// as shorthands of the others.
+const Columnar = enum {
+    @"column-width",
+    @"column-count",
+    columns,
+    @"column-fill",
+    @"column-height",
+    @"column-wrap",
+    @"column-span",
+    @"column-rule",
+    @"column-rule-width",
+    @"column-rule-style",
+    @"column-rule-color",
+    @"break-before",
+    @"break-after",
+    @"break-inside",
+    @"page-break-before",
+    @"page-break-after",
+    @"page-break-inside",
+    orphans,
+    widows,
+    @"box-decoration-break",
+
+    /// The longhands the property sets, as `longhandsOf` reads them.
+    fn longhands(name: Columnar) []const Longhands.Name {
+        return switch (name) {
+            .@"column-width" => &.{ .column_width, .column_em },
+            .@"column-count" => &.{ .column_count, .column_em },
+            .columns => &.{ .column_width, .column_count, .column_em, .column_height },
+            .@"column-fill" => &.{.column_fill},
+            .@"column-height" => &.{.column_height},
+            .@"column-wrap" => &.{.column_wrap},
+            .@"column-span" => &.{.column_span},
+            .@"column-rule" => &.{ .column_rule_width, .column_rule_style, .column_rule_color, .column_ink },
+            .@"column-rule-width" => &.{.column_rule_width},
+            .@"column-rule-style" => &.{ .column_rule_style, .column_ink },
+            .@"column-rule-color" => &.{.column_rule_color},
+            .@"break-before", .@"page-break-before" => &.{.break_before},
+            .@"break-after", .@"page-break-after" => &.{.break_after},
+            .@"break-inside", .@"page-break-inside" => &.{.break_inside},
+            .orphans => &.{.orphans},
+            .widows => &.{.widows},
+            .@"box-decoration-break" => &.{.box_decoration_break},
+        };
+    }
+};
+
 /// The longhands that the individual transforms and the motion path set,
 /// as `longhandsOf` reads them.
 const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
@@ -3854,6 +4222,8 @@ const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptim
     .{ "rotate", &[_]Longhands.Name{.rotate} },
     .{ "scale", &[_]Longhands.Name{.scale} },
     .{ "transform-box", &[_]Longhands.Name{.transform_box} },
+    .{ "will-change", &[_]Longhands.Name{.will_change} },
+    .{ "zoom", &[_]Longhands.Name{.zoom} },
     .{ "offset-path", &[_]Longhands.Name{.offset_path} },
     .{ "offset-distance", &[_]Longhands.Name{.offset_distance} },
     .{ "offset-rotate", &[_]Longhands.Name{.offset_rotate} },
@@ -3929,6 +4299,10 @@ fn swapInline(entry: *Entry, property: []const u8) void {
         .{ .border_left_style, .border_right_style }
     else if (std.mem.eql(u8, property, "border-inline-color"))
         .{ .border_left_color, .border_right_color }
+    else if (std.mem.eql(u8, property, "corner-block-start-shape"))
+        .{ .corner_top_left_shape, .corner_top_right_shape }
+    else if (std.mem.eql(u8, property, "corner-block-end-shape"))
+        .{ .corner_bottom_left_shape, .corner_bottom_right_shape }
     else {
         if (std.mem.eql(u8, property, "padding-inline")) {
             if (entry.class.box.padding) |*padding| std.mem.swap(f32, &padding.left, &padding.right);
@@ -3939,12 +4313,14 @@ fn swapInline(entry: *Entry, property: []const u8) void {
         return;
     };
     switch (names[0]) {
-        inline .margin_left, .inset_left, .border_left_style, .border_left_color => |left| {
+        inline .margin_left, .inset_left, .border_left_style, .border_left_color, .corner_top_left_shape, .corner_bottom_left_shape => |left| {
             const right: Longhands.Name = comptime switch (left) {
                 .margin_left => .margin_right,
                 .inset_left => .inset_right,
                 .border_left_style => .border_right_style,
                 .border_left_color => .border_right_color,
+                .corner_top_left_shape => .corner_top_right_shape,
+                .corner_bottom_left_shape => .corner_bottom_right_shape,
                 else => unreachable,
             };
             std.mem.swap(@FieldType(Longhands, @tagName(left)), &@field(l, @tagName(left)), &@field(l, @tagName(right)));
@@ -4016,12 +4392,20 @@ const mask_mode_keywords = [_]struct { []const u8, style.paint.MaskMode }{ .{ "m
 /// The keywords of `mask-composite`.
 const composite_keywords = [_]struct { []const u8, style.paint.Composite }{ .{ "add", .add }, .{ "subtract", .subtract }, .{ "intersect", .intersect }, .{ "exclude", .exclude } };
 
-/// The keywords of a separable blend mode of compositing-1.
+/// How an element of `mix-blend-mode: blend` and `isolation: isolation`
+/// mixes: a mode other than `normal` isolates by itself.
+pub fn isolated(blend: style.Blend, isolation: style.Blend) style.Blend {
+    return if (blend == .normal) isolation else blend;
+}
+
+/// The keywords of a blend mode of compositing-1.
 const blend_keywords = [_]struct { []const u8, style.Blend }{
     .{ "normal", .normal },           .{ "multiply", .multiply },     .{ "screen", .screen },
     .{ "overlay", .overlay },         .{ "darken", .darken },         .{ "lighten", .lighten },
     .{ "color-dodge", .color_dodge }, .{ "color-burn", .color_burn }, .{ "hard-light", .hard_light },
     .{ "soft-light", .soft_light },   .{ "difference", .difference }, .{ "exclusion", .exclusion },
+    .{ "hue", .hue },                 .{ "saturation", .saturation }, .{ "color", .color },
+    .{ "luminosity", .luminosity },
 };
 
 /// The keywords of `border-image-repeat`.
@@ -4041,56 +4425,83 @@ fn otherEdge(line: grid.Line) grid.Line {
 /// The value of `flex-direction`.
 const FlexDirection = struct { direction: style.Direction, reverse: bool };
 
-/// A keyword of CSS Box Alignment, as the alignment properties take them
-/// (css-align-3 §typedef-self-position and its kin). zui writes left to
-/// right, so `left` is `start`.
-const Alignment = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
+/// The keywords of CSS Box Alignment, as the alignment properties take them
+/// (css-align-3 §typedef-self-position and its kin).
+const AlignKeyword = enum { auto, normal, stretch, start, end, center, flex_start, flex_end, self_start, self_end, left, right, baseline, last_baseline, space_between, space_around, space_evenly };
 
-/// What `align-items` gives a flex container and a grid container. A grid
-/// aligns no baselines and takes the fallback alignment of one.
+/// A keyword of an alignment, and the overflow keyword before it. A
+/// position alone is `unsafe`, as browsers have it (css-align-3 §4.4), but
+/// for the content of a block container.
+const Alignment = struct {
+    keyword: AlignKeyword,
+    overflow: enum { auto, safe, unsafe } = .auto,
+
+    /// `safe` or `unsafe` by the overflow keyword.
+    fn pick(alignment: Alignment, comptime T: type, safe: T, unsafe: T) T {
+        return if (alignment.overflow == .safe) safe else unsafe;
+    }
+
+    /// The `align-content` of lines and of blocks by the overflow keyword.
+    fn pickContent(alignment: Alignment, safe: style.AlignContent, unsafe: style.AlignContent, auto: style.AlignContent) style.AlignContent {
+        return switch (alignment.overflow) {
+            .auto => auto,
+            .safe => safe,
+            .unsafe => unsafe,
+        };
+    }
+};
+
+/// What `align-items` gives a flex container and a grid container.
 fn itemsAlignment(alignment: Alignment) ?struct { flex: style.AlignCross, grid: grid.SelfAlignment } {
-    return switch (alignment) {
-        .normal => .{ .flex = .stretch, .grid = .normal },
-        .stretch => .{ .flex = .stretch, .grid = .stretch },
-        .start, .flex_start, .self_start => .{ .flex = .start, .grid = .start },
-        .end, .flex_end, .self_end => .{ .flex = .end, .grid = .end },
-        .center => .{ .flex = .center, .grid = .center },
-        .baseline => .{ .flex = .baseline, .grid = .baseline },
-        .last_baseline => .{ .flex = .last_baseline, .grid = .last_baseline },
-        else => null,
+    const own = alignSelf(alignment) orelse return null;
+    return switch (alignment.keyword) {
+        .auto => null,
+        .normal => .{ .flex = .fill, .grid = .normal },
+        else => .{ .flex = own.over(.start), .grid = css_alignment.inGrid(own) },
     };
 }
 
-/// What `justify-items` gives a grid container.
+/// What `justify-items` gives a grid container. A baseline takes its
+/// fallback (css-align-3 §4.2), since zui sets no text on its side.
 fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .normal => .normal,
         .stretch => .stretch,
-        .start, .flex_start, .self_start, .left, .baseline => .start,
-        .end, .flex_end, .self_end, .right, .last_baseline => .end,
-        .center => .center,
-        else => null,
+        .start, .flex_start => .start,
+        .end, .flex_end => alignment.pick(grid.SelfAlignment, .end_safe, .end),
+        .center => alignment.pick(grid.SelfAlignment, .center_safe, .center),
+        .self_start => alignment.pick(grid.SelfAlignment, .self_start, .self_start_unsafe),
+        .self_end => alignment.pick(grid.SelfAlignment, .self_end, .self_end_unsafe),
+        .left => alignment.pick(grid.SelfAlignment, .left, .left_unsafe),
+        .right => alignment.pick(grid.SelfAlignment, .right, .right_unsafe),
+        .baseline => .start,
+        .last_baseline => .end,
+        .auto, .space_between, .space_around, .space_evenly => null,
     };
 }
 
 /// What `align-self` gives an item. `normal` stretches, as it does in a
 /// flex and a grid container.
 fn alignSelf(alignment: Alignment) ?style.AlignSelf {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .auto => .auto,
-        .normal, .stretch => .stretch,
-        .start, .flex_start, .self_start => .start,
-        .end, .flex_end, .self_end => .end,
-        .center => .center,
+        .normal, .stretch => .fill,
+        .start => .flow_start,
+        .end => alignment.pick(style.AlignSelf, .flow_end, .flow_end_unsafe),
+        .flex_start => alignment.pick(style.AlignSelf, .start_safe, .start),
+        .flex_end => alignment.pick(style.AlignSelf, .end, .end_unsafe),
+        .center => alignment.pick(style.AlignSelf, .center, .center_unsafe),
+        .self_start => alignment.pick(style.AlignSelf, .self_start, .self_start_unsafe),
+        .self_end => alignment.pick(style.AlignSelf, .self_end, .self_end_unsafe),
         .baseline => .baseline,
         .last_baseline => .last_baseline,
-        else => null,
+        .left, .right, .space_between, .space_around, .space_evenly => null,
     };
 }
 
 /// What `justify-self` gives a grid item.
 fn justifySelf(alignment: Alignment) ?grid.SelfAlignment {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .auto => .auto,
         else => justifyItems(alignment),
     };
@@ -4099,33 +4510,40 @@ fn justifySelf(alignment: Alignment) ?grid.SelfAlignment {
 /// What `justify-content` gives a flex container and a grid container. A
 /// flex container's `normal` and `stretch` are `flex-start`.
 fn justifyContent(alignment: Alignment) ?struct { flex: style.AlignMain, grid: grid.ContentAlignment } {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .normal => .{ .flex = .start, .grid = .normal },
         .stretch => .{ .flex = .start, .grid = .stretch },
-        .start, .flex_start, .left => .{ .flex = .start, .grid = .start },
-        .end, .flex_end, .right => .{ .flex = .end, .grid = .end },
-        .center => .{ .flex = .center, .grid = .center },
+        .start => .{ .flex = .flow_start, .grid = .start },
+        .flex_start => .{ .flex = alignment.pick(style.AlignMain, .start_safe, .start), .grid = .start },
+        .left => .{ .flex = alignment.pick(style.AlignMain, .left, .left_unsafe), .grid = alignment.pick(grid.ContentAlignment, .left, .left_unsafe) },
+        .right => .{ .flex = alignment.pick(style.AlignMain, .right, .right_unsafe), .grid = alignment.pick(grid.ContentAlignment, .right, .right_unsafe) },
+        .end => .{ .flex = alignment.pick(style.AlignMain, .flow_end, .flow_end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .flex_end => .{ .flex = alignment.pick(style.AlignMain, .end, .end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .center => .{ .flex = alignment.pick(style.AlignMain, .center, .center_unsafe), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        else => null,
+        .auto, .self_start, .self_end, .baseline, .last_baseline => null,
     };
 }
 
 /// What `align-content` gives a flex container and a grid container. A
 /// flex container's `normal` is `stretch`, and a baseline takes its
-/// fallback, `start`.
+/// fallback, `start` or `safe end` (css-align-3 §5.2).
 fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: grid.ContentAlignment } {
-    return switch (alignment) {
+    return switch (alignment.keyword) {
         .normal => .{ .flex = .stretch, .grid = .normal },
         .stretch => .{ .flex = .stretch, .grid = .stretch },
-        .start, .flex_start, .baseline => .{ .flex = .start, .grid = .start },
-        .end, .flex_end, .last_baseline => .{ .flex = .end, .grid = .end },
-        .center => .{ .flex = .center, .grid = .center },
+        .start, .baseline => .{ .flex = .flow_start, .grid = .start },
+        .last_baseline => .{ .flex = .flow_end, .grid = .end_safe },
+        .flex_start => .{ .flex = alignment.pick(style.AlignContent, .start_safe, .start), .grid = .start },
+        .end => .{ .flex = alignment.pickContent(.flow_end, .flow_end_unsafe, .flow_end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .flex_end => .{ .flex = alignment.pickContent(.end, .end_unsafe, .end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .center => .{ .flex = alignment.pickContent(.center, .center_unsafe, .center_auto), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
         .space_evenly => .{ .flex = .space_evenly, .grid = .space_evenly },
-        else => null,
+        .auto, .self_start, .self_end, .left, .right => null,
     };
 }
 
@@ -4173,7 +4591,7 @@ fn offsetsOf(sides: [4]style.Mixed(style.Length)) geometry.Edges {
 fn setsLengths(box: style.Partial(style.Box)) bool {
     return box.width != null or box.height != null or box.margin != null or box.inset != null or box.padding != null or
         box.min_width != null or box.max_width != null or box.min_height != null or box.max_height != null or
-        box.flex != null or box.aspect_ratio != null;
+        box.flex != null or box.aspect_ratio != null or box.transform_origin != null or box.perspective_origin != null;
 }
 
 /// The lengths group that a class's box holds, at zui's defaults where it
@@ -4235,6 +4653,7 @@ const GridShorthand = struct {
 const Transformed = union(enum) {
     none,
     matrix: space.Mat4,
+    sized: *const style.SizedTransform,
 };
 
 /// Up to four grid lines of a placement shorthand, split by `/`.
@@ -4246,25 +4665,6 @@ const Lines = struct {
 /// The most parts a track list, names in a line or rows of a template may
 /// hold. A longer one reads as a value zui does not map.
 const max_parts = 64;
-
-/// CSS's `rotate3d(x, y, z, angle)`, with the angle in radians, by the
-/// matrix of css-transforms-2 §Rotate3dDefined. An axis of no length turns
-/// nothing.
-fn rotation(axis: space.Vec3, angle: f32) space.Mat4 {
-    const length = axis.mag();
-    if (length == 0) return .identity;
-    const x = axis.x / length;
-    const y = axis.y / length;
-    const z = axis.z / length;
-    const sc = @sin(angle / 2) * @cos(angle / 2);
-    const sq = @sin(angle / 2) * @sin(angle / 2);
-    return .{
-        .r0 = .{ .x = 1 - 2 * (y * y + z * z) * sq, .y = 2 * (x * y * sq - z * sc), .z = 2 * (x * z * sq + y * sc), .w = 0 },
-        .r1 = .{ .x = 2 * (x * y * sq + z * sc), .y = 1 - 2 * (x * x + z * z) * sq, .z = 2 * (y * z * sq - x * sc), .w = 0 },
-        .r2 = .{ .x = 2 * (x * z * sq - y * sc), .y = 2 * (y * z * sq + x * sc), .z = 1 - 2 * (x * x + y * y) * sq, .w = 0 },
-        .r3 = .{ .x = 0, .y = 0, .z = 0, .w = 1 },
-    };
-}
 
 /// CSS's `skew(ax, ay)`, with the angles in radians.
 fn skewing(ax: f32, ay: f32) space.Mat4 {
@@ -4302,22 +4702,28 @@ fn decode(raw: []const u8, out: []u8) usize {
 
 /// What a `calc-size()` comes to once its basis is simplified
 /// (css-sizing-4 §7.2.1): the size that `keyword` lays out at, times
-/// `scale`, plus `sum`. A basis of `any`, a length or a percentage keeps no
+/// `scale`, plus `sum`, or what `calculation` makes of that size where it
+/// is no such sum. A basis of `any`, a length or a percentage keeps no
 /// keyword, and `sum` is then the whole size.
 const CalcSize = struct {
     keyword: ?style.Sizing = null,
     scale: f64 = 0,
     sum: css_values.LengthPercentage = .{ .length = 0, .fraction = 0 },
+    calculation: ?*const style.Calculation = null,
 
-    /// The width or the height it gives, as `Values.boxSize` reads one, or
-    /// null when it scales a size of content or adds to one, which layout
-    /// keeps no field for. For sizing it resolves to its calculation
-    /// (css-sizing-4 §7), so one that does not name `size` is that
-    /// calculation.
-    fn resolved(size: CalcSize) ?style.Mixed(style.Sizing) {
+    /// The width or the height it gives, as `Values.boxSize` reads one. For
+    /// sizing it resolves to its calculation (css-sizing-4 §7), so one that
+    /// does not name `size` is that calculation. Null when `b` has no
+    /// memory left for a calculation.
+    fn resolved(size: CalcSize, b: *Builder) ?style.Mixed(style.Sizing) {
+        if (size.calculation) |found| return .calculatedOf(size.keyword.?, found);
         if (size.keyword != null and size.scale != 0) {
             const is_size = std.math.approxEqAbs(f64, size.scale, 1, 1e-9) and size.sum.length == 0 and size.sum.fraction == 0;
-            return if (is_size) .{ .length = size.keyword.? } else null;
+            if (is_size) return .{ .length = size.keyword.? };
+            const nodes = b.keep(css_values.Node, &css_values.sumOf(&.{
+                .init(size.scale, .size), .init(size.sum.length, .px), .init(size.sum.fraction * 100, .percent),
+            })) orelse return null;
+            return .calculatedOf(size.keyword.?, b.keepOne(style.Calculation, .{ .of_content = nodes }) orelse return null);
         }
         if (size.sum.fraction == 0) return .{ .length = .{ .fixed = @floatCast(@max(size.sum.length, 0)) } };
         return .{ .length = .{ .percent = @floatCast(size.sum.fraction) }, .offset = @floatCast(size.sum.length) };
@@ -4401,14 +4807,19 @@ const Values = struct {
     /// A calculation of lengths and a percentage that the token just read
     /// starts, as the sum of a length and a fraction that layout resolves,
     /// which it reads past. Null, with nothing read past the token, for any
-    /// other value and for a sum with no percentage in it.
+    /// other value and for a sum that names no percentage. One whose
+    /// percentages come to 0% still computes to a percentage
+    /// (css-values-4 §mixed-percentages).
     fn calcSum(v: *Values) ?css_values.LengthPercentage {
         var reader = v.readerAt(v.index - 1);
         var nodes: [css_values.max_nodes]css_values.Node = undefined;
         var table: css_values.Table = .{ .nodes = &nodes };
         const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
-        const sum = value.lengthPercentage(nodes[0..@min(table.len, nodes.len)], .{ .font = v.font }) orelse return null;
-        if (sum.fraction == 0) return null;
+        const tree = nodes[0..@min(table.len, nodes.len)];
+        const sum = value.lengthPercentage(tree, .{ .font = v.font }) orelse return null;
+        if (sum.fraction == 0) for (value.calc.nodes(tree)) |node| {
+            if (node.tag == .value and node.value.unit == .percent) break;
+        } else return null;
         v.index = @intCast(reader.index);
         return sum;
     }
@@ -4469,11 +4880,40 @@ const Values = struct {
         return v.lengthOf(token);
     }
 
-    /// The size of a `font` shorthand, `<'font-size'>` of css-fonts-4 §2.5, in
-    /// pixels: an `<absolute-size>` keyword, or a length that is not negative.
-    /// A `<relative-size>` keyword waits for the parent's size, which only the
-    /// cascade knows, and so does a percentage where `percentages` is set. The
-    /// `font-size` longhand takes lengths alone.
+    /// A value of `column-height`, with null for `auto`.
+    fn columnHeight(v: *Values) ??f32 {
+        if (v.isKeyword("auto")) return @as(?f32, null);
+        const height = v.length() orelse return null;
+        return if (height < 0) null else height;
+    }
+
+    /// The width of a column's rule, in the pixels that css-backgrounds-3
+    /// §3.3 suggests for the keywords.
+    fn ruleWidth(v: *Values) ?f32 {
+        return v.maybeKeyword(f32, &.{ .{ "thin", 1 }, .{ "medium", style.columns.Columns.medium }, .{ "thick", 5 } }) orelse v.length();
+    }
+
+    /// The text color of the element, or null where only the cascade knows
+    /// it.
+    fn ink(v: *Values) ?Color {
+        if (v.current == null) v.context = true;
+        return v.current;
+    }
+
+    /// The font size of the element, or null where only the cascade knows
+    /// it.
+    fn em(v: *Values) ?f32 {
+        const font = v.font orelse {
+            v.context = true;
+            return null;
+        };
+        return @floatCast(font.size);
+    }
+
+    /// A `<'font-size'>` of css-fonts-4 §2.5, in pixels: an `<absolute-size>`
+    /// keyword or a length. A `<relative-size>` keyword waits for the
+    /// parent's size, which only the cascade knows, and so does a percentage
+    /// where `percentages` is set.
     fn fontSize(v: *Values) ?f32 {
         const token = v.peek() orelse return null;
         if (token.tag != .ident) return v.length();
@@ -4522,16 +4962,15 @@ const Values = struct {
         const basis: ?f64 = if (v.font) |font| font.size else null;
         const accepts: css_values.Accepts = .{ .numbers = true, .dimension = .length, .percentages = .dimension, .min = 0 };
         const numeric = v.numericOf(accepts, basis) orelse return null;
-        switch (numeric.unit) {
-            .percent => {
-                v.context = true;
-                return null;
-            },
-            // `line-height: 0` is a number, a line of no height, which the
-            // smallest number that is not 0 stands for, since 0 is `normal`.
-            .number => return style.line_height.times(@max(@as(f32, @floatCast(numeric.value)), std.math.floatTrueMin(f32))),
-            else => return @floatCast(numeric.value),
+        if (numeric.unit == .percent) {
+            v.context = true;
+            return null;
         }
+        // A line of no height is a number whatever its unit, the smallest
+        // that is not 0, since 0 is `normal`.
+        const height: f32 = @floatCast(numeric.value);
+        if (height == 0) return style.line_height.times(std.math.floatTrueMin(f32));
+        return if (numeric.unit == .number) style.line_height.times(height) else height;
     }
 
     /// 1 to 4 lengths, spread over the four sides in CSS's order: top,
@@ -4549,9 +4988,46 @@ const Values = struct {
         };
     }
 
-    fn edges(v: *Values) ?geometry.Edges {
-        const l = v.lengths() orelse return null;
-        return .{ .top = l[0], .right = l[1], .bottom = l[2], .left = l[3] };
+    /// The radii of `border-radius` (css-backgrounds-3 §border-radius), in
+    /// the order of `Corner`: one to four across, and after a slash as many
+    /// down.
+    fn cornerRadii(v: *Values) ?[4]style.paint.Contour.Radius {
+        const across = v.cornerLengths() orelse return null;
+        const down = if (v.isDelim('/')) v.cornerLengths() orelse return null else across;
+        var radii: [4]style.paint.Contour.Radius = undefined;
+        for (&radii, across, down) |*radius, x, y| radius.* = .{ .x = x, .y = y };
+        return radii;
+    }
+
+    fn cornerLengths(v: *Values) ?[4]style.Distance {
+        var found: [4]style.Distance = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd() and !v.isAtDelim('/')) : (len += 1) found[len] = v.padding() orelse return null;
+        return switch (len) {
+            0 => null,
+            1 => @splat(found[0]),
+            2 => .{ found[0], found[1], found[0], found[1] },
+            3 => .{ found[0], found[1], found[2], found[1] },
+            else => found,
+        };
+    }
+
+    /// A `<corner-shape-value>` of css-borders-4 §corner-shape-value, as its
+    /// superellipse parameter.
+    fn cornerShape(v: *Values) ?f32 {
+        const Contour = style.paint.Contour;
+        if (v.maybeKeyword(f32, &.{
+            .{ "round", Contour.round }, .{ "squircle", Contour.squircle }, .{ "square", Contour.square },
+            .{ "bevel", Contour.bevel }, .{ "scoop", Contour.scoop },       .{ "notch", Contour.notch },
+        })) |shape| return shape;
+        const token = v.next() orelse return null;
+        if (token.tag != .function or !tokenizer.eqlKeyword(v.textOf(token), "superellipse(")) return null;
+        const shape = v.maybeKeyword(f32, &.{ .{ "infinity", Contour.square }, .{ "-infinity", Contour.notch } }) orelse parsed: {
+            _ = v.next() orelse return null;
+            const numeric = v.numericOf(.number, null) orelse return null;
+            break :parsed @as(f32, @floatCast(numeric.value));
+        };
+        return if (v.isClose()) shape else null;
     }
 
     /// `sides` with the sides that the longhand `padding-<name>` sets put
@@ -4609,6 +5085,7 @@ const Values = struct {
         return result;
     }
 
+    /// Which numbers a property takes.
     const Sign = enum { any, non_negative };
 
     /// A length or a percentage, or a calculation that mixes the two, as a
@@ -4624,12 +5101,34 @@ const Values = struct {
         return .{ .length = .{ .fixed = @floatCast(numeric.value) } };
     }
 
-    /// A length or a percentage, or a calculation that mixes the two, as
-    /// `style.Distance` holds one.
-    fn mixedDistance(v: *Values) ?style.Distance {
-        return v.signedDistance(.any);
+    /// A size that is not negative, as `mixed` reads one, or a calculation
+    /// that no sum of a length and a percentage is, or `stretch`.
+    fn resolvedSize(v: *Values, comptime T: type) ?style.Mixed(T) {
+        if (v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available")) return .calculated(&.stretch);
+        if (v.calculation()) |found| return .calculated(found);
+        return v.mixed(T, .non_negative);
     }
 
+    /// The calculation that the next token starts, where only layout
+    /// resolves it and it is no sum of a length and a percentage, as
+    /// `min(100%, 40rem)` is none. Null, with nothing read, for any other
+    /// value.
+    fn calculation(v: *Values) ?*const style.Calculation {
+        const token = v.peek() orelse return null;
+        if (token.tag != .function) return null;
+        var reader = v.readerAt(v.index);
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parse(&reader, .length_percentage, &table) orelse return null;
+        const tree = nodes[0..@min(table.len, nodes.len)];
+        if (value == .numeric or value.lengthPercentage(tree, .{ .font = v.font }) != null) return null;
+        const lasting = v.keepTree(value, tree) orelse return null;
+        const found = v.builder.keepOne(style.Calculation, .{ .nodes = lasting }) orelse return null;
+        v.index = @intCast(reader.index);
+        return found;
+    }
+
+    /// A distance as `lengthPercentage` reads one, whose sign is `sign`.
     fn signedDistance(v: *Values, sign: Sign) ?style.Distance {
         const read = v.mixed(style.Length, sign) orelse return null;
         return switch (read.length) {
@@ -4648,9 +5147,9 @@ const Values = struct {
         if (v.opens("calc-size(")) {
             v.index += 1;
             const size = v.calcSize() orelse return null;
-            return size.resolved();
+            return size.resolved(v.builder);
         }
-        return v.mixed(style.Sizing, .non_negative);
+        return v.resolvedSize(style.Sizing);
     }
 
     /// A keyword of a size of content, or `fit-content(limit)`, when the
@@ -4677,8 +5176,7 @@ const Values = struct {
     /// up to its `)`, which it reads too: its basis simplified as
     /// css-sizing-4 §7.2.1 says, and its calculation with the basis put in
     /// for `size`. Null when it does not read, and when its calculation is
-    /// no line in a `size` that a keyword gives, which layout could not
-    /// resolve.
+    /// no line in a `size` that another calculation gives.
     fn calcSize(v: *Values) ?CalcSize {
         const basis: CalcSize = basis: {
             if (v.isKeyword("any")) {
@@ -4702,13 +5200,17 @@ const Values = struct {
 
     /// The calculation of a `calc-size()` that the next token starts, with
     /// `size` standing for what `basis` comes to: as it is when that is a
-    /// length, and otherwise as a line in it, which it is unless a
-    /// function other than `calc()` holds `size`.
+    /// length, as a line in it unless a function other than `calc()` holds
+    /// `size`, and otherwise as a tree over the keyword that `basis` is.
     fn substituted(v: *Values, basis: CalcSize) ?CalcSize {
         if (basis.keyword == null and basis.sum.fraction == 0) {
             return .{ .sum = v.sizeSum(basis.sum.length) orelse return null };
         }
-        if (!v.isLinear()) return null;
+        if (!v.isLinear()) {
+            if (basis.keyword == null or basis.scale != 1 or basis.sum.length != 0 or basis.sum.fraction != 0 or basis.calculation != null) return null;
+            return .{ .keyword = basis.keyword, .calculation = v.contentTree() orelse return null };
+        }
+        if (basis.calculation != null) return null;
         const start = v.index;
         const at_zero = v.sizeSum(0) orelse return null;
         v.index = start;
@@ -4722,6 +5224,29 @@ const Values = struct {
                 .fraction = slope * basis.sum.fraction + at_zero.fraction,
             },
         };
+    }
+
+    /// The calculation that the next token starts, as an argument of
+    /// `calc-size()`, over a size of content that `size` names.
+    fn contentTree(v: *Values) ?*const style.Calculation {
+        var reader = v.readerAt(v.index);
+        reader.keywords = &.{.{ .name = "size", .value = 1, .unit = .size }};
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parseSum(&reader, .length_percentage, &table) orelse return null;
+        const lasting = v.keepTree(value, nodes[0..@min(table.len, nodes.len)]) orelse return null;
+        v.index = @intCast(reader.index);
+        return v.builder.keepOne(style.Calculation, .{ .of_content = lasting });
+    }
+
+    /// The tree of `value`, a calculation under `nodes`, as layout takes
+    /// one, kept past the build, or null when it needs more than layout
+    /// knows.
+    fn keepTree(v: *Values, value: css_values.Value, nodes: []const css_values.Node) ?[]const css_values.Node {
+        var kept: [css_values.max_nodes]css_values.Node = undefined;
+        var room: css_values.Table = .{ .nodes = &kept };
+        const calc = css_values.beforeLayout(value, nodes, .{ .font = v.font }, &room) orelse return null;
+        return v.builder.keep(css_values.Node, calc.nodes(&kept));
     }
 
     /// Whether the calculation that the next token starts is a line in
@@ -5015,12 +5540,19 @@ const Values = struct {
     /// color, waits for context.
     fn colorOf(v: *Values, token: Token) ?Color {
         _ = token;
+        v.index -= 1;
+        return (v.absoluteColor() orelse return null).toColor();
+    }
+
+    /// The next color as it is written, in its own space, as `color` reads one.
+    fn absoluteColor(v: *Values) ?colors.Absolute {
+        _ = v.next() orelse return null;
         var reader = v.readerAt(v.index - 1);
         const current: ?colors.Absolute = if (v.current) |c| .fromColor(c) else null;
         switch (colors.parse(&reader, .{ .current = current }) orelse return null) {
             .absolute => |parsed| {
                 v.index = @intCast(reader.index);
-                return parsed.toColor();
+                return parsed;
             },
             .current, .context => {
                 v.context = true;
@@ -5063,7 +5595,7 @@ const Values = struct {
     /// font size (css-text-decor-4 §2.8).
     fn underlineOffset(v: *Values) ?style.text_decoration.Offset {
         if (v.isKeyword("auto")) return .auto;
-        return decorationLength(style.text_decoration.Offset, v.mixedDistance() orelse return null);
+        return decorationLength(style.text_decoration.Offset, v.lengthPercentage() orelse return null);
     }
 
     fn decorationLength(comptime T: type, distance: style.Distance) T {
@@ -5094,34 +5626,73 @@ const Values = struct {
         return matches;
     }
 
-    /// The parts of `border` in any order: a width, a style, and a color.
-    /// zui draws only solid borders, so the style is `solid` or `none`.
-    fn border(v: *Values) ?struct { width: ?f32, color: ?Color, border_style: ?style.BorderStyle = null } {
-        var width: ?f32 = null;
-        var found_color: ?Color = null;
-        var found_style: ?style.BorderStyle = null;
+    /// The width of `medium` (css-backgrounds-3 §border-width).
+    const medium_line: f32 = 3;
+
+    /// What a `border`, a side's shorthand or an `outline` names.
+    const Border = struct {
+        width: ?f32 = null,
+        color: ?Color = null,
+        border_style: ?style.BorderStyle = null,
+
+        /// The width, `medium` where none is named.
+        fn widthOr(border_parts: Border) f32 {
+            return border_parts.width orelse medium_line;
+        }
+
+        /// The style, `none` where none is named (css-backgrounds-3
+        /// §border-shorthands), but `solid` beside a width, as zui draws a
+        /// box that sets no style.
+        fn styleOr(border_parts: Border) style.BorderStyle {
+            return border_parts.border_style orelse if (border_parts.width != null) .solid else .none;
+        }
+    };
+
+    /// The parts of `border` in any order: a width, a style, and a color,
+    /// each at most once.
+    fn border(v: *Values) ?Border {
+        var parts: Border = .{};
         while (v.peek()) |token| {
-            // Solid is zui's default, so it leaves the style unset.
-            if (v.isKeyword("solid")) continue;
-            if (v.isKeyword("none")) {
-                width = 0;
-                continue;
-            }
-            if (token.tag == .ident) if (borderStyleOf(v.textOf(token))) |named| {
+            if (token.tag == .ident and parts.border_style == null) if (borderStyleOf(v.textOf(token))) |named| {
                 v.index += 1;
-                found_style = named;
+                parts.border_style = named;
+                continue;
+            };
+            if (parts.width == null) if (v.lineKeyword()) |width| {
+                parts.width = width;
                 continue;
             };
             v.index += 1;
-            if (width == null) if (v.lengthOf(token)) |w| {
-                width = w;
+            if (parts.width == null) if (v.lengthOf(token)) |width| {
+                parts.width = width;
                 continue;
             };
-            if (found_color != null) return null;
-            found_color = v.colorOf(token) orelse return null;
+            if (parts.color != null) return null;
+            parts.color = v.colorOf(token) orelse return null;
         }
-        if (width == null and found_color == null and found_style == null) return null;
-        return .{ .width = width, .color = found_color, .border_style = found_style };
+        if (parts.width == null and parts.color == null and parts.border_style == null) return null;
+        return parts;
+    }
+
+    /// A width of a border's side or of an outline, `<line-width>` of
+    /// css-backgrounds-3 §border-width: `thin`, `medium`, `thick` or a
+    /// length that is not negative.
+    fn lineWidth(v: *Values) ?f32 {
+        return v.lineKeyword() orelse v.length();
+    }
+
+    fn lineKeyword(v: *Values) ?f32 {
+        return v.maybeKeyword(f32, &.{ .{ "thin", 1 }, .{ "medium", medium_line }, .{ "thick", 5 } });
+    }
+
+    /// 1 to 4 widths, spread over the four sides as `lengths` spreads them.
+    fn lineWidths(v: *Values) ?geometry.Edges {
+        var found: [4]f32 = undefined;
+        var len: usize = 0;
+        while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.lineWidth() orelse return null;
+        if (len == 0) return null;
+        const right = if (len > 1) found[1] else found[0];
+        return .{ .top = found[0], .right = right, .bottom = if (len > 2) found[2] else found[0], .left = if (len > 3) found[3] else right };
     }
 
     /// A style of a border's side or of an outline, as css-backgrounds-3
@@ -5199,13 +5770,11 @@ const Values = struct {
         return out[0..len];
     }
 
-    /// A length or a percentage, as `style.Distance` holds one: a
-    /// percentage is a share of what the property measures against.
+    /// A length or a percentage, or a calculation that mixes the two, as
+    /// `style.Distance` holds one: a percentage is a share of what the
+    /// property measures against.
     fn lengthPercentage(v: *Values) ?style.Distance {
-        _ = v.next() orelse return null;
-        const numeric = v.numericOf(.length_percentage, null) orelse return null;
-        if (numeric.unit == .percent) return .share(@floatCast(numeric.value / 100));
-        return .pixels(@floatCast(numeric.value));
+        return v.signedDistance(.any);
     }
 
     /// A `text-autospace` (css-text-4 §8.4): `normal`, `auto`, which zui
@@ -5250,7 +5819,7 @@ const Values = struct {
                 indent.each_line = true;
             } else {
                 if (has_length) return null;
-                indent.length = v.mixedDistance() orelse return null;
+                indent.length = v.lengthPercentage() orelse return null;
                 has_length = true;
             }
         }
@@ -5404,7 +5973,7 @@ const Values = struct {
     }
 
     fn isImageFunction(name: []const u8) bool {
-        for ([_][]const u8{ "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient(", "url(" }) |function| {
+        for ([_][]const u8{ "linear-gradient(", "repeating-linear-gradient(", "radial-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient(", "url(", "image-set(", "-webkit-image-set(", "image(", "light-dark(" }) |function| {
             if (tokenizer.eqlKeyword(name, function)) return true;
         }
         return false;
@@ -5434,8 +6003,10 @@ const Values = struct {
         return v.builder.keep(style.paint.Image, read[0..len]);
     }
 
-    /// One gradient function and its arguments, or a picture that `url()`
-    /// names.
+    /// One gradient function and its arguments, a picture that `url()` names,
+    /// an `image-set()`, or the color of an `image()`, which is a gradient of
+    /// one stop (css-images-4 §image-notation). The images of a `light-dark()`
+    /// wait for the element's color scheme (css-color-5 §light-dark).
     fn image(v: *Values) ?style.paint.Image {
         const token = v.next() orelse return null;
         if (token.tag == .url) return .{ .url = v.urlOf(token) orelse return null };
@@ -5446,6 +6017,16 @@ const Values = struct {
             const string = v.next() orelse return null;
             if (string.tag != .string or !v.isClose()) return null;
             return .{ .url = unquoted(v.textOf(string)) orelse return null };
+        }
+        if (tokenizer.eqlKeyword(name, "image-set(") or tokenizer.eqlKeyword(name, "-webkit-image-set(")) return v.imageSet();
+        if (tokenizer.eqlKeyword(name, "image(")) {
+            const fill = v.color() orelse return null;
+            if (!v.isClose()) return null;
+            return .{ .linear = .{ .stops = v.builder.keep(style.Stop, &.{.{ .color = fill }}) orelse return null } };
+        }
+        if (tokenizer.eqlKeyword(name, "light-dark(")) {
+            v.context = true;
+            return null;
         }
         const Kind = enum { linear, radial, conic };
         const functions = [_]struct { []const u8, Kind, bool }{
@@ -5533,6 +6114,51 @@ const Values = struct {
         }
     }
 
+    /// The options of `image-set()` up to its closing parenthesis, kept: each
+    /// an image or the string of a `url()`, with a resolution and a `type()`
+    /// after it in either order (css-images-4 §image-set-notation). An option
+    /// of a type zui does not decode is left out, and so is one whose
+    /// resolution an option before it has.
+    fn imageSet(v: *Values) ?style.paint.Image {
+        var read: [16]style.paint.SetOption = undefined;
+        var len: usize = 0;
+        while (true) {
+            const token = v.peek() orelse return null;
+            var option: style.paint.SetOption = .{ .image = if (token.tag == .string) named: {
+                v.index += 1;
+                break :named .{ .url = unquoted(v.textOf(token)) orelse return null };
+            } else v.image() orelse return null };
+            if (option.image == .set) return null;
+            var is_decoded = true;
+            var has_resolution = false;
+            var has_type = false;
+            while (!v.isAtDelimOrClose()) {
+                const part = v.next() orelse return null;
+                if (part.tag == .function and tokenizer.eqlKeyword(v.textOf(part), "type(")) {
+                    const string = v.next() orelse return null;
+                    if (has_type or string.tag != .string or !v.isClose()) return null;
+                    has_type = true;
+                    is_decoded = pictures.isDecoded(unquoted(v.textOf(string)) orelse return null);
+                } else {
+                    if (has_resolution) return null;
+                    has_resolution = true;
+                    option.resolution = @floatCast((v.numericOf(.resolution, null) orelse return null).value);
+                }
+            }
+            const is_repeated = for (read[0..len]) |earlier| {
+                if (earlier.resolution == option.resolution) break true;
+            } else false;
+            if (is_decoded and !is_repeated) {
+                if (len == read.len) return null;
+                read[len] = option;
+                len += 1;
+            }
+            if (v.isClose()) break;
+            if (!v.isDelim(',')) return null;
+        }
+        return .{ .set = v.builder.keep(style.paint.SetOption, read[0..len]) orelse return null };
+    }
+
     /// The color stops of a gradient up to its closing parenthesis, kept:
     /// each a color and up to two places, as css-images-3
     /// §color-stop-syntax reads them, a place a length or a percentage of a
@@ -5554,23 +6180,49 @@ const Values = struct {
                 continue;
             }
             if (v.isModernColor()) is_modern.* = true;
-            const stop_color = v.color() orelse return null;
+            const read_color = v.absoluteColor() orelse return null;
+            const stop_color = read_color.toColor();
+            const exact = v.exactColor(read_color);
+            // sRGB's legacy syntax has no `none`.
+            if (read_color.missing[0] or read_color.missing[1] or read_color.missing[2] or read_color.missing[3]) is_modern.* = true;
             var count: usize = 0;
             while (count < 2 and !v.isAtDelimOrClose()) : (count += 1) {
                 if (len == read.len) return null;
-                read[len] = .{ .color = stop_color, .at = v.stopPlace(places) orelse return null };
+                read[len] = .{ .color = stop_color, .exact = exact, .at = v.stopPlace(places) orelse return null };
                 len += 1;
             }
             if (count == 0) {
                 if (len == read.len) return null;
-                read[len] = .{ .color = stop_color };
+                read[len] = .{ .color = stop_color, .exact = exact };
                 len += 1;
             }
             if (v.isClose()) break;
             if (!v.isDelim(',')) return null;
         }
-        if (len < 2 or read[len - 1].is_hint) return null;
+        if (read[len - 1].is_hint) return null;
         return v.builder.keep(style.Stop, read[0..len]);
+    }
+
+    /// `parsed` as a gradient mixes it, kept, or null when zui's color holds
+    /// it: one of sRGB's legacy syntax with no component missing.
+    fn exactColor(v: *Values, parsed: colors.Absolute) ?*const style.paint.ExactColor {
+        const is_missing = std.mem.findScalar(bool, &parsed.missing, true) != null;
+        switch (parsed.space) {
+            .hsl, .hwb => if (!is_missing) return null,
+            .srgb => {
+                const c = parsed.components;
+                if (!is_missing and @min(c[0], c[1], c[2]) >= 0 and @max(c[0], c[1], c[2]) <= 1) return null;
+            },
+            else => {},
+        }
+        return v.builder.keepOne(style.paint.ExactColor, .{
+            .space = switch (parsed.space) {
+                inline else => |tag| @field(style.paint.ColorSpace, @tagName(tag)),
+            },
+            .components = .{ @floatCast(parsed.components[0]), @floatCast(parsed.components[1]), @floatCast(parsed.components[2]) },
+            .alpha = @floatCast(parsed.alpha),
+            .missing = parsed.missing,
+        });
     }
 
     /// What a stop's place is: a length-percentage along a line, or an
@@ -5586,36 +6238,39 @@ const Values = struct {
         return token.tag == .dimension;
     }
 
-    /// The place of a stop or a hint: a length-percentage along a line,
-    /// with a `calc()` that sums a length and a percentage kept as both,
-    /// or an angle or a percentage of a turn around a conic gradient.
+    /// The place of a stop or a hint: a length-percentage along a line, or
+    /// an angle or a percentage of a turn around a conic gradient.
     fn stopPlace(v: *Values, places: StopPlaces) ?style.Distance {
         switch (places) {
-            .length => {
-                const token = v.peek() orelse return null;
-                if (token.tag == .function) {
-                    v.index += 1;
-                    if (v.calcSum()) |sum| return .{ .px = @floatCast(sum.length), .percent = @floatCast(sum.fraction) };
-                    v.index -= 1;
-                }
-                return v.lengthPercentage();
-            },
+            .length => return v.lengthPercentage(),
             .angle => {
                 if (v.peek()) |token| if (token.tag == .percentage) {
                     v.index += 1;
                     return .share(@floatCast(tokenizer.numberValue(v.textOf(token)) / 100));
+                } else if (token.tag == .function) {
+                    v.index += 1;
+                    const turned = v.numericOf(.{ .dimension = .angle, .percentages = .dimension }, 360) orelse return null;
+                    return .pixels(@floatCast(turned.value));
                 };
-                return .pixels(v.angle() orelse return null);
+                const token = v.next() orelse return null;
+                if (token.tag == .number and tokenizer.numberValue(v.textOf(token)) == 0) return .{};
+                // A math function may add a percentage, of a turn, to an angle.
+                const accepts: css_values.Accepts = .{ .dimension = .angle, .percentages = .dimension };
+                return .pixels(@floatCast((v.numericOf(accepts, 360) orelse return null).value));
             },
         }
     }
 
     /// Whether the next token is a color written in a syntax past the
     /// legacy ones of sRGB, which css-color-4 §12.1 names: hex, a name,
-    /// `rgb()`, `hsl()` and `hwb()`.
+    /// `rgb()`, `hsl()` and `hwb()`, none of them relative to another color.
     fn isModernColor(v: *Values) bool {
         const token = v.peek() orelse return false;
         if (token.tag != .function) return false;
+        v.index += 1;
+        const is_relative = v.isAtKeyword("from");
+        v.index -= 1;
+        if (is_relative) return true;
         for ([_][]const u8{ "lab(", "lch(", "oklab(", "oklch(", "color(", "color-mix(" }) |name| {
             if (tokenizer.eqlKeyword(v.textOf(token), name)) return true;
         }
@@ -5703,12 +6358,18 @@ const Values = struct {
         var len: usize = 0;
         while (len < parts.len and (len == 0 or v.isAtPositionPart())) : (len += 1) parts[len] = v.positionPart() orelse return null;
         if (len > 2) return edgePosition(parts[0..len]);
-        const first = parts[0];
-        const second: ?PositionPart = if (len > 1) parts[1] else null;
+        return placeOf(parts[0], if (len > 1) parts[1] else null);
+    }
+
+    /// The place that one or two parts give, or null when both are of one
+    /// axis or a distance stands on the axis of the other.
+    fn placeOf(first: PositionPart, second: ?PositionPart) ?style.paint.Position {
         var result: style.paint.Position = .center;
         if (second) |down| {
-            // A vertical keyword first turns the pair around.
+            // A vertical keyword first turns the pair around, and a
+            // distance keeps the axis of where it stands.
             const swapped = first.axis == .y or down.axis == .x;
+            if (swapped and (first.edge == .none or down.edge == .none)) return null;
             const x = if (swapped) down else first;
             const y = if (swapped) first else down;
             if (x.axis == .y or y.axis == .x) return null;
@@ -5803,7 +6464,12 @@ const Values = struct {
 
     fn layerLength(v: *Values) ?style.paint.LayerLength {
         if (v.isKeyword("auto")) return .auto;
-        return .{ .length = v.lengthPercentage() orelse return null };
+        const read = v.mixed(style.Length, .non_negative) orelse return null;
+        return switch (read.length) {
+            .fixed => |px| .{ .length = .pixels(px) },
+            .percent => |share| .{ .length = .{ .px = read.offset, .percent = share } },
+            else => null,
+        };
     }
 
     fn isAtKeyword(v: *Values, word: []const u8) bool {
@@ -6116,6 +6782,33 @@ const Values = struct {
         };
     }
 
+    /// A value of `clip`, kept as the inset of the border box it leaves:
+    /// `auto`, or `rect()` of four lengths or `auto`s, all with commas
+    /// between them or none, the first and the third from the top edge and
+    /// the others from the left one (css-masking-1 §clip-property).
+    fn clip(v: *Values) ??*const style.ClipPath {
+        if (v.isKeyword("auto")) return @as(?*const style.ClipPath, null);
+        const token = v.next() orelse return null;
+        if (token.tag != .function or !tokenizer.eqlKeyword(v.textOf(token), "rect(")) return null;
+        var edges: [4]?f32 = undefined;
+        var has_commas = false;
+        for (&edges, 0..) |*edge, i| {
+            if (i != 0) {
+                const has_comma = v.isComma();
+                if (i == 1) has_commas = has_comma else if (has_comma != has_commas) return null;
+            }
+            edge.* = if (v.isKeyword("auto")) null else v.signedLength() orelse return null;
+        }
+        if (!v.isClose()) return null;
+        return v.builder.keepOne(style.ClipPath, .{ .inset = .{
+            .top = .pixels(edges[0] orelse 0),
+            .right = if (edges[1]) |right| .{ .px = -right, .percent = 1 } else .{},
+            .bottom = if (edges[2]) |bottom| .{ .px = -bottom, .percent = 1 } else .{},
+            .left = .pixels(edges[3] orelse 0),
+            .is_clip = true,
+        } }) orelse null;
+    }
+
     /// A value of `clip-path`, kept: `none`, or one basic shape of
     /// css-shapes-1, with the border box as its reference box, which may
     /// follow it. Another reference box, a path, a shape of `evenodd` and
@@ -6123,6 +6816,50 @@ const Values = struct {
     fn clipPath(v: *Values) ??*const style.ClipPath {
         if (v.isKeyword("none")) return @as(?*const style.ClipPath, null);
         _ = v.isKeyword("border-box");
+        const shape = v.basicShape() orelse return null;
+        _ = v.isKeyword("border-box");
+        if (!v.isEnd()) return null;
+        return v.builder.keepOne(style.ClipPath, shape) orelse null;
+    }
+
+    /// A value of `border-shape`, kept (css-borders-4 §border-shape-prop).
+    /// A shape that is no `circle()`, `ellipse()` or `inset()`, and two
+    /// shapes that are not ovals around one center, read as null.
+    fn borderShape(v: *Values) ??*const style.paint.BorderShape {
+        if (v.isKeyword("none")) return @as(?*const style.paint.BorderShape, null);
+        const first = v.basicShape() orelse return null;
+        const first_box = v.shapeBox();
+        if (first == .polygon) return null;
+        var shape: style.paint.BorderShape = .{ .outer = .{ .shape = first, .box = first_box orelse .half_border_box } };
+        if (!v.isEnd()) {
+            const second = v.basicShape() orelse return null;
+            const outer_center = centerOf(first) orelse return null;
+            const inner_center = centerOf(second) orelse return null;
+            if (!std.meta.eql(outer_center, inner_center)) return null;
+            shape.outer.box = first_box orelse .border_box;
+            shape.inner = .{ .shape = second, .box = v.shapeBox() orelse .padding_box };
+        }
+        if (!v.isEnd()) return null;
+        return v.builder.keepOne(style.paint.BorderShape, shape) orelse null;
+    }
+
+    fn centerOf(shape: style.ClipPath) ?style.paint.Position {
+        return switch (shape) {
+            .circle => |circle| circle.center,
+            .ellipse => |ellipse| ellipse.center,
+            .inset, .polygon => null,
+        };
+    }
+
+    fn shapeBox(v: *Values) ?style.paint.BorderShape.Box {
+        return v.maybeKeyword(style.paint.BorderShape.Box, &.{
+            .{ "border-box", .border_box }, .{ "padding-box", .padding_box }, .{ "content-box", .content_box }, .{ "half-border-box", .half_border_box },
+        });
+    }
+
+    /// One basic shape of css-shapes-1, but a path and one of `evenodd`,
+    /// whose points `Builder` keeps.
+    fn basicShape(v: *Values) ?style.ClipPath {
         const token = v.next() orelse return null;
         if (token.tag != .function) return null;
         const name = v.textOf(token);
@@ -6162,7 +6899,7 @@ const Values = struct {
             if (v.isKeyword("nonzero")) {
                 if (!v.isDelim(',')) return null;
             }
-            var points: [64]style.ClipPath.Point = undefined;
+            var points: [256]style.ClipPath.Point = undefined;
             var len: usize = 0;
             while (true) {
                 if (len == points.len) return null;
@@ -6176,9 +6913,7 @@ const Values = struct {
             shape = .{ .polygon = v.builder.keep(style.ClipPath.Point, points[0..len]) orelse return null };
         } else return null;
         if (!v.isClose()) return null;
-        _ = v.isKeyword("border-box");
-        if (!v.isEnd()) return null;
-        return v.builder.keepOne(style.ClipPath, shape) orelse null;
+        return shape;
     }
 
     /// A value of `offset-path` but `none`: `ray()`, `path()` or `circle()`
@@ -6326,6 +7061,8 @@ const Values = struct {
     fn shapeRadius(v: *Values) ?style.paint.ShapeRadius {
         if (v.isKeyword("closest-side")) return .closest_side;
         if (v.isKeyword("farthest-side")) return .farthest_side;
+        if (v.isKeyword("closest-corner")) return .closest_corner;
+        if (v.isKeyword("farthest-corner")) return .farthest_corner;
         if (!v.isAtDistance()) return null;
         return .{ .length = v.lengthPercentage() orelse return null };
     }
@@ -6785,7 +7522,14 @@ const Values = struct {
         if (v.isKeyword("min-content")) return .{ .length = .min_content };
         if (v.isKeyword("max-content")) return .{ .length = .max_content };
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
-        return v.mixed(style.Basis, .non_negative);
+        return v.resolvedSize(style.Basis);
+    }
+
+    /// A flex factor, held where the sum of the factors of a line and the
+    /// product of a factor and a size stay finite, so that an infinite one
+    /// takes all of the space.
+    fn flexFactor(v: *Values) ?f32 {
+        return @min(v.number() orelse return null, 1e20);
     }
 
     /// A value of the `flex` shorthand, with what it leaves out as
@@ -6800,18 +7544,15 @@ const Values = struct {
         // Whether the token before was the grow factor, which a shrink
         // factor must follow.
         var after_grow = false;
-        while (v.peek()) |token| {
-            if (token.tag == .number and !(grow != null and shrink != null)) {
-                if (grow == null) {
-                    grow = v.number() orelse return null;
-                    after_grow = true;
+        while (!v.isEnd()) {
+            if (grow == null or after_grow) {
+                const start = v.index;
+                if (v.flexFactor()) |factor| {
+                    if (after_grow) shrink = factor else grow = factor;
+                    after_grow = !after_grow;
                     continue;
                 }
-                if (after_grow) {
-                    shrink = v.number() orelse return null;
-                    after_grow = false;
-                    continue;
-                }
+                v.index = start;
             }
             if (found_basis != null) return null;
             found_basis = v.flexBasis() orelse return null;
@@ -6822,21 +7563,29 @@ const Values = struct {
     }
 
     /// A gap: `normal`, which is none, or a length or a percentage that is not
-    /// negative.
+    /// negative, or a calculation of both, which layout clamps. A gap
+    /// written as zero is the negative zero, by which
+    /// `style.columns.isNormal` tells it from `normal`.
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
-        const gap = v.mixedDistance() orelse return null;
-        return if (gap.px < 0 or gap.percent < 0) null else gap;
+        const gap = v.signedDistance(.non_negative) orelse return null;
+        return if (gap.px == 0 and gap.percent == 0) .{ .px = -0.0 } else gap;
     }
 
-    /// One keyword of CSS Box Alignment, `first baseline` and `last
-    /// baseline` included.
+    /// One value of CSS Box Alignment: a keyword, `first baseline`, `last
+    /// baseline`, or a position after `safe` or `unsafe`.
     fn alignment(v: *Values) ?Alignment {
-        if (v.isKeyword("first")) return if (v.isKeyword("baseline")) .baseline else null;
-        if (v.isKeyword("last")) return if (v.isKeyword("baseline")) .last_baseline else null;
+        if (v.isKeyword("first")) return if (v.isKeyword("baseline")) .{ .keyword = .baseline } else null;
+        if (v.isKeyword("last")) return if (v.isKeyword("baseline")) .{ .keyword = .last_baseline } else null;
+        const is_safe = v.isKeyword("safe");
+        const is_unsafe = !is_safe and v.isKeyword("unsafe");
         const token = v.next() orelse return null;
         if (token.tag != .ident) return null;
-        return keywordEnum(Alignment, v.textOf(token));
+        const found = keywordEnum(AlignKeyword, v.textOf(token)) orelse return null;
+        return switch (found) {
+            .start, .end, .center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
+            .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
+        };
     }
 
     /// A margin: `auto`, or a length or a percentage of either sign, or a
@@ -6866,16 +7615,38 @@ const Values = struct {
         };
     }
 
+    /// The limit that a `calc-size()` gives, which the next token opens.
+    /// The basis of a maximum is no `auto`.
+    fn calcLimit(v: *Values, is_minimum: bool) ?style.Mixed(style.Length) {
+        v.index += 1;
+        const size = v.calcSize() orelse return null;
+        const read = size.resolved(v.builder) orelse return null;
+        return .{
+            .length = switch (read.length) {
+                .fit => if (is_minimum) .auto else return null,
+                .fixed => |px| .{ .fixed = px },
+                .percent => |share| .{ .percent = share },
+                .min_content => .min_content,
+                .max_content => .max_content,
+                .fit_content => |limit| if (std.math.isInf(limit.px)) .fit_content else return null,
+                .grow => unreachable,
+            },
+            .offset = read.offset,
+            .calculation = read.calculation,
+        };
+    }
+
     /// A minimum, whose `auto` is the automatic minimum, or a maximum,
     /// whose `none` is no maximum, as a length or a percentage that is not
     /// negative, a calculation of both, or a size of content
     /// (css-sizing-3 §3.2). `fit-content()` with a limit reads as null.
     fn sizeLength(v: *Values, bound: enum { minimum, maximum }) ?style.Mixed(style.Length) {
         if (v.isKeyword(if (bound == .minimum) "auto" else "none")) return .{ .length = .auto };
+        if (v.opens("calc-size(")) return v.calcLimit(bound == .minimum);
         if (v.isKeyword("min-content")) return .{ .length = .min_content };
         if (v.isKeyword("max-content")) return .{ .length = .max_content };
         if (v.isKeyword("fit-content")) return .{ .length = .fit_content };
-        return v.mixed(style.Length, .non_negative);
+        return v.resolvedSize(style.Length);
     }
 
     /// A value of `aspect-ratio` as width over height, 0 for `auto`, and
@@ -6899,6 +7670,16 @@ const Values = struct {
             has_ratio = true;
         }
         return if (parts == 0) null else .{ .ratio = ratio, .is_auto = is_auto };
+    }
+
+    /// A value of `contain-intrinsic-width`: a length, or null in it for
+    /// `none`, after an `auto` that adds the size remembered from when the
+    /// content was not skipped (css-sizing-4 §5), which zui never skips.
+    fn containIntrinsic(v: *Values) ??f32 {
+        _ = v.isKeyword("auto");
+        if (v.isKeyword("none")) return @as(?f32, null);
+        const extent = v.length() orelse return null;
+        return if (extent < 0) null else extent;
     }
 
     fn overflow(v: *Values) ?Overflow {
@@ -7260,79 +8041,16 @@ const Values = struct {
         return @max(distance, 1);
     }
 
-    /// A value of `transform-origin`, or of `perspective-origin` when not
-    /// `takes_z`: one or two of the keywords and percentages of a position,
-    /// and a length toward the viewer. A length across the box needs the
-    /// box's size, which only layout knows, and waits for context.
-    fn origin(v: *Values, takes_z: bool) ?style.Origin {
-        const Part = union(enum) { x: f32, y: f32, center, fraction: f32 };
-        var parts: [2]Part = undefined;
-        var len: usize = 0;
-        while (len < 2 and !v.isEnd()) {
-            const token = v.peek().?;
-            if (token.tag == .ident) {
-                parts[len] = if (v.isKeyword("left")) .{ .x = 0 } else if (v.isKeyword("right")) .{ .x = 1 } else if (v.isKeyword("top")) .{ .y = 0 } else if (v.isKeyword("bottom")) .{ .y = 1 } else if (v.isKeyword("center")) .center else return null;
-                len += 1;
-                continue;
-            }
-            if (token.tag == .number or token.tag == .percentage or token.tag == .dimension or token.tag == .function) {
-                const start = v.index;
-                v.index += 1;
-                const numeric = v.numericOf(.length_percentage, null) orelse return null;
-                if (numeric.unit != .percent) {
-                    // A length here may be the depth, after two parts.
-                    if (len < 2 and numeric.value != 0) {
-                        if (len == 0 or !takes_z) {
-                            v.context = true;
-                            return null;
-                        }
-                        v.index = start;
-                        break;
-                    }
-                    parts[len] = .{ .fraction = 0 };
-                } else parts[len] = .{ .fraction = @floatCast(numeric.value / 100) };
-                len += 1;
-                continue;
-            }
-            return null;
-        }
-        if (len == 0) return null;
-        var result: style.Origin = .{};
-        switch (len) {
-            1 => switch (parts[0]) {
-                .x, .fraction => |x| result.x = x,
-                .y => |y| result.y = y,
-                .center => {},
-            },
-            else => {
-                // Two keywords may come in either order, and a percentage
-                // takes its axis from where it stands.
-                const swap = parts[0] == .y or parts[1] == .x;
-                const first = if (swap) parts[1] else parts[0];
-                const second = if (swap) parts[0] else parts[1];
-                switch (first) {
-                    .x => |x| result.x = x,
-                    .fraction => |x| if (swap) return null else {
-                        result.x = x;
-                    },
-                    .center => {},
-                    .y => return null,
-                }
-                switch (second) {
-                    .y => |y| result.y = y,
-                    .fraction => |y| if (swap) return null else {
-                        result.y = y;
-                    },
-                    .center => {},
-                    .x => return null,
-                }
-            },
-        }
-        if (takes_z and !v.isEnd()) {
-            if (len < 2) return null;
-            result.z = v.signedLength() orelse return null;
-        }
-        return result;
+    /// A value of `transform-origin`: one or two parts of a position, and a
+    /// length toward the viewer after two (css-transforms-1
+    /// §transform-origin-property).
+    fn pivot(v: *Values) ?style.Pivot {
+        const first = v.positionPart() orelse return null;
+        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart() orelse return null else null;
+        return .{
+            .at = placeOf(first, second) orelse return null,
+            .z = if (second == null or v.isEnd()) 0 else v.signedLength() orelse return null,
+        };
     }
 
     /// A value of `translate` but `none`: a length or a percentage along x,
@@ -7346,6 +8064,35 @@ const Values = struct {
         return result;
     }
 
+    /// A value of `will-change`: `auto`, or a list of properties with
+    /// `scroll-position` and `contents` among them, all that they make an
+    /// element (css-will-change-1 §will-change).
+    fn willChange(v: *Values) ?style.WillChange {
+        if (v.isKeyword("auto")) return .none;
+        var result: u8 = 0;
+        while (true) {
+            const token = v.next() orelse return null;
+            if (token.tag != .ident) return null;
+            const raw = v.textOf(token);
+            for ([_][]const u8{ "auto", "none", "all", "will-change", "initial", "inherit", "unset", "revert", "revert-layer", "default" }) |reserved| {
+                if (tokenizer.eqlKeyword(raw, reserved)) return null;
+            }
+            result |= @bitCast(style.WillChange.of(raw));
+            if (v.isEnd()) return @bitCast(result);
+            const comma = v.next() orelse return null;
+            if (comma.tag != .comma) return null;
+        }
+    }
+
+    /// A value of `zoom`: `normal`, a number or a percentage, none negative,
+    /// where 0 is `normal` (css-viewport-1 §zoom-property).
+    fn zoom(v: *Values) ?f32 {
+        if (v.isKeyword("normal")) return 1;
+        const factor = v.scaleFactor() orelse return null;
+        if (factor < 0) return null;
+        return if (factor == 0) 1 else factor;
+    }
+
     /// A value of `rotate` but `none`: an angle about z, or an axis, as `x`,
     /// `y`, `z` or three numbers, and an angle, in either order
     /// (css-transforms-2 §propdef-rotate).
@@ -7354,7 +8101,8 @@ const Values = struct {
         var has_axis = false;
         var has_angle = false;
         while (!v.isEnd()) {
-            if (!has_angle) if (v.angle()) |degrees| {
+            // A number is part of the axis, 0 too, which `angle` reads.
+            if (!has_angle and v.peek().?.tag != .number) if (v.angle()) |degrees| {
                 result.angle = degrees;
                 has_angle = true;
                 continue;
@@ -7406,25 +8154,40 @@ const Values = struct {
 
     /// A value of `transform`: `none`, or a list of transform functions,
     /// composed into one matrix, the first applied last, as
-    /// css-transforms-2 §transform-rendering multiplies them from the left.
+    /// css-transforms-2 §transform-rendering multiplies them from the left,
+    /// or into a `style.SizedTransform` where one takes a percentage.
     fn transform(v: *Values) ?Transformed {
         if (v.isKeyword("none")) return if (v.isEnd()) .none else null;
-        var matrix: space.Mat4 = .identity;
+        var first: space.Mat4 = .identity;
+        var steps: [16]style.SizedTransform.Step = undefined;
+        var len: usize = 0;
         var count: usize = 0;
         while (v.next()) |token| : (count += 1) {
             if (token.tag != .function) return null;
             const raw = v.textOf(token);
             const function = keywordEnum(TransformFunction, raw[0 .. raw.len - 1]) orelse return null;
-            matrix = matrix.times(v.transformFunction(function) orelse return null);
+            var share: geometry.Point = .{};
+            const made = v.transformFunction(function, &share) orelse return null;
+            if (share.x != 0 or share.y != 0) {
+                if (len == steps.len) return null;
+                steps[len] = .{ .x = share.x, .y = share.y, .next = .identity };
+                len += 1;
+            }
+            const into = if (len == 0) &first else &steps[len - 1].next;
+            into.* = into.times(made);
         }
-        return if (count == 0) null else .{ .matrix = matrix };
+        if (count == 0) return null;
+        if (len == 0) return .{ .matrix = first };
+        const kept = v.builder.keep(style.SizedTransform.Step, steps[0..len]) orelse return null;
+        return .{ .sized = v.builder.keepOne(style.SizedTransform, .{ .first = first, .steps = kept }) orelse return null };
     }
 
     const TransformFunction = enum { matrix, matrix3d, translate, translatex, translatey, translatez, translate3d, scale, scalex, scaley, scalez, scale3d, rotate, rotatex, rotatey, rotatez, rotate3d, skew, skewx, skewy, perspective };
 
     /// The matrix of one transform function whose name was just read, with
-    /// its arguments and its `)`.
-    fn transformFunction(v: *Values, function: TransformFunction) ?space.Mat4 {
+    /// its arguments and its `)`. The percentages of a translation, which
+    /// comes first in it, go into `share`.
+    fn transformFunction(v: *Values, function: TransformFunction, share: *geometry.Point) ?space.Mat4 {
         const radians = std.math.pi / 180.0;
         const Mat4 = space.Mat4;
         const result: Mat4 = switch (function) {
@@ -7448,16 +8211,16 @@ const Values = struct {
                 };
             },
             .translate => translate: {
-                const x = v.argument(0, .length_percentage) orelse return null;
-                const y = if (v.isAt(.comma)) v.argument(1, .length_percentage) orelse return null else 0;
+                const x = v.distanceArgument(0, &share.x) orelse return null;
+                const y = if (v.isAt(.comma)) v.distanceArgument(1, &share.y) orelse return null else 0;
                 break :translate .translation(.{ .x = x, .y = y, .z = 0 });
             },
-            .translatex => .translation(.{ .x = v.argument(0, .length_percentage) orelse return null, .y = 0, .z = 0 }),
-            .translatey => .translation(.{ .x = 0, .y = v.argument(0, .length_percentage) orelse return null, .z = 0 }),
+            .translatex => .translation(.{ .x = v.distanceArgument(0, &share.x) orelse return null, .y = 0, .z = 0 }),
+            .translatey => .translation(.{ .x = 0, .y = v.distanceArgument(0, &share.y) orelse return null, .z = 0 }),
             .translatez => .translation(.{ .x = 0, .y = 0, .z = v.argument(0, .length) orelse return null }),
             .translate3d => .translation(.{
-                .x = v.argument(0, .length_percentage) orelse return null,
-                .y = v.argument(1, .length_percentage) orelse return null,
+                .x = v.distanceArgument(0, &share.x) orelse return null,
+                .y = v.distanceArgument(1, &share.y) orelse return null,
                 .z = v.argument(2, .length) orelse return null,
             }),
             .scale => scale: {
@@ -7482,7 +8245,7 @@ const Values = struct {
                 const z = v.argument(2, .number) orelse return null;
                 if (!v.isDelim(',')) return null;
                 const a = (v.angle() orelse return null) * radians;
-                break :rotate rotation(.{ .x = x, .y = y, .z = z }, a);
+                break :rotate .rotation(.{ .x = x, .y = y, .z = z }, a);
             },
             .skew => skew: {
                 const ax = v.angle() orelse return null;
@@ -7501,26 +8264,27 @@ const Values = struct {
         return result;
     }
 
+    /// The length in the argument at `index` of a translation, after its
+    /// comma, with its percentage as a fraction in `share`.
+    fn distanceArgument(v: *Values, index: usize, share: *f32) ?f32 {
+        if (index > 0 and !v.isDelim(',')) return null;
+        const distance = v.lengthPercentage() orelse return null;
+        share.* = distance.percent;
+        return distance.px;
+    }
+
     /// The argument at `index` of a transform function, after its comma,
     /// as a number, a scale whose percentage is a hundredth, or a length.
-    /// A percentage of a length is of the box's size, which only layout
-    /// knows, and waits for context.
-    fn argument(v: *Values, index: usize, kind: enum { number, number_percentage, length, length_percentage }) ?f32 {
+    fn argument(v: *Values, index: usize, kind: enum { number, number_percentage, length }) ?f32 {
         if (index > 0 and !v.isDelim(',')) return null;
         _ = v.next() orelse return null;
         const accepts: css_values.Accepts = switch (kind) {
             .number => .number,
             .number_percentage => .number_percentage,
             .length => .length,
-            .length_percentage => .length_percentage,
         };
         const numeric = v.numericOf(accepts, null) orelse return null;
-        if (numeric.unit == .percent) {
-            if (kind == .number_percentage) return @floatCast(numeric.value / 100);
-            v.context = true;
-            return null;
-        }
-        return @floatCast(numeric.value);
+        return @floatCast(if (numeric.unit == .percent) numeric.value / 100 else numeric.value);
     }
 
     /// A number or a percentage, or a math function of one, clamped to 0
@@ -7576,7 +8340,7 @@ test "a sheet compiled in the compiler equals the same styles written in Zig" {
             .line_gap = 4,
             .direction = .row,
             .reverse = false,
-            .align_cross = .center,
+            .align_cross = .center_unsafe,
             .align_main = .space_between,
             .background = .rgb(0x1e2a3b),
             .border = .{ .widths = .all(1), .color = .rgba(0xffffff80) },
@@ -7675,14 +8439,14 @@ test "a sheet compiled with recovery keeps what CSS keeps of it and lists each e
 
 test "what zui does not map stays in the sheet and is listed" {
     const app = comptime sheet(
-        \\.a { column-count: 2; padding: 1em; width: stretch; gap: 4px; }
+        \\.a { initial-letter: 3; padding: 1em; width: dashed; gap: 4px; }
         \\.a:hover { padding: 2px }
         \\.list > .item { color: red }
         \\@media (width > 600px) { .a { gap: 8px } }
     );
     // `1em` waits for the font size, which the class does not set.
     try expectReasons(app, &.{ .property, .context, .value, .look });
-    try std.testing.expectEqualStrings("column-count", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
+    try std.testing.expectEqualStrings("initial-letter", app.sheet.propertyName(app.sheet.declarations[app.unmapped[0].declaration]));
     try std.testing.expectEqual(4, app.class("a").box.gap.?);
     try std.testing.expectEqual(1, app.classes.len);
     try std.testing.expectEqual(5, app.sheet.rules.len);
@@ -7879,6 +8643,7 @@ test "a gradient reads its color space and hue, corners, hints and stops of a ca
         \\.calc { background-image: linear-gradient(red calc(50% - 10px), blue calc(10px + 25%)) }
         \\.radial { background-image: radial-gradient(circle in lab, red, 20%, blue) }
         \\.conic { background-image: conic-gradient(in srgb-linear from 90deg, red, 25%, blue) }
+        \\.turned { background-image: conic-gradient(red calc(10deg + 25%), lime calc(1turn / 2) calc(infinity * 0%), blue) }
         \\.bad { background-image: linear-gradient(in oklab longer hue, red, blue) }
         \\.twohints { background-image: linear-gradient(red, 20%, 30%, blue) }
         \\.lasthint { background-image: linear-gradient(red, blue, 30%) }
@@ -7902,6 +8667,8 @@ test "a gradient reads its color space and hue, corners, hints and stops of a ca
     try std.testing.expectEqual(90, conic.from);
     try std.testing.expectEqual(style.paint.ColorSpace.srgb_linear, conic.interpolation.space);
     try std.testing.expect(conic.stops[1].is_hint);
+    const turned = app.class("turned").box.backgrounds.?[0].image.conic.stops;
+    for ([_]f32{ 100, 180, 0 }, turned[0..3]) |degrees, stop| try std.testing.expectEqual(style.Distance{ .px = degrees }, stop.at.?);
     // A hue method needs a polar space, a hint stands alone between two
     // color stops, and none comes last.
     try std.testing.expectEqual(3, app.unmapped.len);
@@ -8180,6 +8947,7 @@ test "a calculation of a length and a percentage is a size of both, and one that
     const app = comptime sheet(
         \\.a { width: calc(500px + 50%); height: calc(100% - 10px) } .b { width: calc(10px + 5px) } .c { width: calc(50% + 0px) }
         \\.d { width: calc((25% - 4px) * 2) } .e { width: min(50%, 20px) }
+        \\.f { width: calc(40px + 10% - 20% / 2) } .g { width: calc(5px - 0%) }
     );
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("a").box.width);
     try std.testing.expectEqual(500, lengthsOf(app.class("a").box).width);
@@ -8191,24 +8959,112 @@ test "a calculation of a length and a percentage is a size of both, and one that
     try std.testing.expectEqual(0, lengthsOf(app.class("c").box).width);
     try expectSome(style.Sizing, .{ .percent = 0.5 }, app.class("d").box.width);
     try std.testing.expectEqual(-8, lengthsOf(app.class("d").box).width);
+    // Percentages that come to none still make a percentage of the size.
+    inline for (.{ .{ "f", 40 }, .{ "g", 5 } }) |case| {
+        try expectSome(style.Sizing, .{ .percent = 0 }, app.class(case[0]).box.width);
+        try std.testing.expectEqual(case[1], lengthsOf(app.class(case[0]).box).width);
+    }
     // A later percent takes away what the sum added, in a class and on a
     // box.
     try std.testing.expectEqual(0, lengthsOf(app.class("a").with(app.class("c")).box).width);
     try std.testing.expectEqual(null, (style.Box{}).with(app.class("a").box).with(app.class("c").box).lengths);
     // `min()` of a length and a percentage keeps its tree until layout
-    // knows the basis, which zui's field cannot hold.
-    try expectReasons(app, &.{.context});
+    // knows the basis.
+    try expectSome(style.Sizing, .{ .percent = 0 }, app.class("e").box.width);
+    try std.testing.expectEqual(style.Calculation.nodes, std.meta.activeTag(lengthsOf(app.class("e").box).calculations.width.?.*));
+    try expectReasons(app, &.{});
 }
 
 test "a percentage waits for layout where zui's field holds pixels" {
-    // A percentage of `border-radius` is of the box's size, and of
-    // `font-size` of the parent's font size, which the class does not
-    // know. `border-width` takes no percentage at all. Padding keeps its
-    // share in the box's lengths.
+    // A percentage of `font-size` is of the parent's font size, which the
+    // class does not know. `border-width` takes no percentage at all.
+    // Padding keeps its share in the box's lengths, and a radius in the
+    // box's contour.
     const app = comptime sheet(".p { padding: 5%; border-radius: 50%; font-size: 120%; border-width: 5%; width: 25% }");
-    try expectReasons(app, &.{ .context, .context, .value });
-    try expectSome(style.Sizing, .{ .percent = 0.25 }, app.class("p").box.width);
-    try std.testing.expectEqual(geometry.Edges.all(0.05), lengthsOf(app.class("p").box).padding);
+    try expectReasons(app, &.{ .context, .value });
+    const p = app.class("p").box;
+    try expectSome(style.Sizing, .{ .percent = 0.25 }, p.width);
+    try std.testing.expectEqual(geometry.Edges.all(0.05), lengthsOf(p).padding);
+    try std.testing.expectEqual(style.paint.Contour.Radius{ .x = .share(0.5), .y = .share(0.5) }, p.images.?.?.contour.?.radii[0].?);
+}
+
+test "border-radius gives each corner a radius across and down, and a later one takes the corner back (css-backgrounds-3 §border-radius)" {
+    const Radius = style.paint.Contour.Radius;
+    const app = comptime sheet(
+        \\.slash { border-radius: 10px 20% / 5px 6px 7px }
+        \\.even { border-radius: 4px / 4px }
+        \\.corner { border-top-left-radius: 10px 20px; border-bottom-right-radius: calc(50% - 2px) }
+        \\.back { border-radius: 50%; border-top-left-radius: 3px }
+        \\.plain { border-radius: 2px }
+        \\.bad { border-radius: 1px /; border-radius: -1px; border-radius: 1px 2px 3px 4px 5px }
+    );
+    try expectReasons(app, &.{ .value, .value, .value });
+    try std.testing.expectEqual([4]?Radius{
+        .{ .x = .pixels(10), .y = .pixels(5) },
+        .{ .x = .share(0.2), .y = .pixels(6) },
+        .{ .x = .pixels(10), .y = .pixels(7) },
+        .{ .x = .share(0.2), .y = .pixels(6) },
+    }, app.class("slash").box.images.?.?.contour.?.radii);
+    try expectSome(geometry.Corners, .all(4), app.class("even").box.radius);
+    try std.testing.expectEqual(null, app.class("even").box.images);
+    const corner = app.class("corner").box.images.?.?.contour.?.radii;
+    try std.testing.expectEqual([4]?Radius{ .{ .x = .pixels(10), .y = .pixels(20) }, null, .{ .x = .{ .px = -2, .percent = 0.5 }, .y = .{ .px = -2, .percent = 0.5 } }, null }, corner);
+    const back = app.class("back").box;
+    try expectSome(geometry.Corners, .{ .top_left = 3 }, back.radius);
+    try std.testing.expectEqual(null, back.images.?.?.contour.?.radii[0]);
+    try std.testing.expect(back.images.?.?.contour.?.radii[1] != null);
+    // A class of plain radii over one of percentages takes every corner.
+    const both = app.class("slash").with(app.class("plain")).box;
+    try std.testing.expectEqual(@as(?*const style.Images, null), both.images.?);
+}
+
+test "corner-shape reads its keywords and superellipse(), for all corners, a side or one (css-borders-4 §corner-shaping)" {
+    const Contour = style.paint.Contour;
+    const app = comptime sheet(
+        \\.all { corner-shape: squircle bevel scoop }
+        \\.side { corner-bottom-shape: notch square }
+        \\.one { corner-top-right-shape: superellipse(0.5); corner-end-start-shape: superellipse(-infinity) }
+        \\.start { corner-block-start-shape: bevel scoop }
+        \\.bad { corner-shape: superellipse(); corner-shape: oval; corner-top-shape: bevel bevel bevel }
+    );
+    try expectReasons(app, &.{ .value, .value, .value });
+    const shapesOf = struct {
+        fn shapesOf(class: Class) [4]f32 {
+            return class.box.images.?.?.contour.?.shapes;
+        }
+    }.shapesOf;
+    try std.testing.expectEqual([4]f32{ Contour.squircle, Contour.bevel, Contour.scoop, Contour.bevel }, shapesOf(app.class("all")));
+    try std.testing.expectEqual([4]f32{ Contour.round, Contour.round, Contour.square, Contour.notch }, shapesOf(app.class("side")));
+    try std.testing.expectEqual([4]f32{ Contour.round, 0.5, Contour.round, Contour.notch }, shapesOf(app.class("one")));
+    try std.testing.expectEqual([4]f32{ Contour.bevel, Contour.scoop, Contour.round, Contour.round }, shapesOf(app.class("start")));
+    try std.testing.expectEqual([4]f32{ Contour.scoop, Contour.bevel, Contour.round, Contour.round }, shapesOf(comptime app.classIn("start", .right_to_left)));
+}
+
+test "border-shape reads one shape, or two ovals around one center (css-borders-4 §border-shape-prop)" {
+    const app = comptime sheet(
+        \\.stroke { border-shape: inset(4px round 10px) }
+        \\.ring { border-shape: circle(50%) circle(closest-side) }
+        \\.boxes { border-shape: ellipse(50% 40%) padding-box ellipse(40% 30%) content-box }
+        \\.none { border-shape: none }
+        \\.bad { border-shape: polygon(0 0, 100% 0, 0 100%); border-shape: circle(50%) inset(4px); border-shape: circle(at 0 0) circle(at 1px 0); border-shape: circle(50%) circle(40%) circle(30%) }
+    );
+    try expectReasons(app, &.{ .value, .value, .value, .value });
+    const shapeOf = struct {
+        fn shapeOf(class: Class) style.paint.BorderShape {
+            return class.box.images.?.?.contour.?.border_shape.?.*;
+        }
+    }.shapeOf;
+    const stroke = shapeOf(app.class("stroke"));
+    try std.testing.expectEqual(.half_border_box, stroke.outer.box);
+    try std.testing.expectEqual(10, stroke.outer.shape.inset.radius.top_left);
+    try std.testing.expectEqual(null, stroke.inner);
+    const ring = shapeOf(app.class("ring"));
+    try std.testing.expectEqual(.border_box, ring.outer.box);
+    try std.testing.expectEqual(.padding_box, ring.inner.?.box);
+    const boxes = shapeOf(app.class("boxes"));
+    try std.testing.expectEqual(.padding_box, boxes.outer.box);
+    try std.testing.expectEqual(.content_box, boxes.inner.?.box);
+    try std.testing.expectEqual(null, app.class("none").box.images);
 }
 
 test "padding and margins in percent and in sums keep both parts, on each side (CSS 2.2 §8.3 and §8.4)" {
@@ -8295,6 +9151,26 @@ test "a percentage gap is a share of the content box, along the direction and be
     try std.testing.expectEqual(grid.Length{ .percent = 0.2 }, template.column_gap);
 }
 
+test "a sum of a share and a negative length is a gap, and an infinite flex factor is finite (css-values-4 §10.12, css-flexbox-1 §9.7)" {
+    const app = comptime sheet(
+        \\.row { display: flex; gap: calc(10% - 8px) }
+        \\.least { display: flex; gap: calc(-8px) }
+        \\.whole { flex: calc(infinity) 0 0px }
+        \\.shrink { flex-shrink: calc(infinity) }
+        \\.sums { flex: calc(1 + 1) calc(3) calc(10% + 4px) }
+    );
+    try expectReasons(app, &.{});
+    const row = app.class("row").box;
+    try expectSome(f32, -8, row.gap);
+    try expectSome(f16, 0.1, row.gap_percent);
+    try expectSome(f32, -8, row.line_gap);
+    try expectSome(f16, 0.1, row.line_gap_percent);
+    try expectSome(f32, 0, app.class("least").box.gap);
+    try std.testing.expectEqual(1e20, app.class("whole").box.flex.?.grow);
+    try std.testing.expectEqual(1e20, app.class("shrink").box.flex.?.shrink);
+    try std.testing.expectEqual(style.Flex{ .grow = 2, .shrink = 3, .basis = .{ .percent = 0.1 } }, app.class("sums").box.flex.?);
+}
+
 test "display maps each box zui lays out, the inline kinds among them and a list item, and lists an inline list item" {
     const app = comptime sheet(
         \\.a { display: flex } .b { display: block } .c { display: flow-root } .d { display: contents }
@@ -8310,11 +9186,11 @@ test "display maps each box zui lays out, the inline kinds among them and a list
     // A list item lays out as a block, and an inline one waits.
     try expectReasons(app, &.{.value});
     // `inline-grid` is an inline flex box with a template.
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("s").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("s").box.grid.?.?.*);
     // `grid` is a flex box with a template, and a later display takes the
     // template away from a class under it.
     try expectSome(style.Display, .flex, app.class("m").box.display);
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("m").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("m").box.grid.?.?.*);
     try std.testing.expectEqual(@as(?*const grid.Template, null), app.class("n").box.grid.?);
 }
 
@@ -8345,7 +9221,7 @@ test "order and the alignment of one item, of the lines and of the content" {
     );
     const a = app.class("a").box;
     try expectSome(i32, -2, a.order);
-    try expectSome(style.AlignSelf, .end, a.align_self);
+    try expectSome(style.AlignSelf, .end_unsafe, a.align_self);
     try expectSome(grid.SelfAlignment, .center, a.justify_self);
     try expectSome(style.AlignContent, .space_around, a.align_content);
     try expectSome(style.AlignMain, .space_evenly, a.align_main);
@@ -8353,22 +9229,43 @@ test "order and the alignment of one item, of the lines and of the content" {
     // `normal` is what each container makes of it: a flex container
     // stretches its items and lines and starts its content.
     const b = app.class("b").box;
-    try expectSome(style.AlignSelf, .stretch, b.align_self);
-    try expectSome(grid.SelfAlignment, .start, b.justify_self);
+    try expectSome(style.AlignSelf, .fill, b.align_self);
+    try expectSome(grid.SelfAlignment, .left_unsafe, b.justify_self);
     try expectSome(style.AlignContent, .stretch, b.align_content);
     try expectSome(style.AlignMain, .start, b.align_main);
-    try expectSome(style.AlignCross, .stretch, b.align_cross);
+    try expectSome(style.AlignCross, .fill, b.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.normal, app.classes[1].longhands.grid_align_items.?);
     try std.testing.expectEqual(grid.ContentAlignment.normal, app.classes[1].longhands.grid_justify_content.?);
     const c = app.class("c").box;
-    try expectSome(style.AlignSelf, .start, c.align_self);
+    try expectSome(style.AlignSelf, .flow_start, c.align_self);
     try expectSome(grid.SelfAlignment, .end, c.justify_self);
-    try expectSome(style.AlignCross, .center, c.align_cross);
+    try expectSome(style.AlignCross, .center_unsafe, c.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.justify_items.?);
-    try expectSome(style.AlignContent, .end, c.align_content);
+    try expectSome(style.AlignContent, .flow_end_auto, c.align_content);
     try expectSome(style.AlignMain, .space_between, c.align_main);
     // An order that is not an integer, and a distribution of one item.
     try expectReasons(app, &.{ .value, .value });
+}
+
+test "an overflow keyword before a position (css-align-3 4.4)" {
+    const app = comptime sheet(
+        \\.a { align-self: safe center; justify-self: safe end; align-content: safe flex-end; justify-content: safe right; align-items: unsafe self-end }
+        \\.b { justify-content: safe flex-start; align-items: safe start; align-self: safe self-start }
+        \\.c { align-self: safe stretch; justify-content: safe space-between; align-items: safe }
+    );
+    const a = app.class("a").box;
+    try expectSome(style.AlignSelf, .center, a.align_self);
+    try expectSome(grid.SelfAlignment, .end_safe, a.justify_self);
+    try expectSome(style.AlignContent, .end, a.align_content);
+    try expectSome(style.AlignMain, .right, a.align_main);
+    try expectSome(style.AlignCross, .self_end_unsafe, a.align_cross);
+    try std.testing.expectEqual(grid.ContentAlignment.right, app.classes[0].longhands.grid_justify_content.?);
+    const b = app.class("b").box;
+    try expectSome(style.AlignMain, .start_safe, b.align_main);
+    try expectSome(style.AlignCross, .flow_start, b.align_cross);
+    try expectSome(style.AlignSelf, .self_start, b.align_self);
+    // The keyword stands before a position alone.
+    try expectReasons(app, &.{ .value, .value, .value });
 }
 
 test "gap and its longhands follow the class's direction" {
@@ -8445,8 +9342,9 @@ test "a border's sides and their widths, with each side's style and color" {
     try std.testing.expectEqual(style.BorderStyle.solid, top.border.styles.?.left);
     try expectSome(geometry.Edges, .{ .top = 1, .right = 5, .bottom = 1, .left = 1 }, app.class("right").box.border.widths);
     try expectSome(geometry.Edges, .{ .bottom = 3 }, app.class("bottom").box.border.widths);
-    // The side's shorthand gives what it leaves out its initial value.
-    try expectSome(geometry.Edges, .{}, app.class("left").box.border.widths);
+    // The side's shorthand gives what it leaves out its initial value, which
+    // is `medium` for the width.
+    try expectSome(geometry.Edges, .{ .left = 3 }, app.class("left").box.border.widths);
     // A side's own color over a border that the class gives none waits
     // for the cascade, as `border-top-color` does.
     try expectReasons(app, &.{ .context, .context });
@@ -8577,6 +9475,26 @@ test "a grid's templates, auto tracks and gutters compose into its template" {
     try expectReasons(app, &.{});
 }
 
+test "a grid tells normal from a gap of zero, and keeps a length beside a share (css-align-3 §8.1, css-grid-2 §9)" {
+    const app = comptime sheet(
+        \\.normal { display: grid }
+        \\.zero { display: grid; gap: 0 }
+        \\.share { display: grid; gap: 10% }
+        \\.mixed { display: grid; gap: calc(10% + 5px) }
+    );
+    const expected = [_]struct { []const u8, grid.Length }{
+        .{ "normal", .auto },
+        .{ "zero", .zero },
+        .{ "share", .{ .percent = 0.1 } },
+        .{ "mixed", .{ .mixed = .{ .percent = 0.1, .px = 5 } } },
+    };
+    inline for (expected) |case| {
+        const template = app.class(case[0]).box.grid.?.?;
+        try std.testing.expectEqual(case[1], template.column_gap);
+        try std.testing.expectEqual(case[1], template.row_gap);
+    }
+}
+
 test "grid-template and grid set what their longhands set" {
     const app = comptime sheet(
         \\.long { display: grid; grid-template-rows: [top] 30px [mid] auto [bottom]; grid-template-columns: 1fr 2fr; grid-template-areas: "a b" "c d" }
@@ -8591,7 +9509,7 @@ test "grid-template and grid set what their longhands set" {
     const split = app.class("split").box.grid.?.?;
     try std.testing.expectEqualDeep(&[_]grid.TrackPart{ .{ .track = .fixed(10) }, .{ .track = .fixed(20) } }, split.rows);
     try std.testing.expectEqualDeep(&[_]grid.TrackPart{.{ .track = .fr(1) }}, split.columns);
-    try std.testing.expectEqualDeep(grid.Template{}, app.class("none").box.grid.?.?.*);
+    try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("none").box.grid.?.?.*);
     const whole = app.class("whole").box.grid.?.?;
     try std.testing.expectEqual(grid.Flow.column, whole.flow);
     try std.testing.expect(whole.is_dense);
@@ -8632,8 +9550,21 @@ test "a grid's longhands wait for a class that makes a grid" {
     try expectReasons(app, &.{ .context, .context, .context });
     // What a flex container reads of the alignment applies, and the grid's
     // part waits in the longhands.
-    try expectSome(style.AlignCross, .center, app.class("items").box.align_cross);
+    try expectSome(style.AlignCross, .center_unsafe, app.class("items").box.align_cross);
     try std.testing.expectEqual(grid.SelfAlignment.center, app.classes[2].longhands.grid_align_items.?);
+}
+
+test "columns takes a count and a width in either order, and its 0 is a width (css-multicol-1 §3.3)" {
+    const app = comptime sheet(
+        \\.a { columns: 3 100px } .b { columns: 100px 3 } .c { columns: 0 } .d { columns: auto }
+        \\.e { column-count: 0 } .f { columns: -1 }
+    );
+    const Case = struct { ?f32, i32 };
+    for ([_]Case{ .{ 100, 3 }, .{ 100, 3 }, .{ 0, 0 }, .{ null, 0 } }, app.classes[0..4]) |expected, class| {
+        try std.testing.expectEqual(expected, .{ class.longhands.column_width.?, class.longhands.column_count.? });
+    }
+    // The first four wait for a class that makes a block.
+    try expectReasons(app, &.{ .context, .context, .context, .context, .value, .value });
 }
 
 test "transform composes its functions into the box's matrix" {
@@ -8644,7 +9575,7 @@ test "transform composes its functions into the box's matrix" {
         \\.cube { transform: matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1) }
         \\.axis { transform: rotate3d(0, 0, 2, 0.25turn) skewX(45deg) scaleY(50%) }
         \\.none { transform: none }
-        \\.percent { transform: translateX(50%) }
+        \\.percent { transform: scale(2) translateX(50%) rotate(90deg) translate(10px, calc(5px - 100%)) }
         \\.bad { transform: rotate(10px) }
     );
     const Mat4 = space.Mat4;
@@ -8664,6 +9595,9 @@ test "transform composes its functions into the box's matrix" {
     try expectMatrix(axis, app.class("axis").box.transform.?.?);
     try std.testing.expectEqual(@as(?Mat4, null), app.class("none").box.transform.?);
     // A percentage of a translation is of the box's size.
+    const percent = app.classes[6].longhands.sized_transform.?;
+    const turned = Mat4.scaling(.{ .x = 2, .y = 2, .z = 1 }).times(.translation(.{ .x = 40, .y = 0, .z = 0 })).times(.rotationZ(90 * radians)).times(.translation(.{ .x = 10, .y = -25, .z = 0 }));
+    try expectMatrix(turned, percent.matrix(.{ .w = 80, .h = 30 }));
     try expectReasons(app, &.{ .context, .value });
 }
 
@@ -8672,7 +9606,9 @@ test "the origins, the perspective, the transform style and the back face" {
         \\.a { transform-origin: left top; perspective-origin: 25% 75%; perspective: 500px; transform-style: preserve-3d; backface-visibility: hidden }
         \\.b { transform-origin: bottom right 10px; perspective-origin: top; perspective: none }
         \\.c { transform-origin: 30% center 2px; perspective: 0 }
-        \\.d { transform-origin: 10px 20px }
+        \\.d { transform-origin: 10px 20px; perspective-origin: right 10px top 20% }
+        \\.e { transform-origin: calc(50% + 4px) bottom; transform-origin: top 5px }
+        \\.f { transform-origin: left }
     );
     const a = app.class("a").box;
     try expectSome(style.Origin, .{ .x = 0, .y = 0 }, a.transform_origin);
@@ -8687,8 +9623,20 @@ test "the origins, the perspective, the transform style and the back face" {
     try expectSome(style.Origin, .{ .x = 0.3, .y = 0.5, .z = 2 }, app.class("c").box.transform_origin);
     // A perspective is 1px at least.
     try expectSome(?f32, 1, app.class("c").box.perspective);
-    // An origin in pixels across the box needs the box's size.
-    try expectReasons(app, &.{.context});
+    // Lengths go beside the shares of the box, and a value that does not
+    // read, as a length on the axis of `top`, leaves the one before it.
+    const d = app.class("d").box;
+    try expectSome(style.Origin, .{ .x = 0, .y = 0 }, d.transform_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = 10, .y = 20 }, lengthsOf(d).transform_origin);
+    try expectSome(style.Origin, .{ .x = 1, .y = 0.2 }, d.perspective_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = -10 }, lengthsOf(d).perspective_origin);
+    const e = app.class("e").box;
+    try expectSome(style.Origin, .{ .x = 0.5, .y = 1 }, e.transform_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = 4 }, lengthsOf(e).transform_origin);
+    const merged = comptime lengthsOf(app.class("d").with(app.class("f")).box);
+    try std.testing.expectEqual(geometry.Point{}, merged.transform_origin);
+    try std.testing.expectEqual(geometry.Point{ .x = -10 }, merged.perspective_origin);
+    try expectReasons(app, &.{.value});
 }
 
 test "overflow maps onto clip and scroll" {
@@ -8777,6 +9725,18 @@ test "float and clear, with the logical keywords of css-logical-1" {
     try expectReasons(app, &.{ .value, .value });
 }
 
+test "a calc() of a length and a percentage places and sizes a layer and centers a gradient" {
+    const compiled = comptime sheet(
+        \\.layer { background: linear-gradient(red, blue) calc(50px + 50%) calc(100% - 30px) / calc(10px - 50%) auto }
+        \\.center { background: radial-gradient(circle at calc(50px + 50%) 10px, red, blue) }
+    );
+    const layer = compiled.class("layer").box.backgrounds.?[0];
+    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = 50, .percent = 0.5 }, .y = .{ .px = -30, .percent = 1 } }, layer.position);
+    try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = 10, .percent = -0.5 } }, layer.size.size.width);
+    try std.testing.expectEqual(style.Distance{ .px = 50, .percent = 0.5 }, compiled.class("center").box.backgrounds.?[0].image.radial.center.x);
+    try expectReasons(compiled, &.{});
+}
+
 test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {
     const compiled = comptime sheet(
         \\.layers { background: radial-gradient(circle at 30% 40%, #ff0000, #0000ff 70%) 10px 20% / 20px auto repeat-x, conic-gradient(from 45deg, red, blue 25%) center no-repeat padding-box #00ff00 }
@@ -8842,6 +9802,53 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     }, compiled.class("shadow").box.filter.?);
 }
 
+test "image-set() keeps an option for each resolution, without those of a type zui does not decode (css-images-4 §image-set-notation)" {
+    const compiled = comptime sheet(
+        \\.a { background-image: image-set("a.png" 1x, url(b.png) type("image/png") calc(1x * 2), linear-gradient(red, blue) 192dpi) }
+        \\.b { background-image: image-set("a.svg" type("image/svg+xml")) }
+        \\.c { background: -webkit-image-set(url(c.png) 96dpi) no-repeat }
+        \\.d { background-image: image-set("a.png" -1x) }
+        \\.e { background-image: image-set("a.png" 1x 2x) }
+        \\.f { background-image: image-set(image-set("a.png")) }
+    );
+    const options = compiled.class("a").box.backgrounds.?[0].image.set;
+    try std.testing.expectEqual(2, options.len);
+    try std.testing.expectEqualStrings("a.png", options[0].image.url);
+    try std.testing.expectEqualStrings("b.png", options[1].image.url);
+    try std.testing.expectEqual(2, options[1].resolution);
+    try std.testing.expectEqual(0, compiled.class("b").box.backgrounds.?[0].image.set.len);
+    try std.testing.expectEqualStrings("c.png", compiled.class("c").box.backgrounds.?[0].image.set[0].image.url);
+    try expectReasons(compiled, &.{ .value, .value, .value });
+}
+
+test "a gradient of one stop and image() are one color, and a stop keeps a color that sRGB cannot hold" {
+    const compiled = comptime sheet(
+        \\.a { background-image: linear-gradient(to right, green 90%) } .b { background-image: image(rgb(0 128 0)) }
+        \\.c { background-image: linear-gradient(red, lch(60% 60 170), rgb(none 255 0)) }
+        \\.d { background-image: conic-gradient(red calc(90deg + 25%), blue) }
+        \\.e { background-image: linear-gradient(red, 20%) }
+    );
+    const green: Color = .rgb(0x008000);
+    try std.testing.expectEqualDeep(&[_]style.Stop{.{ .color = green, .at = .share(0.9) }}, compiled.class("a").box.backgrounds.?[0].image.linear.stops);
+    try std.testing.expectEqualDeep(&[_]style.Stop{.{ .color = green }}, compiled.class("b").box.backgrounds.?[0].image.linear.stops);
+    const mixed = compiled.class("c").box.backgrounds.?[0].image.linear;
+    try std.testing.expectEqual(style.paint.Interpolation.oklab, mixed.interpolation);
+    try std.testing.expectEqual(null, mixed.stops[0].exact);
+    try std.testing.expectEqual(style.paint.ExactColor{ .space = .lch, .components = .{ 60, 60, 170 } }, mixed.stops[1].exact.?.*);
+    try std.testing.expect(mixed.stops[2].exact.?.missing[0]);
+    const conic = compiled.class("d").box.backgrounds.?[0].image.conic;
+    try std.testing.expectEqual(style.Distance.pixels(180), conic.stops[0].at.?);
+    try expectReasons(compiled, &.{.value});
+}
+
+test "a relative color among a gradient's stops mixes them in Oklab" {
+    var parsed = try Sheet.parse(std.testing.allocator, ".a { background-image: linear-gradient(red, rgb(from lime r g b)) }", null);
+    defer parsed.deinit(std.testing.allocator);
+    var compiled = try compile(std.testing.allocator, &parsed);
+    defer compiled.deinit(std.testing.allocator);
+    try std.testing.expectEqual(style.paint.Interpolation.oklab, compiled.classes[0].class.box.backgrounds.?[0].image.linear.interpolation);
+}
+
 test "url() names a picture as a layer's image, quoted or not, and an escape in it waits for no copy" {
     const app = comptime sheet(
         \\.a { background-image: url(pictures/a.png), linear-gradient(red, blue) } .b { background: url( "b c.png" ) center / cover no-repeat #102030 }
@@ -8865,6 +9872,12 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
         \\.top { border-top-style: inset }
         \\.ring { outline: 3px dashed #00ff00; outline-offset: -2px }
         \\.mix { mix-blend-mode: color-dodge }
+        \\.add { mix-blend-mode: plus-lighter }
+        \\.gray { mix-blend-mode: luminosity }
+        \\.apart { isolation: isolate }
+        \\.both { isolation: isolate; mix-blend-mode: normal }
+        \\.mixed { mix-blend-mode: multiply; isolation: isolate }
+        \\.joined { isolation: isolate; isolation: auto }
         \\.soft { filter: blur(4px) brightness(150%) hue-rotate(0.25turn) grayscale() }
         \\.frost { backdrop-filter: blur(6px) saturate(2) }
         \\.plain { filter: none }
@@ -8877,6 +9890,12 @@ test "border styles, outlines, blend modes and filters map as css-backgrounds-3,
     try std.testing.expectEqual(style.BorderStyles{ .top = .inset }, compiled.class("top").box.border.styles.?);
     try std.testing.expectEqual(style.Outline{ .width = 3, .style = .dashed, .color = .rgb(0x00ff00), .offset = -2 }, compiled.class("ring").box.outline.?.?.*);
     try std.testing.expectEqual(style.Blend.color_dodge, compiled.class("mix").box.blend.?);
+    try std.testing.expectEqual(style.Blend.plus_lighter, compiled.class("add").box.blend.?);
+    try std.testing.expectEqual(style.Blend.luminosity, compiled.class("gray").box.blend.?);
+    try std.testing.expectEqual(style.Blend.isolate, compiled.class("apart").box.blend.?);
+    try std.testing.expectEqual(style.Blend.isolate, compiled.class("both").box.blend.?);
+    try std.testing.expectEqual(style.Blend.multiply, compiled.class("mixed").box.blend.?);
+    try std.testing.expectEqual(style.Blend.normal, compiled.class("joined").box.blend.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 4 }, .{ .brightness = 1.5 }, .{ .hue_rotate = 90 }, .{ .grayscale = 1 } }, compiled.class("soft").box.filter.?);
     try std.testing.expectEqualSlices(style.Filter, &.{ .{ .blur = 6 }, .{ .saturate = 2 } }, compiled.class("frost").box.backdrop_filter.?);
     try std.testing.expectEqual(0, compiled.class("plain").box.filter.?.len);
@@ -8941,7 +9960,7 @@ test "a var() that fails gives a class's property its initial value, or its inhe
 test "translate, rotate, scale and transform-box read into their longhands, each with none, and a value of none of them reads as nothing (css-transforms-2 §individual-transforms)" {
     const source =
         \\.t { translate: 10px 50% 2px; rotate: y 0.25turn; scale: 2 50%; transform-box: content-box }
-        \\.a { translate: -16px; rotate: 1 1 0 45deg; scale: 3 }
+        \\.a { translate: -16px; rotate: 0 1 0 45deg; scale: 3 }
         \\.b { rotate: 30deg z; translate: none; rotate: none; scale: none }
         \\.bad { translate: 1px 2px 3%; rotate: x y 10deg; scale: 1px; transform-box: padding-box }
     ;
@@ -8956,7 +9975,7 @@ test "translate, rotate, scale and transform-box read into their longhands, each
     try std.testing.expectEqual(style.TransformBox.content_box, t.transform_box.?);
     const a = compiled.classes[1].longhands;
     try std.testing.expectEqual(style.Translate{ .x = .pixels(-16) }, a.translate.?.?);
-    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 1, .y = 1, .z = 0 }, .angle = 45 }, a.rotate.?.?);
+    try std.testing.expectEqual(style.Rotate{ .axis = .{ .x = 0, .y = 1, .z = 0 }, .angle = 45 }, a.rotate.?.?);
     try std.testing.expectEqual(style.Scale{ .x = 3, .y = 3 }, a.scale.?.?);
     const b = compiled.classes[2].longhands;
     try std.testing.expectEqual(@as(?style.Translate, null), b.translate.?);
@@ -9033,7 +10052,9 @@ test "a calc-size() resolves its calculation with its basis put in for size, and
         \\.d { width: calc-size(auto, 0px); height: calc-size(auto, 25%) }
         \\.e { width: calc-size(50%, (size + 4px) / 2); height: calc-size(calc-size(max-content, size), size) }
         \\.p { width: 10px }
-        \\.x { width: calc-size(any, size) } .y { width: calc-size(auto, size + 10px) } .z { width: calc-size(auto, min(size, 10px)) }
+        \\.f { width: calc-size(auto, size + 10px); height: calc-size(calc-size(auto, size * 2), size - 25%) }
+        \\.g { width: calc-size(fit-content, min(size, 10px)); min-height: calc-size(auto, size / 2) }
+        \\.x { width: calc-size(any, size) } .y { width: calc-size(calc-size(auto, size + 1px), min(size, 9px)) } .z { max-width: calc-size(auto, size) }
     );
     try expectSome(style.Sizing, .auto, app.class("a").box.width);
     try expectSome(style.Sizing, .min_content, app.class("a").box.height);
@@ -9055,8 +10076,17 @@ test "a calc-size() resolves its calculation with its basis put in for size, and
     // one.
     try std.testing.expect(!lengthsOf(app.class("p").box).is_width_calc_size);
     try std.testing.expect(!lengthsOf(app.class("a").with(app.class("p")).box).is_width_calc_size);
-    // `size` with a basis of `any`, and a size of content that a
-    // calculation scales or adds to, which layout has no field for.
+    // A calculation over a size of content keeps the keyword beside it.
+    const f = lengthsOf(app.class("f").box).calculations;
+    try expectSome(style.Sizing, .auto, app.class("f").box.width);
+    try std.testing.expectEqual(60, f.width.?.resolveContent(100, 50));
+    try std.testing.expectEqual(75, f.height.?.resolveContent(100, 50));
+    const g = lengthsOf(app.class("g").box).calculations;
+    try expectSome(style.Sizing, .fit_content_stretch, app.class("g").box.width);
+    try std.testing.expectEqual(10, g.width.?.resolveContent(100, 50));
+    try std.testing.expectEqual(25, g.min_height.?.resolveContent(100, 50));
+    // `size` with a basis of `any`, a function of a size that another
+    // calculation gives, and an `auto` that is no maximum.
     try expectReasons(app, &.{ .value, .value, .value });
 }
 

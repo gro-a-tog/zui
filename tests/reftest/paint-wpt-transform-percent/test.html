@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A percentage of translate() is of the element's own box
+   (css-transforms-1 §transform-property): a badge centered on its frame, a
+   share after another function, two shares, one beside a turn, and one of the
+   content box. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 24px; gap: 40px 36px; width: 400px }
+.frame { width: 90px; height: 70px; border: 1px solid #94a3b8; position: relative }
+.badge { position: absolute; left: 50%; top: 50%; width: 50px; height: 24px; background: #2563eb; transform: translate(-50%, -50%) }
+.after { width: 40px; height: 20px; background: #dc2626; transform: scale(1.5) translateX(50%) }
+.twice { width: 40px; height: 20px; background: #16a34a; transform: translateY(100%) translate(25%, 50%) }
+.turned { width: 40px; height: 40px; background: #f59e0b; transform: translate(50%, 25%) rotate(90deg) translateX(-25%) }
+.content { width: 60px; height: 40px; padding: 10px; background: #7c3aed; transform-box: content-box; transform: translate(50%, 50%) }
+.calc { width: 40px; height: 40px; background: #0891b2; transform: translate(calc(100% - 10px), calc(10px + 25%)) }
+</style>
+<div class="page">
+  <div class="frame"><div class="badge"></div></div>
+  <div class="frame"><div class="after"></div></div>
+  <div class="frame"><div class="twice"></div></div>
+  <div class="frame"><div class="turned"></div></div>
+  <div class="frame"><div class="content"></div></div>
+  <div class="frame"><div class="calc"></div></div>
+</div>

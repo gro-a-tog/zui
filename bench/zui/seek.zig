@@ -99,7 +99,7 @@ pub const Layer = struct {
         ui.close(ui.open(.{ .width = .fill, .classes = &.{.named("layer-head")} }));
         if (props.left == 0) {
             const options: zui.video.controls.Options = if (props.steps) .{ .glide_under = .zero } else .{};
-            ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .{ .fixed = player_width }, .height = .{ .fixed = player_height } }, options);
+            _ = ui.videoPlayer(props.player, .{ .id = .named("film"), .width = .{ .fixed = player_width }, .height = .{ .fixed = player_height } }, options);
         } else {
             _ = ui.mount(Layer, .{ .left = props.left - 1, .player = props.player, .steps = props.steps }, .{ .id = .named("layer"), .width = .fill, .height = .fill });
         }

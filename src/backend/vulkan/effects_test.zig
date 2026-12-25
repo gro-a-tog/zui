@@ -44,7 +44,7 @@ const Effects = struct {
     pub const Props = struct {};
 
     pub fn render(_: *Effects, ui: *Ui, _: Props) !void {
-        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0xffffff), .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
         defer ui.close(root);
         {
             const row = ui.open(.{ .direction = .row, .gap = 16 });
@@ -65,6 +65,7 @@ const Effects = struct {
         box(ui, .{ .background = amber, .clip_path = &inset });
         box(ui, .{ .background = .rgb(0x808080), .blend = .multiply });
         box(ui, .{ .background = .rgb(0x808080), .blend = .screen });
+        box(ui, .{ .background = .rgb(0x405020), .blend = .plus_lighter });
     }
 
     fn sized(look: style.Box) style.Box {
@@ -202,11 +203,11 @@ test "effect groups match the software renderer's pictures to within two steps, 
     defer report.deinit();
     var failed = false;
     for ([_]f32{ 1, 2 }) |scale| {
-        var window: zui.testing.Window = try .init(gpa, testing.io, Effects, .{}, .{ .size = .{ .w = 400, .h = 200 }, .scale = scale, .background = .rgb(0xffffff) });
+        var window: zui.testing.Window = try .init(gpa, testing.io, Effects, .{}, .{ .size = .{ .w = 460, .h = 200 }, .scale = scale, .background = .rgb(0xffffff) });
         defer window.deinit();
         try window.frame();
         var name_buffer: [32]u8 = undefined;
-        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "scale-{d}", .{scale}), 9, &report.writer);
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "scale-{d}", .{scale}), 10, &report.writer);
         failed = failed or difference.over != 0;
     }
     const cwd = std.Io.Dir.cwd();
@@ -315,6 +316,121 @@ test "masks of several layers and a border image match the software renderer's p
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.mem.print(&path_buffer, "{s}/layered-vs-software.txt", .{build_options.images_dir});
     try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+const wide = [_]style.Filter{ .{ .blur = 30 }, .{ .saturate = 1.25 } };
+const inverted = [_]style.Filter{.{ .invert = 1 }};
+const tilt: zui.space.Mat4 = zui.space.Mat4.perspective(120).times(.rotationY(0.6));
+
+/// Backdrop filters beside each other effect of the same element, and each
+/// effect on an element that a transform turns, one of them inside another.
+const Taken = struct {
+    pub const Props = struct {};
+
+    fn box(ui: *Ui, look: style.Box) void {
+        ui.close(ui.open(Effects.sized(look)));
+    }
+
+    pub fn render(_: *Taken, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0xffffff), .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
+        defer ui.close(root);
+        {
+            const row = ui.open(.{ .direction = .row, .gap = 16 });
+            defer ui.close(row);
+            box(ui, .{ .backdrop_filter = &wide, .radius = .all(10), .opacity = 0.5 });
+            box(ui, .{ .backdrop_filter = &frost, .background = .rgba(0xffffff4d), .filter = &inverted });
+            box(ui, .{ .backdrop_filter = &frost, .images = &.{ .mask = &.{fade} } });
+            box(ui, .{ .backdrop_filter = &frost, .clip_path = &circle });
+            box(ui, .{ .backdrop_filter = &inverted, .background = .rgba(0xf59e0b80), .blend = .multiply });
+        }
+        const row = ui.open(.{ .direction = .row, .gap = 16 });
+        defer ui.close(row);
+        box(ui, .{ .background = amber, .filter = &sharp_shadow, .transform = tilt });
+        box(ui, .{ .background = amber, .images = &.{ .mask = &.{fade} }, .transform = .rotationZ(0.4) });
+        box(ui, .{ .backdrop_filter = &frost, .radius = .all(12), .transform = tilt });
+        box(ui, .{ .background = amber, .clip_path = &triangle, .transform = .rotationZ(0.4) });
+        const turned = ui.open(Effects.sized(.{ .background = ink, .filter = &blur, .transform = .rotationZ(-0.3) }));
+        defer ui.close(turned);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = amber, .blend = .difference, .transform = .translation(.{ .x = 30, .y = 10, .z = 0 }) }));
+    }
+};
+
+test "backdrop filters beside other effects, and the effects of elements that a transform turns, match the software renderer's pictures" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Taken, .{}, .{ .size = .{ .w = 460, .h = 200 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "taken-scale-{d}", .{scale}), 11, &report.writer);
+        failed = failed or difference.over != 0;
+    }
+    const cwd = std.Io.Dir.cwd();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = try std.mem.print(&path_buffer, "{s}/taken-vs-software.txt", .{build_options.images_dir});
+    try cwd.writeFile(testing.io, .{ .sub_path = path, .data = report.written() });
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// Glass over stripes, boxes with a shadow as large as the window over it,
+/// and a pane of glass over them, or inside the glass, which together ask
+/// the layers for more room than they have.
+const Panes = struct {
+    pub const Props = struct { glass: ?f32 = null, boxes: u8 = 0, is_inside: bool = false };
+
+    const at: style.Inset = .{ .top = .{ .fixed = 30 }, .left = .{ .fixed = 40 } };
+    const across: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } };
+
+    pub fn render(_: *Panes, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes });
+        defer ui.close(root);
+        if (props.glass) |height| {
+            const glass = ui.open(.{ .position = .absolute, .inset = &across, .height = .{ .fixed = height }, .background = .rgba(0xffffff40), .backdrop_filter = &frost, .padding = .all(20) });
+            defer ui.close(glass);
+            ui.close(ui.open(.{ .width = .{ .fixed = 120 }, .height = .{ .fixed = 40 }, .backgrounds = &stripes }));
+            if (props.is_inside) pane(ui);
+        }
+        for (0..props.boxes) |_| ui.close(ui.open(.{ .position = .absolute, .inset = &style.Inset.zero, .background = .rgba(0x2563eb80), .filter = &sharp_shadow }));
+        if (!props.is_inside) pane(ui);
+    }
+
+    fn pane(ui: *Ui) void {
+        ui.close(ui.open(.{ .position = .absolute, .inset = &at, .width = .{ .fixed = 80 }, .height = .{ .fixed = 60 }, .radius = .all(8), .background = .rgba(0xffffff4d), .backdrop_filter = &frost }));
+    }
+};
+
+test "a pane of glass blurs what is behind it as the software renderer does, however full the layers are" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    const size: zui.geometry.Size = .{ .w = 240, .h = 160 };
+    const cases = [_]struct { name: []const u8, props: Panes.Props, groups: usize }{
+        // The glass's filter and its texture take twice the window.
+        .{ .name = "after", .props = .{ .glass = size.h }, .groups = 2 },
+        .{ .name = "inside", .props = .{ .glass = size.h, .is_inside = true }, .groups = 2 },
+        // The box finds no home, so its texture takes the glass's place, and
+        // the pane's filter then draws over it.
+        .{ .name = "over-box", .props = .{ .glass = 96, .boxes = 1 }, .groups = 1 },
+        // The boxes and their shadows leave the pane's filter no home.
+        .{ .name = "full", .props = .{ .boxes = 2 }, .groups = 1 },
+    };
+    for (cases) |case| for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Panes, case.props, .{ .size = size, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "panes-{s}-scale-{d}", .{ case.name, scale }), case.groups, &report.writer);
+        failed = failed or difference.over != 0;
+    };
     if (failed) {
         std.debug.print("{s}", .{report.written()});
         return error.TestUnexpectedResult;

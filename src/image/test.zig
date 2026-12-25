@@ -632,8 +632,8 @@ test "a url() of a file loads from the store's directory, and one the store cann
     defer gpa.free(records);
     try testing.expectEqual(16, records.len);
     const store = &window.core.scene.images;
-    try testing.expectEqual(image.Store.State.ready, store.at(store.findNamed("tile.png").?).state);
-    try testing.expectEqual(image.Store.State.failed, store.at(store.findNamed("data:image/png;base64,not-base64!").?).state);
+    try testing.expectEqual(image.Store.State.ready, store.at(store.findNamed("tile.png", .from_image).?).state);
+    try testing.expectEqual(image.Store.State.failed, store.at(store.findNamed("data:image/png;base64,not-base64!", .from_image).?).state);
 }
 
 test "a class compiled from a sheet draws a picture its url() names" {

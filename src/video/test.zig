@@ -6,6 +6,7 @@
 const std = @import("std");
 const Io = std.Io;
 const testing = std.testing;
+const geometry = @import("../geometry.zig");
 const scene = @import("../scene.zig");
 const software = @import("../software/root.zig");
 const style = @import("../style.zig");
@@ -309,6 +310,91 @@ test "a video that covers its box shows the middle of its picture" {
     try testing.expectEqual(white, pixelAt(&window.renderer, 25, 5));
 }
 
+/// One player in a box of `look` and the class `picture`, which a box of
+/// `clip` and the class `clip` holds when there is one.
+const Cornered = struct {
+    pub const Props = struct { player: *Player, look: *const style.Box, clip: ?*const style.Box, fit: *const video.Look };
+
+    pub fn render(_: *Cornered, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(4) });
+        defer ui.close(page);
+        var holder: style.Box = if (props.clip) |look| look.* else .{};
+        if (props.clip != null) holder.classes = &.{.fromName("clip")};
+        const around = ui.open(holder);
+        defer ui.close(around);
+        var look = props.look.*;
+        look.classes = &.{.fromName("picture")};
+        ui.video(props.player, look, props.fit.*);
+    }
+};
+
+/// What a window of 100 by 100 device pixels, `scale` to a logical one,
+/// shows of the first picture of a video 40 by 20 in a `Cornered` under
+/// `sheet`. The caller owns the pixels.
+fn drawCornered(scale: f32, look: style.Box, clip: ?style.Box, fit: video.Look, sheet: []const u8) ![]u8 {
+    const gpa = testing.allocator;
+    const player = try Player.createMade(gpa, testing.io, .{ .width = 40, .height = 20, .count = 1 });
+    defer player.destroy();
+    const side = 100 / scale;
+    var window: DrawnWindow = try .init(gpa, testing.io, Cornered, .{ .player = player, .look = &look, .clip = if (clip) |*around| around else null, .fit = &fit }, .{ .size = .{ .w = side, .h = side }, .scale = scale, .background = .rgb(0xffffff), .sheet = sheet });
+    defer window.deinit();
+    try testing.expect(try frameAt(&window, at(0)));
+    // The first frame that shows a video starts its decoding, and a wait for
+    // the picture of one that shows nowhere never ends.
+    try testing.expect(player.task != null);
+    player.waitQueued(1);
+    try testing.expect(try frameAt(&window, at(10)));
+    return gpa.dupe(u8, window.renderer.pixels());
+}
+
+/// Expects that a video in a box of `rounded` shows as it does in a square
+/// box inside a rounded clip of that box, and that the corners cut it.
+fn expectCutAsClipped(scale: f32, rounded: style.Box, fit: video.Look, sheet: []const u8, clip_sheet: []const u8) !void {
+    const gpa = testing.allocator;
+    var box = rounded;
+    box.radius = .{};
+    var clip = rounded;
+    clip.clip = true;
+    const drawn = try drawCornered(scale, rounded, null, fit, sheet);
+    defer gpa.free(drawn);
+    const expected = try drawCornered(scale, box, clip, fit, clip_sheet);
+    defer gpa.free(expected);
+    const square = try drawCornered(scale, box, null, fit, "");
+    defer gpa.free(square);
+    var cut: usize = 0;
+    for (drawn, expected, square) |got, want, uncut| {
+        try testing.expect(@max(got, want) - @min(got, want) <= 1);
+        if (want != uncut) cut += 1;
+    }
+    try testing.expect(cut > 0);
+}
+
+test "a video that does not fill its box is cut by the box's round corners, as a rounded clip of that box cuts it" {
+    const cases = [_]struct { fit: video.Look, height: f32 = 40, radius: geometry.Corners }{
+        // Bars of 10 above and below it, and corners that reach past them.
+        .{ .fit = .{ .fit = .contain }, .radius = .all(20) },
+        .{ .fit = .{ .fit = .contain }, .radius = .{ .top_left = 16, .top_right = 9, .bottom_right = 20, .bottom_left = 0 } },
+        // A bar on one side of it.
+        .{ .fit = .{ .fit = .contain, .position = .top_left }, .radius = .all(14) },
+        .{ .fit = .{ .fit = .none }, .height = 30, .radius = .all(15) },
+        // It fills the box.
+        .{ .fit = .{ .fit = .cover }, .radius = .all(16) },
+        .{ .fit = .{ .fit = .fill }, .radius = .all(20) },
+    };
+    for (cases, 0..) |case, index| for ([_]f32{ 1, 2 }) |scale| {
+        errdefer std.debug.print("case {d} at scale {d}\n", .{ index, scale });
+        try expectCutAsClipped(scale, .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = case.height }, .radius = case.radius }, case.fit, "", "");
+    };
+}
+
+test "the corners that a sheet rounds by an ellipse cut a video that does not fill its box" {
+    const box: style.Box = .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 } };
+    for ([_]f32{ 1, 2 }) |scale| {
+        try expectCutAsClipped(scale, box, .{ .fit = .contain }, ".picture { border-radius: 20px / 16px }", ".clip { border-radius: 20px / 16px }");
+        try expectCutAsClipped(scale, box, .{ .fit = .contain }, ".picture { border-radius: 50% }", ".clip { border-radius: 50% }");
+    }
+}
+
 test "a warm frame of a playing video allocates nothing" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var decoding: testing.FailingAllocator = .init(testing.allocator, .{});
@@ -456,5 +542,26 @@ test "a video inside an effect group shows each new picture as it comes" {
             try testing.expect(try frameAt(&window, at(10 + 40 * @as(i64, index))));
             try expectLeftOf(&window.renderer, index);
         }
+    }
+}
+
+test "a rule of the sheet that matches a video keeps the size the body gave it" {
+    const gpa = testing.allocator;
+    const cases = [_]struct { box: style.Box = .{}, sheet: []const u8, size: geometry.Size }{
+        .{ .box = .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 50 } }, .sheet = ".picture { color: red }", .size = .{ .w = 60, .h = 50 } },
+        .{ .box = .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 50 } }, .sheet = ".picture { width: 30px }", .size = .{ .w = 30, .h = 50 } },
+        // A side left to the video follows the other by its ratio.
+        .{ .sheet = ".picture { color: red }", .size = .{ .w = 40, .h = 20 } },
+        .{ .sheet = ".picture { width: 30px }", .size = .{ .w = 30, .h = 15 } },
+    };
+    for (cases) |case| {
+        const player = try Player.createMade(gpa, testing.io, .{ .width = 40, .height = 20, .count = 1 });
+        defer player.destroy();
+        var window: DrawnWindow = try .init(gpa, testing.io, Cornered, .{ .player = player, .look = &case.box, .clip = null, .fit = &.{} }, .{ .size = .{ .w = 100, .h = 100 }, .sheet = case.sheet });
+        defer window.deinit();
+        try window.frame();
+        const rects = window.core.views.items(.tape)[0].nodes.items(.rect);
+        const shown = rects[rects.len - 1];
+        try testing.expectEqual(case.size, geometry.Size{ .w = shown.w, .h = shown.h });
     }
 }

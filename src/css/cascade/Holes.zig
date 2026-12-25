@@ -11,6 +11,7 @@ const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const geometry = @import("../../geometry.zig");
+const style = @import("../../style.zig");
 const Resolver = @import("Resolver.zig");
 const Customs = @import("Customs.zig");
 const Rules = @import("Rules.zig");
@@ -90,8 +91,11 @@ pub fn isFillable(comptime tag: std.meta.Tag(Style.Value)) bool {
 }
 
 /// Whether a value of type `T` holds a pointer, through its optionals,
-/// arrays, structs and unions, as std/hash/auto_hash.zig walks a type.
+/// arrays, structs and unions, as std/hash/auto_hash.zig walks a type. One
+/// to the calculation of a size counts for none, since few sizes have one:
+/// `Style.Value.calculation` tells.
 pub fn holdsPointer(comptime T: type) bool {
+    if (T == *const style.Calculation) return false;
     return switch (@typeInfo(T)) {
         .pointer => true,
         .optional => |info| holdsPointer(info.child),
@@ -282,6 +286,8 @@ const Prober = struct {
         var compiled = try classes.compile(prober.gpa, &parsed);
         defer compiled.deinit(prober.gpa);
         const value = Resolver.valueOf(compiled, prober.contextual.property) orelse return null;
+        // A radius that is more than one length is no number to fit.
+        if (compiled.classes[0].longhands.corner_radii != null) return null;
         if (value.isKeyword()) return null;
         var scan: Scan = .{ .gpa = prober.arena };
         switch (value) {
@@ -289,7 +295,7 @@ const Prober = struct {
                 if (comptime !isFillable(tag)) return null;
                 try scan.take(payload);
                 if (keep) |slot| {
-                    slot.* = @unionInit(Style.Value, @tagName(tag), try copy(prober.arena, payload));
+                    slot.* = @unionInit(Style.Value, @tagName(tag), try copy(.cascade, prober.arena, payload));
                 }
             },
         }
@@ -306,6 +312,7 @@ const Prober = struct {
         var i: usize = 0;
         while (i < tokens.len) : (i += 1) {
             const token = tokens[i];
+            if (i != 0 and tokens[i - 1].loc.end != token.loc.start) try writer.writeAll("/**/");
             if (isVar(token, sheet.source)) {
                 const name = nameOf(tokens, i, sheet.source).?;
                 const at = for (prober.holes, 0..) |hole, h| {
@@ -579,7 +586,7 @@ pub fn isInside(compiled: *const Holes, values: []const registered.Typed) bool {
 /// `arena`, or null when a hole lies past where the moves hold.
 pub fn fill(compiled: *const Holes, arena: Allocator, values: []const registered.Typed) Allocator.Error!?Style.Value {
     if (!compiled.isInside(values)) return null;
-    var filler: Fill = .{ .arena = arena, .compiled = compiled, .values = values };
+    var filler: Fill(.cascade) = .{ .arena = arena, .compiled = compiled, .values = values };
     return switch (compiled.prototype) {
         .images => |images| .{ .images = try filler.copy(images) },
         else => try filler.copyPlain(&compiled.prototype),
@@ -587,11 +594,16 @@ pub fn fill(compiled: *const Holes, arena: Allocator, values: []const registered
 }
 
 /// A copy of `value` with every list it points into copied into
-/// `allocator`.
-pub fn copy(allocator: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
-    var filler: Fill = .{ .arena = allocator };
+/// `allocator`. Each `caller` has functions of its own, since LLVM takes
+/// into its caller one that a single place calls.
+pub fn copy(comptime caller: Caller, allocator: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
+    var filler: Fill(caller) = .{ .arena = allocator };
     return filler.copy(value);
 }
+
+/// What copies a value: the cascade, for each frame of a motion, or
+/// `zoom`, which few sheets set.
+pub const Caller = enum { cascade, zoom };
 
 /// Reads the leaves of a value, and hashes the rest of it, its shape.
 const Scan = struct {
@@ -641,65 +653,73 @@ const Scan = struct {
 
 /// Writes a copy of a value, its lists in `arena`, with each leaf that a
 /// move of `compiled` names set from `values`.
-const Fill = struct {
-    arena: Allocator,
-    compiled: ?*const Holes = null,
-    values: []const registered.Typed = &.{},
-    leaf: u32 = 0,
-    cursor: usize = 0,
+fn Fill(comptime caller: Caller) type {
+    return struct {
+        /// Keeps the type of one caller from being that of another.
+        const owner = caller;
 
-    /// `copy` of a value that is no list of images. Out of line, so that a
-    /// gradient, whose every frame fills its images, pays for no other kind.
-    noinline fn copyPlain(filler: *Fill, value: *const Style.Value) Allocator.Error!Style.Value {
-        switch (value.*) {
-            inline else => |payload, tag| {
-                if (comptime tag == .images or !isFillable(tag)) unreachable;
-                return @unionInit(Style.Value, @tagName(tag), try filler.copy(payload));
-            },
-        }
-    }
+        arena: Allocator,
+        compiled: ?*const Holes = null,
+        values: []const registered.Typed = &.{},
+        leaf: u32 = 0,
+        cursor: usize = 0,
 
-    fn copy(filler: *Fill, value: anytype) Allocator.Error!@TypeOf(value) {
-        const T = @TypeOf(value);
-        if (T == Color or T == f32 or T == i32) {
-            const was: Leaf = if (T == Color) .{ .color = value } else if (T == f32) .{ .number = value } else .{ .integer = value };
-            const l = filler.leaf;
-            filler.leaf += 1;
-            const compiled = filler.compiled orelse return value;
-            const leaf = compiled.leafAt(l, was, filler.values, &filler.cursor);
-            return if (T == Color) leaf.color else if (T == f32) leaf.number else leaf.integer;
+        /// `copy` of a value that is no list of images. Out of line, so that
+        /// a gradient, whose every frame fills its images, pays for no other
+        /// kind.
+        noinline fn copyPlain(filler: *@This(), value: *const Style.Value) Allocator.Error!Style.Value {
+            switch (value.*) {
+                inline else => |payload, tag| {
+                    if (comptime tag == .images or !isFillable(tag)) unreachable;
+                    return @unionInit(Style.Value, @tagName(tag), try filler.copy(payload));
+                },
+            }
         }
-        switch (@typeInfo(T)) {
-            .void, .bool, .int, .@"enum", .float => return value,
-            .optional => return if (value) |inner| try filler.copy(inner) else null,
-            .array => {
-                var out: T = undefined;
-                for (value, &out) |element, *slot| slot.* = try filler.copy(element);
-                return out;
-            },
-            .pointer => |info| switch (info.size) {
-                .slice => {
-                    const out = try filler.arena.alloc(info.child, value.len);
-                    for (value, out) |element, *slot| slot.* = try filler.copy(element);
+
+        fn copy(filler: *@This(), value: anytype) Allocator.Error!@TypeOf(value) {
+            const T = @TypeOf(value);
+            if (T == Color or T == f32 or T == i32) {
+                const l = filler.leaf;
+                filler.leaf += 1;
+                const compiled = filler.compiled orelse return value;
+                // Most leaves have no move.
+                if (filler.cursor == compiled.moves.len or compiled.moves[filler.cursor].leaf != l) return value;
+                const was: Leaf = if (T == Color) .{ .color = value } else if (T == f32) .{ .number = value } else .{ .integer = value };
+                const leaf = compiled.leafAt(l, was, filler.values, &filler.cursor);
+                return if (T == Color) leaf.color else if (T == f32) leaf.number else leaf.integer;
+            }
+            switch (@typeInfo(T)) {
+                .void, .bool, .int, .@"enum", .float => return value,
+                .optional => return if (value) |inner| try filler.copy(inner) else null,
+                .array => {
+                    var out: T = undefined;
+                    for (value, &out) |element, *slot| slot.* = try filler.copy(element);
                     return out;
                 },
-                .one => {
-                    const out = try filler.arena.create(info.child);
-                    out.* = try filler.copy(value.*);
+                .pointer => |info| switch (info.size) {
+                    .slice => {
+                        const out = try filler.arena.alloc(info.child, value.len);
+                        for (value, out) |element, *slot| slot.* = try filler.copy(element);
+                        return out;
+                    },
+                    .one => {
+                        const out = try filler.arena.create(info.child);
+                        out.* = try filler.copy(value.*);
+                        return out;
+                    },
+                    else => @compileError("no copy of " ++ @typeName(T)),
+                },
+                .@"struct" => |info| {
+                    if (info.backing_integer != null) return value;
+                    var out: T = value;
+                    inline for (info.field_names) |name| @field(out, name) = try filler.copy(@field(value, name));
                     return out;
+                },
+                .@"union" => switch (value) {
+                    inline else => |payload, tag| return @unionInit(T, @tagName(tag), try filler.copy(payload)),
                 },
                 else => @compileError("no copy of " ++ @typeName(T)),
-            },
-            .@"struct" => |info| {
-                if (info.backing_integer != null) return value;
-                var out: T = value;
-                inline for (info.field_names) |name| @field(out, name) = try filler.copy(@field(value, name));
-                return out;
-            },
-            .@"union" => switch (value) {
-                inline else => |payload, tag| return @unionInit(T, @tagName(tag), try filler.copy(payload)),
-            },
-            else => @compileError("no copy of " ++ @typeName(T)),
+            }
         }
-    }
-};
+    };
+}

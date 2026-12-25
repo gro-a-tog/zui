@@ -84,6 +84,14 @@ pub fn isGenerated(nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) boo
     return Tape.generatedOf(nodes, node) != null;
 }
 
+/// The element that `element` is generated for, where `::before`,
+/// `::after` or `::marker` generates it, or else `element`
+/// (css-pseudo-4 §generated-content).
+pub fn originating(core: *const Core, element: Element) Element {
+    const nodes = core.views.items(.tape)[element.view].nodes.slice();
+    return if (isGenerated(nodes, element.node)) .{ .view = element.view, .node = nodes.items(.parent)[element.node] } else element;
+}
+
 /// Whether the window's sheet makes boxes for `::before` or `::after`, so
 /// that its tapes may hold one. A window whose sheet makes none pays only
 /// this test.
@@ -162,8 +170,9 @@ pub const Siblings = struct {
     before: u32,
     start: u32 = 0,
 
-    /// Counts the siblings of `element`, itself among them.
-    pub fn init(core: *const Core, element: Element) Siblings {
+    /// Counts the siblings of `element`, itself among them. Inline, as the
+    /// matching of `:nth-child()` counts them for each parent.
+    pub inline fn init(core: *const Core, element: Element) Siblings {
         const nodes = core.views.items(.tape)[element.view].nodes.slice();
         const parents = nodes.items(.parent);
         const ends = nodes.items(.end);

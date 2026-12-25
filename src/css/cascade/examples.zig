@@ -209,14 +209,14 @@ test "initial is CSS's initial value and revert is zui's default" {
     defer window.deinit();
     const initial = computed(&window, .named("initial"));
     try testing.expectEqual(style.Direction.row, initial.direction);
-    try testing.expectEqual(style.AlignCross.stretch, initial.align_cross);
+    try testing.expectEqual(style.AlignCross.fill, initial.align_cross);
     const reverted = computed(&window, .named("revert"));
     try testing.expectEqual(style.Direction.column, reverted.direction);
     // Reverting the author origin reverts the element's own fields too.
     try testing.expectEqual(Edges.all(0), reverted.padding);
     const unset = computed(&window, .named("unset"));
     try testing.expectEqual(style.Direction.row, unset.direction);
-    try testing.expectEqual(style.AlignCross.stretch, unset.align_cross);
+    try testing.expectEqual(style.AlignCross.fill, unset.align_cross);
 }
 
 test "inherit takes the parent's computed value" {
@@ -461,12 +461,14 @@ test "a shorthand sets each of its longhands, and gives those it does not name t
     try testing.expectEqual(Color.rgb(0x0000ff), reset.border_color);
 }
 
-test "all resets every property but custom ones, and blocks inheritance (css-cascade-5 example 11)" {
+test "all resets every property but direction, unicode-bidi and custom ones, and blocks inheritance (css-cascade-5 example 11)" {
     const root: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
         .{ .box = .{ .id = .named("widget"), .classes = classes(&.{ "row", "widget" }), .padding = .all(4) }, .text = "widget" },
         .{ .box = .{ .id = .named("kept"), .classes = classes(&.{"row"}) }, .text = "kept" },
+        .{ .box = .{ .id = .named("turned"), .classes = classes(&.{"turned"}) } },
     } };
     var window = try open(&root,
+        \\.turned { direction: rtl; unicode-bidi: isolate; padding: 3px; all: initial }
         \\.page { color: #ff0000; font-size: 20px; --tone: #00ff00 }
         \\.row { flex-direction: row-reverse; padding: 3px; background-color: #123456; gap: 2px }
         \\.widget { all: initial; border-color: var(--tone); border-width: 1px }
@@ -485,6 +487,10 @@ test "all resets every property but custom ones, and blocks inheritance (css-cas
     try testing.expectEqual(Color.rgb(0x000000), textColor(&window, .named("widget")));
     try testing.expectEqual(16, inherited(&window, .named("widget")).size);
     try testing.expectEqual(Color.rgb(0xff0000), textColor(&window, .named("kept")));
+    const turned = computed(&window, .named("turned"));
+    try testing.expectEqual(Edges.all(0), turned.padding);
+    try testing.expectEqual(.right_to_left, turned.text_direction.?);
+    try testing.expectEqual(.isolate, turned.unicode_bidi);
 }
 
 test "an important declaration in the author origin wins over every normal one, whatever the selector (css-cascade-5 example 19)" {
@@ -611,6 +617,16 @@ test "an inherited property takes the parent's computed value, not its specified
     try testing.expectEqual(20, inherited(&window, .named("inner")).line_height);
 }
 
+test "a line height of no length leaves a line no height, as the number 0 does (CSS 2.2 §10.8.1)" {
+    for ([_][]const u8{ ".p { line-height: 0px }", ".p { line-height: 0 }", ".p { font-size: 0; font: 20px/0% Ahem }" }) |sheet| {
+        const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("p"), .classes = classes(&.{"p"}) }, .text = "a" }} };
+        var window = try open(&root, sheet);
+        defer window.deinit();
+        errdefer std.debug.print("{s}\n", .{sheet});
+        try testing.expectEqual(0, rect(&window, .named("p")).h);
+    }
+}
+
 test "the root inherits the initial values (css-cascade-4 §inheriting)" {
     const root: Element = .{ .box = .{ .id = .named("root"), .classes = classes(&.{"root"}) }, .text = "a" };
     var window = try open(&root, ".root { font-size: inherit; color: unset; padding: inherit }");
@@ -647,6 +663,19 @@ test "the specificity of :is(), :where(), :nth-child(of) and :not() orders rules
     try testing.expectEqual(style.Length{ .fixed = 1 }, computed(&window, .named("li")).margin_top);
     // (1,0,1) over (0,4,0).
     try testing.expectEqual(style.Length{ .fixed = 1 }, computed(&window, .named("p")).margin_left);
+}
+
+test "& counts the selectors of its rule that name no pseudo-element (CSS Nesting §nest-selector)" {
+    const root: Element = .{ .box = .{ .tag = .named("main") }, .children = &.{
+        .{ .box = .{ .id = .named("div"), .tag = .named("div") } },
+    } };
+    // `:is()` drops `::before`, so `& *` is as specific as `* *`.
+    var window = try open(&root,
+        \\div { padding: 1px }
+        \\*, ::before { & * { padding: 2px } }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Edges.all(1), computed(&window, .named("div")).padding);
 }
 
 test "the selectors of Selectors 4 §specificity-rules rank in the order of their specificities" {

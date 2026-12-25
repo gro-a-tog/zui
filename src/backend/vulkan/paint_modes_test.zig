@@ -213,6 +213,16 @@ const blend_sheet =
     \\.bare { background-image: linear-gradient(to right, #ff0000, #00ff00), linear-gradient(to bottom, #ffffff, #0000ff); background-blend-mode: multiply, normal }
 ;
 
+const mixed_sheet =
+    \\.hue, .saturation, .color, .luminosity { width: 180px; height: 64px; background-image: linear-gradient(to right, #ff0000, #ffff00, #00ff80), linear-gradient(to right, #1020ff, #30ffd0, #20c010) }
+    \\.hue { background-blend-mode: hue } .saturation { background-blend-mode: saturation }
+    \\.color { background-blend-mode: color } .luminosity { background-blend-mode: luminosity }
+;
+
+test "layers whose blend mixes the channels draw the same pixels as the software renderer draws them" {
+    try compareWindow(Row(&.{ "hue", "saturation", "color", "luminosity" }), mixed_sheet, "mixed", .{ .w = 420, .h = 240 });
+}
+
 test "background layers that blend draw the same pixels as the software renderer draws them" {
     try compareWindow(Row(&.{ "multiply", "screen", "difference", "two", "rounded", "bare" }), blend_sheet, "blend", .{ .w = 420, .h = 240 });
 }

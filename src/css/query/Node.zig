@@ -17,6 +17,10 @@ data: Data = .none,
 
 pub const none = std.math.maxInt(u32);
 
+/// The initial value of `font-size`, which `em` in a query is of
+/// (mediaqueries-5 §units).
+pub const initial_font_size = 16;
+
 pub const Tag = enum(u8) {
     /// Media queries or container conditions split by commas, true when one
     /// of them is. A media query list with no query is true

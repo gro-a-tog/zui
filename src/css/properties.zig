@@ -34,15 +34,16 @@ pub const Name = enum(u16) {
 /// null when CSS defines no such property.
 pub fn lookup(raw: []const u8) ?Name {
     if (raw.len >= 2 and raw[0] == '-' and raw[1] == '-') return .custom;
+    if (raw.len >= 2 and (raw[0] == '\\' or raw[1] == '\\') and isDashed(raw)) return .custom;
     if (raw.len >= 2 and raw[0] == '-') {
         // css-overflow-4 §webkit-line-clamp keeps the two for the pages that
         // clamp with them.
         inline for (.{ "-webkit-line-clamp", "-webkit-box-orient" }) |name| {
             if (tokenizer.eqlKeyword(raw, name)) return @fromBackingInt(@as(u16, comptime indexOf(name)));
         }
-        // css-ui-4 §6.2 keeps `-webkit-user-select` as an alias of
-        // `user-select`.
-        if (tokenizer.eqlKeyword(raw, "-webkit-user-select")) return @fromBackingInt(@as(u16, comptime indexOf("user-select")));
+        if (std.ascii.startsWithIgnoreCase(raw, webkit_prefix)) if (lookup(raw[webkit_prefix.len..])) |name| {
+            if (std.mem.findScalar(Name, &webkit_aliases, name) != null) return name;
+        };
         return .vendor;
     }
     var buffer: [64]u8 = undefined;
@@ -61,6 +62,12 @@ pub fn lookup(raw: []const u8) ?Name {
     return @fromBackingInt(@intCast(index));
 }
 
+/// Whether `raw` starts with two dashes once its escapes are decoded.
+fn isDashed(raw: []const u8) bool {
+    var it: tokenizer.CodePoints = .{ .raw = raw };
+    return it.next() == '-' and it.next() == '-';
+}
+
 /// The place of `name` in `names`, which holds it.
 fn indexOf(comptime name: []const u8) usize {
     @setEvalBranchQuota(100_000);
@@ -76,6 +83,33 @@ const aliases = [_]struct { []const u8, []const u8 }{
     .{ "grid-row-gap", "row-gap" },
     // css-text-3 §5.5 keeps `word-wrap` as an alias of `overflow-wrap`.
     .{ "word-wrap", "overflow-wrap" },
+};
+
+const webkit_prefix = "-webkit-";
+
+/// The properties that a name of WebKit's prefix is an alias of: the legacy
+/// name aliases of the Compatibility Standard §css-simple-aliases, and
+/// `-webkit-user-select`, which css-ui-4 §6.2 keeps.
+const webkit_aliases = list: {
+    const all = [_][]const u8{
+        "align-content",             "align-items",                "align-self",             "animation",
+        "animation-delay",           "animation-direction",        "animation-duration",     "animation-fill-mode",
+        "animation-iteration-count", "animation-name",             "animation-play-state",   "animation-timing-function",
+        "backface-visibility",       "background-clip",            "background-origin",      "background-size",
+        "border-bottom-left-radius", "border-radius",              "border-top-left-radius", "border-bottom-right-radius",
+        "border-top-right-radius",   "box-shadow",                 "box-sizing",             "filter",
+        "flex",                      "flex-basis",                 "flex-direction",         "flex-flow",
+        "flex-grow",                 "flex-shrink",                "flex-wrap",              "justify-content",
+        "mask",                      "mask-clip",                  "mask-image",             "mask-origin",
+        "mask-position",             "mask-repeat",                "mask-size",              "order",
+        "perspective",               "perspective-origin",         "transform",              "transform-origin",
+        "transform-style",           "transition",                 "transition-delay",       "transition-duration",
+        "transition-property",       "transition-timing-function", "user-select",
+    };
+    @setEvalBranchQuota(1000 * all.len);
+    var result: [all.len]Name = undefined;
+    for (&result, all) |*to, name| to.* = @fromBackingInt(@as(u16, indexOf(name)));
+    break :list result;
 };
 
 fn orderName(key: []const u8, name: []const u8) std.math.Order {
@@ -218,13 +252,54 @@ pub const mapped = [_]Mapping{
     .{ .property = "border-top-width", .target = .box, .fields = &.{"border"} },
     .{ .property = "border-width", .target = .box, .fields = &.{"border"} },
     .{ .property = "bottom", .target = .box, .fields = &.{"inset"} },
+    .{ .property = "box-decoration-break", .target = .box, .fields = &.{} },
     .{ .property = "box-shadow", .target = .box, .fields = &.{ "shadow", "more_shadows" }, .in_look = true },
     .{ .property = "box-sizing", .target = .box, .fields = &.{"box_sizing"} },
+    .{ .property = "break-after", .target = .box, .fields = &.{} },
+    .{ .property = "break-before", .target = .box, .fields = &.{} },
+    .{ .property = "break-inside", .target = .box, .fields = &.{} },
     .{ .property = "caption-side", .target = .box, .fields = &.{"caption_side"} },
     .{ .property = "clear", .target = .box, .fields = &.{"clear"} },
+    .{ .property = "clip", .target = .box, .fields = &.{} },
     .{ .property = "clip-path", .target = .box, .fields = &.{"clip_path"} },
     .{ .property = "color", .target = .inherited, .fields = &.{"color"}, .in_look = true },
+    .{ .property = "column-count", .target = .box, .fields = &.{} },
+    .{ .property = "column-fill", .target = .box, .fields = &.{} },
     .{ .property = "column-gap", .target = .box, .fields = &.{ "gap", "line_gap", "gap_percent", "line_gap_percent", "grid" } },
+    .{ .property = "corner-block-end-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-block-start-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-bottom-left-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-bottom-right-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-bottom-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-end-end-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-end-start-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-inline-end-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-inline-start-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-left-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-right-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "border-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-start-end-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-start-start-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-top-left-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-top-right-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "corner-top-shape", .target = .box, .fields = &.{"images"} },
+    .{ .property = "column-height", .target = .box, .fields = &.{} },
+    .{ .property = "column-rule", .target = .box, .fields = &.{} },
+    .{ .property = "column-rule-color", .target = .box, .fields = &.{} },
+    .{ .property = "column-rule-style", .target = .box, .fields = &.{} },
+    .{ .property = "column-rule-width", .target = .box, .fields = &.{} },
+    .{ .property = "column-span", .target = .box, .fields = &.{} },
+    .{ .property = "column-width", .target = .box, .fields = &.{} },
+    .{ .property = "column-wrap", .target = .box, .fields = &.{} },
+    .{ .property = "columns", .target = .box, .fields = &.{} },
+    // No field of the box holds these: `contain`, which alone has them
+    // read, is the cascade's.
+    .{ .property = "contain-intrinsic-block-size", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-height", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-inline-size", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-size", .target = .box, .fields = &.{} },
+    .{ .property = "contain-intrinsic-width", .target = .box, .fields = &.{} },
     .{ .property = "cursor", .target = .box, .fields = &.{"cursor"} },
     .{ .property = "direction", .target = .line, .fields = &.{"direction"} },
     .{ .property = "display", .target = .box, .fields = &.{ "display", "grid", "subgrid" } },
@@ -285,6 +360,7 @@ pub const mapped = [_]Mapping{
     // How text wraps is no field of the box: the cascade keeps it with the
     // spacing, which the texts take whole.
     .{ .property = "hyphens", .target = .box, .fields = &.{} },
+    .{ .property = "image-orientation", .target = .box, .fields = &.{} },
     .{ .property = "image-rendering", .target = .box, .fields = &.{} },
     .{ .property = "inline-size", .target = .box, .fields = &.{"width"} },
     .{ .property = "inset", .target = .box, .fields = &.{"inset"} },
@@ -294,6 +370,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "inset-inline", .target = .box, .fields = &.{"inset"} },
     .{ .property = "inset-inline-end", .target = .box, .fields = &.{"inset"} },
     .{ .property = "inset-inline-start", .target = .box, .fields = &.{"inset"} },
+    .{ .property = "isolation", .target = .box, .fields = &.{"blend"} },
     .{ .property = "justify-content", .target = .box, .fields = &.{ "align_main", "grid" } },
     .{ .property = "justify-items", .target = .box, .fields = &.{"grid"} },
     .{ .property = "justify-self", .target = .box, .fields = &.{"justify_self"} },
@@ -353,6 +430,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "offset-rotate", .target = .box, .fields = &.{} },
     .{ .property = "opacity", .target = .box, .fields = &.{"opacity"} },
     .{ .property = "order", .target = .box, .fields = &.{"order"} },
+    .{ .property = "orphans", .target = .box, .fields = &.{} },
     .{ .property = "outline", .target = .box, .fields = &.{"outline"} },
     .{ .property = "outline-color", .target = .box, .fields = &.{"outline"} },
     .{ .property = "outline-offset", .target = .box, .fields = &.{"outline"} },
@@ -392,6 +470,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "padding-left", .target = .box, .fields = &.{"padding"} },
     .{ .property = "padding-right", .target = .box, .fields = &.{"padding"} },
     .{ .property = "padding-top", .target = .box, .fields = &.{"padding"} },
+    .{ .property = "page-break-after", .target = .box, .fields = &.{} },
+    .{ .property = "page-break-before", .target = .box, .fields = &.{} },
+    .{ .property = "page-break-inside", .target = .box, .fields = &.{} },
     .{ .property = "perspective", .target = .box, .fields = &.{"perspective"} },
     .{ .property = "perspective-origin", .target = .box, .fields = &.{"perspective_origin"} },
     .{ .property = "place-content", .target = .box, .fields = &.{ "align_content", "align_main", "grid" } },
@@ -486,11 +567,15 @@ pub const mapped = [_]Mapping{
     .{ .property = "visibility", .target = .box, .fields = &.{} },
     .{ .property = "white-space", .target = .box, .fields = &.{} },
     .{ .property = "white-space-collapse", .target = .box, .fields = &.{} },
+    .{ .property = "will-change", .target = .box, .fields = &.{} },
     .{ .property = "white-space-trim", .target = .box, .fields = &.{} },
+    .{ .property = "widows", .target = .box, .fields = &.{} },
     .{ .property = "width", .target = .box, .fields = &.{"width"} },
     .{ .property = "word-break", .target = .box, .fields = &.{} },
     .{ .property = "word-spacing", .target = .box, .fields = &.{} },
     .{ .property = "z-index", .target = .box, .fields = &.{"z_index"} },
+    // The cascade multiplies the lengths of the element by it.
+    .{ .property = "zoom", .target = .box, .fields = &.{} },
 };
 
 /// The properties that name an element for a view transition
@@ -634,12 +719,21 @@ fn isWide(raw: []const u8) bool {
 
 /// The mapping of a property, or null when zui does not map it yet.
 pub fn mapping(name: Name) ?*const Mapping {
-    const property = name.text() orelse return null;
-    for (&mapped) |*entry| {
-        if (std.mem.eql(u8, entry.property, property)) return entry;
-    }
-    return null;
+    const place = switch (name) {
+        .custom, .vendor, .descriptor => return null,
+        _ => places[@backingInt(name)],
+    };
+    return if (place == mapped.len) null else &mapped[place];
 }
+
+/// The place in `mapped` of each property of `names`, or the length of
+/// `mapped` for one that zui does not map yet.
+const places: [names.len]u16 = places: {
+    @setEvalBranchQuota(1_000_000);
+    var result: [names.len]u16 = @splat(mapped.len);
+    for (mapped, 0..) |entry, i| result[indexOf(entry.property)] = i;
+    break :places result;
+};
 
 /// The properties CSS defines that zui does not map yet, sorted. A legacy
 /// name is in neither list, since `lookup` gives the property it is an
@@ -672,7 +766,12 @@ test lookup {
     try std.testing.expectEqualStrings("grid-template-areas", lookup("GRID-template-areas").?.text().?);
     try std.testing.expectEqualStrings("color", lookup("c\\6flor").?.text().?);
     try std.testing.expectEqual(Name.custom, lookup("--accent"));
+    try std.testing.expectEqual(Name.custom, lookup("-\\2d accent"));
+    try std.testing.expectEqual(Name.custom, lookup("\\2d\\-accent"));
+    try std.testing.expectEqual(Name.vendor, lookup("-\\61 ccent"));
     try std.testing.expectEqual(Name.vendor, lookup("-webkit-appearance"));
+    try std.testing.expectEqualStrings("flex-basis", lookup("-WebKit-flex-basis").?.text().?);
+    try std.testing.expectEqual(Name.vendor, lookup("-webkit-color"));
     try std.testing.expectEqual(null, lookup("colour"));
     try std.testing.expectEqualStrings("gap", lookup("grid-gap").?.text().?);
     try std.testing.expectEqualStrings("row-gap", lookup("Grid-Row-Gap").?.text().?);
@@ -680,13 +779,13 @@ test lookup {
 }
 
 test "every mapped property is a CSS property, and the lists split them" {
-    for (mapped) |entry| try std.testing.expect(lookup(entry.property) != null);
+    for (&mapped) |*entry| try std.testing.expectEqual(entry, mapping(lookup(entry.property).?).?);
     try std.testing.expectEqual(names.len, mapped.len + unmapped.len + aliases.len);
     for (aliases) |alias| {
         try std.testing.expect(std.sort.binarySearch([]const u8, &names, alias[0], orderName) != null);
         try std.testing.expect(mapping(lookup(alias[1]).?) != null);
     }
-    try std.testing.expect(mapping(lookup("column-count").?) == null);
+    try std.testing.expect(mapping(lookup("initial-letter").?) == null);
     try std.testing.expectEqualStrings("table_layout", mapping(lookup("table-layout").?).?.fields[0]);
     try std.testing.expectEqualStrings("float", mapping(lookup("float").?).?.fields[0]);
     try std.testing.expectEqualStrings("display", mapping(lookup("display").?).?.fields[0]);
