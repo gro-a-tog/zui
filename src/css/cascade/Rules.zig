@@ -1423,11 +1423,23 @@ pub fn takesFromParent(rules: *const Rules, application: Application) bool {
 }
 
 /// Whether the application of a border's color of rank `rank` and value
-/// `value` says `currentcolor`, or its initial value, which is. A rule that
-/// sets `color` too holds the color itself, so its declaration tells.
+/// `value` says `currentcolor`, or its initial value, which is.
 pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
+    // A shorthand that names no color gives the initial one.
+    return rules.isInitial(value) or (rules.namesCurrent(rank, value) orelse true);
+}
+
+/// Whether the application of a background's color of rank `rank` and value
+/// `value` says `currentcolor`.
+pub fn isCurrentBackground(rules: *const Rules, rank: Rank, value: u32) bool {
+    return !rules.isInitial(value) and (rules.namesCurrent(rank, value) orelse false);
+}
+
+/// Whether the color that the application of rank `rank` and value `value`
+/// names is `currentcolor`, or null where it names none. A rule that sets
+/// `color` too holds the color itself, so its declaration tells.
+fn namesCurrent(rules: *const Rules, rank: Rank, value: u32) ?bool {
     if (value & contextual_value != 0) return rules.contextual[value & ~contextual_value].needs.eql(.initOne(.color));
-    if (rules.isInitial(value)) return true;
     const sheet = &rules.sheet;
     if (rank.band == .agent or rank.order >= sheet.declarations.len) return false;
     const range = sheet.declarations[rank.order].value;
@@ -1437,8 +1449,7 @@ pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
         if (css_color.parse(&reader, .{})) |color| return color == .current;
         reader.index = start + 1;
     }
-    // A shorthand that names no color gives the initial one.
-    return true;
+    return null;
 }
 
 /// Whether a rule of `rules` gives a border's side a style that may draw
@@ -1483,7 +1494,7 @@ fn statesColor(rules: *const Rules) bool {
 /// Whether a rule of `rules` may draw an element in its `color`: one that
 /// names `currentcolor` in another property or in a custom one, or that
 /// gives a shadow, an outline, a column rule or a border no color.
-fn drawsInColor(rules: *const Rules) bool {
+pub fn drawsInColor(rules: *const Rules) bool {
     const sheet = &rules.sheet;
     for (rules.contextual) |contextual| {
         if (contextual.property != .color and contextual.needs.contains(.color)) return true;

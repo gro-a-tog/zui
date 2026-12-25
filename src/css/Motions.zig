@@ -66,6 +66,9 @@ custom_runs: []const Sheet.Range = &.{},
 /// Whether the sheet has keyframes and an important declaration of a
 /// property they may move, which holds against them.
 has_fixed: bool = false,
+/// Whether a transition moves `color` and not every property, in a sheet
+/// where an element may draw in its color, as `inkedBy` finds.
+moves_ink: bool = false,
 /// For each of `keyframes`, its rule, where a value of it needs the element
 /// that runs it (`Rules.needsOfKeyframe`) or its zoom, or `none`. Empty where the sheet
 /// has no such value.
@@ -154,6 +157,9 @@ pub const Key = struct {
     /// The properties that an important declaration holds against the
     /// element's animations.
     fixed: style.Animatable.Set = .empty,
+    /// The properties that the element draws in its `color`, and that a
+    /// transition of the color moves.
+    inked: style.Animatable.Set = .empty,
     has_more: bool = false,
 
     /// Hashes and compares the winners, and the rest of a key that has more,
@@ -161,7 +167,8 @@ pub const Key = struct {
     pub const Context = struct {
         pub fn hash(_: Context, key: Key) u64 {
             const winners = std.hash.Wyhash.hash(0, std.mem.asBytes(&key.winners));
-            return if (key.has_more) std.hash.Wyhash.hash(winners ^ key.fixed.bits.mask, std.mem.asBytes(&key.starting)) else winners;
+            if (!key.has_more) return winners;
+            return std.hash.Wyhash.hash(winners ^ key.fixed.bits.mask ^ @bitReverse(@as(u64, key.inked.bits.mask)), std.mem.asBytes(&key.starting));
         }
 
         /// Compares the winners as one vector of their known length, with no
@@ -169,7 +176,7 @@ pub const Key = struct {
         pub fn eql(_: Context, a: Key, b: Key) bool {
             const Lanes = @Vector(longhand_count, u32);
             if (a.has_more != b.has_more or @reduce(.Or, @as(Lanes, a.winners) != @as(Lanes, b.winners))) return false;
-            return !a.has_more or (std.mem.eql(u32, &a.starting, &b.starting) and a.fixed.eql(b.fixed));
+            return !a.has_more or (std.mem.eql(u32, &a.starting, &b.starting) and a.fixed.eql(b.fixed) and a.inked.eql(b.inked));
         }
     };
 };
@@ -309,11 +316,12 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
     errdefer gpa.free(gated);
     const waiting_rules = try builder.waiting_rules.toOwnedSlice(gpa);
     errdefer gpa.free(waiting_rules);
+    const items = try builder.items.toOwnedSlice(gpa);
     return .{
         .keyframes = keyframes,
         .frames = frames,
         .reads = reads,
-        .items = try builder.items.toOwnedSlice(gpa),
+        .items = items,
         .runs = builder.runs,
         .startings = startings,
         .starting_runs = builder.starting_runs,
@@ -325,6 +333,7 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Motions {
         .custom_runs = custom_runs,
         .waiting_rules = waiting_rules,
         .gated = gated,
+        .moves_ink = movesColorAlone(reads, items) and rules.drawsInColor(),
         .has_fixed = keyframes.len != 0 and for (rules.applications) |application| {
             if (application.is_important and animatableOf(application.property) != null) break true;
         } else false,
@@ -393,6 +402,13 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     if (motions.has_fixed and winners[@backingInt(Longhand.animation_name)] != none) {
         key.fixed = fixedBy(rules, entries);
         if (key.fixed.count() != 0) {
+            if (!key.has_more) key.starting = @splat(none);
+            key.has_more = true;
+        }
+    }
+    if (motions.moves_ink and winners[@backingInt(Longhand.transition_property)] != none) {
+        key.inked = inkedBy(rules, entries, subject);
+        if (key.inked.count() != 0) {
             if (!key.has_more) key.starting = @splat(none);
             key.has_more = true;
         }
@@ -489,6 +505,20 @@ fn appliedKeyframes(motions: *const Motions, index: u32) ?u32 {
     return found;
 }
 
+/// Whether an item of a `transition-property` among `reads`, whose lists
+/// are in `items`, moves `color` and not every property.
+fn movesColorAlone(reads: []const Read, items: []const Item) bool {
+    for (reads) |read| {
+        if (!read.sets.contains(.transition_property)) continue;
+        const range = read.lists.get(.transition_property);
+        for (items[range.start..range.end]) |item| switch (item) {
+            .properties => |set| if (set.contains(.color) and !set.eql(.full)) return true,
+            else => {},
+        };
+    }
+    return false;
+}
+
 /// The properties whose every part an important declaration of `entries`
 /// sets, which wins over an animation (css-cascade-5 §cascade-sort).
 noinline fn fixedBy(rules: *const Rules, entries: []const u32) style.Animatable.Set {
@@ -503,6 +533,36 @@ noinline fn fixedBy(rules: *const Rules, entries: []const u32) style.Animatable.
         (if (important.contains(property)) &fixed else &moving).insert(animatable);
     }
     return fixed.differenceWith(moving);
+}
+
+/// The properties that `entries` give `currentcolor`. It computes to itself,
+/// so a change of `color` moves them with it and no transition of theirs
+/// does (css-color-4 §resolving-other-colors).
+noinline fn inkedBy(rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) style.Animatable.Set {
+    const Winner = struct { rank: Rules.Rank, value: u32 };
+    const colored = [_]Style.Property{ .background, .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color };
+    var winners: [colored.len]?Winner = @splat(null);
+    var has_border = false;
+    for (entries) |entry| {
+        const ranks = rules.ranksAt(entry, subject);
+        for (rules.applicationsOf(entry)) |application| {
+            if (application.property == .border_widths or application.property.whole() == .border_widths) has_border = true;
+            const at = std.mem.findScalar(Style.Property, &colored, application.property) orelse continue;
+            const rank = ranks.of(application);
+            if (winners[at]) |winner| if (rank.isBelow(winner.rank)) continue;
+            winners[at] = .{ .rank = rank, .value = application.value };
+        }
+    }
+    var inked: style.Animatable.Set = .empty;
+    if (winners[0]) |winner| if (rules.isCurrentBackground(winner.rank, winner.value)) inked.insert(.background);
+    if (has_border) {
+        const is_current = for (winners[1..]) |found| {
+            const winner = found orelse continue;
+            if (!rules.isCurrent(winner.rank, winner.value)) break false;
+        } else true;
+        if (is_current) inked.insert(.border_color);
+    }
+    return inked;
 }
 
 /// Finds, for each property, the declaration inside `@starting-style`
@@ -633,6 +693,12 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             .delay = delays[i % delays.len].time,
             .allows_discrete = behaviors[i % behaviors.len].allows_discrete,
             .next = if (i + 1 < list.len) &list[i + 1] else null,
+        };
+        const moves_color = key.inked.count() != 0 and for (list) |item| {
+            if (item.properties.contains(.color)) break true;
+        } else false;
+        if (moves_color) for (list) |*item| {
+            item.properties = if (item.properties.contains(.color)) item.properties.unionWith(key.inked) else item.properties.differenceWith(key.inked);
         };
         if (list.len != 0) built.transition = &list[0];
         const moves_transform = for (list) |item| {

@@ -244,9 +244,9 @@ const Hovered = struct {
     }
 };
 
-/// A label with a text and an empty box inside.
+/// A label with a text, and an empty box inside where `has_mark`.
 const Labeled = struct {
-    pub const Props = struct { renders: *u32 };
+    pub const Props = struct { renders: *u32, has_mark: bool = true };
 
     pub fn render(_: *Labeled, ui: *Ui, props: Props) !void {
         props.renders.* += 1;
@@ -255,6 +255,7 @@ const Labeled = struct {
         const label = ui.open(.{ .id = .named("label"), .classes = &.{.named("label")} });
         defer ui.close(label);
         ui.write("ok", .{});
+        if (!props.has_mark) return;
         const mark = ui.open(.{ .id = .named("mark"), .classes = &.{.named("mark")} });
         ui.close(mark);
     }
@@ -362,6 +363,53 @@ test "a transition of the color that a hover sets moves the texts of an element 
     try harness.advance(.fromMilliseconds(250));
     try expectGlyphs(driver, .rgb(0xff0000));
     try testing.expectEqual(1, renders);
+}
+
+/// The quad of the label of `Labeled`.
+fn labelQuad(driver: *const Harness.Driver) !@import("../../scene.zig").Record {
+    const found = try driver.find(.{ .id = .named("label") });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.rect, found.rect)) return record;
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "a transition of the color moves the background and the border that an element draws in it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const red: Color = .rgb(0xff0000);
+    const half: Color = .rgb(0x800080);
+    const white: Color = .rgb(0xffffff);
+    const cases = [_]struct { rules: []const u8, background: Color, border: Color }{
+        .{ .rules = "background-color: #ffffff; border: 2px solid; transition: color 1s linear", .background = white, .border = half },
+        .{ .rules = "background-color: currentcolor; border: 2px solid #ff0000; transition: color 1s linear", .background = half, .border = red },
+        // `currentcolor` does not change, so its own transition moves nothing.
+        .{ .rules = "background-color: #ffffff; border-width: 2px; border-style: solid; transition: border-color 4s linear, color 1s linear", .background = white, .border = half },
+    };
+    // An element with a box inside follows the state, and one with a text
+    // alone draws a look.
+    for ([_]bool{ true, false }) |has_mark| for (cases) |case| {
+        errdefer std.debug.print("{s} {}\n", .{ case.rules, has_mark });
+        var renders: u32 = 0;
+        var buffer: [256]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, ".label {{ width: 100px; height: 40px; font-size: 10px; color: #ff0000; {s} }} .label:hover {{ color: #0000ff }}", .{case.rules});
+        const driver = try harness.openWindow(Labeled, .{ .renders = &renders, .has_mark = has_mark }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = sheet });
+        try driver.hover(.{ .id = .named("label") });
+        try harness.advance(.zero);
+        try testing.expectEqual(if (std.meta.eql(case.border, half)) red else case.border, (try labelQuad(driver)).border_color);
+        try harness.advance(.fromMilliseconds(500));
+        try expectGlyphs(driver, half);
+        try testing.expectEqual(case.background, (try labelQuad(driver)).color);
+        try testing.expectEqual(case.border, (try labelQuad(driver)).border_color);
+        try driver.leave();
+        try harness.advance(.fromMilliseconds(500));
+        try expectGlyphs(driver, red);
+        try testing.expectEqual(if (std.meta.eql(case.background, half)) red else case.background, (try labelQuad(driver)).color);
+        try testing.expectEqual(red, (try labelQuad(driver)).border_color);
+        try testing.expectEqual(1, renders);
+    };
 }
 
 test "a look colors the boxes inside an element only in a sheet whose boxes draw in no color of theirs" {
