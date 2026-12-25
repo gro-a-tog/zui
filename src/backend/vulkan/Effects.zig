@@ -646,11 +646,11 @@ pub fn forget(effects: *Effects, rect: scene.PixelRect) void {
 }
 
 /// Homes packed in shelves, left to right and then down, in the first two
-/// layers, as wide as the target.
+/// layers, as wide as the largest texture.
 const Shelves = struct {
+    /// The size of the target, or more on a side where a texture reaches
+    /// past it.
     size: [2]u32,
-    /// How far the homes reach past `size` for textures that do, or 0.
-    widened: [2]u32 = @splat(0),
     x: u32 = 0,
     y: u32 = 0,
     row: u32 = 0,
@@ -658,38 +658,38 @@ const Shelves = struct {
     /// picture is drawn before the next one's filters.
     shared: scene.PixelRect = .{},
 
-    /// How many times as tall as the target the shelves are for the texture
+    /// How many times as tall as `size` the shelves are for the texture
     /// of a group with none around it, which has its own rectangle to go to.
     const texture_heights = 2;
     /// How many for everything else, which goes undrawn with no home.
     const most_heights = 3;
 
-    /// A home of `rect`'s size in shelves `heights` times as tall as the
-    /// target, and whether it fits. One that does not is `rect` itself,
-    /// which overlaps other homes.
+    /// A home of `rect`'s size in shelves `heights` times as tall as `size`,
+    /// and whether it fits. One that does not is `rect` itself, which
+    /// overlaps other homes.
     fn place(shelves: *Shelves, rect: scene.PixelRect, heights: u32) struct { scene.PixelRect, bool } {
-        const across = @max(shelves.size[0], shelves.widened[0]);
-        if (rect.w > across) return .{ rect, false };
-        if (shelves.x + rect.w > across) {
+        if (rect.w > shelves.size[0]) return .{ rect, false };
+        if (shelves.x + rect.w > shelves.size[0]) {
             shelves.y += shelves.row;
             shelves.x = 0;
             shelves.row = 0;
         }
-        if (shelves.y + rect.h > @max(heights * shelves.size[1], shelves.widened[1])) return .{ rect, false };
+        if (shelves.y + rect.h > heights * shelves.size[1]) return .{ rect, false };
         const home: scene.PixelRect = .{ .x = shelves.x, .y = shelves.y, .w = rect.w, .h = rect.h };
         shelves.x += rect.w;
         shelves.row = @max(shelves.row, rect.h);
         return .{ home, true };
     }
 
-    /// Makes room for a home of `extent`'s size, and one more for its drop
-    /// shadow, though they reach past the target's size, and returns whether
-    /// they fit with `largest` pixels along each side.
+    /// Makes the shelves as large as `extent` needs, which may reach past
+    /// the target, and returns whether layers of `largest` pixels along each
+    /// side hold them.
     fn widen(shelves: *Shelves, extent: filter_reach.Extent, largest: u32) bool {
-        const room: [2]u32 = .{ extent.w, shelves.y + shelves.row + 2 * extent.h };
-        const has: [2]u32 = .{ shelves.size[0], texture_heights * shelves.size[1] };
-        for (room, has) |side, had| if (side > @max(had, largest)) return false;
-        for (&shelves.widened, room) |*side, wanted| side.* = @max(side.*, wanted);
+        const w = @max(shelves.size[0], extent.w);
+        const h = @max(shelves.size[1], extent.h);
+        if (w > @max(shelves.size[0], largest)) return false;
+        if (h > shelves.size[1] and most_heights * h > largest) return false;
+        shelves.size = .{ w, h };
         return true;
     }
 
@@ -896,11 +896,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .records = if (parent == none) .first else recordsLayer(group, drawn.filters, out.draws.items[parent].records),
                     };
                     try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &draw, @intCast(item_index));
-                    if (is_backdrop_first) {
-                        // The backdrop's homes may have taken the room.
-                        if (!std.meta.eql(texture.held, texture.shown)) _ = shelves.widen(texture.held, largest);
-                        draw.home = shelves.place(held, Shelves.texture_heights)[0];
-                    }
+                    if (is_backdrop_first) draw.home = shelves.place(held, Shelves.texture_heights)[0];
                     try placeHeldBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &draw);
                     try out.draws.append(gpa, draw);
                     open[depth] = draw_index;

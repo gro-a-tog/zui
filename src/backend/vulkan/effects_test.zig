@@ -295,7 +295,8 @@ test "filters whose elements a clip or the window's edge cuts match the software
         defer window.deinit();
         try window.frame();
         var name_buffer: [32]u8 = undefined;
-        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "cut-scale-{d}", .{scale}), 7, &report.writer);
+        // The layers hold a home for all but one of the textures.
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "cut-scale-{d}", .{scale}), 6, &report.writer);
         failed = failed or difference.over != 0;
     }
     if (failed) {
@@ -306,14 +307,14 @@ test "filters whose elements a clip or the window's edge cuts match the software
 
 /// A box with a filter that is as wide as the window, from its top.
 const Filling = struct {
-    pub const Props = struct { filter: []const style.Filter, height: f32 };
+    pub const Props = struct { filter: []const style.Filter, height: f32, count: u32 = 1 };
 
     const corner: style.Inset = .{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } };
 
     pub fn render(_: *Filling, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
         defer ui.close(root);
-        ui.close(ui.open(.{ .position = .absolute, .inset = &corner, .height = .{ .fixed = props.height }, .background = blue, .filter = props.filter }));
+        for (0..props.count) |_| ui.close(ui.open(.{ .position = .absolute, .inset = &corner, .height = .{ .fixed = props.height }, .background = blue, .filter = props.filter }));
     }
 };
 
@@ -326,6 +327,8 @@ test "the layers are as large as what a filter reads, which ends at the window f
         .{ .{ .filter = &blur, .height = 200 }, .{ 120, 89 } },
         // The second blur reads what the first draws around the box.
         .{ .{ .filter = &(blur ++ frost), .height = 80 }, .{ 138, 98 } },
+        // Two textures get a home, and the rest draw over them in turn.
+        .{ .{ .filter = &blur, .height = 200, .count = 4 }, .{ 120, 178 } },
     }, 0..) |case, i| {
         errdefer std.log.err("case {d}", .{i});
         var window: zui.testing.Window = try .init(gpa, testing.io, Filling, case[0], .{ .size = size });
