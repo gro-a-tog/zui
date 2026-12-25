@@ -2752,6 +2752,7 @@ test {
     _ = paint;
     _ = line_height;
     _ = text_spacing;
+    _ = transform_function;
 }
 
 /// Whether `a` holds what `b` holds, as `std.meta.eql` of std/meta.zig says,

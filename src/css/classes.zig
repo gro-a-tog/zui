@@ -10000,6 +10000,7 @@ test "a math function that is no sum sizes a layer, in the shorthand too (css-va
         \\.short { background: linear-gradient(red, blue) 0 0 / auto calc(100% / round(up, 100% / 110px)) no-repeat }
         \\.sum { background-image: linear-gradient(red, blue); background-size: min(10px, 20px) calc(100% - 30px) }
     );
+    try expectReasons(compiled, &.{});
     const layers = compiled.class("size").box.backgrounds.?;
     const first = layers[0].size.size;
     try std.testing.expectEqual(.{ 200, 300 }, .{ first.width.resolve(200).?, first.width.resolve(400).? });
@@ -10012,7 +10013,6 @@ test "a math function that is no sum sizes a layer, in the shorthand too (css-va
     const sum = compiled.class("sum").box.backgrounds.?[0].size.size;
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .pixels(10) }, sum.width);
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = -30, .percent = 1 } }, sum.height);
-    try expectReasons(compiled, &.{});
 }
 
 test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {
