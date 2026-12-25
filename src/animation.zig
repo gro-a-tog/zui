@@ -324,6 +324,9 @@ pub const Moving = struct {
     /// Whether what its one shadow comes from has a color of its own, so that
     /// a target in `currentcolor` moves by the color of the first text.
     is_colored: bool = false,
+    /// Whether its transition moves an outline too and the element had none at
+    /// the last take-in, which left the outline no entries.
+    is_bare: bool = false,
 
     /// The value at `now`.
     pub fn at(moving: *const Moving, now: Io.Timestamp) Shown {
@@ -998,11 +1001,18 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     const key = tape.nodes.items(.key)[node];
     const now = table.now;
 
+    // Only what the element's motions move is read, and the color and what
+    // the element gives its text, which walk what is inside it, only for a
+    // motion of them.
+    var wanted: Property.Set = if (transition) |list| movedBy(list) else .empty;
+    const bare = bareOf(core, row, motions, wanted);
+    if (bare.is) wanted = wanted.differenceWith(outline_properties);
+
     var needs_decor = false;
     var needs_text: Property.Set = .empty;
     var stores: Property.Set = .empty;
     if (transition) |list| {
-        needs_decor = list.moves(.shadow) or list.moves(.opacity) or movesOutline(list);
+        needs_decor = list.moves(.shadow) or list.moves(.opacity) or (!bare.is and wanted.intersectWith(outline_properties).count() != 0);
         needs_text = list.properties.intersectWith(text_properties);
         if (list.moves(.filter)) stores.insert(.filter);
         if (list.moves(.backdrop_filter)) stores.insert(.backdrop_filter);
@@ -1023,14 +1033,6 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     }
     if (needs_decor) try ensureDecor(tape, gpa, node);
     if (needs_text.count() != 0) try ownText(tape, gpa, node, needs_text);
-    // Only what the element's motions move is read, and the color and what
-    // the element gives its text, which walk what is inside it, only for a
-    // motion of them.
-    var wanted: Property.Set = .empty;
-    if (transition) |list| {
-        var at: ?*const style.Transition = list;
-        while (at) |item| : (at = item.next) wanted.setUnion(item.properties);
-    }
     item_at = animated;
     while (item_at) |item| : (item_at = item.next) wanted.setUnion(item.keyframes.properties());
     wanted.remove(.transform);
@@ -1090,7 +1092,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             // change, or with no before-change style from its starting style
             // (css-transitions-1 §starting, css-transitions-2
             // §defining-before-change-style).
-            var start = if (declared.isShadow()) try startOfShadows(core, row, key, node, property, starting, is_hidden) else startOf(core, row, key, node, property, starting, is_hidden);
+            var start = if (declared.isShadow()) try startOfShadows(core, row, key, node, property, starting, is_hidden) else if (bare.was and !is_hidden and outline_properties.contains(property)) outlineShown(null, property) else startOf(core, row, key, node, property, starting, is_hidden);
             if (property == .outline_color) if (start) |*from| inkOutline(core, row, node, from);
             if (start) |*from| if (from.calculations[0]) |calculation| {
                 from.calculations[0] = try keepCalculation(table, gpa, key, property, calculation, after.calculations);
@@ -1156,6 +1158,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             }
         }
         const entered = &found.value_ptr.value.property;
+        entered.is_bare = bare.is;
         if (isSize(property) and entered.isMixed()) try ensureOffsets(tape, gpa, node);
         _ = write(table, tape, node, property, entered.at(now));
         found.value_ptr.is_restored = false;
@@ -1335,12 +1338,64 @@ fn keepCalculation(table: *Table, gpa: Allocator, key: Tape.Key, property: Prope
 const shadow_properties: Property.Set = .initMany(&.{ .shadow, .text_shadow });
 const outline_properties: Property.Set = .initMany(&.{ .outline_color, .outline_width, .outline_offset, .outline_style });
 
-fn movesOutline(transition: *const style.Transition) bool {
-    var at: ?*const style.Transition = transition;
-    while (at) |item| : (at = item.next) {
-        if (item.properties.intersectWith(outline_properties).count() != 0) return true;
+/// The properties that some item of the list `transition` moves.
+fn movedBy(transition: *const style.Transition) Property.Set {
+    var moved = transition.properties;
+    var at = transition.next;
+    while (at) |item| : (at = item.next) moved.setUnion(item.properties);
+    return moved;
+}
+
+/// Whether an element whose transition moves an outline, among other
+/// properties, had none before the change and has none now. Its outline then
+/// needs no entries, as `Moving.is_bare` of its other entries tells the next
+/// change.
+const Bare = struct { was: bool = false, is: bool = false };
+
+/// What an element with `motions` in the view at row `row`, whose transition
+/// moves `moved`, says of its outline.
+fn bareOf(core: *const Core, row: u32, motions: Motions, moved: Property.Set) Bare {
+    if (moved.intersectWith(outline_properties).count() == 0) return .{};
+    const tape = &core.views.items(.tape)[row];
+    const key = tape.nodes.items(.key)[motions.node];
+    const noted = notedOf(moved) orelse return .{};
+    const entry = core.scene.animations.entries.getPtr(.{ .element = key, .property = noted });
+    const was = if (entry) |found| found.value.property.is_bare else wasBare(core, row, key, moved);
+    return .{
+        .was = was and entry != null and !entry.?.value.property.is_hidden,
+        .is = was and outlineOf(if (tape.decorOf(motions.node)) |at| tape.decors.items[at] else null) == null and !givesOutline(motions),
+    };
+}
+
+/// The first of the properties `moved`, past an outline's, that always has an
+/// entry, or null when none does.
+fn notedOf(moved: Property.Set) ?Property {
+    var noted = moved.differenceWith(comptime outline_properties.unionWith(.initMany(&.{ .transform, .filter, .backdrop_filter, .clip_path }))).iterator();
+    return noted.next();
+}
+
+/// Whether element `key`, none of whose entries tells, had no outline before
+/// the change, or was not there.
+noinline fn wasBare(core: *const Core, row: u32, key: Tape.Key, moved: Property.Set) bool {
+    var each = moved.intersectWith(outline_properties).iterator();
+    while (each.next()) |property| {
+        if (core.scene.animations.entries.contains(.{ .element = key, .property = property })) return false;
+        const before = beforeOf(core, row, key, property) orelse continue;
+        if (before == .shown and !before.shown.eql(outlineShown(null, property))) return false;
     }
-    return false;
+    return true;
+}
+
+/// Whether an animation or the starting style of `motions` sets a part of an
+/// outline.
+fn givesOutline(motions: Motions) bool {
+    if (motions.starting) |starting| for (std.enums.values(Property)) |property| {
+        if (outline_properties.contains(property) and starting.values.sets(property)) return true;
+    };
+    var at = motions.animation;
+    return while (at) |item| : (at = item.next) {
+        if (item.keyframes.properties().intersectWith(outline_properties).count() != 0) break true;
+    } else false;
 }
 
 /// The lists of shadows that element `key` shows of `property`, or null
@@ -1697,9 +1752,13 @@ pub noinline fn keepBefore(core: *Core, row: u32, node: u32, list: *const style.
     // The properties some item of the list moves, gathered once, so that a
     // list of custom properties alone walks none, and a property that no
     // item names costs nothing however many properties can move.
-    var moved: Property.Set = .empty;
-    var item: ?*const style.Transition = list;
-    while (item) |at| : (item = at.next) moved.setUnion(at.properties);
+    var moved = movedBy(list);
+    // No outline is what an element that notes none starts from.
+    if (moved.intersectWith(outline_properties).count() != 0) if (notedOf(moved)) |noted| {
+        if (table.entries.getPtr(.{ .element = key, .property = noted })) |entry| {
+            if (entry.value.property.is_bare) moved = moved.differenceWith(outline_properties);
+        }
+    };
     var each = moved.iterator();
     while (each.next()) |property| {
         if (table.entries.contains(.{ .element = key, .property = property })) continue;
@@ -3908,11 +3967,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .text_decoration_color => decorationColorShown(tape, node),
         .text_shadow => textShadowShown(tape, node),
         .visibility => visibilityShown(visibility.visibilityOf(tape, node)),
-        // The initial color is that of the element's text.
-        .outline_color => if (outlineOf(decor)) |outline| colorShown(outline.color) else .{ .class = .discrete },
-        .outline_width => numbers(1, .{if (outlineOf(decor)) |outline| outline.width else (style.Outline{}).width}),
-        .outline_offset => numbers(1, .{if (outlineOf(decor)) |outline| outline.offset else 0}),
-        .outline_style => outlineStyleShown(if (outlineOf(decor)) |outline| outline.style else .none),
+        .outline_color, .outline_width, .outline_offset, .outline_style => outlineShown(outlineOf(decor), property),
     };
 }
 
@@ -3927,6 +3982,19 @@ fn inkOutline(core: *const Core, row: u32, node: u32, shown: *Shown) void {
         return;
     };
     shown.* = colorShown(currentOf(&core.views.items(.tape)[row], node));
+}
+
+/// What `outline` gives `property`, a part of an outline. One that is null
+/// has the initial parts, whose color `inkOutline` knows.
+fn outlineShown(outline: ?style.Outline, property: Property) Shown {
+    const parts = outline orelse style.Outline{ .style = .none };
+    return switch (property) {
+        .outline_color => if (outline == null) .{ .class = .discrete } else colorShown(parts.color),
+        .outline_width => numbers(1, .{parts.width}),
+        .outline_offset => numbers(1, .{parts.offset}),
+        .outline_style => outlineStyleShown(parts.style),
+        else => unreachable,
+    };
 }
 
 fn outlineOf(decor: ?Tape.Decor) ?style.Outline {

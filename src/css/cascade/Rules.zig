@@ -149,6 +149,8 @@ has_widthless_borders: bool = false,
 hands_border_color: bool = false,
 /// Whether a rule sets the style of a border's side.
 sets_border_style: bool = false,
+/// Whether a rule sets a part of an outline other than its style.
+sets_outline_parts: bool = false,
 /// Whether the cascade does more for each element than offer and resolve
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
 /// value that measures the element's font, a size that `calc-size()` may
@@ -909,6 +911,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.sets_border_style = for (rules.applications) |application| {
         if (Style.borderWidthOf(application.property) != null) break true;
     } else false;
+    rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.has_legacy_box = hasLegacyBox(rules);

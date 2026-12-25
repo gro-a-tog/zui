@@ -2367,7 +2367,7 @@ fn shareOrCascade(
         try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contained.contain.size);
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
-    slot.current_color = currentOf(&slot.styled.computed, &up);
+    slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
     try slot.applicable.appendSlice(gpa, applicable);
     if (is_shareable) {
@@ -2453,7 +2453,7 @@ fn styleGenerated(
         .substituted => unreachable,
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
-    slot.current_color = currentOf(&slot.styled.computed, &up);
+    slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
     return made;
 }
 
@@ -3109,7 +3109,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
-        current_color = currentOf(&styled.computed, &up);
+        current_color = currentOf(&styles.rules, &styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets, those in the views mounted inside among them.
         if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleTree(core, row);
@@ -4792,9 +4792,9 @@ fn flowingOf(application: Rules.Application, parent: *const Parent) struct { Sty
 /// cross as a transition moves it. An outline that names no color takes it
 /// too (css-ui-4 §outline-color). Transparent for an element that draws
 /// neither, which reads nothing more.
-fn currentOf(computed: *const Style, parent: *const Parent) Color {
+fn currentOf(rules: *const Rules, computed: *const Style, parent: *const Parent) Color {
     const l = computed.layers orelse return .transparent;
-    const is_read = (!l.text_decoration_line.isNone() and l.text_decoration_color == null) or (l.outline_color == null and (!l.outline_style.isNone() or !l.isOutlineInitial()));
+    const is_read = (!l.text_decoration_line.isNone() and l.text_decoration_color == null) or (l.outline_color == null and (!l.outline_style.isNone() or (rules.sets_outline_parts and !l.isOutlineInitial())));
     if (!is_read) return .transparent;
     return computed.color orelse parent.color;
 }

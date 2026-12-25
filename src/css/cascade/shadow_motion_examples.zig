@@ -585,6 +585,99 @@ test "an outline grows out of an element that has none, whose style jumps, and t
     try expectOutline(&dial.window, card, 4.5, 2, .solid, .rgb(0x000080));
 }
 
+/// How many parts of an outline the motions of `window` hold.
+fn countOutlineEntries(window: *const TestWindow) usize {
+    var count: usize = 0;
+    for (window.core.scene.animations.entries.keys()) |key| switch (key.property) {
+        .outline_color, .outline_width, .outline_offset, .outline_style => count += 1,
+        else => {},
+    };
+    return count;
+}
+
+test "a transition of every property holds nothing of an outline that its element has not, before and after a change" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { width: 200px; height: 100px }
+        \\.inner { width: 40px; height: 20px; transition: all 1s linear }
+        \\.inner:hover { background-color: #ff0000 }
+        \\.on .inner { outline: 4px solid #ff0000 }
+    );
+    defer dial.window.deinit();
+    try testing.expect(dial.window.core.scene.animations.entries.count() != 0);
+    try testing.expectEqual(0, countOutlineEntries(&dial.window));
+    try dial.window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+    try dial.window.frame();
+    try dial.step(500);
+    try testing.expectEqual(0, countOutlineEntries(&dial.window));
+    try testing.expectEqual(0, dial.window.core.scene.animations.before.items.len);
+    try dial.turn(true);
+    try testing.expectEqual(4, countOutlineEntries(&dial.window));
+}
+
+test "a transition of every property moves an outline that comes and goes as one of the outline alone does" {
+    const alone = "outline 1s linear, outline-offset 1s linear";
+    const cases = [_]struct { []const u8, []const u8, []const u8 }{
+        .{ alone, "all 1s linear", "" },
+        .{ alone, "color 1s linear, " ++ alone, "" },
+        .{ "outline 1s linear allow-discrete, outline-offset 1s linear", "all 1s linear allow-discrete", "" },
+        .{ alone, "all 1s linear", "@starting-style { .inner { outline: 9px dashed #00ff00 } }" },
+        .{ alone, "all 1s linear", "@keyframes line { to { outline: 9px dashed #00ff00 } } .inner { animation: line 700ms linear 300ms }" },
+        .{ alone, "all 1s linear", ".card { display: none } .on { display: flex }" },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |runs_body| {
+        errdefer std.debug.print("{s}, {s}, a body runs: {}\n", .{ case[1], case[2], runs_body });
+        var dials: [2]Dial = @splat(.{});
+        var len: usize = 0;
+        defer for (dials[0..len]) |*dial| dial.window.deinit();
+        for (&dials, [_][]const u8{ case[0], case[1] }) |*dial, transition| {
+            var buffer: [1024]u8 = undefined;
+            try dial.init(try std.mem.print(&buffer,
+                \\.card {{ width: 200px; height: 100px }}
+                \\.inner {{ width: 40px; height: 20px; color: #ff0000; transition: {s} }}
+                \\.on .inner, .inner:hover {{ outline: 7px solid #0000ff; outline-offset: 4px }}
+                \\{s}
+            , .{ transition, case[2] }));
+            len += 1;
+        }
+        for ([_]?bool{ null, true, null, false, null, null, true, null, null, null, false, null, null }, 0..) |change, i| {
+            errdefer std.debug.print("change {d}\n", .{i});
+            var shown: [2]style.Outline = undefined;
+            for (&dials, &shown) |*dial, *outline| {
+                if (change) |is_on| if (runs_body) {
+                    try dial.turn(is_on);
+                } else {
+                    try dial.window.dispatch(.{ .pointer_move = if (is_on) .{ .x = 5, .y = 5 } else .{ .x = 150, .y = 90 } });
+                    try dial.window.frame();
+                };
+                outline.* = decorOf(&dial.window, .named("inner")).effect.outline orelse .{ .style = .none };
+                try dial.step(@intCast((i + 1) * 400));
+            }
+            if (shown[0].style == .none and shown[1].style == .none) continue;
+            try testing.expectEqual(shown[0], shown[1]);
+        }
+    };
+}
+
+test "a transition that starts to move an outline as it changes takes the one that was there" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { width: 200px; height: 100px }
+        \\.inner { width: 40px; height: 20px; transition: all 1s linear }
+        \\.inner:hover { transition: background-color 1s linear; outline: 2px solid #ff0000 }
+        \\.on .inner:hover { transition: all 1s linear; outline: 6px solid #ff0000 }
+    );
+    defer dial.window.deinit();
+    const inner: Tape.Id = .named("inner");
+    try dial.window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+    try dial.window.frame();
+    try expectOutline(&dial.window, inner, 2, 0, .solid, .rgb(0xff0000));
+    dial.window.core.allowKeep(0);
+    try dial.turn(true);
+    try dial.step(500);
+    try expectOutline(&dial.window, inner, 4, 0, .solid, .rgb(0xff0000));
+}
+
 test "an outline's style turns halfway where the transition allows discrete values, and in a keyframe (css-transitions-2 §discrete)" {
     var dial: Dial = .{};
     try dial.init(
