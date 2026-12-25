@@ -2194,7 +2194,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     }
     // A target the sheet changed has a record only once paint reaches it.
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
-    if (counts) styles.counters.endView(&styles.generated, tape, &view.rooms, row, has_run);
+    if (counts) try styles.counters.endView(gpa, &styles.generated, tape, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
     // Each element whose transition moves custom properties noted what it
@@ -2492,19 +2492,15 @@ pub fn customsOf(styles: *const Styles, element: tree.Element) Customs.Map {
 }
 
 /// Writes the text `content` gives into the text child of the box at
-/// `node`, which `::before`, `::after` or `::marker` generates, within the
-/// room its body declared, which `view.rooms` keeps. A text that shows a
+/// `node`, which `::before`, `::after` or `::marker` generates, in the room
+/// that `view.rooms` keeps of it. A text that shows a
 /// counter is for the walk over counters to write. Returns whether the
 /// text changed.
 fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *View, node: u32, content: Generated.Content, has_run: bool) Allocator.Error!bool {
     const nodes = tape.nodes.slice();
     const child = node + 1;
     if (nodes.items(.end)[node] <= child or nodes.items(.kind)[child] != .text) return false;
-    const room = if (has_run) room: {
-        const len = tape.texts.items[nodes.items(.payload)[child]].len;
-        try view.rooms.list.append(gpa, .{ .node = child, .len = len });
-        break :room len;
-    } else view.rooms.of(child);
+    if (has_run) try view.rooms.list.append(gpa, .{ .node = child, .len = tape.texts.items[nodes.items(.payload)[child]].len });
     var buffer: [Generated.max_room]u8 = undefined;
     const text = switch (content) {
         .none => "",
@@ -2520,7 +2516,7 @@ fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *Vie
         },
         .substituted => unreachable,
     };
-    return Generated.writeText(tape, node, text, room);
+    return Generated.writeText(gpa, tape, &view.rooms, node, text);
 }
 
 /// The counters of a text that shows none, for `Generated.writeParts`.
