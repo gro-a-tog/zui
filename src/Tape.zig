@@ -253,6 +253,21 @@ pub const Grid = struct {
     }
 };
 
+/// How many bytes a `RareLayout` holds on a 64-bit target. Every block,
+/// flex item and part of a table under a sheet keeps one, which each restyle
+/// copies and compares, so a field kept inline costs each of them whether it
+/// sets the field or not. A group that most elements leave unset goes out of
+/// line, as `lengths` does. A commit that changes the size sets this number
+/// and says why.
+const rare_layout_size = 152;
+
+comptime {
+    if (@sizeOf(usize) == 8 and @sizeOf(RareLayout) != rare_layout_size) @compileError(std.fmt.comptimePrint(
+        "Tape.RareLayout is {d} bytes, and rare_layout_size in src/Tape.zig records {d}. Keep a group that most elements leave unset out of line, as RareLayout.lengths is, since a feature costs nothing where it is not used (AGENTS.md, \"Speed is the point\"). If the size must change, set rare_layout_size to {d} in the commit that changes it, and say why in its message.",
+        .{ @sizeOf(RareLayout), rare_layout_size, @sizeOf(RareLayout) },
+    ));
+}
+
 /// What an element declares of its layout past `Layout`: flexbox, box sizing,
 /// `display`, floats, tables and `vertical-align`. Few elements declare any,
 /// so it lives in `rare_layouts`. One with every field at its default lays
