@@ -5460,6 +5460,21 @@ test "a transform's transition outlives the sheet it began with: the next sheet'
     try testing.expectError(error.TestExpectedPlane, swatchPlane(driver));
 }
 
+test "a transition that begins with a new sheet reads no clip path of the last one, whose memory is gone" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{
+        .size = .{ .w = 320, .h = 240 },
+        .sheet = ".swatch { width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%); mask-image: linear-gradient(red, blue); box-shadow: 0 1px red, 0 2px red, 0 3px red; }",
+    });
+    try driver.window.setSheet(".swatch { width: 100px; height: 50px; background-color: #ff0000; clip-path: circle(20px); transition: all 1s linear; }", null);
+    try harness.advance(.zero);
+    try harness.advance(.fromSeconds(2));
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
 test "a percentage of a transform is of the element's box: another percentage moves in the transition, and another size of the box at once" {
     var on = false;
     var renders: u32 = 0;

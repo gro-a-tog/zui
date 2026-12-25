@@ -4568,11 +4568,11 @@ fn restoreAll(styles: *Styles, core: *Core) void {
     }
 }
 
-/// Empties the lists in the decor of every element the sheet restyled, for
-/// a window that takes another sheet: the layers of its background and its
-/// two lists of filters, which point into the sheet about to be freed. The
-/// rest of a decor stays, since a transition of the next sheet starts from
-/// it. A view that lost a list is marked for layout.
+/// Clears what points into the sheet about to be freed in the decor of
+/// every element the sheet restyled, for a window that takes another sheet:
+/// its lists, its clip path and its images. The rest of a decor stays, since
+/// a transition of the next sheet starts from it. A view that lost any is
+/// marked for layout.
 fn forgetLists(styles: *Styles, core: *Core) void {
     const views = core.views.slice();
     for (styles.views.items, 0..) |*view, row| {
@@ -4584,10 +4584,14 @@ fn forgetLists(styles: *Styles, core: *Core) void {
         for (view.saved.items) |kept| {
             const found = tape.decorOf(kept.node) orelse continue;
             const effect = &tape.decors.items[found].effect;
-            if (effect.backgrounds.len == 0 and effect.filter.len == 0 and effect.backdrop_filter.len == 0) continue;
+            if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and effect.filter.len == 0 and effect.backdrop_filter.len == 0 and effect.clip_path == null and effect.images == null) continue;
             effect.backgrounds = &.{};
+            effect.more_shadows_ptr = &[_]style.Shadow{};
+            effect.more_shadows_len = 0;
             effect.filter = &.{};
             effect.backdrop_filter = &.{};
+            effect.clip_path = null;
+            effect.images = null;
             had_any = true;
         }
         if (had_any) inherit.markLayout(core, @intCast(row));
