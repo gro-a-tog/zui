@@ -354,7 +354,7 @@ pub const Keyframed = struct {
     hidden: bool = false,
     /// The timeline it follows in place of the clock, which holds it as a
     /// pause does.
-    timeline: ?timelines.Follower = null,
+    timeline: ?*timelines.Follower = null,
     /// Whether it ended and its element shows where, so that a step leaves
     /// the element to what else moves it.
     is_held: bool = false,
@@ -367,7 +367,7 @@ pub const Keyframed = struct {
     /// Whether the next step moves it: it runs, and it has not ended, or its
     /// timeline moved.
     pub fn isMoving(keyframed: *const Keyframed, now: Io.Timestamp) bool {
-        if (keyframed.paused != null) return if (keyframed.timeline) |*timeline| timeline.has_moved else false;
+        if (keyframed.paused != null) return if (keyframed.timeline) |timeline| timeline.has_moved else false;
         return keyframed.timing.phaseOf(keyframed.elapsed(now)) != .after;
     }
 };
@@ -526,7 +526,7 @@ pub const Table = struct {
         const entry = table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index }) orelse return null;
         const keyframed = &entry.value.keyframes;
         if (keyframed.name != name) return null;
-        return if (keyframed.timeline) |*timeline| timeline.progress else null;
+        return if (keyframed.timeline) |timeline| timeline.progress else null;
     }
 
     /// The entry of `key`, for the view whose segment is `segment`. A new one
@@ -578,6 +578,7 @@ pub const Table = struct {
     fn removeAt(table: *Table, at: usize) void {
         table.settle(at);
         const entry = &table.entries.values()[at];
+        if (entry.value == .keyframes) timelines.leave(&table.timelines, &entry.value.keyframes);
         table.held.items[entry.segment].countOf(entry.value).* -= 1;
         if (table.stored.count() != 0) table.may_prune = true;
         table.entries.swapRemoveAt(at);
@@ -1114,7 +1115,10 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         const found = try table.put(gpa, .{ .element = key, .property = .transform, .animation = index }, segment);
         table.found += @intFromBool(!found.found_existing or found.value_ptr.seen != table.pass);
         const is_new = !found.found_existing or found.value_ptr.value.keyframes.name != name;
-        if (found.found_existing and is_new) table.settle(found.index);
+        if (found.found_existing and is_new) {
+            table.settle(found.index);
+            timelines.leave(&table.timelines, &found.value_ptr.value.keyframes);
+        }
         if (is_new) found.value_ptr.* = .{ .segment = segment, .seen = table.pass, .value = .{ .keyframes = .{
             .view = row,
             .node = node,
@@ -1149,7 +1153,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             continue;
         }
         if (keyframed.timeline != null) {
-            keyframed.timeline = null;
+            timelines.leave(&table.timelines, keyframed);
             keyframed.start = now;
             keyframed.paused = null;
         }
@@ -1183,7 +1187,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
 /// that changes. Out of line, as few animations have a timeline.
 noinline fn followTimeline(core: *Core, row: u32, key: Key, keyframed: *Keyframed, item: *const style.Animation, declared: css.Iterations, attachment: *const timelines.Attachment) Allocator.Error!void {
     const store = &core.scene.animations.timelines;
-    const followed = timelines.follow(keyframed, declared, item.play_state, attachment);
+    const followed = try timelines.follow(store, core.gpa, keyframed, declared, item.play_state, attachment);
     // Where keyframes stand that name a range depends on the delay too.
     if (timelines.awaitsPlaces(store, key, keyframed) or followed == .timeline or (followed == .timing and keyframed.keyframes != item.keyframes)) {
         core.scene.animations.measures += 1;
@@ -2577,7 +2581,7 @@ pub fn step(core: *Core) Allocator.Error!void {
         switch (values[at].value) {
             .keyframes => |*keyframed| {
                 if (keyframed.hidden) continue;
-                if (keyframed.timeline) |*timeline| {
+                if (keyframed.timeline) |timeline| {
                     if (!timeline.has_moved) continue;
                     timeline.has_moved = false;
                     if (table.hearing) |hearing| hearing.was_moving = true;

@@ -132,12 +132,15 @@ pub const Store = struct {
     measured: ?scroll.Container = null,
     /// The keyframes that a layout put where the ranges they name are.
     placed: placed_keyframes.Store = .empty,
+    /// How each animation on a timeline follows it.
+    followers: std.heap.MemoryPool(Follower) = .empty,
 
     pub const empty: Store = .{};
 
     pub fn deinit(store: *Store, gpa: Allocator) void {
         store.named.deinit(gpa);
         store.placed.deinit(gpa);
+        store.followers.deinit(gpa);
         store.* = undefined;
     }
 };
@@ -315,10 +318,11 @@ pub const Followed = enum {
 /// Has `keyframed`, whose element declares it with `declared` and
 /// `play_state`, follow the timeline of `attachment`, from where it stands
 /// when it follows it already.
-pub fn follow(keyframed: *animation.Keyframed, declared: motion.css.Iterations, play_state: style.Animation.PlayState, attachment: *const Attachment) Followed {
-    const is_same = if (keyframed.timeline) |*found| std.meta.eql(found.attachment, attachment.*) else false;
+pub fn follow(store: *Store, gpa: Allocator, keyframed: *animation.Keyframed, declared: motion.css.Iterations, play_state: style.Animation.PlayState, attachment: *const Attachment) Allocator.Error!Followed {
+    const is_same = if (keyframed.timeline) |found| std.meta.eql(found.attachment, attachment.*) else false;
     const was = keyframed.timing;
-    var follower: Follower = if (is_same) keyframed.timeline.? else .{ .attachment = attachment.*, .fill = undefined, .is_paused = false };
+    const follower = keyframed.timeline orelse try store.followers.create(gpa);
+    if (!is_same) follower.* = .{ .attachment = attachment.*, .fill = undefined, .is_paused = false };
     const runs_on = follower.is_paused and play_state == .running;
     follower.fill = declared.fill;
     follower.is_paused = play_state == .paused;
@@ -327,6 +331,13 @@ pub fn follow(keyframed: *animation.Keyframed, declared: motion.css.Iterations, 
     _ = hold(&keyframed.timing, &keyframed.paused, follower.fill, follower.progress);
     if (!is_same or runs_on) return .timeline;
     return if (std.meta.eql(was, keyframed.timing)) .nothing else .timing;
+}
+
+/// Has `keyframed` follow no timeline any more.
+pub fn leave(store: *Store, keyframed: *animation.Keyframed) void {
+    const follower = keyframed.timeline orelse return;
+    store.followers.destroy(follower);
+    keyframed.timeline = null;
 }
 
 /// Holds an animation that declares the fill `fill` where its timeline is at
@@ -354,7 +365,7 @@ pub fn awaitsPlaces(store: *const Store, key: animation.Key, keyframed: *animati
         keyframed.keyframes = keyframes;
         return false;
     }
-    const follower = &keyframed.timeline.?;
+    const follower = keyframed.timeline.?;
     follower.progress = null;
     _ = hold(&keyframed.timing, &keyframed.paused, follower.fill, null);
     return true;
@@ -370,7 +381,7 @@ pub fn sample(core: *Core, keyframed: *animation.Keyframed) void {
 /// element that a layout just placed, and reads the timeline. Returns whether
 /// it moved the animation or its keyframes.
 pub fn place(core: *Core, key: animation.Key, keyframed: *animation.Keyframed) Allocator.Error!bool {
-    const follower = &keyframed.timeline.?;
+    const follower = keyframed.timeline.?;
     const target: tree.Element = .{ .view = keyframed.view, .node = keyframed.node };
     const found = switch (follower.attachment.timeline) {
         .named => |name| named: {
@@ -391,7 +402,7 @@ pub fn place(core: *Core, key: animation.Key, keyframed: *animation.Keyframed) A
 }
 
 fn read(core: *Core, keyframed: *animation.Keyframed) bool {
-    const follower = &keyframed.timeline.?;
+    const follower = keyframed.timeline.?;
     const at: ?f64 = if (follower.measured) |*measured| switch (measured.*) {
         .box => |*box| across: {
             const store = &core.scene.animations.timelines;
