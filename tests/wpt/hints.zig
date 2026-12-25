@@ -1,7 +1,7 @@
-//! The rules that the presentational attributes of tables and the body stand
-//! for (HTML §15.3.8 and §15.3.1). The page puts them after the user agent's
-//! own, whose layer they share, so that any rule of the author's ranks over
-//! them.
+//! The rules that the presentational attributes of tables, pictures and the
+//! body stand for (HTML §15.3.8, §15.4.3 and §15.3.1). The page puts them
+//! after the user agent's own, whose layer they share, so that any rule of
+//! the author's ranks over them.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -75,8 +75,21 @@ pub fn append(arena: Allocator, out: *std.ArrayList(u8), document: *const Docume
         try appendBorder(arena, out, document, node);
         try appendRules(arena, out, document, node);
     }
+    if (oneOf(name, &.{ "img", "canvas", "video" }) != null) try appendRatio(arena, out, document, node);
     const is_cell = std.mem.eql(u8, name, "td") or std.mem.eql(u8, name, "th");
     if (is_cell and document.attribute(node, "nowrap") != null) try out.print(arena, "{s}[nowrap] {{ white-space: nowrap; }}\n", .{name});
+}
+
+/// Appends the ratio that the `width` and the `height` of a picture give it
+/// where its file gives none (HTML §15.4.3).
+fn appendRatio(arena: Allocator, out: *std.ArrayList(u8), document: *const Document, node: Document.Index) Allocator.Error!void {
+    const width = document.attribute(node, "width") orelse return;
+    const height = document.attribute(node, "height") orelse return;
+    for ([_][]const u8{ width, height }) |side| {
+        const number = leadingNumber(side);
+        if (number.len == 0 or std.mem.findAny(u8, side, "\"\\\n%") != null) return;
+    }
+    try out.print(arena, "{s}[width=\"{s}\"][height=\"{s}\"] {{ aspect-ratio: auto {s} / {s}; }}\n", .{ document.name(node), width, height, leadingNumber(width), leadingNumber(height) });
 }
 
 /// Appends the border that a table's `border` gives it, and the thin one
@@ -159,7 +172,7 @@ const testing = std.testing;
 
 test append {
     const html = @import("html.zig");
-    var document = try html.parse(testing.allocator, "<!DOCTYPE html><body><table width=300 height='50%' cellpadding=4 border bgcolor=lime rules=cols><tr valign=top><td width=0 align=char nowrap>");
+    var document = try html.parse(testing.allocator, "<!DOCTYPE html><body><img width=30 height='50%' hspace=4><img width=30 height=20><table width=300 height='50%' cellpadding=4 border bgcolor=lime rules=cols><tr valign=top><td width=0 align=char nowrap>");
     defer document.deinit(testing.allocator);
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
@@ -169,6 +182,12 @@ test append {
         if (document.kind(node) == .element) try append(arena.allocator(), &out, &document, node);
     }
     try testing.expectEqualStrings(
+        \\img[width="30"] { width: 30px; }
+        \\img[height="50%"] { height: 50%; }
+        \\img[hspace="4"] { margin-inline: 4px; }
+        \\img[width="30"] { width: 30px; }
+        \\img[height="20"] { height: 20px; }
+        \\img[width="30"][height="20"] { aspect-ratio: auto 30 / 20; }
         \\table[width="300"] { width: 300px; }
         \\table[height="50%"] { height: 50%; }
         \\table[cellpadding="4"] > tr > :is(td, th) { padding: 4px; }
