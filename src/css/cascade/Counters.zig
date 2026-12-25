@@ -17,6 +17,7 @@ const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
 const tree = @import("../tree.zig");
 const inherit = @import("../../inherit.zig");
+const inline_layout = @import("../../layout/inline.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const Customs = @import("Customs.zig");
@@ -174,10 +175,13 @@ pub const Step = struct {
     /// It has style containment, which scopes the counters and the quotes of
     /// what is inside it.
     is_scope: bool = false,
+    /// Its `display` is `contents`, which makes the elements inside it the
+    /// siblings of those around it.
+    is_contents: bool = false,
     use: Use = .none,
 
     fn isEmpty(step: Step) bool {
-        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and !step.is_item and !step.is_scope and step.use == .none;
+        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none;
     }
 };
 
@@ -624,6 +628,9 @@ pub const Noted = struct {
     /// Whether it makes a box. One that makes none, and every element
     /// inside it, changes no counter (css-lists-3 §4.5).
     has_box: bool,
+    /// Whether the elements inside it take its place, so that it changes no
+    /// counter and they do.
+    is_contents: bool,
     /// Whether it has style containment.
     is_scope: bool,
     use: Use,
@@ -648,6 +655,7 @@ pub fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u3
 
 fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!Step {
     if (!noted.has_box) return .{ .node = noted.node };
+    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use };
     const rules = &styles.rules;
     var found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
     if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, .initMany(&.{ .reset, .increment, .set }), &found);
@@ -981,8 +989,10 @@ fn apply(counters: *Counters, styles: *Styles, core: *Core, row: u32, step: Step
     const nodes = tape.nodes.slice();
     const node = step.node;
     if (node >= nodes.len) return false;
-    const up = nodes.items(.parent)[node];
+    const parents = nodes.items(.parent);
+    var up = parents[node];
     const is_first = up == node;
+    while (up != parents[up] and inline_layout.isContents(tape, up)) up = parents[up];
     const parent = if (is_first) Instance.whole else up;
     const end = if (is_first) Instance.whole else nodes.items(.end)[up];
     for (counters.ops.items[step.reset.start..step.reset.end]) |op| try counters.reset(gpa, row, node, parent, end, op);

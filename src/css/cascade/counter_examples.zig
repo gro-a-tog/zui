@@ -262,6 +262,41 @@ test "an element that makes no box, and every element inside it, changes no coun
     try testing.expectEqualStrings("2", shown(&window, .named("p2"), .before));
 }
 
+test "an element whose display is contents changes no counter, and the elements inside it count beside those around it (css-lists-3 §4.5)" {
+    const root: Element = .{
+        .children = &.{
+            .{ .box = .{ .id = .named("p1"), .classes = examples.classes(&.{"par"}) } },
+            .{ .box = .{ .id = .named("around"), .classes = examples.classes(&.{ "par", "out" }) }, .children = &.{
+                .{ .box = .{ .id = .named("p2"), .classes = examples.classes(&.{"par"}) } },
+            } },
+            .{ .box = .{ .classes = examples.classes(&.{"out"}) }, .children = &.{
+                .{ .box = .{ .id = .named("p3"), .classes = examples.classes(&.{"par"}) } },
+            } },
+            .{ .box = .{ .id = .named("p4"), .classes = examples.classes(&.{"par"}) } },
+            // The first `d` stands inside an element with no box, and reaches the
+            // elements after that one.
+            .{ .box = .{ .classes = examples.classes(&.{"out"}) }, .children = &.{
+                .{ .box = .{ .id = .named("d1"), .classes = examples.classes(&.{"d"}) } },
+            } },
+            .{ .box = .{ .id = .named("d2"), .classes = examples.classes(&.{"d"}) } },
+        },
+    };
+    var window = try examples.open(&root,
+        \\.par { counter-increment: c }
+        \\.par::before { content: counter(c) }
+        \\.out { display: contents; counter-reset: c 9; counter-set: c 7 }
+        \\.d { counter-increment: d }
+        \\.d::before { content: counter(d) }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("1", shown(&window, .named("p1"), .before));
+    try testing.expectEqualStrings("2", shown(&window, .named("p2"), .before));
+    try testing.expectEqualStrings("3", shown(&window, .named("p3"), .before));
+    try testing.expectEqualStrings("4", shown(&window, .named("p4"), .before));
+    try testing.expectEqualStrings("1", shown(&window, .named("d1"), .before));
+    try testing.expectEqualStrings("2", shown(&window, .named("d2"), .before));
+}
+
 test "attr() shows each element's own attribute, and its fallback where the element has none (css-values-5 §7.7)" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .id = .named("named"), .classes = examples.classes(&.{"tip"}), .attributes = &.{.{ .name = .named("data-label"), .value = "Save" }} } },
