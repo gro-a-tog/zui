@@ -6040,6 +6040,7 @@ css/css-cascade/revert-layer-006.html
 css/css-cascade/revert-layer-007.html
 css/css-cascade/revert-layer-009.html
 css/css-cascade/revert-layer-010.html
+css/css-cascade/revert-layer-011.html
 css/css-cascade/revert-layer-012.html
 css/css-cascade/revert-val-002.html
 css/css-cascade/scope-featureless.html
@@ -6075,6 +6076,7 @@ css/css-color/color-mix-percents-01.html
 css/css-color/color-mix-percents-02.html
 css/css-color/composited-filters-under-opacity.html
 css/css-color/contrast-color-001.html
+css/css-color/contrast-color-style-query.html
 css/css-color/currentcolor-001.html
 css/css-color/currentcolor-002.html
 css/css-color/currentcolor-visited-fallback.html
@@ -6180,6 +6182,7 @@ css/css-color/oklab-007.html
 css/css-color/oklab-008.html
 css/css-color/oklab-009.html
 css/css-color/oklab-l-almost-0.html
+css/css-color/oklab-l-almost-1.html
 css/css-color/oklab-l-over-1-1.html
 css/css-color/oklab-l-over-1-2.html
 css/css-color/oklch-001.html
@@ -6194,6 +6197,7 @@ css/css-color/oklch-009.html
 css/css-color/oklch-010.html
 css/css-color/oklch-011.html
 css/css-color/oklch-l-almost-0.html
+css/css-color/oklch-l-almost-1.html
 css/css-color/oklch-l-over-1-1.html
 css/css-color/oklch-l-over-1-2.html
 css/css-color/out-of-gamut-legacy-rgb.html
@@ -9932,6 +9936,7 @@ css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
 css/css-properties-values-api/registered-property-computation-color-004.html
+css/css-properties-values-api/registered-property-computation-color-006.html
 css/css-pseudo/before-as-flex-container.html
 css/css-pseudo/first-letter-002.html
 css/css-pseudo/first-letter-003.html
