@@ -56,7 +56,7 @@ const far = 1 << 14;
 /// one, from the side where the box's direction starts.
 pub const Iterator = struct {
     fragments: inline_layout.Fragments,
-    /// The corner of the paragraph's content box.
+    /// Where the lines of the paragraph start for the box.
     origin: geometry.Point,
     scale: f32,
     /// The length of the whole box, and how much of it is passed.
@@ -110,11 +110,9 @@ pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     if (tape.nodes.items(.kind)[n] != .box) return null;
     const fragments = scratch.fragmentsOf(tape, n) orelse return null;
     if (fragments.count() < 2 and !fragments.is_open) return null;
-    const box = tape.nodes.items(.rect)[fragments.paragraph];
-    const padding = tape.nodes.items(.layout)[fragments.paragraph].padding;
     var it: Iterator = .{
         .fragments = fragments,
-        .origin = .{ .x = box.x + padding.left, .y = box.y + padding.top },
+        .origin = position.lineOrigin(tape, fragments.paragraph, n),
         .scale = scale,
         .length = 0,
         .hidden = endRoomOf(tape.nodes.items(.paint)[n], fragments.direction),

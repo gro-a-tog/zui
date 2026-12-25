@@ -1685,7 +1685,7 @@ fn setEffect(s: *Style, arena: Allocator, effect: Tape.Effect) Allocator.Error!v
 /// decorations, with `current_color` beside one in `currentcolor`, which an
 /// outline takes too. `has_radii` is what `hasRadii` says of this style.
 pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules: *Rules, tape: *Tape, declared_style: *const Style, node: u32, declared_decor: ?Tape.Decor, current_color: Color) Allocator.Error!?Tape.Decor {
-    if (rules.sets_border_style) if (computed.withoutUndrawn()) |drawn| {
+    if (rules.sets_border_style) if (computed.withoutUndrawn(declared_style)) |drawn| {
         if (!has_radii and declared_style.paintsAs(&drawn)) return null;
         return drawn.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared_decor, current_color);
     };
@@ -1833,18 +1833,29 @@ fn clipIfAbsolute(s: *const Style, shape: *const style.ClipPath) ?*const style.C
     };
 }
 
-/// This style with `solid` for the style of each side that is `none` and has
-/// no width, which draws as much and takes no decor, or null when none is or
-/// a border shape reads which sides have a style.
-fn withoutUndrawn(s: *const Style) ?Style {
-    const names = .{ "top", "right", "bottom", "left" };
-    const is_undrawn = inline for (names) |name| {
-        if (@field(s, "border_" ++ name ++ "_style") == .none and @field(s.border_widths, name) == 0) break true;
-    } else false;
-    if (!is_undrawn or s.rare(.more_layers).border_shape != null) return null;
-    var drawn = s.*;
-    inline for (names) |name| {
-        if (@field(s, "border_" ++ name ++ "_style") == .none and @field(s.border_widths, name) == 0) @field(drawn, "border_" ++ name ++ "_style") = .solid;
+/// This style without what draws nothing of its border and would only take a
+/// decor, or null when it has nothing such: the style and the color of a side
+/// that is `none` and has no width, and the color of a side that is the
+/// whole border's. A color stays where `body`, what the element declared, gave
+/// its side one too, and all stays under a border shape, which reads which
+/// sides have a style.
+fn withoutUndrawn(s: *const Style, body: *const Style) ?Style {
+    if (s.rare(.more_layers).border_shape != null) return null;
+    var drawn: ?Style = null;
+    inline for (.{ "top", "right", "bottom", "left" }) |name| {
+        const style_name = "border_" ++ name ++ "_style";
+        const color_name = "border_" ++ name ++ "_color";
+        const is_undrawn = @field(s, style_name) == .none and @field(s.border_widths, name) == 0;
+        if (is_undrawn) {
+            if (drawn == null) drawn = s.*;
+            @field(drawn.?, style_name) = .solid;
+        }
+        if (@field(body, color_name) == null) if (@field(s, color_name)) |color| {
+            if (is_undrawn or std.meta.eql(color, s.border_color)) {
+                if (drawn == null) drawn = s.*;
+                @field(drawn.?, color_name) = null;
+            }
+        };
     }
     return drawn;
 }

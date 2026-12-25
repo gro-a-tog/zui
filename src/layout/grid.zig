@@ -1267,7 +1267,7 @@ pub const Layout = struct {
 
     /// Names the lines of a subgrid along `axis` from its `<line-name-list>`:
     /// each `names` part names the next line, and an `auto-fill` repeat
-    /// repeats as often as the lines that are left take (§auto-repeat).
+    /// repeats as often as the lines that are left take (§subgrid-listing).
     /// Names past the last line go.
     fn nameLines(layout: *Layout, gpa: Allocator, axis: Axis, parts: []const TrackPart, span: u32) Allocator.Error!void {
         var line: u32 = 0;
@@ -1278,14 +1278,11 @@ pub const Layout = struct {
             },
             .track => {},
             .repeat => |repeat| {
-                var per: u32 = 0;
-                for (repeat.parts) |inner| per += @intFromBool(inner == .names);
+                const per = namedLines(repeat.parts);
                 if (per == 0) continue;
-                var after: u32 = 0;
-                for (parts[position + 1 ..]) |rest| after += @intFromBool(rest == .names);
                 const times = switch (repeat.count) {
                     .times => |count| count,
-                    .auto_fill, .auto_fit => if (span + 1 > line + after) (span + 1 - line - after) / per else 0,
+                    .auto_fill, .auto_fit => (span + 1 -| line -| namedLines(parts[position + 1 ..])) / per,
                 };
                 for (0..@min(times, line_limit)) |_| {
                     for (repeat.parts) |inner| {
@@ -2096,9 +2093,13 @@ pub const Layout = struct {
     }
 
     /// Expands a track list into `explicit` and `names`, with `repeats`
-    /// repetitions of an automatic repeat.
+    /// repetitions of an automatic repeat. A list with no track names the
+    /// lines of a subgrid, and a grid that is none has the initial value,
+    /// `none`, in its place (§subgrid-listing).
     fn expand(layout: *Layout, gpa: Allocator, axis: Axis, parts: []const TrackPart, repeats: u32) Allocator.Error!void {
         const list = &layout.explicit[@backingInt(axis)];
+        const names_before = layout.names.items.len;
+        defer if (list.items.len == 0) layout.names.shrinkRetainingCapacity(names_before);
         list.clearRetainingCapacity();
         for (parts) |part| switch (part) {
             .names => |names| try layout.addNames(gpa, axis, names),
@@ -3319,6 +3320,33 @@ fn clampLines(first: i32, last: i32) Resolved {
     return .{ .definite = .{ .start = start, .end = end } };
 }
 
+/// Whether `parts`, a track list or the content of a `repeat()`, holds a
+/// track, where a list of names alone names the lines of a subgrid
+/// (§subgrid-listing).
+pub fn hasTracks(parts: []const TrackPart) bool {
+    for (parts) |part| switch (part) {
+        .names => {},
+        .track => return true,
+        .repeat => |repeat| if (hasTracks(repeat.parts)) return true,
+    };
+    return false;
+}
+
+/// How many lines `parts`, part of a `<line-name-list>`, name, an automatic
+/// repeat left out.
+fn namedLines(parts: []const TrackPart) u32 {
+    var count: u32 = 0;
+    for (parts) |part| switch (part) {
+        .names => count +|= 1,
+        .track => {},
+        .repeat => |repeat| switch (repeat.count) {
+            .times => |times| count +|= times *| namedLines(repeat.parts),
+            .auto_fill, .auto_fit => {},
+        },
+    };
+    return count;
+}
+
 /// How often the automatic repeat of `parts` repeats (§auto-repeat): as
 /// often as fits in the container's size or maximum, else as often as
 /// fills its minimum, else once. Each track counts as its upper bound when
@@ -4534,6 +4562,44 @@ test "§subgrid-line-name-inheritance: the specification's three grids of named 
     try expectRun(&layout, .horizontal, 3, 0, 1);
     try expectRun(&layout, .horizontal, 4, 1, 2);
     try expectRun(&layout, .horizontal, 5, 0, 2);
+}
+
+test "§subgrid-listing: repeat() names the lines of a subgrid, and auto-fill repeats for the lines that the other names leave" {
+    const parent: Template = .{ .columns = trackList(&.{ .fixed(10), .fixed(10), .fixed(10), .fixed(10), .fixed(10) }) };
+    // Of six lines, `a` takes one and `z` two, and the three between hold the
+    // names of the automatic repeat once.
+    const listed = [_]TrackPart{
+        .{ .names = &.{"a"} },
+        .{ .repeat = .{ .count = .auto_fill, .parts = &.{ .{ .names = &.{"b"} }, .{ .names = &.{"c"} } } } },
+        .{ .repeat = .{ .count = .{ .times = 2 }, .parts = &.{.{ .names = &.{"z"} }} } },
+    };
+    const subgrid: Subgrid = .{ .columns = true, .count = 3, .template = .{ .columns = &listed } };
+    const items = [_]Item{
+        .{ .column = .lines(1, 6), .subgrid = &subgrid },
+        .{ .column = .{ .start = .{ .ident = "a" }, .end = .{ .ident = "b" } } },
+        .{ .column = .{ .start = .{ .ident = "c" }, .end = .{ .ident = "z" } } },
+        .{ .column = .{ .start = .{ .nth = .{ .index = 2, .name = "z" } } } },
+    };
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.place(testing.allocator, &parent, &items, fitting);
+    try expectRun(&layout, .horizontal, 1, 0, 1);
+    try expectRun(&layout, .horizontal, 2, 2, 3);
+    try expectRun(&layout, .horizontal, 3, 4, 5);
+}
+
+test "§subgrid-listing: the names of a subgrid's lines name none in a grid that is no subgrid" {
+    const listed = [_]TrackPart{
+        .{ .names = &.{"a"} },
+        .{ .repeat = .{ .count = .auto_fill, .parts = &.{.{ .names = &.{"b"} }} } },
+        .{ .names = &.{"d"} },
+    };
+    const items = [_]Item{.{ .column = .{ .start = .{ .ident = "a" }, .end = .{ .ident = "d" } } }};
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.place(testing.allocator, &.{ .columns = &listed }, &items, fitting);
+    // Each name stands for the first line after the grid's only one.
+    try expectRun(&layout, .horizontal, 0, 1, 2);
 }
 
 test "§subgrid-implicit: a subgrid has no implicit tracks along the axis it takes" {

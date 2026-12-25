@@ -29,7 +29,7 @@ const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <fr
     "       zui-bench table <frames> <warmup>\n" ++
     "       zui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n" ++
     "       zui-bench sheet <apply|class|hover> <frames> <warmup>\n" ++
-    "       zui-bench variables <hover|accent> <frames> <warmup>\n" ++
+    "       zui-bench variables <hover|accent|typing> <frames> <warmup>\n" ++
     "       zui-bench gradients <frames> <warmup>\n" ++
     "       zui-bench boxes <frames> <warmup>\n" ++
     "       zui-bench blocks <frames> <warmup>\n" ++
@@ -351,7 +351,7 @@ const check_units: []const []const []const u8 = units: {
     units = units ++ .{&.{"blocks"}};
     for (.{ "rows", "paragraph" }) |variant| units = units ++ .{&.{ "damage", variant }};
     units = units ++ .{&.{"messages"}};
-    for (.{ "hover", "accent" }) |variant| units = units ++ .{&.{ "variables", variant }};
+    for (.{ "hover", "accent", "typing" }) |variant| units = units ++ .{&.{ "variables", variant }};
     break :units units;
 };
 

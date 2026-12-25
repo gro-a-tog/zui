@@ -37,5 +37,6 @@
         .{ .name = "messages hover", .instructions_per_frame = 240000 },
         .{ .name = "variables hover", .instructions_per_frame = 207925 },
         .{ .name = "variables accent", .instructions_per_frame = 5855072 },
+        .{ .name = "variables typing", .instructions_per_frame = 352000 },
     },
 }
