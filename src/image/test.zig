@@ -1159,6 +1159,10 @@ test "a picture in a full flex container shrinks no further than the smaller of 
         .{ .text = ".o { display: flex; flex-direction: row; width: 10px } .c { flex: 0 1 auto; width: 40px; height: 40px; min-width: 0 }", .size = .{ 10, 40 } },
         .{ .text = ".o { display: flex; flex-direction: column; align-items: start; height: 10px } .c { flex: 0 1 auto; width: 40px; height: 40px }", .size = .{ 40, 20 } },
         .{ .text = ".o { display: flex; flex-direction: row; align-items: start; width: 10px } .c { flex: 0 1 auto; width: 40px }", .size = .{ 40, 20 } },
+        // Its width is the column's, which its content's height goes with.
+        .{ .text = ".o { display: flex; flex-direction: column; align-items: stretch; width: 60px; height: 0 } .c { flex: 0 1 auto; height: 100px; min-height: min-content }", .size = .{ 60, 30 } },
+        // The base is 60 whatever the minimum, and takes half of the 80 left.
+        .{ .text = ".o { display: flex; flex-direction: column; align-items: start; height: 140px } .c { flex: 0.5 0 auto; min-height: 100px }", .size = .{ 200, 100 } },
     };
     for (sheets) |sheet| {
         errdefer std.debug.print("{s}\n", .{sheet.text});
@@ -1191,7 +1195,7 @@ test "a box that shrinks to its content fits a picture as wide as a share of its
         // The padding is a share of the 300 that the root is wide.
         ".r { display: block } .o { display: block; width: max-content; box-sizing: border-box; height: 60px; padding-top: 10% } .c { height: 100% }",
         ".r { display: block } .o { display: block; float: left; box-sizing: border-box; height: 60px; padding-top: 10% } .c { height: 100% }",
-        ".r { display: table } .o { display: table-cell; height: 30px } .c { height: 100% }",
+        ".r { display: block } .o { display: table-cell; height: 30px } .c { height: 100% }",
     };
     for (displays) |text| for ([_]bool{ true, false }) |is_anonymous| {
         errdefer std.debug.print("{s}\nanonymous: {}\n", .{ text, is_anonymous });
@@ -1249,7 +1253,7 @@ test "a share of the height of a table cell is of what the cell declares, and no
     const sheets = [_]struct { text: [:0]const u8, size: [2]f32 }{
         .{ .text = ".o { display: table-cell; height: 50px } .c { display: block; height: 200% }", .size = .{ 200, 100 } },
         .{ .text = ".o { display: table-cell; height: 50px } .c { display: block; max-height: 100% }", .size = .{ 100, 50 } },
-        .{ .text = ".o { display: table-cell; height: 50px; padding: 10px } .c { display: block; height: 100% }", .size = .{ 100, 50 } },
+        .{ .text = ".o { display: table-cell; height: 50px; padding: 10px; box-sizing: content-box } .c { display: block; height: 100% }", .size = .{ 100, 50 } },
         .{ .text = ".o { display: table-cell; height: 50px; padding: 10px; box-sizing: border-box } .c { display: block; height: 100% }", .size = .{ 60, 30 } },
     };
     for (sheets) |sheet| {

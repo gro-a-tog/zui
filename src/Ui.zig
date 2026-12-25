@@ -1482,6 +1482,11 @@ pub fn imageBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.B
 /// (css-sizing-3 §5.1).
 pub noinline fn replacedBox(box: style.Box, w: f32, h: f32, lengths: *style.Lengths) style.Box {
     var sized = withFixedLimits(box, w, h);
+    if (box.width == .fit) {
+        // A container may stretch the width that a limit down goes with.
+        sized.min_height = box.min_height;
+        sized.max_height = box.max_height;
+    }
     const proportion: Proportion = .of(box, w, h);
     const is_width_left = box.width == .fit or box.width.isIntrinsic();
     if (proportion == .natural) sized.aspect_ratio = w / h;

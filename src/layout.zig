@@ -967,6 +967,22 @@ const Columns = struct {
         return false;
     }
 
+    /// The base size of picture `c` in a flex column that gives it no width,
+    /// for a height left to it: what its own width makes of it, as the limits
+    /// of its height do not hold the base, through its ratio neither
+    /// (css-flexbox-1 §9.2). Null where no limit does. `basis` is the width of
+    /// the content box of the column.
+    noinline fn naturalBase(columns: Columns, scratch: *const Tape.LayoutScratch, c: usize, basis: ?f32) ?f32 {
+        const flexbox = columns.rareLayoutOf(c);
+        const layout = &columns.layout[c];
+        if (!flexbox.isReplaced() or layout.width != .fit or (flexbox.min_height == .auto and flexbox.max_height == .auto)) return null;
+        if (columns.alignOf(scratch.parents[c], c).isStretch() and flexbox.margin.left != .auto and flexbox.margin.right != .auto) return null;
+        const lengths = columns.lengthsOf(flexbox);
+        const padding = layout.padding.left + layout.padding.right;
+        const own = (lengths.contained.w orelse return null) + padding;
+        return css_ratio.heightOf(flexbox, lengths, layout.padding, columns.clampLimits(.horizontal, flexbox, boxExtra(flexbox, padding), basis, own));
+    }
+
     /// Whether the height of element `first`, which is definite, is of a grid
     /// area.
     fn isInArea(columns: Columns, scratch: *const Tape.LayoutScratch, first: usize) bool {
@@ -4568,7 +4584,10 @@ fn Pass(
                     .horizontal => columns.transferLimits(pass.scratch, c, .{}),
                     .vertical => css_ratio.heightLimits(flexbox, lengths, layout.padding, basis),
                 };
-                if (is_automatic) axis.position(rect).* = if (given) |size| pass.calculated(axis, axis.names().size, c, inner, size) else limits.hold(axis.position(rect).*);
+                if (is_automatic) {
+                    const own = if (axis == .vertical) columns.naturalBase(pass.scratch, c, basis) else null;
+                    axis.position(rect).* = if (own orelse given) |size| pass.calculated(axis, axis.names().size, c, inner, size) else limits.hold(axis.position(rect).*);
+                }
                 if (!has_floor or (sizing == .grow and flexbox.flex.basis == .auto)) continue;
                 const specified = switch (sizing) {
                     .fixed => |length| @max(length, 0) + extra,
