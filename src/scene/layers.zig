@@ -364,6 +364,9 @@ pub const Prepared = struct {
     is_nearest: bool,
     /// The size a gradient is drawn at before it is stretched to its tile.
     own: geometry.Size,
+    /// How many records the list may hold once every tile of a gradient is in
+    /// it, each of those to come in one piece. The list has room for them.
+    most: usize,
 
     /// Makes `image`, found as `found`, ready for `count` tiles `tile`
     /// large, with room in `records` for them. A gradient is drawn `own`
@@ -389,7 +392,8 @@ pub const Prepared = struct {
                     prepared.is_expanded = true;
                 }
                 const stops = if (prepared.is_expanded) prepared.expanded.len else stopsOf(image).len;
-                try records.ensureTotalCapacity(gpa, records.items.len + count * @max(stops, 2));
+                prepared.most = records.items.len + count * @max(stops, 2);
+                try records.ensureTotalCapacity(gpa, prepared.most);
             },
         }
         return true;
@@ -399,7 +403,7 @@ pub const Prepared = struct {
     /// ready for, cut to `painted`, a box whose corners have `radii`, and
     /// returns what shows, or null when nothing does. The records list has
     /// room for it.
-    pub fn appendTile(prepared: *const Prepared, gpa: Allocator, records: *std.ArrayList(Record), rect: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+    pub fn appendTile(prepared: *Prepared, gpa: Allocator, records: *std.ArrayList(Record), rect: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
         const shown = intersect(rect, painted) orelse return null;
         switch (prepared.image) {
             .picture, .url => {
@@ -409,7 +413,7 @@ pub const Prepared = struct {
             },
             else => {
                 var pieces: [4]Piece = undefined;
-                try appendGradient(gpa, records, prepared.image, rect, prepared.own, piecesOf(shown, painted, radii, &pieces), if (prepared.is_expanded) &prepared.expanded else null);
+                try appendGradient(gpa, records, prepared.image, rect, prepared.own, piecesOf(shown, painted, radii, &pieces), if (prepared.is_expanded) &prepared.expanded else null, &prepared.most);
             },
         }
         return shown;
@@ -672,13 +676,16 @@ pub fn place(stops: []const style.Stop, basis: f32, out: []f32) []f32 {
 /// stretched to the tile: a linear one turns its direction with the stretch,
 /// since css-images-3 draws the line's ends through any box's corners, a radial
 /// one stretches its radii, and a conic one takes each angle in its own box.
-fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, own: geometry.Size, pieces: []const Piece, expansion: ?*const Expanded) Allocator.Error!void {
+fn appendGradient(gpa: Allocator, records: *std.ArrayList(Record), image: style.paint.Image, tile: Rect, own: geometry.Size, pieces: []const Piece, expansion: ?*const Expanded, most: *usize) Allocator.Error!void {
     const stops = stopsOf(image);
     if (stops.len == 0) return;
     const count = if (expansion) |found| found.len else stops.len;
-    // `appendLayer` makes room for one piece of each tile. The call that
-    // checks the sum too costs every tile an instruction.
-    if (pieces.len > 1) try records.ensureTotalCapacity(gpa, records.items.len + pieces.len * @max(count, 2));
+    // `Prepared.init` made room for one piece of each tile, and the tiles
+    // after this one count on theirs.
+    if (pieces.len > 1) {
+        most.* += (pieces.len - 1) * @max(count, 2);
+        try records.ensureTotalCapacity(gpa, most.*);
+    }
     var positions: [max_stops]f32 = undefined;
     var shape: Record.Ramp.Shape = undefined;
     var origin: geometry.Point = undefined;
@@ -1277,6 +1284,23 @@ test "a layer that rounds its tiles draws a whole number of them (css-background
         const column: f32 = @floatFromInt(i % 4);
         const row: f32 = @floatFromInt(i / 4);
         try testing.expectEqual(Rect{ .x = 10 + 25 * column, .y = 20 + 50 * row, .w = 25, .h = 50 }, record.rect);
+    }
+}
+
+test "a tile that round corners cut into pieces leaves the tiles after it their room" {
+    const gpa = testing.allocator;
+    var target: scene.Scene = .{};
+    const violet: geometry.Color = .rgb(0x7c3aed);
+    const stops = [_]style.Stop{ .{ .color = .transparent }, .{ .color = violet }, .{ .color = .transparent }, .{ .color = violet } };
+    // The gradient fills the padding box and repeats into the border, as nine
+    // tiles, of which the middle one reaches into every corner.
+    const boxes: Boxes = .of(.{ .x = 0, .y = 0, .w = 16, .h = 16 }, .all(8), .all(1), .all(1));
+    // From each room the list grows at another tile.
+    for (0..64) |room| {
+        var records: std.ArrayList(Record) = try .initCapacity(gpa, room);
+        defer records.deinit(gpa);
+        _ = try appendLayer(gpa, &records, .{ .target = &target, .atlas = undefined }, boxes, .{ .image = .{ .linear = .{ .stops = &stops } } });
+        try testing.expectEqual((stops.len - 1) * 16, records.items.len);
     }
 }
 
