@@ -122,6 +122,110 @@ test "a class that changes as rows move, come and go restyles what it reaches in
     }
 }
 
+/// A root that declares a list of `rows`, each with its class around a view of
+/// its own.
+const List = struct {
+    pub const Props = struct { rows: *const []const Rows.Row, runs: *u32 };
+
+    pub fn render(_: *List, ui: *Ui, props: Props) !void {
+        const list = ui.open(.{ .classes = &.{.fromName("list")} });
+        defer ui.close(list);
+        for (props.rows.*) |row| {
+            const box = ui.open(.{ .id = .index(row.id), .classes = &.{ .fromName("row"), .fromName(row.class) } });
+            defer ui.close(box);
+            _ = ui.mount(Toggle.Leaf, .{ .class = "leaf", .runs = props.runs }, .{});
+        }
+    }
+};
+
+test "a class that a row loses as it moves restyles what it reached in a view that does not run" {
+    var rows: []const Rows.Row = &.{ .{ .id = 1, .class = "on" }, .{ .id = 2, .class = "off" } };
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, List, .{ .rows = &rows, .runs = &runs }, .{ .sheet = ".on .leaf { padding: 3px }" });
+    defer window.deinit();
+    try window.frame();
+    const tapes = window.core.views.items(.tape);
+    const leaf = tapes[Core.root].nodes.items(.payload)[2];
+    try testing.expectEqual(3, tapes[leaf].nodes.items(.layout)[0].padding.top);
+
+    rows = &.{ .{ .id = 2, .class = "off" }, .{ .id = 1, .class = "off" } };
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(2, runs);
+    try testing.expectEqual(0, window.core.views.items(.tape)[leaf].nodes.items(.layout)[0].padding.top);
+}
+
+test "rows that join a list look at each row and view beside them once, not once for each row that joins" {
+    const gpa = testing.allocator;
+    for ([_][:0]const u8{
+        ".new ~ .row { padding: 3px }",
+        ".new ~ .row .leaf { padding: 3px }",
+        ".list:has(.new) .leaf { padding: 3px }",
+    }, 0..) |sheet, s| for ([_]u32{ 50, 100 }) |count| {
+        errdefer std.debug.print("in {s}, {d} rows\n", .{ sheet, count });
+        const all = try gpa.alloc(Rows.Row, 2 * count);
+        defer gpa.free(all);
+        for (all, 0..) |*row, i| row.* = .{ .id = i, .class = if (i < count) "new" else "old" };
+        var rows: []const Rows.Row = all[count..];
+        var runs: u32 = 0;
+        var window: TestWindow = try .init(gpa, testing.io, List, .{ .rows = &rows, .runs = &runs }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        const styles = window.core.styles.?;
+        rows = all;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(2 * count, runs);
+        // The list holds each element that a change reached, as often as one
+        // did, and keeps its room.
+        try testing.expect(styles.pending.capacity < 8 * count);
+
+        const tapes = window.core.views.items(.tape);
+        const nodes = tapes[Core.root].nodes.slice();
+        const last = nodes.items(.parent)[nodes.len - 1];
+        const layout = if (s == 0) nodes.items(.layout)[last] else tapes[nodes.items(.payload)[nodes.len - 1]].nodes.items(.layout)[0];
+        try testing.expectEqual(3, layout.padding.top);
+    };
+}
+
+test "rows of a list that change together restyle what a window styled from nothing shows" {
+    const gpa = testing.allocator;
+    // One rule a sheet, since the walk for one may cover what another misses.
+    for ([_][:0]const u8{
+        ".a ~ .row .leaf { padding: 1px }",
+        ".a + .row .leaf { padding: 1px }",
+        ".list:has(.a + .b) .leaf { padding: 1px }",
+        ".b:has(~ .a) .leaf { padding: 1px }",
+        ".b:has(~ .a) ~ .row .leaf { padding: 1px }",
+    }, 0..) |sheet, seed| {
+        var prng: std.Random.DefaultPrng = .init(seed);
+        const pick = prng.random();
+        var all: [6]Rows.Row = undefined;
+        for (&all, 0..) |*row, i| row.* = .{ .id = i, .class = "a" };
+        var rows: []const Rows.Row = &all;
+        var runs: u32 = 0;
+        var window: TestWindow = try .init(gpa, testing.io, List, .{ .rows = &rows, .runs = &runs }, .{ .sheet = sheet });
+        defer window.deinit();
+        for (0..100) |step| {
+            errdefer std.debug.print("in {s}, step {d}\n", .{ sheet, step });
+            if (pick.uintLessThan(u32, 4) == 0) {
+                pick.shuffle(Rows.Row, &all);
+                rows = all[0..pick.intRangeAtMost(usize, 2, all.len)];
+            }
+            for (&all) |*row| {
+                if (pick.boolean()) row.class = ([_][]const u8{ "a", "b", "c" })[pick.uintLessThan(u32, 3)];
+            }
+            window.invalidate();
+            try window.frame();
+
+            var fresh: TestWindow = try .init(gpa, testing.io, List, .{ .rows = &rows, .runs = &runs }, .{ .sheet = sheet });
+            defer fresh.deinit();
+            try fresh.frame();
+            try expectSameColumns(gpa, &window, &fresh);
+        }
+    }
+}
+
 /// A root that declares a field, whose text comes and goes, beside a view of
 /// its own.
 const Field = struct {

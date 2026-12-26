@@ -203,8 +203,8 @@ inline fn collectBeside(sets: *const Sets, gpa: Allocator, core: *const Core, si
 }
 
 /// Appends what `set`, of a change on `element`, names around the element.
-noinline fn collectWide(sets: *const Sets, gpa: Allocator, core: *const Core, set: *const Set, element: tree.Element, out: *std.ArrayList(tree.Element)) Allocator.Error!void {
-    if (!set.everywhere.isEmpty()) try sets.collectRange(gpa, core, set.everywhere, Core.root, 0, @intCast(core.views.items(.tape)[Core.root].nodes.len), out);
+pub noinline fn collectWide(sets: *const Sets, gpa: Allocator, core: *const Core, set: *const Set, element: tree.Element, out: *std.ArrayList(tree.Element)) Allocator.Error!void {
+    if (!set.everywhere.isEmpty()) try sets.collectView(gpa, core, set.everywhere, Core.root, out);
     for (sets.anchored[set.anchored.start..set.anchored.end]) |*anchored| {
         var outermost: ?tree.Element = null;
         var next: ?tree.Element = element;
@@ -241,8 +241,7 @@ fn collectFrom(sets: *const Sets, gpa: Allocator, core: *const Core, anchored: *
 pub fn collectInside(sets: *const Sets, gpa: Allocator, core: *const Core, targets: Targets, element: tree.Element, out: *std.ArrayList(tree.Element)) Allocator.Error!void {
     const nodes = core.views.items(.tape)[element.view].nodes.slice();
     if (nodes.items(.kind)[element.node] == .slot) {
-        const child = nodes.items(.payload)[element.node];
-        return sets.collectRange(gpa, core, targets, child, 0, @intCast(core.views.items(.tape)[child].nodes.len), out);
+        return sets.collectView(gpa, core, targets, nodes.items(.payload)[element.node], out);
     }
     try sets.collectRange(gpa, core, targets, element.view, element.node + 1, nodes.items(.end)[element.node], out);
 }
@@ -255,11 +254,14 @@ fn collectRange(sets: *const Sets, gpa: Allocator, core: *const Core, targets: T
         if (kinds[node] == .text) continue;
         const element: tree.Element = .{ .view = view, .node = node };
         if (sets.passes(core, targets, element)) try out.append(gpa, element);
-        if (kinds[node] == .slot) {
-            const child = nodes.items(.payload)[node];
-            try sets.collectRange(gpa, core, targets, child, 0, @intCast(core.views.items(.tape)[child].nodes.len), out);
-        }
+        if (kinds[node] == .slot) try sets.collectView(gpa, core, targets, nodes.items(.payload)[node], out);
     }
+}
+
+/// Appends the elements of view `view`, and of the views inside it, that
+/// `targets` names.
+pub fn collectView(sets: *const Sets, gpa: Allocator, core: *const Core, targets: Targets, view: u32, out: *std.ArrayList(tree.Element)) Allocator.Error!void {
+    try sets.collectRange(gpa, core, targets, view, 0, @intCast(core.views.items(.tape)[view].nodes.len), out);
 }
 
 /// Whether `targets` names `element`.
