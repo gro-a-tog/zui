@@ -24,18 +24,18 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 @keyframes line { from { outline: 2px solid #dc2626; outline-offset: 0px; } to { outline: 6px solid #1d4ed8; outline-offset: 8px; } }
 .page { width: 400px; height: 300px; flex-direction: row; flex-wrap: wrap; padding: 30px; gap: 40px; }
 .tile { width: 80px; height: 80px; background-color: #d1d5db; animation: 2s linear -1s paused both; }
-.t1 { animation-name: list; }
-.t2 { box-shadow: 8px 8px #dc2626, inset 0 0 0 4px #1d4ed8; animation-name: more; animation-composition: add; }
-.t3 { font-size: 40px; animation-name: words; }
-.t4 { animation-name: flip; animation-delay: -500ms; }
-.t5 { box-shadow: 0 0 0 4px #1d4ed8, 16px 0 #dc2626; animation-name: end; }
-.t6 { animation-name: line; }
+.a { animation-name: list; }
+.b { box-shadow: 8px 8px #dc2626, inset 0 0 0 4px #1d4ed8; animation-name: more; animation-composition: add; }
+.c { font-size: 40px; animation-name: words; }
+.d { animation-name: flip; animation-delay: -500ms; }
+.e { box-shadow: 0 0 0 4px #1d4ed8, 16px 0 #dc2626; animation-name: end; }
+.f { animation-name: line; }
 </style>
 <div class="page">
-  <div class="tile t1"></div>
-  <div class="tile t2"></div>
-  <div class="tile t3"><span>Aa</span></div>
-  <div class="tile t4"></div>
-  <div class="tile t5"></div>
-  <div class="tile t6"></div>
+  <div class="tile a"></div>
+  <div class="tile b"></div>
+  <div class="tile c"><span>Aa</span></div>
+  <div class="tile d"></div>
+  <div class="tile e"></div>
+  <div class="tile f"></div>
 </div>

@@ -15,7 +15,7 @@ fn classes(comptime names: []const []const u8) []const zui.Tape.Class {
 pub fn declare(ui: *zui.Ui) void {
     const page = ui.open(.{ .classes = classes(&.{"page"}) });
     defer ui.close(page);
-    inline for (.{ "t1", "t2", "t3", "t4", "t5", "t6" }, 1..) |name, i| {
+    inline for (.{ "a", "b", "c", "d", "e", "f" }, 1..) |name, i| {
         const tile = ui.open(.{ .classes = comptime classes(&.{ "tile", name }) });
         defer ui.close(tile);
         if (i == 3) ui.write("Aa", .{});

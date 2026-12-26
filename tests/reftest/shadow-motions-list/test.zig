@@ -19,5 +19,5 @@ pub fn declare(ui: *zui.Ui) void {
     const page = ui.open(.{ .classes = if (is_on) classes(&.{ "page", "on" }) else classes(&.{"page"}), .clickable = true });
     defer ui.close(page);
     if (ui.wasClicked(page)) is_on = !is_on;
-    inline for (.{ "t1", "t2", "t3", "t4", "t5", "t6" }) |name| ui.close(ui.open(.{ .classes = comptime classes(&.{ "tile", name }) }));
+    inline for (.{ "a", "b", "c", "d", "e", "f" }) |name| ui.close(ui.open(.{ .classes = comptime classes(&.{ "tile", name }) }));
 }

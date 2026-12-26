@@ -20,23 +20,23 @@ pub fn declare(ui: *zui.Ui) void {
     defer ui.close(page);
     if (ui.wasClicked(page)) is_on = !is_on;
     {
-        const line = ui.open(.{ .classes = classes(&.{"t1"}) });
+        const line = ui.open(.{ .classes = classes(&.{"a"}) });
         defer ui.close(line);
         ui.write("Two shadows", .{});
     }
     {
-        const line = ui.open(.{ .classes = classes(&.{"t2"}) });
+        const line = ui.open(.{ .classes = classes(&.{"b"}) });
         defer ui.close(line);
         ui.write("From none", .{});
     }
     {
-        const line = ui.open(.{ .classes = classes(&.{"t3"}) });
+        const line = ui.open(.{ .classes = classes(&.{"c"}) });
         defer ui.close(line);
         const inner = ui.open(.{});
         defer ui.close(inner);
         ui.write("Taken over", .{});
     }
-    const line = ui.open(.{ .classes = classes(&.{"t4"}) });
+    const line = ui.open(.{ .classes = classes(&.{"d"}) });
     defer ui.close(line);
     ui.write("One", .{});
 }
