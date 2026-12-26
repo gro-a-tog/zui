@@ -24,7 +24,7 @@ pub const Giver = enum {
     take_in,
     /// Another take-in, for the views that changed since they had it.
     refresh,
-    /// A step, which rewrites their records.
+    /// A step, which rewrites their records, or paints them where it cannot.
     step,
     /// A look, which rewrites their records and allocates nothing.
     look,
@@ -128,7 +128,7 @@ pub noinline fn hand(core: *Core, view: u32, node: u32, color: Color, giver: Giv
             const is_changed = animation.writeTextColor(table, tape, 0, 0, color);
             switch (giver) {
                 .take_in, .refresh => if (is_changed) try animation.repaint(core, child),
-                .step => if (is_changed) animation.recolorInside(core, child, 0, 0),
+                .step => if (is_changed and !animation.recolorInside(core, child, 0, 0)) try animation.repaint(core, child),
                 // The look gave the records its own color before.
                 .look => _ = animation.recolorTexts(core, child, 0, 0),
             }

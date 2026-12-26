@@ -451,3 +451,62 @@ test "a step of a color that moves draws the texts of a mounted view from its da
         if (step > 2) try testing.expectEqual(allocations, failing.allocations);
     }
 }
+
+test "a color that moves around a mounted view stays out of an element that sets its own, wherever a weaker rule stands" {
+    for ([_][]const u8{
+        ".box { color: #00ff00 } * { color: inherit }",
+        ".card * { color: inherit } .box.box.box { color: #00ff00 }",
+    }) |sets| {
+        errdefer std.debug.print("{s}\n", .{sets});
+        var shown: Shown = .{};
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ size, ".card { color: #ff0000; transition: color 1s linear } .page:hover .card { color: #0000ff }", sets });
+        defer testing.allocator.free(sheet);
+        try shown.init(sheet);
+        defer shown.window.deinit();
+        const green: Color = .rgb(0x00ff00);
+        try shown.expectColor(green);
+        try shown.turn(.hover, true);
+        for ([_]i96{ 500, 1500 }) |at| {
+            try stepTo(&shown.window, at);
+            try shown.expectColor(green);
+        }
+    }
+}
+
+test "a color that moves shows on the texts and icons that a plane or a filter holds" {
+    const plane = ".box { transform: translateX(2px) }";
+    const filter = ".box { filter: blur(1px) }";
+    for ([_][]const u8{
+        ".card { transition: color 1s linear }",
+        ".box { transition: color 1s linear }",
+    }) |moves| for ([_][]const u8{ plane, filter, plane ++ filter }) |holds| {
+        errdefer std.debug.print("{s} {s}\n", .{ moves, holds });
+        var shown: Shown = .{};
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ size, ".card { color: #ff0000 } .page:hover .card { color: #0000ff }", moves, holds });
+        defer testing.allocator.free(sheet);
+        try shown.init(sheet);
+        defer shown.window.deinit();
+        for ([_]i96{ 0, 1500 }, [_]bool{ true, false }) |start, is_on| {
+            try shown.turn(.hover, is_on);
+            try stepTo(&shown.window, start + 500);
+            try expectGlyphs(&shown.window, .rgb(0x800080), 1);
+            try testing.expectEqual(0, shown.window.core.stats.views_rendered);
+            try stepTo(&shown.window, start + 1500);
+            try expectGlyphs(&shown.window, if (is_on) .rgb(0x0000ff) else .rgb(0xff0000), 0);
+        }
+    };
+}
+
+/// Expects `color` of every glyph that the scene of `window` holds, each
+/// channel within `tolerance`.
+fn expectGlyphs(window: *const TestWindow, color: Color, tolerance: u8) !void {
+    var count: usize = 0;
+    for (window.core.scene.segments.items) |segment| for (segment.records.items) |record| {
+        if (record.kind != .glyph) continue;
+        count += 1;
+        for ([_][2]u8{ .{ color.r, record.color.r }, .{ color.g, record.color.g }, .{ color.b, record.color.b } }) |pair| {
+            if (@max(pair[0], pair[1]) - @min(pair[0], pair[1]) > tolerance) return testing.expectEqual(color, record.color);
+        }
+    };
+    try testing.expectEqual(8, count);
+}

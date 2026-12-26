@@ -1009,13 +1009,19 @@ pub fn groupOf(styles: *const Styles, row: u32, node: u32) ?inherit.Group {
 /// last found, which the next restyle colors.
 pub noinline fn setsColor(styles: *const Styles, core: *const Core, element: tree.Element) bool {
     if (element.view >= styles.views.items.len or styles.views.items[element.view].renders != core.views.items(.renders)[element.view]) return true;
-    var sets = false;
+    const rules = &styles.rules;
+    var highest: Rules.Rank = .{};
+    var winner: ?u32 = null;
     for (styles.matched.rulesOf(element)) |entry| {
-        for (styles.rules.applicationsOf(entry)) |application| {
-            if (application.property == .color and styles.isApplying(core, element, entry)) sets = !styles.rules.isInherit(application.value);
+        for (rules.applicationsOf(entry)) |application| {
+            if (application.property != .color or !styles.isApplying(core, element, entry)) continue;
+            const rank = rules.ranksAt(entry, &.{ .core = core, .element = element }).of(application);
+            if (winner != null and rank.isBelow(highest)) continue;
+            highest = rank;
+            winner = application.value;
         }
     }
-    return sets;
+    return !rules.isInherit(winner orelse return false);
 }
 
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
