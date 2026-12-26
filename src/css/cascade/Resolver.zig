@@ -295,13 +295,24 @@ pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: 
     if (needs.contains(.container)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.place.container.sizes));
     if (needs.contains(.siblings)) key.digest = std.hash.Wyhash.hash(key.digest, std.mem.asBytes(&resolver.place.siblings));
     if (resolver.memo.get(key)) |outcome| return outcome;
+    return resolver.compute(gpa, rules, radii, customs, key, tokens, context, weight);
+}
+
+/// Computes what `resolve` keeps at `key`. `tokens` is the value with its
+/// custom properties substituted, or null where only `substitutions` knew
+/// them. Out of line, so that `resolve` stays small for a value it has kept.
+noinline fn compute(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Radii, customs: *Customs, key: Key, tokens: ?[]const Token, context: Context, weight: Weight) Allocator.Error!Outcome {
     try resolver.memo.ensureUnusedCapacity(gpa, 1);
-    const found = tokens orelse (try resolver.substitute(gpa, sheet, customs, context.customs, contextual.needs, written)).?;
+    const contextual = rules.contextual[key.contextual];
+    const sheet = &rules.sheet;
+    const declaration = sheet.declarations[contextual.declaration];
+    const found = tokens orelse (try resolver.substitute(gpa, sheet, customs, context.customs, contextual.needs, sheet.tokens[declaration.value.start..declaration.value.end])).?;
     // The tokens of the custom properties may point past the sheet's source,
     // into the text the customs keep, which begins with it.
     const source = customs.sourceOf(sheet.source);
     // A CSS-wide keyword alone acts as if it had been written
     // (css-variables-1 §substitute-a-var).
+    const has_customs = contextual.needs.contains(.customs);
     const keyword = if (has_customs) Customs.keywordOf(found, source) else null;
     var outcome: Outcome = if (keyword) |value| .{ .value = value } else try resolver.read(gpa, sheet, radii, source, contextual, found, has_customs, context, weight);
     if (line_snap.isWidth(contextual.property) and outcome == .value) outcome.value = line_snap.snappedValue(outcome.value, rules.scale orelse 1);

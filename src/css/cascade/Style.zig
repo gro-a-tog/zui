@@ -367,8 +367,12 @@ pub const Layers = struct {
 
     /// Whether these fields paint as `other`'s: all of them are equal but
     /// `pointer_events`, which paints nothing.
-    fn paintsAs(l: *const Layers, other: *const Layers) bool {
-        if (l.pointer_events == other.pointer_events) return eqlDeep(l.*, other.*);
+    inline fn paintsAs(l: *const Layers, other: *const Layers) bool {
+        if (eqlDeep(l.*, other.*)) return true;
+        return l.pointer_events != other.pointer_events and l.eqlButPointer(other);
+    }
+
+    noinline fn eqlButPointer(l: *const Layers, other: *const Layers) bool {
         var like = l.*;
         like.pointer_events = other.pointer_events;
         return eqlDeep(like, other.*);

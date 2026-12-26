@@ -1581,7 +1581,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
     const tape = &views.items(.tape)[index];
     if (tape.rare_layouts.items.len != 0) {
         @branchHint(.unlikely);
-        if (try core.prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
+        if (prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
     }
     const nodes = tape.nodes.slice();
     const leaf: Leaf(System) = .{
@@ -1620,9 +1620,10 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 /// Readies view `index`, whose tape declares a rare layout record, for its
 /// layout, marking it to lay out again when its slot's size changes where it
 /// takes that size, and returns whether `layoutStandingIn` lays it out: a slot
-/// of its tape has a `display` of `contents`, or an element has a clamp. Out of
-/// line, so a view with no rare layout record pays one test.
-noinline fn prepareRareLayoutView(core: *Self, views: *const Rows.Slice, index: u32) Allocator.Error!bool {
+/// of its tape has a `display` of `contents`, or an element has a clamp or
+/// takes its float shape from a picture. Out of line, so a view with no rare
+/// layout record pays one test.
+noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const tape = &views.items(.tape)[index];
     const rare_layouts = tape.rare_layouts.items;
     if (rare_layouts[0].node == 0) {
@@ -1633,15 +1634,13 @@ noinline fn prepareRareLayoutView(core: *Self, views: *const Rows.Slice, index: 
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
-    if (tape.layout_scratch.?.has_shape_image) {
-        @branchHint(.unlikely);
-        try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
-    }
-    return stands_in or tape.layout_scratch.?.has_clamp;
+    const scratch = tape.layout_scratch.?;
+    return stands_in or scratch.has_clamp or scratch.has_shape_image;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
-/// `contents`, or with a clamp, which it lays out until the clamp is settled.
+/// `contents`, with a float shape from a picture, or with a clamp, which it
+/// lays out until the clamp is settled.
 /// Out of line, through passes of their own, so that those `layoutView` runs
 /// keep the one caller LLVM inlines them into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
@@ -1656,6 +1655,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
+    if (tape.layout_scratch.?.has_shape_image) try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
     const scale = core.scene.scale;
     const has_clamp = tape.layout_scratch.?.has_clamp;
     const size = settled: {

@@ -4243,10 +4243,8 @@ const Movers = struct {
     tape: *const Tape,
     walk: Applying,
     scale: f32,
-    /// The element whose sticky offset comes next, or `none`, and whether it
-    /// holds the containing block of what it moves.
+    /// The element whose sticky offset comes next, or `none`.
     sticky_at: u32,
-    is_applying: bool = true,
     /// The element past whose clip nothing moves, or `none`.
     stop: u32,
     /// The tables of the tape, when a cell of one cuts what it holds.
@@ -4274,16 +4272,20 @@ const Movers = struct {
                 movers.sticky_at = none;
                 if (n == movers.stop) return null;
                 if (movers.scratch.stickyOf(n)) |index| {
-                    const sticky = movers.scratch.stickies.items[index];
-                    if (sticky.follow != null and !movers.is_applying) continue;
-                    const offset = offsetOf(movers.tape, sticky, movers.scale);
+                    const offset = offsetOf(movers.tape, movers.scratch.stickies.items[index], movers.scale);
                     return .{ .by = .{ .x = -offset.x, .y = -offset.y }, .clip = null };
                 }
             }
             const outer = movers.walk.next() orelse return null;
             movers.sticky_at = outer.node;
-            movers.is_applying = outer.applies;
-            if (!outer.applies) continue;
+            if (!outer.applies) {
+                // An element that follows its anchor moves nothing whose
+                // containing block it does not hold.
+                if (movers.scratch.stickyOf(outer.node)) |index| if (movers.scratch.stickies.items[index].follow != null) {
+                    movers.sticky_at = none;
+                };
+                continue;
+            }
             const clip = movers.tape.clipOf(outer.node) orelse {
                 const tables = movers.tables orelse continue;
                 if (!tables.isCut(outer.node)) continue;
