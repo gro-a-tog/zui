@@ -595,6 +595,9 @@ pub const Buffer = struct {
     handle: c.VkBuffer,
     memory: c.VkDeviceMemory,
     bytes: []u8,
+    /// One more than that of the buffer whose place it took. A driver may
+    /// give a new buffer the handle of one that is gone.
+    generation: u32 = 0,
 
     pub const Usage = enum {
         /// Vertex input.
@@ -732,9 +735,9 @@ pub const Pipeline = struct {
     pool: c.VkDescriptorPool,
     /// The descriptor sets, which differ only in their storage buffer.
     sets: [max_sets]c.VkDescriptorSet,
-    /// The storage buffer each set holds, or null for a set that holds none
-    /// yet.
-    set_buffers: [max_sets]c.VkBuffer,
+    /// The generation of the storage buffer each set holds, or null for a set
+    /// that holds none yet.
+    set_generations: [max_sets]?u32,
     set_count: u32,
     /// The binding of the storage buffer, the one after the textures.
     buffer_binding: u32,
@@ -995,7 +998,7 @@ pub const Pipeline = struct {
             .set_layout = set_layout,
             .pool = pool,
             .sets = sets,
-            .set_buffers = @splat(null),
+            .set_generations = @splat(null),
             .set_count = options.sets,
             .buffer_binding = texture_count,
             .push_constant_size = options.push_constant_size,
@@ -1004,11 +1007,12 @@ pub const Pipeline = struct {
     }
 
     /// Makes descriptor set `set` hold `buffer` as its storage buffer, if it
-    /// holds another. The GPU must have finished every draw that bound the
-    /// set, and no command buffer that is recording may have bound it.
+    /// holds one whose place `buffer` took. The GPU must have finished every
+    /// draw that bound the set, and no command buffer that is recording may
+    /// have bound it.
     pub fn useBuffer(pipeline: *Pipeline, device: Device, set: u32, buffer: Buffer) void {
         assert(set < pipeline.set_count);
-        if (pipeline.set_buffers[set] == buffer.handle) return;
+        if (pipeline.set_generations[set] == buffer.generation) return;
         const info: c.VkDescriptorBufferInfo = .{ .buffer = buffer.handle, .range = c.VK_WHOLE_SIZE };
         const write: c.VkWriteDescriptorSet = .{
             .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -1019,7 +1023,7 @@ pub const Pipeline = struct {
             .pBufferInfo = &info,
         };
         c.vkUpdateDescriptorSets(device.handle, 1, &write, 0, null);
-        pipeline.set_buffers[set] = buffer.handle;
+        pipeline.set_generations[set] = buffer.generation;
     }
 
     /// Makes binding `binding` of descriptor set `set`, one of the

@@ -127,6 +127,30 @@ const Scaled = struct {
     }
 };
 
+/// How many rows of disks the body of `Dotted` declares, as `foot_color` is
+/// for `Room`.
+var dotted_rows: usize = 1;
+
+/// Rows of 16 disks that each clip a child scaled past its edges, which
+/// draws through a plane.
+const Dotted = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Dotted, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = paper });
+        defer ui.close(root);
+        for (0..dotted_rows) |_| {
+            const row = ui.open(.{ .direction = .row });
+            defer ui.close(row);
+            for (0..16) |_| {
+                const disk = ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .clip = true, .radius = .all(5) });
+                defer ui.close(disk);
+                ui.close(ui.open(.{ .width = .fill, .height = .fill, .background = blue, .transform = .scaling(.{ .x = 1.5, .y = 1.5, .z = 1 }) }));
+            }
+        }
+    }
+};
+
 /// Two turned cards that each clip a child by round corners, with borders
 /// of gaps and of two lines. The second child has a plane of its own.
 const Turned = struct {
@@ -379,6 +403,33 @@ test "a rounded clip cuts what a transform draws through a plane, as the softwar
         failed = failed or difference.isFailure();
     }
     try finish(report.written(), "round-clip-scaled-vs-software.txt", failed);
+}
+
+test "a frame that needs a larger buffer for its planes, and a larger one again for its curves, cuts by them" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    var window: zui.testing.Window = try .init(gpa, testing.io, Dotted, .{}, .{ .size = .{ .w = 160, .h = 120 }, .background = .rgb(0xffffff) });
+    defer window.deinit();
+    window.core.scene.has_damage = true;
+    try window.frame();
+    // The driver's own handles, since it may give the second buffer the one
+    // of the buffer before the first.
+    var context: Renderer.Context = try .initOptions(gpa, testing.io, .{ .validate = false });
+    defer context.deinit();
+    var vulkan: Renderer = try .init(gpa, testing.io, &context, .headless, window.core.scene.pixelSize());
+    defer vulkan.deinit();
+    // Each of the renderer's frames keeps a buffer of its own.
+    defer dotted_rows = 1;
+    for ([_]usize{ 1, 1, 10, 10 }, 0..) |rows, i| {
+        dotted_rows = rows;
+        window.invalidate();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window, &vulkan, try std.mem.print(&name_buffer, "outgrown-{d}", .{i}), null, &report.writer);
+        failed = failed or difference.isFailure();
+    }
+    try finish(report.written(), "round-clip-outgrown-vs-software.txt", failed);
 }
 
 test "a turned box cuts by its round corners and draws its border as the software renderer does" {
