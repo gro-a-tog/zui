@@ -7,7 +7,6 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const animation = @import("../animation.zig");
 const geometry = @import("../geometry.zig");
-const inherit = @import("../inherit.zig");
 const Tape = @import("../Tape.zig");
 const Core = @import("../Window.zig");
 const Color = geometry.Color;
