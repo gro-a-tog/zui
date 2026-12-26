@@ -7386,6 +7386,7 @@ css/css-break/out-of-flow-in-multicolumn-050.html
 css/css-break/out-of-flow-in-multicolumn-051.html
 css/css-break/out-of-flow-in-multicolumn-052.html
 css/css-break/out-of-flow-in-multicolumn-053.html
+css/css-break/out-of-flow-in-multicolumn-054.html
 css/css-break/out-of-flow-in-multicolumn-055.html
 css/css-break/out-of-flow-in-multicolumn-056.html
 css/css-break/out-of-flow-in-multicolumn-057.html
@@ -11779,6 +11780,7 @@ css/css-multicol/multicol-nested-margin-003.xht
 css/css-multicol/multicol-nested-margin-004.xht
 css/css-multicol/multicol-nested-margin-005.xht
 css/css-multicol/multicol-oof-inline-cb-001.html
+css/css-multicol/multicol-oof-inline-cb-002.html
 css/css-multicol/multicol-overflow-000.xht
 css/css-multicol/multicol-overflow-clip-auto-sized.html
 css/css-multicol/multicol-overflow-clip-positioned.html
@@ -12437,7 +12439,9 @@ css/css-position/position-absolute-in-inline-004.html
 css/css-position/position-absolute-in-inline-005.html
 css/css-position/position-absolute-in-inline-006.html
 css/css-position/position-absolute-in-inline-007a.html
+css/css-position/position-absolute-in-inline-007b.html
 css/css-position/position-absolute-in-inline-008a.html
+css/css-position/position-absolute-in-inline-008b.html
 css/css-position/position-absolute-in-inline-009.html
 css/css-position/position-absolute-in-inline-010.html
 css/css-position/position-absolute-in-inline-011.html

@@ -67,6 +67,21 @@ pub const Figure = union(enum) {
         return .{ .x = position.x.resolve(box.w), .y = position.y.resolve(box.h) };
     }
 
+    /// Moves the figure to where its box starts at the origin, and returns
+    /// where that was.
+    pub fn takeOrigin(figure: *Figure) Point {
+        const x: *f32, const y: *f32 = switch (figure.*) {
+            .box => |*box| .{ &box.corners.rect.x, &box.corners.rect.y },
+            .oval => |*oval| .{ &oval.center.x, &oval.center.y },
+            inline .polygon, .path => |*drawn| .{ &drawn.on.origin.x, &drawn.on.origin.y },
+        };
+        defer {
+            x.* = 0;
+            y.* = 0;
+        }
+        return .{ .x = x.*, .y = y.* };
+    }
+
     /// `figure` with the lists it points at copied into `arena`.
     pub fn dupe(figure: Figure, arena: std.mem.Allocator) std.mem.Allocator.Error!Figure {
         var copy = figure;

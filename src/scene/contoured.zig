@@ -21,6 +21,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const table = @import("../layout/table.zig");
 const Tape = @import("../Tape.zig");
+const Figure = style.shape.Figure;
 const Color = geometry.Color;
 const Edges = geometry.Edges;
 const Record = scene.Record;
@@ -38,18 +39,57 @@ pub const Traces = struct {
     /// once, and used again by the next paint.
     blurs: std.ArrayList(*[1]style.Filter) = .empty,
     blurs_len: usize = 0,
+    /// What this paint traced of the edges of figures, whose lines are in
+    /// `points`, and what the paint before did, whose lines are in
+    /// `points_before`.
+    traced: std.ArrayList(Traced) = .empty,
+    traced_before: std.ArrayList(Traced) = .empty,
+    points_before: std.ArrayList([2]f32) = .empty,
+    /// Where in `traced_before` the next edge likely is.
+    next: usize = 0,
+    /// The figure that `hashOf` hashed last in this paint, during which
+    /// nothing changes what a figure points at.
+    hashed: ?struct { Figure, u64 } = null,
 
     pub const none = std.math.maxInt(u32);
+
+    /// An edge of a figure whose box starts at the origin, and what it was
+    /// traced from.
+    pub const Traced = struct {
+        figure: u64,
+        form: Outline.Form,
+        scale: f32,
+        outline: Outline,
+        /// The rectangles of `Outline.trace`.
+        rect: Rect,
+        bounds: Rect,
+        /// `stampOf` the edge.
+        stamp: u64,
+    };
+
+    /// How many edges a search looks at.
+    const near = 8;
 
     pub fn deinit(traces: *Traces, gpa: Allocator) void {
         traces.shapes.deinit(gpa);
         traces.points.deinit(gpa);
         for (traces.blurs.items) |filter| gpa.destroy(filter);
         traces.blurs.deinit(gpa);
+        traces.traced.deinit(gpa);
+        traces.traced_before.deinit(gpa);
+        traces.points_before.deinit(gpa);
         traces.* = undefined;
     }
 
+    /// Starts another paint, which may take over what this one traced.
     pub fn clearRetainingCapacity(traces: *Traces) void {
+        if (traces.traced.items.len != 0) {
+            std.mem.swap(std.ArrayList(Traced), &traces.traced, &traces.traced_before);
+            std.mem.swap(std.ArrayList([2]f32), &traces.points, &traces.points_before);
+            traces.traced.clearRetainingCapacity();
+        }
+        traces.next = 0;
+        traces.hashed = null;
         traces.shapes.clearRetainingCapacity();
         traces.points.clearRetainingCapacity();
         traces.blurs_len = 0;
@@ -58,13 +98,70 @@ pub const Traces = struct {
     /// Keeps `shape`, whose points are the last in `points`, and returns the
     /// curve record that cuts a run by it, as `cut` does.
     pub fn add(traces: *Traces, gpa: Allocator, shape: contour.Shape, is_outside: bool) Allocator.Error!Record {
+        return traces.append(gpa, shape, traces.stampOf(&shape), is_outside);
+    }
+
+    fn append(traces: *Traces, gpa: Allocator, shape: contour.Shape, stamp: u64, is_outside: bool) Allocator.Error!Record {
+        try traces.shapes.append(gpa, shape);
+        if (traces.traced.items.len != 0) {
+            // The next paint writes over what the one before this traced.
+            try traces.traced_before.ensureTotalCapacityPrecise(gpa, traces.traced.capacity);
+            try traces.points_before.ensureTotalCapacityPrecise(gpa, traces.points.capacity);
+        }
+        return .contour(shape.rect, @intCast(traces.shapes.items.len - 1), @truncate(stamp), is_outside);
+    }
+
+    /// A hash of all of `shape`, whose points are the last in `points`, but
+    /// its rectangle.
+    fn stampOf(traces: *const Traces, shape: *const contour.Shape) u64 {
         var stamp: std.hash.Wyhash = .init(0);
         if (shape.outline) |*outline| {
             stamp.update(std.mem.sliceAsBytes(traces.points.items[outline.first..]));
             outline.hash(&stamp);
         } else for (shape.cuts) |line| stamp.update(std.mem.sliceAsBytes(traces.points.items[line.first..][0..line.len]));
-        try traces.shapes.append(gpa, shape);
-        return .contour(shape.rect, @intCast(traces.shapes.items.len - 1), @truncate(stamp.final()), is_outside);
+        return stamp.final();
+    }
+
+    /// The edge that `form` says of `figure`, whose box starts at the origin,
+    /// with its lines in `points`: one that this paint or the paint before
+    /// traced from the same, or else traced now.
+    pub fn take(traces: *Traces, gpa: Allocator, figure: *const Figure, form: Outline.Form, scale: f32) Allocator.Error!*const Traced {
+        const hash = traces.hashOf(figure);
+        var at = traces.traced.items.len;
+        while (at > 0 and at + near > traces.traced.items.len) {
+            at -= 1;
+            if (isOf(&traces.traced.items[at], hash, form, scale)) return &traces.traced.items[at];
+        }
+        const first: u32 = @intCast(traces.points.items.len);
+        const taken = try traces.traced.addOne(gpa);
+        errdefer traces.traced.items.len -= 1;
+        const before = traces.traced_before.items;
+        for (0..@min(near, before.len)) |ahead| {
+            at = (traces.next + ahead) % before.len;
+            if (!isOf(&before[at], hash, form, scale)) continue;
+            taken.* = before[at];
+            taken.outline.first = first;
+            try traces.points.appendSlice(gpa, traces.points_before.items[before[at].outline.first..][0 .. 2 * @as(usize, taken.outline.len)]);
+            traces.next = at + 1;
+            return taken;
+        }
+        const outline, const rect, const bounds = try Outline.trace(figure, gpa, &traces.points, form, scale);
+        taken.* = .{ .figure = hash, .form = form, .scale = scale, .outline = outline, .rect = rect, .bounds = bounds, .stamp = traces.stampOf(&.{ .rect = rect, .outline = outline }) };
+        return taken;
+    }
+
+    fn isOf(traced: *const Traced, figure: u64, form: Outline.Form, scale: f32) bool {
+        return traced.figure == figure and traced.scale == scale and std.meta.eql(traced.form, form);
+    }
+
+    /// A hash of all that `figure` holds. The next paint may find something
+    /// else where a figure points, so that only this tells two figures apart.
+    fn hashOf(traces: *Traces, figure: *const Figure) u64 {
+        if (traces.hashed) |last| if (std.meta.eql(last[0], figure.*)) return last[1];
+        var hasher: std.hash.Wyhash = .init(0);
+        figure.hash(&hasher);
+        traces.hashed = .{ figure.*, hasher.final() };
+        return traces.hashed.?[1];
     }
 
     fn blur(traces: *Traces, gpa: Allocator, deviation: f32) Allocator.Error![]const style.Filter {
@@ -85,13 +182,33 @@ pub const Traces = struct {
 /// holds the edge. The run may hold what lies past a straight side of the
 /// edge only inside `held`.
 pub fn cut(target: *scene.Scene, gpa: Allocator, index: u32, side: *const contour.Side, offset: geometry.Point, is_outside: bool, held: ?Rect) Allocator.Error!Record {
-    if (target.contours.items.len <= index) try target.contours.appendNTimes(gpa, .{}, index + 1 - target.contours.items.len);
-    const traces = &target.contours.items[index];
-    var shape = try side.trace(gpa, &traces.points, target.scale, held);
-    shape.rect.x += offset.x;
-    shape.rect.y += offset.y;
+    const traces = try tracesOf(target, gpa, index);
     target.extras.curves = true;
+    if (side.* == .figure) {
+        const taken, const origin = try takeSide(traces, gpa, side, target.scale);
+        const rect = movedBy(taken.rect, .{ .x = origin.x + offset.x, .y = origin.y + offset.y });
+        return traces.append(gpa, .{ .rect = rect, .outline = taken.outline }, taken.stamp, is_outside);
+    }
+    var shape = try side.trace(gpa, &traces.points, target.scale, held);
+    shape.rect = movedBy(shape.rect, offset);
     return traces.add(gpa, shape, is_outside);
+}
+
+fn tracesOf(target: *scene.Scene, gpa: Allocator, index: u32) Allocator.Error!*Traces {
+    if (target.contours.items.len <= index) try target.contours.appendNTimes(gpa, .{}, index + 1 - target.contours.items.len);
+    return &target.contours.items[index];
+}
+
+/// `Traces.take` for `side`, the edge of a figure, and where the origin of
+/// what it returns is.
+fn takeSide(traces: *Traces, gpa: Allocator, side: *const contour.Side, scale: f32) Allocator.Error!struct { *const Traces.Traced, geometry.Point } {
+    var figure = side.figure.figure;
+    const origin = figure.takeOrigin();
+    return .{ try traces.take(gpa, &figure, side.figure.form, scale), origin };
+}
+
+fn movedBy(rect: Rect, by: geometry.Point) Rect {
+    return .{ .x = rect.x + by.x, .y = rect.y + by.y, .w = rect.w, .h = rect.h };
 }
 
 /// The edges of element `n` of `tape`, which declares `declared` and a
@@ -224,9 +341,9 @@ pub const Ring = struct {
     /// The shade of that color, for a border that sinks or rises.
     shade: ?Shade = null,
 
-    fn of(edge: *const contour.Edge) Ring {
-        const corners = edge.outer.boxOf();
-        return .{ .box = corners.rect, .widths = edge.widths, .radii = roundOf(corners), .relevant = if (edge.shaped) |shaped| shaped.relevant else null };
+    fn of(edge: *const contour.Edge, box: Rect) Ring {
+        const radii: geometry.Corners = if (edge.outer == .box) roundOf(edge.outer.box.corners) else .{};
+        return .{ .box = box, .widths = edge.widths, .radii = radii, .relevant = if (edge.shaped) |shaped| shaped.relevant else null };
     }
 
     /// Whether the element draws a border at all: a border shape of two
@@ -253,6 +370,15 @@ pub const Painter = struct {
 
     fn trace(painter: *Painter, side: contour.Side, offset: geometry.Point, is_outside: bool) Allocator.Error!Record {
         return cut(painter.target, painter.gpa, painter.index, &side, offset, is_outside, null);
+    }
+
+    /// The box whose corners the outer edge has, or the smallest rectangle
+    /// that holds the edge of a figure.
+    fn outerBox(painter: *Painter) Allocator.Error!Rect {
+        const side = &painter.edge.outer;
+        if (side.* == .box) return side.box.corners.rect;
+        const taken, const origin = try takeSide(try tracesOf(painter.target, painter.gpa, painter.index), painter.gpa, side, painter.target.scale);
+        return movedBy(taken.bounds, origin);
     }
 
     /// `open` for what is inside `side` and may fill all of `held`.
@@ -369,8 +495,7 @@ pub const Painter = struct {
             .figure = shaped.stroked.?,
             .form = .{ .stroke = .{ .half = edge.widths.top / 2 } },
         } }, .{}, false, scene.everywhere);
-        var ring: Ring = .of(edge);
-        ring.box = outer.rect;
+        var ring: Ring = .of(edge, outer.rect);
         ring.shade = shadeOf(look);
         const first, const len = try painter.fillRing(ring, effect, color);
         painter.close(outer);
@@ -580,7 +705,7 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     const edge = &element.edge;
     const effect = element.decor.effect;
     var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = edge };
-    var painted: Painted = .{ .drawn = null, .ring = .of(edge) };
+    var painted: Painted = .{ .drawn = null, .ring = .of(edge, if (edge.outer == .box) edge.outer.box.corners.rect else .{}) };
 
     const more = effect.moreShadows();
     var at = more.len + 1;
@@ -603,12 +728,14 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     const pictures: layers.Pictures = .{ .target = target, .atlas = &system.atlas, .images = effect.images };
     const bleed = element.bleedOf(target.scale);
     var boxes = layers.Boxes.of(element.rect, .{}, scene.borderWidthsOf(element.look.border_widths, effect.border_styles), element.insets).shrunk(bleed);
-    // The box that a border shape draws stands in for the border box.
-    if (edge.shaped != null) {
-        boxes.border = painted.ring.box;
+    const backgrounds: []const style.Background = if (is_collapsed) &.{} else effect.backgrounds;
+    const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
+    // The box that a border shape draws stands in for the border box, which
+    // only a picture reads.
+    if (edge.shaped != null and (backgrounds.len != 0 or imaged != null)) {
+        boxes.border = try painter.outerBox();
         boxes = boxes.shrunk(bleed);
     }
-    const backgrounds: []const style.Background = if (is_collapsed) &.{} else effect.backgrounds;
     if (element.has_look or (!is_collapsed and (element.look.background.a != 0 or element.decor.gradient != null))) {
         const quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
         const clip: style.paint.BoxEdge = if (backgrounds.len != 0) attached_layers.colorBox(tape, @intCast(n), backgrounds[backgrounds.len - 1]) else .border_box;
@@ -671,7 +798,6 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
         painter.close(run);
     }
 
-    const imaged: ?style.BorderImage = if (effect.images) |images| images.border else null;
     const is_imaged = if (imaged) |image| border_image.isReady(pictures, image) else false;
     if (is_imaged) {
         if (try border_image.append(gpa, &segment.records, pictures, boxes, imaged.?)) |rect| painter.reach(rect);
@@ -798,7 +924,7 @@ pub const Under = struct {
 pub fn paintBackdrop(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, edge: *const contour.Edge, rect: Rect, filters: []const style.Filter, alpha: f32) Allocator.Error!void {
     var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = edge };
     const groups = &target.effects.items[index].groups;
-    const box = if (edge.shaped == null) rect else edge.outer.boxOf().rect;
+    const box = if (edge.shaped == null) rect else try painter.outerBox();
     try groups.append(gpa, .{ .box = box, .radii = .{}, .backdrop_filter = filters, .alpha = alpha });
     const group: u32 = @intCast(groups.items.len - 1);
     const run = try painter.open(edge.outer, .{}, false, scene.everywhere);

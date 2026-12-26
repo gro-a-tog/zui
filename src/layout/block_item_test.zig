@@ -279,6 +279,28 @@ test "a warm frame of a block inside an inline box allocates nothing" {
     try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
 }
 
+fn declareFloatAtEnd(ui: *Ui) void {
+    {
+        const p = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(p);
+        ui.write("aa", .{});
+        ui.close(ui.open(block(10, .{})));
+        ui.close(ui.open(block(30, .{ .float = .left, .width = .{ .fixed = 8 } })));
+    }
+    ui.close(ui.open(block(5, .{})));
+}
+
+test "a line that holds only a float after a block has no height (CSS 2.2 9.4.2)" {
+    try expectRects(declareFloatAtEnd, &.{
+        .{ .w = 100, .h = 26 },
+        null,
+        .{ .w = 16, .h = 16 },
+        .{ .y = 16, .w = 100, .h = 10 },
+        .{ .y = 26, .w = 8, .h = 30 },
+        .{ .y = 26, .w = 100, .h = 5 },
+    });
+}
+
 /// A paragraph that starts and ends with a block, between two blocks.
 fn declareEnds(comptime outer: style.Box) fn (ui: *Ui) void {
     return struct {

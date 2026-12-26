@@ -298,6 +298,25 @@ fn isLineEmpty(shaped: *const Shaped) bool {
     return end == 0 or shaped.text.items[end - 1] == '\n';
 }
 
+/// The line of `kept` that holds `item`.
+pub fn lineOf(kept: *const Kept, item: Item) u32 {
+    const glyph = kept.shaped.units.items[item.unit].first;
+    return @intCast(std.sort.partitionPoint(inline_layout.Line, kept.lines.lines.items, glyph, endsBefore));
+}
+
+fn endsBefore(glyph: u32, line: inline_layout.Line) bool {
+    return line.end <= glyph;
+}
+
+/// How many of `Kept.floats` stood before the line of `item` was cut.
+pub fn floatsBefore(kept: *const Kept, item: Item) usize {
+    const lines = &kept.lines;
+    if (lines.float_sizes.items.len == 0) return 0;
+    const count = item.float_count - @min(item.float_count, lines.around.items.len);
+    const letter = &kept.typographic;
+    return count - @intFromBool(letter.isLetterFloating() and count > letter.letter_float);
+}
+
 /// Whether the text of `kept` ends in the break after a block-level box.
 pub noinline fn endsInBlock(kept: *const Kept) bool {
     const last = kept.lines.blocks.getLastOrNull() orelse return false;
@@ -431,8 +450,6 @@ pub noinline fn noteJoins(kept: *Kept, copy: *const Tape, scratch: *const Tape.L
 }
 
 fn joinsOf(copy: *const Tape, scratch: *const Tape.LayoutScratch, node: u32) Joins {
-    // The fragments of a column count each line's own height.
-    if (scratch.columns) |columns| if (columns.is_running) return .{};
     const at = phantom.entryOf(copy, &scratch.block, node) orelse return .{};
     const layout = copy.nodes.items(.layout)[node];
     const record = recordOf(copy, node) orelse return .{};

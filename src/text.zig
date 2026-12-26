@@ -1447,6 +1447,7 @@ test {
     _ = @import("text/hanging_test.zig");
     _ = @import("text/wrap_inside_test.zig");
     _ = @import("text/decoration_break_test.zig");
+    _ = @import("layout/block_column_test.zig");
     _ = @import("layout/block_item_test.zig");
     _ = @import("layout/float_shape_test.zig");
     _ = @import("layout/wrap_end_test.zig");
