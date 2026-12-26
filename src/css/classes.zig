@@ -656,6 +656,11 @@ pub const Longhands = struct {
     ruby_position: ?style.text_spacing.Ruby.Position = null,
     ruby_align: ?style.text_spacing.Ruby.Align = null,
     ruby_overhang: ?style.text_spacing.Ruby.Overhang = null,
+    /// css-writing-modes-4's `writing-mode` (§3.2), `text-orientation` (§5.1)
+    /// and `text-combine-upright` (§9.1).
+    writing_mode: ?style.WritingMode = null,
+    text_orientation: ?style.writing_mode.TextOrientation = null,
+    text_combine_upright: ?style.writing_mode.TextCombine = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
@@ -852,6 +857,7 @@ pub const Longhands = struct {
         .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
         .wrap_inside,           .box_orient,            .font_size_adjust,          .font_palette,            .ruby_overhang,
+        .writing_mode,          .text_orientation,      .text_combine_upright,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -1269,8 +1275,14 @@ pub const Compiled = struct {
     /// element's direction picks one at no cost:
     /// `if (is_rtl) app.classIn("card", .right_to_left) else app.class("card")`.
     pub fn classIn(comptime compiled: Compiled, comptime name: []const u8, comptime direction: text.bidi.Direction) Class {
-        if (direction == .left_to_right) return compiled.class(name);
-        const found = comptime compileIn(compiled.sheet, .{ .direction = direction }).find(name) orelse @compileError("the sheet has no class '." ++ name ++ "'");
+        return compiled.classFlowing(name, .{ .is_rtl = direction == .right_to_left });
+    }
+
+    /// `classIn` for an element whose writing mode and direction are those
+    /// of `flow` (css-writing-modes-4 §6.4).
+    pub fn classFlowing(comptime compiled: Compiled, comptime name: []const u8, comptime flow: logical.Flow) Class {
+        if (flow == logical.Flow.initial) return compiled.class(name);
+        const found = comptime compileIn(compiled.sheet, .{ .flow = flow }).find(name) orelse @compileError("the sheet has no class '." ++ name ++ "'");
         return found;
     }
 
@@ -1410,9 +1422,9 @@ const Outcome = struct {
     holds: usize = 0,
     /// Whether every `@media` rule holds, which `Bounds` sizes room by.
     is_all: bool = false,
-    /// The direction of the element the class is for, which the inline
-    /// sides of its flow-relative properties follow.
-    direction: text.bidi.Direction = .left_to_right,
+    /// The flow of the element the class is for, which the sides of its
+    /// flow-relative properties follow.
+    flow: logical.Flow = .initial,
 
     fn isHeld(outcome: Outcome, rule: u32) bool {
         if (outcome.is_all) return true;
@@ -2028,24 +2040,22 @@ const Builder = struct {
             if (applyLook(box, lookOf(box, s), mapping.property, &values)) |reason| b.skip(index, reason);
             return;
         }
-        if (!b.applyDirected(class, mapping.property, &values) or !values.isEnd()) {
+        if (!b.applyFlowed(class, mapping.property, &values) or !values.isEnd()) {
             const reason = values.reason();
             if (reason == .value) takeBack(&b.entries[class], values.declaration);
             return b.skip(index, reason);
         }
-        const named = if (b.outcome.direction == .right_to_left) logical.otherSide(mapping.property) orelse mapping.property else mapping.property;
-        b.entries[class].class.parts.setUnion(partsOf(named));
+        const turned = logical.turned(mapping.property, b.outcome.flow);
+        b.entries[class].class.parts.setUnion(partsOf(turned.property));
     }
 
-    /// Applies `property` as the direction of the element the class is for
-    /// reads it. Under `rtl` a flow-relative property of one inline side
-    /// sets the other side, and one of both inline sides takes its two
-    /// values the other way round (css-logical-1 §box).
-    fn applyDirected(b: *Builder, class: usize, property: []const u8, values: *Values) bool {
-        if (b.outcome.direction == .left_to_right or !logical.isMirrored(property)) return b.apply(class, property, values);
-        if (logical.otherSide(property)) |other| return b.apply(class, other, values);
-        if (!b.apply(class, property, values)) return false;
-        swapInline(&b.entries[class], property);
+    /// Applies `property` as the flow of the element the class is for reads
+    /// it: one that names a side, a corner or a size of the flow sets the one
+    /// on screen (css-logical-1 §box).
+    fn applyFlowed(b: *Builder, class: usize, property: []const u8, values: *Values) bool {
+        const turned = logical.turned(property, b.outcome.flow);
+        if (!b.apply(class, turned.property, values)) return false;
+        if (turned.is_reversed) swapSides(&b.entries[class], turned.property);
         return true;
     }
 
@@ -2452,8 +2462,8 @@ const Builder = struct {
     }
 
     /// Reads a flow-relative property as the physical property it names
-    /// under `ltr`, which the run-time cascade mirrors under `rtl`
-    /// (`css.logical`), and a property of `corners`. Returns null when
+    /// in the initial flow, which the run-time cascade turns to the
+    /// element's own (`css.logical`), and a property of `corners`. Returns null when
     /// `property` is none of them, and false when zui cannot read the value.
     fn applyLogical(b: *Builder, class: usize, property: []const u8, values: *Values) ?bool {
         if (logical.physicalOf(property)) |physical| return b.apply(class, physical, values);
@@ -3042,6 +3052,12 @@ const Builder = struct {
             setLonghand(entry, .ruby_align, values.keyword(style.text_spacing.Ruby.Align, &.{ .{ "start", .start }, .{ "center", .center }, .{ "space-between", .space_between }, .{ "space-around", .space_around } }) orelse return false, at);
         } else if (eql(u8, property, "ruby-overhang")) {
             setLonghand(entry, .ruby_overhang, values.keyword(style.text_spacing.Ruby.Overhang, &.{ .{ "auto", .auto }, .{ "spaces", .spaces }, .{ "none", .spaces } }) orelse return false, at);
+        } else if (eql(u8, property, "writing-mode")) {
+            setLonghand(entry, .writing_mode, values.writingMode() orelse return false, at);
+        } else if (eql(u8, property, "text-orientation")) {
+            setLonghand(entry, .text_orientation, values.keyword(style.writing_mode.TextOrientation, &.{ .{ "mixed", .mixed }, .{ "upright", .upright }, .{ "sideways", .sideways }, .{ "sideways-right", .sideways } }) orelse return false, at);
+        } else if (eql(u8, property, "text-combine-upright")) {
+            setLonghand(entry, .text_combine_upright, values.textCombine() orelse return false, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {
@@ -3467,7 +3483,7 @@ const Builder = struct {
                 setLonghand(entry, .margin_left, sides[3], at);
             },
             // A logical side is the physical side it names under `ltr`,
-            // which the run-time cascade mirrors under `rtl` (`css.logical`).
+            // which the run-time cascade turns to the flow (`css.logical`).
             .@"margin-top", .@"margin-block-start" => setLonghand(entry, .margin_top, values.margin() orelse return false, at),
             .@"margin-right", .@"margin-inline-end" => setLonghand(entry, .margin_right, values.margin() orelse return false, at),
             .@"margin-bottom", .@"margin-block-end" => setLonghand(entry, .margin_bottom, values.margin() orelse return false, at),
@@ -4504,6 +4520,9 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "ruby-position", &[_]Longhands.Name{.ruby_position} },
     .{ "ruby-align", &[_]Longhands.Name{.ruby_align} },
     .{ "ruby-overhang", &[_]Longhands.Name{.ruby_overhang} },
+    .{ "writing-mode", &[_]Longhands.Name{.writing_mode} },
+    .{ "text-orientation", &[_]Longhands.Name{.text_orientation} },
+    .{ "text-combine-upright", &[_]Longhands.Name{.text_combine_upright} },
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
@@ -4563,60 +4582,60 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "max-lines", &[_]Longhands.Name{.line_clamp} },
 });
 
-/// Swaps the left and the right sides that `property`, a flow-relative
-/// property of both inline sides, set under `ltr`, which is how it sets
-/// them under `rtl`.
-fn swapInline(entry: *Entry, property: []const u8) void {
-    const l = &entry.longhands;
+/// Swaps the two sides or corners that `property`, a flow-relative property
+/// of both, set in the initial flow, for one whose values go the other way
+/// round (`logical.Turned.is_reversed`).
+fn swapSides(entry: *Entry, property: []const u8) void {
     if (logical.physicalOf(property)) |physical| {
-        if (corners.of(physical)) |set| {
-            swapRadii(entry, set.corners);
-            if (!set.has_shapes) return;
-            return swapInline(entry, if (set.corners[0] == .top_left) "corner-block-start-shape" else "corner-block-end-shape");
-        }
+        if (corners.of(physical)) |set| swapRadii(entry, set.corners);
+    } else if (std.mem.startsWith(u8, property, "padding-")) {
+        if (entry.class.box.padding) |*padding| swapEdges(f32, padding, property);
+        swapEdges(f32, &entry.lengths.padding, property);
+        swapEdges(?*const style.Calculation, &entry.lengths.calculations.padding, property);
+    } else if (std.mem.startsWith(u8, property, "border-") and std.mem.endsWith(u8, property, "-width")) {
+        if (entry.class.box.border.widths) |*widths| swapEdges(f32, widths, property);
     }
-    const names: [2]Longhands.Name = if (std.mem.eql(u8, property, "margin-inline"))
-        .{ .margin_left, .margin_right }
-    else if (std.mem.eql(u8, property, "inset-inline"))
-        .{ .inset_left, .inset_right }
-    else if (std.mem.eql(u8, property, "border-inline-style"))
-        .{ .border_left_style, .border_right_style }
-    else if (std.mem.eql(u8, property, "border-inline-color"))
-        .{ .border_left_color, .border_right_color }
-    else if (std.mem.eql(u8, property, "corner-block-start-shape"))
-        .{ .corner_top_left_shape, .corner_top_right_shape }
-    else if (std.mem.eql(u8, property, "corner-block-end-shape"))
-        .{ .corner_bottom_left_shape, .corner_bottom_right_shape }
-    else {
-        if (std.mem.eql(u8, property, "padding-inline")) {
-            if (entry.class.box.padding) |*padding| std.mem.swap(f32, &padding.left, &padding.right);
-            std.mem.swap(f32, &entry.lengths.padding.left, &entry.lengths.padding.right);
-            const calculations = &entry.lengths.calculations.padding;
-            std.mem.swap(?*const style.Calculation, &calculations.left, &calculations.right);
-        } else if (std.mem.eql(u8, property, "border-inline-width")) {
-            if (entry.class.box.border.widths) |*widths| std.mem.swap(f32, &widths.left, &widths.right);
+    const names = longhandsOf(property);
+    if (names.len != 2) return;
+    const l = &entry.longhands;
+    inline for (side_pairs) |pair| {
+        if (names[0] == pair[0] and names[1] == pair[1]) {
+            std.mem.swap(@FieldType(Longhands, @tagName(pair[0])), &@field(l, @tagName(pair[0])), &@field(l, @tagName(pair[1])));
+            std.mem.swap(u32, &entry.sources[@backingInt(pair[0])], &entry.sources[@backingInt(pair[1])]);
         }
-        return;
-    };
-    switch (names[0]) {
-        inline .margin_left, .inset_left, .border_left_style, .border_left_color, .corner_top_left_shape, .corner_bottom_left_shape => |left| {
-            const right: Longhands.Name = comptime switch (left) {
-                .margin_left => .margin_right,
-                .inset_left => .inset_right,
-                .border_left_style => .border_right_style,
-                .border_left_color => .border_right_color,
-                .corner_top_left_shape => .corner_top_right_shape,
-                .corner_bottom_left_shape => .corner_bottom_right_shape,
-                else => unreachable,
-            };
-            std.mem.swap(@FieldType(Longhands, @tagName(left)), &@field(l, @tagName(left)), &@field(l, @tagName(right)));
-            std.mem.swap(u32, &entry.sources[@backingInt(left)], &entry.sources[@backingInt(right)]);
-        },
-        else => unreachable,
     }
 }
 
-/// Swaps the radii of the two corners `pair` of `entry`.
+/// Swaps the two sides of `edges`, whose sides are of `T`, along the axis
+/// that `property` names.
+fn swapEdges(comptime T: type, edges: anytype, property: []const u8) void {
+    if (std.mem.endsWith(u8, property, "inline") or std.mem.find(u8, property, "-inline-") != null)
+        std.mem.swap(T, &edges.left, &edges.right)
+    else
+        std.mem.swap(T, &edges.top, &edges.bottom);
+}
+
+/// The two longhands that a flow-relative property of two sides or corners
+/// sets, in the order it sets them.
+const side_pairs = pairs: {
+    const families = [_][4]Longhands.Name{
+        .{ .margin_top, .margin_bottom, .margin_left, .margin_right },
+        .{ .inset_top, .inset_bottom, .inset_left, .inset_right },
+        .{ .border_top_style, .border_bottom_style, .border_left_style, .border_right_style },
+        .{ .border_top_color, .border_bottom_color, .border_left_color, .border_right_color },
+        .{ .scroll_margin_top, .scroll_margin_bottom, .scroll_margin_left, .scroll_margin_right },
+        .{ .scroll_padding_top, .scroll_padding_bottom, .scroll_padding_left, .scroll_padding_right },
+        .{ .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_left_shape, .corner_bottom_right_shape },
+        .{ .corner_top_left_shape, .corner_bottom_left_shape, .corner_top_right_shape, .corner_bottom_right_shape },
+    };
+    var pairs: [2 * families.len][2]Longhands.Name = undefined;
+    for (families, 0..) |family, i| {
+        pairs[2 * i] = family[0..2].*;
+        pairs[2 * i + 1] = family[2..4].*;
+    }
+    break :pairs pairs;
+};
+
 fn swapRadii(entry: *Entry, pair: []const Corner) void {
     const a = @backingInt(pair[0]);
     const b = @backingInt(pair[1]);
@@ -6239,6 +6258,30 @@ const Values = struct {
     /// A `text-autospace` (css-text-4 §8.4): `normal`, `auto`, which zui
     /// takes for `normal`, or `no-autospace`, each alone, or the places that
     /// take room with `insert` or `replace`, each at most once in any order.
+    /// `writing-mode`, with the values of SVG 1.1 that css-writing-modes-4
+    /// §3.2.1 keeps.
+    fn writingMode(v: *Values) ?style.WritingMode {
+        return v.keyword(style.WritingMode, &.{
+            .{ "horizontal-tb", .horizontal_tb }, .{ "vertical-rl", .vertical_rl }, .{ "vertical-lr", .vertical_lr },
+            .{ "sideways-rl", .sideways_rl },     .{ "sideways-lr", .sideways_lr }, .{ "lr", .horizontal_tb },
+            .{ "lr-tb", .horizontal_tb },         .{ "rl", .horizontal_tb },        .{ "rl-tb", .horizontal_tb },
+            .{ "tb", .vertical_rl },              .{ "tb-rl", .vertical_rl },
+        });
+    }
+
+    /// `text-combine-upright`: `none`, `all`, or `digits` with the most digits
+    /// that share the room of one character, 2 where it names none.
+    fn textCombine(v: *Values) ?style.writing_mode.TextCombine {
+        const combine = v.keyword(style.writing_mode.TextCombine, &.{ .{ "none", .none }, .{ "all", .all }, .{ "digits", .digits_2 } }) orelse return null;
+        if (combine != .digits_2 or v.isEnd()) return combine;
+        return switch (v.integer() orelse return null) {
+            2 => .digits_2,
+            3 => .digits_3,
+            4 => .digits_4,
+            else => null,
+        };
+    }
+
     /// `hanging-punctuation`: `none`, or any of `first`, `last` and one of
     /// `force-end` and `allow-end`.
     fn hangingPunctuation(v: *Values) ?style.text_spacing.Hanging {
@@ -11247,4 +11290,32 @@ test "a class compiled for an element that reads right to left sets the other in
     try std.testing.expectEqual(style.Length{ .fixed = 6 }, d.inset.?.?.left);
     try std.testing.expectEqual(style.Length{ .fixed = 5 }, d.inset.?.?.right);
     try std.testing.expectEqual(app.class("d"), app.classIn("d", .left_to_right));
+}
+
+test "a class compiled for an element with a writing mode sets the side of the screen that each flow-relative property names in it (css-writing-modes-4 §6.4)" {
+    const app = comptime sheet(
+        \\.c { margin-inline-start: 7px; margin-block: 1px 2px; padding-block: 3px 4px; border-start-start-radius: 4px; border-inline-width: 5px 6px; inline-size: 40px; max-block-size: 9px }
+        \\.d { border-block-start-radius: 4px 8px; scroll-margin-block: 1px 2px; margin-block-start: 5px; margin-right: 6px }
+    );
+    const Case = struct { style.WritingMode, bool, style.Margin, geometry.Edges, geometry.Corners, geometry.Edges };
+    inline for ([_]Case{
+        .{ .vertical_rl, false, .{ .right = .{ .fixed = 1 }, .left = .{ .fixed = 2 }, .top = .{ .fixed = 7 } }, .{ .right = 3, .left = 4 }, .{ .top_right = 4 }, .{ .top = 5, .bottom = 6 } },
+        .{ .vertical_rl, true, .{ .right = .{ .fixed = 1 }, .left = .{ .fixed = 2 }, .bottom = .{ .fixed = 7 } }, .{ .right = 3, .left = 4 }, .{ .bottom_right = 4 }, .{ .bottom = 5, .top = 6 } },
+        .{ .vertical_lr, false, .{ .left = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .top = .{ .fixed = 7 } }, .{ .left = 3, .right = 4 }, .{ .top_left = 4 }, .{ .top = 5, .bottom = 6 } },
+        .{ .sideways_lr, false, .{ .left = .{ .fixed = 1 }, .right = .{ .fixed = 2 }, .bottom = .{ .fixed = 7 } }, .{ .left = 3, .right = 4 }, .{ .bottom_left = 4 }, .{ .bottom = 5, .top = 6 } },
+    }) |case| {
+        const mode, const is_rtl, const margin, const padding, const radius, const widths = case;
+        const box = app.classFlowing("c", .{ .mode = mode, .is_rtl = is_rtl }).box;
+        try std.testing.expectEqual(margin, box.margin.?);
+        try std.testing.expectEqual(padding, box.padding.?);
+        try std.testing.expectEqual(radius, box.radius.?);
+        try std.testing.expectEqual(widths, box.border.widths.?);
+        try std.testing.expectEqual(style.Sizing{ .fixed = 40 }, box.height.?);
+        try std.testing.expectEqual(style.Length{ .fixed = 9 }, box.max_width.?);
+    }
+    // The first corner of the block's start is where the line starts, and a
+    // physical side declared later wins its side.
+    const d = app.classFlowing("d", .{ .mode = .vertical_rl, .is_rtl = true }).box;
+    try std.testing.expectEqual(geometry.Corners{ .bottom_right = 4, .top_right = 8 }, d.radius.?);
+    try std.testing.expectEqual(style.Margin{ .right = .{ .fixed = 6 } }, d.margin.?);
 }

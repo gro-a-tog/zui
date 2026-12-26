@@ -320,6 +320,8 @@ pub const Table = struct {
     /// Whether a value it met has emphasis marks or a vertical writing mode,
     /// whose texts `scene.paintLinedText` paints.
     has_lined: bool = false,
+    /// Whether a value has a vertical writing mode.
+    has_modes: bool = false,
 
     pub const empty: Table = .{};
 
@@ -365,6 +367,7 @@ pub const Table = struct {
         }
         if (value.hanging != Hanging.none) table.has_hanging = true;
         if (value.emphasis != null or value.writing.mode.isVertical()) table.has_lined = true;
+        if (value.writing.mode.isVertical()) table.has_modes = true;
         const index = table.values.getIndex(key) orelse made: {
             if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
             try table.values.put(gpa, key, {});
