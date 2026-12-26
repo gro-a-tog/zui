@@ -3334,7 +3334,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                 if (is_done) moving.running = null;
                 entry.is_restored = false;
                 try move(core, moving.view, moving.node, keys[at].property, shown);
-                if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element) != null) try holdOver(core);
+                if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element) != null) try holdOver(core, moving.view, moving.node);
                 if (is_done) table.follow(at);
             },
             .keyframes => {},
@@ -3417,19 +3417,17 @@ fn animationOf(table: *const Table, key: Tape.Key) ?*Keyframed {
     return &entry.value.keyframes;
 }
 
-/// Writes what the animations of the element noted last show over what a
-/// transition moved of it.
-noinline fn holdOver(core: *Core) Allocator.Error!void {
+/// Writes what the animations of element `node` of the view at row `view` show
+/// over what a transition moved of it.
+noinline fn holdOver(core: *Core, view: u32, node: u32) Allocator.Error!void {
     const table = &core.scene.animations;
-    const element = &table.moved.items[table.moved.items.len - 1];
-    const view, const node = .{ element.view, element.node };
     const tape = &core.views.items(.tape)[view];
     const key = tape.nodes.items(.key)[node];
     var hands = false;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         const keyframed = &entry.value.keyframes;
-        if (applyKeyframes(table, tape, key, keyframed, table.now)) element.reshaped = true;
+        if (applyKeyframes(table, tape, key, keyframed, table.now)) noteMoved(table, view, node).reshaped = true;
         if (keyframed.sets.contains(.text_shadow)) hands = true;
     }
     if (hands) try handShadows(core, view, node);
