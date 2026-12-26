@@ -1581,7 +1581,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
     const tape = &views.items(.tape)[index];
     if (tape.rare_layouts.items.len != 0) {
         @branchHint(.unlikely);
-        if (try core.prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
+        const stands_in = prepareRareLayoutView(views, index);
+        if (tape.layout_scratch.?.has_shape_image) try core.gatherShapes(views, index);
+        if (stands_in) return core.layoutStandingIn(system, views, index, width, height);
     }
     const nodes = tape.nodes.slice();
     const leaf: Leaf(System) = .{
@@ -1622,7 +1624,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 /// takes that size, and returns whether `layoutStandingIn` lays it out: a slot
 /// of its tape has a `display` of `contents`, or an element has a clamp. Out of
 /// line, so a view with no rare layout record pays one test.
-noinline fn prepareRareLayoutView(core: *Self, views: *const Rows.Slice, index: u32) Allocator.Error!bool {
+noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const tape = &views.items(.tape)[index];
     const rare_layouts = tape.rare_layouts.items;
     if (rare_layouts[0].node == 0) {
@@ -1633,11 +1635,13 @@ noinline fn prepareRareLayoutView(core: *Self, views: *const Rows.Slice, index: 
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
-    if (tape.layout_scratch.?.has_shape_image) {
-        @branchHint(.unlikely);
-        try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
-    }
     return stands_in or tape.layout_scratch.?.has_clamp;
+}
+
+/// `float_image.gather` for view `index`. Out of line, as few tapes have a
+/// float whose shape is an image.
+noinline fn gatherShapes(core: *Self, views: *const Rows.Slice, index: u32) Allocator.Error!void {
+    return float_image.gather(&core.scene, core.gpa, core.io, core.wake, &views.items(.tape)[index], views.items(.key)[index]);
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
