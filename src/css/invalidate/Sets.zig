@@ -656,7 +656,7 @@ fn runClassChanges(gpa: Allocator, plan: *random.Plan, source: [:0]const u8, see
         named.clearRetainingCapacity();
         if (old) |was| try sets.collect(gpa, core, .{ .kind = .class, .atom = @backingInt(plan.classes[was]) }, at, &named);
         try sets.collect(gpa, core, .{ .kind = .class, .atom = @backingInt(plan.classes[class]) }, at, &named);
-        for (named.items) |each| _ = try matched.rematch(gpa, core, &index, each, null);
+        for (named.items) |each| _ = try matched.rematch(gpa, core, &index, each);
 
         // The views kept their rows and their elements, so the plan's order
         // still finds each element.
@@ -777,7 +777,7 @@ test "a change of hover reaches every element whose rules it changes" {
             }
         }
         for (named.items) |each| {
-            if (try matched.rematch(gpa, core, &index, each, null) != .same) changed += 1;
+            if (try matched.rematch(gpa, core, &index, each) != .same) changed += 1;
         }
         try matchFresh(gpa, &fresh, core, &index, &matched.input);
         for (elements.items) |each| {
