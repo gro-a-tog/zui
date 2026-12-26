@@ -128,8 +128,9 @@ noinline fn compare(
         const was = kept[expected];
         expected += 1;
         if (was.siblings != siblingsOf(hashes, element.node, up) or was.children != hashes[element.node]) {
-            try addEvery(gpa, core, sets, element, now, out);
+            try declared.addMoved(gpa, core, sets, element, was, now, out);
             if (was.children != hashes[element.node]) try add(gpa, sets, element, .inside, out);
+            continue;
         }
         try declared.addChanged(gpa, sets, element, was, now, out);
     }
@@ -159,9 +160,17 @@ const Reader = struct {
     }
 };
 
+/// Appends every feature that `element`, which stands elsewhere among its
+/// siblings or holds other children, has and those it lost. Out of line, so
+/// that the elements that stay pay nothing for it.
+noinline fn addMoved(declared: *const Declared, gpa: Allocator, core: *const Core, sets: *const Sets, element: tree.Element, was: Element, now: Tape.Declared, out: *std.ArrayList(Change)) Allocator.Error!void {
+    try addEvery(gpa, core, sets, element, now, out);
+    try declared.addChanged(gpa, sets, element, was, now, out);
+}
+
 /// Appends the features that `element`, which was `was` and declares `now`,
 /// gained or lost.
-fn addChanged(declared: *const Declared, gpa: Allocator, sets: *const Sets, element: tree.Element, was: Element, now: Tape.Declared, out: *std.ArrayList(Change)) Allocator.Error!void {
+inline fn addChanged(declared: *const Declared, gpa: Allocator, sets: *const Sets, element: tree.Element, was: Element, now: Tape.Declared, out: *std.ArrayList(Change)) Allocator.Error!void {
     if (now.tag != was.tag) {
         try add(gpa, sets, element, .{ .kind = .tag, .atom = @backingInt(was.tag) }, out);
         try add(gpa, sets, element, .{ .kind = .tag, .atom = @backingInt(now.tag) }, out);
