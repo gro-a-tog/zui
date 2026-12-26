@@ -1305,6 +1305,16 @@ pub const Transition = struct {
         return transition.of(property) != null;
     }
 
+    /// Whether an item of this list moves a property of `Animatable`. A
+    /// sheet's transition of a font size or of a custom property names none.
+    pub fn movesAny(transition: *const Transition) bool {
+        var at: ?*const Transition = transition;
+        while (at) |item| : (at = item.next) {
+            if (item.properties.count() != 0) return true;
+        }
+        return false;
+    }
+
     /// Whether an item of this list moves a property of `Animatable.planes`,
     /// which gives the element a plane of its own, at rest too.
     pub fn movesPlane(transition: *const Transition) bool {
