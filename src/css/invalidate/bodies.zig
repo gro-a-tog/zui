@@ -122,6 +122,39 @@ test "a class that changes as rows move, come and go restyles what it reaches in
     }
 }
 
+/// A root that declares a list of `rows`, each with its class around a view of
+/// its own.
+const List = struct {
+    pub const Props = struct { rows: *const []const Rows.Row, runs: *u32 };
+
+    pub fn render(_: *List, ui: *Ui, props: Props) !void {
+        const list = ui.open(.{ .classes = &.{.fromName("list")} });
+        defer ui.close(list);
+        for (props.rows.*) |row| {
+            const box = ui.open(.{ .id = .index(row.id), .classes = &.{ .fromName("row"), .fromName(row.class) } });
+            defer ui.close(box);
+            _ = ui.mount(Toggle.Leaf, .{ .class = "leaf", .runs = props.runs }, .{});
+        }
+    }
+};
+
+test "a class that a row loses as it moves restyles what it reached in a view that does not run" {
+    var rows: []const Rows.Row = &.{ .{ .id = 1, .class = "on" }, .{ .id = 2, .class = "off" } };
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, List, .{ .rows = &rows, .runs = &runs }, .{ .sheet = ".on .leaf { padding: 3px }" });
+    defer window.deinit();
+    try window.frame();
+    const tapes = window.core.views.items(.tape);
+    const leaf = tapes[Core.root].nodes.items(.payload)[2];
+    try testing.expectEqual(3, tapes[leaf].nodes.items(.layout)[0].padding.top);
+
+    rows = &.{ .{ .id = 2, .class = "off" }, .{ .id = 1, .class = "off" } };
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(2, runs);
+    try testing.expectEqual(0, window.core.views.items(.tape)[leaf].nodes.items(.layout)[0].padding.top);
+}
+
 /// A root that declares a field, whose text comes and goes, beside a view of
 /// its own.
 const Field = struct {
