@@ -813,12 +813,12 @@ test "a warm frame allocates nothing while a sheet matches" {
     try fixture.window.frame();
     try fixture.refresh(gpa);
 
-    const allocations = failing.allocations;
+    const allocated_bytes = failing.allocated_bytes;
     fixture.window.invalidate();
     try fixture.window.frame();
     fixture.matched.stats = .{};
     try fixture.refresh(gpa);
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
     try testing.expect(fixture.matched.stats.elements > 0);
     try testing.expect(fixture.matched.stats.pairs > 0);
 }

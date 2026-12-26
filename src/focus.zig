@@ -1331,7 +1331,7 @@ test "a body that asks isWindowFocused runs again when the window loses or takes
     try testing.expectEqual(true, heard.is_window_focused);
     try testing.expectEqual(3, heard.runs['w']);
     try testing.expectEqual(1, heard.runs['q']);
-    try testing.expectEqual(0, page.lastFrame().allocations);
+    try testing.expectEqual(0, page.lastFrame().allocated_bytes);
 }
 
 /// Fields a to h, in declaration order, with tab indices that order them d,

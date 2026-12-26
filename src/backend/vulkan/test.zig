@@ -635,8 +635,8 @@ test "a steady draw asks neither its allocator nor its io's for anything" {
     try testing.expect(failing.allocations > cold);
     try testing.expect(io_failing.allocations > io_cold);
 
-    const warm = failing.allocations;
-    const io_warm = io_failing.allocations;
+    const warm = failing.allocated_bytes;
+    const io_warm = io_failing.allocated_bytes;
     for (0..4) |_| {
         drawn.damageAll();
         try renderer.draw(&drawn);
@@ -646,8 +646,8 @@ test "a steady draw asks neither its allocator nor its io's for anything" {
     drawn.segments.items[0].generation +%= 1;
     try renderer.draw(&drawn);
     try renderer.waitIdle();
-    try testing.expectEqual(warm, failing.allocations);
-    try testing.expectEqual(io_warm, io_failing.allocations);
+    try testing.expectEqual(warm, failing.allocated_bytes);
+    try testing.expectEqual(io_warm, io_failing.allocated_bytes);
 }
 
 test "the scene may change as soon as draw returns" {

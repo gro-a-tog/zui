@@ -215,7 +215,7 @@ test "a steady frame of a playing video asks the renderer's allocator for nothin
     }
     var now: i64 = 0;
     for (0..2) |round| {
-        const before = failing.allocations;
+        const before = failing.allocated_bytes;
         for (0..12) |_| {
             now += 40;
             try window.runTimers(at(now));
@@ -225,7 +225,7 @@ test "a steady frame of a playing video asks the renderer's allocator for nothin
             shown.wait();
         }
         try renderer.waitIdle();
-        if (round == 1) try testing.expectEqual(before, failing.allocations);
+        if (round == 1) try testing.expectEqual(before, failing.allocated_bytes);
     }
     try testing.expect(renderer.video.stats.uploads >= 24);
 }

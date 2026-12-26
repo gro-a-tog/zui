@@ -1414,11 +1414,11 @@ test "a measured list allocates nothing in a frame that declares no more than on
     // The first trip down and back has the lists to grow.
     for (0..2) |trip| {
         try log.scroll(log_target, .{ .y = 3000 });
-        if (trip == 1) try testing.expectEqual(0, log.lastFrame().allocations);
+        if (trip == 1) try testing.expectEqual(0, log.lastFrame().allocated_bytes);
         try log.scroll(log_target, .{ .y = 40 });
-        if (trip == 1) try testing.expectEqual(0, log.lastFrame().allocations);
+        if (trip == 1) try testing.expectEqual(0, log.lastFrame().allocated_bytes);
         try log.scroll(log_target, .{ .y = -3040 });
-        if (trip == 1) try testing.expectEqual(0, log.lastFrame().allocations);
+        if (trip == 1) try testing.expectEqual(0, log.lastFrame().allocated_bytes);
     }
     try testing.expect(state.runs > 3);
 }

@@ -158,4 +158,6 @@ test "a raster after the first allocates nothing on the Zig side" {
     try std.testing.expectEqualSlices(u8, first, out.items);
     // Each raster parses the document again: its color table and its buffer.
     try std.testing.expectEqual(kept_allocations * 2, counting.allocations);
+    // Nor does a list of the rasterizer grow where it lies.
+    try std.testing.expectEqual(0, counting.resize_index);
 }

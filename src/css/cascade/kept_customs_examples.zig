@@ -44,7 +44,7 @@ test "an element restyled with the rules and the parent it had gathers no custom
         try window.frame();
         // The window keeps the last tape beside the new one, so both and
         // their lists find their room in the first frames.
-        if (frame >= 3) try testing.expectEqual(before.allocations, failing.allocations);
+        if (frame >= 3) try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     }
     try testing.expectEqual(2, stats.gathered);
     try expectWidth(&window, "second", 20);

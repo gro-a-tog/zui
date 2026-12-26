@@ -1469,7 +1469,7 @@ test "a warm frame after a scroll allocates nothing" {
     for ([_]f32{ 10, -5, 60, -90 }) |delta| {
         try feed.scroll(list, .{ .y = delta });
         try testing.expectEqual(1, feed.lastFrame().frames);
-        try testing.expectEqual(0, feed.lastFrame().allocations);
+        try testing.expectEqual(0, feed.lastFrame().allocated_bytes);
     }
 }
 
@@ -2365,10 +2365,10 @@ test "a warm drag allocates nothing" {
     try driver.press(.{ .id = .named("handle") });
     try driver.moveTo(.{ .x = 100, .y = 40 });
     try driver.moveTo(.{ .x = 90, .y = 40 });
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     try testing.expectEqual(1, driver.lastFrame().stats.event_views);
     try driver.release();
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
 
 /// What a drag of these tests carries.
@@ -2598,9 +2598,9 @@ test "a warm drag that carries a payload and drops it allocates nothing" {
     try driver.press(.{ .id = .named("card") });
     try driver.moveTo(.{ .x = 60, .y = 20 });
     try driver.moveTo(.{ .x = 80, .y = 20 });
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     try driver.release();
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     try testing.expectEqual(7, log.dropped);
 }
 

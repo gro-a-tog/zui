@@ -1541,7 +1541,7 @@ test "a warm drag that selects allocates nothing" {
     try dragBetween(w, from, to);
     try dragBetween(w, from, to);
     try dragBetween(w, from, to);
-    try testing.expectEqual(0, w.lastFrame().allocations);
+    try testing.expectEqual(0, w.lastFrame().allocated_bytes);
 }
 
 test "a double click selects a word, a triple click the text, and a drag after either extends by that unit" {

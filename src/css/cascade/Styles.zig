@@ -2858,12 +2858,6 @@ fn putBackTargets(tape: *Tape, view: *View) void {
     view.targets.clearRetainingCapacity();
 }
 
-fn restoreTarget(styles: *Styles, tape: *Tape, saved: SavedTarget) void {
-    const i = tape.targetOf(saved.node) orelse return;
-    styles.targets_before.appendAssumeCapacity(.of(tape.targets.items[i]));
-    putBackTarget(tape, saved);
-}
-
 /// Puts back what the target `saved` names held before the sheet changed
 /// it, and the payload of its element.
 fn putBackTarget(tape: *Tape, saved: SavedTarget) void {
@@ -3419,8 +3413,8 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
     const node = element.node;
     const before: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
     if (std.sort.binarySearch(SavedTarget, view.targets.items, node, orderSavedTarget)) |k| {
-        try styles.targets_before.ensureUnusedCapacity(gpa, 1);
-        restoreTarget(styles, tape, view.targets.orderedRemove(k));
+        const saved = view.targets.orderedRemove(k);
+        if (before != null) putBackTarget(tape, saved);
     }
     var needed = styles.neededFlags(core, tape, element);
     if (styles.rules.features.contains(.pointer_events)) needed.restores = tape.pointerEventsOf(node) == .auto;

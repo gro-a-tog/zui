@@ -875,9 +875,9 @@ test "an update no larger than one before it allocates nothing" {
     }, .focus = null };
     try pending.append(gpa, 1, &changes);
     pending.clear();
-    const before = failing.allocations;
+    const before = failing.allocated_bytes;
     try pending.append(gpa, 2, &changes);
-    try testing.expectEqual(before, failing.allocations);
+    try testing.expectEqual(before, failing.allocated_bytes);
     pending.resolve();
     try testing.expectEqual(2, pending.windowOf(0));
     try testing.expectEqualStrings("Clicked 9 times", pending.get(0).nodes[1].name);

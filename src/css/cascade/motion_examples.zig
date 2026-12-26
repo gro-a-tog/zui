@@ -126,7 +126,7 @@ test "a frame of a size with a share or a calculation runs no body and allocates
     window.invalidate();
     try window.frame();
     try stepTo(&window, 100);
-    const allocations = failing.allocations;
+    const allocated_bytes = failing.allocated_bytes;
     for (2..6) |frame| {
         try stepTo(&window, @intCast(frame * 100));
         try testing.expectEqual(0, window.core.stats.views_rendered);
@@ -134,7 +134,7 @@ test "a frame of a size with a share or a calculation runs no body and allocates
         try testing.expectEqual(@as(f32, @floatFromInt(100 + (frame * 10))), inner.w);
         try testing.expectEqual(@as(f32, @floatFromInt(80 - (frame * 2))), inner.h);
     }
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
 
 test "a calculation on its way turns around, jumps to a third, and outlives the sheet it came from" {
@@ -522,10 +522,10 @@ test "a warm hover and the frames of its fade allocate nothing" {
     var window: TestWindow = try .init(failing.allocator(), testing.io, Board, .{}, .{ .sheet = Board.sheet });
     defer window.deinit();
     try window.frame();
-    var allocations: usize = 0;
+    var allocated_bytes: usize = 0;
     var time: i96 = 0;
-    for (0..4) |round| {
-        if (round == 2) allocations = failing.allocations;
+    for (0..8) |round| {
+        if (round == 2) allocated_bytes = failing.allocated_bytes;
         for ([_]geometry.Point{ Board.overNote(0), Board.overButton(3, 0), Board.overButton(4, 0), Board.overNote(1) }) |point| {
             _ = try Board.hover(&window, point);
             for (0..3) |_| {
@@ -534,7 +534,7 @@ test "a warm hover and the frames of its fade allocate nothing" {
             }
         }
     }
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
 
 /// A card with a box inside it and a view that shows two more.
