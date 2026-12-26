@@ -792,8 +792,9 @@ test "an element that a body around its view reaches in the frame that forgets t
 
 test "an element whose last rule that sets a margin, a transform or a visibility stops matching as the pointer leaves one around it has them no more" {
     const outer: Element = .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"card"}) } }} };
-    for ([_][]const u8{ "", ".card { width: 50px; height: 20px }" }) |own| {
-        const sheet = try std.mem.concat(testing.allocator, u8, &.{ ".outer { width: 200px; height: 100px } .outer:hover .card { margin-left: 30px; transform: scale(2); visibility: hidden }", own });
+    // A view with a transform reads the records of each element it restyles.
+    for ([_][]const u8{ "", ".card { width: 50px; height: 20px }" }) |own| for ([_][]const u8{ "", "transform: scale(2)" }) |transform| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ ".outer { width: 200px; height: 100px } .outer:hover .card { margin-left: 30px; visibility: hidden; ", transform, " }", own });
         defer testing.allocator.free(sheet);
         var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .root = &outer }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = sheet });
         defer window.deinit();
@@ -807,7 +808,7 @@ test "an element whose last rule that sets a margin, a transform or a visibility
             try window.frame();
             try testing.expectEqual(30, tape.nodes.items(.rect)[1].x);
             try testing.expect(visibility.isHidden(tape, 1));
-            try testing.expect(tape.transformOf(1) != null);
+            try testing.expectEqual(transform.len != 0, tape.transformOf(1) != null);
             try window.dispatch(.{ .pointer_move = .{ .x = 350, .y = 250 } });
             try window.frame();
             try testing.expectEqual(0, window.core.stats.views_rendered);
@@ -815,5 +816,5 @@ test "an element whose last rule that sets a margin, a transform or a visibility
         try window.setSheet(null, null);
         try window.frame();
         try testing.expectEqual(0, tape.nodes.items(.rect)[1].x);
-    }
+    };
 }
