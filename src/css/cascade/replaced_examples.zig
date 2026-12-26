@@ -14,7 +14,6 @@ const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
 const Look = @import("Look.zig");
-const stepTo = @import("font_size_examples.zig").stepTo;
 
 const moving =
     \\@property --r { syntax: "<number>"; inherits: true; initial-value: 1 }
