@@ -478,23 +478,34 @@ pub fn coverage(outline: Outline, points: []const [2]f32, point: Vec2, scale: f3
 fn measured(outline: *const Outline, points: []const [2]f32, point: Vec2, scale: f32) f32 {
     const lines: Scaled = .{ .points = points[outline.first..][0 .. 2 * @as(usize, outline.len)], .scale = @splat(scale) };
     const form = outline.form.scaled(scale);
-    const reach = form.reach();
-    if (form == .edge and reach == 0) return lines.filled(outline.rule, point);
-    var meter: Meter = .{ .point = point, .half = reach, .miter = outline.miter };
-    for (0..outline.drawn) |i| meter.add(lines.at(i));
-    meter.finish();
+    var meter: Meter = .{ .point = point, .half = form.reach(), .miter = outline.miter };
+    if (form == .stroke or meter.half != 0) {
+        var parts: Parts = .{};
+        for (0..outline.drawn) |i| meter.takeAll(&parts.add(lines.at(i)));
+        meter.takeAll(&parts.finish());
+    }
+    return outline.shareOf(form, lines, lines, meter);
+}
+
+/// The share of a pixel that is inside the edge, which is `form` in device
+/// pixels, from the lines `near` that may come near its middle, those of
+/// `crossing` that may cross its row, and what `meter` found, which an edge on
+/// its lines leaves out.
+fn shareOf(outline: *const Outline, form: Form, near: Scaled, crossing: Scaled, meter: Meter) f32 {
     const by = switch (form) {
         .stroke => |stroke| return strokeCoverage(stroke, meter),
         .edge => |by| by,
     };
-    const is_inside = lines.isInside(outline.rule, point);
+    const point = meter.point;
+    if (by == 0) return near.filled(crossing, outline.rule, point);
+    const is_inside = crossing.isInside(outline.rule, point);
     const is_open = outline.drawn != outline.len;
-    if (0.5 + reach - meter.nearest <= 0) return if (is_open) lines.filled(outline.rule, point) else @intFromBool(is_inside);
+    if (0.5 + meter.half - meter.nearest <= 0) return if (is_open) near.filled(crossing, outline.rule, point) else @intFromBool(is_inside);
     const share = std.math.clamp(0.5 + by + (if (is_inside) meter.nearest else -meter.nearest), 0, 1);
     if (!is_open) return share;
     // The line that closes a contour is no part of the stroke, and the fill
     // ends on it.
-    const fill = lines.filled(outline.rule, point);
+    const fill = near.filled(crossing, outline.rule, point);
     return if (by > 0) @max(share, fill) else @min(share, fill);
 }
 
@@ -504,11 +515,403 @@ pub fn holds(figure: *const Figure, by: f32, point: geometry.Point) bool {
     const at = vec2(point);
     var meter: Meter = .{ .point = at, .half = @abs(by), .miter = miterOf(figure) };
     var lines = figure.lines(.as_drawn, tolerance);
-    while (lines.next()) |line| meter.add(.{ vec2(line[0]), vec2(line[1]) });
-    meter.finish();
+    var parts: Parts = .{};
+    while (lines.next()) |line| meter.takeAll(&parts.add(.{ vec2(line[0]), vec2(line[1]) }));
+    meter.takeAll(&parts.finish());
     const is_near = meter.nearest <= @abs(by);
     return if (by > 0) is_near or figure.contains(point) else !is_near and figure.contains(point);
 }
+
+/// `coverage` for a renderer that asks along a row at a time. It measures a
+/// pixel by the lines and the joins that reach it, and finds at once what a
+/// stretch of the row holds that none reaches.
+pub const Rows = struct {
+    outline: Outline = .{},
+    /// Where the lines are measured from, in lengths.
+    corner: Vec2 = zero2,
+    scale: f32 = 1,
+    /// The lines in device pixels, two points to a line, and the parts that a
+    /// stroke is measured by, each with where it reaches.
+    points: std.ArrayList([2]f32) = .empty,
+    line_reaches: std.ArrayList(Reach) = .empty,
+    parts: std.ArrayList(Part) = .empty,
+    part_reaches: std.ArrayList(Reach) = .empty,
+    /// The lines and the parts that reach the rows from `from` to `until`.
+    near_points: std.ArrayList([2]f32) = .empty,
+    near_parts: std.ArrayList(Part) = .empty,
+    /// The runs of pixels there that a line or a part reaches, from left to
+    /// right, and the share of each pixel left of them all.
+    runs: std.ArrayList(Run) = .empty,
+    before: f32 = 0,
+    /// The shares of the first pixels that are measured of each row, where
+    /// the rows are more than one and alike.
+    shares: [128]f32 = undefined,
+    from: i32 = 0,
+    until: i32 = 0,
+
+    /// Pixels up to `end` that are measured one by one, or that have one
+    /// share, since one level line alone reaches them.
+    const Run = struct {
+        start: i32 = 0,
+        end: i32 = 0,
+        share: ?f32 = null,
+        /// Those of its pixels that no other run holds, while they are split.
+        even: [2]i32 = undefined,
+        /// The share of each pixel from there to the next run.
+        after: f32 = 0,
+        /// The lines and the parts that reach some of it are among these.
+        lines: Range = .{},
+        parts: Range = .{},
+        /// Where in `Rows.shares` those of its pixels start.
+        shares: ?u32 = null,
+
+        const Range = struct {
+            from: u32 = std.math.maxInt(u32),
+            to: u32 = 0,
+
+            fn one(index: usize) Range {
+                return .{ .from = @intCast(index), .to = @intCast(index + 1) };
+            }
+
+            fn hold(range: *Range, other: Range) void {
+                range.from = @min(range.from, other.from);
+                range.to = @max(range.to, other.to);
+            }
+        };
+
+        fn isBefore(_: void, a: Run, b: Run) bool {
+            return a.start < b.start;
+        }
+    };
+
+    /// Pixels of a row up to `end` that have the same `share`, or that are
+    /// measured one by one where it is null.
+    pub const Stretch = struct { share: ?f32, end: i32 };
+
+    pub fn deinit(rows: *Rows, gpa: Allocator) void {
+        rows.points.deinit(gpa);
+        rows.line_reaches.deinit(gpa);
+        rows.parts.deinit(gpa);
+        rows.part_reaches.deinit(gpa);
+        rows.near_points.deinit(gpa);
+        rows.near_parts.deinit(gpa);
+        rows.runs.deinit(gpa);
+        rows.* = undefined;
+    }
+
+    /// How many bytes its lists hold.
+    pub fn capacityBytes(rows: *const Rows) usize {
+        return (rows.points.capacity + rows.near_points.capacity) * @sizeOf([2]f32) +
+            (rows.line_reaches.capacity + rows.part_reaches.capacity) * @sizeOf(Reach) +
+            (rows.parts.capacity + rows.near_parts.capacity) * @sizeOf(Part) + rows.runs.capacity * @sizeOf(Run);
+    }
+
+    /// Makes `rows` the coverage of `outline`, whose lines in `points` are
+    /// measured from `corner`, with `scale` device pixels to a length.
+    pub fn set(rows: *Rows, gpa: Allocator, outline: *const Outline, points: []const [2]f32, corner: Vec2, scale: f32) Allocator.Error!void {
+        const lines: Scaled = .{ .points = points[outline.first..][0 .. 2 * @as(usize, outline.len)], .scale = @splat(scale) };
+        rows.outline = outline.*;
+        rows.corner = corner;
+        rows.scale = scale;
+        rows.from = 0;
+        rows.until = 0;
+        inline for (.{ "points", "line_reaches", "parts", "part_reaches" }) |list| @field(rows, list).clearRetainingCapacity();
+        // A line has itself and a join, or the two ends of a contour.
+        const most = 3 * @as(usize, outline.drawn) + 2;
+        try rows.points.ensureTotalCapacity(gpa, lines.points.len);
+        try rows.line_reaches.ensureTotalCapacity(gpa, outline.len);
+        try rows.near_points.ensureTotalCapacity(gpa, lines.points.len);
+        for (0..outline.len) |i| {
+            const line = lines.at(i);
+            rows.points.appendSliceAssumeCapacity(&.{ line[0], line[1] });
+            // As far as `Scaled.filled` looks from a pixel.
+            rows.line_reaches.appendAssumeCapacity(.ofLine(line, 0.75));
+        }
+        const form = outline.form.scaled(scale);
+        const half = form.reach();
+        if (form == .stroke or half != 0) {
+            try rows.parts.ensureTotalCapacity(gpa, most);
+            try rows.part_reaches.ensureTotalCapacity(gpa, most);
+            try rows.near_parts.ensureTotalCapacity(gpa, most);
+            var parts: Parts = .{};
+            for (0..outline.drawn) |i| rows.appendParts(&parts.add(lines.at(i)), half + 0.5);
+            rows.appendParts(&parts.finish(), half + 0.5);
+        }
+        try rows.runs.ensureTotalCapacity(gpa, 3 * (rows.line_reaches.items.len + rows.parts.items.len));
+    }
+
+    fn appendParts(rows: *Rows, parts: []const ?Part, far: f32) void {
+        for (parts) |part| if (part) |given| {
+            rows.parts.appendAssumeCapacity(given);
+            rows.part_reaches.appendAssumeCapacity(.ofPart(given, rows.outline.miter, far));
+        };
+    }
+
+    /// `Outline.coverage` of the pixel in `column` of `row` of the window.
+    pub fn coverage(rows: *Rows, column: i32, row: i32) f32 {
+        const share, const run = rows.find(column, row);
+        if (share) |given| return given;
+        const measured_run = run.?;
+        if (measured_run.shares) |first| return rows.shares[first + @as(usize, @intCast(column - measured_run.start))];
+        return rows.measuredAt(column, row, measured_run);
+    }
+
+    /// The stretch of `row` that `column` is in.
+    pub fn at(rows: *Rows, column: i32, row: i32) Stretch {
+        const share, const run = rows.find(column, row);
+        if (run) |found| return .{ .share = share, .end = if (column < found.start) found.start else found.end };
+        return .{ .share = share, .end = std.math.maxInt(i32) };
+    }
+
+    /// The share of the pixel, or null for one to measure, and the first run
+    /// that ends past it.
+    fn find(rows: *Rows, column: i32, row: i32) struct { ?f32, ?*const Run } {
+        if (row < rows.from or row >= rows.until) rows.fill(row);
+        var share = rows.before;
+        for (rows.runs.items) |*run| {
+            if (column < run.end) return .{ if (column < run.start) share else run.share, run };
+            share = run.after;
+        }
+        return .{ share, null };
+    }
+
+    /// The first row past `row` whose stretches may be others.
+    pub fn untilOf(rows: *Rows, row: i32) i32 {
+        if (row < rows.from or row >= rows.until) rows.fill(row);
+        return rows.until;
+    }
+
+    /// The middle of a pixel in device pixels from where the lines are
+    /// measured from, as `contour.Shape.coverage` finds it.
+    fn middleOf(rows: *const Rows, column: i32, row: i32) Vec2 {
+        const middle: Vec2 = .{ @as(f32, @floatFromInt(column)) + 0.5, @as(f32, @floatFromInt(row)) + 0.5 };
+        return (middle / splat(rows.scale) - rows.corner) * splat(rows.scale);
+    }
+
+    /// The share of a pixel of `run`.
+    fn measuredAt(rows: *const Rows, column: i32, row: i32, run: *const Run) f32 {
+        const form = rows.outline.form.scaled(rows.scale);
+        var meter: Meter = .{ .point = rows.middleOf(column, row), .half = form.reach(), .miter = rows.outline.miter };
+        if (run.parts.from < run.parts.to) for (rows.near_parts.items[run.parts.from..run.parts.to]) |*part| meter.take(part);
+        const lines: []const [2]f32 = if (run.lines.from < run.lines.to) rows.near_points.items[2 * run.lines.from .. 2 * run.lines.to] else &.{};
+        return rows.outline.shareOf(form, .{ .points = lines, .scale = @splat(1) }, rows.crossing(), meter);
+    }
+
+    /// The lines that can cross the row.
+    fn crossing(rows: *const Rows) Scaled {
+        return .{ .points = rows.near_points.items, .scale = @splat(1) };
+    }
+
+    /// Finds what reaches `row`, and the runs of it.
+    fn fill(rows: *Rows, row: i32) void {
+        const down = rows.middleOf(0, row)[1];
+        rows.near_points.clearRetainingCapacity();
+        rows.near_parts.clearRetainingCapacity();
+        rows.runs.clearRetainingCapacity();
+        // How far down nothing begins, ends or goes across.
+        var until = std.math.inf(f32);
+        const is_measured_by_lines = rows.parts.items.len == 0 or (rows.outline.form == .edge and rows.outline.drawn != rows.outline.len);
+        // The share of a pixel beside a dashed line changes along it.
+        const can_be_even = !(rows.outline.form == .stroke and rows.outline.form.stroke.dash != null);
+        for (rows.line_reaches.items, 0..) |*reach, i| {
+            if (!reach.holdsRow(down, &until)) continue;
+            if (is_measured_by_lines) rows.addRun(reach, down, can_be_even, .{ .lines = .one(rows.near_points.items.len / 2) });
+            rows.near_points.appendSliceAssumeCapacity(rows.points.items[2 * i ..][0..2]);
+        }
+        for (rows.part_reaches.items, rows.parts.items) |*reach, part| {
+            if (!reach.holdsRow(down, &until)) continue;
+            const range: Run.Range = .one(rows.near_parts.items.len);
+            if (is_measured_by_lines and reach.is_level) if (rows.levelRunOf(part)) |line| {
+                const start, const end = rows.columnsOf(reach, down);
+                line.start = @min(line.start, start);
+                line.end = @max(line.end, end);
+                line.even = .{ line.start, line.end };
+                line.parts = range;
+                rows.near_parts.appendAssumeCapacity(part);
+                continue;
+            };
+            rows.addRun(reach, down, can_be_even, .{ .parts = range });
+            rows.near_parts.appendAssumeCapacity(part);
+        }
+        rows.from = row;
+        rows.until = row + @max(1, @as(i32, @ceil(@min(until - down, 1 << 20))));
+        rows.splitRuns();
+        rows.joinRuns();
+        const runs = rows.runs.items;
+        var kept: u32 = 0;
+        for (runs) |*run| {
+            if (run.share != null) {
+                run.share = rows.measuredAt(run.start, row, run);
+                continue;
+            }
+            const len: u32 = @intCast(run.end - run.start);
+            if (rows.until - row == 1 or !can_be_even or len > rows.shares.len - kept) continue;
+            for (rows.shares[kept..][0..len], 0..) |*share, i| share.* = rows.measuredAt(run.start + @as(i32, @intCast(i)), row, run);
+            run.shares = kept;
+            kept += len;
+        }
+        rows.before = 0;
+        if (rows.outline.form == .stroke) return;
+        rows.before = rows.shareAt(if (runs.len != 0) runs[0].start - 1 else 0, row);
+        for (runs, 1..) |*run, next| {
+            if (next == runs.len or run.end < runs[next].start) run.after = rows.shareAt(run.end, row);
+        }
+    }
+
+    /// The share of a pixel that no line comes near.
+    fn shareAt(rows: *const Rows, column: i32, row: i32) f32 {
+        return @intFromBool(rows.crossing().isInside(rows.outline.rule, rows.middleOf(column, row)));
+    }
+
+    /// Adds `run` with the pixels that `reach` holds of the row whose middle
+    /// is at `down`, and with a share where one level line may give them one.
+    fn addRun(rows: *Rows, reach: *const Reach, down: f32, can_be_even: bool, run: Run) void {
+        var added = run;
+        added.start, added.end = rows.columnsOf(reach, down);
+        if (can_be_even and reach.is_level) {
+            added.share = 0;
+            added.even = .{ added.start, added.end };
+        }
+        if (added.start < added.end) rows.runs.appendAssumeCapacity(added);
+    }
+
+    fn columnsOf(rows: *const Rows, reach: *const Reach, down: f32) [2]i32 {
+        const low, const high = reach.across(down);
+        const from = rows.corner[0] * rows.scale - 0.5;
+        // Farther out than any pixel, and near enough to take one from another.
+        const far = 1 << 29;
+        return .{
+            @ceil(std.math.clamp(low + from, -far, far)),
+            @as(i32, @floor(std.math.clamp(high + from, -far, far))) + 1,
+        };
+    }
+
+    /// The run of the level line that `part` goes along, unless it has a part.
+    fn levelRunOf(rows: *const Rows, part: Part) ?*Run {
+        for (rows.runs.items) |*run| {
+            if (run.share == null or run.parts.from < run.parts.to) continue;
+            const from, const to = rows.near_points.items[2 * run.lines.from ..][0..2].*;
+            const line = part.kind.line;
+            if (@reduce(.And, @as(Vec2, from) == line.from) and (to[0] > from[0]) == (line.way[0] > 0)) return run;
+        }
+        return null;
+    }
+
+    /// Cuts from each run with a share what another run reaches too.
+    fn splitRuns(rows: *Rows) void {
+        const whole = rows.runs.items;
+        for (whole, 0..) |*run, i| {
+            if (run.share == null) continue;
+            var even = run.even;
+            for (whole, 0..) |other, n| {
+                if (n == i or other.end <= even[0] or other.start >= even[1]) continue;
+                if (other.start <= even[0]) even[0] = other.end else even[1] = other.start;
+            }
+            if (even[0] >= even[1]) run.share = null else run.even = even;
+        }
+        for (whole) |*run| {
+            if (run.share == null) continue;
+            for ([2][2]i32{ .{ run.start, run.even[0] }, .{ run.even[1], run.end } }) |rest| {
+                if (rest[0] < rest[1]) rows.runs.appendAssumeCapacity(.{ .start = rest[0], .end = rest[1], .lines = run.lines, .parts = run.parts });
+            }
+            run.start, run.end = run.even;
+        }
+    }
+
+    /// Orders the runs and joins those that meet and are measured.
+    fn joinRuns(rows: *Rows) void {
+        const runs = rows.runs.items;
+        if (runs.len == 0) return;
+        std.mem.sortUnstable(Run, runs, {}, Run.isBefore);
+        var last: usize = 0;
+        for (runs[1..]) |run| {
+            const before = &runs[last];
+            if (run.start <= before.end and run.share == null and before.share == null) {
+                before.end = @max(before.end, run.end);
+                before.lines.hold(run.lines);
+                before.parts.hold(run.parts);
+            } else {
+                last += 1;
+                runs[last] = run;
+            }
+        }
+        rows.runs.shrinkRetainingCapacity(last + 1);
+    }
+};
+
+/// Where a point can be that is near a line or a join: in a box, and on each
+/// row of the box beside where the line crosses the row.
+const Reach = struct {
+    low: Vec2,
+    high: Vec2,
+    /// A place on the line, how far it goes across for each row down, and
+    /// how far across from it the reach goes.
+    on: Vec2 = zero2,
+    slope: f32 = 0,
+    beside: f32 = std.math.inf(f32),
+    is_level: bool = false,
+
+    /// The points less than `far` from `line`.
+    fn ofLine(line: [2]Vec2, far: f32) Reach {
+        const edge = line[1] - line[0];
+        const length = lengthOf(edge);
+        var reach: Reach = .ofBox(line[0], line[1], far);
+        reach.is_level = edge[1] == 0;
+        // One that is nearly level reaches all of its box.
+        if (!(@abs(edge[1]) * 1024 > length)) return reach;
+        reach.on = line[0];
+        reach.slope = edge[0] / edge[1];
+        reach.beside = (reach.high[1] - @max(line[0][1], line[1][1])) * length / @abs(edge[1]);
+        return reach;
+    }
+
+    /// The points less than `far` from `part`, or from where it reaches.
+    fn ofPart(part: Part, miter: f32, far: f32) Reach {
+        switch (part.kind) {
+            .line => |line| return .ofLine(.{ line.from, line.from + line.way * splat(line.length) }, far),
+            // The end of a stroke goes up to a pixel past the line.
+            .end => |end| return .ofBox(end.at, end.at, far + 1),
+            .bend => |bend| {
+                // A miter cut short ends half a pixel at most past its width.
+                const tip = if (miter == 0) bend.at else (Joint{ .bend = bend }).tipOf(far, miter) orelse bend.at;
+                return .ofBox(bend.at, tip, far + 0.5);
+            },
+        }
+    }
+
+    /// The points less than `far` from the box between `from` and `to`, and
+    /// as much more as numbers of that size round.
+    fn ofBox(from: Vec2, to: Vec2, far: f32) Reach {
+        const size = @reduce(.Add, @abs(from) + @abs(to));
+        // The square of a longer line overflows, and then it is near all.
+        if (!(size < 1e18)) return .{ .low = splat(-std.math.inf(f32)), .high = splat(std.math.inf(f32)) };
+        const around = splat(far + 1.0 / 16.0 + size / (1 << 20));
+        return .{ .low = @min(from, to) - around, .high = @max(from, to) + around };
+    }
+
+    /// Whether it reaches the row whose middle is at `down`. Moves `until` up
+    /// to where that, where in the row it is, or the share it gives a pixel
+    /// can change.
+    fn holdsRow(reach: *const Reach, down: f32, until: *f32) bool {
+        if (reach.high[1] < down) return false;
+        if (reach.low[1] > down) {
+            until.* = @min(until.*, reach.low[1]);
+            return false;
+        }
+        until.* = @min(until.*, if (reach.isUpright()) reach.high[1] else down);
+        return true;
+    }
+
+    fn isUpright(reach: *const Reach) bool {
+        return reach.slope == 0 and reach.beside < std.math.inf(f32);
+    }
+
+    /// From where to where it goes in the row whose middle is at `down`.
+    fn across(reach: *const Reach, down: f32) [2]f32 {
+        const middle = reach.on[0] + (down - reach.on[1]) * reach.slope;
+        return .{ @max(reach.low[0], middle - reach.beside), @min(reach.high[0], middle + reach.beside) };
+    }
+};
 
 /// Lines in device pixels.
 const Scaled = struct {
@@ -552,9 +955,11 @@ const Scaled = struct {
         return if (turns < 0) -1 else 1;
     }
 
-    /// How much of the pixel centered on `point` they cover, as
-    /// `linesCoverage` of `shaders/curves.glsl` measures it.
-    fn filled(lines: Scaled, rule: FillRule, point: Vec2) f32 {
+    /// How much of the pixel centered on `point` is inside what they and the
+    /// others of `crossing` enclose, as `linesCoverage` of
+    /// `shaders/curves.glsl` measures it. Those that are not of `lines` come
+    /// nowhere near the pixel.
+    fn filled(lines: Scaled, crossing: Scaled, rule: FillRule, point: Vec2) f32 {
         var nearest = std.math.inf(f32);
         var on_line = point;
         var way: Vec2 = .{ 1, 0 };
@@ -580,16 +985,16 @@ const Scaled = struct {
             }
             last = line;
         }
-        if (passing == 0) return @intFromBool(lines.isInside(rule, point));
+        if (passing == 0) return @intFromBool(crossing.isInside(rule, point));
         if (passing <= 2 and is_joined) {
-            const is_inside = lines.isInside(rule, on_line - way * splat(0.01));
-            if (passing == 1 and is_inside == lines.isInside(rule, on_line + way * splat(0.01))) return @intFromBool(is_inside);
+            const is_inside = crossing.isInside(rule, on_line - way * splat(0.01));
+            if (passing == 1 and is_inside == crossing.isInside(rule, on_line + way * splat(0.01))) return @intFromBool(is_inside);
             return std.math.clamp(0.5 + (if (is_inside) nearest else -nearest), 0, 1);
         }
         var inside: f32 = 0;
         for (0..16) |i| {
             const at_sixteenth: Vec2 = .{ @floatFromInt(i & 3), @floatFromInt(i >> 2) };
-            if (lines.isInside(rule, point + (at_sixteenth - splat(1.5)) * splat(0.25))) inside += 1.0 / 16.0;
+            if (crossing.isInside(rule, point + (at_sixteenth - splat(1.5)) * splat(0.25))) inside += 1.0 / 16.0;
         }
         return inside;
     }
@@ -597,11 +1002,16 @@ const Scaled = struct {
 
 /// Where two lines of an outline meet, or where a contour of it ends.
 const Joint = union(enum) {
+    bend: Bend,
+    /// The two ends of a contour that is open.
+    ends: [2]End,
+
     /// The place, and the ways of the line that ends there and of the one
     /// that starts.
-    bend: struct { at: Vec2, in: Vec2, out: Vec2 },
-    /// The two ends of a contour that is open, and the ways out of it there.
-    ends: [2]struct { at: Vec2, way: Vec2 },
+    const Bend = struct { at: Vec2, in: Vec2, out: Vec2 };
+
+    /// The place, and the way out of the contour there.
+    const End = struct { at: Vec2, way: Vec2 };
 
     /// The tip of the miter of a stroke that reaches `half` from its lines,
     /// or null where the join has none.
@@ -655,63 +1065,87 @@ const Walk = struct {
     }
 };
 
-/// Measures how far a point is from lines, as a stroke along them reaches
-/// it: beside a line by the way to it, and past the end of one by the join
-/// there. The point is in a stroke that reaches at least that far.
+/// What a stroke along lines is measured by: a line, where two of them meet,
+/// or where a contour ends.
+const Part = struct {
+    kind: union(enum) {
+        line: struct { from: Vec2, way: Vec2, length: f32 },
+        bend: Joint.Bend,
+        end: Joint.End,
+    },
+    /// How far along its contour the part starts.
+    along: f32,
+};
+
+/// Tells the parts of lines that come one after another.
+const Parts = struct {
+    walk: Walk = .{},
+    walked: f32 = 0,
+
+    /// What is before `line`, and `line`. One of no length has no part.
+    fn add(parts: *Parts, line: [2]Vec2) [3]?Part {
+        const from, const to = line;
+        const edge = to - from;
+        const length = lengthOf(edge);
+        if (!(length > 0)) return @splat(null);
+        const way = edge / splat(length);
+        const before = partsOf(parts.walk.add(from, to, way), parts.walked);
+        defer parts.walked += length;
+        return .{ before[0], before[1], .{ .kind = .{ .line = .{ .from = from, .way = way, .length = length } }, .along = parts.walked } };
+    }
+
+    /// What is after the last line.
+    fn finish(parts: *const Parts) [2]?Part {
+        return partsOf(parts.walk.finish(), parts.walked);
+    }
+
+    fn partsOf(joint: ?Joint, walked: f32) [2]?Part {
+        return switch (joint orelse return @splat(null)) {
+            .bend => |bend| .{ .{ .kind = .{ .bend = bend }, .along = walked }, null },
+            .ends => |ends| .{ .{ .kind = .{ .end = ends[0] }, .along = 0 }, .{ .kind = .{ .end = ends[1] }, .along = walked } },
+        };
+    }
+};
+
+/// Measures how far a point is from the parts of lines, as a stroke along
+/// them reaches it: beside a line by the way to it, and past the end of one by
+/// the join there. The point is in a stroke that reaches at least that far.
 const Meter = struct {
     point: Vec2,
     /// How far the stroke reaches, where a join is cut short by it.
     half: f32,
     miter: f32,
     nearest: f32 = std.math.inf(f32),
-    /// How far along its contour the nearest place is, and how far the last
-    /// line ended.
+    /// How far along its contour the nearest place is.
     along: f32 = 0,
-    walked: f32 = 0,
-    walk: Walk = .{},
 
-    fn add(meter: *Meter, line: [2]Vec2) void {
-        const from, const to = line;
-        const edge = to - from;
-        const length = lengthOf(edge);
-        if (!(length > 0)) return;
-        const way = edge / splat(length);
-        if (meter.walk.add(from, to, way)) |joint| meter.join(joint);
-        const off = meter.point - from;
-        const t = dot(off, way);
-        if (t >= 0 and t <= length) meter.take(@abs(cross(way, off)), meter.walked + t);
-        meter.walked += length;
+    /// Takes parts in the order that `Parts` tells them.
+    fn takeAll(meter: *Meter, parts: []const ?Part) void {
+        for (parts) |*part| if (part.*) |*given| meter.take(given);
     }
 
-    fn finish(meter: *Meter) void {
-        if (meter.walk.finish()) |joint| meter.join(joint);
-    }
-
-    /// The line before keeps a point that is as near to both, so that no
-    /// rounding decides which it is.
-    fn take(meter: *Meter, distance: f32, along: f32) void {
-        if (distance + tie >= meter.nearest) return;
-        meter.nearest = distance;
-        meter.along = along;
-    }
-
-    fn join(meter: *Meter, joint: Joint) void {
-        const bend = switch (joint) {
-            .ends => |ends| {
-                // The stroke ends square there, smoothed over a pixel.
-                for (ends, [2]f32{ 0, meter.walked }) |end, along| {
-                    const off = meter.point - end.at;
-                    const past = dot(off, end.way);
-                    if (past > 0 and past < 1) meter.take(@max(@abs(cross(end.way, off)), meter.half + past), along);
-                }
-                return;
+    fn take(meter: *Meter, part: *const Part) void {
+        switch (part.kind) {
+            .line => |line| {
+                const off = meter.point - line.from;
+                const t = dot(off, line.way);
+                if (t >= 0 and t <= line.length) meter.hold(@abs(cross(line.way, off)), part.along + t);
             },
-            .bend => |bend| bend,
-        };
+            .end => |end| {
+                // The stroke ends square there, smoothed over a pixel.
+                const off = meter.point - end.at;
+                const past = dot(off, end.way);
+                if (past > 0 and past < 1) meter.hold(@max(@abs(cross(end.way, off)), meter.half + past), part.along);
+            },
+            .bend => |*bend| meter.takeBend(bend, part.along),
+        }
+    }
+
+    fn takeBend(meter: *Meter, bend: *const Joint.Bend, along: f32) void {
         const off = meter.point - bend.at;
         // Between the ends of the two lines, on the outer side of the bend.
         if (!(dot(off, bend.in) > 0 and dot(off, bend.out) < 0)) return;
-        if (meter.miter == 0) return meter.take(lengthOf(off), meter.walked);
+        if (meter.miter == 0) return meter.hold(lengthOf(off), along);
         const outward: f32 = if (cross(bend.in, bend.out) > 0) -1 else 1;
         var distance = @max(outward * cross(bend.in, off), outward * cross(bend.out, off));
         const cosine = dot(bend.in, bend.out);
@@ -719,7 +1153,15 @@ const Meter = struct {
             const short = meter.half * (1 - @sqrt(@max((1 + cosine) / 2, 0)));
             distance = @max(distance, dot(normalized(bend.in - bend.out), off) + short);
         }
-        meter.take(distance, meter.walked);
+        meter.hold(distance, along);
+    }
+
+    /// The part before keeps a point that is as near to both, so that no
+    /// rounding decides which it is.
+    fn hold(meter: *Meter, distance: f32, along: f32) void {
+        if (distance + tie >= meter.nearest) return;
+        meter.nearest = distance;
+        meter.along = along;
     }
 };
 
@@ -929,6 +1371,72 @@ test "the calm rectangle of an edge holds most of a tab, and only pixels that no
             }
         }
     }
+}
+
+test "a row gives each pixel what measuring every line gives it" {
+    const gpa = testing.allocator;
+    const tab = [_]shape.Shape.Command{
+        .{ .move = place(0, 40) },                   .{ .quad = .{ place(6, 40), place(6, 34) } },   .{ .line = place(6, 6) },
+        .{ .quad = .{ place(6, 0), place(12, 0) } }, .{ .line = place(16, 0) },                      .{ .line = place(20, 4) },
+        .{ .line = place(24, 0) },                   .{ .line = place(30, 0) },                      .{ .quad = .{ place(36, 0), place(36, 6) } },
+        .{ .line = place(36, 34) },                  .{ .quad = .{ place(36, 40), place(42, 40) } },
+    };
+    const holed = [_]shape.Shape.Command{
+        .{ .move = place(2, 2) },   .{ .line = place(38, 2) },  .{ .line = place(38, 38) }, .{ .line = place(2, 38) },  .close,
+        .{ .move = place(8, 8) },   .{ .line = place(20, 8) },  .{ .line = place(20, 20) }, .{ .line = place(8, 20) },  .close,
+        .{ .move = place(14, 12) }, .{ .line = place(34, 12) }, .{ .line = place(34, 2) },  .{ .line = place(14, 34) }, .close,
+    };
+    const loose = [_]shape.Shape.Command{
+        .{ .move = place(0, 20) },                                   .{ .line = place(40, 18) }, .{ .line = place(0, 22) },
+        .{ .move = place(6, 5) },                                    .{ .line = place(34, 5) },  .{ .move = place(5, 30) },
+        .{ .cubic = .{ place(5, 0), place(35, 0), place(35, 30) } },
+    };
+    const star = [_]Position{ place(20, 0), place(32, 40), place(0, 14), place(40, 14), place(8, 40) };
+    const slopes = [_]Position{ place(20, 0), place(40, 20), place(20, 40), place(0, 20) };
+    const shapes = [_]shape.Shape{
+        .{ .path = .{ .commands = &tab } },
+        .{ .path = .{ .commands = &holed } },
+        .{ .path = .{ .commands = &holed, .rule = .even_odd } },
+        .{ .path = .{ .commands = &loose } },
+        .{ .polygon = .{ .points = &star, .rule = .even_odd } },
+        .{ .polygon = .{ .points = &slopes } },
+        .{ .polygon = .{ .points = &slopes, .round = .pixels(5) } },
+    };
+    const forms = [_]Form{
+        .{ .edge = 0 },                                                   .{ .edge = 3 },                                                                      .{ .edge = -2.5 },
+        .{ .stroke = .{ .half = 0.5 } },                                  .{ .stroke = .{ .half = 3, .out = 1.5 } },                                           .{ .stroke = .{ .half = 1.5, .dash = .of(3, false) } },
+        .{ .stroke = .{ .half = 2.5, .out = -1, .dash = .of(5, true) } }, .{ .stroke = .{ .half = 1, .dash = .{ .on = 2, .period = 5, .is_dotted = true } } },
+    };
+    var rows: Rows = .{};
+    defer rows.deinit(gpa);
+    var points: std.ArrayList([2]f32) = .empty;
+    defer points.deinit(gpa);
+    for (shapes, 0..) |drawn, i| for (forms, 0..) |form, j| {
+        const scale: f32, const corner: Vec2 = if ((i + j) % 2 == 0) .{ 1, .{ 0, 0 } } else .{ 1.25, .{ 100.3, -7.7 } };
+        const figure: Figure = .of(drawn, .{ .w = 40, .h = 40 });
+        points.clearRetainingCapacity();
+        const outline, const rect, _ = try trace(&figure, gpa, &points, form, scale);
+        const from = Vec2{ rect.x, rect.y } + corner;
+        try rows.set(gpa, &outline, points.items, from, scale);
+        const first: @Vector(2, i32) = @floor(from * splat(scale));
+        const size: @Vector(2, i32) = @ceil(Vec2{ rect.w, rect.h } * splat(scale));
+        // Two rows of three, the second of them out of turn.
+        for ([2]i32{ 0, 1 }) |step| {
+            var y = first[1] - 2 + step;
+            while (y < first[1] + size[1] + 2) : (y += 3) {
+                var x = first[0] - 2;
+                while (x < first[0] + size[0] + 2) : (x += 1) {
+                    const middle: Vec2 = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+                    const expected = outline.coverage(points.items, (middle / splat(scale) - from) * splat(scale), scale);
+                    errdefer std.debug.print("shape {d}, form {d}, scale {d}, pixel {d}, {d}\n", .{ i, j, scale, x - first[0], y - first[1] });
+                    try testing.expectApproxEqAbs(expected, rows.coverage(x, y), 1e-5);
+                    const stretch = rows.at(x, y);
+                    if (stretch.share) |share| try testing.expectApproxEqAbs(expected, share, 1e-5);
+                    try testing.expect(stretch.end > x);
+                }
+            }
+        }
+    };
 }
 
 test "dashes run along a stroke, square or round" {
