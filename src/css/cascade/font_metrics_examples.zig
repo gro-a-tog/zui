@@ -121,6 +121,19 @@ test "an element's ex measures the face that its style and its axes choose" {
     try testing.expectEqual(measured[1].variant, measured[1].variant.faceOnly());
 }
 
+test "a ch in keyframes measures the face that the element's variant chooses" {
+    const root: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"moving"}) } }} };
+    var window = try open(&root,
+        \\.moving { font-family: monospace; font-stretch: condensed; animation: go 1s infinite }
+        \\@keyframes go { from { transform: translateX(2ch) } }
+    );
+    defer window.deinit();
+    const measured = window.core.styles.?.fonts.list.items;
+    try testing.expectEqual(1, measured.len);
+    try testing.expectEqual(text.Font{ .family = .mono }, measured[0].font);
+    try testing.expectEqual(.condensed, measured[0].variant.stretch);
+}
+
 test "an element's ex measures its own font, and rex the root's" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .classes = classes(&.{"mono"}) } },

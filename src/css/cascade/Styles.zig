@@ -1645,6 +1645,7 @@ pub noinline fn unitsAt(styles: *Styles, core: *const Core, element: tree.Elemen
     // Below 0 it is a number.
     parent.line_height = if (own.line_height > 0) own.line_height / zoom else own.line_height;
     parent.font = own.font;
+    parent.variant = core.groups.spacingOf(own.spacing).variant.faceOnly();
     const context = parent.contextOf(styles, .{ .declaration = 0, .property = .width, .needs = .empty });
     const container = unitsOf(core, element).sizes;
     return .{ .font = context.font, .root = context.root, .viewport = context.viewport, .container = .{ .width = container[0], .height = container[1] } };
@@ -3368,8 +3369,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // views inside it.
     const has_new_shadows = text_shadows.isWriting(&styles.rules) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
     if (styles.rules.sets.contains(.scrollbar_color)) try scrollbar.noteStyled(core, row, node, styled.computed.rare(.scrollbars).scrollbar_color);
-    if (styles.rules.features.contains(.scrolling)) try scroll.noteStyled(core, row, node, if (styled.computed.hasRare(.scrolling)) styled.computed.rare(.scrolling) else null);
-    if (styles.rules.features.contains(.timelines)) try timelines.noteNamed(core, row, node, try styles.motions.timelines.namesOf(gpa, &styles.rules, applicable, &subject));
+    if (styles.rules.features.intersectWith(comptime .initMany(&.{ .scrolling, .timelines })).count() != 0) try styles.noteScrolling(core, element, applicable, &subject, &styled.computed);
     // The whole restyle finds them as it left them, so the view is marked
     // here.
     if (has_new_shadows and hasViewInside(core, element)) {
@@ -3388,6 +3388,14 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (styled.follows.count() != 0) styles.has_followers = true;
     if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
     try inherit.mark(core, row, change);
+}
+
+/// Notes how `element`, restyled alone to `computed`, scrolls and which
+/// timelines it names. Out of line, as few sheets set either.
+noinline fn noteScrolling(styles: *Styles, core: *Core, element: tree.Element, applicable: []const u32, subject: *const Rules.Subject, computed: *const Style) Allocator.Error!void {
+    const features = styles.rules.features;
+    if (features.contains(.scrolling)) try scroll.noteStyled(core, element.view, element.node, if (computed.hasRare(.scrolling)) computed.rare(.scrolling) else null);
+    if (features.contains(.timelines)) try timelines.noteNamed(core, element.view, element.node, try styles.motions.timelines.namesOf(core.gpa, &styles.rules, applicable, subject));
 }
 
 /// Notes what the restyle of `element` alone, which computed `computed`, gives
@@ -3467,6 +3475,8 @@ noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Elem
     up.line_height = shown.line_height;
     up.own_color = shown.color;
     up.font = shown.font;
+    const variant = if (own.spacing) |spacing| spacing.variant else core.groups.spacingOf(around.spacing).variant;
+    up.variant = variant.faceOnly();
     const zoom = if (styles.rules.has_zoom) zooming.insideOf(styles, core, element) else 1;
     if (zoom != 1) {
         up.font_size.? /= zoom;
@@ -3890,8 +3900,9 @@ pub const Parent = struct {
     /// The element's font, once the cascade computed it, where the sheet's
     /// values measure fonts (`Rules.has_font_metrics`).
     font: ?Font = null,
-    /// What of its font's variant chooses its face, known with `font`.
-    variant: Variant = .none,
+    /// What of its font's variant chooses its face. Undefined until `font` is
+    /// known.
+    variant: Variant = undefined,
     /// The effective zoom of the element's parent, once `zooming.enter` found
     /// it, by which what the element takes from it is divided.
     zoom: ?f32 = null,
