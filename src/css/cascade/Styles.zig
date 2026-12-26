@@ -2257,7 +2257,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
     if (counts) try styles.counters.endView(gpa, &styles.generated, tape, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
-    if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.note(&core.scene.animations, gpa, row);
+    if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.noteStyled(core, row, view.motions.items);
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
@@ -3216,7 +3216,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             // before-change style (css-transitions-2
             // §defining-before-change-style).
             if (current.isHidden() != next_records.isHidden()) {
-                if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
+                if (view.motions.items.len != 0) try animation.noteStyled(core, row, view.motions.items);
                 try styles.restoreMotions(core, row, null);
             }
             try Style.writeRecords(tape, gpa, node, next_records, current);
@@ -3340,7 +3340,7 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
             try list.insert(gpa, at, declared);
         }
     }
-    try animation.noteElement(core, row, node, has_new_motion);
+    if (has_new_motion or list.items[at].isTakenIn()) try animation.noteElement(core, row, node, has_new_motion);
 }
 
 /// Notes in `view` that element `node` sets `interpolate-size` to `sizes`,
