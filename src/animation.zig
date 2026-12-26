@@ -511,9 +511,10 @@ pub const Table = struct {
         table.* = undefined;
     }
 
-    /// Copies the lists of functions that the transforms hold, for a sheet
-    /// that is about to free them. A list there is no memory for goes, and
-    /// its transform is known by its matrix alone.
+    /// Copies the lists of functions that the transforms hold and the points
+    /// of the easings that run, for a sheet that is about to free them. A list
+    /// there is no memory for goes: its transform is known by its matrix
+    /// alone, and its easing is `linear`.
     pub fn keepLists(table: *Table, gpa: Allocator) void {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         for (table.entries.values()) |*entry| switch (entry.value) {
@@ -522,8 +523,11 @@ pub const Table = struct {
                 transform.declared = copyOf(arena.allocator(), transform.declared);
                 // Known by where it stands, which another sheet's may take.
                 transform.sized = null;
+                if (transform.running) |*running| keepPoints(arena.allocator(), &running.run.timing);
             },
-            .property, .keyframes => {},
+            .property => |*moving| if (moving.running) |*running| keepPoints(arena.allocator(), &running.run.timing),
+            // The next take-in finds its easing with its keyframes.
+            .keyframes => {},
         };
         table.lists.promote(gpa).deinit();
         table.lists = arena.state;
@@ -534,6 +538,19 @@ pub const Table = struct {
         const copy = arena.create(style.TransformList) catch return null;
         copy.* = .{ .functions = functions };
         return copy;
+    }
+
+    fn keepPoints(arena: Allocator, timing: *motion.Timing) void {
+        const eased = switch (timing.*) {
+            .eased => |*eased| eased,
+            .spring => return,
+        };
+        if (eased.easing != .linear_points) return;
+        const points = arena.dupe(motion.Easing.Points.Point, eased.easing.linear_points.points) catch {
+            eased.easing = .linear;
+            return;
+        };
+        eased.easing = .{ .linear_points = .{ .points = points } };
     }
 
     /// Names, for a sweep of `rules` under way, the radii and the motion paths
@@ -821,8 +838,9 @@ pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void
     const table = &core.scene.animations;
     const gpa = core.gpa;
     const views = core.views.slice();
-    if (everything) for (0..views.len) |row| {
-        if (holds(core, @intCast(row))) try note(table, gpa, @intCast(row));
+    if (everything) for (views.items(.segment), 0..) |segment, row| {
+        const held = table.heldOf(segment);
+        if (held.transforms + held.others != 0) try note(table, gpa, @intCast(row));
     };
     if (!table.isNoted()) return;
     table.pass +%= 1;
@@ -984,6 +1002,8 @@ fn takeInView(core: *Core, row: u32) Allocator.Error!void {
         if (entry.value == .keyframes) inherit.markLayout(core, row);
         table.removeAt(at);
     }
+    // The paint of a view with no 3D record looks for no transition of one.
+    if (tape.declaredTransforms().len == 0 and table.heldOf(segment).transforms != 0) sweep(table, segment, null);
 }
 
 /// What the window's sheet gives the elements of the view at row `row`, in
@@ -2438,8 +2458,9 @@ fn changeRunning(running: *const Running, transform: *const Transform, target: M
 }
 
 /// Drops the transitions of `transform` of the view whose segment is
-/// `index` that its paint `stamp` did not find.
-noinline fn sweep(table: *Table, index: u32, stamp: u32) void {
+/// `index` that its paint `stamp` did not find, or all of them for a view
+/// that declares none.
+noinline fn sweep(table: *Table, index: u32, stamp: ?u32) void {
     var at = table.entries.count();
     while (at != 0) {
         at -= 1;
@@ -3030,11 +3051,19 @@ fn lookOver(tape: *const Tape, node: u32, target: Tape.Target, state: looks.Stat
 
 /// Puts back in each element's columns what its body and its sheet gave it,
 /// in place of the values that move, so that a restyle with no body reads what
-/// was declared. `cascade.Styles.setSheet` calls it before it restyles, and
-/// takes in every view after.
+/// was declared. A window that takes another sheet calls it before it
+/// restyles.
 pub fn restoreDeclared(core: *Core) void {
+    for (0..core.views.len) |row| takeMotions(core, @intCast(row));
     const table = &core.scene.animations;
     for (table.active.items) |at| restore(core, at);
+}
+
+/// Takes back what `giveMotion` gave the elements of the view at row `row`.
+fn takeMotions(core: *Core, row: u32) void {
+    const tape = &core.views.items(.tape)[row];
+    if (tape.transforms == null) return;
+    for (sheetOf(core, row)) |*declared| takeMotion(tape, declared);
 }
 
 /// `restoreDeclared` for the view at row `row`, noted for the next take-in.
@@ -3042,10 +3071,9 @@ pub noinline fn restoreView(core: *Core, row: u32) Allocator.Error!void {
     const table = &core.scene.animations;
     const segment = core.views.items(.segment)[row];
     const held = table.heldOf(segment);
+    takeMotions(core, row);
     if (held.transforms + held.others == 0) return;
     try note(table, core.gpa, row);
-    const tape = &core.views.items(.tape)[row];
-    if (tape.transforms != null) for (sheetOf(core, row)) |*declared| takeMotion(tape, declared);
     for (table.active.items) |at| {
         if (table.entries.values()[at].segment == segment) restore(core, at);
     }

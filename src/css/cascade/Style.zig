@@ -1905,13 +1905,30 @@ pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
 }
 
 /// Whether the decor `kept` paints what `next` asks for, or none, a
-/// picture's look among what they paint. An empty one, which a motion gives
-/// an element to write in, may stay where `next` is none.
+/// picture's look among what they paint, and from the same lists: equal ones
+/// of another sheet, or of a value that the resolver forgot, are about to go.
+/// An empty one, which a motion gives an element to write in, may stay where
+/// `next` is none.
 pub fn eqlDecor(kept: ?*const Tape.Decor, next: ?*const Tape.Decor) bool {
     const x = kept orelse return next == null;
     const empty: Tape.Decor = .{ .node = 0, .shadow = null, .gradient = null, .opacity = 1 };
     const y = next orelse &empty;
-    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
+    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlEffect(&x.effect, &y.effect) and std.meta.eql(x.image, y.image);
+}
+
+fn eqlEffect(a: *const Tape.Effect, b: *const Tape.Effect) bool {
+    inline for (@typeInfo(Tape.Effect).@"struct".field_names) |name| {
+        const x = @field(a, name);
+        const y = @field(b, name);
+        const is_list = comptime switch (@typeInfo(@TypeOf(x))) {
+            .pointer => |info| info.size == .slice,
+            else => false,
+        };
+        if (is_list) {
+            if (x.len != y.len or (x.len != 0 and x.ptr != y.ptr)) return false;
+        } else if (!eqlDeep(x, y)) return false;
+    }
+    return true;
 }
 
 /// Sets the row and column gaps from a flex container's gap along its

@@ -14,6 +14,7 @@ const Software = @import("../../software/Renderer.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
+const Look = @import("Look.zig");
 const font_size_examples = @import("font_size_examples.zig");
 const Card = font_size_examples.Card;
 const Dial = font_size_examples.Dial;
@@ -230,6 +231,23 @@ test "a transition under way keeps the points of its linear() when the sheet is 
     try expectInner(&dial, 160, 10);
 }
 
+/// A page with a bar in a view of its own, and a component that offers its
+/// look once `is_offered`.
+const Offered = struct {
+    const look: Look = .{ .css = ".meter { height: 4px }" };
+
+    pub const Props = struct { is_offered: *const bool };
+
+    pub fn render(_: *Offered, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        _ = ui.mount(Bar, .{ .classes = examples.classes(&.{"bar"}) }, .{ .id = .named("bar") });
+        if (!props.is_offered.*) return;
+        _ = look.offer(ui);
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"meter"}) }));
+    }
+};
+
 /// One box with `classes`.
 const Bar = struct {
     pub const Props = struct { classes: []const Tape.Class };
@@ -238,6 +256,55 @@ const Bar = struct {
         ui.close(ui.open(.{ .classes = props.classes }));
     }
 };
+
+// The tests below open their windows on the page allocator, which unmaps what
+// it frees, so that a read of what went with a sheet crashes.
+
+test "an animation goes on when the look of a component has the sheet read again" {
+    var is_offered = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Offered, .{ .is_offered = &is_offered }, .{ .sheet =
+        \\@keyframes grow { from { width: 0px } to { width: 100px } }
+        \\.bar { height: 10px; animation: grow 1s linear }
+    });
+    defer window.deinit();
+    try window.frame();
+    try stepTo(&window, 500);
+    const rects = window.core.views.items(.tape)[1].nodes.items(.rect);
+    try testing.expectEqual(50, rects[0].w);
+    is_offered = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(50, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+    try stepTo(&window, 750);
+    try testing.expectEqual(75, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+}
+
+test "an element that a sheet gives nothing but a transition of its transform keeps none of it under the next sheet" {
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\.card { transition: transform 1s linear }
+        \\.card:hover { transform: translateX(100px) }
+    });
+    defer window.deinit();
+    try window.frame();
+    try window.setSheet(".card:hover { transform: translateX(100px) }", null);
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expect(!animation.isRunning(&window.core.scene.animations));
+    for (window.core.views.items(.tape)[Core.root].declaredTransforms()) |record| try testing.expectEqual(null, record.transition);
+}
+
+test "a mask of the next sheet reads nothing of the last sheet's" {
+    const mask = ".card { width: 20px; height: 20px; mask-image: linear-gradient(red, blue 20%, red) }";
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet = mask });
+    defer window.deinit();
+    try window.frame();
+    try window.setSheet(mask ++ " .inner { height: 1px }", null);
+    try window.frame();
+}
 
 /// Two boxes, each in a view of its own.
 const Paths = struct {
@@ -267,7 +334,6 @@ test "an element keeps its motion path when the view after it is restyled" {
 
 test "what a transition could move outlives it, once a state takes the transition away" {
     var is_on = false;
-    // The page allocator unmaps what it frees, so that a read of it crashes.
     var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
         \\.card { width: 50px; height: 50px }
         \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); offset-rotate: 45deg; transition: all 1s linear }
@@ -300,6 +366,41 @@ test "a restyle that changes nothing of what a transition could move paints noth
     try window.dispatch(.{ .pointer_move = .{ .x = 45, .y = 45 } });
     try window.frame();
     try testing.expectEqual(0, window.core.stats.segments_painted);
+}
+
+test "a transition that the next sheet brings starts from what the last sheet gave" {
+    const size = ".card { width: 50px; height: 50px }\n";
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{
+        .sheet = size ++ ".card { clip-path: circle(10px); transform: translateX(20%) }",
+    });
+    defer window.deinit();
+    try window.frame();
+    try window.setSheet(size ++ ".card { clip-path: circle(20px); transform: translateX(80%); transition: all 1s linear }", null);
+    try window.frame();
+    try stepTo(&window, 500);
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const effect = &tape.decors.items[tape.decorOf(examples.find(&window, .named("card"))).?].effect;
+    try testing.expectApproxEqAbs(15, effect.clip_path.?.circle.radius.length.px, 0.01);
+    const planes = window.core.scene.spatial.items[window.core.views.items(.segment)[Core.root]].planes.items;
+    try testing.expectEqual(space.Mat4.translation(.{ .x = 25, .y = 0, .z = 0 }), planes[0].transform);
+}
+
+test "a window drops its sheet while a transform moves along the points of its linear()" {
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\.card { width: 50px; height: 50px; transition: transform 1s linear(0, 0.2, 1) }
+        \\.card:hover { transform: translateX(10px) }
+    });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+    try window.frame();
+    try stepTo(&window, 500);
+    try testing.expect(animation.isRunning(&window.core.scene.animations));
+    try window.setSheet(null, null);
+    try stepTo(&window, 600);
+    try testing.expect(!animation.isRunning(&window.core.scene.animations));
 }
 
 /// Notes that move nothing over rows of buttons that a sheet gives
