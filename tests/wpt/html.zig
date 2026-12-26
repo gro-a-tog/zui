@@ -1,8 +1,8 @@
 //! HTML pages read into a `Document`, by the parts of the HTML standard's
 //! tokenizer (§13.2.5) and tree builder (§13.2.6) that the CSS reference
 //! tests need. It has no adoption agency, no foster parenting and no
-//! encoding but UTF-8, and lays out every page in no-quirks mode. Modelled
-//! on std/zig/tokenizer.zig and std/zig/Parse.zig.
+//! encoding but UTF-8. Modelled on std/zig/tokenizer.zig and
+//! std/zig/Parse.zig.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

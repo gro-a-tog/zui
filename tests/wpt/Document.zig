@@ -17,7 +17,8 @@ bytes: []const u8,
 /// HTML, where the parser lowercased them.
 is_xml: bool,
 /// Whether an HTML page's doctype puts it in quirks mode (HTML §13.2.6.4.1).
-/// The loader lays every page out as no-quirks, and reports the count.
+/// The loader follows the quirks of percentage heights and of line heights
+/// alone, and reports the count.
 is_quirks: bool = false,
 /// The encoding of the file the page came from, as its XML declaration
 /// names it, which a sheet that names none is in (CSS Syntax Level 3

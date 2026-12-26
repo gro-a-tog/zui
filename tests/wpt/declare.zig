@@ -12,6 +12,7 @@ const Tape = zui.Tape;
 const Document = @import("Document.zig");
 const Page = @import("Page.zig");
 const namespaces = @import("namespaces.zig");
+const run = @import("run.zig");
 
 const Computed = zui.css.cascade.Style;
 const ComputedDisplay = @FieldType(Computed, "display");
@@ -154,6 +155,13 @@ pub const Plan = struct {
     /// Whether it is an inline box, as the cascade said when it first
     /// styled it: one that holds a block is declared as none.
     is_inline_box: []bool,
+    /// The height that a page in quirks mode measures a share of a height
+    /// in each element by, as the cascade said when it first styled it.
+    bases: []Base,
+    /// The line height of each element of a page in quirks mode, as the
+    /// cascade said when it first styled it, or null where it keeps it
+    /// whatever it holds.
+    line_heights: []?f32,
     /// Which elements that start a line the walk has declared as children of
     /// their block, where a selector that names the block sees them, to learn
     /// from the cascade whether they float.
@@ -180,6 +188,14 @@ pub const Plan = struct {
     pub const no_node = std.math.maxInt(u32);
 
     const Trial = enum { untried, tried, settled };
+
+    const Base = union(enum) {
+        /// That of the block around it.
+        outer,
+        /// Its own, which the cascade alone does not say.
+        unknown,
+        px: f32,
+    };
 
     const Ruby = enum {
         none,
@@ -234,6 +250,10 @@ pub const Plan = struct {
         @memset(is_decorating, false);
         const is_inline_box = try arena.alloc(bool, n);
         @memset(is_inline_box, false);
+        const bases = try arena.alloc(Base, n);
+        @memset(bases, .unknown);
+        const line_heights = try arena.alloc(?f32, n);
+        @memset(line_heights, null);
         const trials = try arena.alloc(Trial, n);
         @memset(trials, .untried);
         for (boxes, displays, 0..) |*box, *display, i| {
@@ -250,12 +270,13 @@ pub const Plan = struct {
         if (page.language) |language| if (document.attribute(0, "lang") == null) {
             boxes[0].attributes = try std.mem.concat(arena, style.Attribute, &.{ boxes[0].attributes, &.{.{ .name = .fromName("lang"), .value = language }} });
         };
+        if (document.is_quirks) boxes[0] = try withAttribute(arena, boxes[0], .{ .name = .named(quirks_attribute), .value = "" });
         // CSS gives the root the viewport's width less its margins (CSS 2.2
         // §10.3.3), and no value of a sheet fills the window, so the root
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -339,9 +360,15 @@ pub const Plan = struct {
                 is_changed = true;
             }
             plan.is_inline_box[i] = plan.displays[i].outer == .inline_box;
+            const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node });
+            if (plan.page.document.is_quirks) {
+                if (plan.takeHeight(node, &computed)) is_changed = true;
+                if (computed.display != .list_item) plan.line_heights[i] = computed.line_height;
+                is_changed = true;
+            }
             // An element of `display: contents` has no box to have either.
             if (plan.displays[i].outer != .contents) {
-                plan.has_edges[i] = hasEdges(&try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node }));
+                plan.has_edges[i] = hasEdges(&computed);
                 plan.is_cloned[i] = isCloned(&core.views.items(.tape)[0], tape_node);
                 plan.is_decorating[i] = isDecorating(&core.views.items(.tape)[0], tape_node);
             }
@@ -384,6 +411,47 @@ pub const Plan = struct {
         plan.boxes[0] = plan.boxes[0].with(.{ .blend = .isolate });
         if (computed.display == .block) plan.boxes[0] = plan.boxes[0].with(.{ .display = .flow_root });
         return true;
+    }
+
+    /// Gives element `node`, whose style is `computed`, the pixels of its
+    /// share of a height past the blocks around it that have none of their own
+    /// (Quirks Mode Standard, the percentage height calculation quirk).
+    /// Returns whether the page must be declared again.
+    fn takeHeight(plan: *Plan, node: Document.Index, computed: *const Computed) bool {
+        const position: style.Position = if (computed.placement) |placement| placement.position else .static;
+        const is_placed = position == .absolute or position == .fixed;
+        const display = plan.displays[node];
+        const has_quirk = !is_placed and !display.is_part;
+        var is_changed = false;
+        const height: ?f32 = switch (computed.height) {
+            .fixed => |px| px,
+            .percent => |share| height: {
+                if (!has_quirk) break :height null;
+                var is_past = false;
+                var at = node;
+                const base = while (plan.page.document.parent(at)) |parent| : (at = parent) switch (plan.bases[parent]) {
+                    .outer => is_past = is_past or !plan.isInlineBox(parent),
+                    .unknown => break :height null,
+                    .px => |px| break px,
+                } else run.size.h;
+                if (is_past) {
+                    plan.boxes[node] = plan.boxes[node].with(.{ .height = .{ .fixed = share * base } });
+                    is_changed = true;
+                }
+                break :height share * base;
+            },
+            .fit => {
+                // The height of an item is its container's to say.
+                const is_item = if (plan.page.document.parent(node)) |parent| plan.displays[parent].inner == .direct else false;
+                if (has_quirk and display.inner == .flow and !is_item) plan.bases[node] = .outer;
+                return false;
+            },
+            else => null,
+        };
+        const edges = if (computed.box_sizing == .content_box) 0 else computed.padding.top + computed.padding.bottom + computed.border_widths.top + computed.border_widths.bottom;
+        if (display.is_part) return is_changed;
+        if (height) |px| plan.bases[node] = .{ .px = @max(px - edges, 0) };
+        return is_changed;
     }
 
     /// Whether `page` may give its root a width, by its source.
@@ -897,8 +965,14 @@ const Part = enum { start, middle, end, blocks, contents };
 /// The attribute that the user agent sheet reads a `Part` from.
 const part_attribute = "zui-wpt-part";
 
+/// The attribute of the root of a page in quirks mode.
+const quirks_attribute = "zui-wpt-quirks";
+
 /// The attribute of a part that keeps both edges of its box.
 const cloned_attribute = "zui-wpt-cloned";
+
+/// The least line height, which is not `normal` as 0 is.
+const no_line_height = std.math.floatMin(f32);
 
 const Walk = struct {
     ui: *zui.Ui,
@@ -907,6 +981,7 @@ const Walk = struct {
 
     fn open(walk: *Walk, node: Document.Index) Tape.Node {
         const opened = walk.ui.open(walk.plan.boxes[node]);
+        walk.styleLine(node);
         walk.plan.tape_nodes[node] = @backingInt(opened);
         return opened;
     }
@@ -937,8 +1012,43 @@ const Walk = struct {
 
     fn openParagraph(walk: *Walk, node: Document.Index) Tape.Node {
         const opened = walk.ui.openParagraph(walk.plan.boxes[node], .{});
+        walk.styleLine(node);
         walk.plan.tape_nodes[node] = @backingInt(opened);
         return opened;
+    }
+
+    /// Gives element `node`, which was just opened, its line height in a page
+    /// in quirks mode: none where it holds no text of its own (Quirks Mode
+    /// Standard, the line height calculation quirk).
+    fn styleLine(walk: *Walk, node: Document.Index) void {
+        const own = walk.plan.line_heights[node] orelse return;
+        const counts = if (isLineBreak(walk.document, node)) walk.startsLine(node) else walk.plan.has_inline_part[node] or walk.holdsText(node);
+        walk.ui.styleText(.{ .line_height = if (counts) own else no_line_height });
+    }
+
+    /// Whether `node` holds a text of its own that a line shows.
+    fn holdsText(walk: *const Walk, node: Document.Index) bool {
+        var children = walk.document.children(node);
+        while (children.next()) |child| {
+            if (walk.document.kind(child) == .text and walk.classOf(child) == .inline_level) return true;
+        }
+        return false;
+    }
+
+    /// Whether nothing stands before `node` on its line.
+    fn startsLine(walk: *const Walk, node: Document.Index) bool {
+        const parent = walk.document.parent(node) orelse return true;
+        var is_first = true;
+        var siblings = walk.document.children(parent);
+        while (siblings.next()) |sibling| {
+            if (sibling == node) break;
+            switch (walk.classOf(sibling)) {
+                .inline_level => is_first = walk.document.kind(sibling) == .element and isLineBreak(walk.document, sibling),
+                .block_level => is_first = true,
+                .space, .neutral => {},
+            }
+        }
+        return is_first and (!walk.plan.isInlineBox(parent) or walk.startsLine(parent));
     }
 
     /// Declares element `node` as a block-level box, or as an item of a
