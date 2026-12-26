@@ -225,8 +225,8 @@ fn scaleRadius(parent: *Styles.Parent, radius: geometry.Corners, factor: f32) Al
         if (corner.* >= 0) {
             corner.* *= factor;
         } else if (parent.styles) |styles| {
-            const held = try scale(style.paint.Contour.Radius, parent.arena, styles.rules.radiusOf(corner.*), factor);
-            corner.* = try Rules.numberOf(&styles.rules.corner_radii, parent.core.gpa, held);
+            const held = try scale(style.paint.Contour.Radius, parent.arena, styles.rules.corner_radii.radiusOf(corner.*), factor);
+            corner.* = try styles.rules.corner_radii.numberOf(parent.core.gpa, held);
         }
     }
     return scaled;

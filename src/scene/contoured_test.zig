@@ -414,13 +414,18 @@ test "a border shape that encloses nothing has no background, and a stroke where
     try expectPixels(".box { background: blue; border: 8px solid red; box-sizing: border-box; border-shape: circle(0px) }", &.{ .{ 20, 20, red }, .{ 27, 20, white }, .{ 2, 2, white } });
 }
 
-test "a transition of a new sheet jumps from the shapes of the sheet before it, whose memory is gone" {
+test "a transition that a new sheet brings starts from the border shape and the clip path of the sheet before it" {
     var window = try open(testing.allocator, ".box { background: blue; clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%); border-shape: polygon(0 0, 100% 0, 100% 50%, 0 50%) }");
     defer window.deinit();
     try testing.expectEqual(blue, pixel(&window, 30, 30));
     try testing.expectEqual(white, pixel(&window, 50, 30));
     try testing.expectEqual(white, pixel(&window, 30, 50));
     try window.core.setSheet(".box { background: blue; clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%); border-shape: polygon(0 50%, 100% 50%, 100% 100%, 0 100%); transition: clip-path 100s, border-shape 100s }", null);
+    try window.frame();
+    try testing.expectEqual(blue, pixel(&window, 30, 30));
+    try testing.expectEqual(white, pixel(&window, 50, 30));
+    try testing.expectEqual(white, pixel(&window, 30, 50));
+    try window.setSheet(".box { background: blue; clip-path: polygon(50% 0, 100% 0, 100% 100%, 50% 100%); border-shape: polygon(0 50%, 100% 50%, 100% 100%, 0 100%) }", null);
     try window.frame();
     try testing.expectEqual(blue, pixel(&window, 50, 50));
     try testing.expectEqual(white, pixel(&window, 30, 50));
