@@ -467,7 +467,7 @@ pub fn statesOf(motions: *const Motions, rules: *const Rules, entries: []const u
 fn isMotion(motions: *const Motions, rules: *const Rules, entry: u32) bool {
     const run = motions.runs[rules.index.entries[entry].rule];
     if (run.start != run.end) return true;
-    if (!motions.has_fixed) return false;
+    if (!motions.weighs_animations) return false;
     return for (rules.applicationsOf(entry)) |application| {
         if (application.is_important and animatableOf(application.property) != null) break true;
     } else false;
