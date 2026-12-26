@@ -28,6 +28,7 @@ const Decorations = @import("scene/text_decoration.zig").Declared;
 const TextShadows = @import("scene/text_shadow.zig").Declared;
 pub const CustomValues = @import("CustomValues.zig");
 const position = @import("layout/position.zig");
+const css_anchor = @import("layout/anchor.zig");
 const text = @import("text.zig");
 const Tape = @This();
 
@@ -810,6 +811,9 @@ pub const Inherited = struct {
     /// Whether a sheet hides everything inside it, whatever visibility that
     /// declares, as `content-visibility: hidden` does.
     skips_contents: bool = false,
+    /// The `pointer-events` a sheet gave it, or that it takes what the
+    /// elements around it hand down.
+    pointer_events: style.PointerEvents.Declared = .inherit,
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -909,7 +913,11 @@ pub const Target = struct {
         /// A drag drops its payload on the element, as `Ui.acceptDrops`
         /// says.
         droppable: bool = false,
-        _: u4 = 0,
+        /// A sheet gives the element `pointer-events: auto`, so that the
+        /// pointer on it reaches the elements around it that `none` passes
+        /// over.
+        restores: bool = false,
+        _: u3 = 0,
 
         /// What makes an element take the pointer.
         pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true, .droppable = true };
@@ -2561,6 +2569,30 @@ pub fn positionScratch(tape: *const Tape) ?*position.Scratch {
     return scratch.position;
 }
 
+/// What a sheet declares of the anchors of the tape's elements, or null.
+pub fn anchors(tape: *const Tape) ?*css_anchor.Declared {
+    const scratch = tape.positionScratch() orelse return null;
+    return scratch.anchors;
+}
+
+/// The anchors of the tape's elements, which it makes with `gpa` when it has
+/// none.
+pub fn ensureAnchors(tape: *Tape, gpa: Allocator) Allocator.Error!*css_anchor.Declared {
+    try tape.ensureLayoutScratch(gpa);
+    const scratch = tape.layout_scratch.?;
+    if (scratch.position == null) {
+        const made = try gpa.create(position.Scratch);
+        made.* = .{ .gpa = gpa };
+        scratch.position = made;
+    }
+    const positions = scratch.position.?;
+    if (positions.anchors) |declared| return declared;
+    const made = try gpa.create(css_anchor.Declared);
+    made.* = .{ .gpa = gpa };
+    positions.anchors = made;
+    return made;
+}
+
 /// Keeps what a paragraph declared, in the tape's `layout_scratch`. The
 /// tape gets a list of transforms too, as `appendPosition` says, so that
 /// paint takes it out of the common walk.
@@ -3142,6 +3174,21 @@ pub fn declareSkipped(tape: *Tape, gpa: Allocator, node: u32, skips_contents: bo
     const record = try tape.inheritedRecord(gpa, node);
     try tape.declareVisibility(gpa, node, record.visibility);
     (try tape.inheritedRecord(gpa, node)).skips_contents = skips_contents;
+}
+
+/// The `pointer-events` that a sheet gave element `node` itself, or null
+/// where it inherits.
+pub fn pointerEventsOf(tape: *const Tape, node: u32) ?style.PointerEvents {
+    const index = std.sort.binarySearch(Inherited, tape.inherited.items, node, orderInherited) orelse return null;
+    return tape.inherited.items[index].pointer_events.unwrap();
+}
+
+/// Keeps the `pointer-events` of element `node`, as `declareVisibility`
+/// keeps a visibility.
+pub fn declarePointerEvents(tape: *Tape, gpa: Allocator, node: u32, pointer_events: ?style.PointerEvents) Allocator.Error!void {
+    const record = try tape.inheritedRecord(gpa, node);
+    try tape.declareVisibility(gpa, node, record.visibility);
+    (try tape.inheritedRecord(gpa, node)).pointer_events = .fromOptional(pointer_events);
 }
 
 /// The record of element `node` in `inherited`, made empty when it has

@@ -118,7 +118,7 @@ pub const Reach = enum(u8) {
 pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Sets {
     var builder: Builder = .{ .gpa = gpa, .index = index };
     defer builder.deinit();
-    for (index.entries) |entry| try builder.addEntry(entry);
+    for (index.entries[0..index.first_position_try]) |entry| try builder.addEntry(entry);
     return builder.finish();
 }
 

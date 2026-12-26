@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* anchor() gives an inset a side of an anchor and anchor-size() a length of
+   it, also inside calc(), with a length for an anchor that is missing
+   (css-anchor-position-1 §3.2, §5.1), and a pseudo-element has its element for
+   an anchor (§2.4.1). */
+.page { display: block; position: relative; width: 400px; height: 300px }
+.from { display: block; position: absolute; left: 30px; top: 40px; width: 80px; height: 60px; anchor-name: --from; background: #93c5fd }
+.to { display: block; position: absolute; left: 240px; top: 90px; width: 120px; height: 40px; anchor-name: --to, --last; background: #86efac }
+.line { display: block; position: absolute; left: anchor(--from right); right: anchor(--to left); top: anchor(--from bottom); bottom: anchor(--to bottom); background: #64748b }
+.under { display: block; position: absolute; left: anchor(--to left); top: calc(anchor(--to bottom) + 6px); width: anchor-size(--to width); height: calc(anchor-size(--from height) / 2 + 5px); background: #f97316 }
+.share { display: block; position: absolute; left: anchor(--from 25%); top: anchor(--from center); width: 10px; height: 10px; background: #1d4ed8 }
+.missing { display: block; position: absolute; left: anchor(--nothing left, 50px); top: anchor(--from bottom); width: anchor-size(--nothing width, 25px); height: 25px; margin-top: 10px; background: #dc2626 }
+.square { display: block; position: absolute; position-anchor: --last; right: anchor(right); bottom: anchor(top); width: anchor-size(height); height: anchor-size(self-block); background: #a855f7 }
+.tag { display: block; width: 100px; height: 30px; margin: 200px 0 0 60px; background: #e2e8f0 }
+.tag::before { content: ""; display: block; position: absolute; position-anchor: auto; left: anchor(right); top: anchor(top); width: 14px; height: 14px; background: #16a34a }
+.tag::after { content: ""; display: block; position: absolute; position-anchor: auto; position-area: bottom; width: 40px; height: 8px; background: #16a34a }
+</style>
+<div class="page">
+  <div class="tag"></div>
+  <div class="from"></div>
+  <div class="to"></div>
+  <div class="line"></div>
+  <div class="under"></div>
+  <div class="share"></div>
+  <div class="missing"></div>
+  <div class="square"></div>
+</div>

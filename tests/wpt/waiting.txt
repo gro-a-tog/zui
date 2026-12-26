@@ -114,16 +114,6 @@ css/CSS2/cascade/inherit-computed-001.html
 css/CSS2/text/text-indent-intrinsic-003.xht
 css/CSS2/text/text-indent-intrinsic-004.xht
 
-# Wait for `position-area` and `anchor-center` to place a box (css-anchor-position-1). (PPP)
-css/css-anchor-position/anchor-center-overflow-001.html
-css/css-anchor-position/anchor-center-overflow-002.html
-css/css-anchor-position/anchor-center-overflow-003.html
-css/css-anchor-position/anchor-center-overflow-004.html
-css/css-anchor-position/position-area-anchor-001.html
-
-# Waits for `position-try-fallbacks` (css-anchor-position-1), which zui does not read. zui reads the sheets of shadow trees, so the rule for `::slotted(.foo)::after` puts its box 999,999 pixels away, and a fallback is to bring it back. (PPP)
-css/css-anchor-position/position-try-tree-scoped-pseudo.html
-
 # Waits for the spacing after a letter to stand before the empty inline boxes that follow it (css-text-3 §9.2). No browser passes. (FFF)
 css/css-text/letter-spacing/letter-spacing-205.html
 

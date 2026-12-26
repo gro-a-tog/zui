@@ -276,13 +276,26 @@ fn holdsLength(comptime T: type) bool {
 /// `calculation` with each length in its tree times `factor`.
 fn scaleCalculation(arena: Allocator, calculation: ?*const style.Calculation, factor: f32) Allocator.Error!?*const style.Calculation {
     const found = calculation orelse return null;
-    if (found.* != .nodes) return found;
-    const nodes = try arena.dupe(values.Node, found.nodes);
-    for (nodes) |*node| {
+    const scaled = try arena.create(style.Calculation);
+    scaled.* = switch (found.*) {
+        .nodes => |nodes| .{ .nodes = try scaleNodes(arena, nodes, factor) },
+        // The anchor functions give lengths that are drawn, zoom and all.
+        .anchored => |anchored| .{ .anchored = .{
+            .nodes = try scaleNodes(arena, anchored.nodes, factor),
+            .functions = anchored.functions,
+            .without = if (anchored.without) |without| try scaleNodes(arena, without, factor) else null,
+        } },
+        else => return found,
+    };
+    return scaled;
+}
+
+/// A copy of `nodes` in `arena` with each length of theirs times `factor`.
+fn scaleNodes(arena: Allocator, nodes: []const values.Node, factor: f32) Allocator.Error![]const values.Node {
+    const scaled = try arena.dupe(values.Node, nodes);
+    for (scaled) |*node| {
         if (node.tag == .value and node.value.unit == .px) node.value.value *= factor;
     }
-    const scaled = try arena.create(style.Calculation);
-    scaled.* = .{ .nodes = nodes };
     return scaled;
 }
 

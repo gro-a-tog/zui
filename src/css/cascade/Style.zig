@@ -314,6 +314,9 @@ pub const Layers = struct {
     /// `Ui.styleVisibility` declares it, or null to inherit. It lives here,
     /// since a field more in the style itself slowed the cascade's reads.
     visibility: ?style.Visibility = null,
+    /// What css-ui-4's `pointer-events` (§6.2) gives the element, or null to
+    /// inherit.
+    pointer_events: ?style.PointerEvents = null,
     /// The shadows of css-text-decor-3 §4 that the texts inside the element
     /// cast, null to inherit and empty for `none`. A null color is
     /// `currentcolor`, which paint takes from the text. It shares the group of
@@ -351,6 +354,15 @@ pub const Layers = struct {
             if (!std.meta.eql(@field(l, field), @field(other, field))) return false;
         }
         return true;
+    }
+
+    /// Whether these fields paint as `other`'s: all of them are equal but
+    /// `pointer_events`, which paints nothing.
+    fn paintsAs(l: *const Layers, other: *const Layers) bool {
+        if (l.pointer_events == other.pointer_events) return eqlDeep(l.*, other.*);
+        var like = l.*;
+        like.pointer_events = other.pointer_events;
+        return eqlDeep(like, other.*);
     }
 };
 
@@ -401,6 +413,8 @@ pub const Table = struct {
     /// What the lines beside a float wrap around, out of line as the columns
     /// are, and with `lengths` too.
     float_shape: ?*const FloatShape = null,
+    /// What the element declares of its anchors, out of line.
+    anchoring: ?*const Anchoring = null,
 };
 
 /// The properties of css-shapes-1, as `style.FloatShape` holds them, with
@@ -496,8 +510,13 @@ pub const Scrollbars = struct {
 /// group stays behind a pointer of `Layers`.
 pub const Scrolling = scroll.Properties;
 
+/// The names an element has as an anchor, and what it takes from its own:
+/// css-anchor-position-1's properties, which only the layout of an element
+/// out of flow reads, and so behind a pointer of `Table`.
+pub const Anchoring = style.anchor.Properties;
+
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, columns, float_shape, text_spacing, text_wrap, emphasis };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, columns, float_shape, anchoring, text_spacing, text_wrap, emphasis };
 
 /// The rare group that holds the pointer to the group `name`, or null
 /// where the style holds it.
@@ -505,7 +524,7 @@ fn parentOf(comptime name: Rare) ?Rare {
     return switch (name) {
         .more_layers, .scrollbars, .scrolling => .layers,
         .text_wrap, .emphasis => .text_spacing,
-        .columns, .float_shape => .table,
+        .columns, .float_shape, .anchoring => .table,
         else => null,
     };
 }
@@ -831,6 +850,7 @@ pub const Property = enum(u16) {
     text_transform,
     font_family,
     visibility,
+    pointer_events,
     font_style,
     font_stretch,
     font_feature_settings,
@@ -913,6 +933,15 @@ pub const Property = enum(u16) {
     shape_outside,
     shape_margin,
     shape_image_threshold,
+    anchor_name,
+    anchor_scope,
+    position_anchor,
+    position_area,
+    align_anchored,
+    justify_anchored,
+    position_try_fallbacks,
+    position_try_order,
+    position_visibility,
     // The parts of a field that a longhand sets on its own, one side of the
     // padding or of a border's widths, after the fields. A part cascades on
     // its own, and goes over its field only where it ranks above the
@@ -968,7 +997,7 @@ pub const Property = enum(u16) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .border_collapse, .border_spacing, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .visibility => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .visibility, .pointer_events => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => true,
             .scrollbar_color => true,
@@ -1000,6 +1029,8 @@ pub const Property = enum(u16) {
             .text_direction => "direction",
             .text_overflow_strings => "text-overflow",
             .box_orient => "-webkit-box-orient",
+            .align_anchored => "align-self",
+            .justify_anchored => "justify-self",
             .continues => "continue",
             .radius_top_left => "border-top-left-radius",
             .radius_top_right => "border-top-right-radius",
@@ -1093,7 +1124,7 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "empty-cells", &.{.empty_cells} },
         .{ "align-content", &.{ .align_content, .grid_align_content } },
         .{ "align-items", &.{ .align_cross, .grid_align_items } },
-        .{ "align-self", &.{.align_self} },
+        .{ "align-self", &.{ .align_self, .align_anchored } },
         .{ "aspect-ratio", &.{.aspect_ratio} },
         .{ "backface-visibility", &.{.backface_visibility} },
         .{ "backdrop-filter", &.{.backdrop_filter} },
@@ -1116,7 +1147,7 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "font-weight", &.{.font_weight} },
         .{ "height", &.{.height} },
         .{ "justify-content", &.{ .align_main, .grid_justify_content } },
-        .{ "justify-self", &.{.justify_self} },
+        .{ "justify-self", &.{ .justify_self, .justify_anchored } },
         .{ "line-height", &.{.line_height} },
         .{ "max-height", &.{.max_height} },
         .{ "max-width", &.{.max_width} },
@@ -1131,7 +1162,7 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "position", &.{.position} },
         .{ "place-content", &.{ .align_content, .grid_align_content, .align_main, .grid_justify_content } },
         .{ "place-items", &.{ .align_cross, .grid_align_items, .justify_items } },
-        .{ "place-self", &.{ .align_self, .justify_self } },
+        .{ "place-self", &.{ .align_self, .justify_self, .align_anchored, .justify_anchored } },
         .{ "transform", &.{.transform} },
         .{ "transform-origin", &.{.transform_origin} },
         .{ "transform-style", &.{.transform_style} },
@@ -1418,6 +1449,7 @@ pub const Value = union(enum) {
     offset_anchor: ?style.paint.Position,
     offset_position: style.Offset.Start,
     visibility: ?style.Visibility,
+    pointer_events: ?style.PointerEvents,
     scrollbar_width: scrollbar.Width,
     scrollbar_colors: ?scrollbar.Colors,
     scrollbar_gutter: scrollbar.Gutter,
@@ -1433,6 +1465,13 @@ pub const Value = union(enum) {
     @"break": style.columns.Break,
     break_inside: style.columns.Inside,
     decoration_break: style.columns.Decoration,
+    anchor_scope: style.anchor.Scope,
+    position_anchor: style.anchor.Default,
+    position_area: ?style.anchor.Area,
+    anchored_alignment: style.anchor.Alignment,
+    position_try_fallbacks: []const style.anchor.Fallback,
+    position_try_order: style.anchor.Order,
+    position_visibility: style.anchor.Visibility,
 
     /// The CSS-wide keyword `name` is, compared as CSS compares keywords,
     /// or null for any other value.
@@ -1596,6 +1635,10 @@ pub const Value = union(enum) {
             .{ ?style.text_spacing.Ruby.Position, .ruby_position },             .{ ?style.text_spacing.Ruby.Align, .ruby_align },
             .{ style.WillChange, .will_change },                                .{ ?*const style.Shape, .basic_shape },
             .{ ?fonts.Variations, .font_variation_settings },                   .{ ?*const style.FloatShape.Outside, .shape_outside },
+            .{ style.anchor.Scope, .anchor_scope },                             .{ style.anchor.Default, .position_anchor },
+            .{ ?style.anchor.Area, .position_area },                            .{ style.anchor.Alignment, .anchored_alignment },
+            .{ []const style.anchor.Fallback, .position_try_fallbacks },        .{ style.anchor.Order, .position_try_order },
+            .{ style.anchor.Visibility, .position_visibility },                 .{ ?style.PointerEvents, .pointer_events },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1617,7 +1660,7 @@ pub const agent: Style = .{};
 pub const initial: Style = .{
     .table = &.{ .border_collapse = .separate, .border_spacing = .{}, .caption_side = .top, .empty_cells = .show, .columns = &.{ .orphans = 2, .widows = 2 } },
     .lengths = &.{},
-    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .scrollbars = &.{ .scrollbar_color = .{} } },
+    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .pointer_events = .auto, .scrollbars = &.{ .scrollbar_color = .{} } },
     .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
@@ -1939,7 +1982,7 @@ pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
     }) |name| {
         if (!eqlDeep(@field(s, name), @field(other, name))) return false;
     }
-    return s.layers == other.layers or eqlDeep(s.rare(.layers).*, other.rare(.layers).*);
+    return s.layers == other.layers or s.rare(.layers).paintsAs(other.rare(.layers));
 }
 
 /// Whether the decor `kept` paints what `next` asks for, or none, a
@@ -2023,25 +2066,25 @@ pub const Records = struct {
     /// counts for nothing here.
     lengths: ?*const style.Lengths = null,
     text_align: ?inline_layout.TextAlign = null,
-    /// The direction and the visibility its record of `Tape.Inherited`
-    /// holds, each none where it holds none, which inherits.
+    /// The direction, the visibility and the `pointer-events` its record of
+    /// `Tape.Inherited` holds, each none where it holds none, which inherits.
     handed: Handed = .{},
     /// The `unicode-bidi` of the paragraph it opens, null when it opens
     /// none.
     paragraph_bidi: ?text.bidi.UnicodeBidi = null,
 
     /// What an element's record of `Tape.Inherited` hands down beside what it
-    /// declared, its direction and its visibility, in one byte, as
+    /// declared, its direction, visibility and `pointer-events`, in one byte, as
     /// `std.elf.Elf32.Sym.Other` keeps a symbol's visibility. As two optionals
     /// they cost the benchmark's sheet scenes 0.4% in `of`, `isEmpty` and `eql`.
     pub const Handed = bitpack struct(u8) {
         direction: Optional(text.bidi.Direction) = .none,
         visibility: Optional(style.Visibility) = .none,
         skips_contents: bool = false,
-        unused: u2 = 0,
+        pointer_events: Optional(style.PointerEvents) = .none,
 
-        pub fn of(direction: ?text.bidi.Direction, visibility: ?style.Visibility) Handed {
-            return .{ .direction = .fromOptional(direction), .visibility = .fromOptional(visibility) };
+        pub fn of(direction: ?text.bidi.Direction, visibility: ?style.Visibility, pointer_events: ?style.PointerEvents) Handed {
+            return .{ .direction = .fromOptional(direction), .visibility = .fromOptional(visibility), .pointer_events = .fromOptional(pointer_events) };
         }
     };
 
@@ -2090,7 +2133,7 @@ pub const Records = struct {
             .inline_align = alignment,
             .text_align = if (paragraph) |found| found.text_align else null,
             .handed = if (inherited) |found| handed: {
-                var handed: Handed = .of(found.direction, found.visibility);
+                var handed: Handed = .of(found.direction, found.visibility, found.pointer_events.unwrap());
                 handed.skips_contents = found.skips_contents;
                 break :handed handed;
             } else .{},
@@ -2403,6 +2446,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     const inline_bidi: ?text.bidi.UnicodeBidi = if (records.inline_align) |found| found.unicode_bidi else null;
     if (records.paragraph_bidi orelse inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
     if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
+    if (records.handed.pointer_events.unwrap()) |pointer_events| try result.set(arena, .pointer_events, .{ .pointer_events = pointer_events });
 }
 
 /// The `vertical-align` that puts an element on its line where a cell's
@@ -2697,6 +2741,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .line_height => if (s.line_height) |height| .{ .length = height } else .inherit,
         .text_direction => if (s.text_direction) |direction| .{ .text_direction = direction } else .inherit,
         .visibility => if (s.rare(.layers).visibility) |visibility| .{ .visibility = visibility } else .inherit,
+        .pointer_events => if (s.rare(.layers).pointer_events) |pointer_events| .{ .pointer_events = pointer_events } else .inherit,
         .border_collapse => if (s.rare(.table).border_collapse) |model| .{ .border_collapse = model } else .inherit,
         .border_spacing => if (s.rare(.table).border_spacing) |spacing| .{ .spacing = spacing } else .inherit,
         .caption_side => if (s.rare(.table).caption_side) |side| .{ .caption_side = side } else .inherit,
@@ -2816,7 +2861,7 @@ noinline fn setGrouped(s: *Style, arena: Allocator, property: Property, value: V
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .scrollbar_color, .orphans, .widows => |tag| {
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .pointer_events, .scrollbar_color, .orphans, .widows => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (!s.hasRare(name) and field == null) return;
@@ -3031,8 +3076,19 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 /// declared, where it is the same, and else one that `rules` keep. Out of
 /// line, so that an element with neither keeps no room for it.
 noinline fn recordLengths(s: *const Style, gpa: Allocator, arena: Allocator, rules: *Rules, placement: *const Placement, declared_lengths: ?*const style.Lengths) Allocator.Error!?*const style.Lengths {
+    const result = try s.placedLengths(arena, placement) orelse return null;
+    const group = (s.table orelse return result).float_shape orelse return result;
+    const shape = group.declared(s, rules) orelse return result;
+    const own = if (declared_lengths) |found| found.float_shape else null;
+    result.float_shape = if (own != null and eqlDeep(own.?.*, shape)) own else try rules.float_shapes.intern(gpa, shape);
+    return result;
+}
+
+/// The lengths of `recordLengths` without the shape of a float, which an
+/// element out of flow has none of.
+pub fn placedLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*style.Lengths {
     const inset = placement.offsets();
-    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or std.meta.eql(s.containedSize(), style.IntrinsicSize{}))) return null;
+    if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or (std.meta.eql(s.containedSize(), style.IntrinsicSize{}) and !s.hasFallbacks()))) return null;
     const result = try arena.create(style.Lengths);
     result.* = if (s.lengths) |found| found.* else .{};
     result.inset = inset;
@@ -3040,12 +3096,14 @@ noinline fn recordLengths(s: *const Style, gpa: Allocator, arena: Allocator, rul
     if (s.table) |table| {
         if (!result.is_replaced) result.contained = s.containedSize();
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
-        if (table.float_shape) |group| if (group.declared(s, rules)) |shape| {
-            const own = if (declared_lengths) |found| found.float_shape else null;
-            result.float_shape = if (own != null and eqlDeep(own.?.*, shape)) own else try rules.float_shapes.intern(gpa, shape);
-        };
     }
     return result;
+}
+
+/// Whether the element tries more than one position, for which layout writes the
+/// lengths of each into its records.
+fn hasFallbacks(s: *const Style) bool {
+    return s.rare(.anchoring).position_try_fallbacks.len != 0;
 }
 
 /// The size of content that a box whose size is contained takes. Out of
@@ -3254,10 +3312,10 @@ pub fn nextRecords(
         result.inline_align = try Records.copyOne(arena, Tape.InlineAlign{ .node = node, .vertical_align = s.vertical_align, .unicode_bidi = inline_bidi });
     }
     const layers = s.layers orelse {
-        result.handed = .of(s.text_direction, null);
+        result.handed = .of(s.text_direction, null, null);
         return result;
     };
-    result.handed = .of(s.text_direction, layers.visibility);
+    result.handed = .of(s.text_direction, layers.visibility, layers.pointer_events);
     if (layers.scrollbars) |bars| try s.keepClipMargin(bars, &result, arena, node);
     return result;
 }
@@ -3457,6 +3515,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
         // inlined paths, which `declareVisibility` makes.
         if (next.handed.visibility != current.handed.visibility) try tape.declareVisibility(gpa, node, next.handed.visibility.unwrap());
         if (next.handed.skips_contents != current.handed.skips_contents) try tape.declareSkipped(gpa, node, next.handed.skips_contents);
+        if (next.handed.pointer_events != current.handed.pointer_events) try tape.declarePointerEvents(gpa, node, next.handed.pointer_events.unwrap());
     }
 
     if (next.inline_align) |own| {

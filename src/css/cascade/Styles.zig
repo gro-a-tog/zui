@@ -41,6 +41,7 @@ const zooming = @import("zoom.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
+const anchors = @import("anchors.zig");
 const view_transition = @import("../../view_transition.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
@@ -827,6 +828,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         styles.restoreAll(core);
         text_shadows.forgetAll(core);
         core.scene.animations.keepLists(gpa);
+        anchors.forgetAll(core);
         core.styles = null;
         defer {
             core.forgetKept();
@@ -918,6 +920,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     }
     styles.sets.deinit(gpa);
     styles.sets = next_sets;
+    anchors.forgetAll(core);
     try styles.resolver.forget(gpa);
     styles.resolver.reset(gpa);
     styles.own_keyframes.forget(gpa);
@@ -1366,7 +1369,7 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
             }
             const element: tree.Element = .{ .view = row, .node = node };
             for (styles.matched.rulesOf(element)) |entry| {
-                if (styles.rules.gates.chainOf(styles.rules.index.entries[entry].rule) & flipped == 0) continue;
+                if (styles.rules.reachOf(entry) & flipped == 0) continue;
                 styles.stats.conditioned += 1;
                 try styles.restyleElement(core, element);
                 break;
@@ -1386,12 +1389,14 @@ fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
 /// After a layout, takes the size of each query container's content box,
 /// and when a container changed, restyles alone each element behind a
 /// container gate whose open entries changed with it. Returns whether it
-/// restyled any, which the window lays out again. A sheet with no
-/// `@container` rule does nothing here.
+/// restyled any, or moved what stands against an anchor, which the window
+/// lays out again. A sheet with no `@container` rule and no anchor does
+/// nothing here.
 pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "requery" });
     defer zone.end();
-    if (!styles.rules.gates.has_container and !styles.rules.has_container_units) return false;
+    const has_moved = styles.rules.has_anchors and anchors.follow(core);
+    if (!styles.rules.gates.has_container and !styles.rules.has_container_units) return has_moved;
     const views = core.views.slice();
     for (styles.views.items, 0..) |*view, row| {
         if (view.renders == null or view.containers.items.len == 0) continue;
@@ -1407,18 +1412,21 @@ pub fn requery(styles: *Styles, core: *Core) Allocator.Error!bool {
     }
     // A layout may move what a scroll container holds, which no
     // container's size tells.
-    if (!styles.has_container_change and !styles.rules.gates.has_scroll_state) return false;
+    if (!styles.has_container_change and !styles.rules.gates.has_scroll_state) return has_moved;
     styles.has_container_change = false;
     const has_restyled = try styles.requeryElements(core);
     try styles.takeInMotions(core);
     try styles.walkCounters(core);
-    return has_restyled;
+    return has_restyled or has_moved;
 }
 
-/// Follows a scroll, which the window tells of: restyles alone, with no
-/// body, each element behind a `scroll-state()` query whose truth the
-/// scroll changed. A sheet with no such query does nothing here.
+/// Follows a scroll, which the window tells of: moves what stands against an
+/// anchor, and restyles alone, with no body, each element behind a
+/// `scroll-state()` query whose truth the scroll changed. A sheet with neither
+/// does nothing here.
 pub fn noteScroll(styles: *Styles, core: *Core) void {
+    if (!styles.rules.follows_scroll) return;
+    if (styles.rules.has_anchors) _ = anchors.follow(core);
     if (!styles.rules.gates.has_scroll_state) return;
     _ = styles.requeryElements(core) catch core.invalidate(Core.root);
     styles.takeInMotions(core) catch core.invalidate(Core.root);
@@ -1594,6 +1602,16 @@ pub fn keepOpen(styles: *const Styles, core: *const Core, element: tree.Element,
     }
     entries.shrinkRetainingCapacity(kept);
     return finder.has_asked;
+}
+
+/// Whether the gates around entry `entry` are open for `element`, whose view a
+/// change of one then restyles.
+pub fn isOpenFor(styles: *Styles, core: *const Core, element: tree.Element, entry: u32) bool {
+    const gate = styles.rules.gateOf(entry);
+    if (gate == query.Gates.none) return true;
+    styles.views.items[element.view].reach |= styles.rules.gates.gates[gate].chain;
+    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    return styles.rules.gates.isOpen(gate, styles.media_open, &finder);
 }
 
 /// Whether one of `entries` has a contextual value that may need the size
@@ -2043,6 +2061,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // The shadows the elements give the texts.
     const writes_shadows = features.contains(.text_shadows);
     if (writes_shadows) try text_shadows.begin(gpa, core, row);
+    const writes_anchors = features.contains(.anchors);
+    if (writes_anchors) try anchors.begin(gpa, core, row);
     const fills_texts = features.contains(.text_fill);
     const writes_scrollbars = features.contains(.scrollbar_colors);
     const writes_scrolling = features.contains(.scrolling);
@@ -2055,6 +2075,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // that rank, as no element inherits a declaration's importance.
     const marks_mode = features.contains(.important_wrap_mode);
     const hyphenates = features.contains(.hyphenation);
+    const restores = features.contains(.pointer_events);
     // The language of the texts, from the `lang` of their elements.
     const reads_languages = extended and tape.hasLanguage();
     const groups = core.restyles.groups.items;
@@ -2204,6 +2225,20 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             }
             if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
+            if (writes_anchors) {
+                var fields_own: Own = .init(fields, outer_align);
+                if (outer_direction) |direction| fields_own.direction = direction;
+                try anchors.note(&.{
+                    .styles = styles,
+                    .core = core,
+                    .element = element,
+                    .applicable = if (is_styled) shared.applicable.items else &.{},
+                    .declared = &shared.declared,
+                    .outer = outer,
+                    .customs = own_customs,
+                    .own = fields_own,
+                }, tape, computed);
+            }
             if (writes_scrollbars) try scrollbar.noteStyled(core, row, node, computed.rare(.scrollbars).scrollbar_color);
             if (writes_scrolling) try scroll.noteStyled(core, row, node, if (computed.hasRare(.scrolling)) computed.rare(.scrolling) else null);
             // A record the sheet's direction added for this element goes
@@ -2211,7 +2246,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             next_record += tape.inherited.items.len - directions;
         }
         if (tracks_line) noteLine(view, tape, node, parent, own_align orelse declaredAlign(tape, node) orelse outer_align);
-        const needed = styles.neededFlags(core, tape, element);
+        var needed = styles.neededFlags(core, tape, element);
+        if (restores) needed.restores = tape.pointerEventsOf(node) == .auto;
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
         // The lines of an anonymous block are those of the block container it
         // stands in, whose `text-overflow` they take.
@@ -2252,6 +2288,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         scratch.trims_margins = styles.rules.trims_margins;
     };
     if (writes_shadows) change = change.max(text_shadows.finish(tape));
+    if (writes_anchors) change = change.max(anchors.finish(tape));
     tape.spacings = core.groups.spacings;
     try view.groups.resize(gpa, nodes.len);
     @memcpy(view.groups.items, groups[0..nodes.len]);
@@ -2265,7 +2302,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
     if (counts) try styles.counters.endView(gpa, &styles.generated, tape, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
-    if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.note(&core.scene.animations, gpa, row);
+    if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.noteStyled(core, row, view.motions.items);
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
@@ -3218,13 +3255,17 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             has_new_visibility = next_records.handed.visibility != current.handed.visibility;
             var shown = current;
             shown.handed.visibility = next_records.handed.visibility;
+            // `pointer-events` changes nothing that a paint shows, and the
+            // frame finds again what the pointer is over.
+            if (next_records.handed.pointer_events != current.handed.pointer_events) core.is_stale = true;
+            shown.handed.pointer_events = next_records.handed.pointer_events;
             has_new_records = !next_records.eql(shown);
             const has_new_direction = next_records.handed.direction != current.handed.direction;
             // What is inside an element that comes or goes has a new
             // before-change style (css-transitions-2
             // §defining-before-change-style).
             if (current.isHidden() != next_records.isHidden()) {
-                if (view.motions.items.len != 0) try animation.note(&core.scene.animations, gpa, row);
+                if (view.motions.items.len != 0) try animation.noteStyled(core, row, view.motions.items);
                 try styles.restoreMotions(core, row, null);
             }
             try Style.writeRecords(tape, gpa, node, next_records, current);
@@ -3249,7 +3290,21 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
     if (has_new_shadows or has_new_visibility) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
-    if (has_new_container or has_new_records) change = .layout;
+    const has_new_anchors = styles.rules.has_anchors and has_new: {
+        var fields_own: Own = .init(fields, outer_align);
+        if (view.directions.items.len > node) fields_own.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
+        break :has_new try anchors.noteAlone(&.{
+            .styles = styles,
+            .core = core,
+            .element = element,
+            .applicable = applicable,
+            .declared = &declared_style,
+            .outer = outer,
+            .customs = own_customs,
+            .own = fields_own,
+        }, tape, &styled.computed);
+    };
+    if (has_new_container or has_new_records or has_new_anchors) change = .layout;
     if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, false)) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
@@ -3348,7 +3403,7 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
             try list.insert(gpa, at, declared);
         }
     }
-    try animation.noteElement(core, row, node, has_new_motion);
+    if (has_new_motion or list.items[at].isTakenIn()) try animation.noteElement(core, row, node, has_new_motion);
 }
 
 /// Notes in `view` that element `node` sets `interpolate-size` to `sizes`,
@@ -3375,7 +3430,8 @@ fn retarget(styles: *Styles, gpa: Allocator, core: *const Core, tape: *Tape, vie
         try styles.targets_before.ensureUnusedCapacity(gpa, 1);
         restoreTarget(styles, tape, view.targets.orderedRemove(k));
     }
-    const needed = styles.neededFlags(core, tape, element);
+    var needed = styles.neededFlags(core, tape, element);
+    if (styles.rules.features.contains(.pointer_events)) needed.restores = tape.pointerEventsOf(node) == .auto;
     if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
     const after: ?TargetLooks = if (tape.targetOf(node)) |i| .of(tape.targets.items[i]) else null;
     if (before == null or after == null) return before != null or after != null;
@@ -3690,7 +3746,7 @@ pub const Own = struct {
 
     const Flowing = struct { is_rtl: bool, is_outer_rtl: bool };
 
-    fn init(fields: style.Box.Attached, text_align: inline_layout.TextAlign) Own {
+    pub fn init(fields: style.Box.Attached, text_align: inline_layout.TextAlign) Own {
         if (fields.eql(.empty)) return .{ .text_align = text_align };
         return .{
             .attached = attached_fields.propertiesOf(fields),
@@ -4713,6 +4769,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     if (is_rare and rules.has_zoom) try zooming.apply(rules, parent, computed);
     if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
     if (is_rare and rules.has_legacy_box) try computed.settleBox(parent.arena);
+    if (is_rare and rules.has_anchors) try anchors.settle(computed, parent.arena);
 }
 
 /// Gives an element that inherits a border whose color is `currentcolor`,

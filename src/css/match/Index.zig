@@ -19,7 +19,8 @@ const Index = @This();
 
 sheet: *const Sheet,
 /// One for each complex selector of each style rule, in the order of the
-/// sheet, filed or not.
+/// sheet, filed or not, and after them one for each `@position-try` rule,
+/// from `first_position_try` on, which no element matches.
 entries: []const Entry,
 /// For each part of the sheet's `selectors`: for a `complex` part, its
 /// compounds. Other parts have `Complex.empty`.
@@ -67,6 +68,8 @@ generated: Generated = .empty,
 /// The entries that style `::first-line` and `::first-letter`, filed apart
 /// from those of elements.
 typographic: Typographic = .empty,
+/// Where the entries of the `@position-try` rules start in `entries`.
+first_position_try: u32,
 
 pub const none = std.math.maxInt(u32);
 
@@ -92,7 +95,8 @@ pub const AtomContext = struct {
 pub const Entry = struct {
     /// The style rule, as an index into the sheet's `rules`.
     rule: u32,
-    /// Its `complex` part in the sheet's `selectors`.
+    /// Its `complex` part in the sheet's `selectors`, or `none` for a
+    /// `@position-try` rule.
     selector: u32,
     /// Whether every element that reaches its bucket matches it.
     is_full: bool = false,
@@ -244,7 +248,36 @@ pub fn initScoped(gpa: Allocator, sheet: *const Sheet, scopes: []const scope.Sco
     errdefer index.deinit(gpa);
     index.generated = try .init(gpa, &index);
     index.typographic = try .init(gpa, &index);
+    try index.addPositionTries(gpa);
     return index;
+}
+
+/// Adds an entry for each `@position-try` rule, which the cascade applies to an
+/// element that names the rule (css-anchor-position-1 §6.4).
+fn addPositionTries(index: *Index, gpa: Allocator) Allocator.Error!void {
+    var count: usize = 0;
+    for (index.sheet.rules) |*rule| count += @intFromBool(isPositionTry(rule));
+    if (count == 0) return;
+    const first = index.entries.len;
+    const grown = try gpa.alloc(Entry, first + count);
+    @memcpy(grown[0..first], index.entries);
+    var at = first;
+    for (index.sheet.rules, 0..) |*rule, r| {
+        if (!isPositionTry(rule)) continue;
+        grown[at] = .{ .rule = @intCast(r), .selector = none };
+        at += 1;
+    }
+    gpa.free(index.entries);
+    index.entries = grown;
+}
+
+fn isPositionTry(rule: *const Sheet.Rule) bool {
+    return rule.kind == .at and rule.at == .position_try;
+}
+
+/// The entries of the `@position-try` rules, in the order of the sheet.
+pub fn positionTries(index: *const Index) []const Entry {
+    return index.entries[index.first_position_try..];
 }
 
 pub fn deinit(index: *Index, gpa: Allocator) void {
@@ -292,9 +325,11 @@ pub fn scopeOf(index: *const Index, rule: u32) u32 {
 }
 
 /// Whether rule `rule` of the sheet applies declarations to the elements its
-/// entries match: a style rule, or a group rule in `nested_groups`.
+/// entries match: a style rule, a group rule in `nested_groups`, or a
+/// `@position-try` rule.
 pub fn hasDeclarations(index: *const Index, rule: u32) bool {
-    return index.sheet.rules[rule].kind == .style or index.nested_groups.isSet(rule);
+    const found = &index.sheet.rules[rule];
+    return found.kind == .style or index.nested_groups.isSet(rule) or isPositionTry(found);
 }
 
 /// Whether a group rule nested in a style rule hands the declarations
@@ -962,6 +997,7 @@ const Builder = struct {
             .states = .initFill(.empty),
             .universal = .empty,
             .has_ancestor_keys = false,
+            .first_position_try = undefined,
         };
         errdefer {
             index.ids.deinit(gpa);
@@ -987,6 +1023,7 @@ const Builder = struct {
                 .universal => index.universal = range,
             }
         }
+        index.first_position_try = @intCast(b.entries.items.len);
         index.entries = try b.entries.toOwnedSlice(gpa);
         errdefer gpa.free(index.entries);
         index.compounds = try b.compounds.toOwnedSlice(gpa);
