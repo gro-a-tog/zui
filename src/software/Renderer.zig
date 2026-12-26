@@ -933,9 +933,7 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
                 while (it.next()) |pixel| renderer.blend(pixel, styled.colorAt(pixel.center) * opacity);
                 return;
             }
-            while (it.next()) |pixel| {
-                renderer.blend(pixel, quad.colorAt(pixel.center) * opacity);
-            }
+            renderer.drawQuad(&quad, opacity, it);
         },
         .gradient => {
             if (record.isRamp()) {
@@ -1367,6 +1365,34 @@ const Projected = struct {
     }
 };
 
+/// Blends `quad` times `opacity` over `area`, the ends of each row apart from
+/// the run between them that has one color.
+fn drawQuad(renderer: *Renderer, quad: *const Quad, opacity: Premultiplied, area: PixelIterator) void {
+    const columns = area.columns;
+    // Whether what a pixel shows is the color that is blended over it and
+    // nothing else, where that color is opaque.
+    const is_plain = renderer.cuts.items.len == 0 and renderer.open_groups.items.len == 0;
+    var y = area.rows.start;
+    while (y < area.rows.end) : (y += 1) {
+        const row: PixelRange = .of(y, 1);
+        const even = quad.evenRun(y, columns);
+        for ([_]PixelRange{ .{ .start = columns.start, .end = even.start }, .{ .start = even.end, .end = columns.end } }) |uneven| {
+            var it: PixelIterator = .init(uneven, row);
+            while (it.next()) |pixel| renderer.blend(pixel, quad.colorAt(pixel.center) * opacity);
+        }
+        var it: PixelIterator = .init(even, row);
+        const first = it.next() orelse continue;
+        const color = quad.colorAt(first.center) * opacity;
+        if (is_plain and color[3] == 1) {
+            const len: usize = @intCast(even.end - even.start);
+            @memset(std.mem.bytesAsSlice([4]u8, renderer.image[renderer.byteOf(first)..][0 .. len * 4]), toBytes(color));
+            continue;
+        }
+        renderer.blend(first, color);
+        while (it.next()) |pixel| renderer.blend(pixel, color);
+    }
+}
+
 /// Blends a color over one pixel of the image, source over destination.
 /// Where a rounded clip cuts, the color is first scaled by the share of the
 /// pixel its curves let through.
@@ -1447,7 +1473,7 @@ const ClipCurve = struct {
             return .{ .inner = undefined, .corners = undefined, .traced = .{ .shape = shape, .points = traces.points.items, .scale = scale, .is_outside = curve.is_outside != 0 } };
         }
         const quad: Quad = .init(curve.quad(), .init(curve.rect, .{}, scale), scale);
-        return .{ .inner = quad.inner, .corners = quad.innerCorners() };
+        return .{ .inner = quad.inner, .corners = quad.inner_corners.radii };
     }
 
     /// The share of the pixel centered on `point` that the curve lets
@@ -1476,7 +1502,7 @@ fn pixelsInside(renderer: *const Renderer, box: Box, clip: Box) PixelIterator {
     const down: PixelRange = .of(within.y, within.h);
     const columns = PixelRange.covered(box.min[0], box.max[0], across).intersect(.scissored(clip.min[0], clip.max[0], across));
     const rows = PixelRange.covered(box.min[1], box.max[1], down).intersect(.scissored(clip.min[1], clip.max[1], down));
-    return .{ .columns = columns, .rows = rows, .x = columns.start, .y = rows.start };
+    return .init(columns, rows);
 }
 
 const Vec2 = @Vector(2, f32);
@@ -1554,6 +1580,10 @@ const PixelIterator = struct {
         /// The middle of the pixel, in device pixels.
         center: Vec2,
     };
+
+    fn init(columns: PixelRange, rows: PixelRange) PixelIterator {
+        return .{ .columns = columns, .rows = rows, .x = columns.start, .y = rows.start };
+    }
 
     fn next(it: *PixelIterator) ?Pixel {
         if (it.columns.start == it.columns.end) return null;
@@ -1675,6 +1705,9 @@ const Quad = struct {
     inner: Rectangle,
     /// Top-left, top-right, bottom-right, bottom-left.
     radii: [4]f32,
+    /// The corners of `outer`, which `radii` rounds, and those of `inner`.
+    outer_corners: Corners,
+    inner_corners: Corners,
     /// Top, right, bottom, left.
     border_widths: [4]f32,
     background: Premultiplied,
@@ -1716,15 +1749,16 @@ const Quad = struct {
         }
 
         /// The share of the pixel `from_center` from the rectangle's center that it
-        /// covers, with `corners` the radii of each corner across and down. Each
-        /// corner of `nearCorners` whose curve's box holds the pixel cuts it, the
-        /// deepest cut counting, so a corner rounder than half a side keeps its curve.
-        fn coverageNear(rectangle: Rectangle, from_center: Vec2, corners: [4]Vec2) f32 {
+        /// covers. Each corner of `nearCorners` whose curve's box holds the pixel
+        /// cuts it, the deepest cut counting, so a corner rounder than half a side
+        /// keeps its curve.
+        fn coverageNear(rectangle: Rectangle, from_center: Vec2, corners: *const Corners) f32 {
+            if (rectangle.isWithin(from_center, corners)) return rectangle.limit;
             const edges = @abs(from_center) - rectangle.half_size;
             var distance = @reduce(.Max, edges);
             var is_curved = false;
             for (nearCorners(from_center)) |corner| {
-                const radii = corners[corner];
+                const radii = corners.radii[corner];
                 const from_arc_center = cornerSign(corner) * from_center - rectangle.half_size + radii;
                 if (!(@reduce(.Min, radii) > 0 and @reduce(.Min, from_arc_center) > 0)) continue;
                 distance = @max(distance, ellipseDistance(from_arc_center, radii));
@@ -1733,6 +1767,23 @@ const Quad = struct {
             if (is_curved) return std.math.clamp(0.5 - distance, 0, rectangle.limit);
             const along = std.math.clamp(@as(Vec2, @splat(0.5)) - edges, zero2, spanOf(rectangle.half_size));
             return along[0] * along[1];
+        }
+
+        /// Whether the pixel is so far from every side, and from the box of
+        /// every curve along one axis, that the rectangle covers as much of it as
+        /// of any.
+        fn isWithin(rectangle: Rectangle, from_center: Vec2, corners: *const Corners) bool {
+            const edges = @abs(from_center) - rectangle.half_size;
+            return @reduce(.Max, edges) <= -1 and @reduce(.Min, edges + corners.longest) <= -1;
+        }
+
+        /// The least and the greatest `x` of a pixel's center that `isWithin`
+        /// holds for with its center at `y`, but for the rounding.
+        fn within(rectangle: Rectangle, y: f32, corners: *const Corners) [2]f32 {
+            const past = @abs(y - rectangle.center[1]) - rectangle.half_size[1];
+            if (past > -1) return .{ std.math.inf(f32), -std.math.inf(f32) };
+            const inset = if (past + corners.longest[1] <= -1) 1 else 1 + corners.longest[0];
+            return .{ rectangle.center[0] - rectangle.half_size[0] + inset, rectangle.center[0] + rectangle.half_size[0] - inset };
         }
 
         /// The signed distance from the pixel's center to the edge of the
@@ -1745,6 +1796,23 @@ const Quad = struct {
                 return @max(ellipseDistance(from_arc_center, corner_radii), @reduce(.Max, from_corner));
             }
             return @reduce(.Max, from_corner);
+        }
+    };
+
+    /// The radii of a rectangle's corners across and down: top-left,
+    /// top-right, bottom-right, bottom-left.
+    const Corners = struct {
+        radii: [4]Vec2,
+        /// The longest of `radii` across, and the longest down.
+        longest: Vec2,
+
+        fn init(radii: [4]Vec2) Corners {
+            return .{ .radii = radii, .longest = @max(radii[0], radii[1], radii[2], radii[3]) };
+        }
+
+        /// Corners as wide as they are tall.
+        fn even(radii: [4]f32) Corners {
+            return .init(.{ @splat(radii[0]), @splat(radii[1]), @splat(radii[2]), @splat(radii[3]) });
         }
     };
 
@@ -1767,6 +1835,8 @@ const Quad = struct {
             .outer = .init(center, half_size),
             .inner = .init(inner_center, inner_half_size),
             .radii = radii,
+            .outer_corners = .even(radii),
+            .inner_corners = innerCorners(radii, border_widths, inner_half_size),
             .border_widths = border_widths,
             .background = background,
             .edge = premultiply(record.border_color),
@@ -1792,25 +1862,40 @@ const Quad = struct {
     /// The share of the pixel centered on `point` that the quad covers, and
     /// the share that what its border surrounds covers.
     fn coverageAt(quad: Quad, point: Vec2) [2]f32 {
-        var outer_radii: [4]Vec2 = undefined;
-        for (&outer_radii, quad.radii) |*corner, radius| corner.* = @splat(radius);
-        const outer = quad.outer.coverageNear(point - quad.outer.center, outer_radii);
-
-        const inner = @min(outer, quad.inner.coverageNear(point - quad.inner.center, quad.innerCorners()));
-
+        const outer = quad.outer.coverageNear(point - quad.outer.center, &quad.outer_corners);
+        const inner = @min(outer, quad.inner.coverageNear(point - quad.inner.center, &quad.inner_corners));
         return .{ outer, inner };
     }
 
-    /// The radii across and down of each corner of what the border
-    /// surrounds: the outer radius less the two widths that meet there,
-    /// which scale together where they overlap along a side of it, as
-    /// WebKit's `RoundedRect::adjustRadii` scales them.
-    fn innerCorners(quad: Quad) [4]Vec2 {
-        const top, const right, const bottom, const left = quad.border_widths;
+    /// The pixels of row `y` among `columns` that `colorAt` gives one color,
+    /// since they are within both rectangles.
+    fn evenRun(quad: *const Quad, y: i32, columns: PixelRange) PixelRange {
+        const down = @as(f32, @floatFromInt(y)) + 0.5;
+        const outer = quad.outer.within(down, &quad.outer_corners);
+        const inner = quad.inner.within(down, &quad.inner_corners);
+        var run: PixelRange = .covered(@max(outer[0], inner[0]), @min(outer[1], inner[1]), columns);
+        // The pixels that both hold are a run, so its ends tell of all of it.
+        while (run.start < run.end and !quad.isEven(run.start, down)) run.start += 1;
+        while (run.start < run.end and !quad.isEven(run.end - 1, down)) run.end -= 1;
+        return run;
+    }
+
+    fn isEven(quad: *const Quad, x: i32, down: f32) bool {
+        const point: Vec2 = .{ @as(f32, @floatFromInt(x)) + 0.5, down };
+        return quad.outer.isWithin(point - quad.outer.center, &quad.outer_corners) and
+            quad.inner.isWithin(point - quad.inner.center, &quad.inner_corners);
+    }
+
+    /// The corners of what the border surrounds, `half_size` in half: the
+    /// outer radius less the two widths that meet there, which scale together
+    /// where they overlap along a side of it, as WebKit's
+    /// `RoundedRect::adjustRadii` scales them.
+    fn innerCorners(radii: [4]f32, border_widths: [4]f32, half_size: Vec2) Corners {
+        const top, const right, const bottom, const left = border_widths;
         const meeting = [4]Vec2{ .{ left, top }, .{ right, top }, .{ right, bottom }, .{ left, bottom } };
         var inner_radii: [4]Vec2 = undefined;
-        for (&inner_radii, quad.radii, meeting) |*corner, radius, widths| corner.* = @max(@as(Vec2, @splat(radius)) - widths, zero2);
-        return fitEllipses(inner_radii, quad.inner.half_size * @as(Vec2, @splat(2)));
+        for (&inner_radii, radii, meeting) |*corner, radius, widths| corner.* = @max(@as(Vec2, @splat(radius)) - widths, zero2);
+        return .init(fitEllipses(inner_radii, half_size * @as(Vec2, @splat(2))));
     }
 
     /// The radius of the corner in the quarter that `from_center` points
@@ -2120,6 +2205,8 @@ const RampShape = struct {
     /// The radius of each corner of the rectangle, top-left, top-right,
     /// bottom-right, bottom-left, or of the box that cuts it.
     radii: [4]f32,
+    /// `radii`, as `Quad.Rectangle.coverageNear` takes them.
+    corners: Quad.Corners,
     cut: ?Cut,
 
     const Cut = struct {
@@ -2147,7 +2234,8 @@ const RampShape = struct {
         const cut = record.rampOf().cut orelse {
             var radii: [4]f32 = undefined;
             for (&radii, record.a) |*radius, a| radius.* = @as(f32, @floatFromInt(a)) / Record.fixed_steps * scale;
-            return .{ .center = center, .half_size = half_size, .radii = fitRadii(radii, 2 * half_size[0], 2 * half_size[1]), .cut = null };
+            radii = fitRadii(radii, 2 * half_size[0], 2 * half_size[1]);
+            return .{ .center = center, .half_size = half_size, .radii = radii, .corners = .even(radii), .cut = null };
         };
         const corner = @backingInt(cut.corner);
         const outward: Vec2 = .{ if (corner == 1 or corner == 2) 1 else -1, if (corner >= 2) 1 else -1 };
@@ -2157,7 +2245,7 @@ const RampShape = struct {
         const half = @as(Vec2, @splat(2)) * @max(extent, @as(Vec2, @splat(radius))) + @as(Vec2, @splat(1));
         var radii: [4]f32 = @splat(0);
         radii[corner] = radius;
-        return .{ .center = center, .half_size = half_size, .radii = radii, .cut = .{
+        return .{ .center = center, .half_size = half_size, .radii = radii, .corners = .even(radii), .cut = .{
             .seams = cut.seams,
             .center = near - outward * half,
             .half_size = half,
@@ -2172,9 +2260,7 @@ const RampShape = struct {
         const past = @abs(from) - shape.half_size;
         const cut = shape.cut orelse {
             const own: Quad.Rectangle = .init(shape.center, shape.half_size);
-            var corners: [4]Vec2 = undefined;
-            for (&corners, shape.radii) |*corner, radius| corner.* = @splat(radius);
-            return own.coverageNear(from, corners);
+            return own.coverageNear(from, &shape.corners);
         };
         var along = std.math.clamp(@as(Vec2, @splat(0.5)) - past, zero2, spanOf(shape.half_size));
         inline for (0..2) |axis| {
@@ -2992,6 +3078,86 @@ fn expectGray(renderer: *const Renderer, x: usize, y: usize, level: u8) !void {
     const pixel = pixelAt(renderer, x, y);
     try testing.expect(pixel.r == pixel.g and pixel.g == pixel.b);
     try testing.expect(@abs(@as(i16, pixel.r) - level) <= 1);
+}
+
+/// The coverage of `Quad.Rectangle.coverageNear`, by its rules alone: no
+/// pixel is answered before each corner near it was looked at.
+fn coverageByCorners(rectangle: Quad.Rectangle, from_center: Vec2, corners: [4]Vec2) f32 {
+    const edges = @abs(from_center) - rectangle.half_size;
+    var distance = @reduce(.Max, edges);
+    var is_curved = false;
+    for (nearCorners(from_center)) |corner| {
+        const radii = corners[corner];
+        const from_arc_center = cornerSign(corner) * from_center - rectangle.half_size + radii;
+        if (!(@reduce(.Min, radii) > 0 and @reduce(.Min, from_arc_center) > 0)) continue;
+        distance = @max(distance, ellipseDistance(from_arc_center, radii));
+        is_curved = true;
+    }
+    if (is_curved) return std.math.clamp(0.5 - distance, 0, rectangle.limit);
+    const along = std.math.clamp(@as(Vec2, @splat(0.5)) - edges, zero2, spanOf(rectangle.half_size));
+    return along[0] * along[1];
+}
+
+/// The color a quad gives the pixel centered on `point`, with its corners
+/// worked out for that pixel from its radii and the widths of its border.
+fn colorByCorners(quad: Quad, point: Vec2) Premultiplied {
+    var outer_radii: [4]Vec2 = undefined;
+    for (&outer_radii, quad.radii) |*corner, radius| corner.* = @splat(radius);
+    const top, const right, const bottom, const left = quad.border_widths;
+    var inner_radii: [4]Vec2 = undefined;
+    for (&inner_radii, quad.radii, [4]Vec2{ .{ left, top }, .{ right, top }, .{ right, bottom }, .{ left, bottom } }) |*corner, radius, widths| {
+        corner.* = @max(@as(Vec2, @splat(radius)) - widths, zero2);
+    }
+    inner_radii = fitEllipses(inner_radii, quad.inner.half_size * @as(Vec2, @splat(2)));
+    const outer = coverageByCorners(quad.outer, point - quad.outer.center, outer_radii);
+    const inner = @min(outer, coverageByCorners(quad.inner, point - quad.inner.center, inner_radii));
+    return quad.background * splat4(inner) + quad.band * splat4(outer - inner);
+}
+
+test "a quad of any size, place, radii and border draws each pixel as working its corners out for that pixel does" {
+    const gpa = testing.allocator;
+    const side = 40;
+    var prng: std.Random.DefaultPrng = .init(5);
+    const random = prng.random();
+    var inside: u32 = 0;
+    for (0..160) |round| {
+        const scale: f32 = ([_]f32{ 1, 1.25, 2 })[round % 3];
+        // A quarter of the quads have no radius and a quarter no border, and
+        // some of the radii and the widths are longer than the quad is.
+        const roundness: f32 = if (random.uintLessThan(u8, 4) == 0) 0 else random.float(f32) * 24;
+        const width: f32 = if (random.uintLessThan(u8, 4) == 0) 0 else random.float(f32) * 9;
+        const record: Record = .quad(.{
+            .rect = .{
+                .x = random.float(f32) * 8,
+                .y = random.float(f32) * 8,
+                .w = random.float(f32) * side / scale,
+                .h = random.float(f32) * side / scale,
+            },
+            // Half of the quads are opaque.
+            .background = .rgba(random.int(u32) | @as(u32, if (round % 2 == 0) 0xff else 0)),
+            .border_color = .rgba(random.int(u32)),
+            .border_widths = .{ .top = random.float(f32) * width, .right = width, .bottom = random.float(f32) * width, .left = random.float(f32) * width },
+            .corner_radii = .{ .top_left = roundness, .top_right = random.float(f32) * roundness, .bottom_right = random.float(f32) * roundness, .bottom_left = 0 },
+        });
+        errdefer std.debug.print("quad {d} at scale {d}: {any}\n", .{ round, scale, record });
+        var scene: Scene = .empty;
+        defer scene.deinit(gpa);
+        scene.scale = scale;
+        scene.background = .rgb(0x336699);
+        try place(&scene, everywhere, &.{record});
+        var renderer = try drawScene(.{ side, side }, &scene);
+        defer renderer.deinit();
+
+        const quad: Quad = .init(record, .init(record.rect, .{}, scale), scale);
+        const ground = unit(toBytes(premultiply(scene.background)));
+        for (0..side) |y| for (0..side) |x| {
+            const point: Vec2 = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+            const expected = toBytes(over(colorByCorners(quad, point), ground));
+            try testing.expectEqual(expected, renderer.pixels()[(y * side + x) * 4 ..][0..4].*);
+            inside += @intFromBool(@reduce(.And, @abs(point - quad.inner.center) < quad.inner.half_size));
+        };
+    }
+    try testing.expect(inside > 10_000);
 }
 
 test "a shadow fades across a straight edge as a Gaussian does" {

@@ -12,6 +12,7 @@ const slider = @import("../../slider.zig");
 const software = @import("../../software/root.zig");
 const Harness = @import("../../testing.zig").Harness;
 const TestBackend = @import("../../testing.zig").Backend;
+const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const video = @import("../../video.zig");
 const Wake = @import("../../input/Wake.zig");
@@ -868,7 +869,7 @@ fn notify(_: *Wake, _: Io) void {
 }
 
 /// What the platform does when it takes a frame at `now`.
-fn frameAt(window: *DrawnWindow, now: Io.Timestamp) !void {
+fn frameAt(window: anytype, now: Io.Timestamp) !void {
     try window.runTimers(now);
     try window.runFrameTimers();
     if (window.needsFrame()) try window.frame();
@@ -915,9 +916,12 @@ test "a video that loops runs the body around the controls once each time it sta
     player.setLooping(true);
     var log: Log = .{};
     var queue: Wake = .init(notify);
-    var window: DrawnWindow = try .init(gpa, io, Stage, .{ .player = player, .log = &log }, .{ .size = window_size, .background = .rgb(0xffffff), .wake = &queue });
+    var window: TestWindow = try .init(gpa, io, Stage, .{ .player = player, .log = &log }, .{ .size = window_size, .wake = &queue });
     defer window.deinit();
     try frameAt(&window, at(0));
+    // A renderer that draws the picture asks for it, and then the video
+    // reaches its end.
+    player.begin(.{ .format = .rgba });
     player.play();
     window.invalidate();
     var tokens: [Wake.capacity]Wake.Token = undefined;

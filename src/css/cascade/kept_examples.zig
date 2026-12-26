@@ -117,6 +117,10 @@ test "a radius that moves leaves none behind, comes back as it was, and those th
     try testing.expect(rules.corner_radii.slots.items.len <= 300);
 }
 
+/// How many values a test goes through that leaves one behind at each: enough
+/// for the two sweeps that 256 of them each bring.
+const steps = 600;
+
 test "an element whose own radius an animation covers has it back, though radii came and went meanwhile" {
     const sheet = Page.sheet ++
         \\@keyframes round { from { border-radius: 2px } to { border-radius: 8px } }
@@ -141,12 +145,14 @@ test "a grid whose gap or track moves leaves no template behind" {
         defer window.deinit();
         const rules = &window.core.styles.?.rules;
         const before: f32 = if (with == .gaps) 10 else 0;
-        for (0..1000) |second| {
+        var sweeps: examples.Sweeps = .{};
+        for (0..steps) |second| {
             try Page.frameAt(&window, @floatFromInt(second));
             try testing.expectApproxEqAbs(before + @as(f32, @floatFromInt(4 + second)), Page.startOf(&window, "mover"), 0.001);
             try testing.expectEqual(before + 6, Page.startOf(&window, "still"));
+            try sweeps.see(rules.templates.held.items.len);
         }
-        try testing.expect(rules.templates.held.items.len <= 300);
+        try testing.expect(sweeps.count >= 2);
     }
 }
 
@@ -154,12 +160,14 @@ test "a float whose shape moves leaves none behind, and those that stay keep the
     var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .with = .floats }, .{ .sheet = Page.sheet });
     defer window.deinit();
     const rules = &window.core.styles.?.rules;
-    for (0..1000) |second| {
+    var sweeps: examples.Sweeps = .{};
+    for (0..steps) |second| {
         try Page.frameAt(&window, @floatFromInt(second));
         try testing.expectApproxEqAbs(@as(f32, @floatFromInt(4 + second)), Page.marginOf(&window, Page.mover).?, 0.001);
         try testing.expectEqual(6, Page.marginOf(&window, Page.still).?);
+        try sweeps.see(rules.float_shapes.held.items.len);
     }
-    try testing.expect(rules.float_shapes.held.items.len <= 300);
+    try testing.expect(sweeps.count >= 2);
 }
 
 test "a radius and a gap that follow the width of the window leave none behind" {
@@ -168,7 +176,8 @@ test "a radius and a gap that follow the width of the window leave none behind" 
         var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .with = with }, .{ .sheet = Page.sheet });
         defer window.deinit();
         const rules = &window.core.styles.?.rules;
-        for (0..1000) |step| {
+        var sweeps: examples.Sweeps = .{};
+        for (0..steps) |step| {
             const width: f32 = @floatFromInt(400 + step);
             try window.resize(.{ .w = width, .h = 300 }, 1);
             try window.frame();
@@ -178,8 +187,9 @@ test "a radius and a gap that follow the width of the window leave none behind" 
             } else {
                 try testing.expectApproxEqAbs(6 + width / 100, Page.cornerOf(&window, 0, Page.still).?.x.px, 0.01);
             }
+            try sweeps.see(if (with == .widths) rules.templates.held.items.len else rules.corner_radii.count);
         }
+        try testing.expect(sweeps.count >= 2);
         try testing.expect(rules.corner_radii.slots.items.len <= 300);
-        try testing.expect(rules.templates.held.items.len <= 300);
     }
 }
