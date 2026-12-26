@@ -258,8 +258,8 @@ test "a frame that finds every group from the frame before allocates nothing" {
     defer groups.deinit(failing.allocator());
     var parent: Group = .defaults;
     for (0..100) |i| parent = try groups.step(failing.allocator(), parent, .{ .color = .rgb(@intCast(i)) });
-    const allocations = failing.allocations;
+    const allocated_bytes = failing.allocated_bytes;
     parent = .defaults;
     for (0..100) |i| parent = try groups.step(failing.allocator(), parent, .{ .color = .rgb(@intCast(i)) });
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }

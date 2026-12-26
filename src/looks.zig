@@ -1064,13 +1064,13 @@ test "a warm frame after a look colors texts and icons allocates nothing" {
     try driver.settle();
 
     try driver.hover(.{ .id = .named("button") });
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     try driver.leave();
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
 
 /// A button that the props may disable, with a label that takes the

@@ -969,8 +969,9 @@ pub const Anchor = struct {
 pub const Dismiss = enum(u1) {
     /// Nothing else.
     none,
-    /// A press of any pointer button outside it, which then reaches
-    /// nothing under it, as a popover's light dismiss does in HTML.
+    /// A press of any pointer button that hits neither it nor anything
+    /// inside it, as HTML's light dismiss asks of a popover. The press then
+    /// reaches nothing under it.
     outside_press,
 };
 
@@ -1267,8 +1268,16 @@ pub const Animatable = enum(u6) {
     outline_width,
     outline_offset,
     outline_style,
+    /// `PointerEvents`, which has no value between two others: it flips half
+    /// way through keyframes, and through a transition that allows discrete
+    /// motion, and paints nothing.
+    pointer_events,
 
     pub const Set = std.EnumSet(Animatable);
+
+    /// The properties that a transition moves with no leave to move
+    /// discretely.
+    pub const interpolated: Set = Set.initOne(.pointer_events).complement();
 
     /// Whether layout reads it, so that a frame that moves it lays the
     /// element's view out again. Paint alone reads every other.
@@ -1313,9 +1322,9 @@ pub const Animatable = enum(u6) {
 /// it came from, it takes the time it has run so far, and to anywhere else
 /// it starts again from where the element shows, a `transform` too.
 pub const Transition = struct {
-    /// The properties it moves, as CSS's `transition-property`: every one,
-    /// as `all` names them, unless it says.
-    properties: Animatable.Set = .full,
+    /// The properties it moves, as CSS's `transition-property`: every one
+    /// that interpolates, as `all` names them, unless it says.
+    properties: Animatable.Set = Animatable.interpolated,
     /// For how long and along which easing, or as a spring: CSS's
     /// `transition-duration` and `transition-timing-function`.
     timing: motion.Timing,
@@ -1671,6 +1680,7 @@ pub const Keyframe = struct {
     outline_width: ?f32 = null,
     outline_offset: ?f32 = null,
     outline_style: ?paint.BorderStyle = null,
+    pointer_events: ?PointerEvents = null,
     /// What its sizes and sides hold past their fields, or null for nothing.
     lengths: ?*const Keyframe.Lengths = null,
 

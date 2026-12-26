@@ -252,5 +252,5 @@ test "todo list: add, complete, filter and delete" {
     // root alone, and allocated nothing.
     const frame = w.lastFrame();
     try testing.expectEqual(1, frame.stats.views_rendered);
-    try testing.expectEqual(0, frame.allocations);
+    try testing.expectEqual(0, frame.allocated_bytes);
 }

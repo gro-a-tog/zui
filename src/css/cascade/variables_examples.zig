@@ -287,7 +287,7 @@ test "a warm frame allocates nothing while var() and em resolve" {
         for (window.core.views.items(.dirty)[1..]) |*marks| marks.render = true;
         try window.frame();
         if (round < 2) continue;
-        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
         try testing.expectEqual(before.deallocations, failing.deallocations);
     }
     try testing.expectEqual(Edges.symmetric(20, 2), first(&window, 1).padding);

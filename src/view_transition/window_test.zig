@@ -395,10 +395,10 @@ test "a frame of a transition allocates nothing once it is warm, and a window th
     try shown.click();
     try shown.advance(16);
     try shown.advance(16);
-    const allocations = counter.allocations;
+    const allocated_bytes = counter.allocated_bytes;
     const runs = state.runs;
     for (0..8) |_| try shown.advance(16);
     try testing.expect(shown.isPlaying());
-    try testing.expectEqual(allocations, counter.allocations);
+    try testing.expectEqual(allocated_bytes, counter.allocated_bytes);
     try testing.expectEqual(runs, state.runs);
 }

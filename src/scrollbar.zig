@@ -636,7 +636,7 @@ fn expectNoWork(driver: *const Harness.Driver) !void {
     try testing.expectEqual(0, frame.stats.views_rendered);
     try testing.expectEqual(0, frame.stats.layouts);
     try testing.expectEqual(0, frame.stats.segments_painted);
-    try testing.expectEqual(0, frame.allocations);
+    try testing.expectEqual(0, frame.allocated_bytes);
 }
 
 test "a scroll shows a bar over its container, which fades out a second later, and runs no body and allocates nothing" {

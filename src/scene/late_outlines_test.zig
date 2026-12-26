@@ -148,7 +148,7 @@ test "a warm frame of an element with an outline allocates nothing" {
         window.invalidate();
         try window.frame();
         if (turn < 2) continue;
-        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
         try testing.expectEqual(before.resize_index, failing.resize_index);
     }
     try testing.expectEqual(red, pixel(&window, -2, 10));

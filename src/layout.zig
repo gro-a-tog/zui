@@ -12010,7 +12010,7 @@ test "a grid laid out again on the same tape allocates nothing" {
     _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
     const before = failing;
     _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
-    try std.testing.expectEqual(before.allocations, failing.allocations);
+    try std.testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     try std.testing.expectEqual(before.deallocations, failing.deallocations);
     // The lists a grid kept go with the tape, which frees them with the
     // allocator that grew them, the failing one.

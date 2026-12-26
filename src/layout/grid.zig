@@ -4646,7 +4646,7 @@ test "a grid laid out again allocates nothing" {
     // Other content in the same grid needs no more room either.
     for (&counts) |*count| count.* += 3;
     _ = try layout.layOut(gpa, &template, &items, .{ .definite(400), .max_content }, Words{ .counts = &counts });
-    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     try testing.expectEqual(before.deallocations, failing.deallocations);
 }
 

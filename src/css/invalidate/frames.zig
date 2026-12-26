@@ -248,7 +248,7 @@ test "moving the pointer over a sheet's hover rules allocates nothing once warm"
             try moveTo(&window, 150, 30);
             try moveTo(&window, 400, 400);
             if (round < 2) continue;
-            try testing.expectEqual(before.allocations, failing.allocations);
+            try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
             try testing.expectEqual(before.deallocations, failing.deallocations);
         }
         try testing.expectEqual(3, runs);

@@ -1029,6 +1029,7 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .outline_width => .outline_width,
         .outline_offset => .outline_offset,
         .outline_style => .outline_style,
+        .pointer_events => .pointer_events,
         else => null,
     };
 }
@@ -1092,6 +1093,13 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             .allows_discrete = behaviors[i % behaviors.len].allows_discrete,
             .next = if (i + 1 < list.len) &list[i + 1] else null,
         };
+        // `pointer-events` never interpolates, so an item moves it only where
+        // it allows discrete motion, and one that does not takes it from the
+        // items before.
+        for (list, 0..) |item, i| {
+            if (item.allows_discrete or !item.properties.contains(.pointer_events)) continue;
+            for (list[0 .. i + 1]) |*named| named.properties.remove(.pointer_events);
+        }
         const moves_color = key.inked.count() != 0 and for (list) |item| {
             if (item.properties.contains(.color)) break true;
         } else false;
@@ -1430,6 +1438,7 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "outline-width", &.{.outline_width} },
         .{ "outline-offset", &.{.outline_offset} },
         .{ "outline-style", &.{.outline_style} },
+        .{ "pointer-events", &.{.pointer_events} },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
@@ -2081,6 +2090,7 @@ const Builder = struct {
                     frame.outline_offset = offset orelse -(frame.outline_width orelse (style.Outline{}).width);
                 },
                 .outline_style => frame.outline_style = longhands.outline_style orelse frame.outline_style,
+                .pointer_events => frame.pointer_events = longhands.pointer_events orelse frame.pointer_events,
             };
         }
     }

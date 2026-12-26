@@ -827,12 +827,12 @@ test "a playing player's frames allocate nothing, the turns of the seconds among
     // A text the window never drew is shaped once and kept, as any text
     // is, so the first five seconds warm the five times they show.
     for (0..2) |round| {
-        const before = harness.counter.allocations;
+        const before = harness.counter.allocated_bytes;
         const runs = log.stage;
         for (0..125) |_| try harness.advance(.fromMilliseconds(40));
         try driver.expectText("0:05");
         try testing.expectEqual(runs, log.stage);
-        if (round == 1) try testing.expectEqual(before, harness.counter.allocations);
+        if (round == 1) try testing.expectEqual(before, harness.counter.allocated_bytes);
         player.seek(.zero);
         driver.window.invalidate();
         try driver.settle();

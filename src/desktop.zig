@@ -1064,10 +1064,10 @@ test "a request keeps its strings once the body's are gone, and a cleared exchan
 
     exchange.clear(gpa);
     try testing.expectEqual(0, exchange.asked.items.len);
-    const before = failing.allocations;
+    const before = failing.allocated_bytes;
     try exchange.ask(gpa, asked);
     exchange.clear(gpa);
-    try testing.expectEqual(before, failing.allocations);
+    try testing.expectEqual(before, failing.allocated_bytes);
 }
 
 /// A picture of `width` by `height` whose pixels `paint` gives by place.

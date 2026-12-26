@@ -481,7 +481,7 @@ test "a timer's warm turn allocates nothing" {
     for (0..5) |_| {
         try harness.advance(ms(100));
         try testing.expectEqual(1, driver.lastFrame().frames);
-        try testing.expectEqual(0, driver.lastFrame().allocations);
+        try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     }
     try testing.expectEqual(6, log.count(0, tick));
 }

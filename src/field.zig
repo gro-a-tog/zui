@@ -2852,7 +2852,7 @@ test "the focus shows and hides the caret and the selection, and runs no body" {
     try testing.expect(try window.isFocused(.{ .id = .named("ok") }));
     try testing.expectEqual(null, try quadOf(window, look.caret));
     try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
-    try testing.expectEqual(0, window.lastFrame().allocations);
+    try testing.expectEqual(0, window.lastFrame().allocated_bytes);
     try window.key("shift+tab");
     try testing.expectEqual(text_x + (7 * 7), (try quadOf(window, look.caret)).?.x);
     try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
@@ -2893,7 +2893,7 @@ test "the caret blinks on the window's clock, runs no body, and stays shown once
         try testing.expectEqual(null, try quadOf(window, look.caret));
         try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, window.lastFrame().stats);
         try testing.expectEqual(1, window.lastFrame().frames);
-        try testing.expectEqual(0, window.lastFrame().allocations);
+        try testing.expectEqual(0, window.lastFrame().allocated_bytes);
         try harness.advance(.fromMilliseconds(half));
         try testing.expectEqual(text_x + (3 * 7), (try quadOf(window, look.caret)).?.x);
         try testing.expectEqual(Core.FrameStats{ .records_patched = 1 }, window.lastFrame().stats);
@@ -3037,7 +3037,7 @@ test "a warm frame with a focused field allocates nothing" {
         window.window.invalidate();
         try window.settle();
         try testing.expectEqual(1, window.lastFrame().frames);
-        try testing.expectEqual(0, window.lastFrame().allocations);
+        try testing.expectEqual(0, window.lastFrame().allocated_bytes);
     }
 }
 
@@ -3181,7 +3181,7 @@ test "a warm frame with a focused secret field allocates nothing" {
         window.window.invalidate();
         try window.settle();
         try testing.expectEqual(1, window.lastFrame().frames);
-        try testing.expectEqual(0, window.lastFrame().allocations);
+        try testing.expectEqual(0, window.lastFrame().allocated_bytes);
     }
 }
 
@@ -4033,7 +4033,7 @@ test "a warm frame of a window with an area allocates nothing" {
     inline for (.{ "ctrl+home", "down", "shift+down", "up", "end", "ctrl+end", "ctrl+home", "down", "shift+down", "up", "end", "ctrl+end" }, 0..) |spec, index| {
         try window.key(spec);
         try testing.expect(window.lastFrame().stats.views_rendered != 0);
-        if (index >= 6) try testing.expectEqual(0, window.lastFrame().allocations);
+        if (index >= 6) try testing.expectEqual(0, window.lastFrame().allocated_bytes);
     }
 }
 
