@@ -11,6 +11,7 @@ const Index = @import("match/Index.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
 const css_values = @import("values.zig");
+const grapheme = @import("../edit/grapheme.zig");
 const Accepts = css_values.Accepts;
 const Token = tokenizer.Token;
 
@@ -76,12 +77,17 @@ pub const Style = enum(u16) {
     trad_chinese_formal,
     cjk_ideographic,
     ethiopic_numeric,
+    // Styles of the Ready-made Counter Styles note that browsers define.
+    hangul,
+    hangul_consonant,
+    ethiopic_halehame_ti_er,
+    ethiopic_halehame_ti_et,
     /// No style: `list-style-type: none` and `counter(name, none)`.
     none = std.math.maxInt(u16),
     _,
 
     /// How many styles are predefined.
-    pub const predefined_len = @backingInt(Style.ethiopic_numeric) + 1;
+    pub const predefined_len = @backingInt(Style.ethiopic_halehame_ti_et) + 1;
 
     /// Whether this is one of the bullets that WebKit paints as a shape of
     /// its own rather than as text, and that no sheet may define again
@@ -103,9 +109,10 @@ pub const System = enum(u8) {
     symbolic,
     additive,
     fixed,
-    /// The Chinese styles of §7.1.3: `symbols` holds the ten digits and
-    /// then the markers of ten, a hundred and a thousand.
-    chinese,
+    /// The longhand East Asian styles of §7.1: `symbols` holds the ten
+    /// digits, the markers of ten, a hundred and a thousand, and those of ten
+    /// thousand and a hundred million.
+    longhand,
     /// `ethiopic-numeric` of §7.1.4.
     ethiopic,
 
@@ -121,7 +128,7 @@ pub const System = enum(u8) {
     /// The range `auto` means (§3.5).
     fn autoLow(system: System) i64 {
         return switch (system) {
-            .cyclic, .numeric, .fixed, .chinese => std.math.minInt(i64),
+            .cyclic, .numeric, .fixed, .longhand => std.math.minInt(i64),
             .alphabetic, .symbolic, .ethiopic => 1,
             .additive => 0,
         };
@@ -170,13 +177,25 @@ pub const Definition = struct {
     pad: Pad = .{},
     fallback: Style = .decimal,
     speak_as: SpeakAs = .auto,
-    /// For the Chinese styles, whether ten to nineteen leave out the digit
-    /// one before the marker of ten (§7.1.3).
-    is_informal: bool = false,
+    longhand: Longhand = .{},
 
     pub const Pad = struct {
         length: u32 = 0,
         symbol: []const u8 = "",
+    };
+
+    /// What a longhand style leaves out of a number and puts into it.
+    pub const Longhand = struct {
+        ones: Ones = .kept,
+        /// Whether ten thousand is its marker with no digit.
+        is_myriad_bare: bool = false,
+        /// Whether zeros inside the number read as one zero.
+        has_zeros: bool = false,
+        /// Stands between two groups of four digits.
+        separator: []const u8 = "",
+
+        /// Where the digit one before a marker is left out.
+        pub const Ones = enum { kept, dropped_in_teens, dropped };
     };
 
     fn isInRange(definition: *const Definition, value: i64) bool {
@@ -263,50 +282,34 @@ fn lettered(comptime letters: []const []const u8) []const Additive {
     }
 }
 
-/// The additive symbols of a Japanese or a Korean style of §7.1.1 and
-/// §7.1.2: each of one to nine thousands, hundreds, tens and ones, and
-/// zero. `has_one` says whether a thousand, a hundred and ten write the
-/// digit one before their marker.
-fn cjkAdditive(comptime digits: [10][]const u8, comptime markers: [3][]const u8, comptime has_one: bool) []const Additive {
-    comptime {
-        var additive: [37]Additive = undefined;
-        var at: usize = 0;
-        for (0..3) |m| {
-            const marker = markers[2 - m];
-            const unit = std.math.pow(u32, 10, 3 - m);
-            for (0..9) |k| {
-                const digit = 9 - k;
-                const written = if (digit == 1 and !has_one) marker else digits[digit] ++ marker;
-                additive[at] = .{ .weight = @intCast(digit * unit), .symbol = written };
-                at += 1;
-            }
-        }
-        for (0..9) |k| {
-            additive[at] = .{ .weight = 9 - k, .symbol = digits[9 - k] };
-            at += 1;
-        }
-        additive[at] = .{ .weight = 0, .symbol = digits[0] };
-        const final = additive;
-        return &final;
-    }
-}
-
 const ideographic_comma = "\u{3001}";
-const cjk_range: []const Interval = &.{.{ .low = -9999, .high = 9999 }};
+const ethiopic_colon = "\u{1366}";
 
 fn numeric(comptime first: u21) Definition {
     return .{ .system = .numeric, .symbols = &digitsFrom(first) };
 }
 
-fn chinese(comptime digits: []const u8, comptime markers: []const u8, comptime negative: []const u8, comptime is_informal: bool) Definition {
+/// A Chinese or a Japanese longhand style over its extended range (§7.3),
+/// which every counter's value is inside.
+fn longhand(comptime digits: []const u8, comptime markers: []const u8, comptime negative: []const u8, comptime rules: Definition.Longhand) Definition {
     return .{
-        .system = .chinese,
+        .system = .longhand,
         .symbols = split(digits ++ " " ++ markers),
         .negative = .{ negative, "" },
         .suffix = ideographic_comma,
-        .range = cjk_range,
         .fallback = .cjk_decimal,
-        .is_informal = is_informal,
+        .longhand = rules,
+    };
+}
+
+/// A Korean longhand style over its extended range.
+fn korean(comptime digits: []const u8, comptime markers: []const u8, comptime ones: Definition.Longhand.Ones) Definition {
+    return .{
+        .system = .longhand,
+        .symbols = split(digits ++ " " ++ markers),
+        .negative = .{ "마이너스 ", "" },
+        .suffix = ", ",
+        .longhand = .{ .ones = ones, .is_myriad_bare = ones == .dropped, .separator = " " },
     };
 }
 
@@ -320,19 +323,10 @@ fn roman(comptime symbols: []const u8) Definition {
     return .{ .system = .additive, .additive = &final, .range = &.{.{ .low = 1, .high = 3999 }} };
 }
 
-const japanese_digits = split("\u{3007} \u{4E00} \u{4E8C} \u{4E09} \u{56DB} \u{4E94} \u{516D} \u{4E03} \u{516B} \u{4E5D}");
-const hanja_digits = split("\u{96F6} \u{4E00} \u{4E8C} \u{4E09} \u{56DB} \u{4E94} \u{516D} \u{4E03} \u{516B} \u{4E5D}");
-const korean_negative = "\u{B9C8}\u{C774}\u{B108}\u{C2A4} ";
-
-fn asTen(comptime list: []const []const u8) [10][]const u8 {
-    return list[0..10].*;
-}
-
-fn asThree(comptime list: []const []const u8) [3][]const u8 {
-    return list[0..3].*;
-}
-
-const trad_informal = chinese("\u{96F6} \u{4E00} \u{4E8C} \u{4E09} \u{56DB} \u{4E94} \u{516D} \u{4E03} \u{516B} \u{4E5D}", "\u{5341} \u{767E} \u{5343}", "\u{8CA0}", true);
+const ideographic_digits = "〇 一 二 三 四 五 六 七 八 九";
+const zeroed_digits = "零 一 二 三 四 五 六 七 八 九";
+const japanese_negative = "マイナス";
+const trad_informal = longhand(zeroed_digits, "十 百 千 萬 億", "負", .{ .ones = .dropped_in_teens, .has_zeros = true });
 
 /// The styles css-counter-styles-3 predefines, as its sheet of §6 and §7
 /// writes them, in the order of `Style`'s tags.
@@ -346,7 +340,7 @@ const predefined = [Style.predefined_len]Predefined{
     .{ .name = "bengali", .definition = numeric(0x9E6) },
     .{ .name = "cambodian", .definition = numeric(0x17E0) },
     .{ .name = "khmer", .definition = numeric(0x17E0) },
-    .{ .name = "cjk-decimal", .definition = .{ .system = .numeric, .symbols = split("\u{3007} \u{4E00} \u{4E8C} \u{4E09} \u{56DB} \u{4E94} \u{516D} \u{4E03} \u{516B} \u{4E5D}"), .suffix = ideographic_comma } },
+    .{ .name = "cjk-decimal", .definition = .{ .system = .numeric, .symbols = split(ideographic_digits), .suffix = ideographic_comma, .range = &.{.{ .low = 0, .high = std.math.maxInt(i64) }} } },
     .{ .name = "devanagari", .definition = numeric(0x966) },
     .{ .name = "georgian", .definition = .{
         .system = .additive,
@@ -419,58 +413,40 @@ const predefined = [Style.predefined_len]Predefined{
     .{ .name = "disclosure-open", .definition = .{ .system = .cyclic, .symbols = &.{"\u{25BE}"}, .suffix = " " } },
     .{ .name = "disclosure-closed", .definition = .{ .system = .cyclic, .symbols = &.{"\u{25B8}"}, .suffix = " " } },
     .{ .name = "cjk-earthly-branch", .definition = .{
-        .system = .alphabetic,
+        .system = .fixed,
         .symbols = split("\u{5B50} \u{4E11} \u{5BC5} \u{536F} \u{8FB0} \u{5DF3} \u{5348} \u{672A} \u{7533} \u{9149} \u{620C} \u{4EA5}"),
         .suffix = ideographic_comma,
+        .fallback = .cjk_decimal,
     } },
     .{ .name = "cjk-heavenly-stem", .definition = .{
-        .system = .alphabetic,
+        .system = .fixed,
         .symbols = split("\u{7532} \u{4E59} \u{4E19} \u{4E01} \u{620A} \u{5DF1} \u{5E9A} \u{8F9B} \u{58EC} \u{7678}"),
         .suffix = ideographic_comma,
-    } },
-    .{ .name = "japanese-informal", .definition = .{
-        .system = .additive,
-        .additive = cjkAdditive(asTen(japanese_digits), asThree(split("\u{5341} \u{767E} \u{5343}")), false),
-        .range = cjk_range,
-        .suffix = ideographic_comma,
-        .negative = .{ "\u{30DE}\u{30A4}\u{30CA}\u{30B9}", "" },
         .fallback = .cjk_decimal,
     } },
-    .{ .name = "japanese-formal", .definition = .{
-        .system = .additive,
-        .additive = cjkAdditive(asTen(split("\u{96F6} \u{58F1} \u{5F10} \u{53C2} \u{56DB} \u{4F0D} \u{516D} \u{4E03} \u{516B} \u{4E5D}")), asThree(split("\u{62FE} \u{767E} \u{9621}")), true),
-        .range = cjk_range,
-        .suffix = ideographic_comma,
-        .negative = .{ "\u{30DE}\u{30A4}\u{30CA}\u{30B9}", "" },
-        .fallback = .cjk_decimal,
-    } },
-    .{ .name = "korean-hangul-formal", .definition = .{
-        .system = .additive,
-        .additive = cjkAdditive(asTen(split("\u{C601} \u{C77C} \u{C774} \u{C0BC} \u{C0AC} \u{C624} \u{C721} \u{CE60} \u{D314} \u{AD6C}")), asThree(split("\u{C2ED} \u{BC31} \u{CC9C}")), true),
-        .range = cjk_range,
-        .suffix = ", ",
-        .negative = .{ korean_negative, "" },
-    } },
-    .{ .name = "korean-hanja-informal", .definition = .{
-        .system = .additive,
-        .additive = cjkAdditive(asTen(hanja_digits), asThree(split("\u{5341} \u{767E} \u{5343}")), false),
-        .range = cjk_range,
-        .suffix = ", ",
-        .negative = .{ korean_negative, "" },
-    } },
-    .{ .name = "korean-hanja-formal", .definition = .{
-        .system = .additive,
-        .additive = cjkAdditive(asTen(split("\u{96F6} \u{58F9} \u{8CB3} \u{53C3} \u{56DB} \u{4E94} \u{516D} \u{4E03} \u{516B} \u{4E5D}")), asThree(split("\u{62FE} \u{767E} \u{4EDF}")), true),
-        .range = cjk_range,
-        .suffix = ", ",
-        .negative = .{ korean_negative, "" },
-    } },
-    .{ .name = "simp-chinese-informal", .definition = chinese("\u{96F6} \u{4E00} \u{4E8C} \u{4E09} \u{56DB} \u{4E94} \u{516D} \u{4E03} \u{516B} \u{4E5D}", "\u{5341} \u{767E} \u{5343}", "\u{8D1F}", true) },
-    .{ .name = "simp-chinese-formal", .definition = chinese("\u{96F6} \u{58F9} \u{8D30} \u{53C1} \u{8086} \u{4F0D} \u{9646} \u{67D2} \u{634C} \u{7396}", "\u{62FE} \u{4F70} \u{4EDF}", "\u{8D1F}", false) },
+    .{ .name = "japanese-informal", .definition = longhand(ideographic_digits, "十 百 千 万 億", japanese_negative, .{ .ones = .dropped }) },
+    .{ .name = "japanese-formal", .definition = longhand("零 壱 弐 参 四 伍 六 七 八 九", "拾 百 阡 萬 億", japanese_negative, .{}) },
+    .{ .name = "korean-hangul-formal", .definition = korean("영 일 이 삼 사 오 육 칠 팔 구", "십 백 천 만 억", .kept) },
+    .{ .name = "korean-hanja-informal", .definition = korean(zeroed_digits, "十 百 千 萬 億", .dropped) },
+    .{ .name = "korean-hanja-formal", .definition = korean("零 壹 貳 參 四 五 六 七 八 九", "拾 百 仟 萬 億", .kept) },
+    .{ .name = "simp-chinese-informal", .definition = longhand(zeroed_digits, "十 百 千 万 亿", "负", .{ .ones = .dropped_in_teens, .has_zeros = true }) },
+    .{ .name = "simp-chinese-formal", .definition = longhand("零 壹 贰 叁 肆 伍 陆 柒 捌 玖", "拾 佰 仟 万 亿", "负", .{ .has_zeros = true }) },
     .{ .name = "trad-chinese-informal", .definition = trad_informal },
-    .{ .name = "trad-chinese-formal", .definition = chinese("\u{96F6} \u{58F9} \u{8CB3} \u{53C3} \u{8086} \u{4F0D} \u{9678} \u{67D2} \u{634C} \u{7396}", "\u{62FE} \u{4F70} \u{4EDF}", "\u{8CA0}", false) },
+    .{ .name = "trad-chinese-formal", .definition = longhand("零 壹 貳 參 肆 伍 陸 柒 捌 玖", "拾 佰 仟 萬 億", "負", .{ .has_zeros = true }) },
     .{ .name = "cjk-ideographic", .definition = trad_informal },
     .{ .name = "ethiopic-numeric", .definition = .{ .system = .ethiopic, .suffix = "/ " } },
+    .{ .name = "hangul", .definition = .{ .system = .alphabetic, .symbols = split("가 나 다 라 마 바 사 아 자 차 카 타 파 하") } },
+    .{ .name = "hangul-consonant", .definition = .{ .system = .alphabetic, .symbols = split("ㄱ ㄴ ㄷ ㄹ ㅁ ㅂ ㅅ ㅇ ㅈ ㅊ ㅋ ㅌ ㅍ ㅎ") } },
+    .{ .name = "ethiopic-halehame-ti-er", .definition = .{
+        .system = .alphabetic,
+        .symbols = split("ሀ ለ ሐ መ ረ ሰ ሸ ቀ ቐ በ ተ ቸ ነ ኘ አ ከ ኸ ወ ዐ ዘ ዠ የ ደ ጀ ገ ጠ ጨ ጰ ጸ ፈ ፐ"),
+        .suffix = ethiopic_colon,
+    } },
+    .{ .name = "ethiopic-halehame-ti-et", .definition = .{
+        .system = .alphabetic,
+        .symbols = split("ሀ ለ ሐ መ ሠ ረ ሰ ሸ ቀ ቐ በ ተ ቸ ኀ ነ ኘ አ ከ ኸ ወ ዐ ዘ ዠ የ ደ ጀ ገ ጠ ጨ ጰ ጸ ፀ ፈ ፐ"),
+        .suffix = ethiopic_colon,
+    } },
 };
 
 /// The definitions of `predefined`, which a registry that defines nothing
@@ -711,12 +687,11 @@ fn writeIn(definition: *const Definition, value: i32, w: *Writer) Writer.Error!b
     if (!written) return false;
     const representation = initial.buffered();
     if (is_negative) try w.writeAll(definition.negative[0]);
-    // The pad counts the negative sign, and is of graphemes, which zui
-    // counts as code points.
-    var length = countPoints(representation);
-    if (is_negative) length += countPoints(definition.negative[0]) + countPoints(definition.negative[1]);
     const pad = @min(definition.pad.length, max_written);
-    if (definition.pad.symbol.len != 0) {
+    if (pad != 0 and definition.pad.symbol.len != 0) {
+        // The pad counts the negative sign (§3.8).
+        var length = countClusters(representation);
+        if (is_negative) length += countClusters(definition.negative[0]) + countClusters(definition.negative[1]);
         while (length < pad) : (length += 1) try w.writeAll(definition.pad.symbol);
     }
     try w.writeAll(representation);
@@ -731,8 +706,9 @@ fn roomIn(definition: *const Definition) usize {
         .cyclic, .fixed => symbol,
         .numeric, .alphabetic => 32 * symbol,
         .symbolic, .additive => max_repeats * symbol,
-        // Four digits and their markers, and the zero between.
-        .chinese => 8 * symbol,
+        // Three groups of at most four digits, a zero before each group's
+        // digits and between them, and their markers.
+        .longhand => 3 * (10 * symbol + definition.longhand.separator.len),
         // Five groups of two digits, each with its separator.
         .ethiopic => 5 * 3 * 3,
     };
@@ -741,8 +717,11 @@ fn roomIn(definition: *const Definition) usize {
     return representation + negative + pad;
 }
 
-fn countPoints(bytes: []const u8) usize {
-    return std.unicode.utf8CountCodepoints(bytes) catch bytes.len;
+fn countClusters(bytes: []const u8) usize {
+    var clusters = grapheme.iterator(bytes);
+    var count: usize = 0;
+    while (clusters.next()) |_| count += 1;
+    return count;
 }
 
 /// Writes the initial representation of `value`, at least 0, by the
@@ -804,7 +783,7 @@ fn represent(definition: *const Definition, value: i64, w: *Writer) Writer.Error
             }
         },
         .additive => return representAdditive(definition.additive, value, w),
-        .chinese => return representChinese(definition, value, w),
+        .longhand => try representLonghand(definition, value, w),
         .ethiopic => return representEthiopic(value, w),
     }
     return true;
@@ -845,41 +824,48 @@ fn representAdditive(additive: []const Additive, value: i64, w: *Writer) Writer.
     return true;
 }
 
-/// The Chinese styles of §7.1.3: each digit that is not zero with the
-/// marker of its place, the zeros that remain between them as one zero,
-/// and for an informal style, ten to nineteen with no digit before the
-/// marker of ten.
-fn representChinese(definition: *const Definition, value: i64, w: *Writer) Writer.Error!bool {
+/// The longhand styles of §7.1 over the extended range of §7.3: each digit
+/// that is not zero with the marker of its place, in groups of four digits
+/// with a marker each.
+fn representLonghand(definition: *const Definition, value: i64, w: *Writer) Writer.Error!void {
     const symbols = definition.symbols;
-    if (symbols.len < 13 or value > 9999) return false;
-    if (value == 0) {
-        try w.writeAll(symbols[0]);
-        return true;
-    }
-    const digits = [4]u8{
-        @intCast(@divTrunc(value, 1000)),
-        @intCast(@mod(@divTrunc(value, 100), 10)),
-        @intCast(@mod(@divTrunc(value, 10), 10)),
-        @intCast(@mod(value, 10)),
-    };
+    const rules = definition.longhand;
+    if (value == 0) return w.writeAll(symbols[0]);
     var has_written = false;
     var has_zero = false;
-    for (digits, 0..) |digit, place| {
-        const marker = 3 - place;
-        if (digit == 0) {
-            // A zero after a digit stands for the run of zeros, when a
-            // digit that is not zero comes after it.
-            if (has_written) has_zero = true;
+    // A counter's 32 bits end inside the third group.
+    var g: u32 = 3;
+    while (g > 0) {
+        g -= 1;
+        const group = @mod(@divTrunc(value, std.math.pow(i64, 10_000, g)), 10_000);
+        if (group == 0) {
+            has_zero = has_written;
             continue;
         }
-        if (has_zero) try w.writeAll(symbols[0]);
+        if (has_written) try w.writeAll(rules.separator);
+        var place: u32 = 4;
+        while (place > 0) {
+            place -= 1;
+            const digit: usize = @intCast(@mod(@divTrunc(group, std.math.pow(i64, 10, place)), 10));
+            if (digit == 0) {
+                has_zero = has_written;
+                continue;
+            }
+            if (has_zero and rules.has_zeros) try w.writeAll(symbols[0]);
+            has_zero = false;
+            has_written = true;
+            const is_dropped = digit == 1 and switch (rules.ones) {
+                .kept => false,
+                .dropped_in_teens => place == 1 and group < 20,
+                .dropped => place != 0 or (rules.is_myriad_bare and g == 1 and group == 1),
+            };
+            if (!is_dropped) try w.writeAll(symbols[digit]);
+            if (place != 0) try w.writeAll(symbols[9 + place]);
+        }
+        // The zeros that end a group are not read.
         has_zero = false;
-        const drops_one = definition.is_informal and marker == 1 and digit == 1 and value >= 10 and value <= 19;
-        if (!drops_one) try w.writeAll(symbols[digit]);
-        if (marker != 0) try w.writeAll(symbols[10 + marker - 1]);
-        has_written = true;
+        if (g != 0) try w.writeAll(symbols[12 + g]);
     }
-    return true;
 }
 
 /// `ethiopic-numeric` of §7.1.4: the value in groups of two digits from
@@ -1161,11 +1147,12 @@ const Builder = struct {
     }
 
     /// The next symbol of `args`, a string or an identifier, decoded in the
-    /// arena, or null for anything else, such as an image, which zui does
-    /// not draw as a symbol.
+    /// arena, or null for anything else: a CSS-wide keyword, or an image,
+    /// which zui does not draw as a symbol.
     fn symbol(b: *Builder, args: *Args) Allocator.Error!?[]const u8 {
         const token = args.peek() orelse return null;
         if (token.tag != .string and token.tag != .ident) return null;
+        if (token.tag == .ident and isWideKeyword(token.loc.slice(args.source))) return null;
         args.at += 1;
         var bytes: std.ArrayList(u8) = .empty;
         try Index.decodeValue(b.arena, &bytes, token.loc.slice(args.source));
@@ -1182,37 +1169,58 @@ const Builder = struct {
             .cyclic, .fixed, .symbolic => symbols >= 1,
             .numeric, .alphabetic => symbols >= 2,
             .additive => read.additive != null,
-            .chinese, .ethiopic => false,
+            .longhand, .ethiopic => false,
         };
     }
 
     /// Finishes each rule's style once every name is known: what it
     /// extends, its fallback and the style it speaks as, each `decimal`
-    /// where no style has the name. A chain of `extends` that comes round
-    /// again extends `decimal` (§3.1.7).
+    /// where no style has the name. Each style of a loop of `extends` extends
+    /// `decimal` (§3.1.7).
     fn resolve(b: *Builder) Allocator.Error!void {
-        const states = try b.arena.alloc(enum { waiting, working, done }, b.definitions.items.len);
-        @memset(states, .done);
-        for (b.pending.items) |pending| states[@backingInt(pending.style)] = .waiting;
-        for (b.pending.items) |pending| b.finish(pending.style, states);
+        const is_waiting = try b.arena.alloc(bool, b.definitions.items.len);
+        @memset(is_waiting, false);
+        for (b.pending.items) |pending| is_waiting[@backingInt(pending.style)] = true;
+        for (b.pending.items) |pending| b.finish(pending.style, is_waiting);
     }
 
-    fn finish(b: *Builder, style: Style, states: anytype) void {
-        const at = @backingInt(style);
-        if (states[at] != .waiting) return;
-        states[at] = .working;
-        defer states[at] = .done;
-        const read = for (b.pending.items) |pending| {
-            if (pending.style == style) break pending.read;
-        } else return;
+    /// What the rule of `style` says, or null for a style no rule defines.
+    fn readOf(b: *const Builder, style: Style) ?Read {
+        for (b.pending.items) |pending| {
+            if (pending.style == style) return pending.read;
+        }
+        return null;
+    }
+
+    /// The style that the rule of `style` extends, or null where it extends
+    /// none.
+    fn extendedBy(b: *const Builder, style: Style) ?Style {
+        const read = b.readOf(style) orelse return null;
         const registry: Registry = .{ .definitions = b.definitions.items, .names = b.names.items };
-        var definition: Definition = if (read.extends) |name| extended: {
-            var extended = registry.named(name);
-            if (extended == .none) extended = .decimal;
-            const from = @backingInt(extended);
-            if (from < states.len and states[from] == .waiting) b.finish(extended, states);
-            if (from >= states.len or states[from] == .working) break :extended b.definitions.items[@backingInt(Style.decimal)];
-            break :extended b.definitions.items[from];
+        return registry.named(read.extends orelse return null);
+    }
+
+    /// Whether the styles that `style` extends, one after another, come back
+    /// to it.
+    fn isInLoop(b: *const Builder, style: Style) bool {
+        var current = style;
+        for (b.pending.items) |_| {
+            current = b.extendedBy(current) orelse return false;
+            if (current == style) return true;
+        }
+        return false;
+    }
+
+    fn finish(b: *Builder, style: Style, is_waiting: []bool) void {
+        const at = @backingInt(style);
+        if (!is_waiting[at]) return;
+        is_waiting[at] = false;
+        const read = b.readOf(style) orelse return;
+        const registry: Registry = .{ .definitions = b.definitions.items, .names = b.names.items };
+        var definition: Definition = if (b.extendedBy(style)) |extended| extended: {
+            const from = if (b.isInLoop(style)) .decimal else extended;
+            b.finish(from, is_waiting);
+            break :extended b.definitions.items[@backingInt(from)];
         } else .{ .system = read.system orelse .symbolic, .first = read.first };
         if (read.extends == null) {
             definition.symbols = read.symbols orelse &.{};
@@ -1226,7 +1234,6 @@ const Builder = struct {
             definition.pad = .{};
             definition.fallback = .decimal;
             definition.speak_as = .auto;
-            definition.is_informal = false;
         }
         if (read.negative) |negative| definition.negative = negative;
         if (read.prefix) |prefix| definition.prefix = prefix;
@@ -1767,8 +1774,16 @@ test "each predefined style writes a value as css-counter-styles-3 defines it, a
     try expectWritten("\u{5E7}\u{5D9}\u{5D7}", .hebrew, 118);
     try expectWritten("\u{3044}", .hiragana, 2);
     try expectWritten("\u{30ED}", .katakana_iroha, 2);
-    try expectWritten("\u{5B50}\u{5B50}", .cjk_earthly_branch, 13);
-    try expectWritten("\u{7678}", .cjk_heavenly_stem, 10);
+    try expectWritten("-1", .cjk_decimal, -1);
+    try expectWritten("亥", .cjk_earthly_branch, 12);
+    try expectWritten("一三", .cjk_earthly_branch, 13);
+    try expectWritten("癸", .cjk_heavenly_stem, 10);
+    try expectWritten("一一", .cjk_heavenly_stem, 11);
+    try expectWritten("-1", .cjk_heavenly_stem, -1);
+    try expectWritten("가가", .hangul, 15);
+    try expectWritten("ㅎ", .hangul_consonant, 14);
+    try expectWritten("ፐ", .ethiopic_halehame_ti_er, 31);
+    try expectWritten("ፐ", .ethiopic_halehame_ti_et, 34);
     var longest: [max_written]u8 = undefined;
     var w: Writer = .fixed(&longest);
     try Registry.empty.write(.decimal, std.math.minInt(i32), &w);
@@ -1785,8 +1800,6 @@ test "the complex styles of §7 write the ideographic, Hangul and Ethiopic numbe
     try expectWritten("\u{58F9}\u{62FE}", .simp_chinese_formal, 10);
     try expectWritten("\u{8CA0}\u{4E09}", .trad_chinese_informal, -3);
     try expectWritten("\u{96F6}", .trad_chinese_formal, 0);
-    // Past ±9999 the fallback is cjk-decimal.
-    try expectWritten("\u{4E00}\u{3007}\u{3007}\u{3007}\u{3007}", .simp_chinese_informal, 10000);
     try expectWritten("\u{5343}\u{4E8C}\u{767E}\u{4E09}\u{5341}\u{56DB}", .japanese_informal, 1234);
     try expectWritten("\u{58F1}\u{62FE}", .japanese_formal, 10);
     try expectWritten("\u{3007}", .japanese_informal, 0);
@@ -1802,6 +1815,21 @@ test "the complex styles of §7 write the ideographic, Hangul and Ethiopic numbe
     try expectWritten("\u{1371}\u{137B}\u{137A}\u{1371}", .ethiopic_numeric, 999);
     try expectWritten("\u{137C}\u{1369}", .ethiopic_numeric, 10001);
     try expectWritten("0", .ethiopic_numeric, 0);
+}
+
+test "a longhand style writes every value of a counter in groups of four digits (§7.3)" {
+    try expectWritten("一万零一", .simp_chinese_informal, 10_001);
+    try expectWritten("十万零十", .simp_chinese_informal, 100_010);
+    try expectWritten("一亿零一", .simp_chinese_informal, 100_000_001);
+    try expectWritten("一亿零一万", .simp_chinese_informal, 100_010_000);
+    try expectWritten("壹億壹仟萬", .trad_chinese_formal, 110_000_000);
+    try expectWritten("負二十一億四千七百四十八萬三千六百四十八", .cjk_ideographic, std.math.minInt(i32));
+    try expectWritten("一万千百十一", .japanese_informal, 11_111);
+    try expectWritten("壱億弐阡参百四拾伍萬六阡七百八拾九", .japanese_formal, 123_456_789);
+    try expectWritten("일만 이천삼백사십오", .korean_hangul_formal, 12_345);
+    try expectWritten("마이너스 萬 一", .korean_hanja_informal, -10_001);
+    try expectWritten("一億 十萬", .korean_hanja_informal, 100_100_000);
+    try expectWritten("壹億", .korean_hanja_formal, 100_000_000);
 }
 
 test "a marker writes a style's prefix, its representation and its suffix" {
@@ -1861,6 +1889,8 @@ test "@counter-style defines a style of each system, with its descriptors (css-c
         \\@counter-style lower-roman { system: cyclic; symbols: "r"; }
         \\@counter-style disc { system: cyclic; symbols: "x"; }
         \\@counter-style broken { system: numeric; symbols: "0"; }
+        \\@counter-style accented { system: alphabetic; symbols: "a\0304" "a\0301"; pad: 3 o; }
+        \\@counter-style wide { system: alphabetic; symbols: a inherit; }
     );
     defer sheet.deinit(gpa);
     defer registry.deinit(gpa);
@@ -1887,6 +1917,8 @@ test "@counter-style defines a style of each system, with its descriptors (css-c
     try expectWrittenIn(&registry, "r", .lower_roman, 9);
     try expectWrittenIn(&registry, "\u{2022}", .disc, 1);
     try testing.expectEqual(Style.decimal, registry.named("broken"));
+    try expectWrittenIn(&registry, "ooa\u{304}", registry.named("accented"), 1);
+    try testing.expectEqual(Style.decimal, registry.named("wide"));
     var buffer: [16]u8 = undefined;
     var w: Writer = .fixed(&buffer);
     try registry.writeMarker(registry.named("binary"), 2, &w);
@@ -1922,10 +1954,12 @@ test "extends takes the system and descriptors of the style it extends, and a lo
     var sheet, var registry = try registryOf(gpa,
         \\@counter-style paren-roman { system: extends upper-roman; prefix: "("; suffix: ") "; }
         \\@counter-style chinese-dot { system: extends simp-chinese-informal; suffix: "."; }
+        \\@counter-style chinese-few { system: extends simp-chinese-informal; range: 1 3; }
         \\@counter-style later { system: extends earlier; suffix: "!" }
         \\@counter-style earlier { system: alphabetic; symbols: a b; suffix: "?" }
         \\@counter-style loop-a { system: extends loop-b; }
-        \\@counter-style loop-b { system: extends loop-a; }
+        \\@counter-style loop-b { system: extends loop-a; suffix: "b" }
+        \\@counter-style to-loop { system: extends loop-b; prefix: "a" }
         \\@counter-style with-symbols { system: extends decimal; symbols: x; }
     );
     defer sheet.deinit(gpa);
@@ -1934,8 +1968,12 @@ test "extends takes the system and descriptors of the style it extends, and a lo
     const cases = [_]struct { []const u8, i32, []const u8 }{
         .{ "paren-roman", 9, "(IX) " },
         .{ "chinese-dot", 12, "\u{5341}\u{4E8C}." },
+        .{ "chinese-few", 4, "四、" },
+        .{ "chinese-few", 10, "一〇、" },
         .{ "later", 3, "aa!" },
         .{ "loop-a", 3, "3. " },
+        .{ "loop-b", 3, "3b" },
+        .{ "to-loop", 3, "a3b" },
         .{ "with-symbols", 3, "3. " },
     };
     for (cases) |case| {
