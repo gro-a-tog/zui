@@ -127,8 +127,10 @@ noinline fn compare(
         }
         const was = kept[expected];
         expected += 1;
+        // `addMoved` reads both records itself, so that no element that stays
+        // puts them in memory for the call.
         if (was.siblings != siblingsOf(hashes, element.node, up) or was.children != hashes[element.node]) {
-            try declared.addMoved(gpa, core, sets, element, was, now, out);
+            try declared.addMoved(gpa, core, sets, element, expected - 1, out);
             if (was.children != hashes[element.node]) try add(gpa, sets, element, .inside, out);
             continue;
         }
@@ -161,9 +163,11 @@ const Reader = struct {
 };
 
 /// Appends every feature that `element`, which stands elsewhere among its
-/// siblings or holds other children, has and those it lost. Out of line, so
-/// that the elements that stay pay nothing for it.
-noinline fn addMoved(declared: *const Declared, gpa: Allocator, core: *const Core, sets: *const Sets, element: tree.Element, was: Element, now: Tape.Declared, out: *std.ArrayList(Change)) Allocator.Error!void {
+/// siblings or holds other children, has and those it lost since the record at
+/// `index`.
+noinline fn addMoved(declared: *const Declared, gpa: Allocator, core: *const Core, sets: *const Sets, element: tree.Element, index: u32, out: *std.ArrayList(Change)) Allocator.Error!void {
+    const was = declared.elements.items[index];
+    const now = tree.declaredBy(core, element);
     try addEvery(gpa, core, sets, element, now, out);
     if (was.tag != now.tag) try add(gpa, sets, element, .{ .kind = .tag, .atom = @backingInt(was.tag) }, out);
     var states = was.states.differenceWith(now.states).iterator();
