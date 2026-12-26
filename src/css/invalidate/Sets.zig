@@ -693,11 +693,20 @@ const Counts = struct {
     changed: u64 = 0,
 };
 
-/// Puts in `out` the rules of `element` that `fresh` holds, sorted.
-fn freshRules(gpa: Allocator, fresh: *const Matched, element: tree.Element, out: *std.ArrayList(u32)) !void {
+/// Puts in `out` the rules of `element` that `matched` holds, sorted.
+fn sortedRules(gpa: Allocator, matched: *const Matched, element: tree.Element, out: *std.ArrayList(u32)) !void {
     out.clearRetainingCapacity();
-    try out.appendSlice(gpa, fresh.rulesOf(element));
+    try out.appendSlice(gpa, matched.rulesOf(element));
     std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+}
+
+/// The place of each element in the order of the plan.
+const Places = std.hash_map.Auto(tree.Element, u32);
+
+/// Puts in `out` the place of each of `elements`.
+fn placesOf(gpa: Allocator, elements: []const tree.Element, out: *Places) !void {
+    out.clearRetainingCapacity();
+    for (elements, 0..) |element, i| try out.putNoClobber(gpa, element, @intCast(i));
 }
 
 /// Matches every view of `core` from nothing into `fresh`, with what the
@@ -736,8 +745,12 @@ fn runClassChanges(gpa: Allocator, plan: *random.Plan, source: [:0]const u8, see
     defer elements.deinit(gpa);
     var named: std.ArrayList(tree.Element) = .empty;
     defer named.deinit(gpa);
+    var places: Places = .empty;
+    defer places.deinit(gpa);
     var expected: std.ArrayList(u32) = .empty;
     defer expected.deinit(gpa);
+    var kept: std.ArrayList(u32) = .empty;
+    defer kept.deinit(gpa);
     // Each element's rules before a change, as entries of the index,
     // sorted, the runs of one list by the plan's order.
     var before: std.ArrayList(u32) = .empty;
@@ -782,27 +795,25 @@ fn runClassChanges(gpa: Allocator, plan: *random.Plan, source: [:0]const u8, see
         named.clearRetainingCapacity();
         if (old) |was| try sets.collect(gpa, core, .{ .kind = .class, .atom = @backingInt(plan.classes[was]) }, at, &named);
         try sets.collect(gpa, core, .{ .kind = .class, .atom = @backingInt(plan.classes[class]) }, at, &named);
-        for (named.items) |each| _ = try matched.rematch(gpa, core, &index, each);
 
         // The views kept their rows and their elements, so the plan's order
         // still finds each element.
         elements.clearRetainingCapacity();
         try collectPlan(gpa, core, Core.root, &elements);
+        try placesOf(gpa, elements.items, &places);
         @memset(is_named, false);
         for (named.items) |each| {
-            const i = for (elements.items, 0..) |candidate, i| {
-                if (std.meta.eql(candidate, each)) break i;
-            } else unreachable;
-            if (!is_named[i]) counts.named += 1;
+            const i = places.get(each).?;
+            if (is_named[i]) continue;
             is_named[i] = true;
+            counts.named += 1;
+            _ = try matched.rematch(gpa, core, &index, each);
         }
         try matchFresh(gpa, &fresh, core, &index, &matched.input);
         for (elements.items, 0..) |each, i| {
-            try freshRules(gpa, &fresh, each, &expected);
-            const kept = try gpa.dupe(u32, matched.rulesOf(each));
-            defer gpa.free(kept);
-            std.mem.sort(u32, kept, {}, std.sort.asc(u32));
-            testing.expectEqualSlices(u32, expected.items, kept) catch |err| {
+            try sortedRules(gpa, &fresh, each, &expected);
+            try sortedRules(gpa, &matched, each, &kept);
+            testing.expectEqualSlices(u32, expected.items, kept.items) catch |err| {
                 std.debug.print("change {d}: plan element {d}, after a class change on plan element {d}\n", .{ counts.changes, i, e });
                 return err;
             };
@@ -871,12 +882,19 @@ test "a change of hover reaches every element whose rules it changes" {
     var elements: std.ArrayList(tree.Element) = .empty;
     defer elements.deinit(gpa);
     try collectPlan(gpa, core, Core.root, &elements);
+    const is_named = try gpa.alloc(bool, elements.items.len);
+    defer gpa.free(is_named);
     var before: std.ArrayList(tree.Element) = .empty;
     defer before.deinit(gpa);
     var named: std.ArrayList(tree.Element) = .empty;
     defer named.deinit(gpa);
+    var places: Places = .empty;
+    defer places.deinit(gpa);
     var expected: std.ArrayList(u32) = .empty;
     defer expected.deinit(gpa);
+    var kept: std.ArrayList(u32) = .empty;
+    defer kept.deinit(gpa);
+    try placesOf(gpa, elements.items, &places);
     var prng: std.Random.DefaultPrng = .init(59);
     const pick = prng.random();
     var changed: u32 = 0;
@@ -902,16 +920,20 @@ test "a change of hover reaches every element whose rules it changes" {
                 try sets.collect(gpa, core, .userState(.hover), element, &named);
             }
         }
+        // The sets name an element once for each hovered element that reaches
+        // it, and matching it once must do.
+        @memset(is_named, false);
         for (named.items) |each| {
+            const i = places.get(each).?;
+            if (is_named[i]) continue;
+            is_named[i] = true;
             if (try matched.rematch(gpa, core, &index, each) != .same) changed += 1;
         }
         try matchFresh(gpa, &fresh, core, &index, &matched.input);
         for (elements.items) |each| {
-            try freshRules(gpa, &fresh, each, &expected);
-            const kept = try gpa.dupe(u32, matched.rulesOf(each));
-            defer gpa.free(kept);
-            std.mem.sort(u32, kept, {}, std.sort.asc(u32));
-            try testing.expectEqualSlices(u32, expected.items, kept);
+            try sortedRules(gpa, &fresh, each, &expected);
+            try sortedRules(gpa, &matched, each, &kept);
+            try testing.expectEqualSlices(u32, expected.items, kept.items);
         }
     }
     // Some of the moves changed rules that read the hover of an element

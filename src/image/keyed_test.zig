@@ -48,12 +48,48 @@ fn colorOf(key: u64) [4]u8 {
     return .{ @truncate(key), @truncate(key >> 8), 0x80, 0xff };
 }
 
-/// A PNG of `side` by `side` texels in `color`, from `gpa`.
-fn squarePng(gpa: Allocator, side: u32, color: [4]u8) ![]u8 {
-    const pixels = try gpa.alloc(u8, @as(usize, side) * side * 4);
-    defer gpa.free(pixels);
-    for (0..pixels.len / 4) |texel| pixels[texel * 4 ..][0..4].* = color;
-    return image.encodePng(gpa, side, side, pixels);
+/// A PNG of `side` by `side` texels in `color`, which is opaque, from `gpa`.
+/// Its palette is that color, and its rows, one bit a texel and each bit
+/// zero, are stored as they are, since compressing would take most of the
+/// time of a test that makes a picture for each row of a list.
+fn squarePng(gpa: Allocator, side: u32, color: [4]u8) Allocator.Error![]u8 {
+    var png: Io.Writer.Allocating = .init(gpa);
+    defer png.deinit();
+    writeSquarePng(gpa, &png.writer, side, color) catch return error.OutOfMemory;
+    return png.toOwnedSlice();
+}
+
+fn writeSquarePng(gpa: Allocator, png: *Io.Writer, side: u32, color: [4]u8) !void {
+    var rows: Io.Writer.Allocating = .init(gpa);
+    defer rows.deinit();
+    var buffer: [4096]u8 = undefined;
+    var stored: std.compress.flate.Compress.Raw = try .init(&rows.writer, &buffer, .zlib);
+    // Each row starts with the byte of its filter, which is none.
+    for (0..side) |_| try stored.writer.splatByteAll(0, 1 + (side + 7) / 8);
+    try stored.finish();
+
+    var header: [13]u8 = undefined;
+    std.mem.writeInt(u32, header[0..4], side, .big);
+    std.mem.writeInt(u32, header[4..8], side, .big);
+    // One bit a texel, which is its place in the palette.
+    header[8..].* = .{ 1, 3, 0, 0, 0 };
+    try png.writeAll("\x89PNG\r\n\x1a\n");
+    try writeChunk(png, "IHDR", &header);
+    try writeChunk(png, "PLTE", color[0..3]);
+    try writeChunk(png, "IDAT", rows.written());
+    try writeChunk(png, "IEND", "");
+}
+
+/// Writes a chunk of a PNG: its length, its name, its bytes and the CRC of
+/// the name and the bytes.
+fn writeChunk(png: *Io.Writer, name: *const [4]u8, bytes: []const u8) Io.Writer.Error!void {
+    var crc: std.hash.Crc32 = .init();
+    crc.update(name);
+    crc.update(bytes);
+    try png.writeInt(u32, @intCast(bytes.len), .big);
+    try png.writeAll(name);
+    try png.writeAll(bytes);
+    try png.writeInt(u32, crc.final(), .big);
 }
 
 /// Hands `bytes` to `image` under `key` in a box `side` pixels square, then
@@ -391,7 +427,7 @@ test "a list of 10,000 rows, each with a picture the body hands over and frees, 
     const gpa = testing.allocator;
     var inbox: Inbox = .{};
     var state: FeedState = .{ .gpa = gpa };
-    const width = 40;
+    const width = 16;
     const height = 100;
     var window: DrawnWindow = try .init(gpa, testing.io, Feed, .{ .state = &state }, .{
         .size = .{ .w = width, .h = height },

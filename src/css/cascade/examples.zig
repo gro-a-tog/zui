@@ -53,6 +53,24 @@ pub fn open(root: *const Element, sheet: []const u8) !TestWindow {
     return window;
 }
 
+/// Counts the sweeps of values that come and go, and checks that each leaves
+/// only a few of them.
+pub const Sweeps = struct {
+    /// How many values the last frame held.
+    held: usize = 0,
+    count: u32 = 0,
+
+    /// Takes how many values a frame held. Far fewer than the last one held
+    /// means that a sweep came.
+    pub fn see(sweeps: *Sweeps, held: usize) !void {
+        defer sweeps.held = held;
+        if (held + 64 > sweeps.held) return;
+        sweeps.count += 1;
+        errdefer std.debug.print("sweep {d} left {d} values\n", .{ sweeps.count, held });
+        try testing.expect(held <= 8);
+    }
+};
+
 /// The element named `id` in the root view of `window`, a `*const
 /// Core.Window` of any backend.
 pub fn find(window: anytype, id: Tape.Id) u32 {
