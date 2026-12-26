@@ -80,23 +80,25 @@ sets_sizes: bool = false,
 asks_element: bool = false,
 /// Whether `statesOf` answers a state for some rule of the sheet.
 has_stated: bool = false,
-/// Whether what `addOwn` read moves a custom property or a font size where
-/// nothing did before, which the cascade then follows for every element.
+/// Whether what `addOwn` read moves a custom property or a property of
+/// `Stepped` where nothing did before, which the cascade then follows for
+/// every element.
 has_widened: bool = false,
 /// Every declaration of a custom property inside a keyframe, and for each
 /// of `keyframes`, its own in `custom_frames`, in the order of their
 /// offsets.
 custom_frames: []const CustomFrame = &.{},
 custom_runs: []const Sheet.Range = &.{},
-/// Every font size that a keyframe declares, and for each of `keyframes`,
-/// its own in `size_frames`, in the order of their offsets.
-size_frames: []const SizeFrame = &.{},
-size_runs: []const Sheet.Range = &.{},
-/// For each rule of the sheet, whether a transition or keyframes it
-/// declares may move the font size of an element. Empty where none does.
-sizing: []bool = &.{},
-/// The transitions of the font size that `built` names.
-size_transitions: std.ArrayList(SizeTransition) = .empty,
+/// Every value of a property of `Stepped` that a keyframe declares, and for
+/// each of `keyframes`, its own in `step_frames`, in the order of their
+/// offsets.
+step_frames: []const StepFrame = &.{},
+step_runs: []const Sheet.Range = &.{},
+/// For each rule of the sheet, the properties of `Stepped` that a transition
+/// or keyframes it declares may move. Empty where none does.
+stepping: []Stepped.Set = &.{},
+/// The transitions of the properties of `Stepped` that `built` names.
+step_transitions: std.ArrayList(StepTransitions) = .empty,
 /// Whether the sheet has keyframes and an important declaration of a
 /// property they may move, which holds against them.
 has_fixed: bool = false,
@@ -163,8 +165,8 @@ pub const Item = union(enum) {
     /// A custom property that `transition-property` names, as the sheet
     /// writes it.
     custom: []const u8,
-    /// `font-size`, or the `font` that sets it, in `transition-property`.
-    font_size,
+    /// A property of `Stepped` in `transition-property`.
+    stepped: Stepped,
     /// Whether a transition moves a property whose values interpolate only
     /// discretely: `allow-discrete` of `transition-behavior`.
     allows_discrete: bool,
@@ -267,11 +269,11 @@ pub const Built = struct {
     /// The items of its transition that move custom properties, in the
     /// order of its lists.
     customs: []const CustomTransition = &.{},
-    /// The items of its animation whose keyframes declare custom
-    /// properties or a font size, in the order of its lists.
+    /// The items of its animation whose keyframes declare custom properties
+    /// or a property of `Stepped`, in the order of its lists.
     custom_animations: []const CustomAnimation = &.{},
-    /// The transition of its font size, in `size_transitions`.
-    size_transition: SizeTransition.Index = .none,
+    /// Its transitions of the properties of `Stepped`, in `step_transitions`.
+    steps: StepIndex = .none,
     /// The `interpolate-size` the element declares, or null where it
     /// inherits it.
     sizes: ?style.InterpolateSize = null,
@@ -289,28 +291,69 @@ pub const CustomFrame = struct {
     value: []const Token,
 };
 
-/// A declaration of `font-size` or `font` inside a keyframe.
-pub const SizeFrame = struct {
+/// A property that no value of `style.Animatable` moves: the cascade computes
+/// the element again from the value that it shows in each frame.
+pub const Stepped = enum {
+    font_size,
+    shape_outside,
+    shape_margin,
+    shape_image_threshold,
+
+    pub const Set = std.EnumSet(Stepped);
+
+    /// Those that `cascade/float_shape_motions.zig` steps.
+    pub const float_shape: Set = .initMany(&.{ .shape_outside, .shape_margin, .shape_image_threshold });
+
+    /// The one that `property` is, or null for none.
+    pub fn of(property: Style.Property) ?Stepped {
+        return switch (property) {
+            inline .font_size, .shape_outside, .shape_margin, .shape_image_threshold => |tag| @field(Stepped, @tagName(tag)),
+            else => null,
+        };
+    }
+
+    /// The one that the property `name` of CSS sets, or null for none.
+    pub fn named(name: []const u8) ?Stepped {
+        const names = [_]struct { []const u8, Stepped }{
+            .{ "font-size", .font_size },
+            .{ "font", .font_size },
+            .{ "shape-outside", .shape_outside },
+            .{ "shape-margin", .shape_margin },
+            .{ "shape-image-threshold", .shape_image_threshold },
+        };
+        for (names) |entry| if (std.ascii.eqlIgnoreCase(entry[0], name)) return entry[1];
+        return null;
+    }
+};
+
+/// A declaration of a property of `Stepped` inside a keyframe.
+pub const StepFrame = struct {
     /// Where its keyframe stands, from 0 to 1.
     offset: f32,
     /// The easing of its keyframe, or null for the animation's own.
     easing: ?motion.Easing,
+    property: Stepped,
     /// What it computes to for each element, as `Rules.contextual_value`
     /// names it.
     value: u32,
 };
 
-/// What times the transition of an element's font size.
-pub const SizeTransition = struct {
+/// What times the transition of one property of `Stepped`.
+pub const StepTransition = struct {
     timing: motion.Timing,
     delay: std.Io.Duration,
-
-    /// An index into `size_transitions`.
-    pub const Index = enum(u32) { none = std.math.maxInt(u32), _ };
+    allows_discrete: bool,
 };
 
+/// The transition of each property of `Stepped`, or null for one that an
+/// element does not move.
+pub const StepTransitions = std.EnumArray(Stepped, ?StepTransition);
+
+/// An index into `step_transitions`.
+const StepIndex = enum(u32) { none = std.math.maxInt(u32), _ };
+
 /// An item of an element's animation whose keyframes declare custom
-/// properties or a font size.
+/// properties or a property of `Stepped`.
 pub const CustomAnimation = struct {
     /// Its place in the element's `animation` list, which, with the name,
     /// tells it from another item.
@@ -320,8 +363,9 @@ pub const CustomAnimation = struct {
     /// The declarations of custom properties of its keyframes, in the order
     /// of their offsets.
     frames: []const CustomFrame,
-    /// The font sizes that its keyframes declare, in the same order.
-    sizes: []const SizeFrame,
+    /// The properties of `Stepped` that its keyframes declare, in the same
+    /// order.
+    steps: []const StepFrame,
     timing: motion.css.Iterations,
     /// The easing of each keyframe that names none.
     easing: motion.Easing,
@@ -381,10 +425,10 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
     errdefer gpa.free(custom_frames);
     const custom_runs = try builder.custom_runs.toOwnedSlice(gpa);
     errdefer gpa.free(custom_runs);
-    const size_frames = try builder.size_frames.toOwnedSlice(gpa);
-    errdefer gpa.free(size_frames);
-    const size_runs = try builder.size_runs.toOwnedSlice(gpa);
-    errdefer gpa.free(size_runs);
+    const step_frames = try builder.step_frames.toOwnedSlice(gpa);
+    errdefer gpa.free(step_frames);
+    const step_runs = try builder.step_runs.toOwnedSlice(gpa);
+    errdefer gpa.free(step_runs);
     const gated = try gatedOf(gpa, rules, builder.keyframe_rules.items);
     errdefer gpa.free(gated);
     const waiting_rules = try builder.waiting_rules.toOwnedSlice(gpa);
@@ -392,7 +436,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
     const keyframe_rules = try builder.keyframe_rules.toOwnedSlice(gpa);
     errdefer gpa.free(keyframe_rules);
     const reads = builder.reads.items;
-    const sizing = try sizingOf(gpa, rules, builder.runs, reads, builder.items.items, size_frames.len != 0);
+    const stepping = try steppingOf(gpa, rules, builder.runs, reads, builder.items.items, step_frames);
     var motions: Motions = .{
         .keyframes = keyframes,
         .frames = frames,
@@ -414,9 +458,9 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         } else false,
         .custom_frames = custom_frames,
         .custom_runs = custom_runs,
-        .size_frames = size_frames,
-        .size_runs = size_runs,
-        .sizing = sizing,
+        .step_frames = step_frames,
+        .step_runs = step_runs,
+        .stepping = stepping,
         .waiting_rules = waiting_rules,
         .gated = gated,
         .moves_ink = movesColorAlone(reads, builder.items.items) and rules.drawsInColor(),
@@ -464,10 +508,10 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     gpa.free(motions.starting_runs);
     gpa.free(motions.custom_frames);
     gpa.free(motions.custom_runs);
-    gpa.free(motions.size_frames);
-    gpa.free(motions.size_runs);
-    gpa.free(motions.sizing);
-    motions.size_transitions.deinit(gpa);
+    gpa.free(motions.step_frames);
+    gpa.free(motions.step_runs);
+    gpa.free(motions.stepping);
+    motions.step_transitions.deinit(gpa);
     gpa.free(motions.waiting_rules);
     motions.waiting.deinit(gpa);
     motions.built.deinit(gpa);
@@ -611,21 +655,22 @@ pub fn addOwn(motions: *Motions, gpa: Allocator, rules: *const Rules, read: u32,
         motions.has_widened = true;
     }
     if (rules.drawsInColor() and movesColorAlone(made, builder.items.items)) motions.moves_ink = true;
-    if (movesSize(rules, own, builder.items.items)) try motions.widenSizing(gpa, read);
+    const steps = stepsOf(rules, own, builder.items.items);
+    if (steps.count() != 0) try motions.widenStepping(gpa, read, steps);
     return @intCast(builder.reads.items.len - 1);
 }
 
-/// Has `sizing` say of each rule that holds the declaration `read` that it may
-/// move a font size.
-fn widenSizing(motions: *Motions, gpa: Allocator, read: u32) Allocator.Error!void {
-    if (motions.sizing.len == 0) {
-        const sizing = try gpa.alloc(bool, motions.runs.len);
-        @memset(sizing, false);
-        motions.sizing = sizing;
+/// Has `stepping` say of each rule that holds the declaration `read` that it
+/// may move `steps`.
+fn widenStepping(motions: *Motions, gpa: Allocator, read: u32, steps: Stepped.Set) Allocator.Error!void {
+    if (motions.stepping.len == 0) {
+        const stepping = try gpa.alloc(Stepped.Set, motions.runs.len);
+        @memset(stepping, .empty);
+        motions.stepping = stepping;
     }
-    for (motions.runs, motions.sizing) |run, *moves| {
-        if (read < run.start or read >= run.end or moves.*) continue;
-        moves.* = true;
+    for (motions.runs, motions.stepping) |run, *moved| {
+        if (read < run.start or read >= run.end or steps.subsetOf(moved.*)) continue;
+        moved.setUnion(steps);
         motions.has_widened = true;
     }
 }
@@ -781,37 +826,45 @@ fn movesColorAlone(reads: []const Read, items: []const Item) bool {
     return false;
 }
 
-/// What `Motions.sizing` holds for a sheet of `rules`, whose rules hold
-/// `runs` of `reads`, with the lists in `items`: a rule that names `font-size`
-/// in a transition, one that moves every property where the sheet sets
-/// `font-size`, any that names an animation where the keyframes do, and any
-/// that inherits either.
-fn sizingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, reads: []const Read, items: []const Item, has_frames: bool) Allocator.Error![]bool {
-    const sizing = try gpa.alloc(bool, runs.len);
+/// What `Motions.stepping` holds for a sheet of `rules`, whose rules hold
+/// `runs` of `reads`, with the lists in `items`: for each rule, what a
+/// transition names, or every property where the sheet sets it, and what
+/// `frames` declare where it names an animation. One that inherits either
+/// may move all of them.
+fn steppingOf(gpa: Allocator, rules: *const Rules, runs: []const Sheet.Range, reads: []const Read, items: []const Item, frames: []const StepFrame) Allocator.Error![]Stepped.Set {
+    var framed: Stepped.Set = .empty;
+    for (frames) |frame| framed.insert(frame.property);
+    const stepping = try gpa.alloc(Stepped.Set, runs.len);
     var has_any = false;
-    for (sizing, runs) |*moves, run| {
-        moves.* = for (reads[run.start..run.end]) |read| {
-            if (has_frames and read.sets.contains(.animation_name)) break true;
-            if (movesSize(rules, read, items)) break true;
-        } else false;
-        if (moves.*) has_any = true;
+    for (stepping, runs) |*moved, run| {
+        moved.* = .empty;
+        for (reads[run.start..run.end]) |read| {
+            if (read.sets.contains(.animation_name)) moved.setUnion(framed);
+            moved.setUnion(stepsOf(rules, read, items));
+        }
+        if (moved.count() != 0) has_any = true;
     }
-    if (has_any) return sizing;
-    gpa.free(sizing);
+    if (has_any) return stepping;
+    gpa.free(stepping);
     return &.{};
 }
 
-/// Whether the transition that `read` declares, with its lists in `items`, may
-/// move a font size that the sheet of `rules` sets.
-fn movesSize(rules: *const Rules, read: Read, items: []const Item) bool {
-    const is_set = rules.sets.contains(.font_size);
-    if (is_set and read.inherits.contains(.transition_property)) return true;
+/// The properties of `Stepped` that the transition that `read` declares, with
+/// its lists in `items`, may move in the sheet of `rules`.
+fn stepsOf(rules: *const Rules, read: Read, items: []const Item) Stepped.Set {
+    var set: Stepped.Set = .empty;
+    inline for (@typeInfo(Stepped).@"enum".field_names) |name| {
+        if (rules.sets.contains(@field(Style.Property, name))) set.insert(@field(Stepped, name));
+    }
+    if (read.inherits.contains(.transition_property)) return set;
     // A transition that names no property moves every one.
-    if (!read.sets.contains(.transition_property)) return is_set and read.sets.contains(.transition_duration);
+    if (!read.sets.contains(.transition_property)) return if (read.sets.contains(.transition_duration)) set else .empty;
     const range = read.lists.get(.transition_property);
-    return for (items[range.start..range.end]) |item| {
-        if (item == .font_size or (is_set and isEvery(item))) break true;
-    } else false;
+    var moved: Stepped.Set = .empty;
+    for (items[range.start..range.end]) |item| {
+        if (item == .stepped) moved.insert(item.stepped) else if (isEvery(item)) moved.setUnion(set);
+    }
+    return moved;
 }
 
 /// Whether `item` of a `transition-property` is `all`.
@@ -819,18 +872,25 @@ fn isEvery(item: Item) bool {
     return item == .properties and item.properties.eql(.full);
 }
 
-/// Whether a rule among `entries` may move the font size of the element they
-/// match.
-pub fn movesFontSize(motions: *const Motions, rules: *const Rules, entries: []const u32) bool {
-    if (motions.sizing.len == 0) return false;
+/// Every property of `Stepped` that a rule may move.
+pub fn stepped(motions: *const Motions) Stepped.Set {
+    var all: Stepped.Set = .empty;
+    for (motions.stepping) |moved| all.setUnion(moved);
+    return all;
+}
+
+/// Whether a rule among `entries` may move a property of `Stepped` of the
+/// element they match.
+pub fn movesStepped(motions: *const Motions, rules: *const Rules, entries: []const u32) bool {
+    if (motions.stepping.len == 0) return false;
     return for (entries) |entry| {
-        if (motions.sizing[rules.index.entries[entry].rule]) break true;
+        if (motions.stepping[rules.index.entries[entry].rule].count() != 0) break true;
     } else false;
 }
 
-/// The transition of the font size that `built` holds, or null for none.
-pub fn sizeTransitionOf(motions: *const Motions, built: Built) ?SizeTransition {
-    return if (built.size_transition == .none) null else motions.size_transitions.items[@backingInt(built.size_transition)];
+/// The transition of each property of `Stepped` that `built` holds.
+pub fn stepTransitionsOf(motions: *const Motions, built: Built) StepTransitions {
+    return if (built.steps == .none) .initFill(null) else motions.step_transitions.items[@backingInt(built.steps)];
 }
 
 /// The properties whose every part an important declaration of `entries`
@@ -1050,7 +1110,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         } else false;
         if (moves_transform) built.transform = motions.listOf(winners, .transform, &.{.{ .transform = null }})[0].transform;
         built.customs = try customTransitions(arena, names, list, behaviors);
-        if (motions.sizing.len != 0) built.size_transition = try motions.addSizeTransition(gpa, names, list);
+        if (motions.stepping.len != 0) built.steps = try motions.addStepTransitions(gpa, names, list);
     }
     const has_animation = winners[@backingInt(Longhand.animation_name)] != none;
     if (has_animation) {
@@ -1073,12 +1133,12 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             const item = try arena.create(style.Animation);
             const duration = durations[i % durations.len].time;
             const run = motions.custom_runs[index];
-            const size_run = motions.size_runs[index];
-            if (run.len() != 0 or size_run.len() != 0) try custom_animations.append(arena, .{
+            const step_run = motions.step_runs[index];
+            if (run.len() != 0 or step_run.len() != 0) try custom_animations.append(arena, .{
                 .place = @intCast(i),
                 .name = motions.keyframes[index].name,
                 .frames = try timedFrames(CustomFrame, arena, motions.custom_frames[run.start..run.end], duration),
-                .sizes = try timedFrames(SizeFrame, arena, motions.size_frames[size_run.start..size_run.end], duration),
+                .steps = try timedFrames(StepFrame, arena, motions.step_frames[step_run.start..step_run.end], duration),
                 .timing = .{
                     .duration = duration,
                     .delay = delays[i % delays.len].time,
@@ -1222,18 +1282,21 @@ fn customTransitions(arena: Allocator, names: []const Item, list: []const style.
     return customs;
 }
 
-/// Adds the transition of the font size that the items `names` of a
-/// transition and their timing in `list` make, the last that moves it, or
-/// none.
-fn addSizeTransition(motions: *Motions, gpa: Allocator, names: []const Item, list: []const style.Transition) Allocator.Error!SizeTransition.Index {
-    var i = names.len;
-    while (i > 0) {
-        i -= 1;
-        if (names[i] != .font_size and !isEvery(names[i])) continue;
-        try motions.size_transitions.append(gpa, .{ .timing = list[i].timing, .delay = list[i].delay });
-        return @fromBackingInt(@intCast(motions.size_transitions.items.len - 1));
+/// Adds the transitions of the properties of `Stepped` that the items `names`
+/// of a transition and their timing in `list` make, of each the last that
+/// moves it, or none.
+fn addStepTransitions(motions: *Motions, gpa: Allocator, names: []const Item, list: []const style.Transition) Allocator.Error!StepIndex {
+    var transitions: StepTransitions = .initFill(null);
+    var has_any = false;
+    for (names, list) |name, item| {
+        const moved: Stepped.Set = if (name == .stepped) .initOne(name.stepped) else if (isEvery(name)) .full else continue;
+        var each = moved.iterator();
+        while (each.next()) |property| transitions.set(property, .{ .timing = item.timing, .delay = item.delay, .allows_discrete = item.allows_discrete });
+        has_any = true;
     }
-    return .none;
+    if (!has_any) return .none;
+    try motions.step_transitions.append(gpa, transitions);
+    return @fromBackingInt(@intCast(motions.step_transitions.items.len - 1));
 }
 
 /// What an item of `transition-property` names of custom properties: one
@@ -1252,7 +1315,7 @@ fn propertyItem(word: []const u8) Item {
     if (std.ascii.eqlIgnoreCase(word, "all")) return .{ .properties = .full };
     if (std.ascii.eqlIgnoreCase(word, "none")) return .{ .properties = .empty };
     if (std.mem.startsWith(u8, word, "--")) return .{ .custom = word };
-    if (std.ascii.eqlIgnoreCase(word, "font-size") or std.ascii.eqlIgnoreCase(word, "font")) return .font_size;
+    if (Stepped.named(word)) |property| return .{ .stepped = property };
     return .{ .properties = animatedBy(word) };
 }
 
@@ -1687,7 +1750,8 @@ const Builder = struct {
     has_zoom: bool = false,
     /// The color of the element whose own keyframes are read.
     current: ?geometry.Color = null,
-    /// `Rules.contextual`, among them the font sizes of the keyframes.
+    /// `Rules.contextual`, among them the values of `Stepped` of the
+    /// keyframes.
     contextual: []const Rules.Contextual = &.{},
     keyframes: std.ArrayList(style.Keyframes) = .empty,
     /// For each of `keyframes`, its rule.
@@ -1695,8 +1759,8 @@ const Builder = struct {
     frames: std.ArrayList(style.Keyframe) = .empty,
     custom_frames: std.ArrayList(CustomFrame) = .empty,
     custom_runs: std.ArrayList(Sheet.Range) = .empty,
-    size_frames: std.ArrayList(SizeFrame) = .empty,
-    size_runs: std.ArrayList(Sheet.Range) = .empty,
+    step_frames: std.ArrayList(StepFrame) = .empty,
+    step_runs: std.ArrayList(Sheet.Range) = .empty,
     waiting_rules: std.ArrayList(u32) = .empty,
     reads: std.ArrayList(Read) = .empty,
     items: std.ArrayList(Item) = .empty,
@@ -1709,8 +1773,8 @@ const Builder = struct {
         b.frames.deinit(b.gpa);
         b.custom_frames.deinit(b.gpa);
         b.custom_runs.deinit(b.gpa);
-        b.size_frames.deinit(b.gpa);
-        b.size_runs.deinit(b.gpa);
+        b.step_frames.deinit(b.gpa);
+        b.step_runs.deinit(b.gpa);
         b.waiting_rules.deinit(b.gpa);
         b.reads.deinit(b.gpa);
         b.items.deinit(b.gpa);
@@ -1762,7 +1826,7 @@ const Builder = struct {
         for (found.items) |r| {
             const start = b.frames.items.len;
             const custom_start: u32 = @intCast(b.custom_frames.items.len);
-            const size_start: u32 = @intCast(b.size_frames.items.len);
+            const step_start: u32 = @intCast(b.step_frames.items.len);
             var inside = sheet.children(r);
             while (inside.next()) |k| {
                 const rule = sheet.rules[k];
@@ -1785,7 +1849,7 @@ const Builder = struct {
                         copy.offset = placed;
                         try b.frames.append(b.gpa, copy);
                         try b.readCustomFrames(rule, placed, frame.easing);
-                        try b.readSizeFrames(rule, placed, frame.easing);
+                        try b.readStepFrames(rule, placed, frame.easing);
                     };
                     if (!cursor.nextItem()) break;
                 }
@@ -1808,9 +1872,9 @@ const Builder = struct {
             // A later declaration of one property at one offset wins, which
             // the sort keeps after the earlier.
             std.sort.insertion(CustomFrame, b.custom_frames.items[custom_start..], {}, customOffsetBefore);
-            std.sort.insertion(SizeFrame, b.size_frames.items[size_start..], {}, sizeOffsetBefore);
+            std.sort.insertion(StepFrame, b.step_frames.items[step_start..], {}, stepOffsetBefore);
             try b.custom_runs.append(b.gpa, .{ .start = custom_start, .end = @intCast(b.custom_frames.items.len) });
-            try b.size_runs.append(b.gpa, .{ .start = size_start, .end = @intCast(b.size_frames.items.len) });
+            try b.step_runs.append(b.gpa, .{ .start = step_start, .end = @intCast(b.step_frames.items.len) });
             try b.keyframe_rules.append(b.gpa, r);
             try b.keyframes.append(b.gpa, .{ .name = nameOf(sheet, sheet.rules[r]), .frames = &.{} });
             b.keyframes.items[b.keyframes.items.len - 1].frames.len = kept - start;
@@ -1838,13 +1902,13 @@ const Builder = struct {
         }
     }
 
-    /// Notes each font size that the keyframe `rule`, which stands at
-    /// `offset` with `easing`, declares.
-    fn readSizeFrames(b: *Builder, rule: Sheet.Rule, offset: f32, easing: ?motion.Easing) Allocator.Error!void {
+    /// Notes each value of a property of `Stepped` that the keyframe `rule`,
+    /// which stands at `offset` with `easing`, declares.
+    fn readStepFrames(b: *Builder, rule: Sheet.Rule, offset: f32, easing: ?motion.Easing) Allocator.Error!void {
         for (b.contextual, 0..) |contextual, i| {
-            if (contextual.property != .font_size) continue;
+            const property = Stepped.of(contextual.property) orelse continue;
             if (contextual.declaration < rule.declarations.start or contextual.declaration >= rule.declarations.end) continue;
-            try b.size_frames.append(b.gpa, .{ .offset = offset, .easing = easing, .value = Rules.contextual_value | @as(u32, @intCast(i)) });
+            try b.step_frames.append(b.gpa, .{ .offset = offset, .easing = easing, .property = property, .value = Rules.contextual_value | @as(u32, @intCast(i)) });
         }
     }
 
@@ -2477,7 +2541,7 @@ fn offsetBefore(_: void, a: style.Keyframe, b: style.Keyframe) bool {
     return a.offset < b.offset;
 }
 
-fn sizeOffsetBefore(_: void, a: SizeFrame, b: SizeFrame) bool {
+fn stepOffsetBefore(_: void, a: StepFrame, b: StepFrame) bool {
     return a.offset < b.offset;
 }
 

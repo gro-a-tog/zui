@@ -151,7 +151,7 @@ What that means for the shape:
 
 - **Styles come three ways, and meet in one place.** Fields an element sets in Zig, classes merged at compile time, and stylesheets in CSS syntax. All three resolve to the computed style of an element.
 - **Selectors match zui's element tree.** An element has a kind, an id, classes, states and its place among its siblings, which is what CSS's selectors read. The cascade, specificity, `!important`, inheritance, custom properties and `calc()` follow the specifications.
-- **Layout covers CSS's formatting models:** block and inline flow, flexbox with wrapping, grid, positioning, and the rest the specifications define. Each mode lays out in as few passes as it can. The rows and columns of the first layout engine became the part of flexbox that a box with no flexbox field uses, as `src/layout.zig` says.
+- **Layout covers CSS's formatting models:** block and inline flow, flexbox with wrapping, grid, positioning, floats whose lines wrap around `shape-outside`, `shape-margin` and `shape-image-threshold`, and the rest the specifications define. Each mode lays out in as few passes as it can. The rows and columns of the first layout engine became the part of flexbox that a box with no flexbox field uses, as `src/layout.zig` says.
 - **Paint covers CSS's visual properties:** backgrounds with images and gradients, every border style, shadows, transforms, opacity, filters and clipping, in stacking contexts that keep paint order without sorting where they can.
 
 How it stays fast, and what each point rests on:

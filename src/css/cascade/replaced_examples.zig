@@ -20,7 +20,8 @@ const moving =
     \\@keyframes all { from {
     \\  transform: translateX(10%) rotate(3deg); translate: 5px; filter: blur(1px); backdrop-filter: blur(3px); clip-path: circle(9px);
     \\  border-shape: polygon(0 0, 90% 0, 0 9px) circle(3px); offset-rotate: 10deg; border-radius: 1px; box-shadow: 0 3px red, 0 4px blue; text-shadow: 0 3px red, 0 4px blue; outline: 4px solid red; width: calc(12px + 10%);
-    \\  margin: calc(1px + 1%); opacity: 0.5; background-color: red; color: red; --r: 3 } }
+    \\  margin: calc(1px + 1%); opacity: 0.5; background-color: red; color: red; --r: 3;
+    \\  shape-outside: polygon(9px 0, 90% 0, 0 9px); shape-margin: 4px; shape-image-threshold: 0.5 } }
     \\@keyframes slide { from { translate: 0 40px } }
     \\.page { width: 400px; height: 300px }
     \\.button { width: 20px; height: 20px }
@@ -31,7 +32,7 @@ const moving =
     \\  box-shadow: 0 1px red, 0 2px red, 0 3px red; text-shadow: 0 1px red, 0 2px blue; font-family: "One", "Two"; --r: 2 }
     \\.card, .runs { border-shape: polygon(0 0, 100% 0, 0 100%) circle(5px); shape-outside: polygon(0 0, 100% 0, 0 100%); shape-margin: calc(var(--r) * 1px) }
     \\.card { transition: all 1s linear(0, 0.2, 1); view-transition-name: card; clip-path: polygon(0 0, 100% 0, 0 100%) }
-    \\.card.on { width: calc(40px + 5%); grid-template-columns: 2fr 1fr; margin: 5%;
+    \\.card.on { shape-margin: calc(var(--r) * 3px); width: calc(40px + 5%); grid-template-columns: 2fr 1fr; margin: 5%;
     \\  border-shape: polygon(9px 0, 100% 0, 0 100%) circle(9px); shape-outside: linear-gradient(red, blue 20%, red);
     \\  transform: translateX(80%); clip-path: polygon(0 9px, 100% 0, 0 100%); filter: blur(6px) contrast(1); backdrop-filter: blur(4px);
     \\  mask-image: linear-gradient(blue, red 20%, blue); background-image: linear-gradient(blue, red 20%, blue), linear-gradient(red, blue 40%, red);

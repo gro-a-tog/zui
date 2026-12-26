@@ -15,6 +15,7 @@ const values = @import("../values.zig");
 const motion = @import("../../motion.zig");
 const Tape = @import("../../Tape.zig");
 const Customs = @import("Customs.zig");
+const float_shape_motions = @import("float_shape_motions.zig");
 const CustomTransition = Motions.CustomTransition;
 const Token = tokenizer.Token;
 const CustomMotions = @This();
@@ -26,11 +27,11 @@ running: std.ArrayList(Running) = .empty,
 /// `follow` reached begin, so that `spanOf` finds them with no search when
 /// the cascade reaches elements in the order of `running`.
 cursor: usize = 0,
-/// How many transitions are under way: those of `running` and those of
-/// `sizes`.
+/// How many transitions are under way: those of `running`, those of `sizes`
+/// and the elements among `shapes` that one moves.
 under_way: usize = 0,
 /// The animations through keyframes that declare custom properties or a
-/// font size, of each element that declares one.
+/// property of `Motions.Stepped`, of each element that declares one.
 animated: std.ArrayList(Animated) = .empty,
 /// What each element whose transition moves custom properties showed the
 /// last time the cascade reached it, by the element's key.
@@ -38,6 +39,9 @@ showed: std.array_hash_map.Auto(Tape.Key, Showed) = .empty,
 /// The font size of each element whose transition moves it, by the
 /// element's key, which `font_sizes.zig` steps.
 sizes: std.array_hash_map.Auto(Tape.Key, Size) = .empty,
+/// The shape of each float whose transition moves it, by the element's key,
+/// which `float_shape_motions.zig` steps.
+shapes: std.array_hash_map.Auto(Tape.Key, float_shape_motions.Moving) = .empty,
 /// Room for `follow`: the values it hands back, and their text.
 shown: std.ArrayList(Shown) = .empty,
 text: std.ArrayList(u8) = .empty,
@@ -92,7 +96,8 @@ pub const Running = struct {
 };
 
 /// An item of an element's animation whose keyframes declare custom
-/// properties or a font size, as `animation.Keyframed` is one of zui's own properties.
+/// properties or a property of `Motions.Stepped`, as `animation.Keyframed` is
+/// one of zui's own properties.
 pub const Animated = struct {
     element: Tape.Key,
     /// The key of the view that declares the element.
@@ -116,8 +121,9 @@ pub const Animated = struct {
     /// step before, so that the step after it ends starts no transition.
     applied: bool = false,
     applied_before: bool = false,
-    /// Whether its keyframes declare custom properties.
+    /// Whether its keyframes declare custom properties, and a font size.
     moves_customs: bool = false,
+    moves_size: bool = false,
     /// When a step last gave its values or ended them, if one did.
     moved: ?Io.Timestamp = null,
 
@@ -191,6 +197,8 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.animated.deinit(gpa);
     motions.showed.deinit(gpa);
     motions.sizes.deinit(gpa);
+    for (motions.shapes.values()) |*shape| shape.deinit(gpa);
+    motions.shapes.deinit(gpa);
     motions.shown.deinit(gpa);
     motions.text.deinit(gpa);
     motions.* = undefined;
@@ -205,6 +213,8 @@ pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
     motions.animated.clearRetainingCapacity();
     motions.showed.clearRetainingCapacity();
     motions.sizes.clearRetainingCapacity();
+    for (motions.shapes.values()) |*shape| shape.deinit(gpa);
+    motions.shapes.clearRetainingCapacity();
 }
 
 /// Forgets what every element showed, whose maps `Customs.forget` forgot.
@@ -283,6 +293,7 @@ pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, e
     }
     _ = motions.showed.swapRemove(element);
     motions.dropSize(element);
+    motions.dropShape(gpa, element);
 }
 
 /// Ends the transition of the font size of element `element` and forgets
@@ -290,6 +301,13 @@ pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, e
 pub fn dropSize(motions: *CustomMotions, element: Tape.Key) void {
     const dropped = motions.sizes.fetchSwapRemove(element) orelse return;
     if (dropped.value.transition != null) motions.under_way -= 1;
+}
+
+/// `dropSize` for the shape of a float.
+pub fn dropShape(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) void {
+    var dropped = motions.shapes.fetchSwapRemove(element) orelse return;
+    if (dropped.value.isMoving()) motions.under_way -= 1;
+    dropped.value.deinit(gpa);
 }
 
 /// Keeps `map` as what the element at `place` showed, which a transition
@@ -326,14 +344,20 @@ pub fn sweep(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
     }
 }
 
-/// Forgets the font size of each element of view `view` that pass `stamp`,
-/// which restyled every element of the view, did not reach.
-pub fn sweepSizes(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
+/// Forgets the font size and the shape of each element of view `view` that
+/// pass `stamp`, which restyled every element of the view, did not reach.
+pub fn sweepStepped(motions: *CustomMotions, gpa: Allocator, view: Tape.Key, stamp: u32) void {
     var i = motions.sizes.count();
     while (i > 0) {
         i -= 1;
         const size = motions.sizes.values()[i];
         if (size.view == view and size.stamp != stamp) motions.dropSize(motions.sizes.keys()[i]);
+    }
+    i = motions.shapes.count();
+    while (i > 0) {
+        i -= 1;
+        const shape = &motions.shapes.values()[i];
+        if (shape.view == view and shape.stamp != stamp) motions.dropShape(gpa, motions.shapes.keys()[i]);
     }
 }
 
@@ -596,6 +620,9 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, place: Place, ani
         animated.stamp = place.stamp;
         animated.timing = item.timing;
         animated.moves_customs = item.frames.len != 0;
+        animated.moves_size = for (item.steps) |frame| {
+            if (frame.property == .font_size) break true;
+        } else false;
         // A pause holds the time it has run, and running again goes on from
         // there (css-animations-1 §4.8, `animation-play-state`).
         switch (item.play_state) {
@@ -649,7 +676,53 @@ fn animates(motions: *const CustomMotions, element: Tape.Key, animations: []cons
 
 /// The most keyframes of one property that an animation reads, with the
 /// two it adds at 0 and at 1, as `animation.zig` reads those of zui's own.
-pub const max_stops = 32;
+const max_stops = 32;
+
+/// The values that the keyframes of an animation give one property, with the
+/// element's own at 0 and at 1 where none gives one there
+/// (css-animations-1 §3).
+pub fn Stops(comptime T: type) type {
+    return struct {
+        const Self = @This();
+
+        /// The element's own value.
+        own: T,
+        /// The easing of each keyframe that names none.
+        easing: motion.Easing,
+        stops: [max_stops]motion.css.Stop = undefined,
+        values: [max_stops]T = undefined,
+        len: usize = 0,
+
+        /// The values on either side of a progress, and how far it is from
+        /// the first to the second.
+        pub const Interval = struct { from: T, to: T, fraction: f32 };
+
+        /// Adds the value of a keyframe at `offset`, which stands before none
+        /// that was added. A later one at the same offset wins.
+        pub fn add(s: *Self, offset: f32, easing: ?motion.Easing, value: T) void {
+            if (s.len == 0 and offset > 0) s.append(0, null, s.own);
+            if (s.len != 0 and s.stops[s.len - 1].offset == offset) s.len -= 1;
+            if (s.len == max_stops - 1) return;
+            s.append(offset, easing, value);
+        }
+
+        /// The values on either side of the progress `at`, or null where no
+        /// keyframe gave one.
+        pub fn between(s: *Self, at: f32) ?Interval {
+            if (s.len == 0) return null;
+            if (s.stops[s.len - 1].offset < 1) s.append(1, null, s.own);
+            if (s.len == 1) return .{ .from = s.values[0], .to = s.values[0], .fraction = 0 };
+            const interval = motion.css.between(s.stops[0..s.len], at);
+            return .{ .from = s.values[interval.first], .to = s.values[interval.second], .fraction = interval.fraction };
+        }
+
+        fn append(s: *Self, offset: f32, easing: ?motion.Easing, value: T) void {
+            s.stops[s.len] = .{ .offset = offset, .easing = easing orelse s.easing };
+            s.values[s.len] = value;
+            s.len += 1;
+        }
+    };
+}
 
 /// The value of the property `name` that the animation `item` shows at
 /// progress `at`, kept in `customs`, or null for the guaranteed-invalid
@@ -667,38 +740,15 @@ fn animatedValue(
     target: Customs.Map,
     at: f32,
 ) Allocator.Error!?Sheet.Range {
-    var stops: [max_stops]motion.css.Stop = undefined;
-    var tokens: [max_stops]?[]const Token = undefined;
-    var len: usize = 0;
     const base = valueOf(customs, target, name);
+    var stops: Stops(?[]const Token) = .{ .own = base, .easing = item.easing };
     for (item.frames) |frame| {
         if (!Customs.eqlName(frame.name, name)) continue;
-        const value = keyframeValue(customs, customs.sourceOf(sheet_source), outer, base, name, frame.value);
-        if (len == 0 and frame.offset > 0) {
-            stops[0] = .{ .offset = 0, .easing = item.easing };
-            tokens[0] = base;
-            len = 1;
-        }
-        // A later declaration at the same offset wins.
-        if (len != 0 and stops[len - 1].offset == frame.offset) {
-            stops[len - 1].easing = frame.easing orelse item.easing;
-            tokens[len - 1] = value;
-            continue;
-        }
-        if (len == max_stops - 1) break;
-        stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse item.easing };
-        tokens[len] = value;
-        len += 1;
+        stops.add(frame.offset, frame.easing, keyframeValue(customs, customs.sourceOf(sheet_source), outer, base, name, frame.value));
     }
-    if (len == 0) return null;
-    if (stops[len - 1].offset < 1) {
-        stops[len] = .{ .offset = 1, .easing = item.easing };
-        tokens[len] = base;
-        len += 1;
-    }
-    const interval: motion.css.Interval = if (len == 1) .{ .first = 0, .second = 0, .fraction = 0 } else motion.css.between(stops[0..len], at);
-    const from = tokens[interval.first];
-    const to = tokens[interval.second];
+    const interval = stops.between(at) orelse return null;
+    const from = interval.from;
+    const to = interval.to;
     motions.text.clearRetainingCapacity();
     if (customs.registrationOf(name)) |registration| if (registration.syntax != .universal) moved: {
         const start_value = try typedOf(customs, gpa, sheet_source, registration.syntax, target, from orelse break :moved) orelse break :moved;

@@ -39,6 +39,7 @@ const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
 const line_snap = @import("line_snap.zig");
+const float_shape_motions = @import("float_shape_motions.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
@@ -803,12 +804,12 @@ fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
 }
 
 /// Restyles every view once a `var()` in a transition gave the first that
-/// moves a custom property or a font size, whose values the cascade kept for
-/// no element.
+/// moves a custom property or a property of `Motions.Stepped`, whose values the
+/// cascade kept for no element.
 noinline fn followWidened(styles: *Styles, core: *Core) Allocator.Error!void {
     styles.motions.has_widened = false;
     styles.moves_customs = styles.movesCustoms();
-    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    if (styles.motions.stepping.len != 0) styles.noteStepping();
     styles.pass +%= 1;
     try styles.restyleAll(core);
 }
@@ -1088,8 +1089,36 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
 fn noteMotions(styles: *Styles) void {
     styles.moves_customs = styles.movesCustoms();
     styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
-    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    if (styles.motions.stepping.len != 0) styles.noteStepping();
     if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
+}
+
+/// Notes what the rules that may move a property of `Motions.Stepped` ask of a
+/// restyle. Out of line, as few sheets have one.
+noinline fn noteStepping(styles: *Styles) void {
+    const rules = &styles.rules;
+    for (styles.motions.stepping, 0..) |stepped, r| {
+        if (stepped.contains(.font_size)) rules.features.insert(.font_sizes);
+        if (stepped.intersectWith(Motions.Stepped.float_shape).count() == 0) continue;
+        rules.features.insert(.float_shape_motions);
+        // The shape that it moves is in a record of the element.
+        rules.record_rules.set(r);
+    }
+}
+
+/// Whether a sheet of `features` may move a property of `Motions.Stepped`, one
+/// test for them all.
+fn stepsProperties(features: std.EnumSet(Rules.Feature)) bool {
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions })).count() != 0;
+}
+
+/// Steps what moves the properties of `Motions.Stepped` of the element of
+/// `up`, whose style `styled` the cascade just made of the entries `entries`
+/// over `declared`. Out of line, as few sheets move one.
+noinline fn stepProperties(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
+    if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, entries, declared, up, styled);
+    // A shape may be in `em` of the size that moves.
+    if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled);
 }
 
 /// Whether the sheet's transitions may move custom properties.
@@ -1097,17 +1126,18 @@ fn movesCustoms(styles: *const Styles) bool {
     return styles.motions.moves_customs or (styles.motions.has_transitions and styles.customs.registrations.len != 0);
 }
 
-/// Whether a transition of a custom property or of a font size is under way
-/// or an animation moves one at `now`, which the window moves at each frame
-/// with `stepCustomMotions`.
+/// Whether a transition of a custom property or of a property of
+/// `Motions.Stepped` is under way or an animation moves one at `now`, which
+/// the window moves at each frame with `stepCustomMotions`.
 pub fn isMovingCustoms(styles: *const Styles, now: std.Io.Timestamp) bool {
     return styles.custom_motions.isMoving(now);
 }
 
-/// Restyles each element whose custom properties or font size move, with no
-/// body, so that they show where they are on the window's clock, as
-/// `followInput` restyles the elements whose states changed, and marks their
-/// views for what that changed. An element that went ends its motions.
+/// Restyles each element whose custom properties or properties of
+/// `Motions.Stepped` move, with no body, so that they show where they are on
+/// the window's clock, as `followInput` restyles the elements whose states
+/// changed, and marks their views for what that changed. An element that went
+/// ends its motions.
 pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     const motions = &styles.custom_motions;
     const now = core.scene.animations.now;
@@ -1144,6 +1174,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         if (!has_element) try styles.stated.append(gpa, element);
     }
     if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
+    if (motions.shapes.count() != 0) try float_shape_motions.reach(styles, core);
     // The live values that `followLive` moved wrote no text, which a
     // restyle may read.
     if (styles.stated.items.len != 0 or styles.pending.items.len != 0) styles.customs.flushLive();
@@ -2022,7 +2053,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // the last sheet computed, and the last list holds what was declared
     // under it.
     const has_run = view.renders != renders;
-    if (!has_run) try styles.restoreMotions(core, row, null) else if (extended and styles.rules.features.contains(.font_sizes)) font_sizes.forgetUnkept(styles, core, row);
+    if (!has_run) try styles.restoreMotions(core, row, null) else if (extended and stepsProperties(styles.rules.features)) font_sizes.forgetUnkept(styles, core, row);
     view.turn(has_run);
     view.motions.clearRetainingCapacity();
     view.followers.clearRetainingCapacity();
@@ -2326,7 +2357,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
-    if (extended and features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
+    if (extended and stepsProperties(features)) styles.custom_motions.sweepStepped(gpa, core.views.items(.key)[row], styles.pass);
 }
 
 /// Styles the first line and the first letter of `element`, as
@@ -2453,7 +2484,7 @@ fn shareOrCascade(
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
     const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
-    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesFontSize(&styles.rules, entries)));
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesStepped(&styles.rules, entries)));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
@@ -2480,7 +2511,7 @@ fn shareOrCascade(
     // Before `styleOne`, whose result may be in the scratch that this writes.
     const contained: Contained = if (picture == null or styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
     const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
-    if (extended and styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &slot.declared, &up, &slot.styled);
+    if (extended and stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     if (picture) |shown| {
         try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contained.contain.size);
@@ -2551,7 +2582,7 @@ fn styleGenerated(
     try cascade(&styles.rules, slot.applicable.items, &slot.declared, &up, &slot.styled.computed);
     slot.styled.looks = null;
     slot.styled.follows = conditional;
-    if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, slot.applicable.items, &slot.declared, &up, &slot.styled);
+    if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, slot.applicable.items, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
@@ -3226,7 +3257,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         const picture = pictureOf(&declared);
         if (picture != null) hintSize(&declared_style);
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
-        if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &declared_style, &up, &styled);
+        if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
@@ -4985,7 +5016,7 @@ fn inheritedAlign(parent: *const Parent) Style.Value {
 /// element, such as an inset of a static one, so where the parent's reads as
 /// the initial value the rules around say what it is. The width of a border
 /// is computed by its style, and stays.
-noinline fn inheritedByName(rules: *const Rules, property: Style.Property, parent: *Parent) Style.Value {
+pub noinline fn inheritedByName(rules: *const Rules, property: Style.Property, parent: *Parent) Style.Value {
     const held = parent.get().inheritedOf(property);
     if (property == .border_widths or property.whole() == .border_widths) return held;
     if (rules.hands_own_color) if (recoloredFrom(rules, property, parent)) |value| return value;

@@ -16,7 +16,7 @@ fn box(comptime name: []const u8, comptime children: []const examples.Element) e
 }
 
 /// The shape that the tape keeps for the element named `name`, or null.
-fn shapeOf(window: *const TestWindow, comptime name: []const u8) ?*const FloatShape {
+pub fn shapeOf(window: *const TestWindow, comptime name: []const u8) ?*const FloatShape {
     const tape = &window.core.views.items(.tape)[Core.root];
     const node = examples.find(window, .named(name));
     for (tape.rare_layouts.items) |*record| {

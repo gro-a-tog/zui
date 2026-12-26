@@ -36,24 +36,25 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     // move.
     if (!styles.steps_customs or !styles.moves_customs) try motions.stepAnimations(gpa, place, built.custom_animations, now);
     const end = up.font_size.?;
-    const animated = if (built.custom_animations.len == 0 or isImportant(&styles.rules, entries)) null else try animatedSize(styles, up, place.element, built.custom_animations, end, now);
-    const transition = styles.motions.sizeTransitionOf(built) orelse {
+    const animated = if (built.custom_animations.len == 0 or isImportant(&styles.rules, entries, .font_size)) null else try animatedSize(styles, up, place.element, built.custom_animations, end, now);
+    const transitions = styles.motions.stepTransitionsOf(built);
+    const transition = transitions.get(.font_size) orelse {
         motions.dropSize(place.element);
-        return compute(styles, entries, declared, up, styled, animated orelse end, null);
+        return compute(styles, entries, declared, up, styled, animated orelse end, null, .initFill(null));
     };
     // Neither does an element that is not drawn start a transition
     // (css-transitions-1 §3).
     const is_held = animated != null or styled.computed.display == .none;
     const moved = try transit(styles, core, up.element, place, end, transition, is_held, now);
-    if (animated) |size| return compute(styles, entries, declared, up, styled, size, null);
-    try compute(styles, entries, declared, up, styled, moved, built.transition);
+    if (animated) |size| return compute(styles, entries, declared, up, styled, size, null, .initFill(null));
+    try compute(styles, entries, declared, up, styled, moved, built.transition, transitions);
 }
 
 /// Computes `styled` again with `size` as the element's font size, where it
-/// is another than the cascade gave it. What `transition` moves beside the
-/// font size keeps its value, since it goes to what the end of the font size
-/// makes it (css-transitions-1 §3, the after-change style).
-fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *Styles.Parent, styled: *state_looks.Styled, size: f32, transition: ?*const style.Transition) Allocator.Error!void {
+/// is another than the cascade gave it. What `transition` and `steps` move
+/// beside the font size keeps its value, since it goes to what the end of the
+/// font size makes it (css-transitions-1 §3, the after-change style).
+fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *Styles.Parent, styled: *state_looks.Styled, size: f32, transition: ?*const style.Transition, steps: Motions.StepTransitions) Allocator.Error!void {
     if (size == up.font_size.?) return;
     // A frame of the size writes more than what reads a live value.
     styles.live_readers.is_noting = false;
@@ -78,19 +79,23 @@ fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *S
     var moved: style.Animatable.Set = .empty;
     var at = transition;
     while (at) |item| : (at = item.next) moved.setUnion(item.properties);
-    if (moved.count() == 0) return;
     for (std.enums.values(Style.Property)) |property| {
-        const animatable = Motions.animatableOf(property) orelse continue;
-        if (moved.contains(animatable) and !settled.eqlProperty(&styled.computed, property)) try styled.computed.set(up.arena, property, settled.get(property));
+        const is_moved = if (Motions.animatableOf(property)) |animatable|
+            moved.contains(animatable)
+        else if (Motions.Stepped.of(property)) |stepped|
+            stepped != .font_size and steps.get(stepped) != null
+        else
+            false;
+        if (is_moved and !settled.eqlProperty(&styled.computed, property)) try styled.computed.set(up.arena, property, settled.get(property));
     }
 }
 
-/// Whether an important declaration among `entries` gives the font size,
-/// which holds it against an animation (css-cascade-5 §cascade-sort).
-fn isImportant(rules: *const Rules, entries: []const u32) bool {
+/// Whether an important declaration among `entries` gives `property`, which
+/// holds it against an animation (css-cascade-5 §cascade-sort).
+pub fn isImportant(rules: *const Rules, entries: []const u32, property: Style.Property) bool {
     for (entries) |entry| {
         for (rules.applicationsOf(entry)) |application| {
-            if (application.property == .font_size and application.is_important) return true;
+            if (application.property == property and application.is_important) return true;
         }
     }
     return false;
@@ -99,7 +104,7 @@ fn isImportant(rules: *const Rules, entries: []const u32) bool {
 /// The size in pixels that `element`, at `place`, shows at `now` on its way
 /// to `end`, which its declarations make. A change of that starts or changes
 /// a transition along `timing`, and none while `is_held`.
-fn transit(styles: *Styles, core: *const Core, element: tree.Element, place: CustomMotions.Place, end: f32, timing: Motions.SizeTransition, is_held: bool, now: Io.Timestamp) Allocator.Error!f32 {
+fn transit(styles: *Styles, core: *const Core, element: tree.Element, place: CustomMotions.Place, end: f32, timing: Motions.StepTransition, is_held: bool, now: Io.Timestamp) Allocator.Error!f32 {
     const motions = &styles.custom_motions;
     const found = try motions.sizes.getOrPut(core.gpa, place.element);
     const size = found.value_ptr;
@@ -115,7 +120,7 @@ fn transit(styles: *Styles, core: *const Core, element: tree.Element, place: Cus
     };
     if (!is_held and before.end != end) {
         const to: motion.css.Vector = @splat(end);
-        if (isCarried(core, motions, element, now)) {
+        if (isCarried(core, motions, element, false, now)) {
             if (next) |*running| running.to = to;
         } else {
             next = if (next) |running| running.change(to, now, timing.timing, timing.delay) else .init(@splat(before.end), to, now, timing.timing, timing.delay);
@@ -148,24 +153,25 @@ fn sizeBefore(styles: *const Styles, core: *const Core, element: tree.Element, k
 
 /// Forgets the groups of view `row`, whose body ran since its restyle, where
 /// the window kept no tape that says which elements they were of. Out of
-/// line, as few sheets move a font size.
+/// line, as few sheets move a property of `Motions.Stepped`.
 pub noinline fn forgetUnkept(styles: *Styles, core: *const Core, row: u32) void {
     if (animation.keptTape(core, row) == null) styles.views.items[row].groups.clearRetainingCapacity();
 }
 
-/// Whether something moved at `now` that the font size of `element` may
-/// follow: a custom property of its own, or a custom property or the font
-/// size of an element around it. Such a change goes along what carries it and
-/// starts no transition of its own, as the after-change style holds none
+/// Whether something moved at `now` that a property of `element` may follow: a
+/// custom property of its own, a custom property or the font size of an
+/// element around it, or, where `follows_size`, its own font size in an
+/// animation. Such a change goes along what carries it and starts no
+/// transition of its own, as the after-change style holds none
 /// (css-transitions-1 §3).
-fn isCarried(core: *const Core, motions: *const CustomMotions, element: tree.Element, now: Io.Timestamp) bool {
+pub fn isCarried(core: *const Core, motions: *const CustomMotions, element: tree.Element, follows_size: bool, now: Io.Timestamp) bool {
     var at: ?tree.Element = element;
     var is_around = false;
     while (at) |carrier| : (at = tree.parent(core, carrier)) {
         const key = core.views.items(.tape)[carrier.view].nodes.items(.key)[carrier.node];
         if (motions.showed.get(key)) |showed| if (isAt(showed.moved, now)) return true;
         for (motions.animated.items) |animated| {
-            if (animated.element == key and (is_around or animated.moves_customs) and isAt(animated.moved, now)) return true;
+            if (animated.element == key and (is_around or animated.moves_customs or (follows_size and animated.moves_size)) and isAt(animated.moved, now)) return true;
         }
         if (is_around) if (motions.sizes.get(key)) |size| if (isAt(size.moved, now)) return true;
         is_around = true;
@@ -184,35 +190,15 @@ fn animatedSize(styles: *Styles, up: *Styles.Parent, key: Tape.Key, animations: 
     var shown: ?f32 = null;
     for (animations) |*item| {
         const at = styles.custom_motions.progressOf(key, item, now) orelse continue;
-        var stops: [CustomMotions.max_stops]motion.css.Stop = undefined;
-        var sizes: [CustomMotions.max_stops]f32 = undefined;
-        var len: usize = 0;
-        for (item.sizes) |frame| {
-            const value = try sizeOf(styles, up, frame.value, size) orelse continue;
-            // css-animations-1 §3: the element's own size stands at 0 and at 1
-            // where no keyframe declares one.
-            if (len == 0 and frame.offset > 0) {
-                stops[0] = .{ .offset = 0, .easing = item.easing };
-                sizes[0] = size;
-                len = 1;
-            }
-            // A later declaration at the same offset wins.
-            if (len != 0 and stops[len - 1].offset == frame.offset) len -= 1;
-            if (len == stops.len - 1) break;
-            stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse item.easing };
-            sizes[len] = value;
-            len += 1;
+        var stops: CustomMotions.Stops(f32) = .{ .own = size, .easing = item.easing };
+        for (item.steps) |frame| {
+            if (frame.property != .font_size) continue;
+            stops.add(frame.offset, frame.easing, try sizeOf(styles, up, frame.value, size) orelse continue);
         }
-        if (len == 0) continue;
-        if (stops[len - 1].offset < 1) {
-            stops[len] = .{ .offset = 1, .easing = item.easing };
-            sizes[len] = size;
-            len += 1;
-        }
-        const interval: motion.css.Interval = if (len == 1) .{ .first = 0, .second = 0, .fraction = 0 } else motion.css.between(stops[0..len], at);
+        const interval = stops.between(at) orelse continue;
         // An easing may overshoot, and a size is not negative (css-fonts-4
         // §font-size-prop).
-        shown = @max(std.math.lerp(sizes[interval.first], sizes[interval.second], interval.fraction), 0);
+        shown = @max(std.math.lerp(interval.from, interval.to, interval.fraction), 0);
     }
     return shown;
 }
@@ -248,9 +234,12 @@ pub noinline fn reach(styles: *Styles, core: *const Core) Allocator.Error!void {
             motions.dropSize(key);
             continue;
         };
-        const is_reached = for (styles.stated.items) |stated| {
-            if (std.meta.eql(stated, element)) break true;
-        } else false;
-        if (!is_reached) try styles.stated.append(core.gpa, element);
+        try state(styles, core, element);
     }
+}
+
+/// Adds `element` to `styles.stated` once.
+pub fn state(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!void {
+    for (styles.stated.items) |stated| if (std.meta.eql(stated, element)) return;
+    try styles.stated.append(core.gpa, element);
 }

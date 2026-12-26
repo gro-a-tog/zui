@@ -17,6 +17,7 @@ const Input = @import("../match/Input.zig");
 const Look = @import("Look.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
+const Motions = @import("../Motions.zig");
 const parser = @import("../parser.zig");
 const properties = @import("../properties.zig");
 const namespaces = @import("../match/namespaces.zig");
@@ -1193,10 +1194,12 @@ pub const Feature = enum {
     /// A rule sets a property or a value of css-anchor-position-1, which
     /// layout reads from `layout/anchor.zig`.
     anchors,
-    /// A transition or keyframes may move `font-size`, as
-    /// `Motions.movesFontSize` says. `Styles` adds it, since `Motions` reads
-    /// the rules.
+    /// A transition or keyframes may move `font-size`, as `Motions.stepped`
+    /// says. `Styles` adds it, since `Motions` reads the rules.
     font_sizes,
+    /// A transition or keyframes may move the shape of a float, as the feature
+    /// before says of a font size.
+    float_shape_motions,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1232,7 +1235,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes => false,
+        .font_sizes, .float_shape_motions => false,
     });
     return features;
 }
@@ -2647,7 +2650,7 @@ const Builder = struct {
         for (sheet.rules) |rule| {
             if (rule.kind != .keyframe) continue;
             b.keyframe_needs.setUnion(b.widened(needsOfKeyframe(sheet, rule)));
-            try b.addKeyframeSizes(rule);
+            try b.addKeyframeSteps(rule);
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -3125,21 +3128,24 @@ const Builder = struct {
     }
 
     /// Adds the contextual value of each declaration of the keyframe `rule`
-    /// that gives a font size, which no entry applies: `Motions` finds it by
-    /// its declaration, for each element that the keyframes move.
-    fn addKeyframeSizes(b: *Builder, rule: Sheet.Rule) Allocator.Error!void {
+    /// that gives a property of `Motions.Stepped`, which no entry applies:
+    /// `Motions` finds it by its declaration, for each element that the
+    /// keyframes move.
+    fn addKeyframeSteps(b: *Builder, rule: Sheet.Rule) Allocator.Error!void {
         const sheet = b.sheet;
         for (sheet.declarations[rule.declarations.start..rule.declarations.end], rule.declarations.start..) |declaration, d| {
             if (declaration.important) continue;
             const name = sheet.propertyName(declaration);
-            const is_shorthand = std.ascii.eqlIgnoreCase(name, "font");
-            if (!is_shorthand and !std.ascii.eqlIgnoreCase(name, "font-size")) continue;
+            const stepped = Motions.Stepped.named(name) orelse continue;
+            const property: Style.Property = switch (stepped) {
+                inline else => |tag| @field(Style.Property, @tagName(tag)),
+            };
             const value = sheet.tokens[declaration.value.start..declaration.value.end];
-            var needs = b.widened(needsOf(value, sheet.source, .font_size));
+            var needs = b.widened(needsOf(value, sheet.source, property));
             // `Resolver` reads a CSS-wide keyword where a `var()` may make
             // one.
             if (Customs.keywordOf(value, sheet.source) != null) needs.insert(.customs);
-            try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = .font_size, .needs = needs, .is_shorthand = is_shorthand });
+            try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = property, .needs = needs, .is_shorthand = std.ascii.eqlIgnoreCase(name, "font") });
         }
     }
 

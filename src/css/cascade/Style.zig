@@ -3091,7 +3091,12 @@ noinline fn recordLengths(s: *const Style, gpa: Allocator, arena: Allocator, rul
     const group = (s.table orelse return result).float_shape orelse return result;
     const shape = group.declared(s, rules) orelse return result;
     const own = if (declared_lengths) |found| found.float_shape else null;
-    result.float_shape = if (own != null and eqlDeep(own.?.*, shape)) own else try rules.float_shapes.intern(gpa, shape);
+    result.float_shape = if (own != null and eqlDeep(own.?.*, shape))
+        own
+    else if (rules.features.contains(.float_shape_motions))
+        try rules.float_shapes.internCopy(gpa, shape)
+    else
+        try rules.float_shapes.intern(gpa, shape);
     return result;
 }
 
