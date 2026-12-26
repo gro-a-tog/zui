@@ -1129,19 +1129,20 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.walkCounters(core);
 }
 
-/// Whether values that moved left so many lists of layers, grid templates or
-/// radii that a sweep may find some that no element has.
+/// Whether values that moved left so many lists of layers, grid templates,
+/// motion paths or radii that a sweep may find some that no element has.
 fn isCrowded(rules: *const Rules) bool {
-    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.corner_radii.isFull();
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull();
 }
 
-/// Lets go of the lists of layers, the grid templates and the radii that no
-/// element of the window has: those that an element had before its values
-/// moved on, before its body ran, or before it went.
+/// Lets go of the lists of layers, the grid templates, the motion paths and
+/// the radii that no element of the window has: those that an element had
+/// before its values moved on, before its body ran, or before it went.
 noinline fn sweep(styles: *Styles, core: *const Core) void {
     const rules = &styles.rules;
     rules.moving.beginSweep(rules);
     rules.templates.beginSweep();
+    rules.offsets.beginSweep();
     const has_radii = rules.corner_radii.hasComputed();
     if (has_radii) {
         styles.resolver.forgetNumbers();
@@ -1151,8 +1152,10 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     for (core.spares.items) |spare| {
         if (spare.tape) |tape| nameHeld(rules, tape, has_radii);
     }
+    core.scene.animations.nameHeld(rules);
     rules.moving.forgetUnnamed(core.gpa, rules);
     rules.templates.forgetUnnamed(core.gpa);
+    rules.offsets.forgetUnnamed(core.gpa);
     if (has_radii) rules.corner_radii.forgetUnnamed();
 }
 
@@ -1161,6 +1164,9 @@ fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
     for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
     for (tape.grids.items) |*record| {
         if (record.template) |template| rules.templates.name(template);
+    }
+    for (tape.declaredTransforms()) |*record| {
+        if (record.individual.offset) |offset| rules.offsets.name(offset);
     }
     if (!has_radii) return;
     for (tape.nodes.items(.paint)) |*paint| rules.corner_radii.name(paint.radius);

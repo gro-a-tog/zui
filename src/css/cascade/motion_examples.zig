@@ -7,6 +7,7 @@ const animation = @import("../../animation.zig");
 const geometry = @import("../../geometry.zig");
 const scene = @import("../../scene.zig");
 const space = @import("../../space.zig");
+const style = @import("../../style.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
 const Software = @import("../../software/Renderer.zig");
@@ -227,6 +228,78 @@ test "a transition under way keeps the points of its linear() when the sheet is 
     try expectInner(&dial, 120, 10);
     try dial.step(750);
     try expectInner(&dial, 160, 10);
+}
+
+/// One box with `classes`.
+const Bar = struct {
+    pub const Props = struct { classes: []const Tape.Class };
+
+    pub fn render(_: *Bar, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .classes = props.classes }));
+    }
+};
+
+/// Two boxes, each in a view of its own.
+const Paths = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Paths, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        _ = ui.mount(Bar, .{ .classes = examples.classes(&.{"a"}) }, .{ .id = .named("a") });
+        _ = ui.mount(Bar, .{ .classes = examples.classes(&.{"b"}) }, .{ .id = .named("b") });
+    }
+};
+
+test "an element keeps its motion path when the view after it is restyled" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paths, .{}, .{ .sheet =
+        \\.a, .b { width: 40px; height: 20px }
+        \\.a { offset-path: path("M 0 100 L 200 100") }
+        \\.b { offset-path: path("M 0 0 L 0 50 L 9 9") }
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_]usize{ 2, 3 }, 1..) |points, row| {
+        const record = window.core.views.items(.tape)[row].declaredTransforms()[0];
+        try testing.expectEqual(points, record.individual.offset.?.path.points.points.len);
+    }
+}
+
+test "what a transition could move outlives it, once a state takes the transition away" {
+    var is_on = false;
+    // The page allocator unmaps what it frees, so that a read of it crashes.
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\.card { width: 50px; height: 50px }
+        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); offset-rotate: 45deg; transition: all 1s linear }
+        \\.card:hover .inner { transition: none }
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(4, window.core.scene.animations.stored.count());
+    try window.dispatch(.{ .pointer_move = .{ .x = 45, .y = 45 } });
+    try window.frame();
+    try testing.expectEqual(0, window.core.scene.animations.stored.count());
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const node = examples.find(&window, .named("inner"));
+    const effect = &tape.decors.items[tape.decorOf(node).?].effect;
+    try testing.expectEqualSlices(style.Filter, &.{.{ .blur = 2 }}, effect.filter);
+    try testing.expectEqualSlices(style.Filter, &.{.{ .blur = 1 }}, effect.backdrop_filter);
+    try testing.expectEqual(10, effect.clip_path.?.circle.radius.length.px);
+    try testing.expectEqual(45, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle);
+}
+
+test "a restyle that changes nothing of what a transition could move paints nothing" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\.card { width: 50px; height: 50px }
+        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); transition: filter 1s, backdrop-filter 1s, clip-path 1s, offset-rotate 1s }
+        \\.card:hover .inner { width: 10px }
+    });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 45, .y = 45 } });
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.segments_painted);
 }
 
 /// Notes that move nothing over rows of buttons that a sheet gives

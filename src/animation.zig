@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const css_values = @import("css/values.zig");
+const Rules = @import("css/cascade/Rules.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const inherit = @import("inherit.zig");
@@ -535,6 +536,33 @@ pub const Table = struct {
         return copy;
     }
 
+    /// Names, for a sweep of `rules` under way, the radii and the motion paths
+    /// that an element takes back once what moves it ends.
+    pub fn nameHeld(table: *const Table, rules: *Rules) void {
+        for (table.stored.values()) |stored| switch (stored.own) {
+            .offset => |own| if (own) |offset| rules.offsets.name(offset),
+            .filters, .clip => {},
+        };
+        for (table.before.items) |before| {
+            if (before.property == .radius and before.value == .shown) nameCorners(rules, before.value.shown);
+        }
+        for (table.entries.keys(), table.entries.values()) |key, *entry| switch (entry.value) {
+            .transform => {},
+            .property => |*moving| if (key.property == .radius) {
+                nameCorners(rules, moving.declared);
+                nameCorners(rules, moving.target);
+                if (moving.flips) |from| nameCorners(rules, from);
+            },
+            .keyframes => |*keyframed| if (keyframed.keyframes.properties().contains(.radius)) {
+                nameCorners(rules, keyframed.base[@backingInt(Property.radius)]);
+            },
+        };
+    }
+
+    fn nameCorners(rules: *Rules, shown: Shown) void {
+        if (shown.class == .discrete) rules.corner_radii.name(cornersOf(shown, -std.math.inf(f32)));
+    }
+
     /// Whether a take-in has something to find.
     pub fn isNoted(table: *const Table) bool {
         return table.declared.items.len != 0 or table.touched.items.len != 0;
@@ -621,6 +649,11 @@ pub const Stored = struct {
     /// The element's motion path as it declares it, with the turn that
     /// `offset-rotate` moves.
     offset: style.Offset = .{ .path = .{ .ray = .{ .angle = 0 } } },
+    /// What the element declares, as the last take-in read it, and the list,
+    /// the shape or the path it declares it with, which its decor or its record
+    /// points at wherever the motion shows that value.
+    declared: Shown = .{ .is_none = true },
+    own: Kept = .{ .filters = &.{} },
     /// The calculations that a motion of a size goes between, copied, since
     /// the sheet or the tape that they come from may go first: two under way
     /// and the one declared since.
@@ -628,6 +661,26 @@ pub const Stored = struct {
     /// The size on its way between two of them, which the lengths of the
     /// element point at.
     mix: style.Calculation = .stretch,
+
+    const Kept = union(enum) {
+        filters: []const style.Filter,
+        clip: ?*const style.ClipPath,
+        offset: ?*const style.Offset,
+    };
+
+    /// Keeps what element `node` of `tape` declares of `property`, which reads
+    /// as `declared`.
+    fn keepOwn(stored: *Stored, tape: *const Tape, node: u32, property: Property, declared: Shown) void {
+        const effect: Tape.Effect = if (tape.decorOf(node)) |index| tape.decors.items[index].effect else .{};
+        stored.declared = declared;
+        stored.own = switch (property) {
+            .filter => .{ .filters = effect.filter },
+            .backdrop_filter => .{ .filters = effect.backdrop_filter },
+            .clip_path => .{ .clip = effect.clip_path },
+            .offset_rotate => .{ .offset = individualOf(tape, node).offset },
+            else => unreachable,
+        };
+    }
 
     const Copy = struct {
         nodes: std.ArrayList(css_values.Node) = .empty,
@@ -1023,6 +1076,10 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     var fresh: [property_count]Shown = undefined;
     var wanted_each = wanted.iterator();
     while (wanted_each.next()) |property| fresh[@backingInt(property)] = read(tape, node, property);
+    var stores_each = stores.iterator();
+    while (stores_each.next()) |property| {
+        table.stored.get(.{ .element = key, .property = property }).?.keepOwn(tape, node, property, fresh[@backingInt(property)]);
+    }
     if (wanted.intersectWith(size_properties).count() != 0) {
         try keepCalculations(table, gpa, key, wanted, animated, &fresh);
         if (mixesSizes(animated, &fresh)) try ensureOffsets(tape, gpa, node);
@@ -3575,6 +3632,12 @@ fn cornersShown(radius: geometry.Corners) Shown {
     return shown;
 }
 
+/// The radii that `cornersShown` holds, each at least `least`.
+fn cornersOf(shown: Shown, least: f32) geometry.Corners {
+    const v = shown.vector;
+    return .{ .top_left = @max(v[0], least), .top_right = @max(v[1], least), .bottom_right = @max(v[2], least), .bottom_left = @max(v[3], least) };
+}
+
 fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
     return std.math.order(node, decor.node);
 }
@@ -4038,8 +4101,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .background => paint.background = colorOf(v, 0),
         .border_color => paint.border_color = colorOf(v, 0),
         .radius => {
-            const least: f32 = if (shown.class == .discrete) -std.math.inf(f32) else 0;
-            paint.radius = .{ .top_left = @max(v[0], least), .top_right = @max(v[1], least), .bottom_right = @max(v[2], least), .bottom_left = @max(v[3], least) };
+            paint.radius = cornersOf(shown, if (shown.class == .discrete) -std.math.inf(f32) else 0);
         },
         .shadow => {
             const index = tape.decorOf(node) orelse return false;
@@ -4128,24 +4190,29 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         // motion of its turn points it at a copy that the table keeps.
         .offset_rotate => {
             const found = tape.transformOf(node) orelse return false;
-            const individual = &tape.declaredTransforms()[found].individual;
-            const declared = individual.offset orelse return false;
             const stored = table.stored.get(.{ .element = nodes.items(.key)[node], .property = property }) orelse return false;
-            if (declared != &stored.offset) stored.offset = declared.*;
-            stored.offset.rotate = rotationOf(shown);
-            individual.offset = &stored.offset;
+            const own = stored.own.offset orelse return false;
+            const individual = &tape.declaredTransforms()[found].individual;
+            individual.offset = if (shown.eql(stored.declared)) own else moved: {
+                stored.offset = own.*;
+                stored.offset.rotate = rotationOf(shown);
+                break :moved &stored.offset;
+            };
         },
         // A new filter list or clip path draws other layers, which the
         // records of the element cannot say, so the view paints again.
         .filter, .backdrop_filter, .clip_path => {
-            if (shown.class == .discrete) return false;
             const index = tape.decorOf(node) orelse return false;
             const stored = table.stored.get(.{ .element = nodes.items(.key)[node], .property = property }) orelse return false;
             const effect = &tape.decors.items[index].effect;
+            const is_own = shown.eql(stored.declared);
+            if (shown.class == .discrete and !is_own) return false;
             if (property == .filter) {
-                effect.filter = filtersOf(shown, &stored.filters);
+                effect.filter = if (is_own) stored.own.filters else filtersOf(shown, &stored.filters);
             } else if (property == .backdrop_filter) {
-                effect.backdrop_filter = filtersOf(shown, &stored.filters);
+                effect.backdrop_filter = if (is_own) stored.own.filters else filtersOf(shown, &stored.filters);
+            } else if (is_own) {
+                effect.clip_path = stored.own.clip;
             } else {
                 stored.clip = clipOf(shown);
                 effect.clip_path = if (shown.is_none) null else &stored.clip;
