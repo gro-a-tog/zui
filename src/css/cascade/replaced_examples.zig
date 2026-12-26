@@ -29,10 +29,10 @@ const moving =
     \\  mask-image: linear-gradient(red, blue 20%, red); background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue 30%, red);
     \\  offset-path: path("M 0 0 L 100 0 L 100 100"); offset-rotate: 0deg; border-radius: 20%; outline: 1px solid red;
     \\  box-shadow: 0 1px red, 0 2px red, 0 3px red; text-shadow: 0 1px red, 0 2px blue; font-family: "One", "Two"; --r: 2 }
-    \\.card, .runs { border-shape: polygon(0 0, 100% 0, 0 100%) circle(5px) }
+    \\.card, .runs { border-shape: polygon(0 0, 100% 0, 0 100%) circle(5px); shape-outside: polygon(0 0, 100% 0, 0 100%); shape-margin: calc(var(--r) * 1px) }
     \\.card { transition: all 1s linear(0, 0.2, 1); view-transition-name: card; clip-path: polygon(0 0, 100% 0, 0 100%) }
     \\.card.on { width: calc(40px + 5%); grid-template-columns: 2fr 1fr; margin: 5%;
-    \\  border-shape: polygon(9px 0, 100% 0, 0 100%) circle(9px);
+    \\  border-shape: polygon(9px 0, 100% 0, 0 100%) circle(9px); shape-outside: linear-gradient(red, blue 20%, red);
     \\  transform: translateX(80%); clip-path: polygon(0 9px, 100% 0, 0 100%); filter: blur(6px) contrast(1); backdrop-filter: blur(4px);
     \\  mask-image: linear-gradient(blue, red 20%, blue); background-image: linear-gradient(blue, red 20%, blue), linear-gradient(red, blue 40%, red);
     \\  offset-path: path("M 0 0 L 0 100"); offset-rotate: 90deg; border-radius: 30px; outline: 3px solid blue;
@@ -52,6 +52,7 @@ const other =
     \\.card, .runs { width: calc(30px + 10%); height: 40px; transform: translateX(30%); clip-path: circle(15px); filter: blur(1px) contrast(0.7); backdrop-filter: blur(1px);
     \\  offset-path: path("M 0 0 L 100 0 L 9 9"); offset-rotate: 5deg; border-radius: 25%; box-shadow: 0 1px blue, 0 2px red; text-shadow: 0 1px blue; transition: all 1s linear(0, 0.4, 1) }
     \\.card { border-shape: polygon(0 9px, 100% 0, 0 100%) circle(1px); clip-path: polygon(5px 5px, 100% 0, 0 100%) }
+    \\.card, .runs { shape-outside: polygon(9px 0, 100% 0, 0 100%) }
     \\.runs { animation: all 700ms linear infinite; border-shape: path("M 0 0 H 9 V 9 Z") }
     \\::view-transition-group(card) { animation-duration: 2s }
     \\
@@ -147,7 +148,9 @@ fn readWindow(window: *const TestWindow) void {
         }
         readAll(tape.grids.items);
         readAll(@as([]const Tape.Transform, tape.declaredTransforms()));
-        readAll(tape.declaredLengths());
+        // A record that went leaves its lengths in the list, and no element
+        // reads them.
+        for (tape.rare_layouts.items) |*record| readAll(tape.lengthsOf(record));
         if (tape.text_shadows) |shadows| readAll(shadows.entries.items);
         if (core.styles) |styles| readAll(styles.motionsOf(@intCast(row)));
     }
