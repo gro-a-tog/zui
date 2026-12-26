@@ -140,6 +140,8 @@ pub const Plan = struct {
     indents_each_line: []bool,
     /// The floats that the line after a `br` goes below, as the cascade said.
     clears: []style.Clear,
+    /// Which elements span the columns around them.
+    is_spanner: []bool,
     /// Whether it has a margin, a border or padding on its left or its right,
     /// as the cascade said when it first styled it.
     has_edges: []bool,
@@ -159,9 +161,6 @@ pub const Plan = struct {
     /// Whether the viewport has taken the `overflow` of the root or the body,
     /// if one gives it any, and the plan knows whether the root is placed.
     is_viewport_known: bool = false,
-    /// Whether the last frame laid something out in columns, which hold a block
-    /// among a paragraph's runs whole.
-    has_columns: bool = false,
     /// The font size of a page's root that has a width or a place of its own
     /// and stands inside the window's, and null where it is the window's.
     placed_root_size: ?f32 = null,
@@ -224,6 +223,8 @@ pub const Plan = struct {
         @memset(indents_each_line, false);
         const clears = try arena.alloc(style.Clear, n);
         @memset(clears, .none);
+        const is_spanner = try arena.alloc(bool, n);
+        @memset(is_spanner, false);
         const has_edges = try arena.alloc(bool, n);
         @memset(has_edges, false);
         const is_cloned = try arena.alloc(bool, n);
@@ -253,7 +254,7 @@ pub const Plan = struct {
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -305,6 +306,10 @@ pub const Plan = struct {
                 plan.clears[i] = computed.clear;
                 is_changed = true;
             }
+            const columns = if (computed.table) |table| table.columns else null;
+            const is_spanner = columns != null and columns.?.column_span == .all;
+            if (is_spanner != plan.is_spanner[i]) is_changed = true;
+            plan.is_spanner[i] = is_spanner;
             const spacing = spacingOf(core, tape_node);
             if (spacing.text_indent.each_line != plan.indents_each_line[i]) is_changed = true;
             plan.indents_each_line[i] = spacing.text_indent.each_line;
@@ -320,7 +325,6 @@ pub const Plan = struct {
             if (parts.starts_with_block != plan.starts_with_block[i]) is_changed = true;
             plan.starts_with_block[i] = parts.starts_with_block;
         }
-        if (core.views.items(.tape)[0].columnScratch() != null) plan.has_columns = true;
         // An inline box that holds a block was declared as a box, and is
         // declared again as none now that the cascade has said it is one
         // and whether it is positioned.
@@ -480,11 +484,12 @@ pub const Plan = struct {
     /// containing block of what is out of flow in it (CSS 2.2 §10.1).
     fn isUnbroken(plan: *const Plan, node: Document.Index) bool {
         const display = plan.displays[node];
-        return display.is_offset and display.outer == .inline_box and !plan.has_columns and plan.hasPlainBlocks(node);
+        return display.is_offset and display.outer == .inline_box and plan.hasPlainBlocks(node);
     }
 
     /// Whether every block in the inline boxes from `node` in is a block
-    /// container or a table, which clears no float.
+    /// container or a table, which clears no float and holds nothing that spans
+    /// the columns around it.
     fn hasPlainBlocks(plan: *const Plan, node: Document.Index) bool {
         if (plan.has_block_part[node]) return false;
         var children = plan.page.document.children(node);
@@ -492,7 +497,7 @@ pub const Plan = struct {
             if (plan.page.document.kind(child) != .element) continue;
             const display = plan.displays[child];
             if (display.outer == .none or display.is_out_of_flow) continue;
-            if (display.is_part or plan.clears[child] != .none) return false;
+            if (display.is_part or plan.clears[child] != .none or plan.holdsSpanner(child)) return false;
             switch (display.outer) {
                 .block => if (display.inner == .direct) return false,
                 .inline_box, .contents => if (!plan.hasPlainBlocks(child)) return false,
@@ -500,6 +505,16 @@ pub const Plan = struct {
             }
         }
         return true;
+    }
+
+    /// Whether `node` or an element in it spans the columns around it.
+    fn holdsSpanner(plan: *const Plan, node: Document.Index) bool {
+        if (plan.is_spanner[node]) return true;
+        var children = plan.page.document.children(node);
+        while (children.next()) |child| {
+            if (plan.page.document.kind(child) == .element and plan.holdsSpanner(child)) return true;
+        }
+        return false;
     }
 
     /// Whether `node` is an inline box, also where it holds a block and so is
