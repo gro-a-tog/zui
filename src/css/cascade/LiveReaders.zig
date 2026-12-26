@@ -46,6 +46,9 @@ pub const Reader = struct {
     node: u32,
     renders: u32,
     pass: u32,
+    /// Where its decor lay in the view's tape when `decorOf` found it last,
+    /// which the restyle of another element may have moved.
+    decor: u32,
     /// Where its values lie in `reads`.
     start: u32,
     end: u32,
@@ -183,14 +186,6 @@ pub fn find(readers: *LiveReaders, element: Tape.Key) ?usize {
     return index;
 }
 
-/// The node of `element` as its last restyle found it, when the reader that
-/// `find` looks at first is its own, or null.
-pub fn nextNode(readers: *const LiveReaders, element: Tape.Key) ?u32 {
-    const items = readers.readers.items;
-    if (readers.hint >= items.len or items[readers.hint].element != element) return null;
-    return items[readers.hint].node;
-}
-
 /// Takes out the reader at `at` and its reads.
 pub fn remove(readers: *LiveReaders, at: usize) void {
     const reader = readers.readers.orderedRemove(at);
@@ -206,7 +201,7 @@ pub fn remove(readers: *LiveReaders, at: usize) void {
 /// Whether the reader at `at` still holds for its element at `node` of the
 /// view of key `view`, whose `renders` and last pass are given.
 pub fn holds(readers: *const LiveReaders, at: usize, view: Tape.Key, node: u32, renders: u32, pass: u32) bool {
-    const reader = readers.readers.items[at];
+    const reader = &readers.readers.items[at];
     return reader.view == view and reader.node == node and reader.renders == renders and reader.pass == pass;
 }
 
@@ -220,7 +215,7 @@ pub fn record(readers: *LiveReaders, gpa: Allocator, element: Element, tape: *co
     const sheet = &cascade.rules.sheet;
     const first: u32 = @intCast(readers.reads.items.len);
     errdefer readers.reads.shrinkRetainingCapacity(first);
-    var has_layers = false;
+    var decor: ?u32 = null;
     var has_nothing = false;
     for (readers.noted.items) |noted| {
         const value = noted.filled orelse {
@@ -234,8 +229,8 @@ pub fn record(readers: *LiveReaders, gpa: Allocator, element: Element, tape: *co
         };
         switch (landing) {
             .layers => {
-                if (!landsInLayers(tape, element.node, value, cascade.rules) or movesLayers(element)) return readers.reads.shrinkRetainingCapacity(first);
-                has_layers = true;
+                if (movesLayers(element)) return readers.reads.shrinkRetainingCapacity(first);
+                decor = landingOf(tape, element.node, value, cascade.rules) orelse return readers.reads.shrinkRetainingCapacity(first);
             },
             .nothing => has_nothing = true,
         }
@@ -243,13 +238,14 @@ pub fn record(readers: *LiveReaders, gpa: Allocator, element: Element, tape: *co
         if (!sourcesOf(&read, element, cascade)) return readers.reads.shrinkRetainingCapacity(first);
         try readers.reads.append(gpa, read);
     }
-    if (has_nothing and !has_layers) return readers.reads.shrinkRetainingCapacity(first);
+    if (has_nothing and decor == null) return readers.reads.shrinkRetainingCapacity(first);
     try readers.readers.append(gpa, .{
         .element = element.key,
         .view = element.view,
         .node = element.node,
         .renders = element.renders,
         .pass = element.pass,
+        .decor = decor orelse 0,
         .start = first,
         .end = @intCast(readers.reads.items.len),
     });
@@ -267,25 +263,25 @@ fn readsAny(sheet: *const Sheet, contextual: Rules.Contextual, motions: *const C
     return false;
 }
 
-/// Whether `value`, the images of `background-image`, lands one to a layer
-/// in the background layers of element `node` of `tape`, in a list one of
-/// the pairs of `rules.moving` holds for the element alone. A single linear
-/// gradient is left to the cascade, which may draw it as the decor's
-/// gradient instead (`classes.simpleGradient`) once its numbers move.
-fn landsInLayers(tape: *const Tape, node: u32, value: Style.Value, rules: *Rules) bool {
+/// The decor of element `node` of `tape` when the images of `value` land one
+/// to a layer in a list that `rules.moving` holds for the element alone, or
+/// null.
+fn landingOf(tape: *const Tape, node: u32, value: Style.Value, rules: *Rules) ?u32 {
     const images = switch (value) {
         .images => |images| images,
-        else => return false,
+        else => return null,
     };
-    const found = tape.decorOf(node) orelse return false;
-    const decor = tape.decors.items[found];
+    const found = tape.decorOf(node) orelse return null;
+    const decor = &tape.decors.items[found];
     const current = decor.effect.backgrounds;
-    if (decor.gradient != null or current.len != images.len) return false;
-    if (current.len == 1 and current[0].image == .linear) return false;
+    if (decor.gradient != null or current.len != images.len) return null;
+    // The cascade may draw it as the decor's gradient once its numbers move
+    // (`classes.simpleGradient`).
+    if (current.len == 1 and current[0].image == .linear) return null;
     for (current, images) |layer, image| {
-        if (!Style.eqlDeep(layer.image, image)) return false;
+        if (!Style.eqlDeep(layer.image, image)) return null;
     }
-    return rules.moving.isOwned(current);
+    return if (rules.moving.isOwned(current)) found else null;
 }
 
 /// Whether a motion of zui's own properties moves the background of
@@ -297,7 +293,7 @@ fn movesLayers(element: Element) bool {
     }
     var animation = element.animation;
     while (animation) |at| : (animation = at.next) {
-        if (at.keyframes.properties().contains(.background)) return true;
+        if (at.keyframes.sets(.background)) return true;
     }
     return false;
 }
@@ -352,23 +348,27 @@ fn holesOf(resolver: *const Resolver, contextual: u32, forms: u16) ?*const Holes
     return null;
 }
 
-/// Writes each value of the reader at `at` into `tape`, whose element `node`
-/// it reads, built from its holes with the live values `customs` holds now.
-/// Returns what that changed, or null when a value leaves where its holes
-/// were fitted or its landing moved. The cascade then restyles the element.
-/// Inline, as a frame calls it from one place for each element whose live
-/// values move.
+/// The decor in `tape` of the element of `reader`, found with no search
+/// where it lay last.
+inline fn decorOf(reader: *Reader, tape: *Tape) ?*Tape.Decor {
+    const decors = tape.decors.items;
+    if (reader.decor >= decors.len or decors[reader.decor].node != reader.node) reader.decor = tape.decorOf(reader.node) orelse return null;
+    return &decors[reader.decor];
+}
+
+/// Writes each value of the reader at `at` into `tape`, its view's, with the
+/// live values `customs` holds now. Returns what that changed, or null when a
+/// value no longer fits its holes or its landing moved.
 pub inline fn write(
     readers: *LiveReaders,
     gpa: Allocator,
     at: usize,
     tape: *Tape,
-    node: u32,
     customs: *const Customs,
     resolver: *const Resolver,
     moving: *MovingLayers,
 ) Allocator.Error!?inherit.Change {
-    const reader = readers.readers.items[at];
+    const reader = &readers.readers.items[at];
     var scratch = readers.scratch.promote(gpa);
     defer readers.scratch = scratch.state;
     _ = scratch.reset(.retain_capacity);
@@ -385,8 +385,7 @@ pub inline fn write(
         const filled = try holes.fill(scratch.allocator(), values[0..holes.holes.len]) orelse return null;
         switch (read.landing) {
             .layers => {
-                const found = tape.decorOf(node) orelse return null;
-                const decor = &tape.decors.items[found];
+                const decor = decorOf(reader, tape) orelse return null;
                 const current = decor.effect.backgrounds;
                 const images = filled.images;
                 if (images.len != current.len) return null;

@@ -2669,7 +2669,7 @@ pub fn Window(comptime Backend: type) type {
                 scroll.step(&window.core);
             }
             try animation.step(&window.core);
-            if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
+            if (window.core.styles) |styles| if (styles.custom_motions.isStepped()) try styles.stepCustomMotions(&window.core);
             if (window.core.scene.images.playing.items.len != 0) {
                 @branchHint(.unlikely);
                 try window.core.stepPictures(&window.text.atlas);

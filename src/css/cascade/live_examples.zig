@@ -139,6 +139,41 @@ test "a frame that moves registered custom properties writes only what reads the
     try testing.expectEqual(0, window.core.stats.views_rendered);
 }
 
+/// A cue that shows a shadow while the pointer is over it, before a dot.
+const Cued = struct {
+    pub const Props = struct { is_on: *const bool };
+
+    pub fn render(_: *Cued, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = if (props.is_on.*) classesOf(&.{ "page", "on" }) else classesOf(&.{"page"}) });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .classes = classesOf(&.{"cue"}) }));
+        ui.close(ui.open(.{ .classes = classesOf(&.{"dot"}) }));
+    }
+};
+
+test "a followed element keeps moving when an element before it gains and loses the decor of a shadow" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cued, .{ .is_on = &is_on }, .{ .sheet = sheet ++ ".cue { width: 40px; height: 40px } .cue:hover { box-shadow: 0 0 4px #000000 }" });
+    defer window.deinit();
+    try open(&window, &is_on);
+    for (1..4) |second| try frameAt(&window, @floatFromInt(second));
+    const styles = window.core.styles.?;
+    const tape = &window.core.views.items(.tape)[0];
+    const first = tape.decorOf(2).?;
+    for ([_]f32{ 20, 300 }, [_]u32{ first + 1, first }, 0..) |x, expected, i| {
+        try window.dispatch(.{ .pointer_move = .{ .x = x, .y = 20 } });
+        for (0..3) |step| {
+            const stats = styles.stats;
+            const second = 4 + 3 * i + step;
+            try frameAt(&window, @floatFromInt(second));
+            try testing.expectEqual(expected, tape.decorOf(2).?);
+            try testing.expectEqual(stats.followed + 1, styles.stats.followed);
+            const radius, _ = firstLayerOf(&window, 1);
+            try testing.expectApproxEqAbs(4 + @as(f32, @floatFromInt(second)) * 0.4, radius, 0.001);
+        }
+    }
+}
+
 test "a followed transition that ends shows its end value, and frames stop" {
     var is_on = false;
     var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &is_on }, .{ .sheet = sheet });

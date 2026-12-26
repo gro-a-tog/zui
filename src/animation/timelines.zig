@@ -396,7 +396,7 @@ pub fn hold(timing: *motion.css.Iterations, paused: *?std.Io.Duration, fill: mot
 pub fn awaitsPlaces(store: *const Store, key: animation.Key, keyframed: *animation.Keyframed) bool {
     if (!placed_keyframes.isRanged(keyframed.keyframes)) return false;
     if (store.placed.keyframesOf(key, keyframed.keyframes)) |keyframes| {
-        keyframed.keyframes = keyframes;
+        keyframed.runThrough(keyframes);
         return false;
     }
     const follower = keyframed.timeline.?;
