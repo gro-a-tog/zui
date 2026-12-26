@@ -1101,22 +1101,19 @@ test "an element moves lists of shadows, a clip path and a border shape at once"
     }
 }
 
-test "a transition that comes with a new sheet reads no list of the last one" {
+test "a transition that comes with a new sheet starts from the lists of the last one" {
     var dial: Dial = .{};
     try dial.init(
         \\.inner { width: 40px; height: 20px; box-shadow: 0 2px #ff0000, 0 0 0 2px #0000ff; text-shadow: 0 2px #ff0000, 2px 0 #0000ff }
     );
     defer dial.window.deinit();
-    const inner: Tape.Id = .named("inner");
     try dial.window.setSheet(
         \\.inner { width: 40px; height: 20px; box-shadow: 0 6px #ff0000, 0 0 0 6px #0000ff; text-shadow: 0 6px #ff0000, 6px 0 #0000ff; transition: all 1s linear }
     , null);
     try dial.window.frame();
+    try expectSize(&dial.window, 2);
     try dial.step(500);
-    // Of the lists that went with their sheet the first shadow of the box is
-    // left.
-    try expectShadows(&dial.window, inner, &.{ cast(4, 0, 0, .rgb(0xff0000)), cast(0, 0, 3, .rgba(0x0000ff80)) });
-    try expectTexts(textShadows(&dial.window, inner), &.{ .{ .offset = .{ .x = 0, .y = 3 }, .color = .rgba(0xff000080) }, .{ .offset = .{ .x = 3, .y = 0 }, .color = .rgba(0x0000ff80) } });
+    try expectSize(&dial.window, 4);
     try dial.step(1000);
     try expectSize(&dial.window, 6);
 }
@@ -1140,21 +1137,57 @@ const Arriving = struct {
     }
 };
 
-test "a transition that comes with a component's look reads nothing of the sheet before it, in the tape from before the click" {
-    var is_on = false;
-    var window: TestWindow = try .init(testing.allocator, testing.io, Arriving, .{ .is_on = &is_on }, .{ .sheet =
-        \\.inner { width: 40px; height: 20px; box-shadow: 0 2px #ff0000, 0 0 0 2px #0000ff; text-shadow: 0 2px #ff0000, 2px 0 #0000ff; filter: blur(2px) opacity(50%); clip-path: polygon(0 0, 50% 0, 50% 100%); transform: translateX(10%); max-width: min(50%, 80px) }
-        \\.on { box-shadow: 0 6px #ff0000, 0 0 0 6px #0000ff; text-shadow: 0 6px #ff0000, 6px 0 #0000ff; filter: none; clip-path: circle(20px); transform: translateX(50%); max-width: min(70%, 90px); transition: all 1s linear }
-    });
-    defer window.deinit();
+/// Opens `window` with `sheet` and turns its class on in a frame whose body
+/// offers a look, as a click does, so that the tape from before it stays for
+/// what the transitions start from.
+fn arrive(window: *TestWindow, is_on: *bool, sheet: []const u8) !void {
+    window.* = try .init(testing.allocator, testing.io, Arriving, .{ .is_on = is_on }, .{ .sheet = sheet });
+    errdefer window.deinit();
     try window.frame();
-    // As the event pass of a click does before the bodies run.
     window.core.allowKeep(0);
-    is_on = true;
+    is_on.* = true;
     window.invalidate();
     try window.frame();
     try testing.expectEqual(1, window.core.component_looks.list.items.len);
-    try expectSize(&window, 6);
+}
+
+test "a transition of lists of shadows that comes with a component's look starts from the sheet before it" {
+    var is_on = false;
+    var window: TestWindow = undefined;
+    try arrive(&window, &is_on,
+        \\.inner { width: 40px; height: 20px; box-shadow: 0 2px #ff0000, 0 0 0 2px #0000ff; text-shadow: 0 2px #ff0000, 2px 0 #0000ff }
+        \\.on { box-shadow: 0 6px #ff0000, 0 0 0 6px #0000ff; text-shadow: 0 6px #ff0000, 6px 0 #0000ff; transition: all 1s linear }
+    );
+    defer window.deinit();
+    for ([_]f32{ 2, 4, 6 }, 0..) |size, halves| {
+        try stepTo(&window, @intCast(halves * 500));
+        try expectSize(&window, size);
+    }
+}
+
+test "a transition that comes with a component's look reads no freed value of an element, whatever it moves" {
+    const Case = struct { was: []const u8, is: []const u8 };
+    for ([_]Case{
+        .{ .was = "filter: blur(2px) opacity(50%)", .is = "filter: blur(4px) opacity(20%)" },
+        .{ .was = "clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%)", .is = "clip-path: circle(20px)" },
+        .{ .was = "transform: perspective(400px) translateX(10%) rotateY(10deg)", .is = "transform: perspective(400px) translateX(50%) rotateY(90deg)" },
+        .{ .was = "max-width: min(50%, 80px); height: calc(10px + 5%)", .is = "max-width: min(70%, 90px); height: calc(20px + 5%)" },
+        .{ .was = "display: grid; grid-template-columns: 1fr 20px; grid-template-rows: repeat(3, 10px)", .is = "gap: 3px" },
+        .{ .was = "background-image: linear-gradient(red, blue), linear-gradient(red, blue); background-position: 1px 2px, 3px 4px", .is = "background-position: 5px 5px, 6px 6px" },
+        // What the new sheet gives as the last one did.
+        .{ .was = "display: grid; grid-template-columns: 1fr 20px; transform: translateX(10%); width: min(50%, 80px); border-radius: 3px / 5px; mask-image: linear-gradient(red, blue)", .is = "color: red" },
+    }) |case| {
+        errdefer std.debug.print("from {s} to {s}\n", .{ case.was, case.is });
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, ".inner {{ width: 40px; height: 20px; {s} }} .on {{ {s}; transition: all 1s linear }}", .{ case.was, case.is });
+        var is_on = false;
+        var window: TestWindow = undefined;
+        try arrive(&window, &is_on, sheet);
+        defer window.deinit();
+        try stepTo(&window, 500);
+        try stepTo(&window, 1500);
+        try testing.expect(!animation.isRunning(&window.core.scene.animations));
+    }
 }
 
 test "a frame that restyles a view twice, as one that forgets the values of a sheet does, starts no shadow of a text from none" {
