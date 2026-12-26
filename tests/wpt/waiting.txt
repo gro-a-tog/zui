@@ -133,10 +133,6 @@ css/css-text/word-break/auto-phrase/word-break-auto-phrase-002.html
 # Waits for nothing zui lacks: the reference names a class that none of its elements has, so it draws no box where the test draws one. No browser passes. (FFF)
 css/css-text/word-space-transform/word-space-transform-017.html
 
-# Wait for `shape-outside` with a circle or an ellipse to shape a float (css-shapes-1). Both sides matched only while neither was zoomed. (PPF)
-css/css-viewport/zoom/shape-outside-circle.html
-css/css-viewport/zoom/shape-outside-ellipse.html
-
 # Waits for `column-rule` and `row-rule` in the gaps of a grid (css-gaps-1): a subgrid now takes the gaps of its grid.
 css/css-gaps/grid/subgrid/subgrid-gap-decorations-001.html
 
