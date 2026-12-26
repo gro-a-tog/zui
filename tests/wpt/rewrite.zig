@@ -39,7 +39,11 @@ pub fn rewrite(arena: Allocator, source: [:0]const u8, is_html: bool) Allocator.
     const sheet: Sheet = try .parseRecovering(arena, source);
     var edits: std.ArrayList(Edit) = .empty;
     if (is_html) try foldNames(arena, &sheet, text, &edits);
-    for (sheet.declarations) |declaration| try writeInitial(arena, &sheet, declaration, &edits);
+    for (sheet.declarations) |declaration| {
+        try writeInitial(arena, &sheet, declaration, &edits);
+        try writeLineStyle(arena, &sheet, declaration, &edits);
+    }
+    if (!hasLayers(&sheet)) for (sheet.declarations) |declaration| try writeRevert(arena, &sheet, declaration, &edits);
     const described = try describedFamilies(arena, &sheet);
     for (sheet.rules) |rule| {
         if (rule.kind == .at) continue;
@@ -215,6 +219,53 @@ fn writeInitial(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Declar
     }
 }
 
+/// The shorthands of a line that sets its style.
+const lines = std.StaticStringMapWithEql(void, std.ascii.eqlIgnoreCase).initComptime(.{
+    .{"border"},           .{"border-top"},        .{"border-right"},        .{"border-bottom"},
+    .{"border-left"},      .{"border-block"},      .{"border-inline"},       .{"border-block-start"},
+    .{"border-block-end"}, .{"border-inline-end"}, .{"border-inline-start"}, .{"outline"},
+    .{"column-rule"},
+});
+
+/// The words of a line's style, and CSS's keywords for a whole value.
+const line_styles = std.StaticStringMapWithEql(void, std.ascii.eqlIgnoreCase).initComptime(.{
+    .{"none"},        .{"hidden"}, .{"solid"}, .{"dashed"},  .{"dotted"},  .{"double"}, .{"groove"}, .{"ridge"},
+    .{"inset"},       .{"outset"}, .{"auto"},  .{"initial"}, .{"inherit"}, .{"unset"},  .{"revert"}, .{"revert-layer"},
+    .{"revert-rule"},
+});
+
+/// Ends a `declaration` of a line that names no style with `none`, the initial
+/// one, where a program's line of a width is solid.
+fn writeLineStyle(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Declaration, edits: *std.ArrayList(Edit)) Allocator.Error!void {
+    if (!lines.has(sheet.propertyName(declaration))) return;
+    const value = sheet.tokens[declaration.value.start..declaration.value.end];
+    if (value.len == 0) return;
+    for (value) |token| switch (token.tag) {
+        .ident => if (line_styles.has(token.loc.slice(sheet.source))) return,
+        .function => if (tokenizer.eqlKeyword(token.loc.slice(sheet.source), "var(")) return,
+        .comma => return,
+        else => {},
+    };
+    const end = value[value.len - 1].loc.end;
+    try edits.append(arena, .{ .start = end, .end = end, .text = " none" });
+}
+
+fn hasLayers(sheet: *const Sheet) bool {
+    return for (sheet.rules) |rule| {
+        if (rule.kind == .at and rule.at == .layer) break true;
+    } else false;
+}
+
+/// Rolls a `declaration` of `revert` in a sheet of no layers back to the layer
+/// below, which holds the browser's sheet, where a program's rolls back to
+/// zui's own defaults.
+fn writeRevert(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Declaration, edits: *std.ArrayList(Edit)) Allocator.Error!void {
+    if (declaration.value.len() != 1) return;
+    const value = sheet.tokens[declaration.value.start];
+    if (value.tag != .ident or !tokenizer.eqlKeyword(value.loc.slice(sheet.source), "revert")) return;
+    try edits.append(arena, .{ .start = value.loc.start, .end = value.loc.end, .text = "revert-layer" });
+}
+
 fn expectRewritten(expected: []const u8, source: [:0]const u8, is_html: bool) !void {
     var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
     defer arena.deinit();
@@ -234,6 +285,16 @@ test "initial is CSS's initial value and not zui's" {
     try expectRewritten("p { font: initial; font-family: serif; font-size: medium; width: 1px }", "p { font: initial; width: 1px }", false);
     try expectRewritten("p { font: initial !important; font-family: serif !important; font-size: medium !important }", "p { font: initial !important }", false);
     try expectRewritten("p { font: unset }", "p { font: unset }", false);
+}
+
+test "revert rolls back to the browser's sheet and not to zui's defaults" {
+    try expectRewritten("p { display: revert-layer; all: revert-layer !important }", "p { display: revert; all: revert !important }", false);
+    try expectRewritten("@layer a { p { display: revert } }", "@layer a { p { display: revert } }", false);
+}
+
+test "a line with no style has CSS's initial one and not zui's" {
+    try expectRewritten("p { border: red 1px none; outline: 0 none !important; border-top: 1px none }", "p { border: red 1px; outline: 0 !important; border-top: 1px }", false);
+    try expectRewritten("p { border: 1px solid; border-left: inherit; outline: var(--line) }", "p { border: 1px solid; border-left: inherit; outline: var(--line) }", false);
 }
 
 test "the root's font size is relative to CSS's initial value and not zui's" {
