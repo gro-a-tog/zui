@@ -487,19 +487,24 @@ pub const Device = struct {
         _ = c.vkDeviceWaitIdle(device.handle);
     }
 
-    fn findMemoryType(device: Device, type_bits: u32, flags: c.VkMemoryPropertyFlags) Error!u32 {
+    fn findMemoryType(device: Device, type_bits: u32, flags: c.VkMemoryPropertyFlags) ?u32 {
         for (device.memory.memoryTypes[0..device.memory.memoryTypeCount], 0..) |memory_type, index| {
             const bit = @as(u32, 1) << @intCast(index);
             if ((type_bits & bit) != 0 and (memory_type.propertyFlags & flags) == flags) return @intCast(index);
         }
-        return error.Unexpected;
+        return null;
     }
 
-    fn allocate(device: Device, requirements: c.VkMemoryRequirements, flags: c.VkMemoryPropertyFlags) Error!c.VkDeviceMemory {
+    /// Allocates memory of the first type that has all of `flags` and
+    /// `preferred`, or of the first that has all of `flags` when none has
+    /// both.
+    fn allocate(device: Device, requirements: c.VkMemoryRequirements, flags: c.VkMemoryPropertyFlags, preferred: c.VkMemoryPropertyFlags) Error!c.VkDeviceMemory {
+        const bits = requirements.memoryTypeBits;
         const info: c.VkMemoryAllocateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             .allocationSize = requirements.size,
-            .memoryTypeIndex = try device.findMemoryType(requirements.memoryTypeBits, flags),
+            .memoryTypeIndex = device.findMemoryType(bits, flags | preferred) orelse
+                device.findMemoryType(bits, flags) orelse return error.Unexpected,
         };
         var memory: c.VkDeviceMemory = null;
         try check(c.vkAllocateMemory(device.handle, &info, null, &memory));
@@ -628,7 +633,9 @@ pub const Buffer = struct {
 
         var requirements: c.VkMemoryRequirements = undefined;
         c.vkGetBufferMemoryRequirements(device.handle, handle, &requirements);
-        const memory = try device.allocate(requirements, c.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        // On NVIDIA the GPU may read zeros where the host wrote into a new
+        // allocation of memory that the host does not cache.
+        const memory = try device.allocate(requirements, c.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, c.VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         errdefer c.vkFreeMemory(device.handle, memory, null);
         try check(c.vkBindBufferMemory(device.handle, handle, memory, 0));
 
@@ -691,7 +698,7 @@ pub const Image = struct {
 
         var requirements: c.VkMemoryRequirements = undefined;
         c.vkGetImageMemoryRequirements(device.handle, handle, &requirements);
-        const memory = try device.allocate(requirements, c.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const memory = try device.allocate(requirements, c.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
         errdefer c.vkFreeMemory(device.handle, memory, null);
         try check(c.vkBindImageMemory(device.handle, handle, memory, 0));
 

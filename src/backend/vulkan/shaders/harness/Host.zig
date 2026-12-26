@@ -778,7 +778,7 @@ fn createImage(host: *Host, format: vk.VkFormat, width: u32, height: u32, layers
     try check(vk.vkCreateImage(host.device, &info, null, &image.handle));
     var requirements: vk.VkMemoryRequirements = .{};
     vk.vkGetImageMemoryRequirements(host.device, image.handle, &requirements);
-    image.memory = try host.allocateMemory(requirements, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    image.memory = try host.allocateMemory(requirements, vk.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
     try check(vk.vkBindImageMemory(host.device, image.handle, image.memory, 0));
 
     const view_info: vk.VkImageViewCreateInfo = .{
@@ -813,7 +813,8 @@ fn createBuffer(host: *Host, size: u64, usage: vk.VkBufferUsageFlags) Error!Buff
     try check(vk.vkCreateBuffer(host.device, &info, null, &buffer.handle));
     var requirements: vk.VkMemoryRequirements = .{};
     vk.vkGetBufferMemoryRequirements(host.device, buffer.handle, &requirements);
-    buffer.memory = try host.allocateMemory(requirements, vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    // Cached memory, as `Buffer.init` of `ffi/vk.zig` takes and says why.
+    buffer.memory = try host.allocateMemory(requirements, vk.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | vk.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, vk.VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
     try check(vk.vkBindBufferMemory(host.device, buffer.handle, buffer.memory, 0));
 
     var mapped: ?*anyopaque = null;
@@ -828,12 +829,19 @@ fn destroyBuffer(host: *Host, buffer: Buffer) void {
     vk.vkFreeMemory(host.device, buffer.memory, null);
 }
 
-fn allocateMemory(host: *Host, requirements: vk.VkMemoryRequirements, flags: vk.VkMemoryPropertyFlags) Error!vk.VkDeviceMemory {
+fn findMemoryType(host: *const Host, type_bits: u32, flags: vk.VkMemoryPropertyFlags) ?u32 {
     const properties = &host.memory_properties;
-    const index: u32 = for (properties.memoryTypes[0..properties.memoryTypeCount], 0..) |memory_type, index| {
-        const is_allowed = requirements.memoryTypeBits & (@as(u32, 1) << @intCast(index)) != 0;
+    return for (properties.memoryTypes[0..properties.memoryTypeCount], 0..) |memory_type, index| {
+        const is_allowed = type_bits & (@as(u32, 1) << @intCast(index)) != 0;
         if (is_allowed and memory_type.propertyFlags & flags == flags) break @intCast(index);
-    } else return error.VulkanFailed;
+    } else null;
+}
+
+/// Allocates memory of a type that has all of `flags`, and all of
+/// `preferred` when one has both.
+fn allocateMemory(host: *Host, requirements: vk.VkMemoryRequirements, flags: vk.VkMemoryPropertyFlags, preferred: vk.VkMemoryPropertyFlags) Error!vk.VkDeviceMemory {
+    const bits = requirements.memoryTypeBits;
+    const index = host.findMemoryType(bits, flags | preferred) orelse host.findMemoryType(bits, flags) orelse return error.VulkanFailed;
 
     const info: vk.VkMemoryAllocateInfo = .{
         .sType = vk.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
