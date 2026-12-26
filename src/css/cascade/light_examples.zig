@@ -235,6 +235,34 @@ test "a rule for :hover that gives an animation or a transition of a custom prop
     try testing.expectEqual(30, cardSize(&window).h);
 }
 
+test "an animation that a media query took away starts again once the query no longer holds" {
+    for (growing_sheets) |growing| for ([_]struct { []const u8, [3]f32 }{
+        .{ ".card { animation-duration: 10s }", .{ 60, 40, 60 } },
+        .{ ".card { animation-timeline: pointer(x) }", .{ 60, 60, 60 } },
+    }) |case| {
+        const rule, const heights = case;
+        errdefer std.debug.print("{s}{s}\n", .{ growing, rule });
+        var buffer: [1024]u8 = undefined;
+        var window = try examples.open(&paged, try std.mem.print(&buffer, "{s}{s} @media (prefers-reduced-motion: reduce) {{ .card {{ animation: none }} }}", .{ growing, rule }));
+        defer window.deinit();
+        _ = try movePointer(&window, .{ .x = 100, .y = 10 });
+        try passTo(&window, 5);
+        try testing.expectEqual(heights[0], cardSize(&window).h);
+        window.setPreferences(.{ .is_motion_reduced = true });
+        try passTo(&window, 6);
+        try testing.expectEqual(20, cardSize(&window).h);
+        try testing.expect(!window.hasFrameTimers());
+        // The program's loop reads the clock before it hands one over.
+        try window.runTimers(.fromNanoseconds(20 * std.time.ns_per_s));
+        window.setPreferences(.{});
+        try passTo(&window, 20);
+        try testing.expectEqual(heights[1], cardSize(&window).h);
+        try passTo(&window, 25);
+        try testing.expectEqual(heights[2], cardSize(&window).h);
+        try testing.expectEqual(0, window.core.stats.views_rendered);
+    };
+}
+
 /// Moves the window's clock to `seconds` and takes the frame there.
 fn passTo(window: *TestWindow, seconds: f64) !void {
     try window.runTimers(.fromNanoseconds(@intFromFloat(seconds * std.time.ns_per_s)));
