@@ -143,6 +143,60 @@ pub const Font = struct {
         return buffer[0..0];
     }
 
+    /// How many colors each palette of the font has, or 0 for a font with no
+    /// palette.
+    pub fn paletteLen(font: Font) u32 {
+        return c.hb_ot_color_palette_get_colors(c.hb_font_get_face(font.handle), 0, 0, null, null);
+    }
+
+    /// Writes the colors of the palette at `index` into `out`, each as red,
+    /// green, blue and alpha, and returns false for a font without it. Asserts
+    /// that `out` has room for `paletteLen` colors.
+    pub fn palette(font: Font, index: u32, out: [][4]u8) bool {
+        const face = c.hb_font_get_face(font.handle);
+        if (index >= c.hb_ot_color_palette_get_count(face)) return false;
+        for (out, 0..) |*color, at| {
+            var len: c_uint = 1;
+            var value: c.hb_color_t = 0;
+            _ = c.hb_ot_color_palette_get_colors(face, index, @intCast(at), &len, &value);
+            std.safety.assert(len == 1);
+            color.* = .{ c.hb_color_get_red(value), c.hb_color_get_green(value), c.hb_color_get_blue(value), c.hb_color_get_alpha(value) };
+        }
+        return true;
+    }
+
+    /// What a palette is marked as readable on.
+    pub const Background = enum { light, dark };
+
+    /// The first palette the font marks for text on `background`, or null when
+    /// it marks none.
+    pub fn paletteFor(font: Font, background: Background) ?u32 {
+        const face = c.hb_font_get_face(font.handle);
+        const flag: c_uint = switch (background) {
+            .light => c.HB_OT_COLOR_PALETTE_FLAG_USABLE_WITH_LIGHT_BACKGROUND,
+            .dark => c.HB_OT_COLOR_PALETTE_FLAG_USABLE_WITH_DARK_BACKGROUND,
+        };
+        for (0..c.hb_ot_color_palette_get_count(face)) |index| {
+            if (c.hb_ot_color_palette_get_flags(face, @intCast(index)) & flag != 0) return @intCast(index);
+        }
+        return null;
+    }
+
+    /// Whether glyph `index` is made of layers that all draw in the color of
+    /// the text, which `COLR` names by the index 0xFFFF.
+    pub fn isInTextColor(font: Font, index: u32) bool {
+        const face = c.hb_font_get_face(font.handle);
+        var layers: [16]c.hb_ot_color_layer_t = undefined;
+        var at: c_uint = 0;
+        while (true) {
+            var len: c_uint = layers.len;
+            const total = c.hb_ot_color_glyph_get_layers(face, index, at, &len, &layers);
+            for (layers[0..len]) |layer| if (layer.color_index != 0xffff) return false;
+            at += len;
+            if (len == 0 or at >= total) return total != 0;
+        }
+    }
+
     /// Whether the font's substitutions offer the feature `tag` in any
     /// script.
     pub fn hasSubstitution(font: Font, tag: [4]u8) bool {
@@ -169,6 +223,12 @@ pub const Font = struct {
     /// the font's variations.
     pub fn advance(font: Font, index: u32) i32 {
         return c.hb_font_get_glyph_h_advance(font.handle, index);
+    }
+
+    /// The advance of glyph `index` down a vertical line at the size set
+    /// last, with the font's variations.
+    pub fn verticalAdvance(font: Font, index: u32) i32 {
+        return -c.hb_font_get_glyph_v_advance(font.handle, index);
     }
 
     /// Line metrics at the size set last. `descender` is below the
@@ -239,6 +299,22 @@ pub const Language = struct {
 pub const Direction = enum {
     left_to_right,
     right_to_left,
+};
+
+/// A script of Unicode (UAX #24), by its ISO 15924 tag.
+pub const Script = enum(u32) {
+    _,
+
+    /// The script of `code_point`, or null for a character that takes the
+    /// script of the text around it. Kana, Hangul and Bopomofo count as Han,
+    /// which one word sets beside them.
+    pub fn of(code_point: u21) ?Script {
+        return switch (c.hb_unicode_script(c.hb_unicode_funcs_get_default(), code_point)) {
+            c.HB_SCRIPT_COMMON, c.HB_SCRIPT_INHERITED, c.HB_SCRIPT_UNKNOWN => null,
+            c.HB_SCRIPT_HIRAGANA, c.HB_SCRIPT_KATAKANA, c.HB_SCRIPT_HANGUL, c.HB_SCRIPT_BOPOMOFO => @fromBackingInt(c.HB_SCRIPT_HAN),
+            else => |script| @fromBackingInt(script),
+        };
+    }
 };
 
 /// One shaped glyph, laid out as `hb_glyph_info_t`. `codepoint` is the

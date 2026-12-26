@@ -327,8 +327,8 @@ pub fn Renderer(comptime Backend: type) type {
                 const window = &shown.window;
                 errdefer window.deinit();
                 window.core.scene.images.dir = renderer.root;
-                try renderer.giveFont(window, "fonts/Ahem.ttf");
-                for (page.fonts) |path| try renderer.giveFont(window, path);
+                try renderer.giveFont(window, .{ .name = "fonts/Ahem.ttf" });
+                for (page.fonts) |font| try renderer.giveFont(window, font);
 
                 // zui reads the page's sheets as they are: an error drops what
                 // CSS drops for it, and the diagnostics say what.
@@ -388,13 +388,13 @@ pub fn Renderer(comptime Backend: type) type {
             };
         }
 
-        /// Gives `window` the font file at `path`, read once.
-        fn giveFont(renderer: *Self, window: *Window, path: []const u8) !void {
+        /// Gives `window` a font file, read once.
+        fn giveFont(renderer: *Self, window: *Window, font: Page.Font) !void {
             const gpa = renderer.gpa;
-            const entry = try renderer.fonts.getOrPut(gpa, path);
+            const entry = try renderer.fonts.getOrPut(gpa, font.name);
             if (!entry.found_existing) {
-                entry.key_ptr.* = try gpa.dupe(u8, path);
-                entry.value_ptr.* = renderer.root.readFileAlloc(renderer.io, path, gpa, .limited(64 << 20)) catch |err| switch (err) {
+                entry.key_ptr.* = try gpa.dupe(u8, font.name);
+                entry.value_ptr.* = if (font.bytes) |bytes| try gpa.dupe(u8, bytes) else renderer.root.readFileAlloc(renderer.io, font.name, gpa, .limited(64 << 20)) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.Canceled => return error.Canceled,
                     else => &.{},

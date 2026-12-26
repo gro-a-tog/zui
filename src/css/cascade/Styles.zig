@@ -60,6 +60,7 @@ const text_element = @import("../../text/element.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const bidi = @import("../../text/bidi.zig");
 const Font = @import("../../text.zig").Font;
+const Variant = @import("../../text.zig").Variant;
 const text_wrap = @import("../../text/wrapping.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -3586,6 +3587,8 @@ pub const Fonts = struct {
 
     pub const Entry = struct {
         font: Font,
+        /// What of its variant chooses its face (`text.Variant.faceOnly`).
+        variant: Variant = .none,
         /// Null for a font the text stack could not measure.
         proportions: ?css_values.Proportions = null,
         is_measured: bool = false,
@@ -3708,6 +3711,8 @@ pub const Parent = struct {
     /// The element's font, once the cascade computed it, where the sheet's
     /// values measure fonts (`Rules.has_font_metrics`).
     font: ?Font = null,
+    /// What of its font's variant chooses its face, known with `font`.
+    variant: Variant = .none,
     /// The effective zoom of the element's parent, once `zooming.enter` found
     /// it, by which what the element takes from it is divided.
     zoom: ?f32 = null,
@@ -3807,8 +3812,12 @@ pub const Parent = struct {
             // `em` and `cap` in `font-size` measure the parent's font, and
             // elsewhere the element's.
             const around = parent.around;
-            own = parent.proportionsOf(styles, if (property == .font_size) around.font else parent.font orelse around.font);
-            root = parent.proportionsOf(styles, styles.root_font.font);
+            const groups = &parent.core.groups;
+            own = if (property == .font_size or parent.font == null)
+                parent.proportionsOf(styles, around.font, groups.spacingOf(around.spacing).variant.faceOnly())
+            else
+                parent.proportionsOf(styles, parent.font.?, parent.variant);
+            root = parent.proportionsOf(styles, styles.root_font.font, groups.spacingOf(styles.root_font.spacing).variant.faceOnly());
         }
         if (!value.needs.contains(.scheme)) return parent.contextWith(styles, property, own, root, .light, null);
         return parent.contextWith(styles, property, own, root, parent.schemeOf(styles), parent.core.preferences.accent_color);
@@ -3871,17 +3880,17 @@ pub const Parent = struct {
         return scheme;
     }
 
-    /// The proportions of `font`: the window's own for the window's font,
-    /// and for another what `styles.fonts` measured of it. A font it holds
-    /// none of yet it adds for `Window.update` to measure, and measures
-    /// the window's font meanwhile.
-    fn proportionsOf(parent: *Parent, styles: *Styles, font: Font) ?css_values.Proportions {
+    /// The proportions of `font` in the face `variant` chooses: the window's
+    /// own for the window's font, and for another what `styles.fonts`
+    /// measured of it. A font it holds none of yet it adds for
+    /// `Window.update` to measure, and measures the window's font meanwhile.
+    fn proportionsOf(parent: *Parent, styles: *Styles, font: Font, variant: Variant) ?css_values.Proportions {
         const window = parent.core.font_proportions;
-        if (std.meta.eql(font, Font{})) return window;
+        if (std.meta.eql(font, Font{}) and variant.isNone()) return window;
         for (styles.fonts.list.items) |entry| {
-            if (std.meta.eql(entry.font, font)) return if (entry.is_measured) entry.proportions else window;
+            if (std.meta.eql(entry.font, font) and std.meta.eql(entry.variant, variant)) return if (entry.is_measured) entry.proportions else window;
         }
-        styles.fonts.list.append(parent.core.gpa, .{ .font = font }) catch |err| {
+        styles.fonts.list.append(parent.core.gpa, .{ .font = font, .variant = variant }) catch |err| {
             parent.failure = err;
             return window;
         };
@@ -4770,16 +4779,13 @@ noinline fn widenBorders(rules: *const Rules, winners: *const Winners, declared:
     }
 }
 
-/// Resolves the element's font family and weight first, and notes its
-/// font in `parent`, for a sheet whose `cap` or `lh` measure the element's
+/// Resolves the properties that choose the element's face first, and notes
+/// its font in `parent`, for a sheet whose `cap` or `lh` measure the element's
 /// font (`Rules.has_font_metrics`), which `order` then leaves out. Out of
 /// line, as few sheets measure a font.
 noinline fn resolveFont(rules: *const Rules, entries: []const u32, winners: *const Winners, order: *std.EnumSet(Style.Property), declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
-    for ([_]Style.Property{ .font_family, .font_weight }) |property| {
-        if (!order.contains(property)) continue;
-        order.remove(property);
-        if (resolve(rules, entries, winners, property, declared, parent, parent.color)) |value| try computed.set(parent.arena, property, value);
-    }
+    const chooses_face = [_]Style.Property{ .font_family, .font_weight, .font_style, .font_stretch, .font_variation_settings, .font_synthesis_weight, .font_synthesis_style };
+    for (chooses_face) |property| try resolveFirst(rules, entries, winners, order, declared, parent, computed, property);
     var font = parent.around.font;
     if (computed.font_weight) |weight| font.weight = weight;
     switch (computed.get(.font_family)) {
@@ -4788,7 +4794,25 @@ noinline fn resolveFont(rules: *const Rules, entries: []const u32, winners: *con
         },
         else => {},
     }
+    const inherited = parent.core.groups.spacingOf(parent.around.spacing).variant;
+    const group: *const Style.Spacing = computed.text_spacing orelse &.{};
+    if (group.font_style) |slant| font.italic = slant.italic;
     parent.font = font;
+    // `from-font` measures the face at its own size.
+    parent.variant = group.variantOver(inherited).faceOnly();
+    const inherited_adjust = parent.variant.size_adjust;
+    parent.variant.size_adjust = .none;
+    try resolveFirst(rules, entries, winners, order, declared, parent, computed, .font_size_adjust);
+    const own: *const Style.Spacing = computed.text_spacing orelse &.{};
+    parent.variant.size_adjust = own.font_size_adjust orelse inherited_adjust;
+}
+
+/// Resolves `property` into `computed` ahead of the rest of `order`, which
+/// then leaves it out.
+fn resolveFirst(rules: *const Rules, entries: []const u32, winners: *const Winners, order: *std.EnumSet(Style.Property), declared: *const Style, parent: *Parent, computed: *Style, property: Style.Property) Allocator.Error!void {
+    if (!order.contains(property)) return;
+    order.remove(property);
+    if (resolve(rules, entries, winners, property, declared, parent, parent.color)) |value| try computed.set(parent.arena, property, value);
 }
 
 /// Cascades again an element whose direction, or whose containing block's,

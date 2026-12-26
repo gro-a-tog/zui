@@ -39,6 +39,7 @@ const Runs = @import("inspect/Runs.zig");
 const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
 const fonts = @import("css/fonts.zig");
+const Sheet = @import("css/Sheet.zig");
 const Scene = @import("scene.zig").Scene;
 const layers = @import("scene/layers.zig");
 const stale_views = @import("debug/stale.zig");
@@ -709,14 +710,14 @@ noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     styles.fonts.is_wanting = false;
     for (styles.fonts.list.items) |*entry| {
         if (entry.is_measured) continue;
-        entry.proportions = proportionsOf(system, core.gpa, entry.font, styles.rules.has_water_unit);
+        entry.proportions = proportionsOf(system, core.gpa, entry.font, entry.variant, styles.rules.has_water_unit);
         entry.is_measured = true;
     }
     try styles.restyleAll(core);
 }
 
-/// Tells the text stack each list of families and of features that a
-/// restyle read from custom properties, and lays out again when it learned
+/// Tells the text stack each list of families and of features and each mix of
+/// palettes that a restyle read from custom properties, and lays out again when it learned
 /// one. Out of line, as it happens once for each list.
 noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const resolver = &core.styles.?.resolver;
@@ -727,6 +728,9 @@ noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     }
     for (resolver.named.?.feature_lists.items) |listed| {
         if (try system.addFeatures(core.gpa, listed.list, listed.entries)) has_learned = true;
+    }
+    for (resolver.named.?.mixes.items) |mix| {
+        if (try system.addPaletteMix(core.gpa, mix)) has_learned = true;
     }
     if (!has_learned) return;
     core.relayoutText();
@@ -2098,30 +2102,29 @@ fn measureOwnFont(core: *Self, system: anytype) void {
     const styles = core.styles orelse return;
     const has_water = styles.rules.has_water_unit;
     if (core.font_proportions) |known| if (known.water_advance != null or !has_water) return;
-    core.font_proportions = proportionsOf(system, core.gpa, .{}, has_water);
+    core.font_proportions = proportionsOf(system, core.gpa, .{}, .none, has_water);
     // What an earlier sheet had measured lacks the "水" too.
     for (styles.fonts.list.items) |*entry| entry.is_measured = false;
     styles.fonts.is_wanting = styles.fonts.list.items.len != 0;
 }
 
-/// What `font` measures on `system`, a pointer to a `text.System`, for
-/// each pixel of its size, read at a size so large that no metric rounds,
-/// with the advance of "水" when `has_water`, or null when the text stack
-/// cannot match the font, which leaves a sheet's `cap` and `lh` to wait and
-/// its `ex` and `ch` at half the size.
-fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, has_water: bool) ?css_values.Proportions {
+/// What `font` with `variant` measures on `system`, a pointer to a
+/// `text.System`, for each pixel of its size, read at a size so large that
+/// no metric rounds, with the advance of "水" when `has_water`, or null when
+/// the text stack cannot match the font, which leaves a sheet's `cap` and
+/// `lh` to wait and its `ex` and `ch` at half the size.
+fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, variant: text.Variant, has_water: bool) ?css_values.Proportions {
     const px = 2048;
-    const metrics = system.fontMetrics(gpa, font, px) catch return null;
-    const x_height = system.xHeight(gpa, font, px) catch return null;
-    const cap_height = system.capHeight(gpa, font, px) catch return null;
-    const zero_advance = system.zeroAdvance(gpa, font, px) catch return null;
+    const face = system.matchVariant(gpa, font, &variant) catch return null;
+    const metrics = system.fontMetrics(face, px);
+    const zero_advance = system.zeroAdvance(gpa, face, px) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
     const size = px * system.text_scale;
     return .{
-        .x_height = x_height / size,
-        .water_advance = if (has_water) (system.waterAdvance(gpa, font, px) catch return null) / size else null,
-        .cap_height = cap_height / size,
+        .x_height = system.xHeight(face, px) / size,
+        .water_advance = if (has_water) (system.waterAdvance(gpa, face, px) catch return null) / size else null,
+        .cap_height = system.capHeight(face, px) / size,
         .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,
         .descent = metrics.descent / size,
@@ -2129,10 +2132,10 @@ fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, has_water: bo
     };
 }
 
-/// Tells `system` each family list, `@font-face`, list of features and name
-/// of `@font-feature-values` that the sheet names, and returns whether it
-/// learned something. A face inside a group rule is offered only while the
-/// rule's condition holds (css-conditional-3 §2). `has_gated_faces` of
+/// Tells `system` each family list, `@font-face`, list of features, name of
+/// `@font-feature-values` and palette that the sheet names, and returns whether
+/// it learned something. A face or a palette inside a group rule is offered
+/// only while the rule's condition holds (css-conditional-3 §2). `has_gated_faces` of
 /// `system` marks one: a flag in the window cost the scroll scenes an instruction.
 fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error!bool {
     const styles = core.styles orelse {
@@ -2143,7 +2146,7 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
     const gates = &styles.rules.gates;
     var found: fonts.Found = .init(gpa);
     defer found.deinit();
-    try fonts.find(sheet, &found);
+    try fonts.find(sheet, styles.rules.layers, &found);
     var has_learned = false;
     var has_gated = false;
     for (found.lists.items) |list| {
@@ -2153,22 +2156,28 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
     // first gated face alone, since the styles evaluate theirs at a frame.
     var media_open: []bool = &.{};
     defer gpa.free(media_open);
-    for (found.rules.items, found.places.items) |rule, place| {
-        var is_offered = try cascade.Rules.isSupported(gpa, sheet, place);
-        var gate = if (gates.of_rule.len == 0) query.Gates.none else gates.of_rule[place];
-        if (is_offered and gate != query.Gates.none) {
+    for ([_][]const u32{ found.places.items, found.palette_places.items }) |places| {
+        for (places) |place| {
+            if (gates.of_rule.len == 0 or gates.of_rule[place] == query.Gates.none) continue;
             has_gated = true;
-            if (media_open.len == 0) {
-                media_open = try gpa.alloc(bool, gates.gates.len);
-                @memset(media_open, false);
-                _ = gates.evaluateMedia(core.environment(), media_open);
-            }
-            // A container gate asks an element, which a face has none of.
-            while (gate != query.Gates.none) : (gate = gates.gates[gate].parent) {
-                if (gates.gates[gate].kind == .media and !media_open[gate]) is_offered = false;
-            }
+            media_open = try gpa.alloc(bool, gates.gates.len);
+            @memset(media_open, false);
+            _ = gates.evaluateMedia(core.environment(), media_open);
+            break;
         }
-        const has_changed = if (is_offered) try system.addFaceRule(gpa, rule) else try system.withdrawFaceRule(gpa, rule);
+        if (has_gated) break;
+    }
+    var palettes: std.ArrayList(text.PaletteValues) = .empty;
+    defer palettes.deinit(gpa);
+    for (found.palettes.items, found.palette_places.items) |values, place| {
+        if (try isOffered(gpa, sheet, gates, media_open, place)) try palettes.append(gpa, values);
+    }
+    if (try system.setPalettes(gpa, palettes.items)) has_learned = true;
+    for (found.mixes.items) |mix| {
+        if (try system.addPaletteMix(gpa, mix)) has_learned = true;
+    }
+    for (found.rules.items, found.places.items) |rule, place| {
+        const has_changed = if (try isOffered(gpa, sheet, gates, media_open, place)) try system.addFaceRule(gpa, rule) else try system.withdrawFaceRule(gpa, rule);
         if (has_changed) has_learned = true;
     }
     for (found.feature_lists.items) |listed| {
@@ -2179,6 +2188,19 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
     }
     system.has_gated_faces = has_gated;
     return has_learned;
+}
+
+/// Whether the conditions around the at-rule at `place` of `sheet` hold, by
+/// `media_open`, which of `gates` are open, empty where none is around any.
+fn isOffered(gpa: Allocator, sheet: *const Sheet, gates: *const query.Gates, media_open: []const bool, place: u32) Allocator.Error!bool {
+    if (!try cascade.Rules.isSupported(gpa, sheet, place)) return false;
+    if (media_open.len == 0) return true;
+    var gate = gates.of_rule[place];
+    // A container gate asks an element, which a face has none of.
+    while (gate != query.Gates.none) : (gate = gates.gates[gate].parent) {
+        if (gates.gates[gate].kind == .media and !media_open[gate]) return false;
+    }
+    return true;
 }
 
 /// The size in device pixels of `size` logical pixels at `scale`.
@@ -3487,6 +3509,14 @@ const OfferedFaces = struct {
     }
 
     pub fn addFeatureValues(_: *OfferedFaces, _: Allocator, _: text.FeatureValues) !bool {
+        return false;
+    }
+
+    pub fn setPalettes(_: *OfferedFaces, _: Allocator, _: []const text.PaletteValues) !bool {
+        return false;
+    }
+
+    pub fn addPaletteMix(_: *OfferedFaces, _: Allocator, _: text.PaletteMix) !bool {
         return false;
     }
 };
