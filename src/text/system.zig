@@ -22,6 +22,10 @@ const Character = @import("hyphenation.zig").Character;
 const Side = @import("text_overflow.zig").Side;
 const autospace = @import("autospace.zig");
 const emphasis = @import("emphasis.zig");
+const vertical = @import("vertical.zig");
+const grapheme = @import("../edit/grapheme.zig");
+const Writing = @import("../style/writing_mode.zig").Writing;
+const WritingMode = @import("../style/writing_mode.zig").WritingMode;
 
 pub fn System(comptime Stack: type) type {
     text.check(Stack);
@@ -72,6 +76,8 @@ pub fn System(comptime Stack: type) type {
         strings: std.array_hash_map.Auto(StringKey, wrap.Ellipsis) = .empty,
         /// Each emphasis mark beside texts of each font at each size.
         emphases: std.array_hash_map.Auto(EmphasisKey, emphasis.Shaped) = .empty,
+        /// Room for the stretches of a vertical run that stand one way.
+        stretches: std.ArrayList(vertical.Stretch) = .empty,
         /// Room for the glyphs of one row that paint marks for emphasis.
         mark_rows: SelectionRows = .empty,
         /// The last number `nextOwn` gave.
@@ -144,6 +150,7 @@ pub fn System(comptime Stack: type) type {
             system.strings.deinit(gpa);
             system.emphases.deinit(gpa);
             system.mark_rows.deinit(gpa);
+            system.stretches.deinit(gpa);
             system.transformed.deinit(gpa);
             system.* = undefined;
         }
@@ -202,7 +209,7 @@ pub fn System(comptime Stack: type) type {
             const fallbacks_before = system.fallbacks();
             const has_after_solidus = try system.shape(gpa, bytes, face, shaped_px, properties);
             const breaking: wrap.Breaking = if (has_after_solidus) (wrap.Breaking{}).withAfterSolidus() else .{};
-            if (row_distance == LineCache.font_line_height and system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, breaking, true);
+            if (row_distance == LineCache.font_line_height and system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, breaking, .{}, true);
             const inserted = try system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
@@ -249,18 +256,19 @@ pub fn System(comptime Stack: type) type {
             const has_patterns = language != .none and !device.breaks.is_nowrap and
                 try line_break.hyphenate(gpa, bytes, 0, @intCast(bytes.len), language, device.hyphenation.limits, &system.opportunities, 0);
             const fallbacks_before = system.fallbacks();
-            try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .resolve = properties }, .{ .device = device, .space = space, .has_patterns = has_patterns, .has_after_solidus = has_after_solidus });
+            const levels: Levels = if (vertical.isUpright(device.writing)) .left_to_right else .{ .resolve = properties };
+            try system.shapeSegments(gpa, bytes, face, shaped_px, levels, .{ .device = device, .space = space, .has_patterns = has_patterns, .has_after_solidus = has_after_solidus });
             if (rooms) |found| try autospace.openLine(gpa, bytes, device.autospace, found, system.glyphs.items, system.breaks.items);
             var breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style };
             if (has_patterns) breaking = breaking.withPatterns();
             if (has_after_solidus) breaking = breaking.withAfterSolidus();
             const inserted = if (key.line_height == LineCache.font_line_height and system.fallbacks() != fallbacks_before)
-                try system.insertFallback(gpa, key, bytes, face, shaped_px, breaking, true)
+                try system.insertFallback(gpa, key, bytes, face, shaped_px, breaking, device.writing, true)
             else
                 try system.lines.insert(gpa, key, bytes, .{
                     .glyphs = system.glyphs.items,
                     .breaks = system.breaks.items,
-                    .metrics = system.stack.metrics(face, shaped_px),
+                    .metrics = system.metricsFrom(face, shaped_px, device.writing),
                     .levels = system.glyph_levels.items,
                     .base_level = system.base_level,
                     .breaking = breaking,
@@ -277,19 +285,19 @@ pub fn System(comptime Stack: type) type {
         /// hold every face, marked as `has_fallback`. A line that `cuts_rows` keeps
         /// each stretch in another face too, so that only the rows holding one grow.
         /// Out of line, as few lines need it.
-        noinline fn insertFallback(system: *Self, gpa: Allocator, key: LineCache.Key, bytes: []const u8, face: text.FontId, px: f32, breaking: wrap.Breaking, comptime cuts_rows: bool) Error!text.LineRef {
+        noinline fn insertFallback(system: *Self, gpa: Allocator, key: LineCache.Key, bytes: []const u8, face: text.FontId, px: f32, breaking: wrap.Breaking, writing: Writing, comptime cuts_rows: bool) Error!text.LineRef {
             const inserted = try system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
-                .metrics = system.fallbackMetrics(face, px),
+                .metrics = system.fallbackMetrics(face, px, writing),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
                 .breaking = breaking,
             });
             system.lines.at(inserted).has_fallback = true;
             if (cuts_rows) try system.lines.growRows(gpa, system.lines.at(inserted), .{
-                .own = system.stack.metrics(face, px),
-                .fallbacks = try system.fallbackRuns(gpa, face, px),
+                .own = system.metricsFrom(face, px, writing),
+                .fallbacks = try system.fallbackRuns(gpa, face, px, writing),
             });
             return inserted;
         }
@@ -312,8 +320,8 @@ pub fn System(comptime Stack: type) type {
         /// line gap above and below, as WebKitGTK builds a line box of
         /// `line-height: normal` from every font that draws in it (CSS 2.2
         /// §10.8, css-inline-3 §4.2). The gap stays that of `face`.
-        fn fallbackMetrics(system: *Self, face: text.FontId, px: f32) text.Metrics {
-            const own = system.stack.metrics(face, px);
+        fn fallbackMetrics(system: *Self, face: text.FontId, px: f32, writing: Writing) text.Metrics {
+            const own = system.metricsFrom(face, px, writing);
             const half = own.line_gap / 2;
             var top = own.ascent + half;
             var bottom = own.descent + half;
@@ -321,7 +329,7 @@ pub fn System(comptime Stack: type) type {
             for (system.glyphs.items) |glyph| {
                 if (glyph.font == last or glyph.font == face) continue;
                 last = glyph.font;
-                const other = system.stack.metrics(glyph.font, px);
+                const other = system.metricsFrom(glyph.font, px, writing);
                 top = @max(top, other.ascent + other.line_gap / 2);
                 bottom = @max(bottom, other.descent + other.line_gap / 2);
             }
@@ -333,21 +341,21 @@ pub fn System(comptime Stack: type) type {
         /// row holding it takes at `px`, as `fallbackMetrics` grows a line
         /// for every face. The stretches are the system's until the next
         /// call.
-        fn fallbackRuns(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Allocator.Error![]const LineCache.Fallback {
-            const own = system.stack.metrics(face, px);
+        fn fallbackRuns(system: *Self, gpa: Allocator, face: text.FontId, px: f32, writing: Writing) Allocator.Error![]const LineCache.Fallback {
+            const own = system.metricsFrom(face, px, writing);
             const half = own.line_gap / 2;
             system.fallback_runs.clearRetainingCapacity();
             const glyphs = system.glyphs.items;
             var at: usize = 0;
             while (at < glyphs.len) {
                 const font = glyphs[at].font;
-                if (font == face) {
+                if (font.face() == face) {
                     at += 1;
                     continue;
                 }
                 var end = at + 1;
                 while (end < glyphs.len and glyphs[end].font == font) end += 1;
-                const other = system.stack.metrics(font, px);
+                const other = system.metricsFrom(font, px, writing);
                 try system.fallback_runs.append(gpa, .{
                     .first = @intCast(at),
                     .end = @intCast(end),
@@ -361,14 +369,14 @@ pub fn System(comptime Stack: type) type {
 
         /// The top and the bottom, from its baseline in device pixels, of a
         /// line of `line-height: normal` in `face` at `px` that `other` draws
-        /// part of, as `fallbackMetrics` grows one. Null where `other` has the
-        /// metrics of `face`, as the first face of a list has the
-        /// list's.
-        pub fn fallbackBounds(system: *Self, face: text.FontId, other: text.FontId, px: f32) ?[2]f32 {
-            if (face == other) return null;
+        /// part of, as `fallbackMetrics` grows one, in a text of `writing`. Null
+        /// where `other` has the metrics of `face`, as the first face of a list
+        /// has the list's.
+        pub fn fallbackBounds(system: *Self, face: text.FontId, other: text.FontId, px: f32, writing: Writing) ?[2]f32 {
+            if (face == other.face()) return null;
             const shaped_px = @as(f32, @floatFromInt(system.keySize(px))) / 64;
-            const own = system.stack.metrics(face, shaped_px);
-            const found = system.stack.metrics(other, shaped_px);
+            const own = system.metricsFrom(face, shaped_px, writing);
+            const found = system.metricsFrom(other, shaped_px, writing);
             if (std.meta.eql(own, found)) return null;
             const half = own.line_gap / 2;
             const ascent = @round(@max(own.ascent + half, found.ascent + found.line_gap / 2) - half);
@@ -479,7 +487,7 @@ pub fn System(comptime Stack: type) type {
             } else {
                 try system.shapeSegments(gpa, bytes, face, shaped_px, .{ .given = levels }, spaced);
             }
-            if (system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{}, false);
+            if (system.fallbacks() != fallbacks_before) return system.insertFallback(gpa, key, bytes, face, shaped_px, .{}, if (device) |found| found.writing else .{}, false);
             return system.lines.insert(gpa, key, bytes, .{
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
@@ -694,7 +702,31 @@ pub fn System(comptime Stack: type) type {
             const cached = system.lines.at(ref);
             cached.cut(options.width, options.cut);
             if (cached.records_scale != options.scale or cached.records_generation != system.atlas.generation or !cached.records_corner.eql(options.corner)) {
-                try system.makeRecords(gpa, cached, options.scale, options.corner, target);
+                try system.makeRecords(gpa, cached, options.scale, options.corner, target, .horizontal_tb, false);
+            }
+            const records = cached.records[0..cached.record_count];
+            try scene.ensureUnusedRecords(out, gpa, records.len);
+            placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, options.origin, options.color);
+        }
+
+        /// `emit` for a line of a text of `mode`, which is vertical.
+        /// `options.origin` is the corner where the flow of its box starts, as
+        /// `vertical.cornerOf` finds it, and `options.width` the length of the
+        /// line. Out of line, as few texts are vertical.
+        pub noinline fn emitVertical(
+            system: *Self,
+            gpa: Allocator,
+            ref: text.LineRef,
+            mode: WritingMode,
+            options: text.EmitOptions,
+            target: *scene.Scene,
+            out: *std.ArrayList(scene.Record),
+        ) Error!void {
+            assert(options.scale > 0 and mode.isVertical());
+            const cached = system.lines.at(ref);
+            cached.cut(options.width, options.cut);
+            if (cached.records_scale != options.scale or cached.records_generation != system.atlas.generation or !cached.records_corner.eql(options.corner)) {
+                try system.makeRecords(gpa, cached, options.scale, options.corner, target, mode, true);
             }
             const records = cached.records[0..cached.record_count];
             try scene.ensureUnusedRecords(out, gpa, records.len);
@@ -705,6 +737,13 @@ pub fn System(comptime Stack: type) type {
         /// text scale.
         fn rowDistance(system: *const Self, line_height: ?f32) u32 {
             return if (line_height) |distance| system.keySize(distance) else LineCache.font_line_height;
+        }
+
+        /// The metrics of `face` at `px` from the baseline of a line of
+        /// `writing`. The size is as the stack takes it, after the text scale.
+        fn metricsFrom(system: *Self, face: text.FontId, px: f32, writing: Writing) text.Metrics {
+            const metrics = system.stack.metrics(face.face(), px);
+            return if (vertical.isCentral(writing)) vertical.centered(metrics) else metrics;
         }
 
         /// The vertical metrics of `face`, which `matchFont` or `matchVariant`
@@ -795,12 +834,74 @@ pub fn System(comptime Stack: type) type {
         /// `shape` alone.
         inline fn shapeRun(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, spaced: ?Spaced) !void {
             if (comptime @hasDecl(Stack, "shapeWith")) {
-                if (spaced) |found| return system.stack.shapeWith(gpa, content, face, px, direction, .{
-                    .variant = &found.device.variant,
-                    .is_letter_spaced = found.device.letter != 0,
-                }, &system.glyphs);
+                if (spaced) |*found| {
+                    if (found.device.writing.mode.isVertical()) return system.shapeVertical(gpa, content, face, px, direction, &found.device);
+                    return system.stack.shapeWith(gpa, content, face, px, direction, optionsOf(&found.device), &system.glyphs);
+                }
             }
             return system.stack.shape(gpa, content, face, px, direction, &system.glyphs);
+        }
+
+        fn optionsOf(device: *const spacing.Device) text.ShapeOptions {
+            return .{ .variant = &device.variant, .is_letter_spaced = device.letter != 0 };
+        }
+
+        /// Shapes one run of a vertical text into `glyphs`, in visual order,
+        /// each stretch that stands one way by itself: upright glyphs below each
+        /// other, and the others as in a horizontal line, in a face that turns
+        /// them, from the baseline that `vertical.isCentral` gives the line. Out
+        /// of line, as few texts are vertical.
+        noinline fn shapeVertical(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, device: *const spacing.Device) !void {
+            const writing = device.writing;
+            system.stretches.clearRetainingCapacity();
+            if (vertical.isUniform(writing)) {
+                try system.stretches.append(gpa, .{ .start = 0, .end = @intCast(content.len), .turn = writing.mode.turnOf(writing.orientation, true) });
+            } else {
+                var clusters = grapheme.iterator(content);
+                var start: u32 = 0;
+                while (clusters.next()) |cluster| : (start += @intCast(cluster.len)) {
+                    const orientation = vertical.orientationOf(cluster);
+                    const is_upright = orientation != .rotated and
+                        (orientation != .transformed_rotated or try system.hasUprightForm(gpa, cluster, face, px, device));
+                    try vertical.appendCluster(gpa, &system.stretches, start, cluster, writing.mode.turnOf(writing.orientation, is_upright));
+                }
+            }
+            const is_central = vertical.isCentral(writing);
+            const stretches = system.stretches.items;
+            var pen: f32 = 0;
+            for (0..stretches.len) |position| {
+                const stretch = stretches[if (direction == .right_to_left) stretches.len - 1 - position else position];
+                const first = system.glyphs.items.len;
+                var options = optionsOf(device);
+                options.is_upright = stretch.turn == .upright;
+                try system.stack.shapeWith(gpa, content[stretch.start..stretch.end], face, px, direction, options, &system.glyphs);
+                var width: f32 = 0;
+                for (system.glyphs.items[first..]) |*glyph| {
+                    glyph.x += pen;
+                    glyph.cluster += stretch.start;
+                    width += glyph.advance;
+                    if (stretch.turn == .upright) continue;
+                    if (is_central) glyph.y += vertical.alphabeticDrop(system.stack.metrics(glyph.font, px));
+                    glyph.font = glyph.font.turned(stretch.turn);
+                }
+                pen += width;
+            }
+        }
+
+        /// Whether the face that draws `cluster` has a glyph of its own for it in
+        /// a vertical line, without which a character of the orientation `Tr`
+        /// lies on its side (UAX #50 §3.1).
+        fn hasUprightForm(system: *Self, gpa: Allocator, cluster: []const u8, face: text.FontId, px: f32, device: *const spacing.Device) !bool {
+            const first = system.glyphs.items.len;
+            defer system.glyphs.shrinkRetainingCapacity(first);
+            var options = optionsOf(device);
+            try system.stack.shapeWith(gpa, cluster, face, px, .left_to_right, options, &system.glyphs);
+            const lying = system.glyphs.items.len;
+            options.is_upright = true;
+            try system.stack.shapeWith(gpa, cluster, face, px, .left_to_right, options, &system.glyphs);
+            const glyphs = system.glyphs.items;
+            if (lying == first or glyphs.len == lying) return true;
+            return glyphs[first].glyph != glyphs[lying].glyph or glyphs[first].font != glyphs[lying].font;
         }
 
         /// Tells the stack the names of the family list `family`, which is
@@ -1058,13 +1159,16 @@ pub fn System(comptime Stack: type) type {
 
         /// Makes the records of a line for its rows, relative to the device
         /// pixel that the top-left corner of the first row stands `corner`
-        /// from, so that each glyph rounds once from where it stands.
-        noinline fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, corner: LineCache.Corner, target: *scene.Scene) !void {
+        /// from, so that each glyph rounds once from where it stands. The line is
+        /// of a text of `mode`, which `is_vertical` where it is vertical: the
+        /// records are then relative to the corner where the flow starts.
+        noinline fn makeRecords(system: *Self, gpa: Allocator, cached: *LineCache.Line, scale: f32, corner: LineCache.Corner, target: *scene.Scene, mode: WritingMode, comptime is_vertical: bool) !void {
             const ellipsis = system.ellipsisOf(cached);
             const hyphen = system.hyphenOf(cached);
             try system.lines.reserveRecords(gpa, cached, cached.recordsNeeded(ellipsis.glyphs.len, hyphen.glyphs.len));
             cached.records_scale = 0;
             const at = corner.offset();
+            const place: if (is_vertical) WritingMode else void = if (is_vertical) mode else {};
             // When the atlas starts over under this line, the records made
             // so far point at cleared pages. A second pass over an atlas
             // that holds nothing else must fit, or the line never will.
@@ -1073,9 +1177,9 @@ pub fn System(comptime Stack: type) type {
                 const generation = system.atlas.generation;
                 var count: u32 = 0;
                 for (cached.rowSlice(), 0..) |row, row_index| {
-                    const baseline = cached.rowBaseline(row_index) + at.y;
+                    const baseline = (if (is_vertical and mode.hasFlippedLines()) cached.flippedBaseline(row_index) else cached.rowBaseline(row_index)) + at.y;
                     if (row.keepsEnd()) {
-                        count = try system.appendElided(gpa, cached, row, ellipsis, at.x, baseline, scale, target, count) orelse continue :attempt;
+                        count = try system.appendElided(gpa, cached, row, ellipsis, at.x, baseline, scale, target, count, place) orelse continue :attempt;
                         continue;
                     }
                     var hyphen_at: ?f32 = null;
@@ -1083,13 +1187,13 @@ pub fn System(comptime Stack: type) type {
                         const placed = try system.placeRow(gpa, cached, row, if (row.ellipsis != .none) ellipsis.width else if (row.hyphen) hyphen.width else 0);
                         if (row.hyphen) hyphen_at = cached.hyphenWithin(row, hyphen.width, placed);
                         for (cached.glyphs[row.first..row.end], placed) |shaped, x| {
-                            const record = try system.glyphRecord(gpa, cached.key.size, shaped, x + at.x, baseline, scale, target);
+                            const record = try system.placedRecord(place, gpa, cached.key.size, shaped, x + at.x, baseline, scale, target);
                             if (system.atlas.generation != generation) continue :attempt;
                             cached.records[count] = record orelse continue;
                             count += 1;
                         }
                     } else for (cached.glyphs[row.first..row.end]) |shaped| {
-                        const record = try system.glyphRecord(gpa, cached.key.size, shaped, shaped.x - row.x + at.x, baseline, scale, target);
+                        const record = try system.placedRecord(place, gpa, cached.key.size, shaped, shaped.x - row.x + at.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;
                         cached.records[count] = record orelse continue;
                         count += 1;
@@ -1097,7 +1201,7 @@ pub fn System(comptime Stack: type) type {
                     const mark = if (row.ellipsis != .none) ellipsis else if (row.hyphen) hyphen else continue;
                     const start = hyphen_at orelse (cached.rowOffset(row) + if (cached.isRightToLeft()) 0 else row.width - mark.width);
                     for (mark.glyphs) |shaped| {
-                        const record = try system.glyphRecord(gpa, cached.key.size, shaped, start + shaped.x + at.x, baseline, scale, target);
+                        const record = try system.placedRecord(place, gpa, cached.key.size, shaped, start + shaped.x + at.x, baseline, scale, target);
                         if (system.atlas.generation != generation) continue :attempt;
                         cached.records[count] = record orelse continue;
                         count += 1;
@@ -1107,7 +1211,10 @@ pub fn System(comptime Stack: type) type {
                 cached.records_scale = scale;
                 cached.records_corner = corner;
                 cached.records_generation = generation;
-                if (target.has_damage) system.noteOverhang(cached.records[0..count], .{ .w = cached.wrapped.w / scale, .h = cached.wrapped.h / scale });
+                if (target.has_damage) system.noteOverhang(cached.records[0..count], rect: {
+                    const rect: geometry.Rect = .{ .w = cached.wrapped.w / scale, .h = cached.wrapped.h / scale };
+                    break :rect if (is_vertical) vertical.rectOf(mode, rect) else rect;
+                });
                 return;
             }
             return error.AtlasFull;
@@ -1135,6 +1242,7 @@ pub fn System(comptime Stack: type) type {
             scale: f32,
             target: *scene.Scene,
             count: u32,
+            place: anytype,
         ) !?u32 {
             const generation = system.atlas.generation;
             const len = row.end - row.first;
@@ -1148,14 +1256,14 @@ pub fn System(comptime Stack: type) type {
             const tail = row.tailStart() - row.first;
             for ([_][]const f32{ xs[0..head], xs[tail..] }, [_]u32{ row.first, row.first + tail }) |part, first| {
                 for (cached.glyphs[first..][0..part.len], part) |shaped, x| {
-                    const record = try system.glyphRecord(gpa, cached.key.size, shaped, x + left, baseline, scale, target);
+                    const record = try system.placedRecord(place, gpa, cached.key.size, shaped, x + left, baseline, scale, target);
                     if (system.atlas.generation != generation) return null;
                     cached.records[next] = record orelse continue;
                     next += 1;
                 }
             }
             for (ellipsis.glyphs) |shaped| {
-                const record = try system.glyphRecord(gpa, cached.key.size, shaped, ellipsis_x + shaped.x + left, baseline, scale, target);
+                const record = try system.placedRecord(place, gpa, cached.key.size, shaped, ellipsis_x + shaped.x + left, baseline, scale, target);
                 if (system.atlas.generation != generation) return null;
                 cached.records[next] = record orelse continue;
                 next += 1;
@@ -1226,6 +1334,72 @@ pub fn System(comptime Stack: type) type {
             }, target);
             if (glyph.isEmpty()) return null;
             return recordOf(glyph, quarters, baseline + shaped.y, scale, system.coverageFlags());
+        }
+
+        /// `glyphRecord`, or `verticalRecord` where `place` is the mode of a
+        /// vertical line and not `void`.
+        inline fn placedRecord(system: *Self, place: anytype, gpa: Allocator, size: u32, shaped: text.ShapedGlyph, x: f32, baseline: f32, scale: f32, target: *scene.Scene) !?scene.Record {
+            if (@TypeOf(place) == WritingMode) return system.verticalRecord(place, gpa, size, shaped, x, baseline, scale, target);
+            return system.glyphRecord(gpa, size, shaped, x, baseline, scale, target);
+        }
+
+        /// The record of one glyph of a vertical line, relative to the device
+        /// pixel of the corner where its flow starts, whose pen stands `x` along
+        /// the line and whose baseline stands `baseline` across the lines, or null
+        /// for a glyph with no bitmap. A turned glyph stands on a quarter of a
+        /// pixel down the screen and an upright one across it, and each on a whole
+        /// pixel the other way, where its hints put its baseline. The record is
+        /// stale when the atlas's generation changed in the call.
+        pub fn verticalRecord(
+            system: *Self,
+            mode: WritingMode,
+            gpa: Allocator,
+            size: u32,
+            shaped: text.ShapedGlyph,
+            x: f32,
+            baseline: f32,
+            scale: f32,
+            target: *scene.Scene,
+        ) !?scene.Record {
+            const at = vertical.penOf(mode, x, baseline, shaped.y);
+            const is_turned = shaped.font.turn() != .none;
+            const quarters = quartersOf(if (is_turned) at.y else at.x);
+            const glyph = try system.atlas.get(gpa, &system.stack, .{
+                .font = shaped.font,
+                .glyph = shaped.glyph,
+                .size = size,
+                .subpixel_x = subpixelOf(quarters),
+            }, target);
+            if (glyph.isEmpty()) return null;
+            if (!is_turned) return recordOf(glyph, quarters, at.y, scale, system.coverageFlags());
+            const left = @floor(std.math.clamp(at.x, -max_pen, max_pen) + 0.5) + @as(f32, @floatFromInt(glyph.bearing_x));
+            const top: f32 = @floatFromInt((quarters >> 2) + glyph.bearing_y);
+            return recordAt(glyph, left, top, scale, system.coverageFlags());
+        }
+
+        /// `appendGlyphRecords` for glyphs of a vertical paragraph, each pen a
+        /// point of the flow from the corner where it starts. Out of line, as few
+        /// paragraphs are vertical.
+        pub noinline fn appendVerticalRecords(
+            system: *Self,
+            mode: WritingMode,
+            gpa: Allocator,
+            size: u32,
+            glyphs: []const text.ShapedGlyph,
+            pens: []const geometry.Point,
+            firsts: []u32,
+            scale: f32,
+            target: *scene.Scene,
+            out: *std.ArrayList(scene.Record),
+        ) Error!bool {
+            const generation = system.atlas.generation;
+            for (glyphs, pens, firsts) |shaped, pen, *first| {
+                first.* = @intCast(out.items.len);
+                const record = try system.verticalRecord(mode, gpa, size, shaped, pen.x, pen.y, scale, target);
+                if (system.atlas.generation != generation) return false;
+                out.appendAssumeCapacity(record orelse continue);
+            }
+            return true;
         }
 
         /// Appends to `out` the record of each of `glyphs` that has a bitmap, at size
@@ -1338,6 +1512,12 @@ inline fn recordOf(glyph: Atlas.Glyph, quarters: i32, baseline: f32, scale: f32,
     // `@divFloor` by four does.
     const left: f32 = @floatFromInt((quarters >> 2) + glyph.bearing_x);
     const top = @floor(baseline + 0.5) + @as(f32, @floatFromInt(glyph.bearing_y));
+    return recordAt(glyph, left, top, scale, flags);
+}
+
+/// The record of `glyph` with the corner of its bitmap at `left` and `top`, in
+/// device pixels.
+inline fn recordAt(glyph: Atlas.Glyph, left: f32, top: f32, scale: f32, flags: u8) scene.Record {
     const source = glyph.rect;
     return .{
         .rect = .{

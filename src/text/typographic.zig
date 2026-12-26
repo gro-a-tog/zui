@@ -287,7 +287,7 @@ pub noinline fn splitUnits(
     const anchor = tape.texts.items[declared.anchor];
     const anchor_spacing = spacingOfRun(tape, anchor);
     const root_face = try system.matchVariant(gpa, line.look.apply(anchor).font, &lineSpacing(line.look, anchor_spacing, anchor_spacing).variant);
-    const root = element.metricsIn(system, root_face, line.look.apply(anchor), scale);
+    const root = element.metricsIn(system, tape, root_face, line.look.apply(anchor), scale);
     typographic.line_ascent = root.ascent;
     typographic.line_descent = root.descent;
     typographic.letter_unit = Typographic.none;
@@ -324,7 +324,7 @@ pub noinline fn splitUnits(
     for (shaped.units.items) |*unit| {
         if (unit.pseudo == .none or unit.is_atomic) continue;
         const run = runOf(tape, declared, firsts, unit.*);
-        const metrics = element.metricsIn(system, try faceOf(system, gpa, tape, declared, firsts, unit.*), run, scale);
+        const metrics = element.metricsIn(system, tape, try faceOf(system, gpa, tape, declared, firsts, unit.*), run, scale);
         unit.size = system.keySize(run.size * scale);
         unit.ascent = metrics.ascent;
         unit.descent = metrics.descent;
@@ -367,7 +367,7 @@ pub noinline fn sizeBoxes(
         const run = if (b == 0) anchor else element.boxRun(tape, n) orelse continue;
         const shown = lineRun(line.look, anchor, declared.node, run);
         const face = try system.matchVariant(gpa, shown.font, &lineSpacing(line.look, anchor_spacing, spacingOfRun(tape, run)).variant);
-        const metrics = element.metricsIn(system, face, shown, scale);
+        const metrics = element.metricsIn(system, tape, face, shown, scale);
         box.ascent = metrics.ascent;
         box.descent = metrics.descent;
         box.line_height = metrics.line_height;
@@ -403,7 +403,7 @@ fn boxLetter(
     const shaped = &paragraphs.kept.items[p].shaped;
     const u = paragraphs.kept.items[p].typographic.letter_unit;
     const unit = shaped.units.items[u];
-    var made = element.metricsIn(system, try faceOf(system, gpa, tape, declared, firsts, unit), runOf(tape, declared, firsts, unit), scale);
+    var made = element.metricsIn(system, tape, try faceOf(system, gpa, tape, declared, firsts, unit), runOf(tape, declared, firsts, unit), scale);
     const border = letter.border_widths;
     const padding = letter.padding;
     made.element = unit.element;
@@ -551,7 +551,7 @@ fn floatLetter(
     typographic.letter_size = system.keySize(px);
     var advance: f32 = 0;
     for (glyphs) |glyph| advance += glyph.advance;
-    const metrics = element.metricsIn(system, try faceOf(system, gpa, tape, declared, firsts, unit.*), run, scale);
+    const metrics = element.metricsIn(system, tape, try faceOf(system, gpa, tape, declared, firsts, unit.*), run, scale);
     const frame = frameOf(letter);
     typographic.letter_extent = .{
         .w = advance + (frame.left + frame.right) * scale,

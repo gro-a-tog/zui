@@ -1242,14 +1242,14 @@ fn hanFace(stack: *Text, plain: FontId, han: FontId) Allocator.Error!FontId {
         if (!std.mem.eql(FontId, face.fallbacks, served.fallbacks) or face.features != served.features) continue;
         if (std.ascii.eqlIgnoreCase(face.family, served.family)) return @fromBackingInt(@intCast(id));
     }
-    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return plain;
+    const id = FontId.fromIndex(stack.faces.items.len) orelse return plain;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
     var face = served;
     face.owner = owner;
     face.fallbacks = try stack.gpa.dupe(FontId, served.fallbacks);
     face.han = han;
     stack.faces.appendAssumeCapacity(face);
-    return @fromBackingInt(id);
+    return id;
 }
 
 /// Finds the face for a request that the matches do not hold.
@@ -1392,7 +1392,7 @@ fn rangedFace(stack: *Text, first: FontId, primary: u32, font: text.Font, choice
         } else true;
         if (same) return @fromBackingInt(@intCast(id));
     }
-    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return first;
+    const id = FontId.fromIndex(stack.faces.items.len) orelse return first;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
     const list = try stack.gpa.create(Ranged);
     errdefer stack.gpa.destroy(list);
@@ -1402,7 +1402,7 @@ fn rangedFace(stack: *Text, first: FontId, primary: u32, font: text.Font, choice
     face.ranged = list;
     face.preference = preference;
     stack.faces.appendAssumeCapacity(face);
-    return @fromBackingInt(id);
+    return id;
 }
 
 /// The entries of the list `family`: those the stack was told, the one
@@ -1733,7 +1733,7 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
     for (stack.faces.items, 0..) |face, id| {
         if (face.owner == null and face.source.eql(source) and std.meta.eql(face.settings, settings)) return @fromBackingInt(@intCast(id));
     }
-    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return error.Unusable;
+    const id = FontId.fromIndex(stack.faces.items.len) orelse return error.Unusable;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
 
     var blob: harfbuzz.Blob = switch (source) {
@@ -1787,8 +1787,8 @@ fn open(stack: *Text, source: Face.Source, bytes: []const u8, index: u32, instan
         .settings = settings,
         .has_han = font.glyph(first_han) != null,
     });
-    if (!settings.size_adjust.isNone() or settings.measured != null) stack.setAdjust(&stack.faces.items[id]);
-    return @fromBackingInt(id);
+    if (!settings.size_adjust.isNone() or settings.measured != null) stack.setAdjust(&stack.faces.items[@backingInt(id)]);
+    return id;
 }
 
 /// Puts into `stack.variations` the axes that a face of `settings` sets, in
@@ -2057,14 +2057,14 @@ fn servedFace(stack: *Text, opened: FontId, rule: Rule) Allocator.Error!FontId {
         if (face.owner != opened or face.percent != 100 or face.ranged != null or face.han != null or face.fallbacks.len != 0) continue;
         if (face.features == rule.features and std.ascii.eqlIgnoreCase(face.family, rule.family)) return @fromBackingInt(@intCast(id));
     }
-    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return opened;
+    const id = FontId.fromIndex(stack.faces.items.len) orelse return opened;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
     var face = stack.faces.items[@backingInt(opened)];
     face.owner = opened;
     face.family = rule.family;
     face.features = rule.features;
     stack.faces.appendAssumeCapacity(face);
-    return @fromBackingInt(id);
+    return id;
 }
 
 /// The face of `source`, one of those of the rule at `place` in `rules`, or
@@ -2182,14 +2182,14 @@ fn listFace(stack: *Text, first: FontId, later: []const FontId, generic_face: ?F
         if (face.owner != owner or face.percent != 100 or face.ranged != null or face.han != null or face.preference != preference or !std.mem.eql(FontId, face.fallbacks, later)) continue;
         if (face.features == served.features and std.ascii.eqlIgnoreCase(face.family, served.family)) return @fromBackingInt(@intCast(id));
     }
-    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return first;
+    const id = FontId.fromIndex(stack.faces.items.len) orelse return first;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
     var face = served;
     face.owner = owner;
     face.fallbacks = try stack.gpa.dupe(FontId, later);
     face.preference = preference;
     stack.faces.appendAssumeCapacity(face);
-    return @fromBackingInt(id);
+    return id;
 }
 
 /// The face that draws the glyphs of `font`: the face itself, or the
@@ -2507,8 +2507,8 @@ pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, p
         .font = font,
         .size = text.GlyphKey.sizeFromPixels(px),
         .direction = switch (way) {
-            .left_to_right => .left_to_right,
-            .right_to_left => .right_to_left,
+            .left_to_right => if (options.is_upright) .top_to_bottom else .left_to_right,
+            .right_to_left => if (options.is_upright) .bottom_to_top else .right_to_left,
         },
         .options = options,
         .plan = .of(&primary, options.variant),
@@ -2527,7 +2527,7 @@ pub fn shapeWith(stack: *Text, gpa: Allocator, line: []const u8, font: FontId, p
         run.plan.shifted = options.variant.features.position;
     }
     const first_glyph = out.items.len;
-    var pen: Pen = .{};
+    var pen: Pen = .{ .is_down = options.is_upright };
     if (run.plan.shifted != .normal) run.percent = percentOf(positionScale(px));
     if (run.plan.lower or run.plan.upper) {
         try stack.shapeCaps(gpa, &run, line, &pen, out);
@@ -2782,7 +2782,7 @@ fn shapeCaps(stack: *Text, gpa: Allocator, run: *const Run, line: []const u8, pe
     const segments = stack.segments.items;
     for (0..segments.len) |position| {
         // Glyphs go out in visual order.
-        const segment = segments[if (run.direction == .right_to_left) segments.len - 1 - position else position];
+        const segment = segments[if (run.direction.isBackward()) segments.len - 1 - position else position];
         if (!segment.is_made) {
             try stack.shapeRange(gpa, run, line, segment.start, segment.end, run.percent, pen, out);
             continue;
@@ -2831,7 +2831,7 @@ noinline fn shapeScripts(stack: *Text, gpa: Allocator, run: *const Run, line: []
     const stretches = stack.stretches.items;
     for (0..stretches.len) |position| {
         // Glyphs go out in visual order.
-        const stretch = stretches[if (run.direction == .right_to_left) stretches.len - 1 - position else position];
+        const stretch = stretches[if (run.direction.isBackward()) stretches.len - 1 - position else position];
         try stack.shapeStretch(gpa, run, line, stretch.start, stretch.end, percent, pen, out);
     }
 }
@@ -3082,7 +3082,7 @@ noinline fn placeMembers(
                 continue;
             },
             .missing => {
-                try pen.appendMissing(gpa, out, drawn, glyphs[first].cluster, primary.font.advance(0));
+                try pen.appendMissing(gpa, out, drawn, glyphs[first].cluster, if (pen.is_down) primary.font.verticalAdvance(0) else primary.font.advance(0));
                 first = cluster.glyph_end;
                 continue;
             },
@@ -3189,14 +3189,14 @@ fn scaledFace(stack: *Text, font: FontId, percent: u8) Allocator.Error!FontId {
     for (stack.faces.items, 0..) |face, id| {
         if (face.owner == owner and face.percent == percent) return @fromBackingInt(@intCast(id));
     }
-    const id = std.math.cast(@typeInfo(FontId).@"enum".tag_type, stack.faces.items.len) orelse return owner;
+    const id = FontId.fromIndex(stack.faces.items.len) orelse return owner;
     try stack.faces.ensureUnusedCapacity(stack.gpa, 1);
     var face = stack.faces.items[@backingInt(owner)];
     face.owner = owner;
     face.fallbacks = &.{};
     face.percent = percent;
     stack.faces.appendAssumeCapacity(face);
-    return @fromBackingInt(id);
+    return id;
 }
 
 /// What one cluster of a shaped line calls for of the face that draws it.
@@ -3280,10 +3280,12 @@ fn collectFeatures(stack: *Text, options: text.ShapeOptions, face: Served, plan:
     }
     const variant = options.variant;
     const keywords = variant.features;
+    // HarfBuzz kerns a horizontal run by itself and a vertical one when asked.
+    const kerning = if (options.is_upright) "vkrn" else "kern";
     switch (keywords.kerning) {
-        .auto => {},
-        .normal => try features.add("kern", 1),
-        .none => try features.add("kern", 0),
+        .auto => if (options.is_upright) try features.add(kerning, 1),
+        .normal => try features.add(kerning, 1),
+        .none => try features.add(kerning, 0),
     }
     try features.toggle(keywords.common_ligatures, &.{ "liga", "clig" });
     try features.toggle(keywords.discretionary_ligatures, &.{"dlig"});
@@ -3513,10 +3515,10 @@ const Cluster = struct {
         // The cluster's text ends where the text of the next one starts.
         // Glyphs are in visual order, so in a line that runs right to left
         // the next cluster of the text is the one drawn before.
-        const end = switch (direction) {
-            .left_to_right => if (glyph_end < glyphs.len) glyphs[glyph_end].cluster else line_len,
-            .right_to_left => if (first > 0) glyphs[first - 1].cluster else line_len,
-        };
+        const end = if (direction.isBackward())
+            (if (first > 0) glyphs[first - 1].cluster else line_len)
+        else
+            (if (glyph_end < glyphs.len) glyphs[glyph_end].cluster else line_len);
         return .{ .glyph_end = glyph_end, .start = start, .end = end };
     }
 };
@@ -3581,6 +3583,8 @@ const Characters = struct {
 const Pen = struct {
     x: i64 = 0,
     y: i64 = 0,
+    /// Whether the glyphs stand below each other, so that `x` runs down.
+    is_down: bool = false,
 
     fn append(
         pen: *Pen,
@@ -3591,6 +3595,7 @@ const Pen = struct {
         positions: []const harfbuzz.Position,
     ) Allocator.Error!void {
         try out.ensureUnusedCapacity(gpa, glyphs.len);
+        if (pen.is_down) return pen.appendDown(out, font, glyphs, positions);
         for (glyphs, positions) |glyph, position| {
             out.appendAssumeCapacity(.{
                 .glyph = glyph.codepoint,
@@ -3602,6 +3607,23 @@ const Pen = struct {
             });
             pen.x += position.x_advance;
             pen.y += position.y_advance;
+        }
+    }
+
+    /// `append` for glyphs that stand upright below each other, as
+    /// `text.ShapeOptions.is_upright` says. Out of line, as few runs do.
+    noinline fn appendDown(pen: *Pen, out: *std.ArrayList(text.ShapedGlyph), font: FontId, glyphs: []const harfbuzz.Glyph, positions: []const harfbuzz.Position) void {
+        for (glyphs, positions) |glyph, position| {
+            out.appendAssumeCapacity(.{
+                .glyph = glyph.codepoint,
+                .font = font,
+                .x = shapedPixels(pen.x - position.y_offset),
+                .y = -shapedPixels(pen.y + position.x_offset),
+                .advance = shapedPixels(-@as(i64, position.y_advance)),
+                .cluster = glyph.cluster,
+            });
+            pen.x -= position.y_advance;
+            pen.y += position.x_advance;
         }
     }
 
@@ -3651,14 +3673,23 @@ pub const RasterizeError = Allocator.Error || error{
 /// empty image, and so has any glyph at size zero.
 pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) RasterizeError!text.GlyphImage {
     // A face that `scaledFace` made draws at its share of the key's size.
-    const face = &stack.faces.items[@backingInt(stack.ownerOf(key.font))];
-    const size = face.drawnSize(scaledSize(key.size, stack.faces.items[@backingInt(key.font)].percent));
+    const font = key.font.face();
+    const turn: freetype.Face.Turn = switch (key.font.turn()) {
+        .none, .upright => .none,
+        .clockwise => .clockwise,
+        .counterclockwise => .counterclockwise,
+    };
+    const face = &stack.faces.items[@backingInt(stack.ownerOf(font))];
+    const size = face.drawnSize(scaledSize(key.size, stack.faces.items[@backingInt(font)].percent));
     // FreeType renders nothing smaller than one pixel and would draw this
     // at that size.
     if (size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
     const rendered_size = try face.setRasterSize(size, stack.is_darkened);
     const bitmap = try face.raster.render(key.glyph, .{
-        .offset_x = @as(u8, key.subpixel_x) * (64 / 4),
+        // The start of a glyph turned counterclockwise is its lowest point,
+        // so a quarter further down is one back along its line.
+        .offset_x = @as(i8, key.subpixel_x) * @as(i8, if (turn == .counterclockwise) -64 / 4 else 64 / 4),
+        .turn = turn,
         // A face with outlines and no color draws from its outlines alone,
         // so that every size of it looks alike.
         .embedded_bitmaps = face.raster.hasColor() or !face.raster.isScalable(),
@@ -3687,7 +3718,37 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
     } else {
         appendResized(out, bitmap, format, image.width, image.height);
     }
+    if (turn != .none and !bitmap.is_outline) return turnImage(gpa, out, image, turn);
     return image;
+}
+
+/// Turns the texels of `image`, which end `out`, a quarter about the glyph's
+/// origin, and returns the image they then make. Out of line, as few glyphs
+/// come as a bitmap and fewer turn.
+noinline fn turnImage(gpa: Allocator, out: *std.ArrayList(u8), image: text.GlyphImage, turn: freetype.Face.Turn) Allocator.Error!text.GlyphImage {
+    const channels: usize = if (image.format == .rgba8) 4 else 1;
+    const width: usize = image.width;
+    const height: usize = image.height;
+    const len = width * height * channels;
+    try out.ensureUnusedCapacity(gpa, len);
+    const from = out.items[out.items.len - len ..];
+    const to = out.addManyAsSliceAssumeCapacity(len);
+    for (0..height) |y| for (0..width) |x| {
+        const column = if (turn == .clockwise) height - 1 - y else y;
+        const row = if (turn == .clockwise) x else width - 1 - x;
+        @memcpy(to[(row * height + column) * channels ..][0..channels], from[(y * width + x) * channels ..][0..channels]);
+    };
+    @memcpy(from, to);
+    out.shrinkRetainingCapacity(out.items.len - len);
+    const bearing_x = if (turn == .clockwise) -(@as(i32, image.bearing_y) + image.height) else image.bearing_y;
+    const bearing_y = if (turn == .clockwise) image.bearing_x else -(@as(i32, image.bearing_x) + image.width);
+    return .{
+        .width = image.height,
+        .height = image.width,
+        .bearing_x = std.math.lossyCast(i16, bearing_x),
+        .bearing_y = std.math.lossyCast(i16, bearing_y),
+        .format = image.format,
+    };
 }
 
 pub const RasterizeIconError = Icons.Error;
@@ -6132,6 +6193,67 @@ test "a run's language reaches the shaper, whose locl picks its region's forms o
     try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-Hant") }, &cjk_forms.traditional_chinese);
     try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-TW") }, &cjk_forms.traditional_chinese);
     try expectGlyphs(&stack, font, "直骨化", .{ .language = .of("zh-HK") }, &cjk_forms.hong_kong_chinese);
+}
+
+test "an upright run stands by the font's vertical metrics and forms, as hb-shape places it" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false, .files = &.{cjk}, .locale = .none });
+    defer stack.deinit();
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+
+    // `hb-shape --direction=ttb NotoSansCJK-Subset.otf 直骨。`, which gives the
+    // full stop glyph 35 and not the 1 of a horizontal line.
+    const family: text.Family = .named("Noto Sans CJK JP");
+    _ = try stack.addFamily(family, &.{.{ .name = "Noto Sans CJK JP" }});
+    const han = try stack.matchFont(.{ .family = family });
+    try stack.shapeWith(gpa, "直骨。", han, 1000, .left_to_right, .{ .is_upright = true }, &glyphs);
+    try testing.expectEqualSlices(text.ShapedGlyph, &.{
+        .{ .glyph = 24, .font = han, .x = 880, .y = 500, .advance = 1000, .cluster = 0 },
+        .{ .glyph = 29, .font = han, .x = 1880, .y = 500, .advance = 1000, .cluster = 3 },
+        .{ .glyph = 35, .font = han, .x = 2880, .y = 500, .advance = 1000, .cluster = 6 },
+    }, glyphs.items);
+}
+
+test "a turned glyph is the horizontal one a quarter around its origin, at each quarter of a pixel" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "R", font, 16, .left_to_right, &glyphs);
+    var flat: std.ArrayList(u8) = .empty;
+    defer flat.deinit(gpa);
+    var turned: std.ArrayList(u8) = .empty;
+    defer turned.deinit(gpa);
+    for ([_]text.GlyphKey{
+        .{ .font = font.turned(.clockwise), .glyph = glyphs.items[0].glyph, .size = 16 * 64, .subpixel_x = 0 },
+        .{ .font = font.turned(.clockwise), .glyph = glyphs.items[0].glyph, .size = 16 * 64, .subpixel_x = 3 },
+        .{ .font = font.turned(.counterclockwise), .glyph = glyphs.items[0].glyph, .size = 16 * 64, .subpixel_x = 0 },
+        .{ .font = font.turned(.counterclockwise), .glyph = glyphs.items[0].glyph, .size = 16 * 64, .subpixel_x = 1 },
+    }) |key| {
+        const is_clockwise = key.font.turn() == .clockwise;
+        flat.clearRetainingCapacity();
+        turned.clearRetainingCapacity();
+        // A quarter down the screen is three along a line that runs up it, from
+        // the pixel before.
+        const along = if (is_clockwise) key.subpixel_x else (4 - @as(u3, key.subpixel_x)) % 4;
+        const before = @intFromBool(!is_clockwise and key.subpixel_x != 0);
+        const image = try stack.rasterize(gpa, .{ .font = font, .glyph = key.glyph, .size = key.size, .subpixel_x = @intCast(along) }, &flat);
+        const other = try stack.rasterize(gpa, key, &turned);
+        try testing.expectEqual(image.width, other.height);
+        try testing.expectEqual(image.height, other.width);
+        const left = @as(i32, image.bearing_x) - before;
+        const top: i32 = image.bearing_y;
+        try testing.expectEqual(if (is_clockwise) -top - image.height else top, other.bearing_x);
+        try testing.expectEqual(if (is_clockwise) left else -left - image.width, other.bearing_y);
+        for (0..image.height) |y| for (0..image.width) |x| {
+            const at = if (is_clockwise) x * other.width + image.height - 1 - y else (image.width - 1 - x) * other.width + y;
+            // The rasterizer cuts a curve at other points once it is turned.
+            try testing.expectApproxEqAbs(@as(f32, @floatFromInt(flat.items[y * image.width + x])), @as(f32, @floatFromInt(turned.items[at])), 4);
+        };
+    }
 }
 
 test "font-language-override shapes in the language system it names, over the language" {

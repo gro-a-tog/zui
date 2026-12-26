@@ -295,10 +295,28 @@ pub const Language = struct {
     }
 };
 
-/// The way a line runs.
+/// The way a line runs. The two that run along the height take the font's
+/// vertical metrics and its forms for vertical text.
 pub const Direction = enum {
     left_to_right,
     right_to_left,
+    top_to_bottom,
+    bottom_to_top,
+
+    pub fn isVertical(direction: Direction) bool {
+        return switch (direction) {
+            .left_to_right, .right_to_left => false,
+            .top_to_bottom, .bottom_to_top => true,
+        };
+    }
+
+    /// Whether the glyphs come in the opposite order of the text.
+    pub fn isBackward(direction: Direction) bool {
+        return switch (direction) {
+            .left_to_right, .top_to_bottom => false,
+            .right_to_left, .bottom_to_top => true,
+        };
+    }
 };
 
 /// A script of Unicode (UAX #24), by its ISO 15924 tag.
@@ -398,6 +416,8 @@ pub const Buffer = struct {
         if (forced) |way| c.hb_buffer_set_direction(buffer.handle, switch (way) {
             .left_to_right => c.HB_DIRECTION_LTR,
             .right_to_left => c.HB_DIRECTION_RTL,
+            .top_to_bottom => c.HB_DIRECTION_TTB,
+            .bottom_to_top => c.HB_DIRECTION_BTT,
         });
         // Set before the guess, which takes a language only where none is.
         if (language.handle != null) c.hb_buffer_set_language(buffer.handle, language.handle);
@@ -429,9 +449,14 @@ pub const Buffer = struct {
     }
 
     /// The way the shaped text runs. Glyphs are in visual order, so their
-    /// clusters fall when it runs right to left.
+    /// clusters fall when it runs right to left or bottom to top.
     pub fn direction(buffer: Buffer) Direction {
-        return if (c.hb_buffer_get_direction(buffer.handle) == c.HB_DIRECTION_RTL) .right_to_left else .left_to_right;
+        return switch (c.hb_buffer_get_direction(buffer.handle)) {
+            c.HB_DIRECTION_RTL => .right_to_left,
+            c.HB_DIRECTION_TTB => .top_to_bottom,
+            c.HB_DIRECTION_BTT => .bottom_to_top,
+            else => .left_to_right,
+        };
     }
 
     /// The shaped glyphs, in visual order. They are the buffer's, and the

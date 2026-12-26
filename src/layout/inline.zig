@@ -24,6 +24,7 @@ const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const text_element = @import("../text/element.zig");
 const autospace = @import("../text/autospace.zig");
+const text_vertical = @import("../text/vertical.zig");
 const hanging = @import("../text/hanging.zig");
 const wrap = @import("../text/wrap.zig");
 const text_wrap = @import("../text/wrapping.zig");
@@ -903,6 +904,10 @@ pub const Lines = struct {
     /// Whether the last line holds floats alone, as `Shaped.ends_in_floats`
     /// says.
     ends_in_floats: bool = false,
+    /// Whether the ascenders of the lines point to the block's end, as
+    /// `WritingMode.hasFlippedLines` says, which `text/element.zig` sets with
+    /// `is_rare`.
+    is_flipped: bool = false,
     /// The bases of the paragraph with their annotations, and what the last two
     /// lines that `ruby.makeRoom` grew have below them.
     rubies: std.ArrayList(ruby.Column) = .empty,
@@ -1025,6 +1030,7 @@ pub const Lines = struct {
         }
         // A line clamp can leave a paragraph no line.
         if (lines.first_boxes.items.len != 0 and lines.lines.items.len != 0) lines.fitFirst(content.boxes);
+        if (lines.is_flipped) lines.flipUnits(content);
         if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
         if (lines.has_ogham) try lines.hideOgham(gpa, content);
         if (!lines.trim.isNone()) lines.trimEdges();
@@ -1082,7 +1088,7 @@ pub const Lines = struct {
             if (b < last or (b == last and fragment.index == 0) or boxes[b].first > end) return;
             last = b;
             const in_look = lines.first_boxes.items[b];
-            fragment.rect.y += boxes[b].ascent - in_look.ascent;
+            fragment.rect.y += if (lines.is_flipped) boxes[b].descent - in_look.descent else boxes[b].ascent - in_look.ascent;
             fragment.rect.h += in_look.ascent + in_look.descent - boxes[b].ascent - boxes[b].descent;
             if (fragment.index == 0) lines.box_rects.items[b] = fragment.rect;
         }
@@ -1211,6 +1217,46 @@ pub const Lines = struct {
         if (content.levels.len != 0) try lines.placeReordered(gpa, content, line.*, is_last, on) else try lines.place(gpa, content, line.*, is_last, on);
         if (lines.clones.items.len != 0) lines.placeClones(content, line.*, first_fragment);
         if (spreads and room - line.width >= 1) try justify.spread(lines, gpa, &content, line.*, lines.spreadEnd(content, line.*), room, line.offset - left, reach, first_fragment);
+        if (lines.is_flipped) lines.flipLine(content, line, first_fragment);
+    }
+
+    /// Mirrors about its middle what stands on `line`, whose ascenders point to
+    /// the block's end, with its fragments from `first_fragment` on: `stack`
+    /// and `place` put the line as though they pointed to its start.
+    noinline fn flipLine(lines: *Lines, content: Content, line: *Line, first_fragment: usize) void {
+        const sum = 2 * line.top + line.height;
+        for (lines.positions.items[line.first..line.end], content.owners[line.first..line.end]) |*position, owner| {
+            const unit = content.units[owner];
+            position.y = sum - position.y - if (unit.is_atomic) unit.height else 0;
+        }
+        for (lines.fragments.items[first_fragment..]) |*fragment| {
+            const first = &lines.box_rects.items[fragment.box];
+            const is_first = std.meta.eql(first.*, fragment.rect);
+            const padding = content.boxes[fragment.box].padding;
+            fragment.rect.y = sum - fragment.rect.y - fragment.rect.h + padding.bottom - padding.top;
+            if (is_first) first.* = fragment.rect;
+        }
+        line.baseline = line.height - line.baseline;
+    }
+
+    /// Puts the rectangle of each unit where `flipLine` left its glyphs.
+    noinline fn flipUnits(lines: *Lines, content: Content) void {
+        const rects = lines.unit_rects.items;
+        // One of a negative height holds no line yet.
+        for (rects) |*rect| rect.h = -1;
+        var on: OnLine = .start;
+        for (lines.lines.items) |line| {
+            on.advance(content.units, line);
+            for (content.units[on.first..on.end], rects[on.first..on.end]) |unit, *rect| {
+                const first = @max(unit.first, line.first);
+                if (first >= @min(unit.end, line.end)) continue;
+                const pen = lines.positions.items[first].y;
+                const top, const height = if (unit.is_atomic) .{ pen, unit.height } else .{ pen - unit.descent, unit.ascent + unit.descent };
+                const bottom = if (rect.h < 0) top + height else @max(rect.y + rect.h, top + height);
+                rect.y = if (rect.h < 0) top else @min(rect.y, top);
+                rect.h = bottom - rect.y;
+            }
+        }
     }
 
     /// The lines that are line boxes, which one that holds nothing or floats
@@ -5057,7 +5103,9 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 const descent = @round(metrics.descent);
                 const distance = style.line_height.of(run.line_height, run.size);
                 const line_height = if (distance > 0) @round(distance * scale * system.text_scale) else ascent + descent + @round(metrics.line_gap);
-                const above = (line_height - ascent - descent) / 2 + ascent;
+                const writing = text_element.writingOf(tape, run);
+                const over = if (text_vertical.isCentral(writing)) text_vertical.centered(metrics).ascent else ascent;
+                const above = (line_height - ascent - descent) / 2 + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
                 baseline = if (takes_last) (rect.y + rect.h) * scale - line_height + above else rect.y * scale + above;
                 if (!takes_last) break;
                 c += 1;

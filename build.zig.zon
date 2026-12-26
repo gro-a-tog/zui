@@ -13,8 +13,8 @@
             .hash = "inter-4.1.0-blojAzpiGwDdrRru-iH_Xyawvox5RgKAISpGdsxCYNtK",
         },
         .uucode = .{
-            .url = "git+https://github.com/gro-a-tog/uucode#841d44f27185d05e82efc6f404b449c34849fdfa",
-            .hash = "uucode-0.2.0-ZZjBPriHVgDqPj0kIZ9kZP5jkPZP5SrSl7U1NRnJCRgv",
+            .url = "git+https://github.com/gro-a-tog/uucode#5f78c18cc517c81ee5d01052e2df7a94b8d5d2fa",
+            .hash = "uucode-0.2.0-ZZjBPjqAWQDBGQW-x-D8VODqAdwg0NDJ0LtDDf0sq55y",
         },
         .wayland = .{
             .url = "git+https://github.com/gro-a-tog/zig-wayland#d0d8379283a713c5bd61b37f2276280f5e61f54a",

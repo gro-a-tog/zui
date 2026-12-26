@@ -317,6 +317,9 @@ pub const Table = struct {
     has_autospaced_punctuation: bool = false,
     /// Whether a value it met hangs a mark.
     has_hanging: bool = false,
+    /// Whether a value it met has emphasis marks or a vertical writing mode,
+    /// whose texts `scene.paintLinedText` paints.
+    has_lined: bool = false,
 
     pub const empty: Table = .{};
 
@@ -335,6 +338,11 @@ pub const Table = struct {
         if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
         if (key.emphasis != 0) result.emphasis = &table.emphases.keys()[key.emphasis - 1];
         return result;
+    }
+
+    /// The writing of the value that `id` names.
+    pub fn writingOf(table: *const Table, id: Id) Writing {
+        return if (id == .none) .{} else @bitCast(table.values.keys()[@backingInt(id) - 1].writing);
     }
 
     /// The id of `value`, which the table keeps when it is new.
@@ -356,6 +364,7 @@ pub const Table = struct {
             if (value.autospaceIn().punctuation) table.has_autospaced_punctuation = true;
         }
         if (value.hanging != Hanging.none) table.has_hanging = true;
+        if (value.emphasis != null or value.writing.mode.isVertical()) table.has_lined = true;
         const index = table.values.getIndex(key) orelse made: {
             if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
             try table.values.put(gpa, key, {});
@@ -555,6 +564,8 @@ test "a table keeps the writing of a text" {
     const upright: TextSpacing = .{ .writing = .{ .mode = .vertical_rl, .orientation = .upright, .combine = .digits_2 } };
     const id = try table.intern(gpa, upright);
     try std.testing.expectEqual(upright.writing, table.get(id).writing);
+    try std.testing.expectEqual(upright.writing, table.writingOf(id));
+    try std.testing.expect(table.has_lined);
     try std.testing.expect(id != try table.intern(gpa, .{ .writing = .{ .mode = .vertical_rl } }));
     try std.testing.expectEqual(.none, try table.intern(gpa, .none));
 }

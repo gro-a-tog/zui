@@ -20,9 +20,9 @@ pub const Options = Text.Options;
 
 /// The face of "W", which reaches 16 above the baseline and 8 below at 16
 /// pixels, where the font reaches 12 and 4.
-pub const tall_face: text.FontId = @fromBackingInt(std.math.maxInt(u16));
+pub const tall_face: text.FontId = .fromIndex(text.FontId.max_count - 1).?;
 /// The face of "V", which has the metrics of the font.
-pub const twin_face: text.FontId = @fromBackingInt(std.math.maxInt(u16) - 1);
+pub const twin_face: text.FontId = .fromIndex(text.FontId.max_count - 2).?;
 
 pub fn init(gpa: Allocator, io: std.Io, options: Options) !FallbackText {
     return .{ .inner = try .init(gpa, io, options) };
@@ -53,7 +53,11 @@ pub fn shape(
 ) !void {
     const first = out.items.len;
     try stack.inner.shape(gpa, line, font, px, direction, out);
-    for (out.items[first..]) |*glyph| {
+    stack.fallBack(out.items[first..]);
+}
+
+fn fallBack(stack: *FallbackText, glyphs: []text.ShapedGlyph) void {
+    for (glyphs) |*glyph| {
         glyph.font = switch (glyph.glyph) {
             'V' => twin_face,
             'W' => tall_face,
@@ -61,6 +65,22 @@ pub fn shape(
         };
         stack.runs +%= 1;
     }
+}
+
+/// `shape`, with an upright glyph as `Text.shapeWith` stands it.
+pub fn shapeWith(
+    stack: *FallbackText,
+    gpa: Allocator,
+    line: []const u8,
+    font: text.FontId,
+    px: f32,
+    direction: text.Direction,
+    options: text.ShapeOptions,
+    out: *std.ArrayList(text.ShapedGlyph),
+) !void {
+    const first = out.items.len;
+    try stack.inner.shapeWith(gpa, line, font, px, direction, options, out);
+    stack.fallBack(out.items[first..]);
 }
 
 /// A solid box in the shade of the glyph.

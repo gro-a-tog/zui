@@ -9,7 +9,6 @@ const geometry = @import("../geometry.zig");
 const filter_reach = @import("filter_reach.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
-const marks = @import("../text/emphasis.zig");
 const Rect = geometry.Rect;
 
 /// Whether what the element of `decor` and those inside it draw fades as one
@@ -126,7 +125,7 @@ noinline fn overlaps(tape: *const Tape, n: u32) bool {
     const paddings = nodes.items(.layout);
     const tables = scene.substitutesOf(tape);
     const columns = tape.columnScratch();
-    const is_text_plain = tape.decorations == null and tape.text_shadows == null and !marks.isOn(tape);
+    const is_text_plain = tape.decorations == null and tape.text_shadows == null and !scene.hasLinedTexts(tape);
     var buffer: [Parts.most]Part = undefined;
     var parts: Parts = .{ .tape = tape, .list = .initBuffer(&buffer) };
     for (nodes.items(.kind)[n..end], n..) |kind, at| {
