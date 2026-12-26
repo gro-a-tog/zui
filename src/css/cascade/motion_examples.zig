@@ -1333,3 +1333,10 @@ test "an opacity that moves damages the element and the texts it fades, and not 
     // One that hangs out of its element, with a line and a shadow.
     try expectDamage(.{}, pair_sheet ++ ".moved { width: 10px; height: 60px; opacity: 0.4; background-color: #000000; transition: opacity 1s linear } .moved:hover { opacity: 1 }", 0);
 }
+
+test "an element with a motion and no look is drawn again alone, whatever starts the motion" {
+    const plain = ".page { flex-direction: column; width: 200px; height: 160px } .moved, .still { width: 200px; height: 80px } ";
+    try expectDamage(.{}, plain ++ ".moved { background-color: #000000; transition: background-color 1s linear } .page:hover .moved { background-color: #ffffff }", 1);
+    try expectDamage(.{}, plain ++ ".moved { width: 10px; height: 60px; opacity: 0.4; transition: opacity 1s linear } .page:hover .moved { opacity: 1 }", 3);
+    try expectDamage(.{}, plain ++ ".moved { background-color: #000000; animation: turn 1s linear } @keyframes turn { to { background-color: #ffffff } }", 1);
+}

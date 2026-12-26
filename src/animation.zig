@@ -48,6 +48,15 @@ pub const handed_down: Property.Set = .initMany(&.{ .visibility, .text_shadow, .
 /// as the elements around it do.
 const inherited: Property.Set = handed_down.unionWith(.initOne(.color));
 
+/// The properties whose move a step writes to the element's own record.
+const record_properties: Property.Set = set: {
+    var set: Property.Set = .empty;
+    for (std.enums.values(Property)) |property| {
+        if (Moved.asked[@backingInt(property)].own) set.insert(property);
+    }
+    break :set set;
+};
+
 const property_count = @typeInfo(Property).@"enum".field_names.len;
 
 /// An element's property that a body or a sheet declared a transition or an
@@ -1380,6 +1389,8 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
 
     var needs_decor = false;
     var needs_line = false;
+    // Whether a step rewrites the element's record.
+    var steps_record = false;
     var stores: Property.Set = .empty;
     if (transition) |list| {
         needs_decor = list.moves(.shadow) or list.moves(.opacity) or (!bare.is and wanted.intersectWith(outline_properties).count() != 0);
@@ -1395,6 +1406,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     while (item_at) |item| : (item_at = item.next) {
         const sets = item.keyframes.properties();
         wanted.setUnion(sets);
+        steps_record = steps_record or sets.intersectWith(record_properties).count() != 0;
         if (sets.intersectWith(comptime outline_properties.unionWith(.initMany(&.{ .shadow, .opacity }))).count() != 0) needs_decor = true;
         needs_line = needs_line or sets.contains(.text_decoration_color);
         stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .backdrop_filter, .clip_path, .border_shape, .offset_rotate })));
@@ -1566,6 +1578,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         }
         found.value_ptr.is_restored = false;
         table.follow(found.index);
+        steps_record = steps_record or (entered.running != null and record_properties.contains(property));
     };
     item_at = animated;
     while (item_at) |item| : (item_at = item.next) {
@@ -1655,6 +1668,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         const shows = if (tape.decors.items[at].effect.outline) |outline| !outline.style.isNone() else false;
         if (shows or setsOutline(animated)) try tape.markOutline(gpa);
     };
+    if (steps_record and tape.targetOf(node) == null) try keepRecord(core, row, node);
     // The views inside took what the sheet declares.
     if (wanted.contains(.text_shadow) and tape.text_shadows != null) try handShadows(core, row, node);
 }
@@ -4676,6 +4690,15 @@ fn pseudoNumbers(comptime n: usize, item: *const style.Animation, progress: f32,
     var result: [n]f32 = undefined;
     for (&result, values[interval.first], values[interval.second]) |*out, from, to| out.* = from + (to - from) * interval.fraction;
     return result;
+}
+
+/// Gives element `node` of the view at row `row`, which has no target, one, so
+/// that the next paint keeps where its record is and a step rewrites it.
+noinline fn keepRecord(core: *Core, row: u32, node: u32) Allocator.Error!void {
+    const targets = &core.views.items(.tape)[row].targets;
+    const at = std.sort.lowerBound(Tape.Target, targets.items, node, orderTarget);
+    try targets.insert(core.gpa, at, .{ .node = node, .flags = .{ .animates = true }, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none });
+    try inherit.mark(core, row, .paint);
 }
 
 /// Gives element `node` of `tape` a decor when it has none, so that its
