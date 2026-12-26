@@ -3556,6 +3556,34 @@ test "a slot whose display is contents counts the margin of its view's element o
     try testing.expectEqual(Rect{ .x = 170, .y = 70, .w = 20, .h = 20 }, records[2].rect);
 }
 
+const ShiftedContents = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ShiftedContents, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .direction = .row });
+        defer ui.close(row);
+        _ = ui.mount(FittedContents.Note, .{ .width = 10 }, .{ .display = .contents });
+        ui.close(ui.open(.{
+            .position = .relative,
+            .inset = &.{ .left = .{ .fixed = 7 } },
+            .width = .{ .fixed = 20 },
+            .height = .{ .fixed = 10 },
+            .background = .rgb(0xd),
+        }));
+    }
+};
+
+test "a relative element moves from where a slot whose display is contents leaves it (css-position-3 §3.3)" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, ShiftedContents, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(1, records.len);
+    try testing.expectEqual(Rect{ .x = 37, .w = 20, .h = 10 }, records[0].rect);
+}
+
 /// A text system that keeps which faces a sheet's rules offer it, one bit
 /// for each family by its first letter from A, and answers as a stack
 /// does: whether the call changed something.
