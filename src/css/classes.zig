@@ -1736,6 +1736,9 @@ const Builder = struct {
     /// The decoded name of every class, end to end.
     names: []u8,
     names_len: usize = 0,
+    /// Each class's name, at the index of its entry. In the compiler, which
+    /// has no allocator for it, it stays empty and `find` reads `entries`.
+    by_name: std.array_hash_map.String(void) = .empty,
     unmapped: []Unmapped,
     unmapped_len: usize = 0,
     /// The declarations of the classes' rules, in the order `walk` visits
@@ -1748,8 +1751,9 @@ const Builder = struct {
     /// what their substitution finds.
     seen: []css_values.Custom,
     memo: []css_values.Substitution.Memo,
-    /// Where `var()` writes a value it substitutes.
-    substituted: []Token,
+    /// Where `var()` writes a value it substitutes. At run time the first
+    /// value that holds one allocates it.
+    substituted: []Token = &.{},
     /// The side table of math functions that wait for context. It writes
     /// nodes while it has room and counts them always, as
     /// `css_values.Table` does, so that a sheet that needs more compiles
@@ -1758,6 +1762,8 @@ const Builder = struct {
     calcs_len: usize = 0,
     calc_nodes: []css_values.Node,
     calc_nodes_len: usize = 0,
+    /// Where `substitute` allocates at run time.
+    scratch: Allocator = undefined,
     /// Where `keep` copies the grid's lists and templates at run time. In
     /// the compiler it makes them constants instead.
     data: Allocator = undefined,
@@ -1768,18 +1774,21 @@ const Builder = struct {
     /// A builder whose room `bounds` sized, with room for `calc_room` nodes
     /// in the side table, allocated from `arena`, which frees it.
     fn init(arena: Allocator, parsed: *const Sheet, bounds: Bounds, calc_room: usize) Allocator.Error!Builder {
+        var by_name: std.array_hash_map.String(void) = .empty;
+        try by_name.ensureTotalCapacity(arena, bounds.classes);
         return .{
             .sheet = parsed,
             .entries = try arena.alloc(Entry, bounds.classes),
             .names = try arena.alloc(u8, bounds.name_bytes),
+            .by_name = by_name,
             .unmapped = try arena.alloc(Unmapped, bounds.unmapped),
             .pending = try arena.alloc(Pending, bounds.unmapped),
             .customs = try arena.alloc(Custom, bounds.customs),
             .seen = try arena.alloc(css_values.Custom, bounds.customs),
             .memo = try arena.alloc(css_values.Substitution.Memo, bounds.customs),
-            .substituted = try arena.alloc(Token, max_substituted),
             .calcs = try arena.alloc(Compiled.Calc, bounds.unmapped),
             .calc_nodes = try arena.alloc(css_values.Node, calc_room),
+            .scratch = arena,
         };
     }
 
@@ -1809,8 +1818,14 @@ const Builder = struct {
         const start = b.names_len;
         const len = decode(loc.slice(b.sheet.source), b.names[start..]);
         const name = b.names[start..][0..len];
-        for (b.entries[0..b.len], 0..) |entry, i| {
-            if (std.mem.eql(u8, b.names[entry.name_start..][0..entry.name_len], name)) return i;
+        if (@inComptime()) {
+            for (b.entries[0..b.len], 0..) |entry, i| {
+                if (std.mem.eql(u8, b.names[entry.name_start..][0..entry.name_len], name)) return i;
+            }
+        } else {
+            const result = b.by_name.getOrPutAssumeCapacity(name);
+            if (result.found_existing) return result.index;
+            std.safety.assert(result.index == b.len);
         }
         b.names_len += len;
         b.entries[b.len] = .{ .name_start = @intCast(start), .name_len = @intCast(len) };
@@ -1868,6 +1883,10 @@ const Builder = struct {
     /// make the value wait, and the class's own, of its state last, so that
     /// the later of a name wins.
     fn substitute(b: *Builder, class: usize, state: ?State, range: Sheet.Range) css_values.Substitution.Result {
+        if (!@inComptime() and b.substituted.len == 0) b.substituted = b.scratch.alloc(Token, max_substituted) catch {
+            b.is_out_of_memory = true;
+            return .invalid;
+        };
         var len: usize = 0;
         for (0..4) |pass| {
             for (b.customs[0..b.customs_len]) |custom| {
@@ -9400,6 +9419,52 @@ test "a sheet compiled at run time equals the same sheet compiled in the compile
     try std.testing.expectEqualDeep(at_compile_time.calcs, at_run_time.calcs);
     try std.testing.expectEqualDeep(at_compile_time.calc_nodes, at_run_time.calc_nodes);
     try std.testing.expectEqual(1, at_run_time.calcs.len);
+}
+
+test "each of many classes keeps its own declarations, however its name is written, in the compiler and at run time" {
+    const source = comptime source: {
+        var written: []const u8 = "";
+        for (0..20) |i| written = written ++ std.fmt.comptimePrint(".c{d} {{ width: {d}px }} ", .{ i, i });
+        // `\63` is the letter c.
+        for (0..20) |i| written = written ++ std.fmt.comptimePrint(".\\63 {d} {{ height: {d}px }} ", .{ 19 - i, 19 - i });
+        break :source written ++ "";
+    };
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var at_run_time = try compile(std.testing.allocator, &parsed);
+    defer at_run_time.deinit(std.testing.allocator);
+    const at_compile_time = comptime sheet(source);
+    for ([_]Compiled{ at_compile_time, at_run_time }) |compiled| {
+        try std.testing.expectEqual(20, compiled.classes.len);
+        for (compiled.classes, 0..) |named, i| {
+            var name: [3]u8 = undefined;
+            try std.testing.expectEqualStrings(try std.mem.print(&name, "c{d}", .{i}), named.name);
+            const size: ?style.Sizing = .{ .fixed = @floatFromInt(i) };
+            try std.testing.expectEqual(size, named.class.box.width);
+            try std.testing.expectEqual(size, named.class.box.height);
+        }
+    }
+}
+
+test "compiling classes at run time fails with no memory at every allocation, and leaks none" {
+    var parsed = try Sheet.parse(std.testing.allocator, ":root { --gap: 3px } .a { gap: var(--gap) } .b { display: grid } .c { width: calc(1em + 1px) }", null);
+    defer parsed.deinit(std.testing.allocator);
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+        fn run(gpa: Allocator, of: *const Sheet) !void {
+            var compiled = try compile(gpa, of);
+            defer compiled.deinit(gpa);
+            try std.testing.expectEqual(3, compiled.classes[0].class.box.gap.?);
+        }
+    }.run, .{&parsed});
+}
+
+test "a sheet with no var() allocates no room for a substituted value" {
+    var parsed = try Sheet.parse(std.testing.allocator, ".a { width: 1px }", null);
+    defer parsed.deinit(std.testing.allocator);
+    var counting: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var compiled = try compile(counting.allocator(), &parsed);
+    defer compiled.deinit(counting.allocator());
+    try std.testing.expect(counting.allocated_bytes < max_substituted * @sizeOf(Token));
 }
 
 test "a side table that outgrows its first guess compiles again with the room it counted" {
