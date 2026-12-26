@@ -529,10 +529,10 @@ const TreeBuilder = struct {
         const name = tag.name;
         tb.drops_newline = false;
         if (std.mem.eql(u8, name, "html")) {
-            // The root takes the attributes of its tag (HTML §13.2.6.4.2,
-            // "before html"). A second tag adds none, where the standard
-            // adds those the root lacks (§13.2.6.4.7).
-            if (tb.html == null) tb.html = try tb.b.open("html", .html, tag.attributes);
+            // A tag after the root began adds the attributes that the root
+            // lacks (HTML §13.2.6.4.7).
+            if (tb.html) |root| return tb.b.addAttributes(root, tag.attributes);
+            tb.html = try tb.b.open("html", .html, tag.attributes);
             return;
         }
         if (tb.body == null) {
@@ -559,7 +559,7 @@ const TreeBuilder = struct {
             try tb.ensureBody();
         }
         if (tb.isForeign()) return tb.insertForeign(tag, tb.b.namespaceOf(tb.b.current().?));
-        if (std.mem.eql(u8, name, "body")) return;
+        if (std.mem.eql(u8, name, "body")) return tb.b.addAttributes(tb.body.?, tag.attributes);
         if (tb.tableContext()) |context| if (try tb.startInTable(tag, context)) return;
         if (isOneOf(name, &head_elements)) return tb.insertRaw(tag);
         if (isOneOf(name, &closes_p)) {
@@ -1002,6 +1002,19 @@ test "the root keeps the attributes of its tag, and a page with no content has a
         \\    <style>
         \\      "p { color: red }"
         \\  <body>
+        \\
+    );
+}
+
+test "a later tag of the root or the body adds the attributes that it lacks" {
+    try expectTree(
+        \\<link rel=match><html lang=en id=a><html lang=de class=b><body id=c><body id=d class=e>x
+    ,
+        \\<html lang="en" id="a" class="b">
+        \\  <head>
+        \\    <link rel="match">
+        \\  <body id="c" class="e">
+        \\    "x"
         \\
     );
 }

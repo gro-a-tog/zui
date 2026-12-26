@@ -269,6 +269,19 @@ pub const Builder = struct {
         return index;
     }
 
+    /// Gives element `node` each of `raw` whose name it has no attribute of.
+    pub fn addAttributes(b: *Builder, node: Index, raw: []const Raw) Allocator.Error!void {
+        const span = &b.nodes.items(.attributes)[node];
+        const first: u32 = @intCast(b.attributes.items.len);
+        try b.attributes.ensureUnusedCapacity(b.gpa, span.len + raw.len);
+        b.attributes.appendSliceAssumeCapacity(b.attributes.items[span.start..][0..span.len]);
+        outer: for (raw) |item| {
+            for (b.attributes.items[first..]) |own| if (std.mem.eql(u8, own.name.of(b.bytes.items), item.name)) continue :outer;
+            b.attributes.appendAssumeCapacity(.{ .name = try b.copy(item.name), .value = try b.copy(item.value), .uri = try b.copy(item.uri) });
+        }
+        span.* = .{ .start = first, .len = @intCast(b.attributes.items.len - first) };
+    }
+
     /// Names the namespace of element `node`, which is `.other`.
     pub fn setUri(b: *Builder, node: Index, name_of_namespace: []const u8) Allocator.Error!void {
         b.nodes.items(.uri)[node] = try b.copy(name_of_namespace);
