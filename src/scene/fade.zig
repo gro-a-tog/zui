@@ -17,8 +17,7 @@ const Rect = geometry.Rect;
 /// over another. An element that shows nothing needs no picture.
 pub noinline fn isWhole(tape: *const Tape, decor: *const Tape.Decor) bool {
     if (decor.effect.isGroup()) return true;
-    if (hasOnePart(tape, decor)) return false;
-    return decor.opacity > 0 and decor.opacity < 1 and overlaps(tape, decor.node);
+    return decor.opacity > 0 and decor.opacity < 1 and !hasOnePart(tape, decor) and overlaps(tape, decor.node);
 }
 
 /// Whether an element of `look` that faded apart may have come to draw a part

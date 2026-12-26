@@ -2984,7 +2984,7 @@ fn paintStacked(
             open_groups += 1;
         }
         if (is_held) {
-            try paintHeldStep(broken, scene, gpa, system, frame, tape, view, held, spatial, segments, step);
+            try paintHeldStep(broken, scene, gpa, system, frame, tape, view, held, spatial, segments, step, found);
             if (broken) try reserve.readyMore(gpa, view);
             if (step.kind == .plane_close) inner_plane = tape.declaredTransforms()[step.index].outer;
             continue;
@@ -3393,7 +3393,6 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
 /// elements fade.
 noinline fn fadeDecor(tape: *Tape, index: u32, has_look: bool, alpha: *f32) ?f32 {
     const decor = &tape.decors.items[index];
-    decor.opened = Tape.Decor.apart;
     if (!fade.isWhole(tape, decor)) return null;
     const faded = alpha.*;
     alpha.* = 1;
@@ -3626,7 +3625,8 @@ const held_mark: u32 = 1 << 31;
 /// that holds nothing, which a scroll moves by the run's source as it
 /// moves any other, and `pending` keeps the plane's run, marked by
 /// `held_mark`. Nothing that a view hands, and no top layer, stands inside
-/// a plane.
+/// a plane. `found` is the decor of the element of an `own` step, as
+/// `paintAnyOwn` takes it.
 fn paintHeldStep(
     comptime broken: bool,
     scene: *Scene,
@@ -3639,14 +3639,17 @@ fn paintHeldStep(
     spatial: *Spatial,
     segments: []const u32,
     step: position.Step,
+    found: u32,
 ) @TypeOf(system.*).Error!void {
     const scratch = tape.positionScratch().?;
     switch (step.kind) {
         .own => {
             _ = if (broken)
                 try scene_fragments.paintOwn(false, scene, gpa, system, frame, tape, .{ .segment = held, .view = view, .spatial = spatial }, segments, step.index, step.alpha)
+            else if (found == Tape.Decor.none)
+                try paintUndecorated(false, scene, gpa, system, frame, tape, held, segments, step.index, step.alpha)
             else
-                try paintOwn(false, scene, gpa, system, frame, tape, held, segments, step.index, step.alpha);
+                try paintAnyOwn(false, scene, gpa, system, frame, tape, held, segments, step.index, found, step.alpha);
             if (tape.bullets != null) try paintHeldBullet(scene, gpa, system, tape, held, step.index);
             forgetHeld(tape, step.index);
         },
@@ -6865,9 +6868,11 @@ const Runs = struct {
                     runs.group = index;
                     runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
                     decor.alpha = runs.alpha;
+                    decor.opened = Tape.Decor.apart;
                     if (decor.effect.text_decoration != 0) runs.lines += 1;
                 }
-                run = .{ .kind = if (is_group) .group else .decor, .start = start, .end = start + 1, .decor = index, .has_look = looked != null };
+                // An element that shows nothing needs no picture.
+                run = .{ .kind = if (is_group and (decor.opacity != 0 or decor.isGroup())) .group else .decor, .start = start, .end = start + 1, .decor = index, .has_look = looked != null };
             } else if (looked == null) continue;
             if (looked) |target| {
                 target.record = @intCast(record);
@@ -8939,6 +8944,7 @@ const PlaneRuns = struct {
                     runs.group = decor_index;
                     runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
                     decor.alpha = runs.alpha;
+                    decor.opened = Tape.Decor.apart;
                 }
                 run = .{ .kind = if (is_group) .group else .decor, .start = start, .end = start + 1, .decor = decor_index, .has_look = looked != null };
             } else if (looked == null) continue;
