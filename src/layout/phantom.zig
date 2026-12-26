@@ -44,28 +44,40 @@ fn takesRoom(box: inline_layout.Box) bool {
 
 /// Notes in the entry of `scratch` for the paragraph at `node` of `copy`, all
 /// of whose lines are phantoms, that margins collapse through it, where
-/// CSS 2.2 §8.3.1 lets them: it is a block in flow with no padding, border
-/// or height of its own. Out of line, as few paragraphs are empty.
+/// CSS 2.2 §8.3.1 lets them: it is a block in flow that `isOpen`. Out of line,
+/// as few paragraphs are empty.
 pub noinline fn markThrough(copy: *const Tape, scratch: *block.Scratch, node: u32) void {
     const layout = copy.nodes.items(.layout)[node];
-    if (layout.padding.top != 0 or layout.padding.bottom != 0 or layout.scroll != .none) return;
-    const is_auto = switch (layout.height) {
+    for (copy.rare_layouts.items) |*record| {
+        if (record.node == node and !isOpen(layout, record)) return;
+    }
+    if (!isOpen(layout, &.{ .node = node, .display = .block })) return;
+    const at = entryOf(copy, scratch, node) orelse return;
+    if (!scratch.entries.items[at].is_in_flow) return;
+    scratch.entries.items[at].margins = .{ .is_through = true };
+}
+
+/// Whether nothing that a paragraph with `layout` and `record` declares holds
+/// the margins at its top and at its bottom apart: it is a plain block with no
+/// padding, border or height of its own.
+pub fn isOpen(layout: Tape.Layout, record: *const Tape.RareLayout) bool {
+    if (layout.padding.top != 0 or layout.padding.bottom != 0 or layout.scroll != .none) return false;
+    if (!record.display.isPlainBlock() or record.aspect_ratio > 0) return false;
+    if (!(record.min_height == .auto or record.min_height.isZero())) return false;
+    return switch (layout.height) {
         .fit => |fit| fit.min <= 0,
         .grow, .min_content, .max_content, .fit_content => true,
         .fixed => |length| length <= 0,
         .percent => false,
     };
-    if (!is_auto) return;
-    var is_boxless = false;
-    for (copy.rare_layouts.items) |rare| {
-        if (rare.display == .contents or rare.display == .none) is_boxless = true;
-        if (rare.node != node) continue;
-        if (!rare.display.isPlainBlock() or rare.aspect_ratio > 0) return;
-        if (!(rare.min_height == .auto or rare.min_height.isZero())) return;
-    }
-    // Layout lays out a tape of the elements that make a box where one makes
-    // none, and keeps its entries by that tape's indexes.
-    const at = if (is_boxless) scratch.before.items[node] else node;
-    if (at >= scratch.entries.items.len or !scratch.entries.items[at].is_in_flow) return;
-    scratch.entries.items[at].margins = .{ .is_through = true };
+}
+
+/// The index of the entry in `scratch` of element `node` of `copy`, or null for
+/// a tape that has none. Layout lays out a tape of the elements that make a box
+/// where one makes none, and keeps its entries by that tape's indexes.
+pub fn entryOf(copy: *const Tape, scratch: *const block.Scratch, node: u32) ?u32 {
+    const at = for (copy.rare_layouts.items) |*record| {
+        if (record.display == .contents or record.display == .none) break scratch.before.items[node];
+    } else node;
+    return if (at < scratch.entries.items.len) at else null;
 }

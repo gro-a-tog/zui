@@ -13788,6 +13788,7 @@ css/css-text/line-breaking/line-breaking-015.html
 css/css-text/line-breaking/line-breaking-016.html
 css/css-text/line-breaking/line-breaking-017.html
 css/css-text/line-breaking/line-breaking-018.html
+css/css-text/line-breaking/line-breaking-019.html
 css/css-text/line-breaking/line-breaking-021.html
 css/css-text/line-breaking/line-breaking-023.html
 css/css-text/line-breaking/line-breaking-024.html
