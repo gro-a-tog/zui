@@ -609,6 +609,11 @@ const Moved = bitpack struct(u128) {
         break :table table;
     };
 
+    /// Whether nothing but its plane shows what moved.
+    fn isPlaneAlone(moved: Moved) bool {
+        return !moved.layout and !moved.own and !moved.recolor and !moved.reshaped;
+    }
+
     /// Adds what a move of `property` asks for.
     fn ask(moved: *Moved, property: Property) void {
         moved.* = @bitCast(@as(u128, @bitCast(moved.*)) | @as(u128, @bitCast(asked[@backingInt(property)])));
@@ -3459,7 +3464,9 @@ pub fn step(core: *Core) Allocator.Error!void {
     if (moved != none) try scene.sortPlanes(&core.scene, moved);
     var rewritten: u32 = 0;
     for (table.moved.items) |element| {
-        if (element.layout) {
+        if (element.isPlaneAlone()) {
+            rewritten += 1;
+        } else if (element.layout) {
             relayout(core, element.view);
         } else if (rewrite(core, element)) {
             rewritten += 1;
@@ -3666,14 +3673,8 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 /// that take its color or its opacity, and adds where they show to the
 /// damage. Returns false when it cannot, and the element is painted again
 /// instead.
-inline fn rewrite(core: *Core, element: Moved) bool {
+noinline fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
-    if (!element.own and !element.recolor) return true;
-    return rewriteShown(core, element);
-}
-
-/// `rewrite` for an element whose records or whose texts show what moved.
-noinline fn rewriteShown(core: *Core, element: Moved) bool {
     if (element.recolor) recolorInside(core, element.view, element.node + 1, element.node);
     if (!element.own) return true;
     const index = core.views.items(.segment)[element.view];
