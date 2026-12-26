@@ -1325,9 +1325,9 @@ test "a color that moves damages the texts that take it, with their lines and th
 
 test "an opacity that moves damages the element and the texts it fades, and not the rest of the view" {
     const plain = ".page { flex-direction: column; width: 200px; height: 160px } .moved, .still { width: 200px; height: 80px } ";
-    // Three glyphs and a border around them, each faded alone.
+    // Three glyphs, each faded alone, some of them out of their element.
     const fade: style.Transition = .{ .properties = .initOne(.opacity), .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
-    try expectDamage(.{ .fade = &fade }, plain ++ ".moved { border: 1px solid #000000; opacity: 0.4 } .page:hover .moved { opacity: 1 }", 4);
+    try expectDamage(.{ .fade = &fade }, plain ++ ".moved { width: 10px; height: 60px; opacity: 0.4 } .page:hover .moved { opacity: 1 }", 3);
     // A text on a background, which fade as one picture.
     try expectDamage(.{}, plain ++ ".moved { opacity: 0.4; background-color: #000000; transition: opacity 1s linear } .moved:hover { opacity: 1 }", 0);
     // One that hangs out of its element, with a line and a shadow.
