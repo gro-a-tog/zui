@@ -644,6 +644,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         return core.stats.records_patched != 0;
     }
     core.frame +%= 1;
+    core.scene.arrangement +%= 1;
     if (core.views.items(.dirty)[root].render) {
         try core.render();
         markStage(stages, .declare);
@@ -1139,6 +1140,15 @@ fn keepUnchanged(core: *Self) void {
     if (core.keep_marks != 0) {
         for (core.spares.items) |*spare| spare.is_marked = false;
         core.keep_marks = 0;
+    }
+}
+
+/// Empties the tapes that renders kept, which point into a sheet that goes.
+/// The views of the render under way then draw again.
+pub fn forgetKept(core: *Self) void {
+    core.kept.clearRetainingCapacity();
+    for (core.spares.items) |*spare| {
+        if (spare.tape) |tape| tape.clearRetainingCapacity();
     }
 }
 

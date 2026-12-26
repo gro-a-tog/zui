@@ -814,7 +814,6 @@ fn captureOld(core: *Core, transition: *Transition) Allocator.Error!void {
 fn begin(core: *Core, transition: *Transition) Allocator.Error!void {
     const arena = transition.arena.allocator();
     const scene = &core.scene;
-    const whole: Rect = .{ .w = scene.viewport.w, .h = scene.viewport.h };
     const seen = try copyNew(core, transition);
     for (seen) |index| {
         const found = &transition.marks.items[index];
@@ -836,7 +835,19 @@ fn begin(core: *Core, transition: *Transition) Allocator.Error!void {
     transition.groups.items[0].new_slot = 0;
 
     for (transition.groups.items[1..]) |*group| try styleGroup(core, transition, group, false);
+    reachPairs(core, transition);
+    transition.started = scene.animations.now;
+    transition.phase = .playing;
+    for (transition.groups.items) |*group| _ = place(group, .zero);
+    try write(core, transition);
+    transition.stamp = stampOf(scene, transition.segment);
+}
+
+/// Finds how large the box that isolates the pictures of each pair is.
+fn reachPairs(core: *const Core, transition: *Transition) void {
+    const whole: Rect = .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
     for (transition.groups.items) |*group| {
+        group.reach = null;
         if (group.old == null or group.new == null or group.old.?.is_hidden or group.new.?.is_hidden or group.new.?.is_direct) continue;
         // The group that isolates the pair is as large as the pictures
         // reach while they play, which sixteen samples find closely.
@@ -849,11 +860,25 @@ fn begin(core: *Core, transition: *Transition) Allocator.Error!void {
         }
         group.reach = scenes.intersect(grown(hull.?), whole);
     }
-    transition.started = scene.animations.now;
-    transition.phase = .playing;
-    for (transition.groups.items) |*group| _ = place(group, .zero);
-    try write(core, transition);
-    transition.stamp = stampOf(scene, transition.segment);
+}
+
+/// Reads again what the sheet gives the pseudo-elements, once the window
+/// took another one. A transition ends where the root's new state would now
+/// show as a picture that was not taken, or no longer as one.
+pub fn restyle(core: *Core) Allocator.Error!void {
+    const transition = core.transition orelse return;
+    if (transition.phase == .idle) return;
+    transition.rules = try Rules.collect(transition.arena.allocator(), core);
+    if (transition.phase != .held and transition.phase != .playing) return;
+    const groups = transition.groups.items;
+    const was_direct = groups[0].new.?.is_direct;
+    try styleGroup(core, transition, &groups[0], true);
+    if (groups[0].new.?.is_direct != was_direct) return finish(core, transition);
+    if (transition.phase == .held) return;
+    for (groups[1..]) |*group| try styleGroup(core, transition, group, false);
+    reachPairs(core, transition);
+    // The next step then writes the segment again.
+    transition.stamp +%= 1;
 }
 
 /// Copies the records of the new state again, after a paint, a look or a
@@ -928,6 +953,7 @@ fn styleGroup(core: *Core, transition: *Transition, group: *Group, is_root: bool
         side.is_hidden = styled.is_hidden or of_pair.is_hidden or of_group.is_hidden;
         side.blend = styled.blend orelse .over;
         side.has_blend = styled.blend != null;
+        side.is_direct = false;
         side.is_animated = styled.winners[@backingInt(Motions.Longhand.animation_name)] != Motions.none;
     }
     if (!has_both or group.old.?.is_hidden or group.new.?.is_hidden) return;

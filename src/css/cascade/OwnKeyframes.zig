@@ -62,6 +62,12 @@ pub fn forget(kept: *OwnKeyframes, gpa: Allocator) void {
     kept.arena = .init;
 }
 
+/// Frees what `forget` forgot, once no element runs through it.
+pub fn freeForgotten(kept: *OwnKeyframes, gpa: Allocator) void {
+    kept.forgotten.promote(gpa).deinit();
+    kept.forgotten = .init;
+}
+
 /// `animation`, a list that `styles.motions` built, or where some of its
 /// keyframes need the element, a list whose keyframes hold what they compute
 /// to for the element of `parent`, whose zoom is `zoom`. It lives until `reset` or the second

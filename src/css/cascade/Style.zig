@@ -1818,7 +1818,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
 /// Whether a corner of this style's radius is a number of
 /// `Rules.internRadius`.
 pub inline fn hasRadii(s: *const Style, rules: *const Rules) bool {
-    if (rules.corner_radii.items.len == 0) return false;
+    if (rules.corner_radii.count == 0) return false;
     const radius = s.radius;
     return radius.top_left < 0 or radius.top_right < 0 or radius.bottom_right < 0 or radius.bottom_left < 0;
 }
@@ -1831,7 +1831,7 @@ inline fn contourOf(p: *const MoreLayers, rules: *const Rules, radius: geometry.
         .border_shape = p.border_shape,
     };
     for (&given.radii, [4]f32{ radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left }) |*held, corner| {
-        if (corner < 0) held.* = rules.radiusOf(corner);
+        if (corner < 0) held.* = rules.corner_radii.radiusOf(corner);
     }
     return given;
 }
@@ -1943,13 +1943,30 @@ pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
 }
 
 /// Whether the decor `kept` paints what `next` asks for, or none, a
-/// picture's look among what they paint. An empty one, which a motion gives
-/// an element to write in, may stay where `next` is none.
+/// picture's look among what they paint, and from the same lists: equal ones
+/// of another sheet, or of a value that the resolver forgot, are about to go.
+/// An empty one, which a motion gives an element to write in, may stay where
+/// `next` is none.
 pub fn eqlDecor(kept: ?*const Tape.Decor, next: ?*const Tape.Decor) bool {
     const x = kept orelse return next == null;
     const empty: Tape.Decor = .{ .node = 0, .shadow = null, .gradient = null, .opacity = 1 };
     const y = next orelse &empty;
-    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
+    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlEffect(&x.effect, &y.effect) and std.meta.eql(x.image, y.image);
+}
+
+fn eqlEffect(a: *const Tape.Effect, b: *const Tape.Effect) bool {
+    inline for (@typeInfo(Tape.Effect).@"struct".field_names) |name| {
+        const x = @field(a, name);
+        const y = @field(b, name);
+        const is_list = comptime switch (@typeInfo(@TypeOf(x))) {
+            .pointer => |info| info.size == .slice,
+            else => false,
+        };
+        if (is_list) {
+            if (x.len != y.len or (x.len != 0 and x.ptr != y.ptr)) return false;
+        } else if (!eqlDeep(x, y)) return false;
+    }
+    return true;
 }
 
 /// Sets the row and column gaps from a flex container's gap along its
@@ -2210,20 +2227,7 @@ pub const Records = struct {
         return std.meta.eql(x.matrix, y.matrix) and x.sized == y.sized and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
             x.backface == y.backface and x.is_contained == y.is_contained and x.transition == y.transition and x.animation == y.animation and
-            eqlIndividual(x.individual, y.individual);
-    }
-
-    /// Whether two elements' individual transforms are the same, their
-    /// motion paths by value, since the cascade keeps a new copy of each.
-    fn eqlIndividual(a: style.Individual, b: style.Individual) bool {
-        var x = a;
-        var y = b;
-        x.offset = null;
-        y.offset = null;
-        if (!std.meta.eql(x, y)) return false;
-        const p = a.offset orelse return b.offset == null;
-        const q = b.offset orelse return false;
-        return std.meta.eql(p.*, q.*);
+            std.meta.eql(x.individual, y.individual);
     }
 
     /// Whether two places on a line are the same, wherever each element
@@ -3038,7 +3042,7 @@ noinline fn recordLengths(s: *const Style, gpa: Allocator, arena: Allocator, rul
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
         if (table.float_shape) |group| if (group.declared(s, rules)) |shape| {
             const own = if (declared_lengths) |found| found.float_shape else null;
-            result.float_shape = if (own != null and eqlDeep(own.?.*, shape)) own else try rules.internFloatShape(gpa, shape);
+            result.float_shape = if (own != null and eqlDeep(own.?.*, shape)) own else try rules.float_shapes.intern(gpa, shape);
         };
     }
     return result;
@@ -3051,11 +3055,13 @@ noinline fn containedSize(s: *const Style) style.IntrinsicSize {
     return .{ .w = table.contain_intrinsic_width, .h = table.contain_intrinsic_height };
 }
 
-/// The motion path that the longhands of `transforms` give, kept by `rules`,
-/// or null for none.
-fn offsetOf(gpa: Allocator, rules: *Rules, transforms: *const Transforms) Allocator.Error!?*const style.Offset {
-    const path = transforms.offset_path orelse return null;
-    return try rules.internOffset(gpa, .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position });
+/// The motion path that the longhands of `transforms` give, `own` when that
+/// is what the element declared and else one that `rules` keeps, or null for
+/// none.
+noinline fn offsetOf(gpa: Allocator, rules: *Rules, transforms: *const Transforms, path: *const style.Offset.Path, own: ?*const style.Offset) Allocator.Error!*const style.Offset {
+    const offset: style.Offset = .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position };
+    if (own) |found| if (std.meta.eql(found.*, offset)) return found;
+    return rules.offsets.intern(gpa, offset);
 }
 
 /// The records an element of this style keeps, over `declared_records`, what
@@ -3159,7 +3165,7 @@ pub fn nextRecords(
             const template = l.template();
             record.subgrid = l.subgrid();
             const own: ?*const grid.Template = if (declared_records.grid) |found| found.template else null;
-            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.internTemplate(gpa, template);
+            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.templates.intern(gpa, template);
         }
         if (current.grid) |held| {
             record.role = held.role;
@@ -3193,7 +3199,7 @@ pub fn nextRecords(
             .scale = transforms.scale,
             .box = transforms.transform_box,
             .will_change = transforms.will_change,
-            .offset = try offsetOf(gpa, rules, transforms),
+            .offset = if (transforms.offset_path) |path| try offsetOf(gpa, rules, transforms, path, if (declared_records.transform) |own| own.individual.offset else null) else null,
             .distance = transforms.offset_distance,
         },
     };

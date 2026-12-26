@@ -307,6 +307,42 @@ test "a rule with :only-child gives its animation to the picture of an element t
     try shown.expect(120, 45, white, 2);
 }
 
+test "a sheet that comes as a transition starts, or while it plays, gives its pseudo-elements their styles" {
+    const still = named ++ "::view-transition-old(card) { display: none } ::view-transition-new(card) { animation: none }\n";
+    const slow = still ++ "::view-transition-group(card) { animation-duration: 1s; animation-timing-function: linear }";
+    const slide = "@keyframes slide { from { translate: 0 40px } }\n" ++ still ++ "::view-transition-group(card) { animation: slide 1s linear }";
+    var state: State = .{};
+    // It unmaps what it frees, so that a read of what went with a sheet
+    // crashes.
+    var shown: Shown = try .init(std.heap.page_allocator, &state, slide);
+    defer shown.deinit();
+
+    const point: geometry.Point = .{ .x = 10, .y = 10 };
+    for ([_]bool{ true, false }) |is_pressed| {
+        try shown.window.dispatch(.{ .pointer_button = .{ .position = point, .button = .left, .pressed = is_pressed } });
+    }
+    try shown.window.setSheet(slow, null);
+    try shown.settle();
+    try shown.window.runFrameTimers();
+    try shown.settle();
+    try shown.expect(40, 20, blue, 2);
+    try shown.advance(500);
+    try shown.expect(90, 20, blue, 2);
+    try shown.expect(140, 20, white, 2);
+
+    try shown.window.setSheet(slide, null);
+    try shown.settle();
+    try shown.advance(0);
+    try shown.expect(140, 50, blue, 2);
+    try shown.expect(140, 10, white, 2);
+
+    try shown.window.setSheet(null, null);
+    try shown.settle();
+    try shown.advance(10);
+    try testing.expect(!shown.isPlaying());
+    try shown.expect(140, 20, blue, 0);
+}
+
 test "a user who asked for less motion sees the new state at once, unless the sheet says what a transition does then" {
     var state: State = .{};
     var shown: Shown = try .init(testing.allocator, &state, named);
