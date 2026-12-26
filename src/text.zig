@@ -1501,6 +1501,7 @@ test {
     _ = @import("layout/block_column_test.zig");
     _ = @import("layout/block_item_test.zig");
     _ = @import("layout/float_shape_test.zig");
+    _ = @import("layout/flows_test.zig");
     _ = @import("layout/wrap_end_test.zig");
     _ = @import("layout/ruby_test.zig");
     _ = @import("text/white_space_test.zig");

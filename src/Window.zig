@@ -31,6 +31,7 @@ const Keyboard = @import("Keyboard.zig");
 const layout = @import("layout.zig");
 const css_clamp = @import("layout/clamp.zig");
 const float_image = @import("layout/float_image.zig");
+const flows = @import("layout/flows.zig");
 const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
@@ -58,6 +59,7 @@ const Delivery = event_pass.Delivery;
 const field = @import("field.zig");
 const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
+const style = @import("style.zig");
 const text = @import("text.zig");
 const text_element = @import("text/element.zig");
 const TextInput = @import("TextInput.zig");
@@ -1396,6 +1398,7 @@ fn Leaf(comptime System: type) type {
             const views = leaf.views;
             if (views.items(.dirty)[index].layout or (views.items(.space)[index].width != width and !leaf.core.keepsLayout(views, index, width))) return null;
             const tape = &views.items(.tape)[index];
+            if (tape.layout_scratch) |scratch| if (scratch.has_modes) return scratch.flows.?.baselines;
             if (tape.grids.items.len != 0 and !tape.layout_scratch.?.grid_edges.is_asked) {
                 @branchHint(.unlikely);
                 leaf.askGrids(index) catch return null;
@@ -1441,7 +1444,8 @@ fn Leaf(comptime System: type) type {
         /// root, whose space is the window's.
         pub fn viewport(leaf: @This()) ?geometry.Size {
             if (leaf.tape == &leaf.views.items(.tape)[root]) return null;
-            return leaf.core.scene.viewport;
+            const scratch = leaf.tape.layout_scratch orelse return leaf.core.scene.viewport;
+            return scratch.mode.sizeOf(leaf.core.scene.viewport);
         }
     };
 }
@@ -1511,11 +1515,14 @@ noinline fn viewLeastWidth(core: *Self, system: anytype, noalias views: *const R
     const filling: ?Filling = if (is_filling) .begin(tape) else null;
     defer if (filling) |kept| kept.end(tape);
     const first = &tape.nodes.items(.layout)[0];
-    const declared = first.width;
-    defer first.width = declared;
-    const is_fitted = declared == .grow and !first.scroll.isHorizontal();
+    // The lines of the flow the view stands in run along this size.
+    const is_vertical = if (tape.layout_scratch) |scratch| scratch.mode.isVertical() else false;
+    const along = if (is_vertical) &first.height else &first.width;
+    const declared = along.*;
+    defer along.* = declared;
+    const is_fitted = declared == .grow and !(if (is_vertical) first.scroll.isVertical() else first.scroll.isHorizontal());
     if (is_fitted) {
-        first.width = .auto;
+        along.* = .auto;
         marks.layout = true;
     }
     const size = try core.layoutIfNeeded(system, views, index, 0, std.math.inf(f32));
@@ -1622,9 +1629,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 /// Readies view `index`, whose tape declares a rare layout record, for its
 /// layout, marking it to lay out again when its slot's size changes where it
 /// takes that size, and returns whether `layoutStandingIn` lays it out: a slot
-/// of its tape has a `display` of `contents`, or an element has a clamp or
-/// takes its float shape from a picture. Out of line, so a view with no rare
-/// layout record pays one test.
+/// of its tape has a `display` of `contents`, or an element has a clamp, takes
+/// its float shape from a picture or has a vertical writing mode. Out of line,
+/// so a view with no rare layout record pays one test.
 noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const tape = &views.items(.tape)[index];
     const rare_layouts = tape.rare_layouts.items;
@@ -1637,14 +1644,22 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
     const scratch = tape.layout_scratch.?;
-    return stands_in or scratch.has_clamp or scratch.has_shape_image;
+    if (scratch.has_modes) {
+        // Its blocks may start at the far edge of its slot.
+        const dirty = &views.items(.dirty)[index];
+        dirty.takes_width = true;
+        dirty.takes_height = true;
+    }
+    return stands_in or scratch.has_clamp or scratch.has_shape_image or scratch.has_modes;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
-/// `contents`, with a float shape from a picture, or with a clamp, which it
-/// lays out until the clamp is settled. Out of line, through passes of their
-/// own, so that those `layoutView` runs keep the one caller LLVM inlines them
-/// into.
+/// `contents`, with a float shape from a picture, with a vertical writing mode,
+/// in whose flow it lays out, or with a clamp, which it lays out until the
+/// clamp is settled. The root view takes the size of the window, and any other
+/// the room of its slot along the lines and across them. Out of line, through
+/// passes of their own, so that those `layoutView` runs keep the one caller
+/// LLVM inlines them into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     const tape = &views.items(.tape)[index];
@@ -1660,18 +1675,31 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
     if (tape.layout_scratch.?.has_shape_image) try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
     const scale = core.scene.scale;
     const has_clamp = tape.layout_scratch.?.has_clamp;
-    const size = settled: {
+    const has_modes = tape.layout_scratch.?.has_modes;
+    const frame: style.WritingMode = if (!has_modes) .horizontal_tb else if (index == root) flows.principalMode(tape) else tape.layout_scratch.?.mode;
+    const space = if (index == root) frame.sizeOf(.{ .w = width, .h = height }) else geometry.Size{ .w = width, .h = height };
+    if (has_modes) try flows.enter(tape, core.gpa, frame, index == root);
+    const settled_size = settled: {
+        errdefer if (has_modes) flows.restore(tape);
         // The views around this one ask only for its settled size, so that a
         // clamp lays none of them out again.
         defer if (has_clamp) css_clamp.restore(tape);
         var rounds: css_clamp.Rounds = .{};
         while (true) {
-            const size = try layout.runStandingIn(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System).size);
+            const size = try layout.runStandingIn(System.Error, tape, .{ .width = space.w, .height = space.h, .scale = scale }, leaf, Leaf(System).size);
             core.stats.layouts += 1;
             core.stats.elements_laid_out += @intCast(nodes.len);
             if (!has_clamp or !try rounds.next(system, core.gpa, tape, scale, core.frame)) break :settled size;
         }
     };
+    if (has_modes) {
+        tape.layout_scratch.?.flows.?.baselines = layout.laidOutBaselines(tape, leaf);
+        try flows.leave(tape, .{
+            .w = if (std.math.isFinite(space.w)) space.w else settled_size.w,
+            .h = if (std.math.isFinite(space.h)) space.h else settled_size.h,
+        });
+    }
+    const size = if (index == root) frame.sizeOf(settled_size) else settled_size;
     views.items(.dirty)[index].layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
@@ -1683,8 +1711,8 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         const slot = slots[child];
         const rect = rects[slot];
         const padding = layouts[slot].padding;
-        const child_width = @max(rect.w - padding.left - padding.right, 0);
-        const child_height = @max(rect.h - padding.top - padding.bottom, 0);
+        const inner: geometry.Size = .{ .w = @max(rect.w - padding.left - padding.right, 0), .h = @max(rect.h - padding.top - padding.bottom, 0) };
+        const child_width, const child_height = if (has_modes and tape.modeOf(slot).isVertical()) .{ inner.h, inner.w } else .{ inner.w, inner.h };
         if (core.isLaidOut(views, child, child_width, child_height)) continue;
         if (isStandIn(tape, slot)) {
             _ = try core.layoutFilling(system, views, child, child_width, child_height);
@@ -3772,8 +3800,6 @@ test "a view whose slot fits it is sized by its content" {
 /// declared where its slot stands, which CSS sizes alike.
 const Placed = struct {
     pub const Props = struct { place: Place, root: Root, is_mounted: bool };
-
-    const style = @import("style.zig");
 
     /// Where the note stands.
     const Place = enum {
