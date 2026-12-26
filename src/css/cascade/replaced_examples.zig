@@ -25,7 +25,7 @@ const moving =
     \\@keyframes light { from { --r: 1 } to { --r: 9 } }
     \\@keyframes place { entry 0% { transform: translateX(10%) rotate(3deg); filter: blur(1px) contrast(0.5); width: calc(1px + 10%); box-shadow: 0 1px red, 0 2px red }
     \\  exit 100% { transform: translateX(90%) rotate(9deg); filter: blur(9px) contrast(1); width: calc(9px + 10%); box-shadow: 0 3px red, 0 4px red } }
-    \\.page { width: 400px; height: 300px; pointer-timeline: --page x }
+    \\.page { width: 400px; height: 300px; pointer-timeline: --page x; timeline-scope: --runs }
     \\.button { width: 20px; height: 20px; animation: light linear both, all linear(0, 0.3, 1) both; animation-timeline: --page, pointer(y); background-image: linear-gradient(red calc(var(--r) * 1%), blue 20%, red) }
     \\.card, .runs { width: calc(20px + 10%); height: 40px; display: grid; grid-template-columns: 1fr 2fr; margin: 1px;
     \\  transform: translateX(10%); clip-path: circle(10px); filter: blur(2px) contrast(0.5); backdrop-filter: blur(1px);

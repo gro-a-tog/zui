@@ -635,6 +635,17 @@ test "a scope that comes and goes moves an animation to another timeline in the 
         try expectProgress(if (is_scoped) 0.1 else 0.3, &window, .named("target"));
         try testing.expectEqual(0, window.core.stats.views_rendered);
     }
+
+    var hovered = try openScoped(".one, .three { scroll-timeline: --t } .second:hover { timeline-scope: --t }");
+    defer hovered.deinit();
+    const second = examples.rect(&hovered, .named("second"));
+    for ([_]bool{ true, false, true }) |is_scoped| {
+        try hovered.dispatch(.{ .pointer_move = .{ .x = 5, .y = if (is_scoped) second.y + 5 else second.y - 5 } });
+        try hovered.runFrameTimers();
+        try hovered.frame();
+        try expectProgress(if (is_scoped) 0.1 else 0.3, &hovered, .named("target"));
+        try testing.expectEqual(0, hovered.core.stats.views_rendered);
+    }
 }
 
 /// How far through `fade` the box is that `which` generates for the element

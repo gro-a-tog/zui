@@ -118,7 +118,7 @@ test "a light stays where it is while its animation is paused, and a card that c
     try testing.expect(!window.hasFrameTimers());
 }
 
-test "a sheet that asks for less motion takes a light off its timeline, and a pointer that moves then draws nothing" {
+test "a sheet that asks for less motion takes a light off its timeline until it no longer does, and a pointer that moves meanwhile draws nothing" {
     for ([_][]const u8{
         "@media (prefers-reduced-motion: reduce) { .card { animation: none } }",
         "@media (prefers-reduced-motion: reduce) { .card { animation-timeline: none } }",
@@ -137,6 +137,11 @@ test "a sheet that asks for less motion takes a light off its timeline, and a po
         try expectLight(100, 7, &window);
         try testing.expect(!try movePointer(&window, .{ .x = 50, .y = 60 }));
         try testing.expect(!window.hasFrameTimers());
+        // Back on the pointer, which moved on meanwhile.
+        window.setPreferences(.{});
+        try window.frame();
+        try testing.expectEqual(0, window.core.stats.views_rendered);
+        try expectLight(50, 60, &window);
     }
 }
 
