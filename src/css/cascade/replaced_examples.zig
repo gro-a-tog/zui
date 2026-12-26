@@ -22,8 +22,11 @@ const moving =
     \\  offset-rotate: 10deg; border-radius: 1px; box-shadow: 0 3px red; text-shadow: 0 3px red; width: calc(12px + 10%);
     \\  margin: calc(1px + 1%); opacity: 0.5; background-color: red; color: red; --r: 3 } }
     \\@keyframes slide { from { translate: 0 40px } }
-    \\.page { width: 400px; height: 300px }
-    \\.button { width: 20px; height: 20px }
+    \\@keyframes light { from { --r: 1 } to { --r: 9 } }
+    \\@keyframes place { entry 0% { transform: translateX(10%) rotate(3deg); filter: blur(1px) contrast(0.5); width: calc(1px + 10%); box-shadow: 0 1px red, 0 2px red }
+    \\  exit 100% { transform: translateX(90%) rotate(9deg); filter: blur(9px) contrast(1); width: calc(9px + 10%); box-shadow: 0 3px red, 0 4px red } }
+    \\.page { width: 400px; height: 300px; pointer-timeline: --page x }
+    \\.button { width: 20px; height: 20px; animation: light linear both, all linear(0, 0.3, 1) both; animation-timeline: --page, pointer(y); background-image: linear-gradient(red calc(var(--r) * 1%), blue 20%, red) }
     \\.card, .runs { width: calc(20px + 10%); height: 40px; display: grid; grid-template-columns: 1fr 2fr; margin: 1px;
     \\  transform: translateX(10%); clip-path: circle(10px); filter: blur(2px) contrast(0.5); backdrop-filter: blur(1px);
     \\  mask-image: linear-gradient(red, blue 20%, red); background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue 30%, red);
@@ -37,6 +40,8 @@ const moving =
     \\  box-shadow: 0 9px red, 0 8px red, 0 7px red; text-shadow: 0 9px red; --r: 5 }
     \\.runs { animation: all 700ms linear(0, 0.7, 1) infinite alternate }
     \\.inner { width: 5px; height: 5px; border-radius: inherit; filter: blur(calc(var(--r) * 1px)); clip-path: inset(calc(var(--r) * 1px)) }
+    \\.runs { overflow-y: auto; scroll-timeline: --runs }
+    \\.runs .inner { height: 90px; animation: place linear(0, 0.6, 1) both, all linear both; animation-timeline: view(), --runs }
     \\::view-transition-group(card) { animation: slide 1s linear(0, 0.3, 1) }
     \\
 ;
@@ -45,11 +50,13 @@ const moving =
 /// none.
 const other =
     \\@keyframes all { to { filter: blur(9px); transform: translateX(50%); clip-path: circle(5px); border-radius: 9px; offset-rotate: 7deg; text-shadow: 0 1px blue } }
-    \\.page { width: 400px; height: 300px }
-    \\.button { width: 20px; height: 20px }
+    \\@keyframes place { cover 10% { filter: blur(3px) contrast(0.9); transform: translateX(20%) } }
+    \\.page { width: 400px; height: 300px; pointer-timeline: --page y }
+    \\.button { width: 20px; height: 20px; animation: all linear both; animation-timeline: --page }
     \\.card, .runs { width: calc(30px + 10%); height: 40px; transform: translateX(30%); clip-path: circle(15px); filter: blur(1px) contrast(0.7); backdrop-filter: blur(1px);
     \\  offset-path: path("M 0 0 L 100 0 L 9 9"); offset-rotate: 5deg; border-radius: 25%; box-shadow: 0 1px blue, 0 2px red; text-shadow: 0 1px blue; transition: all 1s linear(0, 0.4, 1) }
-    \\.runs { animation: all 700ms linear infinite }
+    \\.runs { animation: all 700ms linear infinite; overflow-y: auto }
+    \\.runs .inner { height: 80px; animation: place linear both; animation-timeline: view() }
     \\::view-transition-group(card) { animation-duration: 2s }
     \\
 ;
@@ -147,6 +154,7 @@ fn readWindow(window: *const TestWindow) void {
         inline .transform, .property => |moved| readAll(moved),
     };
     for (core.scene.animations.stored.values()) |stored| readAll(stored.own);
+    readAll(core.scene.animations.timelines.named.values());
 }
 
 /// A window over `Page`, whose clock each step moves on.
