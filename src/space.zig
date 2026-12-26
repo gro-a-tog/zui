@@ -166,6 +166,14 @@ pub const Mat4 = extern struct {
         return s0 * c5 - s1 * c4 + s2 * c3 + s3 * c2 - s4 * c1 + s5 * c0;
     }
 
+    /// Whether the matrix leaves every point of the plane z = 0 where it is,
+    /// seen from the same side, as a perspective around no move does.
+    pub fn keepsPlane(self: Mat4) bool {
+        const V12 = @Vector(12, f32);
+        const kept: V12 = .{ self.r0.x, self.r0.y, self.r0.w, self.r1.x, self.r1.y, self.r1.w, self.r2.x, self.r2.y, self.r2.w, self.r3.x, self.r3.y, self.r3.w };
+        return @reduce(.And, kept == V12{ 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1 }) and self.r2.z > 0;
+    }
+
     /// Whether the matrix lays space onto a plane, a line or a point, so that
     /// it has no inverse.
     pub fn isSingular(self: Mat4) bool {
@@ -419,6 +427,16 @@ test "a matrix that lays space onto a plane is singular, and an edge-on turn is 
     try std.testing.expect(Mat4.scaling(.{ .x = 1, .y = 1, .z = 0 }).isSingular());
     const sheared: Mat4 = .{ .r0 = .{ .x = 1, .y = 2, .z = 0, .w = 5 }, .r1 = .{ .x = 2, .y = 4, .z = 0, .w = 0 }, .r2 = Mat4.identity.r2, .r3 = Mat4.identity.r3 };
     try std.testing.expect(sheared.isSingular());
+}
+
+test "a perspective keeps the plane as it is, and what moves it, lays it flat or turns it over does not" {
+    try std.testing.expect(Mat4.identity.keepsPlane());
+    try std.testing.expect(Mat4.perspective(180).keepsPlane());
+    try std.testing.expect(Mat4.scaling(.{ .x = 1, .y = 1, .z = 2 }).keepsPlane());
+    try std.testing.expect(!Mat4.translation(.{ .x = 0, .y = 0, .z = 1 }).keepsPlane());
+    try std.testing.expect(!Mat4.scaling(.{ .x = 1, .y = 1, .z = 0 }).keepsPlane());
+    // Moves nothing and shows the back.
+    try std.testing.expect(!Mat4.scaling(.{ .x = 1, .y = 1, .z = -1 }).keepsPlane());
 }
 
 test "a quarter turn about y takes x to minus z" {

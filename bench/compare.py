@@ -92,6 +92,7 @@ FRAMES = {
     "variables": (50, 10),
     "sizes": (50, 10),
     "hovers": (50, 10),
+    "planes": (50, 10),
     "light": (100, 30),
 }
 
@@ -255,7 +256,7 @@ def arguments(scene, frames, warmup):
         return [words[1], words[2], str(frames), str(warmup), words[3]]
     if kind == "table" and len(words) == 1:
         return ["table", str(frames), str(warmup)]
-    if kind in ("paragraph", "sheet", "damage", "variables", "sizes", "hovers") and len(words) == 2:
+    if kind in ("paragraph", "sheet", "damage", "variables", "sizes", "hovers", "planes") and len(words) == 2:
         return [kind, words[1], str(frames), str(warmup)]
     if kind == "gradients" and len(words) <= 2:
         return ["gradients", str(frames), str(warmup)]

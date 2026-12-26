@@ -951,7 +951,7 @@ const corner_sheet =
     \\.video .video-controls { position: absolute; right: 8px; bottom: 8px; left: 8px; width: auto; height: 38px; opacity: 0; transition: opacity 250ms ease-out; }
     \\.video:hover .video-controls, .video .video-controls:state(paused) { opacity: 1; }
     \\.corner { right: 8px; bottom: 8px; }
-    \\.tool { width: 38px; height: 38px; transform: perspective(180px) translateZ(0); }
+    \\.tool { width: 38px; height: 38px; transform: translateZ(1px); }
     \\
 ;
 

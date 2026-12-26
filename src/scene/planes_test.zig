@@ -211,11 +211,13 @@ const Stacked = struct {
 test "a 3D element with no transform goes over the planes painted before it at the same depth" {
     const plain: style.Box = .{ .background = red };
     const flat: style.Box = .{ .background = red, .transform = .translation(.{ .x = 0, .y = 0, .z = 0 }) };
+    const turned: style.Box = .{ .background = red, .transform = .rotationZ(std.math.pi) };
     const spatial: style.Box = .{ .background = red, .transform_style = .preserve_3d };
     const cases = [_][]const style.Box{
         &.{ flat, spatial.with(.{ .background = blue }) },
         &.{ spatial, flat, spatial.with(.{ .background = blue }) },
         &.{ spatial, flat, spatial, flat.with(.{ .background = blue }) },
+        &.{ turned, flat.with(.{ .background = blue }) },
         // Without a plane before it, it stays in the plane around it, where
         // an element of no 3D space goes over it.
         &.{ spatial, plain.with(.{ .background = blue }) },

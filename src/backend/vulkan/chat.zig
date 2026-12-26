@@ -20,7 +20,7 @@ pub const sheet =
     \\.room { width: 272px; height: 40px; border-radius: 8px; background-color: #ffffff1a; transition: background-color 150ms linear }
     \\.talk { width: 956px; height: 696px; gap: 12px }
     \\.header { width: 956px; height: 48px; flex-direction: row }
-    \\.tool { width: 32px; height: 32px; border-radius: 6px; background-color: #0f172a20; transform: perspective(180px) translateZ(0); transition: background-color 300s linear }
+    \\.tool { width: 32px; height: 32px; border-radius: 6px; background-color: #0f172a20; transform: perspective(180px) translateZ(1px); transition: background-color 300s linear }
     \\.tool:hover { background-color: #0f172aff }
     \\.list { width: 956px; height: 636px }
     \\.message { width: 940px; height: 64px; padding: 6px; border-radius: 8px; background-color: #ffffff1a; filter: brightness(1.05) }

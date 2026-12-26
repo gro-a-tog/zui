@@ -5510,7 +5510,7 @@ fn declareUnderlinedSplitBox(ui: *Ui, _: TestProps) void {
 }
 
 /// `Paragraph`, with a box after the paragraph whose transform moves it
-/// nowhere and gives the view a plane, so that its tape paints in
+/// toward the viewer and gives the view a plane, so that its tape paints in
 /// declaration order through `paintPlanes` of src/scene.zig.
 fn PlanedParagraph(comptime declare: fn (ui: *Ui, props: TestProps) void) type {
     return struct {
@@ -5525,7 +5525,7 @@ fn PlanedParagraph(comptime declare: fn (ui: *Ui, props: TestProps) void) type {
                 ui.styleText(.{ .size = 16 });
                 declare(ui, props);
             }
-            ui.close(ui.open(.{ .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .transform = .translation(.{ .x = 0, .y = 0, .z = 0 }) }));
+            ui.close(ui.open(.{ .width = .{ .fixed = 4 }, .height = .{ .fixed = 4 }, .transform = .translation(.{ .x = 0, .y = 0, .z = 1 }) }));
         }
     };
 }

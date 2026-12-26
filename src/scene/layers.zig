@@ -288,6 +288,18 @@ noinline fn spreadTiles(pictures: Pictures, layer: Background, found: Found, are
             position.y = painted.y;
             tile.h = painted.h;
         }
+    } else if (layer.image == .linear and layer.image.linear.to_corner == null) {
+        // So does a gradient straight down or up repeated across, and one
+        // straight across repeated down.
+        const angle = @mod(layer.image.linear.angle, 180);
+        if (angle == 0 and layer.repeat_x == .repeat) {
+            position.x = painted.x;
+            tile.w = painted.w;
+        }
+        if (angle == 90 and layer.repeat_y == .repeat) {
+            position.y = painted.y;
+            tile.h = painted.h;
+        }
     }
     const pixel = 1 / pictures.target.scale;
     if (layer.repeat_x == .repeat) tile.w = coarsened(tile.w, pixel);
@@ -1254,7 +1266,7 @@ test "a layer tiles its whole box however small its tiles are" {
     var records: std.ArrayList(Record) = .empty;
     defer records.deinit(gpa);
     const stops = [_]style.Stop{ .{ .color = .rgb(0x008000) }, .{ .color = .rgb(0x008000) } };
-    const image: style.paint.Image = .{ .linear = .{ .stops = &stops } };
+    const image: style.paint.Image = .{ .linear = .{ .angle = 45, .stops = &stops } };
     const boxes: Boxes = .of(.{ .x = 0, .y = 0, .w = 400, .h = 300 }, .{}, .{}, .{});
     const pictures: Pictures = .{ .target = &target, .atlas = undefined };
     // Tiles of 4 by 4, more than 64 across and down, and tiles of a fifth
@@ -1266,6 +1278,28 @@ test "a layer tiles its whole box however small its tiles are" {
         try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 400, .h = 300 }, drawn);
         try testing.expectEqual(count, records.items.len);
     }
+}
+
+test "a gradient straight down or across draws one tile where its tiles repeat the same" {
+    const gpa = testing.allocator;
+    var target: scene.Scene = .{};
+    var records: std.ArrayList(Record) = .empty;
+    defer records.deinit(gpa);
+    const stops = [_]style.Stop{ .{ .color = .rgb(0x008000) }, .{ .color = .rgb(0x000080) } };
+    // The layer is sized to the padding box and repeats into the border.
+    const border: geometry.Edges = .all(1);
+    const boxes: Boxes = .of(.{ .x = 0, .y = 0, .w = 60, .h = 40 }, .{}, border, border);
+    const pictures: Pictures = .{ .target = &target, .atlas = undefined };
+    for ([_]f32{ 180, 0, 90, -90, 45 }, [_]usize{ 3, 3, 3, 3, 9 }) |angle, count| {
+        records.clearRetainingCapacity();
+        const drawn = (try appendLayer(gpa, &records, pictures, boxes, .{ .image = .{ .linear = .{ .angle = angle, .stops = &stops } } })).?;
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 60, .h = 40 }, drawn);
+        try testing.expectEqual(count, records.items.len);
+    }
+    // One that does not repeat stays in its box.
+    records.clearRetainingCapacity();
+    const drawn = (try appendLayer(gpa, &records, pictures, boxes, .{ .image = .{ .linear = .{ .stops = &stops } }, .repeat_x = .no_repeat })).?;
+    try testing.expectEqual(Rect{ .x = 1, .y = 0, .w = 58, .h = 40 }, drawn);
 }
 
 test "a layer that rounds its tiles draws a whole number of them (css-backgrounds-3 2.9)" {
@@ -1299,7 +1333,7 @@ test "a tile that round corners cut into pieces leaves the tiles after it their 
     for (0..64) |room| {
         var records: std.ArrayList(Record) = try .initCapacity(gpa, room);
         defer records.deinit(gpa);
-        _ = try appendLayer(gpa, &records, .{ .target = &target, .atlas = undefined }, boxes, .{ .image = .{ .linear = .{ .stops = &stops } } });
+        _ = try appendLayer(gpa, &records, .{ .target = &target, .atlas = undefined }, boxes, .{ .image = .{ .linear = .{ .angle = 45, .stops = &stops } } });
         try testing.expectEqual((stops.len - 1) * 16, records.items.len);
     }
 }

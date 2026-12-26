@@ -1167,7 +1167,6 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
     const clip: Box = .init(placement.clip, .{}, scene.scale);
     const opacity = splat4(placement.opacity * item.opacity);
     for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |record| {
-        if (record.contextIndex() != null) continue;
         const drawn = drawnRect(record);
         const reach = reachOf(map, drawn) orelse continue;
         const box: Box = .{ .min = .{ record.rect.x, record.rect.y }, .max = .{ record.rect.x + record.rect.w, record.rect.y + record.rect.h } };

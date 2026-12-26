@@ -21,6 +21,7 @@ pub const Outline = @import("scene/Outline.zig");
 const plane_clip = @import("scene/plane_clip.zig");
 const border_image = @import("scene/border_image.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
+const plane_views = @import("scene/plane_views.zig");
 pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
@@ -1353,8 +1354,7 @@ pub const Drawn = struct {
     /// How many paints of the segment ended since `compose` last placed it.
     /// Each moved its generation on by one, as each rewrite of a look does.
     paints: u32 = 0,
-    /// Whether the segment was painted since `compose` last placed it.
-    is_painted: bool = false,
+    state: State = .composed,
     /// The records and clips the segment was drawn with, which a paint
     /// leaves here for `compose` to compare with what it wrote. Swapped with
     /// the segment's own lists and never copied, so each keeps its capacity.
@@ -1364,6 +1364,17 @@ pub const Drawn = struct {
     /// placed it, by the run's index, so that it finds a run that a scroll
     /// moved since. A paint gives it the room.
     origins: std.ArrayList(Point) = .empty,
+
+    pub const State = enum(u8) {
+        /// `compose` placed it.
+        composed,
+        /// It was painted since `compose` or a plane last showed it.
+        painted,
+        /// Planes draw it, where `compose` places nothing: a view in a plane
+        /// of another, whose `covered` is then all that the plane's context
+        /// covers, or what the planes of a view hold.
+        held,
+    };
 };
 
 /// A rectangle of whole device pixels, from the window's top-left corner.
@@ -1906,6 +1917,8 @@ pub const Scene = struct {
     /// What stands in the items for each 3D context that holds an effect
     /// group.
     plane_groups: PlaneGroups = .empty,
+    /// Counts the passes of `plane_views.measure`.
+    plane_pass: u32 = 0,
     /// Moves on with each frame that may have changed more than what records
     /// hold, their marks of groups left out. A renderer keeps what it worked
     /// out of the rest while this stands, and never at 0, where a scene made
@@ -1931,6 +1944,19 @@ pub const Scene = struct {
     /// window coordinates and logical pixels.
     pub fn damageRect(scene: *Scene, rect: Rect) void {
         scene.damage.add(.of(rect, scene.scale, scene.pixelSize()));
+    }
+
+    /// Whether a plane drew segment `index` last, and it was not painted
+    /// since. Never in a scene that keeps no damage.
+    pub fn isMounted(scene: *const Scene, index: u32) bool {
+        return index < scene.drawn.items.len and scene.drawn.items[index].state == .held;
+    }
+
+    /// Adds to the damage what segment `index` covers when a plane draws it,
+    /// where a rewrite of its records shows. `compose` finds the rewrite too,
+    /// but a frame that only rewrites records has none.
+    pub noinline fn damageMounted(scene: *Scene, index: u32) void {
+        if (scene.isMounted(index)) scene.damageRect(scene.drawn.items[index].covered);
     }
 
     /// Says that every pixel of the window changed.
@@ -5416,7 +5442,35 @@ pub fn fadeGroup(scene: *Scene, index: u32, decor: *const Tape.Decor, opacity: f
     if (group.alpha == alpha) return true;
     group.alpha = alpha;
     // `compose` damages all of a segment that it has not drawn yet.
-    if (scene.has_damage and index < scene.drawn.items.len and !scene.drawn.items[index].is_painted) scene.damageRect(shownRecord(scene, index, decor.opened));
+    if (scene.has_damage and index < scene.drawn.items.len and scene.drawn.items[index].state != .painted) scene.damageRect(shownRecord(scene, index, decor.opened));
+    return true;
+}
+
+/// Grows the effect groups around element `node` of `tape`, which segment
+/// `index` draws, to hold its shadow `shadow`, which moved since they were
+/// painted. Returns false where only a paint finds what one draws, or what a
+/// plane that draws the segment does.
+pub noinline fn holdShadow(scene: *Scene, index: u32, tape: *const Tape, node: u32, shadow: style.Shadow) bool {
+    if (shadow.inset) return true;
+    const nodes = tape.nodes.slice();
+    var buffer: [1]Record = undefined;
+    var drawn: std.ArrayList(Record) = .initBuffer(&buffer);
+    const cast = appendOuterShadow(&drawn, nodes.items(.rect)[node], nodes.items(.paint)[node], shadow, null);
+    if (scene.isMounted(index) and !std.meta.eql(hull(scene.segments.items[index].bounds, cast), scene.segments.items[index].bounds)) return false;
+    if (index >= scene.effects.items.len) return true;
+    const records = scene.segments.items[index].records.items;
+    for (scene.effects.items[index].groups.items) |*group| {
+        const from = group.node orelse continue;
+        if (node < from or node >= nodes.items(.end)[from]) continue;
+        const bounds = group.bounds orelse continue;
+        const reach = if (group.clip_path) |*figure| intersect(cast, figure.bounds()) else cast;
+        if (reach.w <= 0 or reach.h <= 0 or std.meta.eql(hull(bounds, reach), bounds)) continue;
+        const opened = tape.decors.items[tape.decorOf(from).?].opened;
+        if (group.has_mask or scene.extras.plane_groups or opened >= records.len or style.Filter.reachOf(group.filter, scene.filters) != 0) return false;
+        group.bounds = hull(bounds, reach);
+        group.source = hull(group.source, reach);
+        records[opened].rect = hull(records[opened].rect, reach);
+    }
     return true;
 }
 
@@ -6981,16 +7035,19 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
         // for the bars' placements.
         try scene.placement_curves.ensureTotalCapacity(gpa, scene.placements.capacity);
     }
-    if (has_damage and scene.drawn.items.len < scene.segments.items.len) {
-        try scene.drawn.appendNTimes(gpa, .{}, scene.segments.items.len - scene.drawn.items.len);
-    }
+    if (has_damage) while (scene.drawn.items.len < scene.segments.items.len) {
+        try scene.drawn.append(gpa, .{ .state = if (scene.segments.items[scene.drawn.items.len].planes_of != Plane.none) .held else .composed });
+    };
+    if (scene.extras.plane_groups) try plane_views.measure(scene, gpa);
     const is_damaged = if (has_damage) scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())) else {};
     switch (scene.extras.bars) {
         inline else => |bars| switch (scene.extras.curves) {
             inline else => |curves| composeSegment(has_damage, .{ .bars = bars, .curves = curves }, scene, root, .{}, whole, 1, is_damaged, if (curves) Curve.none else {}),
         },
     }
-    if (scene.extras.plane_groups and (scene.effects.items.len != 0 or scene.contours.items.len != 0)) try PlaneGroups.spread(scene, gpa, 0, .compose);
+    if (!scene.extras.plane_groups) return;
+    if (has_damage) plane_views.place(scene);
+    if (scene.effects.items.len != 0 or scene.contours.items.len != 0) try PlaneGroups.spread(scene, gpa, 0, .compose);
 }
 
 /// Draws the runs of `scene.top_layer` after what `compose` drew, in order:
@@ -7271,7 +7328,7 @@ fn composeFilterRun(comptime has_damage: bool, comptime extras: Extras, scene: *
     if (!has_damage) return;
     // A change that damaged no pixel may still show through the filter, and
     // the record before the run, which opens the group, holds what it shows.
-    if (scene.damage.passed_over) scene.damageRect(placeRecord(scene, index, opened.first - 1, segment.records.items[opened.first - 1].rect));
+    if (scene.damage.passed_over) scene.damageRect(placeComposed(scene, index, opened.first - 1, segment.records.items[opened.first - 1].rect));
     if (passed_over) scene.damage.passed_over = true;
 }
 
@@ -7304,7 +7361,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     const is_moved = !std.meta.eql(offset, drawn.placement.offset) or !std.meta.eql(covered, drawn.covered) or opacity != drawn.placement.opacity;
     // A painted segment's records are compared with those it was drawn
     // with, which finds a rewrite of a look as well.
-    const is_whole = !is_damaged and (is_moved or if (drawn.is_painted)
+    const is_whole = !is_damaged and (is_moved or if (drawn.state == .painted)
         !damageRecords(scene, index, covered)
     else
         segment.generation != drawn.generation);
@@ -7316,7 +7373,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     drawn.covered = covered;
     drawn.generation = segment.generation;
     drawn.paints = 0;
-    drawn.is_painted = false;
+    drawn.state = .composed;
     // A scroll moves a run without a paint, and with one, when the
     // segment's records were set aside after the scroll had moved them.
     damageScrolls(scene, index, is_damaged or is_whole);
@@ -7386,7 +7443,7 @@ fn damageScrolls(scene: *Scene, index: u32, is_damaged: bool) void {
 
 /// Keeps where each run of a segment is moved to now, as far as the room
 /// that its last paint gave reaches.
-fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
+pub fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
     const len = @min(segment.clips.items.len, drawn.origins.capacity);
     drawn.origins.items.len = len;
     for (drawn.origins.items, segment.clips.items[0..len]) |*origin, run| origin.* = run.origin;
@@ -7418,8 +7475,8 @@ fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
         next = record + 1;
     }
     for (changed[0..count]) |record| {
-        scene.damageRect(intersect(covered, placeRecord(scene, index, record, drawnRect(records[record]))));
-        scene.damageRect(intersect(covered, placeRecord(scene, index, record, drawnRect(before[record]))));
+        scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(records[record]))));
+        scene.damageRect(intersect(covered, placeComposed(scene, index, record, drawnRect(before[record]))));
     }
     return true;
 }
@@ -7445,6 +7502,11 @@ fn findChanged(a: []const Record, b: []const Record, start: usize) ?usize {
 /// segment's offset and by the runs around it, and cut by their clips.
 pub fn shownRecord(scene: *const Scene, index: u32, record: u32) Rect {
     return placeRecord(scene, index, record, drawnRect(scene.segments.items[index].records.items[record]));
+}
+
+/// `shownRecord` for a segment that no plane draws.
+pub fn shownComposed(scene: *const Scene, index: u32, record: u32) Rect {
+    return placeComposed(scene, index, record, drawnRect(scene.segments.items[index].records.items[record]));
 }
 
 /// The rectangle around where the records of segment `index` from `first` up
@@ -7478,7 +7540,13 @@ pub fn drawnRect(record: Record) Rect {
 /// Where `rect` shows when it is the rectangle of record `record` of
 /// segment `index`, placed as `compose` last placed the segment, or in a
 /// top run, as `composeTop` last placed it.
-fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
+pub inline fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
+    if (scene.drawn.items[index].state == .held) return placeHeld(scene, index, record);
+    return placeComposed(scene, index, record, rect);
+}
+
+/// `placeRecord` for a segment that no plane draws.
+fn placeComposed(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
     const drawn = scene.drawn.items[index];
     var offset = drawn.placement.offset;
     var clip = drawn.placement.clip;
@@ -7494,6 +7562,19 @@ fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
         at += 1;
     }
     return intersect(clip, .{ .x = offset.x + rect.x, .y = offset.y + rect.y, .w = rect.w, .h = rect.h });
+}
+
+/// `placeRecord` for a record that a plane draws: where the 3D context
+/// around it shows.
+noinline fn placeHeld(scene: *const Scene, index: u32, record: u32) Rect {
+    const view = scene.segments.items[index].planes_of;
+    if (view == Plane.none) return scene.drawn.items[index].covered;
+    const spatial = &scene.spatial.items[view];
+    for (spatial.contexts.items) |context| {
+        const run = spatial.runs.items[spatial.planes.items[context.root].run];
+        if (record >= run.first and record < run.end) return placeRecord(scene, view, context.record, context.box);
+    }
+    return .{};
 }
 
 /// What the runs of a segment hold: a record, or another run.
@@ -7679,6 +7760,9 @@ pub const Plane = struct {
     /// coordinates, which the sort takes for its outline. Empty when the
     /// plane draws nothing of its own.
     outline: Rect,
+    /// A rectangle that holds what the views in the plane draw where they
+    /// reach past `outline`, and otherwise empty.
+    mounted: Rect = .{},
     /// The context that sorts it, as an index into `Spatial.contexts`, or
     /// `none` for a plane drawn in paint order inside the plane around it.
     context: u32,
@@ -7772,6 +7856,9 @@ pub const Context = struct {
     box: Rect = .{},
     /// Moves on with each sort.
     stamp: u32 = 0,
+    /// Written by `plane_views.measure`: whether a view in its planes changed
+    /// since the last `compose`.
+    is_changed: bool = false,
 };
 
 /// One piece of a plane, after the sort: the half-planes that cut it from
@@ -7829,6 +7916,14 @@ pub const Spatial = struct {
     /// The bounds of the view's segment less its contexts.
     flat_bounds: Rect = .{},
     order: space.Order = .empty,
+    /// Whether a sort has changed the contexts since the last pass of
+    /// `plane_views.measure`, and what that pass, the last to reach the view,
+    /// found of its planes: whether what they draw changed, and whether a view
+    /// in one reaches past its outline.
+    is_sorted: bool = false,
+    pass: u32 = 0,
+    is_changed: bool = false,
+    reaches_out: bool = false,
     /// The allocator that grows these lists, which paint hands over, so
     /// that `movePlane` sorts again with it.
     gpa: ?Allocator = null,
@@ -7991,7 +8086,7 @@ noinline fn paintSpatial(
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
-    placePlanes(tape);
+    placePlanes(&scene.animations, tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
     if (scene.spatial.items[index].segment == Plane.none) {
         try scene.segments.ensureUnusedCapacity(gpa, 1);
@@ -7999,7 +8094,7 @@ noinline fn paintSpatial(
         scene.spatial.items[index].segment = @intCast(scene.segments.items.len);
         scene.segments.appendAssumeCapacity(.{ .planes_of = index });
         // `drawn` keeps one for each segment, as the window keeps it.
-        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
+        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{ .state = .held });
     }
     const spatial = &scene.spatial.items[index];
     spatial.gpa = gpa;
@@ -8056,7 +8151,7 @@ noinline fn paintSpatial(
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
 /// Inline, since each copy of `paintSpatial` calls it and a frame with a
 /// plane pays for the call.
-inline fn placePlanes(tape: *Tape) void {
+inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
     const transforms = tape.declaredTransforms();
     const parents = tape.nodes.items(.parent);
     const ends = tape.nodes.items(.end);
@@ -8072,12 +8167,14 @@ inline fn placePlanes(tape: *Tape) void {
             declared.outer = innermost;
             declared.plane = none;
             declared.role = .none;
+            declared.rests = false;
             continue;
         }
         if (isUntransformable(tape, declared.node)) {
             declared.outer = innermost;
             declared.plane = none;
             declared.role = .none;
+            declared.rests = false;
             continue;
         }
         const parent = parents[declared.node];
@@ -8085,10 +8182,15 @@ inline fn placePlanes(tape: *Tape) void {
             transforms[found].style == .preserve_3d and !isGrouping(tape, parent) and !isUntransformable(tape, parent)
         else
             false;
-        // An element whose transition or animation moves its transform has
-        // a plane at rest too, so that its motion moves a plane and paints
+        // An element that moves its transform has a plane from the paint that
+        // starts the motion on, so that each step paints nothing. One that
+        // declares a transform beside other planes is ordered among them
+        // (css-transforms-2 §3d-rendering-contexts), even where it moves
         // nothing.
-        const is_transformed = declared.matrix != null or declared.individual.isSet() or declared.movesTransform();
+        const has_transform = declared.matrix != null or declared.individual.isSet();
+        const moves = has_transform or declared.movesTransform();
+        declared.rests = moves and !(is_participant and has_transform) and animation.restsFlat(motions, tape, declared);
+        const is_transformed = moves and !declared.rests;
         declared.outer = innermost;
         declared.plane = none;
         declared.role = if (is_participant)
@@ -8626,7 +8728,7 @@ fn outlineOf(tape: *const Tape, held: *const Segment, spatial: *const Spatial, i
 /// screen moves every plane alike, so it is sorted again only when a paint
 /// or `movePlane` changes a plane. Fills in each context's record, and the
 /// view's bounds with what the contexts draw.
-fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
+pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
     const spatial = &scene.spatial.items[index];
     const gpa = spatial.gpa.?;
     const planes = spatial.planes.items;
@@ -8650,11 +8752,13 @@ fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
         const order = &spatial.order;
         order.clearRetainingCapacity();
         for (planes, 0..) |plane, p| {
-            if (plane.context != which or !(plane.outline.w > 0 and plane.outline.h > 0)) continue;
+            if (plane.context != which) continue;
+            const outline = if (plane.outline.w > 0 and plane.outline.h > 0) plane.outline else plane.mounted;
+            if (!(outline.w > 0 and outline.h > 0)) continue;
             // A plane that hides its back is not drawn while it shows it,
             // and splits nothing.
             if (plane.isHidden()) continue;
-            _ = try order.addPlane(gpa, plane.placed, plane.outline, @intCast(p));
+            _ = try order.addPlane(gpa, plane.placed, outline, @intCast(p));
         }
         try order.sort(gpa);
         context.first_piece = @intCast(spatial.pieces.items.len);
@@ -8682,6 +8786,7 @@ fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
             .{ .x = low[0] / s - 1, .y = low[1] / s - 1, .w = (high[0] - low[0]) / s + 2, .h = (high[1] - low[1]) / s + 2 }
         else
             .{};
+        if (spatial.reaches_out) context.box = withMounted(planes, @intCast(which), context.box, s);
         view.records.items[context.record] = .context(@intCast(which), context.box, context.stamp);
         if (context.box.w > 0) bounds = if (bounds.w > 0 or bounds.h > 0) hull(bounds, context.box) else context.box;
     }
@@ -8689,6 +8794,23 @@ fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
         if (growGroups(scene, index)) |grown| bounds = hull(bounds, grown);
     }
     view.bounds = bounds;
+    spatial.is_sorted = true;
+}
+
+/// `box`, which holds what context `which` of `planes` draws within the
+/// outlines, grown to hold what the views in its planes draw past them.
+noinline fn withMounted(planes: []const Plane, which: u32, box: Rect, scale: f32) Rect {
+    var result = box;
+    for (planes) |*plane| {
+        if (!(plane.mounted.w > 0 and plane.mounted.h > 0) or plane.is_collapsed) continue;
+        var sorted = plane;
+        while (sorted.context == Plane.none) sorted = &planes[sorted.outer];
+        if (sorted.context != which or sorted.isHidden()) continue;
+        const reach = PlaneGroups.Map.init(plane.placed, scale).bounds(plane.mounted);
+        const drawn: Rect = .{ .x = reach.x - 1, .y = reach.y - 1, .w = reach.w + 2, .h = reach.h + 2 };
+        result = if (result.w > 0 and result.h > 0) hull(result, drawn) else drawn;
+    }
+    return result;
 }
 
 /// Gives the open record of each effect group of the view whose segment is
@@ -8815,7 +8937,7 @@ fn dropSpatial(scene: *Scene, index: u32) void {
 
 /// Adds to the damage where each context of the view whose segment is
 /// `index` shows, as `compose` last placed the view.
-fn damageContexts(scene: *Scene, index: u32) void {
+pub fn damageContexts(scene: *Scene, index: u32) void {
     if (index >= scene.drawn.items.len) return;
     for (scene.spatial.items[index].contexts.items) |context| {
         const records = scene.segments.items[index].records.items;
@@ -9122,33 +9244,18 @@ fn Emitter(comptime Visitor: type) type {
                                 // plane that hides its back is not drawn
                                 // while it shows it.
                                 if (held_plane.backface != .hidden or !map.showsBack()) {
-                                    var onto: Frame = .{
+                                    var flattened: Frame = .{
                                         .matrix = projection.matrix.times(map.flattened()),
                                         .first_half = 0,
                                         .end_half = 0,
                                         .opacity = frame.opacity,
                                         .projection = .{ .matrix = projection.matrix, .first_half = projection.first_half, .end_half = projection.end_half, .map = map },
                                     };
-                                    onto.first_half, onto.end_half = try self.through(projection.first_half, projection.end_half, .of(map));
-                                    try self.plane(&onto, next, .paint_order);
+                                    flattened.first_half, flattened.end_half = try self.through(projection.first_half, projection.end_half, .of(map));
+                                    try self.plane(&flattened, next, .paint_order);
                                 }
                             },
-                            .root, .flattened => {
-                                const own = held_plane.matrix();
-                                // A plane in no context of its parent's is
-                                // judged by its own matrix.
-                                if (held_plane.backface != .hidden or !own.showsBack()) {
-                                    var onto: Frame = .{
-                                        .matrix = frame.matrix.times(own.flattened()),
-                                        .first_half = 0,
-                                        .end_half = 0,
-                                        .opacity = frame.opacity,
-                                        .projection = .{ .matrix = frame.matrix, .first_half = frame.first_half, .end_half = frame.end_half, .map = own },
-                                    };
-                                    onto.first_half, onto.end_half = try self.through(frame.first_half, frame.end_half, .of(own));
-                                    try self.plane(&onto, next, .paint_order);
-                                }
-                            },
+                            .root, .flattened => try self.onto(frame, held_plane),
                             .none => {},
                         };
                     },
@@ -9164,19 +9271,19 @@ fn Emitter(comptime Visitor: type) type {
         /// of `segment` before it, which start at `first`.
         fn child(self: *Self, frame: *Frame, first: *u32, inner: Segment.Child, segment: u32) Allocator.Error!void {
             if (inner.before > first.*) {
-                try self.item(frame, segment, first.*, inner.before - first.*);
+                try self.viewed(frame, segment, first.*, inner.before);
                 first.* = inner.before;
             }
             var shifted = try self.moved(frame, inner.origin, null);
             shifted.opacity = frame.opacity * inner.opacity;
-            const viewed = &self.scene.segments.items[inner.segment];
+            const mounted = &self.scene.segments.items[inner.segment];
             try self.flat(&shifted, inner.segment, .{
                 .first = 0,
-                .end = @intCast(viewed.records.items.len),
+                .end = @intCast(mounted.records.items.len),
                 .first_child = 0,
-                .end_child = @intCast(viewed.children.items.len),
+                .end_child = @intCast(mounted.children.items.len),
                 .first_clip = 0,
-                .end_clip = @intCast(viewed.clips.items.len),
+                .end_clip = @intCast(mounted.clips.items.len),
             });
         }
 
@@ -9192,7 +9299,7 @@ fn Emitter(comptime Visitor: type) type {
                 while (child_at < children_end) : (child_at += 1) try self.child(frame, &first, segment.children.items[child_at], at);
                 if (next == span.end_clip) break;
                 const run = segment.clips.items[next];
-                if (run.first > first) try self.item(frame, at, first, run.first - first);
+                if (run.first > first) try self.viewed(frame, at, first, run.first);
                 var shifted = try self.moved(frame, run.origin, run.rect);
                 const is_cut = hasCurve(segment, next) and segment.records.items[run.first].isContour();
                 if (is_cut) self.openCut(frame, at, run.first);
@@ -9209,7 +9316,41 @@ fn Emitter(comptime Visitor: type) type {
                 child_at = run.end_child;
                 next = run.end_clip;
             }
-            if (span.end > first) try self.item(frame, at, first, span.end - first);
+            if (span.end > first) try self.viewed(frame, at, first, span.end);
+        }
+
+        /// The records of segment `at`, a view mounted inside a plane, from
+        /// `first` up to `end`, with each of the view's 3D contexts drawn flat
+        /// where its record stands.
+        fn viewed(self: *Self, frame: *Frame, at: u32, first: u32, end: u32) Allocator.Error!void {
+            var from = first;
+            const spatials = self.scene.spatial.items;
+            if (at < spatials.len) for (spatials[at].contexts.items) |context| {
+                if (context.record < from or context.record >= end) continue;
+                if (context.record > from) try self.item(frame, at, from, context.record - from);
+                from = context.record + 1;
+                var inner: Self = .{ .scene = self.scene, .gpa = self.gpa, .half_planes = self.half_planes, .index = at, .visitor = self.visitor };
+                try inner.onto(frame, spatials[at].planes.items[context.root]);
+            };
+            if (end > from) try self.item(frame, at, from, end - from);
+        }
+
+        /// Plane `held` of the view and what is inside it, drawn flat into the
+        /// plane of `frame` in paint order.
+        fn onto(self: *Self, frame: *Frame, held: Plane) Allocator.Error!void {
+            const own = held.matrix();
+            // A plane in no context of its parent's is judged by its own
+            // matrix.
+            if (held.is_collapsed or (held.backface == .hidden and own.showsBack())) return;
+            var flattened: Frame = .{
+                .matrix = frame.matrix.times(own.flattened()),
+                .first_half = 0,
+                .end_half = 0,
+                .opacity = frame.opacity,
+                .projection = .{ .matrix = frame.matrix, .first_half = frame.first_half, .end_half = frame.end_half, .map = own },
+            };
+            flattened.first_half, flattened.end_half = try self.through(frame.first_half, frame.end_half, .of(own));
+            try self.plane(&flattened, held.run, .paint_order);
         }
 
         /// Tells the visitor, where it asks, that the edge of curve record
@@ -9413,6 +9554,7 @@ test {
     _ = @import("scene/plane_groups_test.zig");
     _ = @import("scene/stops_test.zig");
     _ = @import("scene/planes_test.zig");
+    _ = @import("scene/mounted_planes_test.zig");
     _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/ink_test.zig");
     _ = @import("scene/text_decoration_test.zig");

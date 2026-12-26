@@ -825,7 +825,7 @@ const Fading = struct {
         \\.gray { filter: grayscale(0.5) }
         \\.box { width: 30px; height: 20px; background-color: #202020; transition: background-color 1s linear }
         \\.box:hover { background-color: #ffffff }
-        \\.raised { transform: perspective(90px) translateZ(0) }
+        \\.raised { transform: translateZ(1px) }
         \\.bright { filter: brightness(1.4) }
     ;
 };

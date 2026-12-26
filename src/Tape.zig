@@ -1167,6 +1167,9 @@ pub const Transform = struct {
     /// Written by paint: how the element's plane meets the planes around
     /// it, or `none` when the element draws in the plane around it.
     role: Role = .none,
+    /// Written by paint: whether the element draws in the plane around it only
+    /// while it rests, and has a plane of its own while it moves.
+    rests: bool = false,
     /// Written by paint, for an element with a plane: the record of the
     /// innermost element around it with a plane, as an index into
     /// `transforms`, or `none`.
@@ -1211,8 +1214,8 @@ pub const Transform = struct {
     }
 
     /// Whether its transition or its animation moves `transform` or an
-    /// individual transform, which gives the element a plane of its own, at
-    /// rest too.
+    /// individual transform, which gives the element a plane of its own while
+    /// it does.
     pub fn movesTransform(transform: *const Transform) bool {
         if (transform.transition) |transition| if (transition.movesPlane()) return true;
         if (transform.animation) |animation| if (animation.setsPlane()) return true;

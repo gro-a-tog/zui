@@ -785,7 +785,7 @@ const Menu = struct {
             .id = id,
             .width = .fill,
             .height = .{ .fixed = 20 },
-            .transform = if (has_transform) .translation(.{ .x = 0, .y = 0, .z = 0 }) else null,
+            .transform = if (has_transform) .translation(.{ .x = 0, .y = 0, .z = 1 }) else null,
             .background = row,
             .hover = .{ .background = lit },
             .focus = .{ .background = lit },

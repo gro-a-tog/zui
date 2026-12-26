@@ -42,6 +42,9 @@
         .{ .name = "sizes font", .instructions_per_frame = 661349 },
         .{ .name = "hovers rest", .instructions_per_frame = 39535 },
         .{ .name = "hovers fade", .instructions_per_frame = 123853 },
+        .{ .name = "planes flat", .instructions_per_frame = 10966 },
+        .{ .name = "planes rest", .instructions_per_frame = 14720 },
+        .{ .name = "planes move", .instructions_per_frame = 976971 },
         .{ .name = "light pointer", .instructions_per_frame = 27517 },
     },
 }
