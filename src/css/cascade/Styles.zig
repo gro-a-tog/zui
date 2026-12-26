@@ -5248,16 +5248,60 @@ fn inheritedAlign(parent: *const Parent) Style.Value {
 /// What the element of `parent` takes for `inherit` in `property`, which CSS
 /// does not inherit by itself. A tape keeps no value that does nothing on its
 /// element, such as an inset of a static one, so where the parent's reads as
-/// the initial value the rules around say what it is. The width of a border
-/// is computed by its style, and stays.
+/// the initial value the rules around say what it is.
 pub noinline fn inheritedByName(rules: *const Rules, property: Style.Property, parent: *Parent) Style.Value {
     const held = parent.get().inheritedOf(property);
-    if (property == .border_widths or property.whole() == .border_widths) return held;
+    switch (property) {
+        .border_widths => return .{ .edges = inheritedWidths(rules, parent) },
+        .border_top_width => return .{ .length = inheritedWidths(rules, parent).top },
+        .border_right_width => return .{ .length = inheritedWidths(rules, parent).right },
+        .border_bottom_width => return .{ .length = inheritedWidths(rules, parent).bottom },
+        .border_left_width => return .{ .length = inheritedWidths(rules, parent).left },
+        else => {},
+    }
     if (rules.hands_own_color) if (recoloredFrom(rules, property, parent)) |value| return value;
     // A tape keeps nothing of a property that only texts read.
     if (held == .inherit) return inheritedFrom(rules, property, parent) orelse Style.initial.get(property);
     if (!parent.get().eqlProperty(&Style.initial, property)) return held;
     return inheritedFrom(rules, property, parent) orelse held;
+}
+
+/// The border widths that the element of `parent` inherits. A side with no
+/// style is 0 wide only as it is used, and hands down the width that a rule
+/// gives it (css-borders-4 §border-width).
+noinline fn inheritedWidths(rules: *const Rules, parent: *Parent) geometry.Edges {
+    var widths = parent.get().border_widths;
+    inline for (Style.border_parts, .{ "top", "right", "bottom", "left" }) |part, side| {
+        if (@field(widths, side) == 0) if (widthAbove(rules, part, parent)) |width| {
+            @field(widths, side) = switch (width) {
+                .length => |length| length,
+                .edges => |edges| @field(edges, side),
+                else => 3,
+            };
+        };
+    }
+    return widths;
+}
+
+/// What the rules of the elements around the one of `parent` give `part`, a
+/// side of a border's width, or null where the nearest gives none.
+fn widthAbove(rules: *const Rules, part: Style.Property, parent: *Parent) ?Style.Value {
+    const styles = parent.styles orelse return null;
+    var above = parent.*;
+    // An `em` of the element above measures the font that the element inherits.
+    above.font_size = null;
+    above.font = null;
+    while (tree.parent(parent.core, above.element)) |up| {
+        above.element = up;
+        var found: Winners = .{};
+        for (styles.matched.rulesOf(up)) |entry| {
+            if (!styles.isApplying(parent.core, up, entry)) continue;
+            for ([_]Style.Property{ .border_widths, part }) |property| offerBelow(rules, entry, property, .highest, &above, &found);
+        }
+        const value = found.largestOf(part) orelse return null;
+        if (!rules.isInherit(value)) return valueAt(rules, value, &above);
+    }
+    return null;
 }
 
 /// What the rules of the elements around the one of `parent` hand down to it
