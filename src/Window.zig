@@ -1640,9 +1640,9 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
 /// `contents`, with a float shape from a picture, or with a clamp, which it
-/// lays out until the clamp is settled.
-/// Out of line, through passes of their own, so that those `layoutView` runs
-/// keep the one caller LLVM inlines them into.
+/// lays out until the clamp is settled. Out of line, through passes of their
+/// own, so that those `layoutView` runs keep the one caller LLVM inlines them
+/// into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     const tape = &views.items(.tape)[index];
