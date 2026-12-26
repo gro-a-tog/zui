@@ -791,6 +791,12 @@ pub const Declared = struct {
     starting: ?*const Starting = null,
     /// The `interpolate-size` it has, which it declares or inherits.
     sizes: style.InterpolateSize = .numeric_only,
+
+    /// Whether the table holds anything that it moves. The cascade steps a
+    /// font size and custom properties by itself.
+    pub fn isTakenIn(declared: *const Declared) bool {
+        return declared.animation != null or (if (declared.transition) |list| list.movesAny() else false);
+    }
 };
 
 /// Notes that the element of `declared` in `tape`, of the view at row
@@ -815,6 +821,20 @@ pub fn note(table: *Table, gpa: Allocator, index: u32) Allocator.Error!void {
     const declared = &table.declared;
     if (declared.items.len != 0 and declared.items[declared.items.len - 1] == index) return;
     try declared.append(gpa, index);
+}
+
+/// Notes the view at row `row`, whose sheet gives its elements `motions`, for
+/// the next `takeDeclared`, unless the table neither holds nor takes in
+/// anything of it.
+pub fn noteStyled(core: *Core, row: u32, motions: []const Declared) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const held = table.heldOf(core.views.items(.segment)[row]);
+    if (held.transforms + held.others == 0) {
+        for (motions) |*declared| {
+            if (declared.isTakenIn()) break;
+        } else return;
+    }
+    try note(table, core.gpa, row);
 }
 
 /// Notes element `node` of the view at row `row` for the next `takeDeclared`,
