@@ -23,12 +23,15 @@ text_autospace_size: ?f32 = null,
 hanging_punctuation: ?text_spacing.Hanging = null,
 ruby_position: ?text_spacing.Ruby.Position = null,
 ruby_align: ?text_spacing.Ruby.Align = null,
+ruby_overhang: ?text_spacing.Ruby.Overhang = null,
 text_indent: ?text_spacing.Indent = null,
 tab_size: ?text_spacing.TabSize = null,
 text_transform: ?text_spacing.Transform = null,
 font_family: ?text.Family = null,
 font_style: ?fonts.Slant = null,
 font_stretch: ?text.Stretch = null,
+font_size_adjust: ?text.SizeAdjust = null,
+font_palette: ?text.Palette = null,
 font_feature_settings: ?fonts.Settings = null,
 font_variation_settings: ?fonts.Variations = null,
 font_variant_ligatures: ?fonts.Ligatures = null,
@@ -77,10 +80,13 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .hanging_punctuation = whole.hanging,
         .ruby_position = whole.ruby.position,
         .ruby_align = whole.ruby.alignment,
+        .ruby_overhang = whole.ruby.overhang,
         .text_indent = whole.text_indent,
         .tab_size = whole.tab_size,
         .text_transform = whole.text_transform,
         .font_stretch = variant.stretch,
+        .font_size_adjust = variant.size_adjust,
+        .font_palette = variant.palette,
         .font_feature_settings = variant.settings,
         .font_variation_settings = .{ .list = variant.variations },
         .font_variant_ligatures = .{
@@ -101,7 +107,7 @@ pub fn of(whole: style.TextSpacing) Spacing {
         .font_variant_position = features.position,
         .font_kerning = features.kerning,
         .font_synthesis_weight = .of(variant.synthesis.no_weight),
-        .font_synthesis_style = .of(variant.synthesis.no_style),
+        .font_synthesis_style = .ofStyle(variant.synthesis),
         .font_synthesis_small_caps = .of(variant.synthesis.no_small_caps),
         .font_synthesis_position = .of(variant.synthesis.no_position),
         .font_variant_alternates = .{ .list = variant.alternates, .historical_forms = features.historical_forms },
@@ -138,7 +144,11 @@ pub fn over(spacing: Spacing, inherited: style.TextSpacing) style.TextSpacing {
         .autospace = spacing.text_autospace orelse inherited.autospace,
         .autospace_size = spacing.text_autospace_size orelse inherited.autospace_size,
         .hanging = spacing.hanging_punctuation orelse inherited.hanging,
-        .ruby = .{ .position = spacing.ruby_position orelse inherited.ruby.position, .alignment = spacing.ruby_align orelse inherited.ruby.alignment },
+        .ruby = .{
+            .position = spacing.ruby_position orelse inherited.ruby.position,
+            .alignment = spacing.ruby_align orelse inherited.ruby.alignment,
+            .overhang = spacing.ruby_overhang orelse inherited.ruby.overhang,
+        },
         .text_indent = spacing.text_indent orelse inherited.text_indent,
         .tab_size = spacing.tab_size orelse inherited.tab_size,
         .text_transform = spacing.text_transform orelse inherited.text_transform,
@@ -195,6 +205,8 @@ pub fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
     var features = &variant.features;
     if (spacing.font_style) |slant| variant.oblique = slant.oblique;
     if (spacing.font_stretch) |stretch| variant.stretch = stretch;
+    if (spacing.font_size_adjust) |adjust| variant.size_adjust = adjust;
+    if (spacing.font_palette) |palette| variant.palette = palette;
     if (spacing.font_feature_settings) |settings| variant.settings = settings;
     if (spacing.font_variation_settings) |variations| variant.variations = variations.list;
     if (spacing.font_variant_ligatures) |ligatures| {
@@ -219,7 +231,10 @@ pub fn variantOver(spacing: Spacing, inherited: text.Variant) text.Variant {
     if (spacing.font_variant_position) |position| features.position = position;
     if (spacing.font_kerning) |kerning| features.kerning = kerning;
     if (spacing.font_synthesis_weight) |synthesis| variant.synthesis.no_weight = synthesis == .none;
-    if (spacing.font_synthesis_style) |synthesis| variant.synthesis.no_style = synthesis == .none;
+    if (spacing.font_synthesis_style) |synthesis| {
+        variant.synthesis.no_style = synthesis == .none;
+        variant.synthesis.oblique_only = synthesis == .oblique_only;
+    }
     if (spacing.font_synthesis_small_caps) |synthesis| variant.synthesis.no_small_caps = synthesis == .none;
     if (spacing.font_synthesis_position) |synthesis| variant.synthesis.no_position = synthesis == .none;
     if (spacing.font_variant_alternates) |alternates| {

@@ -362,6 +362,7 @@ pub fn push(session: *Session, window: *scene.Scene) Allocator.Error!void {
     session.bases = .{ .segments = window.segments.items.len, .placements = window.placements.items.len, .items = window.items.items.len };
     if (session.is_damaged) window.damageAll();
     if (session.marks.items.len == 0) return;
+    window.arrangement +%= 1;
 
     const at: u32 = @intCast(window.segments.items.len);
     window.segments.appendAssumeCapacity(.{
@@ -382,6 +383,7 @@ pub fn pop(session: *Session, window: *scene.Scene) void {
     const bases = session.bases;
     window.segments.shrinkRetainingCapacity(bases.segments);
     window.placements.shrinkRetainingCapacity(bases.placements);
+    if (window.items.items.len != bases.items) window.arrangement +%= 1;
     window.items.shrinkRetainingCapacity(bases.items);
 }
 

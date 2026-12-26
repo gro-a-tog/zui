@@ -801,6 +801,7 @@ pub const Property = enum(u16) {
     hanging_punctuation,
     ruby_position,
     ruby_align,
+    ruby_overhang,
     text_indent,
     tab_size,
     text_transform,
@@ -808,6 +809,8 @@ pub const Property = enum(u16) {
     visibility,
     font_style,
     font_stretch,
+    font_size_adjust,
+    font_palette,
     font_feature_settings,
     font_variation_settings,
     font_variant_ligatures,
@@ -940,7 +943,7 @@ pub const Property = enum(u16) {
         return switch (property) {
             .color, .font_size, .font_weight, .line_height, .text_direction, .border_collapse, .border_spacing, .caption_side, .empty_cells => true,
             .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .text_shadow => true,
-            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .visibility => true,
+            .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang, .visibility => true,
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => true,
             .scrollbar_color => true,
@@ -1111,7 +1114,7 @@ fn physicalPropertiesOf(name: []const u8) []const Property {
         .{ "z-index", &.{.z_index} },
         // What css-fonts-4 §2.7 has `font` set and reset, that zui reads,
         // last, so that no other property compares its name with it.
-        .{ "font", &.{ .font_style, .font_variant_caps, .font_weight, .font_stretch, .font_size, .line_height, .font_family, .font_feature_settings, .font_variation_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_language_override, .font_variant_ligatures, .font_variant_numeric, .font_variant_position } },
+        .{ "font", &.{ .font_style, .font_variant_caps, .font_weight, .font_stretch, .font_size, .line_height, .font_family, .font_size_adjust, .font_feature_settings, .font_variation_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_language_override, .font_variant_ligatures, .font_variant_numeric, .font_variant_position } },
     };
     for (table) |entry| {
         if (std.mem.eql(u8, entry[0], name)) return entry[1];
@@ -1337,12 +1340,15 @@ pub const Value = union(enum) {
     hanging_punctuation: ?style.text_spacing.Hanging,
     ruby_position: ?style.text_spacing.Ruby.Position,
     ruby_align: ?style.text_spacing.Ruby.Align,
+    ruby_overhang: ?style.text_spacing.Ruby.Overhang,
     text_indent: ?style.text_spacing.Indent,
     tab_size: ?style.text_spacing.TabSize,
     text_transform: ?style.text_spacing.Transform,
     font_family: ?text.Family,
     font_style: ?fonts.Slant,
     font_stretch: ?text.Stretch,
+    font_size_adjust: ?text.SizeAdjust,
+    font_palette: ?text.Palette,
     font_feature_settings: ?fonts.Settings,
     font_variation_settings: ?fonts.Variations,
     font_variant_ligatures: ?fonts.Ligatures,
@@ -1563,7 +1569,8 @@ pub const Value = union(enum) {
             .{ ?text_wrap.Continue, .continues },                               .{ ?*const text_wrap.text_overflow.Side, .block_ellipsis },
             .{ ?style.text_spacing.Hanging, .hanging_punctuation },             .{ ?style.text_spacing.Ruby.Position, .ruby_position },
             .{ ?style.text_spacing.Ruby.Align, .ruby_align },                   .{ style.WillChange, .will_change },
-            .{ ?fonts.Variations, .font_variation_settings },
+            .{ ?fonts.Variations, .font_variation_settings },                   .{ ?text.SizeAdjust, .font_size_adjust },
+            .{ ?text.Palette, .font_palette },                                  .{ ?style.text_spacing.Ruby.Overhang, .ruby_overhang },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -1786,7 +1793,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
 /// Whether a corner of this style's radius is a number of
 /// `Rules.internRadius`.
 pub inline fn hasRadii(s: *const Style, rules: *const Rules) bool {
-    if (rules.corner_radii.items.len == 0) return false;
+    if (rules.corner_radii.count == 0) return false;
     const radius = s.radius;
     return radius.top_left < 0 or radius.top_right < 0 or radius.bottom_right < 0 or radius.bottom_left < 0;
 }
@@ -1809,7 +1816,7 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     };
     const radius: geometry.Corners = if (has_radii) computed.radius else .{};
     for (&given.radii, [4]f32{ radius.top_left, radius.top_right, radius.bottom_right, radius.bottom_left }) |*held, corner| {
-        if (corner < 0) held.* = rules.radiusOf(corner);
+        if (corner < 0) held.* = rules.corner_radii.radiusOf(corner);
     }
     const contour: ?style.paint.Contour = if (std.meta.eql(given, .{})) null else given;
     const view_box = if (decor.image != null) p.object_view_box else null;
@@ -1905,13 +1912,30 @@ pub inline fn paintsAs(s: *const Style, other: *const Style) bool {
 }
 
 /// Whether the decor `kept` paints what `next` asks for, or none, a
-/// picture's look among what they paint. An empty one, which a motion gives
-/// an element to write in, may stay where `next` is none.
+/// picture's look among what they paint, and from the same lists: equal ones
+/// of another sheet, or of a value that the resolver forgot, are about to go.
+/// An empty one, which a motion gives an element to write in, may stay where
+/// `next` is none.
 pub fn eqlDecor(kept: ?*const Tape.Decor, next: ?*const Tape.Decor) bool {
     const x = kept orelse return next == null;
     const empty: Tape.Decor = .{ .node = 0, .shadow = null, .gradient = null, .opacity = 1 };
     const y = next orelse &empty;
-    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlDeep(x.effect, y.effect) and std.meta.eql(x.image, y.image);
+    return std.meta.eql(x.shadow, y.shadow) and std.meta.eql(x.gradient, y.gradient) and x.opacity == y.opacity and eqlEffect(&x.effect, &y.effect) and std.meta.eql(x.image, y.image);
+}
+
+fn eqlEffect(a: *const Tape.Effect, b: *const Tape.Effect) bool {
+    inline for (@typeInfo(Tape.Effect).@"struct".field_names) |name| {
+        const x = @field(a, name);
+        const y = @field(b, name);
+        const is_list = comptime switch (@typeInfo(@TypeOf(x))) {
+            .pointer => |info| info.size == .slice,
+            else => false,
+        };
+        if (is_list) {
+            if (x.len != y.len or (x.len != 0 and x.ptr != y.ptr)) return false;
+        } else if (!eqlDeep(x, y)) return false;
+    }
+    return true;
 }
 
 /// Sets the row and column gaps from a flex container's gap along its
@@ -2172,20 +2196,7 @@ pub const Records = struct {
         return std.meta.eql(x.matrix, y.matrix) and x.sized == y.sized and std.meta.eql(x.origin, y.origin) and x.style == y.style and
             std.meta.eql(x.perspective, y.perspective) and std.meta.eql(x.perspective_origin, y.perspective_origin) and
             x.backface == y.backface and x.is_contained == y.is_contained and x.transition == y.transition and x.animation == y.animation and
-            eqlIndividual(x.individual, y.individual);
-    }
-
-    /// Whether two elements' individual transforms are the same, their
-    /// motion paths by value, since the cascade keeps a new copy of each.
-    fn eqlIndividual(a: style.Individual, b: style.Individual) bool {
-        var x = a;
-        var y = b;
-        x.offset = null;
-        y.offset = null;
-        if (!std.meta.eql(x, y)) return false;
-        const p = a.offset orelse return b.offset == null;
-        const q = b.offset orelse return false;
-        return std.meta.eql(p.*, q.*);
+            std.meta.eql(x.individual, y.individual);
     }
 
     /// Whether two places on a line are the same, wherever each element
@@ -2393,7 +2404,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
         .padding_right => .ofPadding(.right, s.padding, s.lengths),
         .padding_bottom => .ofPadding(.bottom, s.padding, s.lengths),
         .padding_left => .ofPadding(.left, s.padding, s.lengths),
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => s.getText(property),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang => s.getText(property),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => s.getWrap(property),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => s.getEmphasis(property),
         else => unreachable,
@@ -2405,7 +2416,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
 fn getText(s: *const Style, property: Property) Value {
     const group = s.text_spacing orelse return .inherit;
     return switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| if (@field(group, @tagName(tag)) == null)
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang => |tag| if (@field(group, @tagName(tag)) == null)
             .inherit
         else
             .of(FieldOf(tag), @field(group, @tagName(tag))),
@@ -2472,7 +2483,7 @@ noinline fn setEmphasis(s: *Style, arena: Allocator, property: Property, value: 
 /// as `set` does. Out of line, so that its arms add nothing to `set`.
 noinline fn setText(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
     switch (property) {
-        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => |tag| {
+        inline .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang => |tag| {
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (s.text_spacing == null and field == null) return;
             var group = s.rare(.text_spacing).*;
@@ -2657,7 +2668,7 @@ pub fn get(s: *const Style, property: Property) Value {
         .empty_cells => if (s.rare(.table).empty_cells) |cells| .{ .empty_cells = cells } else .inherit,
         inline .orphans, .widows => |tag| if (@field(s.rare(.columns), @tagName(tag))) |count| .{ .level = count } else .inherit,
         .text_shadow => if (s.rare(.layers).text_shadow) |list| .{ .text_shadows = list } else .inherit,
-        .hanging_punctuation, .block_ellipsis, .continues, .wrap_inside, .ruby_position, .ruby_align, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color, .padding => s.getWide(property),
+        .hanging_punctuation, .block_ellipsis, .continues, .wrap_inside, .ruby_position, .ruby_align, .ruby_overhang, .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .box_orient, .white_space_trim, .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color, .padding => s.getWide(property),
         .transform => {
             const transforms = s.rare(.transforms);
             if (transforms.transform != null) if (transforms.sized_transform) |sized| return .{ .sized_transform = sized };
@@ -2719,7 +2730,7 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
         .font_weight => s.font_weight = if (value == .inherit) null else value.weight,
         .line_height => s.line_height = if (value == .inherit) null else value.length,
         .text_direction => s.text_direction = if (value == .inherit) null else value.text_direction,
-        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align => try s.setText(arena, property, value),
+        .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang => try s.setText(arena, property, value),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => try s.setWrap(arena, property, value),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => try s.setEmphasis(arena, property, value),
         .margin_top, .margin_right, .margin_bottom, .margin_left, .min_width, .max_width, .min_height, .max_height => try s.setLength(arena, property, value),
@@ -2814,7 +2825,7 @@ pub fn eqlProperty(a: *const Style, b: *const Style, property: Property) bool {
     const value_b = b.get(property);
     if (std.meta.activeTag(value_a) != std.meta.activeTag(value_b)) return false;
     return switch (value_a) {
-        .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(a, b, property),
+        .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(a, b, property),
         inline else => |value, tag| eqlDeep(value, @field(value_b, @tagName(tag))),
     };
 }
@@ -2834,7 +2845,7 @@ pub fn hasAgentValue(s: *const Style, property: Property) bool {
     const held = &agent_values[@backingInt(property)];
     if (std.meta.activeTag(value) != std.meta.activeTag(held.*)) return false;
     return switch (value) {
-        .font_style, .font_stretch, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(s, &agent, property),
+        .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace => eqlApart(s, &agent, property),
         inline else => |own, tag| eqlDeep(own, @field(held.*, @tagName(tag))),
     };
 }
@@ -3003,13 +3014,13 @@ noinline fn containedSize(s: *const Style) style.IntrinsicSize {
     return .{ .w = table.contain_intrinsic_width, .h = table.contain_intrinsic_height };
 }
 
-/// The motion path that the longhands of `transforms` give, kept in
-/// `arena`, or null for none.
-fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*const style.Offset {
-    const path = transforms.offset_path orelse return null;
-    const offset = try arena.create(style.Offset);
-    offset.* = .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position };
-    return offset;
+/// The motion path that the longhands of `transforms` give, `own` when that
+/// is what the element declared and else one that `rules` keeps, or null for
+/// none.
+noinline fn offsetOf(gpa: Allocator, rules: *Rules, transforms: *const Transforms, path: *const style.Offset.Path, own: ?*const style.Offset) Allocator.Error!*const style.Offset {
+    const offset: style.Offset = .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position };
+    if (own) |found| if (std.meta.eql(found.*, offset)) return found;
+    return rules.offsets.intern(gpa, offset);
 }
 
 /// The records an element of this style keeps, over `declared_records`, what
@@ -3113,7 +3124,7 @@ pub fn nextRecords(
             const template = l.template();
             record.subgrid = l.subgrid();
             const own: ?*const grid.Template = if (declared_records.grid) |found| found.template else null;
-            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.internTemplate(gpa, template);
+            record.template = if (own != null and eqlDeep(own.?.*, template)) own else try rules.templates.intern(gpa, template);
         }
         if (current.grid) |held| {
             record.role = held.role;
@@ -3147,7 +3158,7 @@ pub fn nextRecords(
             .scale = transforms.scale,
             .box = transforms.transform_box,
             .will_change = transforms.will_change,
-            .offset = try offsetOf(arena, transforms),
+            .offset = if (transforms.offset_path) |path| try offsetOf(gpa, rules, transforms, path, if (declared_records.transform) |own| own.individual.offset else null) else null,
             .distance = transforms.offset_distance,
         },
     };

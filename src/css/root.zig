@@ -16,6 +16,7 @@ pub const State = classes.State;
 pub const Unmapped = classes.Unmapped;
 
 pub const cascade = @import("cascade.zig");
+pub const color = @import("color.zig");
 pub const fonts = @import("fonts.zig");
 pub const imports = @import("imports.zig");
 pub const invalidate = @import("invalidate.zig");

@@ -42,6 +42,7 @@ const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const timelines = @import("../../animation/timelines.zig");
+const view_transition = @import("../../view_transition.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const scene = @import("../../scene.zig");
@@ -61,6 +62,7 @@ const text_element = @import("../../text/element.zig");
 const inline_layout = @import("../../layout/inline.zig");
 const bidi = @import("../../text/bidi.zig");
 const Font = @import("../../text.zig").Font;
+const Variant = @import("../../text.zig").Variant;
 const text_wrap = @import("../../text/wrapping.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -182,6 +184,8 @@ custom_entries: usize = 0,
 /// `Ui.setCustom`. Set for each view, so that an element of a view with
 /// neither pays one test.
 steps_customs: bool = false,
+/// Whether a rule or a keyframe of the sheet declares a custom property.
+declares_customs: bool = false,
 /// The transitions of custom properties, and whether the sheet's
 /// transitions may move any: an item names one or allows discrete motion,
 /// or the sheet registers properties, which `all` moves.
@@ -190,12 +194,6 @@ moves_customs: bool = false,
 /// The elements whose moving custom properties a frame follows by writing
 /// only what their live values reach.
 live_readers: LiveReaders = .{},
-/// Whether a restyle with no body put back what the transitions and
-/// animations of what it restyles show to what was declared, which a take-in
-/// after it takes in, and whether the caller does that for the whole window,
-/// as `setSheet` does.
-is_motion_restored: bool = false,
-is_motion_bracketed: bool = false,
 /// What the cascade gave the last elements of the view being restyled,
 /// which a sibling that would compute the same takes instead.
 sharing: Sharing = .{},
@@ -714,8 +712,7 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     errdefer styles.linear_points.deinit(gpa);
     styles.motions = try .init(gpa, &styles.rules, &styles.linear_points);
     errdefer styles.motions.deinit(gpa);
-    styles.moves_customs = styles.movesCustoms();
-    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    styles.noteMotions();
     styles.sets = try .init(gpa, &styles.rules.index);
     errdefer styles.sets.deinit(gpa);
     styles.media_open = try gpa.alloc(bool, styles.rules.gates.gates.len);
@@ -769,15 +766,8 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
 /// Only memory fails. A new sheet restyles every view, runs no body, and
 /// starts the transitions of the values it changes.
 pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Error!void {
-    animation.restoreDeclared(core);
-    if (core.styles) |styles| styles.is_motion_bracketed = true;
-    defer if (core.styles) |styles| {
-        styles.is_motion_bracketed = false;
-        styles.is_motion_restored = false;
-    };
     const had_sheet = core.styles != null;
     try replaceSheet(core, source, diagnostics, false);
-    try animation.takeDeclared(core, true);
     // A component declares the fields of its plain look where the window
     // has no sheet and none of them where it has one, so its body runs.
     if (core.component_looks.is_offered and had_sheet != (core.styles != null)) runAll(core, Core.root);
@@ -798,8 +788,7 @@ noinline fn takeLooks(styles: *Styles, core: *Core) Allocator.Error!void {
 /// it tells the values the restyle changed from those a motion wrote.
 /// `takeInMotions` takes them in again.
 fn restoreMotions(styles: *Styles, core: *Core, row: u32, alone: ?u32) Allocator.Error!void {
-    if (styles.is_motion_bracketed or core.scene.animations.entries.count() == 0) return;
-    styles.is_motion_restored = true;
+    if (core.scene.animations.entries.count() == 0) return;
     // `inherit` reads the columns of an element that is not restyled.
     if (styles.rules.hands_down) try animation.restoreMoving(core);
     if (alone) |node| try animation.restoreElement(core, row, node) else try animation.restoreView(core, row);
@@ -810,11 +799,7 @@ fn restoreMotions(styles: *Styles, core: *Core, row: u32, alone: ?u32) Allocator
 /// (css-transitions-1 §3), and writes what moves back into the columns.
 fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.motions.has_widened) try styles.followWidened(core);
-    // A restyle that gave an element a transition it had no entry for kept
-    // what it showed, which the take-in starts from.
-    if (!styles.is_motion_restored and core.scene.animations.before.items.len == 0) return;
-    styles.is_motion_restored = false;
-    try animation.takeDeclared(core, false);
+    if (core.scene.animations.isNoted()) try animation.takeDeclared(core, false);
 }
 
 /// Restyles every view once a `var()` in a transition gave the first that
@@ -831,28 +816,41 @@ noinline fn followWidened(styles: *Styles, core: *Core) Allocator.Error!void {
 /// Styles `core` from `source` as `setSheet` says. With `keeps_text` the
 /// text is the one the window has, read again with its looks, and the
 /// sheet read before stays in `Look.Taken.retired`, which has room for it.
+///
+/// What the window drew from the sheet before points into it, and what moves
+/// starts from what it gave, so it is freed once every view is restyled and
+/// `animation` took in what they declare.
 fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, keeps_text: bool) Error!void {
     const gpa = core.gpa;
     const text = source orelse {
         const styles = core.styles orelse return;
         if (styles.makesBoxes()) runAll(core, Core.root);
+        animation.restoreDeclared(core);
         styles.restoreAll(core);
         text_shadows.forgetAll(core);
+        core.scene.animations.keepLists(gpa);
         timelines.forgetNamed(core);
-        styles.destroy(gpa);
         core.styles = null;
-        core.component_looks.clear(gpa);
+        defer {
+            core.forgetKept();
+            styles.destroy(gpa);
+            core.component_looks.clear(gpa);
+        }
         // The texts and icons took what the sheet handed down.
-        return inherit.restyleAll(core);
+        try inherit.restyleAll(core);
+        try animation.takeDeclared(core, true);
+        return view_transition.restyle(core);
     };
     const styles = core.styles orelse {
         const made = try create(gpa, text, diagnostics);
+        animation.restoreDeclared(core);
         core.styles = made;
         if (made.makesBoxes()) runAll(core, Core.root);
         // Even a sheet that matches nothing takes a frame, so that the
         // caller sees one.
         inherit.markLayout(core, Core.root);
-        return made.restyleWhole(core);
+        try made.restyleWhole(core);
+        return view_transition.restyle(core);
     };
     var next: Rules = undefined;
     try next.initWith(gpa, text, core.component_looks.list.items, diagnostics);
@@ -902,32 +900,40 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.media_open = next_open;
     styles.environment = null;
     styles.flipped = 0;
-    styles.motions.deinit(gpa);
+    animation.restoreDeclared(core);
+    core.scene.animations.keepLists(gpa);
+    var last_motions = styles.motions;
     styles.motions = next_motions;
-    styles.own_keyframes.reset(gpa);
-    styles.own_motions.reset();
+    var last_rules = styles.rules;
+    last_rules.index.sheet = &last_rules.sheet;
+    styles.rules = next;
+    defer {
+        core.forgetKept();
+        styles.resolver.freeForgotten(gpa);
+        styles.own_keyframes.freeForgotten(gpa);
+        last_motions.deinit(gpa);
+        if (keeps_text) {
+            core.component_looks.retired.appendAssumeCapacity(last_rules.deinitKeepingText(gpa));
+        } else {
+            last_rules.deinit(gpa);
+            core.component_looks.freeRetired(gpa);
+        }
+    }
     styles.sets.deinit(gpa);
     styles.sets = next_sets;
-    // The custom properties and contextual values point into the sheet, and
-    // so do the texts' shadows.
-    text_shadows.forgetAll(core);
     timelines.forgetNamed(core);
-    styles.customs.reset(gpa);
+    try styles.resolver.forget(gpa);
     styles.resolver.reset(gpa);
+    styles.own_keyframes.forget(gpa);
+    styles.own_motions.reset();
+    // The custom properties point into the sheet.
+    styles.customs.reset(gpa);
     for (styles.views.items) |*view| {
         view.customs.clearRetainingCapacity();
         view.handed_customs = .empty;
     }
-    // So do the lists of the decors the sheet restyled, which the restyle
-    // below would compare with the new sheet's, item by item.
-    styles.forgetLists(core);
-    if (keeps_text) {
-        core.component_looks.retired.appendAssumeCapacity(styles.rules.deinitKeepingText(gpa));
-    } else {
-        styles.rules.deinit(gpa);
-        core.component_looks.freeRetired(gpa);
-    }
-    styles.rules = next;
+    // A restyle writes the shadows of texts only where the sheet sets some.
+    if (!text_shadows.isWriting(&styles.rules)) text_shadows.forgetAll(core);
     core.component_looks.is_wanting = false;
     // The index points at the sheet, which moved with the rest.
     styles.rules.index.sheet = &styles.rules.sheet;
@@ -935,13 +941,13 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.customs.tests = styles.rules.tests;
     styles.custom_motions.reset(gpa);
     styles.live_readers.clear();
-    styles.moves_customs = styles.movesCustoms();
-    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    styles.noteMotions();
     styles.matched.reset();
     styles.seen.reset();
     styles.has_followers = false;
     inherit.markLayout(core, Core.root);
     try styles.restyleWhole(core);
+    try view_transition.restyle(core);
 }
 
 /// Restyles every view from a sheet that none was styled from, and keeps
@@ -973,7 +979,7 @@ pub fn motionsOf(styles: *const Styles, row: u32) []const animation.Declared {
 
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
 /// is empty, and the next view in its row starts from its own body.
-pub fn forget(styles: *Styles, row: u32) void {
+pub fn forget(styles: *Styles, core: *const Core, row: u32) void {
     styles.matched.forget(row);
     if (styles.counters.is_active) styles.counters.forget(row);
     if (row >= styles.views.items.len) return;
@@ -995,6 +1001,11 @@ pub fn forget(styles: *Styles, row: u32) void {
     view.directions.clearRetainingCapacity();
     view.handed_align = .start;
     view.handed_direction = .left_to_right;
+    if (styles.custom_motions.hasPlaces() or styles.custom_motions.sizes.count() != 0) {
+        const key = core.views.items(.key)[row];
+        styles.custom_motions.dropView(core.gpa, &styles.customs, key);
+        styles.live_readers.dropView(key);
+    }
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
@@ -1026,6 +1037,7 @@ fn restyleNow(styles: *Styles, core: *Core) Allocator.Error!void {
     if (is_forgetting) {
         try styles.restyleAll(core);
         styles.resolver.freeForgotten(core.gpa);
+        styles.sweep(core);
     }
     try styles.followBodies(core);
     if (styles.has_input_change) try styles.followInput(core);
@@ -1057,6 +1069,7 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.resolver.forget(core.gpa);
     styles.own_keyframes.forget(core.gpa);
     styles.own_motions.reset();
+    core.scene.animations.keepLists(core.gpa);
     styles.motions.forgetOwn(core.gpa);
     styles.generated.forget();
     styles.counters.forgetSubstituted();
@@ -1066,6 +1079,14 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
         view.customs.clearRetainingCapacity();
         view.handed_customs = .empty;
     }
+}
+
+/// Notes what the motions of a sheet that was just read ask of a restyle.
+fn noteMotions(styles: *Styles) void {
+    styles.moves_customs = styles.movesCustoms();
+    styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
+    if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
 }
 
 /// Whether the sheet's transitions may move custom properties.
@@ -1095,9 +1116,11 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         try styles.forgetCustoms(core);
         try styles.restyleAll(core);
         styles.resolver.freeForgotten(gpa);
+        styles.sweep(core);
         try styles.takeInMotions(core);
         return styles.walkCounters(core);
     }
+    if (isCrowded(&styles.rules)) styles.sweep(core);
     try styles.followRunning(core);
     var i: usize = 0;
     while (i < motions.animated.items.len) {
@@ -1126,6 +1149,49 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.settle(core);
     try styles.takeInMotions(core);
     try styles.walkCounters(core);
+}
+
+/// Whether values that moved left so many lists of layers, grid templates,
+/// motion paths or radii that a sweep may find some that no element has.
+fn isCrowded(rules: *const Rules) bool {
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull();
+}
+
+/// Lets go of the lists of layers, the grid templates, the motion paths and
+/// the radii that no element of the window has: those that an element had
+/// before its values moved on, before its body ran, or before it went.
+noinline fn sweep(styles: *Styles, core: *const Core) void {
+    const rules = &styles.rules;
+    rules.moving.beginSweep(rules);
+    rules.templates.beginSweep();
+    rules.offsets.beginSweep();
+    const has_radii = rules.corner_radii.hasComputed();
+    if (has_radii) {
+        styles.resolver.forgetNumbers();
+        rules.corner_radii.beginSweep();
+    }
+    for (core.views.items(.tape)) |*tape| nameHeld(rules, tape, has_radii);
+    for (core.spares.items) |spare| {
+        if (spare.tape) |tape| nameHeld(rules, tape, has_radii);
+    }
+    core.scene.animations.nameHeld(rules);
+    rules.moving.forgetUnnamed(core.gpa, rules);
+    rules.templates.forgetUnnamed(core.gpa);
+    rules.offsets.forgetUnnamed(core.gpa);
+    if (has_radii) rules.corner_radii.forgetUnnamed();
+}
+
+/// Names for the sweep under way what the elements of `tape` have.
+fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
+    for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
+    for (tape.grids.items) |*record| {
+        if (record.template) |template| rules.templates.name(template);
+    }
+    for (tape.declaredTransforms()) |*record| {
+        if (record.individual.offset) |offset| rules.offsets.name(offset);
+    }
+    if (!has_radii) return;
+    for (tape.nodes.items(.paint)) |*paint| rules.corner_radii.name(paint.radius);
 }
 
 /// Steps the custom properties and font sizes that follow a timeline which
@@ -1288,6 +1354,7 @@ pub fn noteEnvironment(styles: *Styles, core: *Core) void {
 /// the gates moved a layer, every entry ranks anew, and each such view is
 /// restyled whole.
 fn restyleReached(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (isCrowded(&styles.rules)) styles.sweep(core);
     if (styles.is_reordered) {
         styles.is_reordered = false;
         styles.flipped = 0;
@@ -1374,6 +1441,7 @@ pub fn noteScroll(styles: *Styles, core: *Core) void {
 /// in container query units, whose open entries or units changed since it
 /// was last restyled. Returns whether it restyled any.
 fn requeryElements(styles: *Styles, core: *Core) Allocator.Error!bool {
+    if (isCrowded(&styles.rules)) styles.sweep(core);
     const views = core.views.slice();
     styles.pass +%= 1;
     styles.customs.flushLive();
@@ -2231,7 +2299,12 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.note(&core.scene.animations, gpa, row);
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
-    if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.gpa, &styles.customs, core.views.items(.key)[row], styles.pass);
+    if (styles.custom_motions.hasPlaces()) {
+        const key = core.views.items(.key)[row];
+        styles.custom_motions.sweep(core.gpa, &styles.customs, key, styles.pass);
+        // A frame records them again for the elements that move.
+        styles.live_readers.dropView(key);
+    }
     if (extended and features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
 }
 
@@ -2626,14 +2699,15 @@ fn styleOne(
     try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, is_look_short, &styles.scratch, styled);
     // A custom property that a state's rule sets reaches what no look
     // rewrites, the `var()` of the element and of what is inside it, and so
-    // does a containment, so the element follows that state and a change of it
-    // restyles it.
+    // does a containment or a motion, so the element follows that state and a
+    // change of it restyles it.
     if (styles.rules.may_state_unlooked) {
         for (entries) |entry| {
             const requires = index.entries[entry].requires;
             if (requires.count() != 0 and styles.rules.customsOf(entry).len != 0) styled.follows = styled.follows.unionWith(requires);
         }
         if (styles.rules.has_stated_containment) styled.follows = styled.follows.unionWith(styles.rules.containmentStatesOf(entries));
+        if (styles.motions.has_stated) styled.follows = styled.follows.unionWith(styles.motions.statesOf(&styles.rules, entries));
     }
     // So does a counter or a list style that a state's rule sets, which
     // changes the numbers and the markers that no look rewrites.
@@ -3574,6 +3648,8 @@ pub const Fonts = struct {
 
     pub const Entry = struct {
         font: Font,
+        /// What of its variant chooses its face (`text.Variant.faceOnly`).
+        variant: Variant = .none,
         /// Null for a font the text stack could not measure.
         proportions: ?css_values.Proportions = null,
         is_measured: bool = false,
@@ -3696,6 +3772,8 @@ pub const Parent = struct {
     /// The element's font, once the cascade computed it, where the sheet's
     /// values measure fonts (`Rules.has_font_metrics`).
     font: ?Font = null,
+    /// What of its font's variant chooses its face, known with `font`.
+    variant: Variant = .none,
     /// The effective zoom of the element's parent, once `zooming.enter` found
     /// it, by which what the element takes from it is divided.
     zoom: ?f32 = null,
@@ -3795,8 +3873,12 @@ pub const Parent = struct {
             // `em` and `cap` in `font-size` measure the parent's font, and
             // elsewhere the element's.
             const around = parent.around;
-            own = parent.proportionsOf(styles, if (property == .font_size) around.font else parent.font orelse around.font);
-            root = parent.proportionsOf(styles, styles.root_font.font);
+            const groups = &parent.core.groups;
+            own = if (property == .font_size or parent.font == null)
+                parent.proportionsOf(styles, around.font, groups.spacingOf(around.spacing).variant.faceOnly())
+            else
+                parent.proportionsOf(styles, parent.font.?, parent.variant);
+            root = parent.proportionsOf(styles, styles.root_font.font, groups.spacingOf(styles.root_font.spacing).variant.faceOnly());
         }
         if (!value.needs.contains(.scheme)) return parent.contextWith(styles, property, own, root, .light, null);
         return parent.contextWith(styles, property, own, root, parent.schemeOf(styles), parent.core.preferences.accent_color);
@@ -3859,17 +3941,17 @@ pub const Parent = struct {
         return scheme;
     }
 
-    /// The proportions of `font`: the window's own for the window's font,
-    /// and for another what `styles.fonts` measured of it. A font it holds
-    /// none of yet it adds for `Window.update` to measure, and measures
-    /// the window's font meanwhile.
-    fn proportionsOf(parent: *Parent, styles: *Styles, font: Font) ?css_values.Proportions {
+    /// The proportions of `font` in the face `variant` chooses: the window's
+    /// own for the window's font, and for another what `styles.fonts`
+    /// measured of it. A font it holds none of yet it adds for
+    /// `Window.update` to measure, and measures the window's font meanwhile.
+    fn proportionsOf(parent: *Parent, styles: *Styles, font: Font, variant: Variant) ?css_values.Proportions {
         const window = parent.core.font_proportions;
-        if (std.meta.eql(font, Font{})) return window;
+        if (std.meta.eql(font, Font{}) and variant.isNone()) return window;
         for (styles.fonts.list.items) |entry| {
-            if (std.meta.eql(entry.font, font)) return if (entry.is_measured) entry.proportions else window;
+            if (std.meta.eql(entry.font, font) and std.meta.eql(entry.variant, variant)) return if (entry.is_measured) entry.proportions else window;
         }
-        styles.fonts.list.append(parent.core.gpa, .{ .font = font }) catch |err| {
+        styles.fonts.list.append(parent.core.gpa, .{ .font = font, .variant = variant }) catch |err| {
             parent.failure = err;
             return window;
         };
@@ -4038,7 +4120,9 @@ fn handedCustoms(styles: *const Styles, core: *const Core, row: u32) Customs.Map
 fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
     const target = try styles.computeCustoms(core, element, entries, outer);
     if (!styles.moves_customs) return target;
-    return styles.followCustomMotions(core, element, entries, outer, target);
+    // A state's rule says how the element moves only while it matches.
+    const applying = if (styles.motions.has_stated) try styles.statedAmong(entries, &.{ .core = core, .element = element }) else entries;
+    return styles.followCustomMotions(core, element, applying, outer, target);
 }
 
 /// The custom properties that the declarations of `element` make over its
@@ -4281,10 +4365,9 @@ fn rebase(own: []Customs.Own, before: []const Token, after: []const Token) void 
     }
 }
 
-/// Whether the elements of `tape` may declare custom properties, or take
-/// some from keyframes.
+/// Whether the elements of `tape` may declare custom properties.
 fn stepsCustoms(styles: *const Styles, tape: *const Tape) bool {
-    return styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0 or Tape.CustomValues.entriesOf(tape.customs).len != 0;
+    return styles.declares_customs or Tape.CustomValues.entriesOf(tape.customs).len != 0;
 }
 
 /// Offers the custom properties that `element` declared with
@@ -4600,32 +4683,6 @@ fn restoreAll(styles: *Styles, core: *Core) void {
     }
 }
 
-/// Empties the lists in the decor of every element the sheet restyled, for
-/// a window that takes another sheet: the layers of its background and its
-/// two lists of filters, which point into the sheet about to be freed. The
-/// rest of a decor stays, since a transition of the next sheet starts from
-/// it. A view that lost a list is marked for layout.
-fn forgetLists(styles: *Styles, core: *Core) void {
-    const views = core.views.slice();
-    for (styles.views.items, 0..) |*view, row| {
-        if (view.renders == null or row >= views.len) continue;
-        // A view whose body ran since was declared anew and holds no style.
-        if (view.renders != views.items(.renders)[row]) continue;
-        const tape = &views.items(.tape)[row];
-        var had_any = false;
-        for (view.saved.items) |kept| {
-            const found = tape.decorOf(kept.node) orelse continue;
-            const effect = &tape.decors.items[found].effect;
-            if (effect.backgrounds.len == 0 and effect.filter.len == 0 and effect.backdrop_filter.len == 0) continue;
-            effect.backgrounds = &.{};
-            effect.filter = &.{};
-            effect.backdrop_filter = &.{};
-            had_any = true;
-        }
-        if (had_any) inherit.markLayout(core, @intCast(row));
-    }
-}
-
 /// Writes to `computed` the declarations of `rules` that match one
 /// element, applied over `declared`, what it declared itself, with
 /// `parent` as what its parent computed. `entries` are the entries of
@@ -4756,16 +4813,13 @@ noinline fn widenBorders(rules: *const Rules, winners: *const Winners, declared:
     }
 }
 
-/// Resolves the element's font family and weight first, and notes its
-/// font in `parent`, for a sheet whose `cap` or `lh` measure the element's
+/// Resolves the properties that choose the element's face first, and notes
+/// its font in `parent`, for a sheet whose `cap` or `lh` measure the element's
 /// font (`Rules.has_font_metrics`), which `order` then leaves out. Out of
 /// line, as few sheets measure a font.
 noinline fn resolveFont(rules: *const Rules, entries: []const u32, winners: *const Winners, order: *std.EnumSet(Style.Property), declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
-    for ([_]Style.Property{ .font_family, .font_weight }) |property| {
-        if (!order.contains(property)) continue;
-        order.remove(property);
-        if (resolve(rules, entries, winners, property, declared, parent, parent.color)) |value| try computed.set(parent.arena, property, value);
-    }
+    const chooses_face = [_]Style.Property{ .font_family, .font_weight, .font_style, .font_stretch, .font_variation_settings, .font_synthesis_weight, .font_synthesis_style };
+    for (chooses_face) |property| try resolveFirst(rules, entries, winners, order, declared, parent, computed, property);
     var font = parent.around.font;
     if (computed.font_weight) |weight| font.weight = weight;
     switch (computed.get(.font_family)) {
@@ -4774,7 +4828,25 @@ noinline fn resolveFont(rules: *const Rules, entries: []const u32, winners: *con
         },
         else => {},
     }
+    const inherited = parent.core.groups.spacingOf(parent.around.spacing).variant;
+    const group: *const Style.Spacing = computed.text_spacing orelse &.{};
+    if (group.font_style) |slant| font.italic = slant.italic;
     parent.font = font;
+    // `from-font` measures the face at its own size.
+    parent.variant = group.variantOver(inherited).faceOnly();
+    const inherited_adjust = parent.variant.size_adjust;
+    parent.variant.size_adjust = .none;
+    try resolveFirst(rules, entries, winners, order, declared, parent, computed, .font_size_adjust);
+    const own: *const Style.Spacing = computed.text_spacing orelse &.{};
+    parent.variant.size_adjust = own.font_size_adjust orelse inherited_adjust;
+}
+
+/// Resolves `property` into `computed` ahead of the rest of `order`, which
+/// then leaves it out.
+fn resolveFirst(rules: *const Rules, entries: []const u32, winners: *const Winners, order: *std.EnumSet(Style.Property), declared: *const Style, parent: *Parent, computed: *Style, property: Style.Property) Allocator.Error!void {
+    if (!order.contains(property)) return;
+    order.remove(property);
+    if (resolve(rules, entries, winners, property, declared, parent, parent.color)) |value| try computed.set(parent.arena, property, value);
 }
 
 /// Cascades again an element whose direction, or whose containing block's,

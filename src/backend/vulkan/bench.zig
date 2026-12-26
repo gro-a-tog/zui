@@ -2,22 +2,24 @@
 //! of a turn and of its `draw`, the GPU's time, and the instructions of the
 //! app's thread. `median_ns` is the CPU's part of a draw.
 //!
-//!     vulkan-bench <rebuild|one-cell|still|wall|backdrop> <frames> <warmup> [whole]
+//!     vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade> <frames> <warmup> [whole]
 //!
 //! `rebuild` changes every cell each frame, `one-cell` one, `still` none,
 //! `wall` turns the tiles of `wall.zig`, `backdrop` moves the pointer over
-//! glass, and `whole` draws all of every frame in place of its damage.
+//! glass, `fade` moves a color of the chat window of `chat.zig` on, and
+//! `whole` draws all of every frame in place of its damage.
 
 const std = @import("std");
 const Io = std.Io;
 const zui = @import("zui");
 const grid = @import("grid");
 const Renderer = @import("vulkan");
+const chat = @import("chat.zig");
 const wall = @import("wall.zig");
 
-const usage = "usage: vulkan-bench <rebuild|one-cell|still|wall|backdrop> <frames> <warmup> [whole]";
+const usage = "usage: vulkan-bench <rebuild|one-cell|still|wall|backdrop|fade> <frames> <warmup> [whole]";
 
-const Variant = enum { rebuild, one_cell, still, wall, backdrop };
+const Variant = enum { rebuild, one_cell, still, wall, backdrop, fade };
 
 /// The chat client's shell over a wallpaper: an element that fills the
 /// window and carries `backdrop-filter: blur(23px) saturate(125%)` over
@@ -93,7 +95,7 @@ pub fn main(init: std.process.Init) !void {
     if (argv.len != 4 and argv.len != 5) std.process.fatal("{s}", .{usage});
     if (argv.len == 5 and !std.mem.eql(u8, argv[4], "whole")) std.process.fatal("{s}", .{usage});
     const is_whole = argv.len == 5;
-    const variants: std.StaticStringMap(Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "still", .still }, .{ "wall", .wall }, .{ "backdrop", .backdrop } });
+    const variants: std.StaticStringMap(Variant) = .initComptime(.{ .{ "rebuild", .rebuild }, .{ "one-cell", .one_cell }, .{ "still", .still }, .{ "wall", .wall }, .{ "backdrop", .backdrop }, .{ "fade", .fade } });
     const variant = variants.get(argv[1]) orelse std.process.fatal("{s}", .{usage});
     const frames = std.fmt.parseInt(usize, argv[2], 10) catch std.process.fatal("{s}", .{usage});
     const warmup = std.fmt.parseInt(usize, argv[3], 10) catch std.process.fatal("{s}", .{usage});
@@ -114,6 +116,10 @@ pub fn main(init: std.process.Init) !void {
         options.background = wall.background;
     }
     if (variant == .backdrop) options.size = Shell.size;
+    if (variant == .fade) {
+        options.size = chat.size;
+        options.sheet = chat.sheet;
+    }
     var turn: f32 = 0;
     var hovered: usize = 0;
     var window: Window = switch (variant) {
@@ -121,9 +127,11 @@ pub fn main(init: std.process.Init) !void {
         .one_cell, .still => try .init(gpa, io, grid.ByRow, .{ .state = &state }, options),
         .wall => try .init(gpa, io, wall.Wall, .{ .turn = &turn }, options),
         .backdrop => try .init(gpa, io, Shell, .{ .hovered = &hovered }, options),
+        .fade => try .init(gpa, io, chat.Page, .{}, options),
     };
     defer window.deinit();
     try window.frame();
+    if (variant == .fade) try window.dispatch(.{ .pointer_move = chat.pointer });
 
     const size: [2]u32 = .{ @round(options.size.w), @round(options.size.h) };
     var context: Renderer.Context = try .init(gpa, io);
@@ -152,8 +160,12 @@ pub fn main(init: std.process.Init) !void {
             .still => {},
             .wall => turn = @as(f32, @floatFromInt(frame % 300)) / 300,
             .backdrop => hovered = frame % Shell.rows,
+            .fade => {
+                try window.runTimers(.fromNanoseconds(@as(i96, frame) * std.time.ns_per_s));
+                try window.runFrameTimers();
+            },
         }
-        window.invalidate();
+        if (variant != .fade) window.invalidate();
         try window.frame();
         // The window's own renderer draws all of every frame, so the frame
         // left the damage in the scene for this one.
@@ -194,6 +206,7 @@ pub fn main(init: std.process.Init) !void {
         .rebuild, .one_cell, .still => .{ "grid", "large" },
         .wall => .{ "wall", "probe" },
         .backdrop => .{ "shell", "window" },
+        .fade => .{ "chat", "window" },
     };
     var buffer: [1024]u8 = undefined;
     // Streaming, so that the runs of a loop redirected to one file follow

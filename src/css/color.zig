@@ -857,26 +857,31 @@ pub const Method = struct {
 /// The `<hue-interpolation-method>` of §hue-interpolation.
 pub const HueMethod = enum(u2) { shorter, longer, increasing, decreasing };
 
+/// The `<color-interpolation-method>` that opens a mix, with the comma after
+/// it, or the initial method where no `in` comes next.
+pub fn readMethod(r: *Reader) ?Method {
+    var method: Method = .{};
+    if (!r.isKeyword("in")) return method;
+    const token = r.next() orelse return null;
+    if (token.tag != .ident) return null;
+    method.space = Space.parse(r.text(token)) orelse return null;
+    if (method.space.isPolar()) {
+        const hue_methods = .{ .{ "shorter", HueMethod.shorter }, .{ "longer", HueMethod.longer }, .{ "increasing", HueMethod.increasing }, .{ "decreasing", HueMethod.decreasing } };
+        inline for (hue_methods) |entry| {
+            if (r.isKeyword(entry[0])) {
+                if (!r.isKeyword("hue")) return null;
+                method.hue = entry[1];
+                break;
+            }
+        }
+    }
+    return if (r.isComma()) method else null;
+}
+
 /// `color-mix()` (css-color-5 §color-mix): the colors, each with an optional
 /// percentage, mixed in order in the method's space.
 fn mix(r: *Reader, context: Context) ?Parsed {
-    var method: Method = .{};
-    if (r.isKeyword("in")) {
-        const token = r.next() orelse return null;
-        if (token.tag != .ident) return null;
-        method.space = Space.parse(r.text(token)) orelse return null;
-        if (method.space.isPolar()) {
-            const hue_methods = .{ .{ "shorter", HueMethod.shorter }, .{ "longer", HueMethod.longer }, .{ "increasing", HueMethod.increasing }, .{ "decreasing", HueMethod.decreasing } };
-            inline for (hue_methods) |entry| {
-                if (r.isKeyword(entry[0])) {
-                    if (!r.isKeyword("hue")) return null;
-                    method.hue = entry[1];
-                    break;
-                }
-            }
-        }
-        if (!r.isComma()) return null;
-    }
+    const method = readMethod(r) orelse return null;
     var items: [max_mix_items]Item = undefined;
     var len: usize = 0;
     var needs_context = false;
@@ -904,7 +909,7 @@ fn mix(r: *Reader, context: Context) ?Parsed {
 }
 
 /// The colors one `color-mix()` takes at most.
-const max_mix_items = 32;
+pub const max_mix_items = 32;
 /// Marks a percentage outside 0% to 100%, which makes the mix invalid.
 const invalid_percentage = -1;
 

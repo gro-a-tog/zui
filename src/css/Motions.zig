@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const classes = @import("classes.zig");
 const Core = @import("../Window.zig");
 const Index = @import("match/Index.zig");
+const Input = @import("match/Input.zig");
 const LinearPoints = @import("LinearPoints.zig");
 const properties = @import("properties.zig");
 const OwnMotions = @import("cascade/OwnMotions.zig");
@@ -80,6 +81,8 @@ sets_sizes: bool = false,
 /// Whether a declaration of `reads` sets a longhand to `inherit`, or waits
 /// for the element it applies to.
 asks_element: bool = false,
+/// Whether `statesOf` answers a state for some rule of the sheet.
+has_stated: bool = false,
 /// Whether what `addOwn` read moves a custom property or a font size where
 /// nothing did before, which the cascade then follows for every element.
 has_widened: bool = false,
@@ -413,7 +416,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
     var timeline_declarations: css_timelines.Declarations = try .init(gpa, rules, reads, builder.runs);
     errdefer timeline_declarations.deinit(gpa);
     const sizing = try sizingOf(gpa, rules, builder.runs, reads, builder.items.items, size_frames.len != 0);
-    return .{
+    var motions: Motions = .{
         .keyframes = keyframes,
         .frames = frames,
         .reads = builder.reads,
@@ -445,6 +448,34 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         } else timeline_declarations.runs.len != 0,
         .timelines = timeline_declarations,
     };
+    motions.has_stated = for (rules.index.entries, 0..) |entry, i| {
+        if (entry.requires.count() != 0 and motions.isMotion(rules, @intCast(i))) break true;
+    } else false;
+    return motions;
+}
+
+/// The user action states that those of `entries` require whose rules say
+/// how their element moves, which no look stands for.
+pub fn statesOf(motions: *const Motions, rules: *const Rules, entries: []const u32) Input.States {
+    var states: Input.States = .empty;
+    for (entries) |entry| {
+        const requires = rules.index.entries[entry].requires;
+        if (requires.count() != 0 and motions.isMotion(rules, entry)) states = states.unionWith(requires);
+    }
+    return states;
+}
+
+/// Whether the rule of `entry` declares a longhand of motion, or an
+/// important value, which takes its property from an animation
+/// (css-cascade-5 §cascade-sort).
+fn isMotion(motions: *const Motions, rules: *const Rules, entry: u32) bool {
+    const rule = rules.index.entries[entry].rule;
+    const run = motions.runs[rule];
+    if (run.start != run.end or motions.timelines.declares(rule)) return true;
+    if (!motions.weighs_animations) return false;
+    return for (rules.applicationsOf(entry)) |application| {
+        if (application.is_important and animatableOf(application.property) != null) break true;
+    } else false;
 }
 
 pub fn deinit(motions: *Motions, gpa: Allocator) void {

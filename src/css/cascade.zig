@@ -15,6 +15,7 @@ pub const Styles = @import("cascade/Styles.zig");
 test {
     _ = Customs;
     _ = Look;
+    _ = @import("cascade/Radii.zig");
     _ = Resolver;
     _ = Rules;
     _ = Style;
@@ -25,6 +26,7 @@ test {
     _ = @import("cascade/alignment_examples.zig");
     _ = @import("cascade/baseline_examples.zig");
     _ = @import("cascade/contour_examples.zig");
+    _ = @import("cascade/kept_examples.zig");
     _ = @import("cascade/containment_examples.zig");
     _ = @import("cascade/overflow_examples.zig");
     _ = @import("cascade/flow_examples.zig");
@@ -36,6 +38,7 @@ test {
     _ = @import("cascade/if_examples.zig");
     _ = @import("cascade/generated_examples.zig");
     _ = @import("cascade/motion_examples.zig");
+    _ = @import("cascade/replaced_examples.zig");
     _ = @import("cascade/border_examples.zig");
     _ = @import("cascade/will_change_examples.zig");
     _ = @import("cascade/input_examples.zig");

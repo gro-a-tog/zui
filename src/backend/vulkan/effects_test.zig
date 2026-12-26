@@ -730,3 +730,106 @@ test "a kept group draws again when a look or a view changes in a plane inside i
     defer gpa.free(pixels);
     for ([_]usize{ 20, 40 }, [_][4]u8{ .{ 0, 51, 0, 255 }, .{ 0, 0, 51, 255 } }) |y, expected| try testing.expectEqual(expected, pixels[(y * size[0] + 30) * 4 ..][0..4].*);
 }
+
+/// Two groups that a sheet makes, the first around a box that fades and one
+/// in a plane, the second around another group.
+const Fading = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Fading, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0xffffff), .classes = &.{.named("page")} });
+        defer ui.close(page);
+        for ([_]zui.Tape.Class{ .named("glass"), .named("gray") }, 0..) |class, i| {
+            const group = ui.open(.{ .id = .index(i), .classes = &.{ .named("group"), class } });
+            defer ui.close(group);
+            for ([_]zui.Tape.Class{ .named("flat"), .named("raised"), .named("bright") }, 0..) |box, b| {
+                ui.close(ui.open(.{ .id = .index(b), .classes = &.{ .named("box"), box } }));
+            }
+        }
+    }
+
+    const sheet =
+        \\.page { flex-direction: row; gap: 10px; padding: 10px; background-image: linear-gradient(90deg, #ff0000, #0000ff) }
+        \\.group { width: 40px; height: 80px; gap: 5px; padding: 5px; border-radius: 9px; overflow: hidden }
+        \\.glass { backdrop-filter: blur(3px) }
+        \\.gray { filter: grayscale(0.5) }
+        \\.box { width: 30px; height: 20px; background-color: #202020; transition: background-color 1s linear }
+        \\.box:hover { background-color: #ffffff }
+        \\.raised { transform: perspective(90px) translateZ(0) }
+        \\.bright { filter: brightness(1.4) }
+    ;
+};
+
+test "a frame that changes what records hold alone keeps the plan of its groups, and draws what one made anew does" {
+    const io = testing.io;
+    var window: zui.testing.Window = try .init(gpa, io, Fading, .{}, .{ .size = .{ .w = 120, .h = 100 }, .has_damage = true, .sheet = Fading.sheet });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    const context = try test_context.get();
+    var kept: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+    defer kept.deinit();
+    var frames: usize = 0;
+    // The middle of each box, in each group.
+    for ([_]f32{ 30, 80 }) |x| for ([_]f32{ 25, 50, 75 }) |y| {
+        try window.dispatch(.{ .pointer_move = .{ .x = x, .y = y } });
+        for (0..5) |step| {
+            frames += 1;
+            try window.runTimers(.fromNanoseconds(@as(i96, frames) * 100 * std.time.ns_per_ms));
+            try window.runFrameTimers();
+            try window.frame();
+            try kept.draw(drawn);
+            // Each of the frames in flight has a plan of its own.
+            if (step >= 3) try testing.expect(kept.stats.is_kept);
+            const pixels = try kept.readPixels(gpa);
+            defer gpa.free(pixels);
+            var anew: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+            defer anew.deinit();
+            try anew.draw(drawn);
+            try testing.expect(!anew.stats.is_kept);
+            const expected = try anew.readPixels(gpa);
+            defer gpa.free(expected);
+            try testing.expectEqualSlices(u8, expected, pixels);
+            drawn.damage.clear();
+        }
+    };
+}
+
+test "the stamps of a plan kept through a fade are those of a plan made anew" {
+    const Planner = @import("Effects.zig");
+    var window: zui.testing.Window = try .init(gpa, testing.io, Fading, .{}, .{ .size = .{ .w = 120, .h = 100 }, .has_damage = true, .sheet = Fading.sheet });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    var half_planes: std.ArrayList(zui.space.HalfPlane) = .empty;
+    defer half_planes.deinit(gpa);
+    var kept: Planner.Plan = .{};
+    defer kept.deinit(gpa);
+    var anew: Planner.Plan = .{};
+    defer anew.deinit(gpa);
+    try Planner.plan(gpa, &kept, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
+    var now: i96 = 0;
+    // The box in a plane and the one beside it, in the first group.
+    for ([_]f32{ 50, 25 }) |y| {
+        try window.dispatch(.{ .pointer_move = .{ .x = 30, .y = y } });
+        for (0..6) |step| {
+            const arrangement = drawn.arrangement;
+            const before = kept.draws.items[0].stamp;
+            now += 100 * std.time.ns_per_ms;
+            try window.runTimers(.fromNanoseconds(now));
+            try window.runFrameTimers();
+            try window.frame();
+            // A move of the pointer may compose the scene once more.
+            if (drawn.arrangement == arrangement) {
+                try Planner.stamp(gpa, &kept, drawn, &half_planes);
+            } else {
+                try testing.expect(step < 2);
+                try Planner.plan(gpa, &kept, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
+            }
+            try Planner.plan(gpa, &anew, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
+            try testing.expectEqual(4, kept.draws.items.len);
+            for (kept.draws.items, anew.draws.items) |draw, expected| try testing.expectEqual(expected.stamp, draw.stamp);
+            if (step >= 2) try testing.expect(before != kept.draws.items[0].stamp);
+        }
+    }
+}

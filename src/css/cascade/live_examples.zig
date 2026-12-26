@@ -215,3 +215,101 @@ test "keyframes move a custom property that no rule declares" {
         try testing.expectApproxEqAbs(10 + second, radius, 0.001);
     }
 }
+
+/// A page whose dot lies in a view of its own, there while `has_card` is.
+/// The dot is another element for each `epoch`.
+const Shelf = struct {
+    pub const Props = struct { has_card: *const bool, is_on: *const bool, epoch: *const u32 };
+
+    pub fn render(_: *Shelf, ui: *Ui, props: Props) !void {
+        if (props.has_card.*) _ = ui.mount(Card, .{ .is_on = props.is_on.*, .epoch = props.epoch.* }, .{});
+    }
+
+    const Card = struct {
+        pub const Props = struct { is_on: bool, epoch: u32 };
+
+        pub fn render(_: *Card, ui: *Ui, props: Card.Props) !void {
+            const page = ui.open(.{ .classes = if (props.is_on) classesOf(&.{ "page", "on" }) else classesOf(&.{"page"}) });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .id = .index(props.epoch), .classes = classesOf(&.{"dot"}) }));
+        }
+    };
+
+    /// The radius of the dot's gradient and the dot's width, or null while
+    /// it is not there.
+    fn dotOf(window: *const TestWindow) ?[2]f32 {
+        for (window.core.views.items(.tape)) |*tape| {
+            if (tape.decors.items.len == 0) continue;
+            const radial = tape.decors.items[0].effect.backgrounds[0].image.radial;
+            return .{ radial.extent.radii.x.px, tape.nodes.items(.rect)[1].w };
+        }
+        return null;
+    }
+};
+
+test "an element whose view went and came back starts its animation again, and shows its values with no transition" {
+    const shared =
+        \\@property --r { syntax: "<length>"; inherits: false; initial-value: 4px }
+        \\@keyframes grow { from { --r: 10px } to { --r: 110px } }
+        \\@keyframes zoom { from { font-size: 10px } to { font-size: 110px } }
+        \\.page { width: 400px; height: 100px; flex-direction: row }
+        \\.dot { width: 1em; height: 40px; background-image: radial-gradient(circle var(--r) at 50% 50%, #ff0000, transparent) }
+        \\
+    ;
+    for ([_]struct { []const u8, [2]f32, [2]f32 }{
+        .{ shared ++ ".dot { --r: 10px; font-size: 10px; transition: --r 10s linear, font-size 10s linear } .on .dot { --r: 110px; font-size: 110px }", .{ 110, 110 }, .{ 110, 110 } },
+        .{ shared ++ ".dot { animation: grow 10s linear both, zoom 10s linear both }", .{ 10, 10 }, .{ 60, 60 } },
+    }) |case| {
+        const source, const first, const later = case;
+        errdefer std.debug.print("{s}\n", .{source});
+        var has_card = true;
+        var is_on = false;
+        const epoch: u32 = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Shelf, .{ .has_card = &has_card, .is_on = &is_on, .epoch = &epoch }, .{ .sheet = source });
+        defer window.deinit();
+        try window.frame();
+        is_on = true;
+        window.invalidate();
+        try frameAt(&window, 0);
+        for (1..5) |second| try frameAt(&window, @floatFromInt(second));
+        try testing.expectEqual([2]f32{ 50, 50 }, Shelf.dotOf(&window).?);
+        const styles = window.core.styles.?;
+        // Once with the motions under way, and once with them over.
+        for ([_]f64{ 20, 60 }) |second| {
+            has_card = false;
+            window.invalidate();
+            try frameAt(&window, second);
+            try testing.expectEqual(null, Shelf.dotOf(&window));
+            try testing.expectEqual(0, styles.live_readers.readers.items.len);
+            try testing.expect(!styles.custom_motions.hasPlaces());
+            try testing.expect(!window.hasFrameTimers());
+            has_card = true;
+            window.invalidate();
+            try frameAt(&window, second + 10);
+            try testing.expectEqual(first, Shelf.dotOf(&window).?);
+            try frameAt(&window, second + 15);
+            try testing.expectEqual(later, Shelf.dotOf(&window).?);
+            try frameAt(&window, second + 30);
+            try testing.expectEqual([2]f32{ 110, 110 }, Shelf.dotOf(&window).?);
+        }
+    }
+}
+
+test "a body that gives its elements other ids leaves no reader of those that went" {
+    const has_card = true;
+    const is_on = false;
+    var epoch: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Shelf, .{ .has_card = &has_card, .is_on = &is_on, .epoch = &epoch }, .{ .sheet = keyframes_sheet });
+    defer window.deinit();
+    const styles = window.core.styles.?;
+    var followed: usize = 0;
+    for (0..20) |round| {
+        epoch += 1;
+        window.invalidate();
+        for (0..3) |step| try frameAt(&window, @floatFromInt(3 * round + step));
+        try testing.expectEqual(1, styles.live_readers.readers.items.len);
+        try testing.expect(styles.live_readers.reads.items.len <= 2);
+        try testing.expect(styles.stats.followed > followed);
+        followed = styles.stats.followed;
+    }
+}

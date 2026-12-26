@@ -244,7 +244,7 @@ pub noinline fn growRows(system: anytype, gpa: Allocator, ref: text.LineRef, emp
     const px = @as(f32, @floatFromInt(key.size)) / system.key_scale;
     const mark = try system.shapeEmphasis(gpa, &emphasis.mark, key.font, px);
     if (mark.glyphs.len == 0) return;
-    const metrics = try system.fontMetrics(gpa, key.font, px);
+    const metrics = system.fontMetrics(try system.matchFont(gpa, key.font), px);
     const above, const below = reachOf(@round(metrics.ascent), @round(metrics.descent), mark, emphasis.position.side);
     system.lines.at(ref).reach(above, below);
 }
