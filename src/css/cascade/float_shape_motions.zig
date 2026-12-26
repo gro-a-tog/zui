@@ -18,7 +18,6 @@ const tree = @import("../tree.zig");
 const CustomMotions = @import("CustomMotions.zig");
 const font_sizes = @import("font_sizes.zig");
 const Holes = @import("Holes.zig");
-const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 const zooming = @import("zoom.zig");
@@ -26,7 +25,7 @@ const Outside = style.FloatShape.Outside;
 const Shape = style.shape.Shape;
 
 /// Those of `Motions.Stepped` that this file steps.
-const properties = [_]Style.Property{ .shape_outside, .shape_margin, .shape_image_threshold };
+pub const properties = [_]Style.Property{ .shape_outside, .shape_margin, .shape_image_threshold };
 
 /// The shape of a float whose transition moves it.
 pub const Moving = struct {
@@ -155,44 +154,37 @@ const Change = union(enum) {
     }
 };
 
-/// Steps what moves the shape of the element of `up`, whose style `styled` the
-/// cascade just made of the entries `entries`, and gives the style what it
-/// shows now. Out of line, as few sheets move a shape.
-pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles.Parent, styled: *state_looks.Styled) Allocator.Error!void {
+/// Steps by `step` what moves the shape of the element of `up`, whose style
+/// `styled` the cascade just made of the entries `entries`, and gives the
+/// style what it shows now. Out of line, as few sheets move a shape.
+pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, up: *Styles.Parent, styled: *state_looks.Styled, step: *const CustomMotions.Step) Allocator.Error!void {
+    // The font size may have failed to compute.
     if (up.failure != null) return;
-    const gpa = core.gpa;
-    const motions = &styles.custom_motions;
-    const now = core.scene.animations.now;
-    const place = styles.placeOf(core, up.element);
-    const subject: Rules.Subject = .{ .core = core, .element = up.element };
-    const built = try styles.motions.resolve(gpa, &styles.rules, entries, &subject);
-    const is_stepped = (styles.steps_customs and styles.moves_customs) or styles.rules.features.contains(.font_sizes);
-    const animations = try motions.placed(gpa, place, built.custom_animations);
-    if (!is_stepped) try motions.stepAnimations(gpa, &styles.customs, place, animations, now);
+    const element = step.place.element;
     const own = styled.computed.rare(.float_shape);
     var shown = own.*;
     var animated: Motions.Stepped.Set = .empty;
-    if (animations.len != 0) for (properties) |property| {
+    if (step.animations.len != 0) for (properties) |property| {
         if (font_sizes.isImportant(&styles.rules, entries, property)) continue;
-        if (try animate(styles, core, up, place.element, animations, property, own, now, &shown)) animated.insert(Motions.Stepped.of(property).?);
+        if (try animate(styles, core, up, element, step.animations, property, own, step.now, &shown)) animated.insert(Motions.Stepped.of(property).?);
     };
-    const transitions = styles.motions.stepTransitionsOf(built);
     const has_transition = for (properties) |property| {
-        if (transitions.get(Motions.Stepped.of(property).?) != null) break true;
+        if (step.transitions.getPtrConst(Motions.Stepped.of(property).?).* != null) break true;
     } else false;
     if (has_transition) {
         // Neither does an element that is not drawn start a transition
         // (css-transitions-1 §3).
         if (styled.computed.display == .none) animated = Motions.Stepped.float_shape;
-        try transit(styles, core, up, place, own, transitions, animated, &shown, now);
-    } else motions.dropShape(gpa, place.element);
+        try transit(styles, core, up, step, own, animated, &shown);
+    } else styles.custom_motions.dropShape(core.gpa, element);
     if (!Style.eqlDeep(shown, own.*)) try styled.computed.setRare(up.arena, .float_shape, shown);
 }
 
-/// Gives `shown` each property that the transitions of the element at `place`
-/// move, as it is at `now` on its way to that of `own`, but for those of
-/// `held`, which start none.
-fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, place: CustomMotions.Place, own: *const Style.FloatShape, transitions: Motions.StepTransitions, held: Motions.Stepped.Set, shown: *Style.FloatShape, now: Io.Timestamp) Allocator.Error!void {
+/// Gives `shown` each property that the transitions of `step` move, as it is
+/// now on its way to that of `own`, but for those of `held`, which start none.
+fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, step: *const CustomMotions.Step, own: *const Style.FloatShape, held: Motions.Stepped.Set, shown: *Style.FloatShape) Allocator.Error!void {
+    const place = &step.place;
+    const now = step.now;
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     const moving = motions.shapes.getPtr(place.element) orelse started: {
@@ -224,7 +216,7 @@ fn transit(styles: *Styles, core: *const Core, up: *Styles.Parent, place: Custom
         const stepped = Motions.Stepped.of(property).?;
         const change: Change = if (held.contains(stepped))
             .jumps
-        else if (transitions.get(stepped)) |timed|
+        else if (step.transitions.get(stepped)) |timed|
             if (is_carried) .follows else .{ .moves = timed }
         else
             .jumps;

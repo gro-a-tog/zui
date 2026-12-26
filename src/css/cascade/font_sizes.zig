@@ -16,46 +16,35 @@ const state_looks = @import("../invalidate/looks.zig");
 const Motions = @import("../Motions.zig");
 const tree = @import("../tree.zig");
 const CustomMotions = @import("CustomMotions.zig");
+const float_shape_motions = @import("float_shape_motions.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 
-/// Steps what moves the font size of the element of `up`, whose style `styled`
-/// the cascade just made of the entries `entries` over `declared`, and
-/// computes the style again from the size it shows, where that is another
-/// than its declarations make. Out of line, as few sheets move a font size.
-pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Styles.Parent, styled: *state_looks.Styled) Allocator.Error!void {
-    if (up.failure != null) return;
-    const gpa = core.gpa;
-    const motions = &styles.custom_motions;
-    const now = core.scene.animations.now;
-    const place = styles.placeOf(core, up.element);
-    const subject: Rules.Subject = .{ .core = core, .element = up.element };
-    const built = try styles.motions.resolve(gpa, &styles.rules, entries, &subject);
-    // `CustomMotions.follow` stepped them in a sheet whose custom properties
-    // move.
-    const animations = try motions.placed(gpa, place, built.custom_animations);
-    if (!styles.steps_customs or !styles.moves_customs) try motions.stepAnimations(gpa, &styles.customs, place, animations, now);
+/// Steps by `step` what moves the font size of the element of `up`, whose
+/// style `styled` the cascade just made of the entries `entries` over
+/// `declared`, and computes the style again from the size it shows, where that
+/// is another than its declarations make.
+pub fn apply(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Styles.Parent, styled: *state_looks.Styled, step: *const CustomMotions.Step) Allocator.Error!void {
+    const element = step.place.element;
     const end = up.font_size.?;
-    const animated = if (animations.len == 0 or isImportant(&styles.rules, entries, .font_size)) null else try animatedSize(styles, up, place.element, animations, end, now);
-    const transitions = styles.motions.stepTransitionsOf(built);
-    const transition = transitions.get(.font_size) orelse {
-        motions.dropSize(place.element);
-        return compute(styles, entries, declared, up, styled, animated orelse end, null, .initFill(null));
+    const animated = if (step.animations.len == 0 or isImportant(&styles.rules, entries, .font_size)) null else try animatedSize(styles, up, element, step.animations, end, step.now);
+    const transition = if (step.transitions.getPtrConst(.font_size).*) |*timing| timing else {
+        styles.custom_motions.dropSize(element);
+        return compute(styles, entries, declared, up, styled, animated orelse end, null);
     };
     // Neither does an element that is not drawn start a transition
     // (css-transitions-1 §3).
     const is_held = animated != null or styled.computed.display == .none;
-    const moved = try transit(styles, core, up.element, place, end, transition, is_held, now);
-    if (animated) |size| return compute(styles, entries, declared, up, styled, size, null, .initFill(null));
-    try compute(styles, entries, declared, up, styled, moved, built.transition, transitions);
+    const moved = try transit(styles, core, up.element, step.place, end, transition, is_held, step.now);
+    try compute(styles, entries, declared, up, styled, animated orelse moved, if (animated == null) step else null);
 }
 
 /// Computes `styled` again with `size` as the element's font size, where it
-/// is another than the cascade gave it. What `transition` and `steps` move
+/// is another than the cascade gave it. What the transitions of `step` move
 /// beside the font size keeps its value, since it goes to what the end of the
 /// font size makes it (css-transitions-1 §3, the after-change style).
-fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *Styles.Parent, styled: *state_looks.Styled, size: f32, transition: ?*const style.Transition, steps: Motions.StepTransitions) Allocator.Error!void {
+fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *Styles.Parent, styled: *state_looks.Styled, size: f32, step: ?*const CustomMotions.Step) Allocator.Error!void {
     if (size == up.font_size.?) return;
     // A frame of the size writes more than what reads a live value.
     styles.live_readers.is_noting = false;
@@ -77,18 +66,23 @@ fn compute(styles: *Styles, entries: []const u32, declared: *const Style, up: *S
     };
     const settled = styled.computed;
     try Styles.cascade(&styles.rules, resting, &sized, up, &styled.computed);
-    var moved: style.Animatable.Set = .empty;
-    var at = transition;
-    while (at) |item| : (at = item.next) moved.setUnion(item.properties);
-    for (std.enums.values(Style.Property)) |property| {
-        const is_moved = if (Motions.animatableOf(property)) |animatable|
-            moved.contains(animatable)
-        else if (Motions.Stepped.of(property)) |stepped|
-            stepped != .font_size and steps.get(stepped) != null
-        else
-            false;
-        if (is_moved and !settled.eqlProperty(&styled.computed, property)) try styled.computed.set(up.arena, property, settled.get(property));
+    const moving = step orelse return;
+    for (float_shape_motions.properties) |property| {
+        if (moving.transitions.getPtrConst(Motions.Stepped.of(property).?).* != null) try keep(&styled.computed, up.arena, &settled, property);
     }
+    var moved: style.Animatable.Set = .empty;
+    var at = moving.transition;
+    while (at) |item| : (at = item.next) moved.setUnion(item.properties);
+    if (moved.count() == 0) return;
+    for (std.enums.values(Style.Property)) |property| {
+        const animatable = Motions.animatableOf(property) orelse continue;
+        if (moved.contains(animatable)) try keep(&styled.computed, up.arena, &settled, property);
+    }
+}
+
+/// Gives `computed` the value that `settled` has of `property`.
+fn keep(computed: *Style, arena: Allocator, settled: *const Style, property: Style.Property) Allocator.Error!void {
+    if (!settled.eqlProperty(computed, property)) try computed.set(arena, property, settled.get(property));
 }
 
 /// Whether an important declaration among `entries` gives `property`, which
@@ -105,7 +99,7 @@ pub fn isImportant(rules: *const Rules, entries: []const u32, property: Style.Pr
 /// The size in pixels that `element`, at `place`, shows at `now` on its way
 /// to `end`, which its declarations make. A change of that starts or changes
 /// a transition along `timing`, and none while `is_held`.
-fn transit(styles: *Styles, core: *const Core, element: tree.Element, place: CustomMotions.Place, end: f32, timing: Motions.StepTransition, is_held: bool, now: Io.Timestamp) Allocator.Error!f32 {
+fn transit(styles: *Styles, core: *const Core, element: tree.Element, place: CustomMotions.Place, end: f32, timing: *const Motions.StepTransition, is_held: bool, now: Io.Timestamp) Allocator.Error!f32 {
     const motions = &styles.custom_motions;
     const found = try motions.sizes.getOrPut(core.gpa, place.element);
     const size = found.value_ptr;

@@ -14,6 +14,7 @@ const tokenizer = @import("../tokenizer.zig");
 const values = @import("../values.zig");
 const animation = @import("../../animation.zig");
 const motion = @import("../../motion.zig");
+const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Customs = @import("Customs.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
@@ -245,6 +246,17 @@ pub const Place = struct {
     stamp: u32,
     /// The motions of the window's own properties.
     table: *const animation.Table,
+};
+
+/// What moves the properties of `Motions.Stepped` of an element at `now`, which
+/// `font_sizes.zig` and `float_shape_motions.zig` step.
+pub const Step = struct {
+    place: Place,
+    now: Io.Timestamp,
+    animations: []const Motions.CustomAnimation,
+    transitions: *const Motions.StepTransitions,
+    /// The transition of every other property.
+    transition: ?*const style.Transition,
 };
 
 /// The value a property under way shows, as a run of the tokens that

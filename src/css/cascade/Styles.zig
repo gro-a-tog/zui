@@ -1125,9 +1125,37 @@ fn stepsProperties(features: std.EnumSet(Rules.Feature)) bool {
 /// `up`, whose style `styled` the cascade just made of the entries `entries`
 /// over `declared`. Out of line, as few sheets move one.
 noinline fn stepProperties(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
-    if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, entries, declared, up, styled);
+    if (up.failure != null) return;
+    const gpa = core.gpa;
+    const motions = &styles.custom_motions;
+    // `CustomMotions.follow` steps the animations in a sheet whose custom
+    // properties move.
+    const steps_animations = !styles.steps_customs or !styles.moves_customs;
+    const now = core.scene.animations.now;
+    // An element that moves none ends what moved it before.
+    if (!styles.motions.asks_element and !styles.motions.movesStepped(&styles.rules, entries)) {
+        const has_animated = steps_animations and motions.animated.items.len != 0;
+        if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0) return;
+        const place = styles.placeOf(core, up.element);
+        if (has_animated) try motions.stepAnimations(gpa, &styles.customs, place, &.{}, now);
+        if (motions.sizes.count() != 0) motions.dropSize(place.element);
+        if (motions.shapes.count() != 0) motions.dropShape(gpa, place.element);
+        return;
+    }
+    const place = styles.placeOf(core, up.element);
+    const built = try styles.motions.resolve(gpa, &styles.rules, entries, &.{ .core = core, .element = up.element });
+    const animations = if (built.custom_animations.len == 0) built.custom_animations else try motions.placed(gpa, place, built.custom_animations);
+    if (steps_animations) try motions.stepAnimations(gpa, &styles.customs, place, animations, now);
+    const step: CustomMotions.Step = .{
+        .place = place,
+        .now = now,
+        .animations = animations,
+        .transitions = styles.motions.stepTransitionsOf(&built),
+        .transition = built.transition,
+    };
+    if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, entries, declared, up, styled, &step);
     // A shape may be in `em` of the size that moves.
-    if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled);
+    if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled, &step);
 }
 
 /// Whether the sheet's transitions may move custom properties.
