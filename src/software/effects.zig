@@ -196,10 +196,21 @@ pub const Taps = struct {
 /// the way down adds its rows from the top, and then those past its ends.
 pub fn blurAcross(kernel: []const f32, edge: Edge, from: []const Color, to: []Color) void {
     const radius = kernel.len / 2;
+    // The pixels from `even` up to `seen` have one color.
+    var even: usize = 0;
+    var seen: usize = 0;
     for (to, 0..) |*out, column| {
         // The taps whose pixels are inside the row.
         const first = radius -| column;
         const end = @min(kernel.len, from.len + radius - column);
+        while (seen < column + end - radius) : (seen += 1) {
+            if (seen != 0 and @reduce(.Or, from[seen] != from[seen - 1])) even = seen;
+        }
+        // Taps of one color add up to what those of the pixel before did.
+        if (even + radius < column and end == kernel.len) {
+            out.* = to[column - 1];
+            continue;
+        }
         var sum: Color = @splat(0);
         for (kernel[first..end], column + first - radius..) |weight, at| sum += from[at] * @as(Color, @splat(weight));
         if (edge == .mirror and end - first != kernel.len) {
@@ -771,9 +782,11 @@ test "a blur that keeps a ring of rows gives the bits that a blur over a plane g
             const count = size[0] * size[1];
             const pixels = try gpa.alloc(Color, count);
             defer gpa.free(pixels);
-            for (pixels) |*pixel| {
+            for (pixels, 0..) |*pixel, i| {
                 const alpha = random.float(f32);
                 pixel.* = .{ random.float(f32) * alpha, random.float(f32) * alpha, random.float(f32) * alpha, alpha };
+                // Most of every other row has one color, as inside a box.
+                if ((i / size[0]) % 2 == 0 and i % size[0] > size[0] / 8) pixel.* = .{ 0.1, 0.2, 0.3, 0.7 };
             }
             const expected = try gpa.dupe(Color, pixels);
             defer gpa.free(expected);
