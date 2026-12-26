@@ -8,11 +8,13 @@ const animation = @import("../../animation.zig");
 const geometry = @import("../../geometry.zig");
 const hit = @import("../../hit.zig");
 const visibility = @import("../../visibility.zig");
+const Software = @import("../../software/Renderer.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
+const expectSamePicture = @import("motion_examples.zig").expectSamePicture;
 const stepTo = @import("font_size_examples.zig").stepTo;
 const Color = geometry.Color;
 
@@ -315,4 +317,137 @@ test "an element whose keyframes of visibility are over or go hides and shows wi
         try shown.turn(change, false);
         try shown.expectVisible(true);
     };
+}
+
+/// A card with nothing inside but a view, whose root holds another view with
+/// a text for its root.
+const Nest = struct {
+    pub const Props = struct { is_on: *const bool };
+
+    pub fn render(_: *Nest, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = examples.classes(&.{"page"}) });
+        defer ui.close(page);
+        const card = ui.open(.{ .classes = if (props.is_on.*) examples.classes(&.{ "card", "on" }) else examples.classes(&.{"card"}) });
+        defer ui.close(card);
+        const holder = ui.open(.{ .classes = examples.classes(&.{"holder"}) });
+        defer ui.close(holder);
+        _ = ui.mount(Middle, .{}, .{});
+    }
+
+    const Middle = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Middle, ui: *Ui, _: Middle.Props) !void {
+            const middle = ui.open(.{ .classes = examples.classes(&.{"middle"}) });
+            defer ui.close(middle);
+            ui.write("one", .{});
+            _ = ui.mount(Leaf, .{}, .{});
+        }
+    };
+
+    const Leaf = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Leaf, ui: *Ui, _: Leaf.Props) !void {
+            const leaf = ui.open(.{ .classes = examples.classes(&.{"leaf"}) });
+            defer ui.close(leaf);
+            ui.write("two", .{});
+        }
+    };
+
+    /// The colors of the two texts.
+    fn colors(window: *const TestWindow) [2]Color {
+        const tapes = window.core.views.items(.tape);
+        return .{ tapes[1].texts.items[0].color, tapes[2].texts.items[0].color };
+    }
+};
+
+test "a color that moves reaches the texts of the views mounted inside the element that inherit it" {
+    const red: Color = .rgb(0xff0000);
+    const half: Color = .rgb(0x800080);
+    const blue: Color = .rgb(0x0000ff);
+    const green: Color = .rgb(0x00ff00);
+    const Case = struct { sheet: []const u8, start: [2]Color, middle: [2]Color, end: [2]Color, back: [2]Color };
+    for ([_]Case{
+        .{ .sheet = ".card { transition: color 1s linear }", .start = @splat(red), .middle = @splat(half), .end = @splat(blue), .back = @splat(half) },
+        // An element between that sets a color keeps it, the one it had too.
+        .{ .sheet = ".card { transition: color 1s linear } .holder { color: red }", .start = @splat(red), .middle = @splat(red), .end = @splat(red), .back = @splat(red) },
+        .{ .sheet = ".card { transition: color 1s linear } .middle { color: blue }", .start = @splat(blue), .middle = @splat(blue), .end = @splat(blue), .back = @splat(blue) },
+        .{ .sheet = ".card { transition: color 1s linear } .leaf { color: #00ff00 }", .start = .{ red, green }, .middle = .{ half, green }, .end = .{ blue, green }, .back = .{ half, green } },
+        .{ .sheet = ".card { transition: color 1s linear } .leaf, .middle { color: blue } .middle, .leaf { color: inherit }", .start = @splat(red), .middle = @splat(half), .end = @splat(blue), .back = @splat(half) },
+        // One that moves its own takes its own time.
+        .{ .sheet = ".card { transition: color 1s linear } .leaf { transition: color 2s linear }", .start = @splat(red), .middle = .{ half, .rgb(0xbf0040) }, .end = .{ blue, half }, .back = .{ half, .rgb(0xbf0040) } },
+        .{ .sheet = ".card { transition: color 2s linear } .middle { transition: color 1s linear }", .start = @splat(red), .middle = @splat(half), .end = @splat(blue), .back = @splat(half) },
+        // Keyframes that end leave the color of the card.
+        .{ .sheet = "@keyframes turn { from { color: #000000 } to { color: #00ff00 } } .on, .page:hover .card { animation: turn 1s linear }", .start = @splat(.rgb(0x000000)), .middle = @splat(.rgb(0x008000)), .end = @splat(blue), .back = @splat(red) },
+    }) |case| for (std.enums.values(Change)) |change| {
+        errdefer std.debug.print("{s} by {t}\n", .{ case.sheet, change });
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ size, ".card { color: red } .page:hover .card, .on { color: blue }\n", case.sheet });
+        defer testing.allocator.free(sheet);
+        var is_on = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Nest, .{ .is_on = &is_on }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        for ([_]bool{ true, false }) |turn| {
+            switch (change) {
+                .hover => try window.dispatch(.{ .pointer_move = if (turn) .{ .x = 150, .y = 90 } else .{ .x = 350, .y = 190 } }),
+                .class => {
+                    is_on = turn;
+                    window.invalidate();
+                },
+            }
+            try window.frame();
+            if (!turn) break;
+            try testing.expectEqual(case.start, Nest.colors(&window));
+            try stepTo(&window, 500);
+            try testing.expectEqual(case.middle, Nest.colors(&window));
+            // A view that runs again shows the color where it is.
+            for ([_]u32{ 1, 2 }) |row| window.core.invalidate(row);
+            try window.frame();
+            try testing.expectEqual(case.middle, Nest.colors(&window));
+            try stepTo(&window, 1000);
+            try testing.expectEqual(case.end, Nest.colors(&window));
+        }
+        try stepTo(&window, 1500);
+        try testing.expectEqual(case.back, Nest.colors(&window));
+        try stepTo(&window, 5000);
+        try testing.expect(!animation.isRunning(&window.core.scene.animations));
+        for (window.core.views.items(.tape)[1..], 1..) |*tape, row| {
+            const declared = window.core.groups.get(window.core.styles.?.groupOf(@intCast(row), 0).?).color;
+            try testing.expectEqual(declared, tape.texts.items[0].color);
+        }
+        // The next take-in lets go of the views.
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(0, window.core.scene.animations.colored.count());
+    };
+}
+
+test "a step of a color that moves draws the texts of a mounted view from its damage, and paints no view and allocates nothing" {
+    const sheet = size ++ ".card { color: #ff0000; transition: color 1s linear } .page:hover .card { color: #0000ff }";
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var is_on = false;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Nest, .{ .is_on = &is_on }, .{ .sheet = sheet, .has_damage = true, .size = .{ .w = 240, .h = 120 } });
+    defer window.deinit();
+    const core = &window.core;
+    var partial: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+    defer partial.deinit();
+    var whole: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+    defer whole.deinit();
+    try expectSamePicture(&window, &partial, &whole);
+    try window.dispatch(.{ .pointer_move = .{ .x = 150, .y = 90 } });
+    try expectSamePicture(&window, &partial, &whole);
+    for (1..10) |step| {
+        const allocations = failing.allocations;
+        try window.runTimers(.fromNanoseconds(@as(i96, step) * 100 * std.time.ns_per_ms));
+        try window.runFrameTimers();
+        try expectSamePicture(&window, &partial, &whole);
+        try testing.expectEqual(0, core.stats.segments_painted);
+        const shown = Nest.colors(&window);
+        for (shown, core.views.items(.tape)[1..], core.views.items(.segment)[1..]) |color, *tape, segment| {
+            try testing.expectEqual(shown[0], color);
+            try testing.expectEqual(color, core.scene.segments.items[segment].records.items[tape.texts.items[0].first_record].color);
+        }
+        if (step > 2) try testing.expectEqual(allocations, failing.allocations);
+    }
 }

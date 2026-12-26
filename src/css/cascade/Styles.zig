@@ -1001,6 +1001,20 @@ pub fn groupOf(styles: *const Styles, row: u32, node: u32) ?inherit.Group {
     return if (node < groups.len) groups[node] else null;
 }
 
+/// Whether `element` takes its text color from a rule that applies to it and
+/// not from around it. Holds too for one whose body ran since its rules were
+/// last found, which the next restyle colors.
+pub noinline fn setsColor(styles: *const Styles, core: *const Core, element: tree.Element) bool {
+    if (element.view >= styles.views.items.len or styles.views.items[element.view].renders != core.views.items(.renders)[element.view]) return true;
+    var sets = false;
+    for (styles.matched.rulesOf(element)) |entry| {
+        for (styles.rules.applicationsOf(entry)) |application| {
+            if (application.property == .color and styles.isApplying(core, element, entry)) sets = !styles.rules.isInherit(application.value);
+        }
+    }
+    return sets;
+}
+
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
 /// is empty, and the next view in its row starts from its own body. Out of
 /// line, so that destroying a view with no sheet saves no registers for it.

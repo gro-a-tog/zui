@@ -19,6 +19,7 @@ const scene = @import("scene.zig");
 const scene_fragments = @import("scene/fragments.zig");
 const layout_position = @import("layout/position.zig");
 const shadows = @import("animation/shadows.zig");
+const text_color = @import("animation/text_color.zig");
 const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
@@ -42,6 +43,10 @@ pub const Property = style.Animatable;
 /// What a motion of one shows stands there beside what the element declares,
 /// so that the element goes on inheriting.
 pub const handed_down: Property.Set = .initMany(&.{ .visibility, .text_shadow, .pointer_events });
+
+/// Those and the text color, which an element without a motion of its own shows
+/// as the elements around it do.
+const inherited: Property.Set = handed_down.unionWith(.initOne(.color));
 
 const property_count = @typeInfo(Property).@"enum".field_names.len;
 
@@ -409,9 +414,12 @@ pub const Moving = struct {
     /// Whether its transition moves an outline too and the element had none at
     /// the last take-in, which left the outline no entries.
     is_bare: bool = false,
-    /// Whether it moves one of `handed_down`, here so that a step of any other
+    /// Whether it moves one of `inherited`, here so that a step of any other
     /// property looks up no key for it.
     is_inherited: bool,
+    /// Whether it moves the text color of an element with a view mounted inside,
+    /// which takes the color too.
+    has_views: bool = false,
 
     /// The value at `now`.
     pub fn at(moving: *const Moving, now: Io.Timestamp) Shown {
@@ -527,6 +535,8 @@ pub const Keyframed = struct {
     /// Whether it ended and its element shows where, so that a step leaves
     /// the element to what else moves it.
     is_held: bool = false,
+    /// `Moving.has_views` for keyframes that set the text color.
+    has_views: bool = false,
 
     /// Takes `keyframes` as those it runs through.
     pub fn runThrough(keyframed: *Keyframed, keyframes: *const style.Keyframes) void {
@@ -682,6 +692,12 @@ pub const Table = struct {
     /// The filter lists and clip paths that motions show, by element and
     /// property, which the elements' decors point at while they move.
     stored: std.array_hash_map.Auto(Stored.Key, *Stored) = .empty,
+    /// The views whose texts hold the color of a motion around their slot, by
+    /// key.
+    colored: std.array_hash_map.Auto(Tape.Key, text_color.Colored) = .empty,
+    /// Whether a color that moves may reach a mounted view, which each take-in
+    /// then hands it to.
+    hands_color: bool = false,
     /// Whether one of `stored` may have lost its motion since the last
     /// take-in.
     may_prune: bool = false,
@@ -712,6 +728,7 @@ pub const Table = struct {
         table.declared.deinit(gpa);
         table.touched.deinit(gpa);
         table.moved.deinit(gpa);
+        table.colored.deinit(gpa);
         table.before.deinit(gpa);
         table.hidden_nodes.deinit(gpa);
         table.lists.promote(gpa).deinit();
@@ -789,7 +806,7 @@ pub const Table = struct {
 
     /// Whether a take-in has something to find.
     pub fn isNoted(table: *const Table) bool {
-        return table.declared.items.len != 0 or table.touched.items.len != 0;
+        return table.declared.items.len != 0 or table.touched.items.len != 0 or table.hands_color;
     }
 
     /// How far the timeline is that animation `index` of the element with
@@ -1176,6 +1193,7 @@ pub noinline fn takeDeclared(core: *Core, everything: bool) Allocator.Error!void
     table.declared.clearRetainingCapacity();
     table.touched.clearRetainingCapacity();
     table.before.clearRetainingCapacity();
+    if (table.hands_color) try text_color.takeDeclared(core);
     if (table.may_prune) pruneStored(table, gpa);
     // The tapes just declared have no rectangles until layout, so each
     // animation keeps what the last step found of its element.
@@ -1414,7 +1432,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     };
     var fresh: [property_count]Shown = undefined;
     var wanted_each = wanted.iterator();
-    while (wanted_each.next()) |property| fresh[@backingInt(property)] = if (handed_down.contains(property)) computed(core, row, node, property) else read(tape, node, property);
+    while (wanted_each.next()) |property| fresh[@backingInt(property)] = if (inherited.contains(property)) computed(core, row, node, property) else read(tape, node, property);
     if (wanted.intersectWith(size_properties).count() != 0) {
         try keepCalculations(table, gpa, key, wanted, animated, &fresh);
         if (mixesSizes(animated, &fresh)) try ensureOffsets(tape, gpa, node);
@@ -1460,7 +1478,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             };
             if (start) |from| if (isSize(property) and from.class == .discrete and sizingOf(from).isIntrinsic()) try ensureRareLayout(tape, gpa, node);
             found.value_ptr.* = .{ .segment = segment, .seen = table.pass, .value = .{ .property = .{
-                .is_inherited = handed_down.contains(property),
+                .is_inherited = inherited.contains(property),
                 .view = row,
                 .node = node,
                 .renders = renders,
@@ -1540,6 +1558,8 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         const is_handed = handed_down.contains(property);
         if (is_handed and entered.running == null) {
             unmove(tape, node, property);
+        } else if (property == .color) {
+            takeInColor(core, row, entered, at_now);
         } else {
             if (is_handed) try ownRecord(core, row, node, property);
             _ = write(table, tape, node, property, at_now);
@@ -1596,6 +1616,8 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.easing = item.easing;
         keyframed.base = fresh;
         keyframed.composition = item.composition;
+        keyframed.has_views = keyframed.sets.contains(.color) and text_color.hasViews(core, row, node);
+        table.hands_color = table.hands_color or keyframed.has_views;
         if (item.timeline) |attachment| {
             try followTimeline(core, row, found.key_ptr.*, keyframed, item, timing, attachment);
             continue;
@@ -1635,6 +1657,17 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     };
     // The views inside took what the sheet declares.
     if (wanted.contains(.text_shadow) and tape.text_shadows != null) try handShadows(core, row, node);
+}
+
+/// Writes what `moving`, a transition of the text color of an element of the
+/// view at row `row`, shows now, or at rest the color of a motion around it.
+fn takeInColor(core: *Core, row: u32, moving: *Moving, shown: Shown) void {
+    const table = &core.scene.animations;
+    const rests = moving.running == null;
+    const around = if (rests and table.active.items.len != 0) text_color.around(core, row, moving.node) else null;
+    _ = write(table, &core.views.items(.tape)[row], moving.node, .color, if (around) |color| colorShown(color) else shown);
+    moving.has_views = !rests and text_color.hasViews(core, row, moving.node);
+    table.hands_color = table.hands_color or moving.has_views;
 }
 
 /// Whether a keyframe of `animated` gives an outline a style, which paint
@@ -2129,6 +2162,11 @@ fn readIn(core: *const Core, row: u32, tape: *const Tape, node: u32, property: P
     return switch (property) {
         .visibility => visibilityShown(visibility.visibilityUnder(tape, node, visibility.inheritedBy(core, row))),
         .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, hit.inheritedBy(core, row))) .none else .auto),
+        .color => colored: {
+            const shown = textColorShown(tape, node);
+            if (shown.class != .discrete or !hasSlot(tape, node)) break :colored shown;
+            break :colored colorShown(text_color.around(core, row, node) orelse text_color.declaredIn(core, row, node));
+        },
         else => read(tape, node, property),
     };
 }
@@ -2641,6 +2679,16 @@ fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Prop
         under = keyframeValue(keyframed, stored, tape, property, at, under);
     }
     return under;
+}
+
+/// The text color that the animations of the element with `key` show, of which
+/// `isHeld` says that one shows it.
+pub fn heldColor(table: *const Table, tape: *const Tape, key: Tape.Key) Shown {
+    var index: u8 = 1;
+    while (true) : (index += 1) {
+        const keyframed = &table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index }).?.value.keyframes;
+        if (keyframed.sets.contains(.color)) return stacked(table, tape, key, .color, keyframed.base[@backingInt(Property.color)], table.now);
+    }
 }
 
 /// The most keyframes of one property that an animation reads, with the
@@ -3345,7 +3393,7 @@ pub fn step(core: *Core) Allocator.Error!void {
             .property => |*moving| {
                 const running = if (moving.running) |*running| running else continue;
                 if (moving.is_inherited) {
-                    try stepHanded(core, at);
+                    try stepInherited(core, at);
                     continue;
                 }
                 const is_done = running.isDone(now);
@@ -3386,7 +3434,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                     }
                     const tape = &core.views.items(.tape)[keyframed.view];
                     const shown = stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now);
-                    if (handed_down.contains(property)) try moveHanded(core, keyframed.view, keyframed.node, property, shown) else move(core, keyframed.view, keyframed.node, property, shown);
+                    if (inherited.contains(property)) try moveInherited(core, keyframed.view, keyframed.node, property, shown, keyframed.has_views) else move(core, keyframed.view, keyframed.node, property, shown);
                 }
                 const phase = keyframed.timing.phaseOf(keyframed.elapsed(now));
                 keyframed.applied = keyframed.timing.applies(phase);
@@ -3402,6 +3450,9 @@ pub fn step(core: *Core) Allocator.Error!void {
                     }
                 }
                 if (handed.contains(.text_shadow)) try handShadows(core, keyframed.view, keyframed.node);
+                if (!keyframed.applied and keyframed.sets.contains(.color)) if (text_color.around(core, keyframed.view, keyframed.node)) |color| {
+                    try moveInherited(core, keyframed.view, keyframed.node, .color, colorShown(color), keyframed.has_views);
+                };
             },
             else => {},
         }
@@ -3465,10 +3516,10 @@ noinline fn holdOver(core: *Core, view: u32, node: u32) Allocator.Error!void {
     if (hands) try handShadows(core, view, node);
 }
 
-/// Steps the transition at `at`, which runs, of one of `handed_down`. Its
+/// Steps the transition at `at`, which runs, of one of `inherited`. Its
 /// element goes back to what it inherits once the motion is over, but for as
 /// long as one around it moves the same.
-noinline fn stepHanded(core: *Core, at: u32) Allocator.Error!void {
+noinline fn stepInherited(core: *Core, at: u32) Allocator.Error!void {
     const table = &core.scene.animations;
     const key = table.entries.keys()[at];
     const entry = &table.entries.values()[at];
@@ -3476,10 +3527,11 @@ noinline fn stepHanded(core: *Core, at: u32) Allocator.Error!void {
     const running = &moving.running.?;
     const is_done = running.isDone(table.now);
     entry.is_restored = false;
-    try moveHanded(core, moving.view, moving.node, key.property, if (is_done) moving.target else moving.during(running, table.now));
+    const hands_color = moving.has_views and !isHeld(table, key.element, .initOne(.color));
+    try moveInherited(core, moving.view, moving.node, key.property, if (is_done) moving.target else moving.during(running, table.now), hands_color);
     if (is_done and !isInsideMoving(core, moving.view, moving.node, key.property)) {
         moving.running = null;
-        unmove(&core.views.items(.tape)[moving.view], moving.node, key.property);
+        if (handed_down.contains(key.property)) unmove(&core.views.items(.tape)[moving.view], moving.node, key.property);
         if (key.property == .text_shadow) try handShadows(core, moving.view, moving.node);
     }
     if (table.holding + table.hidden != 0) if (animationOf(table, key.element) != null) try holdOver(core, moving.view, moving.node);
@@ -3495,8 +3547,9 @@ inline fn move(core: *Core, view: u32, node: u32, property: Property, shown: Sho
     if (reshaped) element.reshaped = true;
 }
 
-/// `move` for one of `handed_down`.
-noinline fn moveHanded(core: *Core, view: u32, node: u32, property: Property, shown: Shown) Allocator.Error!void {
+/// `move` for one of `inherited`. With `hands_color` a color goes to the views
+/// mounted inside too.
+noinline fn moveInherited(core: *Core, view: u32, node: u32, property: Property, shown: Shown, hands_color: bool) Allocator.Error!void {
     // Keyframes that a delay held back took the entry of an element that only
     // inherits.
     if (property == .text_shadow) try ownRecord(core, view, node, property);
@@ -3508,6 +3561,7 @@ noinline fn moveHanded(core: *Core, view: u32, node: u32, property: Property, sh
             return;
         },
         .text_shadow => try handShadows(core, view, node),
+        .color => if (hands_color) if (text_color.colorIn(shown)) |color| try text_color.hand(core, view, node, color, .step),
         else => {},
     }
     const element = noteMoved(&core.scene.animations, view, node);
@@ -3577,7 +3631,7 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 /// instead.
 fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
-    if (element.recolor) recolorInside(core, element.view, element.node);
+    if (element.recolor) recolorInside(core, element.view, element.node + 1, element.node);
     if (!element.own) return true;
     const index = core.views.items(.segment)[element.view];
     const segment = &core.scene.segments.items[index];
@@ -3590,7 +3644,7 @@ fn rewrite(core: *Core, element: Moved) bool {
     if (drawn.is_painted) return is_rewritten;
     if (own) |records| {
         damageOwn(&core.scene, index, records);
-        if (records.fades) damageInside(core, element.view, element.node, true);
+        if (records.fades) damageInside(core, element.view, element.node + 1, element.node, true);
     } else {
         core.scene.damageRect(drawn.covered);
     }
@@ -3598,33 +3652,33 @@ fn rewrite(core: *Core, element: Moved) bool {
     return is_rewritten;
 }
 
-/// Rewrites the records of the texts and icons inside element `node` of the
-/// view at row `view` that take their color from it, and adds where they show
-/// to the damage.
-noinline fn recolorInside(core: *Core, view: u32, node: u32) void {
+/// Rewrites the records of the texts and icons from element `first` to the end
+/// of element `node` of the view at row `view` that take their color from it or
+/// from around it, and adds where they show to the damage.
+pub noinline fn recolorInside(core: *Core, view: u32, first: u32, node: u32) void {
     const index = core.views.items(.segment)[view];
     const segment = &core.scene.segments.items[index];
     const was = segment.generation;
-    if (!recolorTexts(core, view, node) or !core.scene.has_damage or index >= core.scene.drawn.items.len) return;
+    if (!recolorTexts(core, view, first, node) or !core.scene.has_damage or index >= core.scene.drawn.items.len) return;
     const drawn = &core.scene.drawn.items[index];
     // `compose` compares a painted segment with what was drawn.
     if (drawn.is_painted) return;
-    damageInside(core, view, node, false);
+    damageInside(core, view, first, node, false);
     drawn.generation +%= segment.generation -% was;
 }
 
-/// Adds to the damage where the texts and the icons inside element `node` of
-/// the view at row `view` show that take their color from it or from around
-/// it, with the lines and the shadows of those texts. With `fades` it adds
-/// all that `looks.fadeInside` rewrites.
-noinline fn damageInside(core: *Core, view: u32, node: u32, fades: bool) void {
+/// Adds to the damage where the texts and the icons from element `first` to
+/// the end of element `node` of the view at row `view` show that take their
+/// color from it or from around it, with the lines and the shadows of those
+/// texts. With `fades` it adds all that `looks.fadeInside` rewrites.
+noinline fn damageInside(core: *Core, view: u32, first: u32, node: u32, fades: bool) void {
     const views = core.views.slice();
     const tape = &views.items(.tape)[view];
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[node];
     var shown: Damaged = .{ .target = &core.scene, .index = views.items(.segment)[view] };
     const source = if (fades) std.math.maxInt(u32) else node;
-    for (node + 1..end) |n| {
+    for (first..end) |n| {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
             .slot => {},
@@ -3644,14 +3698,14 @@ noinline fn damageInside(core: *Core, view: u32, node: u32, fades: bool) void {
     }
     const isInside = struct {
         fn isInside(of: *const Tape, text: u32, from: u32, to: u32, of_source: u32) bool {
-            return text > from and text < to and of.texts.items[of.nodes.items(.payload)[text]].color_source <= of_source;
+            return text >= from and text < to and of.texts.items[of.nodes.items(.payload)[text]].color_source <= of_source;
         }
     }.isInside;
     if (tape.decorations != null) for (text_decoration.drawnOf(tape)) |drawn| {
-        if (isInside(tape, drawn.text, node, end, source)) shown.add(drawn.first, drawn.end);
+        if (isInside(tape, drawn.text, first, end, source)) shown.add(drawn.first, drawn.end);
     };
     if (tape.text_shadows) |declared| for (declared.drawn.items) |drawn| {
-        if (isInside(tape, drawn.text, node, end, source)) shown.add(drawn.first, drawn.end);
+        if (isInside(tape, drawn.text, first, end, source)) shown.add(drawn.first, drawn.end);
     };
     if (shown.rect) |rect| core.scene.damageRect(rect);
 }
@@ -3853,11 +3907,11 @@ fn hidesLook(table: *const Table, key: Tape.Key, property: Property) bool {
     return table.entries.contains(.{ .element = key, .property = property }) or isHeld(table, key, .initOne(property));
 }
 
-/// Gives the glyph records of the texts and icons inside element `node` of
-/// the view at row `view` that take their color from it or from around it
-/// the color their runs hold, as `looks` colors them, and returns whether
-/// a record changed.
-fn recolorTexts(core: *Core, view: u32, node: u32) bool {
+/// Gives the glyph records of the texts and icons from element `first` to the
+/// end of element `node` of the view at row `view` that take their color from
+/// it or from around it the color their runs hold, as `looks` colors them, and
+/// returns whether a record changed.
+pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[view];
     const segment = &core.scene.segments.items[views.items(.segment)[view]];
@@ -3865,7 +3919,7 @@ fn recolorTexts(core: *Core, view: u32, node: u32) bool {
     const nodes = tape.nodes.slice();
     const casts = tape.text_shadows != null;
     var changed = false;
-    for (node + 1..nodes.items(.end)[node]) |n| {
+    for (first..nodes.items(.end)[node]) |n| {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
             .box, .slot => {},
@@ -3952,7 +4006,8 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     }
     // A look's color colored the texts where it goes, and they show where
     // the transition has them.
-    const recolored = has_color and recolorTexts(core, at.view, node);
+    const recolored = has_color and recolorTexts(core, at.view, node + 1, node);
+    if (has_color) handLook(core, at.view, node);
     if (target.record == Tape.Target.no_record) return (repaintHeld(core, at.view, at.target) orelse false) or recolored;
     const shown = paintOf(core, tape, node, target.*, state);
     const segment = &core.scene.segments.items[core.views.items(.segment)[at.view]];
@@ -3960,6 +4015,22 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
         if (scene_fragments.repaint(tape, segment, node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha)) |changed| return changed or recolored;
     }
     return scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) or recolored;
+}
+
+/// Hands on the color that a transition or keyframes show on element `node` of
+/// the view at row `view`, over what its look gave the views inside.
+fn handLook(core: *Core, view: u32, node: u32) void {
+    if (!text_color.hasViews(core, view, node)) return;
+    const table = &core.scene.animations;
+    const tape = &core.views.items(.tape)[view];
+    const key = tape.nodes.items(.key)[node];
+    const color = text_color.movedOf(table, tape, key) orelse return;
+    table.entries.getPtr(.{ .element = key, .property = .color }).?.value.property.has_views = true;
+    table.hands_color = true;
+    text_color.hand(core, view, node, color, .look) catch |err| switch (err) {
+        // A look hands with no memory of its own.
+        error.OutOfMemory => unreachable,
+    };
 }
 
 /// The value of `property` that an element which declared `declared` shows
@@ -4095,7 +4166,7 @@ fn restore(core: *Core, at: u32) void {
 /// The tape that still holds the element `key` at `node` as a take-in found
 /// it, or null when the body of its view ran since, which declared every
 /// value anew, or when the view went.
-fn tapeTakenIn(core: *Core, key: Tape.Key, view: u32, node: u32, renders: u32) ?*Tape {
+pub fn tapeTakenIn(core: *Core, key: Tape.Key, view: u32, node: u32, renders: u32) ?*Tape {
     const views = core.views.slice();
     if (view >= views.len or views.items(.renders)[view] != renders) return null;
     const tape = &views.items(.tape)[view];
@@ -5097,7 +5168,7 @@ fn unmove(tape: *Tape, node: u32, property: Property) void {
     }
 }
 
-/// What `property`, one of `handed_down`, computes to for element `node` of
+/// What `property`, one of `inherited`, computes to for element `node` of
 /// the view at row `row`, whatever its transition and those around it show
 /// (css-transitions-1 §starting).
 fn computed(core: *const Core, row: u32, node: u32, property: Property) Shown {
@@ -5106,11 +5177,18 @@ fn computed(core: *const Core, row: u32, node: u32, property: Property) Shown {
         .visibility => visibilityShown(visibility.declaredIn(core, row, node)),
         .pointer_events => pointerEventsShown(hit.declaredIn(core, row, node)),
         .text_shadow => if (tape.text_shadows) |declared| textShadowsShown(tape, node, declared.computed(tape, node)) else shadowShown(null),
+        .color => if (hasSlot(tape, node) or textColorShown(tape, node).class != .discrete) colorShown(text_color.declaredIn(core, row, node)) else .{ .class = .discrete },
         else => unreachable,
     };
 }
 
-/// Whether a transition of `property`, one of `handed_down`, runs on an
+/// Whether a view is mounted inside element `node` of `tape`.
+fn hasSlot(tape: *const Tape, node: u32) bool {
+    const nodes = tape.nodes.slice();
+    return std.mem.findScalar(Tape.Kind, nodes.items(.kind)[node..nodes.items(.end)[node]], .slot) != null;
+}
+
+/// Whether a transition of `property`, one of `inherited`, runs on an
 /// element around element `node` of the view at row `row`. One that ended
 /// inside it goes on showing its end until that one ends too, since what it
 /// inherits still moves.
@@ -5233,24 +5311,29 @@ fn textColorAmong(tape: *const Tape, node: u32, texts: []const Tape.Text) Shown 
     return .{ .class = .discrete };
 }
 
-/// Gives `color` to the texts and icons inside element `node` of `tape`
-/// that take their color from it or from around it.
-fn writeTextColor(tape: *Tape, node: u32, color: Color) void {
+/// Gives `color` to the texts and icons from element `first` to the end of
+/// element `node` of `tape` that take their color from it or from around it,
+/// but for those inside an element that moves its own. Returns whether one had
+/// another.
+pub fn writeTextColor(table: *const Table, tape: *Tape, first: u32, node: u32, color: Color) bool {
     const nodes = tape.nodes.slice();
-    for (node + 1..nodes.items(.end)[node]) |n| {
+    const parents = nodes.items(.parent);
+    var is_changed = false;
+    for (first..nodes.items(.end)[node]) |n| {
         const payload = nodes.items(.payload)[n];
-        switch (nodes.items(.kind)[n]) {
-            .box, .slot => {},
-            .text => {
-                const run = &tape.texts.items[payload];
-                if (run.color_source <= node) run.color = color;
-            },
-            .icon => {
-                const drawn = &tape.icons.items[payload];
-                if (drawn.color_source <= node) drawn.color = color;
-            },
-        }
+        const source, const held = switch (nodes.items(.kind)[n]) {
+            .box, .slot => continue,
+            .text => .{ tape.texts.items[payload].color_source, &tape.texts.items[payload].color },
+            .icon => .{ tape.icons.items[payload].color_source, &tape.icons.items[payload].color },
+        };
+        if (source > node or std.meta.eql(held.*, color)) continue;
+        var at = parents[n];
+        while (at > node and !text_color.moves(table, nodes.items(.key)[at])) at = parents[at];
+        if (at > node) continue;
+        held.* = color;
+        is_changed = true;
     }
+    return is_changed;
 }
 
 /// `write` for a border shape, which the images of the element's decor hold:
@@ -5330,7 +5413,9 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             paint.border_widths = edgesOf(v);
             layout.padding = plus(paint.border_widths, padding);
         },
-        .color => if (shown.class != .discrete) writeTextColor(tape, node, colorOf(v, 0)),
+        .color => if (shown.class != .discrete) {
+            _ = writeTextColor(table, tape, node + 1, node, colorOf(v, 0));
+        },
         .translate, .rotate, .scale, .offset_distance => {
             const found = tape.transformOf(node) orelse return false;
             const individual = &tape.declaredTransforms()[found].individual;
