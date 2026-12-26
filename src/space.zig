@@ -481,6 +481,5 @@ test {
     _ = Bsp;
     _ = Order;
     _ = Overlap;
-    _ = @import("space/scenes.zig");
     _ = @import("space/test.zig");
 }

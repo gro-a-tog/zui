@@ -17,15 +17,15 @@ pub fn build(b: *std.Build) void {
     @import("build/core.zig").addImports(b, zui);
 
     const test_step = b.step("test", "Run tests");
-    const tests = b.addTest(.{
-        .name = "zui",
-        .root_module = zui,
-        // Like Zig's own build, this one takes the filters from
-        // `-Dtest-filter`, which may be given more than once.
-        .filters = b.option([]const []const u8, "test-filter", "Skip tests that do not match any filter") orelse &.{},
-    });
+    // Like Zig's own build, this one takes the filters from `-Dtest-filter`,
+    // which may be given more than once.
+    const filters = b.option([]const []const u8, "test-filter", "Skip tests that do not match any filter") orelse &.{};
+    const tests = @import("build/tests.zig").library(b, zui, filters);
     const run_tests = @import("build/tests.zig").run(b, tests);
     test_step.dependOn(&run_tests.step);
+    const run_tables = @import("build/tests.zig").run(b, @import("build/tests.zig").tables(b, target));
+    test_step.dependOn(&run_tables.step);
+    b.step("test-tables", "Run the tests that go through a whole table: Unicode's bidirectional tests and the sorts of 3D scenes").dependOn(&run_tables.step);
     // Every other test program of `test` compiles zui again and takes no
     // filter.
     b.step("test-zui", "Run the tests of the library alone, which is the program that -Dtest-filter filters").dependOn(&run_tests.step);
