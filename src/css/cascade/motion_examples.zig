@@ -681,7 +681,7 @@ test "a hover that fades lays nothing out, whatever else the element could move"
         "background-color 1s linear, min-width 1s linear",
         "background-color 1s linear, box-shadow 1s linear, opacity 1s linear",
         "all 1s linear",
-    }) |transition| for ([_][]const u8{ "", "transform: perspective(180px) translateZ(0);" }) |rest| {
+    }) |transition| for ([_][]const u8{ "", "transform: translateZ(1px);" }) |rest| {
         errdefer std.debug.print("transition: {s}; {s}\n", .{ transition, rest });
         var buffer: [512]u8 = undefined;
         var window = try Family.open(try std.mem.print(&buffer,
@@ -749,16 +749,17 @@ test "a frame of a fade rewrites the records of the element that fades, and dama
         .{ "transition: background-color 1s linear", "background-color: #ffffff" },
         .{ "border: 1px solid #000000; transition: background-color 1s linear, border-color 1s linear", "border-color: #ff0000; background-color: #ffffff" },
         .{ "opacity: 0.2; transition: background-color 1s linear, opacity 1s linear", "opacity: 1; background-color: #ffffff" },
-        // An element with a plane, which a transition of `transform` gives
-        // it at rest too, and whose soft edge reaches one pixel out.
+        // An element whose transform rests at none draws flat.
         .{ "transition: all 1s linear", "background-color: #ffffff" },
         .{ "transform: perspective(180px) translateZ(0); transition: background-color 1s linear", "background-color: #ffffff" },
+        // One with a plane, whose soft edge reaches one pixel out.
+        .{ "transform: translateZ(1px); transition: background-color 1s linear", "background-color: #ffffff" },
     }, 0..) |case, i| {
         errdefer std.debug.print("{s}; hover: {s}\n", .{ case[0], case[1] });
         var buffer: [512]u8 = undefined;
         var fading: Fading = try .open(&buffer, case[0], case[1]);
         defer fading.window.deinit();
-        const box: scene.PixelRect = if (i < 3) .{ .x = 10, .y = 10, .w = 50, .h = 20 } else .{ .x = 9, .y = 9, .w = 52, .h = 22 };
+        const box: scene.PixelRect = if (i < 5) .{ .x = 10, .y = 10, .w = 50, .h = 20 } else .{ .x = 9, .y = 9, .w = 52, .h = 22 };
         try fading.expectShown(0x80);
         try fading.expectDamage(&.{box});
         // The last frame leaves the element where the hover puts it, and one
@@ -771,6 +772,93 @@ test "a frame of a fade rewrites the records of the element that fades, and dama
         try testing.expectEqual(Core.FrameStats{}, fading.window.core.stats);
         try fading.expectDamage(&.{});
     }
+}
+
+test "an element that can move its transform has a plane from the paint that starts the motion up to the first paint after it, and draws flat at rest" {
+    for ([_][2][]const u8{
+        .{ "transition: transform 1s linear", "transform: translateX(20px)" },
+        .{ "transition: translate 1s linear", "translate: 20px" },
+        .{ "transition: all 1s linear", "transform: translateX(20px)" },
+        .{ "transform: perspective(180px) translateZ(0); transition: transform 1s linear", "transform: perspective(180px) translateX(20px)" },
+        .{ "@starting-style { transform: none } transition: transform 1s linear", "transform: translateX(20px)" },
+    }) |case| {
+        errdefer std.debug.print("{s}; hover: {s}\n", .{ case[0], case[1] });
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.card {{ width: 200px; height: 60px; padding: 10px }}
+            \\.inner {{ width: 50px; height: 20px; background-color: #000000; {s} }}
+            \\.card:hover .inner {{ {s} }}
+        , .{ case[0], case[1] });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Family, .{}, .{ .sheet = sheet });
+        defer window.deinit();
+        const core = &window.core;
+        try window.frame();
+        try testing.expectEqual(null, planeShift(&window));
+        for ([_]geometry.Point{ .{ .x = 150, .y = 50 }, .{ .x = 350, .y = 190 } }, [_]f32{ 0, 20 }, [_]f32{ 20, 0 }, [_]i96{ 0, 1000 }) |pointer, from, to, start| {
+            try window.dispatch(.{ .pointer_move = pointer });
+            try window.frame();
+            try testing.expectEqual(1, core.stats.segments_painted);
+            try testing.expectApproxEqAbs(from, planeShift(&window) orelse return error.TestExpectedPlane, 1e-3);
+            for ([_]i96{ 500, 1000 }, [_]f32{ (from + to) / 2, to }) |after, shift| {
+                try stepTo(&window, start + after);
+                try testing.expectEqual(0, core.stats.segments_painted);
+                try testing.expectApproxEqAbs(shift, planeShift(&window) orelse return error.TestExpectedPlane, 1e-3);
+            }
+        }
+        core.invalidate(Core.root);
+        try window.frame();
+        try testing.expectEqual(null, planeShift(&window));
+    }
+}
+
+test "an element makes a stacking context while its transform moves it, and at rest only where it declares one (css-transforms-1 §transform-rendering)" {
+    for ([_][]const u8{ "", "transform: translateX(0);" }) |transform| {
+        errdefer std.debug.print("at rest: {s}\n", .{transform});
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.card {{ width: 200px; height: 60px; padding: 10px }}
+            \\.inner {{ width: 50px; height: 20px; background-color: #000000; {s} transition: transform 1s linear }}
+            \\.card:hover .inner {{ transform: translateX(20px) }}
+            \\.leaf {{ width: 20px; height: 10px; background-color: #ff0000; position: relative; z-index: -1 }}
+        , .{transform});
+        var window = try Family.open(sheet);
+        defer window.deinit();
+        try testing.expectEqual(transform.len == 0, isLeafUnderInner(&window));
+        try window.dispatch(.{ .pointer_move = .{ .x = 150, .y = 50 } });
+        try window.frame();
+        try testing.expect(!isLeafUnderInner(&window));
+        try stepTo(&window, 500);
+        try testing.expect(!isLeafUnderInner(&window));
+        try window.dispatch(.{ .pointer_move = .{ .x = 350, .y = 190 } });
+        try window.frame();
+        try stepTo(&window, 1000);
+        window.core.invalidate(Core.root);
+        try window.frame();
+        try testing.expectEqual(transform.len == 0, isLeafUnderInner(&window));
+    }
+}
+
+/// Whether the red leaf of `window` paints before the black element around it.
+fn isLeafUnderInner(window: *const TestWindow) bool {
+    const drawn = &window.core.scene;
+    const index = window.core.views.items(.segment)[Core.root];
+    const plane: ?u32 = if (index < drawn.spatial.items.len) drawn.spatial.items[index].segment else null;
+    for ([_]?u32{ index, plane }) |segment| {
+        for (drawn.segments.items[segment orelse continue].records.items) |record| {
+            if (std.meta.eql(record.color, Color.rgb(0xff0000))) return true;
+            if (std.meta.eql(record.color, Color.rgb(0x000000))) return false;
+        }
+    }
+    unreachable;
+}
+
+/// How far right the only plane of the root view of `window` is moved, or
+/// null when the view has no plane.
+fn planeShift(window: *const TestWindow) ?f32 {
+    const index = window.core.views.items(.segment)[Core.root];
+    if (index >= window.core.scene.spatial.items.len) return null;
+    const planes = window.core.scene.spatial.items[index].planes.items;
+    return if (planes.len == 0) null else planes[0].transform.r0.w;
 }
 
 test "a frame of a fade does nothing for the animations that ended" {
@@ -837,7 +925,7 @@ test "an animation that ended or is paused shows over a transition of its elemen
 }
 
 test "the transition of an element's own :hover rule times the way in, and the base rule the way out (css-transitions-1 §3)" {
-    for ([_][]const u8{ "", "transform: perspective(90px) translateZ(0);" }) |plane| {
+    for ([_][]const u8{ "", "transform: translateZ(1px);" }) |plane| {
         errdefer std.debug.print("plane: {s}\n", .{plane});
         var buffer: [512]u8 = undefined;
         var window = try Family.open(try std.mem.print(&buffer,
@@ -894,7 +982,7 @@ fn expectQuad(window: *const TestWindow, level: u8) !void {
 }
 
 test "a property that an animation holds shows over a look, but not over one that is important (css-cascade-5 §6.1)" {
-    for ([_][]const u8{ "", "transform: perspective(90px) translateZ(0);" }) |plane| {
+    for ([_][]const u8{ "", "transform: translateZ(1px);" }) |plane| {
         errdefer std.debug.print("plane: {s}\n", .{plane});
         var buffer: [640]u8 = undefined;
         for ([_][]const u8{ "", "!important" }, [_][3]u8{ .{ 0x40, 0x80, 0x80 }, .{ 0xff, 0xff, 0xff } }) |important, levels| {
@@ -1119,7 +1207,7 @@ const Chat = struct {
         \\.shaded:hover { box-shadow: 3px 4px 9px 3px #30a46c; opacity: 1 }
         \\.framed { border: 2px solid #3e63dd; transition: all 300ms linear }
         \\.framed:hover { border-color: #ffffff; border-radius: 7px }
-        \\.deep { transform: perspective(90px) translateZ(0); transition: background-color 300ms linear, transform 300ms linear }
+        \\.deep { transform: translateZ(1px); transition: background-color 300ms linear, transform 300ms linear }
         \\.list { width: 120px; height: 84px; padding: 2px; border: 1px solid #303030 }
         \\.message { flex-direction: row; width: 100%; height: 30px; background-color: #202830; transition: background-color 250ms linear }
         \\.message:hover { background-color: #405060 }
@@ -1131,7 +1219,7 @@ const Chat = struct {
         \\.bright { filter: brightness(1.2); transition: background-color 300ms linear }
         \\.risen { animation: rise 200ms linear both; transition: background-color 300ms linear }
         \\@keyframes rise { from { transform: translateY(6px); opacity: 0.2 } to { transform: translateY(0px) } }
-        \\.holder { width: 20px; height: 14px; transform: perspective(90px) translateZ(0) }
+        \\.holder { width: 20px; height: 14px; transform: translateZ(1px) }
     ;
 
     /// The message the pointer is over, or null, as its place among those the
@@ -1216,6 +1304,46 @@ test "hovers that fade draw from their damage what a whole frame draws, while me
             try testing.expectEqual(over, Chat.hovered(core));
         }
         try testing.expect(fades > 40 and scrolled > 30);
+    }
+}
+
+test "an element back from its motion draws in the plane it keeps what it draws flat" {
+    const sheet =
+        \\.page { width: 120px; height: 136px; padding: 3px; background-color: #14161a; font-size: 12px; color: #e6e9ef }
+        \\.header { flex-direction: row; gap: 6px; padding: 5px; height: 40px }
+        \\.header:hover .button { transform: translateY(7px) rotate(9deg) }
+        \\.button { width: 21px; height: 17px; background-color: #3e63dd; transition: transform 100ms linear }
+        \\.plain { color: #ff0000 }
+        \\.shaded { box-shadow: 1px 1px 2px #000000; border-radius: 3px }
+        \\.framed { border: 1px solid transparent; border-radius: 5px; background-image: linear-gradient(#3e63dd, #30a46c) }
+        \\.deep { border: 2px solid #ffffff; transform: perspective(90px) translateZ(0) }
+    ;
+    for ([_]f32{ 1, 1.25, 1.5, 2 }) |scale| {
+        errdefer std.debug.print("scale {d}\n", .{scale});
+        var ids: [4]u8 = .{ 0, 1, 2, 3 };
+        var shown: usize = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Chat, .{ .messages = &ids, .shown = &shown }, .{ .sheet = sheet, .has_damage = true, .size = .{ .w = 120, .h = 136 }, .scale = scale });
+        defer window.deinit();
+        const core = &window.core;
+        var partial: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+        defer partial.deinit();
+        var whole: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+        defer whole.deinit();
+        try expectSamePicture(&window, &partial, &whole);
+        const flat = try testing.allocator.dupe(u8, whole.pixels());
+        defer testing.allocator.free(flat);
+        for ([_]f32{ 20, 130 }, [_]i96{ 50, 200 }) |y, end| {
+            try window.dispatch(.{ .pointer_move = .{ .x = 60, .y = y } });
+            for ([_]i96{ end, end + 100 }) |time| {
+                try expectSamePicture(&window, &partial, &whole);
+                try window.runTimers(.fromNanoseconds(time * std.time.ns_per_ms));
+                try window.runFrameTimers();
+                try expectSamePicture(&window, &partial, &whole);
+                try testing.expect(!std.mem.eql(u8, flat, whole.pixels()) or time == 300);
+            }
+        }
+        try testing.expectEqual(4, core.scene.spatial.items[core.views.items(.segment)[Core.root]].planes.items.len);
+        try testing.expectEqualSlices(u8, flat, whole.pixels());
     }
 }
 

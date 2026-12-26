@@ -7991,7 +7991,7 @@ noinline fn paintSpatial(
     }
     // What its contexts showed goes, wherever the paint puts them now.
     if (scene.has_damage and index < scene.spatial.items.len) damageContexts(scene, index);
-    placePlanes(tape);
+    placePlanes(&scene.animations, tape);
     if (scene.spatial.items.len <= index) try scene.spatial.appendNTimes(gpa, .{}, index + 1 - scene.spatial.items.len);
     if (scene.spatial.items[index].segment == Plane.none) {
         try scene.segments.ensureUnusedCapacity(gpa, 1);
@@ -8056,7 +8056,7 @@ noinline fn paintSpatial(
 /// has no plane, since paint passes over it (css-display-3 section 2.4).
 /// Inline, since each copy of `paintSpatial` calls it and a frame with a
 /// plane pays for the call.
-inline fn placePlanes(tape: *Tape) void {
+inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
     const transforms = tape.declaredTransforms();
     const parents = tape.nodes.items(.parent);
     const ends = tape.nodes.items(.end);
@@ -8072,12 +8072,14 @@ inline fn placePlanes(tape: *Tape) void {
             declared.outer = innermost;
             declared.plane = none;
             declared.role = .none;
+            declared.rests = false;
             continue;
         }
         if (isUntransformable(tape, declared.node)) {
             declared.outer = innermost;
             declared.plane = none;
             declared.role = .none;
+            declared.rests = false;
             continue;
         }
         const parent = parents[declared.node];
@@ -8085,10 +8087,15 @@ inline fn placePlanes(tape: *Tape) void {
             transforms[found].style == .preserve_3d and !isGrouping(tape, parent) and !isUntransformable(tape, parent)
         else
             false;
-        // An element whose transition or animation moves its transform has
-        // a plane at rest too, so that its motion moves a plane and paints
+        // An element that moves its transform has a plane from the paint that
+        // starts the motion on, so that each step paints nothing. One that
+        // declares a transform beside other planes is ordered among them
+        // (css-transforms-2 §3d-rendering-contexts), even where it moves
         // nothing.
-        const is_transformed = declared.matrix != null or declared.individual.isSet() or declared.movesTransform();
+        const has_transform = declared.matrix != null or declared.individual.isSet();
+        const moves = has_transform or declared.movesTransform();
+        declared.rests = moves and !(is_participant and has_transform) and animation.restsFlat(motions, tape, declared);
+        const is_transformed = moves and !declared.rests;
         declared.outer = innermost;
         declared.plane = none;
         declared.role = if (is_participant)

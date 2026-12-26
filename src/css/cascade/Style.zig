@@ -3185,6 +3185,7 @@ noinline fn nextTransform(
     };
     if (current) |held| {
         transform.role = held.role;
+        transform.rests = held.rests;
         transform.outer = held.outer;
         transform.plane = held.plane;
     }
@@ -3461,6 +3462,7 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     var transform: Tape.Transform = if (records.transform) |found| found.* else .init(node, .{});
     if (records.transform == null) if (current.transform) |held| {
         transform.role = held.role;
+        transform.rests = held.rests;
         transform.outer = held.outer;
         transform.plane = held.plane;
     };

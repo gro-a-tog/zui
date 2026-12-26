@@ -126,7 +126,7 @@ test "a table that a transform moves, or will, keeps its collapsed borders" {
             \\.table { display: table; border-collapse: collapse }
             \\.row { display: table-row }
             \\.cell { display: table-cell; width: 20px; height: 20px; border: 4px solid #112233 }
-            \\.moved { transform: rotate(0deg) }
+            \\.moved { transform: translateZ(1px) }
             \\.will { will-change: transform }
         );
         defer window.deinit();

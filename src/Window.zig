@@ -4191,9 +4191,9 @@ test "the pointer on the counter's button damages the button and nothing else" {
 }
 
 /// Two focusable boxes 40 by 20 side by side from (0, 0), in a window 100
-/// by 40. The first has a transform that moves it nowhere, which gives it
-/// a plane, and a hover look and no focus look. The second, outside every
-/// plane, has a focus look.
+/// by 40. The first has a transform that moves it toward the viewer, which
+/// gives it a plane, and a hover look and no focus look. The second, outside
+/// every plane, has a focus look.
 const HeldAndFlat = struct {
     pub const Props = struct {};
 
@@ -4204,7 +4204,7 @@ const HeldAndFlat = struct {
             .id = .named("held"),
             .width = .{ .fixed = 40 },
             .height = .{ .fixed = 20 },
-            .transform = .translation(.{ .x = 0, .y = 0, .z = 0 }),
+            .transform = .translation(.{ .x = 0, .y = 0, .z = 1 }),
             .background = .rgb(0x808080),
             .hover = .{ .background = .rgb(0xa0a0a0) },
             .focusable = true,

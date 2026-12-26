@@ -2900,18 +2900,29 @@ fn orderTransform(node: u32, transform: Tape.Transform) std.math.Order {
 }
 
 /// Whether element `n` of `tape` has a plane, is inside an element with
-/// one, or holds one, by the roles of the last paint. Out of line, as
-/// `isInPlane` is, since in line it costs each box of `plan` about eight
-/// instructions on tapes with no plane.
+/// one, or holds one, by the roles of the last paint, where an element that
+/// rests counts as one with a plane, so that no motion changes the answer.
+/// Out of line, as `isInPlane` is, since in line it costs each box of `plan`
+/// about eight instructions on tapes with no plane.
 noinline fn touchesPlane(tape: *const Tape, n: u32) bool {
     const declared = tape.declaredTransforms();
     const ends = tape.nodes.items(.end);
     const first = std.sort.lowerBound(Tape.Transform, declared, n, orderTransform);
     for (declared[first..]) |record| {
         if (record.node >= ends[n]) break;
-        if (record.role != .none) return true;
+        if (record.role != .none or record.rests) return true;
     }
-    return planeAround(declared, ends, n) != Tape.Transform.none;
+    return planeAround(declared, ends, n) != Tape.Transform.none or isInResting(tape, n);
+}
+
+/// Whether element `n` of `tape` or an element around it `rests`.
+fn isInResting(tape: *const Tape, n: u32) bool {
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (true) : (at = parents[at]) {
+        if (tape.transformOf(at)) |found| if (tape.declaredTransforms()[found].rests) return true;
+        if (at == 0) return false;
+    }
 }
 
 /// Whether an element around element `n` of `tape` has a plane, by the
@@ -2927,7 +2938,7 @@ noinline fn isInPlane(tape: *const Tape, n: u32) bool {
 /// and no `fixed` element that a transformed element contains, since that
 /// element places it. What a mounted view handed holds no plane.
 fn isLiftable(scratch: *const Scratch, tape: *const Tape, stacked: Stacked) bool {
-    if (stacked.proxy != none) return true;
+    if (stacked.proxy != none) return stacked.position == .fixed or !isInResting(tape, stacked.node);
     if (touchesPlane(tape, stacked.node)) return false;
     return stacked.position != .fixed or containerAround(scratch, tape, stacked.node, .fixed) == null;
 }

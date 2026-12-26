@@ -281,6 +281,36 @@ gpui side, and `run.sh` does not run it. zui's side is
 <warmup>` runs it, where a frame is one sample, and `zig build bench-check`
 counts each variant.
 
+## The planes scene
+
+A list of 12 rows in one view, each with a view mounted inside, and the
+pointer that goes back and forth between two rows. The window is 480 by 640
+and works out what each frame changed.
+
+| Element | Count | What it is |
+|---|---|---|
+| List | 1 | A column that fills the window, with a gap of 2 and padding of 8. |
+| Row | 12 | A row 40 high with a transparent border and a gradient, whose background a `:hover` rule sets. |
+| Face | 1 in each row | A disc of 28 by 28, a view of its own. |
+| Mark | 4 in each row | A box of 60 by 12, two of them inside another element. |
+
+| Variant | What it shows |
+|---|---|
+| `flat` | What the hover costs in a list whose rows cannot move. |
+| `rest` | The same with a transition of the `transform` on every row, which none starts. |
+| `move` | What the hover costs when its rule moves the row by 2 px over 160 ms, to the last frame of the motion. |
+
+A sample is the move of the pointer to the other row and the one back, each
+with its frame, and in `move` with the 10 frames of a sixtieth of a second
+after it. No body runs, and only the frame that starts a motion lays out and
+paints. The scene checks that nothing moves at the end of a sample and that
+the row under the pointer alone has the color of its `:hover` rule.
+
+gpui has no transitions that a change of state starts, so the scene has no
+gpui side, and `run.sh` does not run it. zui's side is
+`bench/zui/planes.zig`. `zig-out/bin/zui-bench planes <flat|rest|move>
+<frames> <warmup>` runs it, and `zig build bench-check` counts each variant.
+
 ## The gradients scene
 
 A hundred dots whose backgrounds are gradients sized by a radius that moves
@@ -534,12 +564,13 @@ A list of 12 messages on a surface with a `backdrop-filter`, in a window of
 with a paragraph of 60 words, the paragraph scene's words cut short, and a
 bar of 6 tools on its corner. The sheet hides the bar and shows it, and
 colors the message, by `:hover`. Each tool holds an icon and has a
-`perspective()` transform, so that it is a plane of its own.
+transform that moves nothing, a `perspective()` around no move, so that it
+draws flat.
 
 Every frame moves the pointer from one of two messages next to each other to
 the other. It restyles both, paints both again with their paragraphs, and
 runs no body and no layout. The window holds an effect group, the surface's,
-and 72 planes, none with a group in it.
+and no plane.
 
 gpui keeps no damage, as the damage scene says, so the scene has no gpui
 side, and `run.sh` does not run it. zui's side, `bench/zui/messages.zig`,

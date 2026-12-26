@@ -740,7 +740,7 @@ test "a hidden element that reaches over the row before it takes no pointer unti
     const over_edge = Rows.sheet ++ ".row { position: relative } .tool { position: absolute; top: -15px; left: 0 }";
     // A plane keeps the tool in its row's view, which else hands it to the
     // view around it.
-    inline for (.{ over_edge, over_edge ++ ".tool { transform: perspective(180px) translateZ(0) }" }) |sheet| {
+    inline for (.{ over_edge, over_edge ++ ".tool { transform: translateZ(1px) }" }) |sheet| {
         var harness: Harness = .init(testing.allocator, testing.io, .{});
         defer harness.deinit();
         const driver = try harness.openWindow(Rows, .{}, .{ .size = .{ .w = 200, .h = 200 }, .sheet = sheet });
@@ -754,6 +754,61 @@ test "a hidden element that reaches over the row before it takes no pointer unti
         try driver.moveTo(over);
         try testing.expect(driver.window.core.pointer.isOver((try driver.find(third)).key));
     }
+}
+
+/// Rows as those of `Rows`, each with a bar of its own that floats over the
+/// row before it and holds a tool, which counts its clicks.
+const Barred = struct {
+    pub const Props = struct { clicks: *[4]u32 };
+
+    const sheet =
+        \\.row { height: 40px; position: relative }
+        \\.bar { position: absolute; top: -15px; left: 0; visibility: hidden }
+        \\.row:hover .bar { visibility: visible }
+        \\.tool { width: 20px; height: 30px; transform: perspective(180px) translateZ(0); transition: transform 90ms }
+    ;
+
+    const Row = struct {
+        pub const Props = struct { clicks: *u32 };
+
+        pub fn render(_: *Row, ui: *Ui, props: Row.Props) !void {
+            const outer = ui.open(.{ .width = .fill });
+            defer ui.close(outer);
+            const row = ui.open(.{ .id = .named("row"), .width = .fill, .clickable = true, .classes = &.{.named("row")} });
+            defer ui.close(row);
+            const bar = ui.open(.{ .classes = &.{.named("bar")} });
+            defer ui.close(bar);
+            const tool = ui.open(.{ .id = .named("tool"), .clickable = true, .classes = &.{.named("tool")} });
+            ui.close(tool);
+            if (ui.wasClicked(tool)) props.clicks.* += 1;
+        }
+    };
+
+    pub fn render(_: *Barred, ui: *Ui, props: Barred.Props) !void {
+        const list = ui.open(.{ .id = .named("list"), .width = .fill, .height = .fill, .scroll = .vertical });
+        defer ui.close(list);
+        for (props.clicks, 0..) |*clicks, index| _ = ui.mount(Row, .{ .clicks = clicks }, .{ .id = .index(index), .width = .fill });
+    }
+};
+
+test "a tool that its press moves takes the click where it floats over the row before its own" {
+    for ([_][]const u8{ "transform: perspective(180px) translateZ(-4px)", "width: 22px" }) |press| for ([_]f32{ 2, 28 }) |y| {
+        errdefer std.debug.print("{s}, {d} from its top\n", .{ press, y });
+        const sheet = try testing.allocator.print("{s}.tool:active {{ {s} }}", .{ Barred.sheet, press });
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var clicks: [4]u32 = @splat(0);
+        const driver = try harness.openWindow(Barred, .{ .clicks = &clicks }, .{ .size = .{ .w = 200, .h = 200 }, .sheet = sheet });
+        try driver.hover(.{ .id = .named("row"), .in = .index(2) });
+        const tool = try driver.find(.{ .id = .named("tool"), .in = .index(2) });
+        const at: geometry.Point = .{ .x = tool.rect.x + 10, .y = tool.rect.y + y };
+        for ([_]bool{ true, false }) |pressed| {
+            try driver.act(&.{ .{ .pointer_move = at }, .{ .pointer_button = .{ .position = at, .button = .left, .pressed = pressed } } });
+            try testing.expect(driver.window.core.pointer.isOver(tool.key));
+        }
+        try testing.expectEqual([_]u32{ 0, 0, 1, 0 }, clicks);
+    };
 }
 
 /// A box that hides, where `where` puts it, with a clickable pad of its own
@@ -770,7 +825,7 @@ const Cover = struct {
         ui.close(trigger);
         var box: style.Box = .{ .direction = .row, .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 } };
         switch (props.where) {
-            .plane, .stacked_plane => box.transform = .perspective(180),
+            .plane, .stacked_plane => box.transform = .translation(.{ .x = 0, .y = 0, .z = 1 }),
             .anchored => box.position = .{ .anchored = .{ .to = trigger } },
         }
         const cover = ui.open(box);

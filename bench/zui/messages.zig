@@ -27,8 +27,8 @@ pub const hovered_rows = [2]usize{ 6, 7 };
 pub const hover_color: Color = .rgb(0xe2e8f0);
 pub const bar_color: Color = .rgb(0xfefce8);
 
-/// The page is a group, for its filter, and each tool a plane of its own,
-/// for its perspective, with no group in it.
+/// The page is a group, for its filter, and each tool draws flat, since its
+/// transform moves nothing.
 pub const source =
     \\.page { padding: 12px; gap: 8px; background-color: #ffffffb0; backdrop-filter: blur(30px) saturate(1.6) }
     \\.message { position: relative; padding: 6px 12px; border-radius: 8px; color: #0f172a }

@@ -2035,8 +2035,8 @@ const Covered = struct {
     const bar_inset: style.Inset = .{ .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 } };
     const bar_color: geometry.Color = .rgb(0x204060);
     const tool_color: geometry.Color = .rgb(0xc08020);
-    /// CSS's `perspective(180px) translateZ(0)`.
-    const raised = space.Mat4.perspective(180);
+    /// Toward the viewer, which gives the tool a plane.
+    const raised: space.Mat4 = .translation(.{ .x = 0, .y = 0, .z = 1 });
 
     pub fn render(_: *Covered, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
@@ -2133,7 +2133,7 @@ test "a positioned element that a view declares after a slot takes the pointer o
 const Theater = struct {
     pub const Props = struct { clicks: *[2]u32, is_raised: bool };
 
-    const raised = space.Mat4.perspective(180);
+    const raised: space.Mat4 = .translation(.{ .x = 0, .y = 0, .z = 1 });
     const bar_inset: style.Inset = .{ .left = .{ .fixed = 24 }, .right = .{ .fixed = 24 }, .bottom = .{ .fixed = 24 } };
 
     pub fn render(_: *Theater, ui: *Ui, props: Props) !void {
