@@ -7646,16 +7646,21 @@ const Values = struct {
         const rule = if (takes_rule) v.fillRule() else null;
         if (rule != null and !v.isComma()) return null;
         const token = v.next() orelse return null;
-        const quoted = v.textOf(token);
-        if (token.tag != .string or quoted.len < 2) return null;
+        if (token.tag != .string) return null;
         var arena: std.heap.ArenaAllocator = .init(v.builder.data);
         defer arena.deinit();
-        const read = path_data.read(arena.allocator(), quoted[1 .. quoted.len - 1]) catch {
+        const read = readPath(arena.allocator(), v.textOf(token)) catch {
             v.builder.is_out_of_memory = true;
             return null;
         };
         const commands = read orelse return null;
         return .{ .commands = v.builder.keep(style.Shape.Command, commands) orelse return null, .rule = rule orelse .nonzero };
+    }
+
+    fn readPath(arena: Allocator, quoted: []const u8) Allocator.Error!?[]const style.Shape.Command {
+        var data: std.ArrayList(u8) = .empty;
+        try Index.decodeValue(arena, &data, quoted);
+        return path_data.read(arena, data.items);
     }
 
     /// What `shape()` holds: a fill rule, where it starts, and its commands
@@ -11067,7 +11072,8 @@ test "clip-path reads each basic shape with a box on either side of it, and a bo
 
     // The compiler reads no path data.
     var parsed = try Sheet.parse(std.testing.allocator,
-        \\.path { clip-path: path(evenodd, "m 10 10 h 5 v 5 z") }
+        \\.path { clip-path: path(evenodd, "\
+        \\  m 10 10 \68  5 v 5 z") }
     , null);
     defer parsed.deinit(std.testing.allocator);
     var compiled = try compile(std.testing.allocator, &parsed);
