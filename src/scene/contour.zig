@@ -367,7 +367,7 @@ pub const Side = union(enum) {
             else
                 box.corners.trace(gpa, points, box.insets, scale),
             .figure => |*drawn| {
-                const outline, const rect = try Outline.trace(&drawn.figure, gpa, points, drawn.form, scale);
+                const outline, const rect, _ = try Outline.trace(&drawn.figure, gpa, points, drawn.form, scale);
                 return .{ .rect = rect, .outline = outline };
             },
         }

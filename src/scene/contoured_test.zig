@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const contoured = @import("contoured.zig");
 const geometry = @import("../geometry.zig");
 const image = @import("../image.zig");
 const Ui = @import("../Ui.zig");
@@ -65,6 +66,29 @@ const Framed = struct {
         defer ui.close(box);
         const picture = props.picture.* orelse return;
         _ = ui.image(.{ .handle = picture }, .{ .width = .{ .fixed = 40 }, .height = .{ .fixed = 40 }, .classes = &.{.fromName("picture")} }, .{});
+    }
+};
+
+/// A row of boxes of the class `tab`, 20 pixels high, each as wide as
+/// `widths` says.
+const Tabs = struct {
+    pub const Props = struct { widths: *const [4]f32 };
+
+    const sheet =
+        \\.tab { background: lime; border: 2px solid blue; border-shape: shape(from 0 100%, curve to 6px 50% with 6px 100%, curve to 12px 0 with 6px 0, hline to calc(100% - 6px), line to 100% 100%) }
+    ;
+
+    pub fn render(_: *Tabs, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(5) });
+        defer ui.close(row);
+        for (props.widths, 0..) |width, i| ui.close(ui.open(.{ .id = .index(i), .width = .{ .fixed = width }, .height = .{ .fixed = 20 }, .classes = &.{.fromName("tab")} }));
+    }
+
+    fn open(gpa: std.mem.Allocator, widths: *const [4]f32) !Window {
+        var window: Window = try .init(gpa, testing.io, Tabs, .{ .widths = widths }, .{ .size = .{ .w = 120, .h = 40 }, .sheet = sheet });
+        errdefer window.deinit();
+        try window.frame();
+        return window;
     }
 };
 
@@ -616,4 +640,93 @@ test "a warm frame of an element with a border shape, a blurred shadow and dashe
     }
     try testing.expectEqual(before.allocations, failing.allocations);
     try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+}
+
+test "tabs of one size share the lines of their edges, and one that grows has its own" {
+    var widths: [4]f32 = @splat(20);
+    var window = try Tabs.open(testing.allocator, &widths);
+    defer window.deinit();
+    try expectTraces(&window, 2);
+    widths[1] = 25;
+    window.invalidate();
+    try window.frame();
+    try expectTraces(&window, 4);
+}
+
+test "a tab that another one moved draws as one drawn there anew does" {
+    var widths: [4]f32 = @splat(20);
+    var window = try Tabs.open(testing.allocator, &widths);
+    defer window.deinit();
+    for ([_]f32{ 20.25, 21, 27.7, 20, 13 }) |width| {
+        widths[1] = width;
+        window.invalidate();
+        try window.frame();
+        var anew = try Tabs.open(testing.allocator, &widths);
+        defer anew.deinit();
+        try testing.expectEqualSlices(u8, anew.renderer.pixels(), window.renderer.pixels());
+    }
+}
+
+test "a warm frame of border shapes allocates nothing, whichever of them moves" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var widths: [4]f32 = .{ 20, 22, 24, 26 };
+    var window = try Tabs.open(failing.allocator(), &widths);
+    defer window.deinit();
+    // The cascade takes a second frame to grow its lists.
+    window.invalidate();
+    try window.frame();
+    for (0..4) |i| {
+        widths[i] += 1;
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+}
+
+test "an edge is taken over from the paint before while its figure holds the same, and traced again once it does not" {
+    const Command = @import("../style/shape.zig").Shape.Command;
+    const Figure = @import("../style/figure.zig").Figure;
+    const gpa = testing.allocator;
+    var commands = [_]Command{ .{ .move = .top_left }, .{ .line = .{ .x = .share(1), .y = .{} } }, .{ .line = .center } };
+    const figure: Figure = .of(.{ .path = .{ .commands = &commands } }, .{ .w = 40, .h = 40 });
+    var traces: contoured.Traces = .{};
+    defer traces.deinit(gpa);
+    const first = (try traces.take(gpa, &figure, .{ .edge = 1 }, 1)).*;
+    _ = try traces.take(gpa, &figure, .{ .edge = 1 }, 1);
+    try testing.expectEqual(1, traces.traced.items.len);
+    _ = try traces.take(gpa, &figure, .{ .edge = 2 }, 1);
+    _ = try traces.take(gpa, &figure, .{ .edge = 1 }, 2);
+    try testing.expectEqual(3, traces.traced.items.len);
+
+    // A mark on a line shows which paint it is from.
+    traces.points.items[first.outline.first] = .{ 123, 456 };
+    traces.clearRetainingCapacity();
+    // A paint may be cleared twice before it draws.
+    traces.clearRetainingCapacity();
+    const kept = (try traces.take(gpa, &figure, .{ .edge = 1 }, 1)).*;
+    try testing.expectEqual([2]f32{ 123, 456 }, traces.points.items[kept.outline.first]);
+    try testing.expectEqual(first.rect, kept.rect);
+
+    // A motion writes the next shape where the last one was.
+    traces.clearRetainingCapacity();
+    commands[2] = .{ .line = .{ .x = .share(0.5), .y = .share(1) } };
+    const changed = (try traces.take(gpa, &figure, .{ .edge = 1 }, 1)).*;
+    try testing.expect(traces.points.items[changed.outline.first][0] != 123);
+    try testing.expect(changed.stamp != first.stamp and changed.rect.h > first.rect.h);
+}
+
+/// Fails unless the one segment that traced the edges of figures traced
+/// `count`, for the background and the border of each tab, and keeps the
+/// lines of each once.
+fn expectTraces(window: *const Window, count: usize) !void {
+    const traces = for (window.core.scene.contours.items) |*traces| {
+        if (traces.traced.items.len != 0) break traces;
+    } else return error.TestUnexpectedResult;
+    try testing.expectEqual(count, traces.traced.items.len);
+    try testing.expectEqual(2 * 4, traces.shapes.items.len);
+    var lines: usize = 0;
+    for (traces.traced.items) |*traced| lines += traced.outline.len;
+    try testing.expectEqual(2 * lines, traces.points.items.len);
 }
