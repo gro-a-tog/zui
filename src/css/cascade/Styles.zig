@@ -3395,7 +3395,8 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
             try list.insert(gpa, at, declared);
         }
     }
-    try animation.noteElement(core, row, node, has_new_motion);
+    // The cascade steps a font size and custom properties by itself.
+    if (has_new_motion or moves.animation != null or moves.transition.?.movesAny()) try animation.noteElement(core, row, node, has_new_motion);
 }
 
 /// Notes in `view` that element `node` sets `interpolate-size` to `sizes`,
