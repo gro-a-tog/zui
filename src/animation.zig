@@ -5,6 +5,7 @@
 //! whose bodies declare none does no work for them.
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const css_values = @import("css/values.zig");
@@ -227,7 +228,7 @@ pub const Shown = struct {
     comptime {
         // Most properties of every element that moves hold one, so what only
         // a few of them need goes behind a pointer. A safe build adds a tag.
-        if (!std.debug.runtime_safety) std.safety.assert(@sizeOf(Shown) == 64);
+        if (!builtin.mode.runtimeSafety()) std.safety.assert(@sizeOf(Shown) == 64);
     }
 
     pub const Class = enum {
