@@ -393,6 +393,11 @@ fn expectArea(expected: [4]f32, area: Area) !void {
     try testing.expectEqual(expected, [4]f32{ area.left, area.top, area.right - area.left, area.bottom - area.top });
 }
 
+test {
+    _ = @import("float_shape.zig");
+    _ = @import("float_image.zig");
+}
+
 test "lines wrap around the shape of a float, and floats and boxes that start a context stand clear of its margin box (css-shapes-1 §relation-to-box-model-and-float-behavior)" {
     var shapes: Shapes = .empty;
     defer shapes.deinit(testing.allocator);
@@ -413,6 +418,19 @@ test "lines wrap around the shape of a float, and floats and boxes that start a 
     try testing.expectEqual(10, room(&areas, 35, 45, 0, 200).right);
     // The shape of a right float at its left edge leaves lines no less room.
     try testing.expect(room(&areas, 20, 30, 0, 200).has_beside);
+}
+
+test "the edge of a curve is on a device pixel beside each line" {
+    var shapes: Shapes = .empty;
+    defer shapes.deinit(testing.allocator);
+    const declared: style.FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .circle = .{} } } } };
+    const shape = try shapes.of(testing.allocator, &declared, .{ .border = .{ .w = 100, .h = 100 } }, 500);
+    var areas = [_]Area{.{ .left = 0, .right = 100, .top = 0, .bottom = 100, .side = .left, .shape = shape }};
+    // 50 and the root of 2100, and of 2400.
+    try testing.expectEqual(96, room(&areas, 10, 30, 0, 200).left);
+    try testing.expectEqual(99, room(&areas, 20, 40, 0, 200).left);
+    areas[0].side = .right;
+    try testing.expectEqual(4, room(&areas, 10, 30, 0, 200).right);
 }
 
 test "a float stands beside no line where its shape does not reach, on the side that lines are (css-shapes-1 §shape-outside-property)" {
