@@ -394,8 +394,8 @@ pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
     // The buckets are walked in one order, so the same rules come back in it.
     const found = matched.found.items;
     const before = matched.rulesOf(element);
-    const same = std.mem.findDiff(u32, before, found) orelse return .same;
-    const is_unmarked = if (matched.marked) |marked| hasMarked(index, before[same..], marked) and !hasMarked(index, found, marked) else false;
+    if (std.mem.eql(u32, before, found)) return .same;
+    const is_unmarked = if (matched.marked) |marked| hasMarked(index, before, marked) and !hasMarked(index, found, marked) else false;
     try replaceRules(gpa, results, element.node, found);
     return if (is_unmarked) .unmarked else .changed;
 }
