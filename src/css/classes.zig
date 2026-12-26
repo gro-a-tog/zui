@@ -3628,7 +3628,7 @@ const Builder = struct {
     fn compose(b: *Builder, entry: *Entry) void {
         b.composePaint(entry);
         const box = &entry.class.box;
-        const l = entry.longhands;
+        const l = &entry.longhands;
         if (l.flex_grow != null or l.flex_shrink != null or l.flex_basis != null) {
             const basis: style.Mixed(style.Basis) = l.flex_basis orelse .{ .length = .auto };
             box.flex = .{ .grow = l.flex_grow orelse 0, .shrink = l.flex_shrink orelse 0, .basis = basis.length };
@@ -3724,7 +3724,7 @@ const Builder = struct {
     /// their images when the class gives no image.
     fn composePaint(b: *Builder, entry: *Entry) void {
         const box = &entry.class.box;
-        const l = entry.longhands;
+        const l = &entry.longhands;
         entry.border_widths = box.border.widths;
         const styles = [_]?style.BorderStyle{ l.border_top_style, l.border_right_style, l.border_bottom_style, l.border_left_style };
         if (styles[0] != null or styles[1] != null or styles[2] != null or styles[3] != null) {
@@ -3766,7 +3766,7 @@ const Builder = struct {
         const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null or l.background_attachment != null) blank_images else null;
         if (background_images) |images| {
             var layers: [16]style.Background = undefined;
-            const made = layersOf(&layers, backgroundLists(images, l));
+            const made = layersOf(&layers, backgroundLists(images, l.*));
             if (simpleGradient(made)) |gradient| {
                 box.gradient = gradient;
                 box.backgrounds = &.{};
@@ -3774,15 +3774,11 @@ const Builder = struct {
                 box.gradient = @as(?style.Gradient, null);
                 box.backgrounds = b.keep(style.Background, made) orelse return;
             }
-        } else for (Longhands.of_background) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
+        } else b.skipLonghands(entry, &Longhands.of_background);
         b.composeImages(entry);
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns ++ Longhands.of_anchors) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
+        b.skipLonghands(entry, &(Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns ++ Longhands.of_anchors));
         // Nor a text's shadows.
         if (l.text_shadow != null) b.skipLonghand(entry, .text_shadow);
     }
@@ -3793,32 +3789,24 @@ const Builder = struct {
     /// unset. A picture's look is the cascade's to compose.
     fn composeImages(b: *Builder, entry: *Entry) void {
         const box = &entry.class.box;
-        const l = entry.longhands;
+        const l = &entry.longhands;
         var group: style.Images = .{};
         var is_set = false;
         if (l.mask_image) |images| {
             var layers: [16]style.Background = undefined;
-            group.mask = b.keep(style.Background, layersOf(&layers, maskLists(images, l))) orelse return;
+            group.mask = b.keep(style.Background, layersOf(&layers, maskLists(images, l.*))) orelse return;
             is_set = true;
-        } else for (Longhands.of_mask) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
+        } else b.skipLonghands(entry, &Longhands.of_mask);
         if (l.border_image_source) |source| {
             if (source != .none) group.border = borderImageOf(source, l.border_image_slice, l.border_image_width, l.border_image_outset, l.border_image_repeat, null, false);
             is_set = true;
-        } else for (Longhands.of_border_image) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
+        } else b.skipLonghands(entry, &Longhands.of_border_image);
         if (l.mask_border_source) |source| {
             if (source != .none) group.mask_border = borderImageOf(source, l.mask_border_slice, l.mask_border_width, l.mask_border_outset, l.mask_border_repeat, l.mask_border_mode, true);
             is_set = true;
-        } else for (Longhands.of_mask_border) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
-        for (Longhands.of_picture) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
-        if (contourOf(l)) |contour| {
+        } else b.skipLonghands(entry, &Longhands.of_mask_border);
+        b.skipLonghands(entry, &Longhands.of_picture);
+        if (contourOf(l.*)) |contour| {
             group.contour = contour;
             is_set = true;
         }
@@ -3934,9 +3922,17 @@ const Builder = struct {
         return std.mem.eql(u8, name, "place-items");
     }
 
+    /// `skipLonghand` for each of `names` that `entry` sets. A test of its own
+    /// for each name, which a run-time class goes through in two instructions.
+    inline fn skipLonghands(b: *Builder, entry: *const Entry, comptime names: []const Longhands.Name) void {
+        inline for (names) |name| {
+            if (@field(entry.longhands, @tagName(name)) != null) b.skipLonghand(entry, name);
+        }
+    }
+
     /// Lists the declaration that set longhand `name` of `entry` last as
-    /// waiting for context, once.
-    fn skipLonghand(b: *Builder, entry: *const Entry, name: Longhands.Name) void {
+    /// waiting for context, once. Out of line, as few classes set one.
+    noinline fn skipLonghand(b: *Builder, entry: *const Entry, name: Longhands.Name) void {
         const source = entry.sources[@backingInt(name)];
         for (b.unmapped[0..b.unmapped_len]) |listed| {
             if (listed.declaration == source) return;

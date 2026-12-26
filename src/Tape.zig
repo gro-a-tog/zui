@@ -2339,9 +2339,13 @@ pub fn bulletsOf(tape: *Tape, gpa: Allocator) Allocator.Error!*std.ArrayList(Bul
     return made;
 }
 
-/// Makes the tape's `layout_scratch` with `gpa` when it has none.
-fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
-    if (tape.layout_scratch != null) return;
+/// Makes the tape's `layout_scratch` with `gpa` when it has none. Inlined, as
+/// every rare layout record asks.
+inline fn ensureLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    if (tape.layout_scratch == null) try tape.makeLayoutScratch(gpa);
+}
+
+noinline fn makeLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     const scratch = try gpa.create(LayoutScratch);
     scratch.* = .{ .gpa = gpa };
     tape.layout_scratch = scratch;
