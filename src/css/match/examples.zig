@@ -519,6 +519,7 @@ test "the declared states answer the input, display and location pseudo-classes"
         .{ .depth = 1, .states = .initOne(.out_of_range), .name = "too-big" },
         .{ .depth = 1, .states = .initOne(.in_range), .name = "fits" },
         .{ .depth = 1, .states = .initOne(.link), .name = "link" },
+        .{ .depth = 1, .states = .initOne(.visited), .name = "visited" },
         .{ .depth = 1, .name = "section" },
         .{ .depth = 2, .states = .initOne(.target), .name = "target" },
         .{ .depth = 1, .states = .init(.{ .modal = true, .popover_open = true }), .name = "dialog" },
@@ -526,7 +527,7 @@ test "the declared states answer the input, display and location pseudo-classes"
     });
     defer outline.deinit(testing.allocator);
     try outline.expect(":required {}", &.{ "untouched", "left-empty" });
-    try outline.expect(":optional:not(:root) {}", &.{ "filled", "mixed", "too-big", "fits", "link", "section", "target", "dialog", "plain-switch" });
+    try outline.expect(":optional:not(:root) {}", &.{ "filled", "mixed", "too-big", "fits", "link", "visited", "section", "target", "dialog", "plain-switch" });
     try outline.expect(":invalid {}", &.{ "untouched", "left-empty" });
     // HTML §selector-user-invalid: only once the user has interacted.
     try outline.expect(":user-invalid {}", &.{"left-empty"});
@@ -535,8 +536,9 @@ test "the declared states answer the input, display and location pseudo-classes"
     try outline.expect(":indeterminate:default {}", &.{"mixed"});
     try outline.expect(":in-range {}", &.{"fits"});
     try outline.expect(":out-of-range {}", &.{"too-big"});
-    try outline.expect(":link, :any-link {}", &.{"link"});
-    try outline.expect(":visited {}", &.{});
+    try outline.expect(":link {}", &.{"link"});
+    try outline.expect(":visited {}", &.{"visited"});
+    try outline.expect(":any-link {}", &.{ "link", "visited" });
     try outline.expect(":target {}", &.{"target"});
     try outline.expect(":target-within {}", &.{ "form", "section", "target" });
     try outline.expect(":modal:popover-open {}", &.{"dialog"});

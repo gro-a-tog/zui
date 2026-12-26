@@ -531,6 +531,7 @@ pub const Context = struct {
                 return validity.has.subsetOf(states) and states.intersectWith(validity.lacks).count() == 0;
             },
             .target_within => context.isTargetWithin(element),
+            .any_link => context.declaredOf(element).states.intersectWith(.initMany(&.{ .link, .visited })).count() != 0,
             else => false,
         };
     }

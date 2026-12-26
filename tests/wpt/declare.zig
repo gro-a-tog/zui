@@ -750,8 +750,10 @@ fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allo
     }
     if (document.namespace(node) == .html) {
         const name = document.name(node);
-        const is_link = (std.mem.eql(u8, name, "a") or std.mem.eql(u8, name, "area")) and document.attribute(node, "href") != null;
-        if (is_link) box.states.insert(.link);
+        if (std.mem.eql(u8, name, "a") or std.mem.eql(u8, name, "area")) if (document.attribute(node, "href")) |href| {
+            // The page itself is the one place that has been visited.
+            box.states.insert(if (href.len == 0) .visited else .link);
+        };
         const is_open = (std.mem.eql(u8, name, "details") or std.mem.eql(u8, name, "dialog")) and document.attribute(node, "open") != null;
         if (is_open) box.states.insert(.open);
         if (std.mem.eql(u8, name, "td") or std.mem.eql(u8, name, "th")) {

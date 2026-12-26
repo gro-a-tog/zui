@@ -369,8 +369,7 @@ pub fn filterBit(atom: u64) u16 {
 pub const filter_bits = 8192;
 
 /// The positive pseudo-class of a declared state, or null for another
-/// pseudo-class. `:link` and `:any-link` read one state, since zui keeps no
-/// history of the links followed and so no element is visited.
+/// pseudo-class.
 pub fn stateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
     return switch (kind) {
         .disabled => .disabled,
@@ -386,7 +385,8 @@ pub fn stateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
         .in_range => .in_range,
         .out_of_range => .out_of_range,
         .blank => .blank,
-        .link, .any_link => .link,
+        .link => .link,
+        .visited => .visited,
         .target => .target,
         .modal => .modal,
         .fullscreen => .fullscreen,
@@ -428,7 +428,7 @@ pub fn isAnswered(kind: selector.PseudoClass) bool {
         .is, .not, .where, .has, .scope, .root, .empty => true,
         .nth_child, .nth_last_child, .first_child, .last_child, .only_child => true,
         .nth_of_type, .nth_last_of_type, .first_of_type, .last_of_type, .only_of_type => true,
-        .defined, .lang, .dir, .state, .target_within => true,
+        .defined, .lang, .dir, .state, .target_within, .any_link => true,
         .hover, .active, .focus, .focus_visible, .focus_within => true,
         else => false,
     };
