@@ -5,6 +5,7 @@
 
 pub const Declared = @import("invalidate/Declared.zig");
 pub const looks = @import("invalidate/looks.zig");
+pub const Outside = @import("invalidate/Outside.zig");
 pub const Seen = @import("invalidate/Seen.zig");
 pub const Sets = @import("invalidate/Sets.zig");
 

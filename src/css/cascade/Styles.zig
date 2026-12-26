@@ -15,6 +15,7 @@ const Index = @import("../match/Index.zig");
 const Input = @import("../match/Input.zig");
 const Matched = @import("../match/Matched.zig");
 const Declared = @import("../invalidate/Declared.zig");
+const Outside = @import("../invalidate/Outside.zig");
 const Seen = @import("../invalidate/Seen.zig");
 const Sets = @import("../invalidate/Sets.zig");
 const state_looks = @import("../invalidate/looks.zig");
@@ -126,6 +127,7 @@ unrecorded: std.ArrayList(tree.Element) = .empty,
 /// `followBodies` finds, with room to find them by key.
 changes: std.ArrayList(Seen.Change) = .empty,
 declared_changes: std.ArrayList(Declared.Change) = .empty,
+outside: Outside = .{},
 keys: std.hash_map.Auto(Tape.Key, u32) = .empty,
 /// The entries of the element being restyled that apply in its states, and
 /// the room `invalidate.looks` cascades each state's entries in.
@@ -748,6 +750,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.unrecorded.deinit(gpa);
     styles.changes.deinit(gpa);
     styles.declared_changes.deinit(gpa);
+    styles.outside.deinit(gpa);
     styles.keys.deinit(gpa);
     styles.applicable.deinit(gpa);
     styles.reads.deinit(gpa);
@@ -2056,7 +2059,7 @@ fn followBodies(styles: *Styles, core: *Core) Allocator.Error!void {
     for (styles.matched.rematched.items) |row| {
         try styles.views.items[row].declared.take(gpa, core, row, &styles.sets, &styles.keys, &styles.declared_changes);
     }
-    for (styles.declared_changes.items) |change| try styles.sets.collect(gpa, core, change.feature, change.element, &styles.pending);
+    if (styles.declared_changes.items.len != 0) try Outside.collect(styles, core);
     try styles.settle(core);
 }
 
@@ -3241,7 +3244,7 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
 }
 
 /// Whether this pass restyled view `row` whole.
-fn isRestyled(styles: *const Styles, row: u32) bool {
+pub fn isRestyled(styles: *const Styles, row: u32) bool {
     return row < styles.views.items.len and styles.views.items[row].pass == styles.pass;
 }
 

@@ -69,8 +69,8 @@ pub fn forget(declared: *Declared) void {
 }
 
 /// Appends to `out` each feature that an element of view `row` changed
-/// since the run `declared` kept, that `sets` reads, and keeps the run the
-/// tape holds now. `keys` is room for a map from a key to its record.
+/// since the run `declared` kept, that `sets` reads, in the order of the
+/// elements, and keeps the run the tape holds now. `keys` is room for a map from a key to its record.
 pub fn take(
     declared: *Declared,
     gpa: Allocator,
@@ -127,8 +127,10 @@ noinline fn compare(
         }
         const was = kept[expected];
         expected += 1;
+        // `addMoved` reads both records itself, so that no element that stays
+        // puts them in memory for the call.
         if (was.siblings != siblingsOf(hashes, element.node, up) or was.children != hashes[element.node]) {
-            try addEvery(gpa, core, sets, element, now, out);
+            try declared.addMoved(gpa, core, sets, element, expected - 1, out);
             if (was.children != hashes[element.node]) try add(gpa, sets, element, .inside, out);
             continue;
         }
@@ -159,6 +161,27 @@ const Reader = struct {
         };
     }
 };
+
+/// Appends every feature that `element`, which stands elsewhere among its
+/// siblings or holds other children, has and those it lost since the record at
+/// `index`.
+noinline fn addMoved(declared: *const Declared, gpa: Allocator, core: *const Core, sets: *const Sets, element: tree.Element, index: u32, out: *std.ArrayList(Change)) Allocator.Error!void {
+    const was = declared.elements.items[index];
+    const now = tree.declaredBy(core, element);
+    try addEvery(gpa, core, sets, element, now, out);
+    if (was.tag != now.tag) try add(gpa, sets, element, .{ .kind = .tag, .atom = @backingInt(was.tag) }, out);
+    var states = was.states.differenceWith(now.states).iterator();
+    while (states.next()) |state| try add(gpa, sets, element, .declaredState(state), out);
+    for (declared.classes.items[was.classes.start..was.classes.end]) |class| {
+        if (std.mem.findScalar(Tape.Class, now.classes, class) == null) try add(gpa, sets, element, .{ .kind = .class, .atom = @backingInt(class) }, out);
+    }
+    // One that it has still is among those of `now`.
+    for (declared.attributes.items[was.attributes.start..was.attributes.end]) |attribute| {
+        for (now.attributes) |kept| {
+            if (kept.name == attribute.name) break;
+        } else try add(gpa, sets, element, .{ .kind = .attribute, .atom = @backingInt(attribute.name) }, out);
+    }
+}
 
 /// Appends the features that `element`, which was `was` and declares `now`,
 /// gained or lost.
