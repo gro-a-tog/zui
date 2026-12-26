@@ -126,14 +126,17 @@ notes app, a video player and menus. `zig build example-<name>` builds one.
 ## Features
 
 - **Layout.** Block and inline flow, flexbox with wrapping, grid, tables,
-  positioning, floats whose lines follow a shape (`shape-outside`,
-  `shape-margin` and `shape-image-threshold`), and stacking contexts.
+  columns, ruby, positioning, anchor positioning, floats whose lines follow
+  a shape (`shape-outside`, `shape-margin` and `shape-image-threshold`), and
+  stacking contexts.
 - **CSS.** Syntax Level 3 and Selectors Level 4, the cascade with layers,
   inheritance, custom properties and `calc()`, media and container queries,
-  pseudo-elements, `@font-face`, transitions and `@keyframes` animations.
+  pseudo-elements, `@font-face`, transitions, and `@keyframes` animations
+  that follow the clock, a scroll area or the pointer
+  (`animation-timeline`).
 - **Paint.** Backgrounds with images and gradients, every border style,
-  shadows, 2D and 3D transforms, filters, `backdrop-filter`, clipping,
-  masks and blend modes.
+  `corner-shape` and `border-shape`, shadows, 2D and 3D transforms,
+  filters, `backdrop-filter`, clipping, masks and blend modes.
 - **Text.** Shaping with HarfBuzz, font matching with Fontconfig, and
   glyphs from FreeType in a GPU atlas. Unicode line breaking and
   bidirectional text, and `hyphens: auto` through
@@ -212,8 +215,8 @@ records. [bench/README.md](bench/README.md) explains the method.
 
 zui is at version 0.0.0, and its API still changes. The roadmap's phases
 up to threads, several windows and accessibility are done, and so are its
-CSS milestones. `tests/wpt/passes.txt` lists over 9,500 CSS reference tests
-of web-platform-tests that zui passes. Other platforms come next. zui has
+CSS milestones. `tests/wpt/passes.txt` lists over 16,500 CSS tests of
+web-platform-tests that zui passes. Other platforms come next. zui has
 no C API, and none is planned. The video player has no HDR tone mapping,
 subtitles or deinterlacing yet. The first application built on zui is
 [Akroma](https://github.com/gro-a-tog/akroma), a Matrix client.
