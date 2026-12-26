@@ -658,9 +658,9 @@ test "a warm frame with a dialog showing allocates nothing" {
         try driver.settle();
     }
     try testing.expect(driver.lastFrame().frames >= 1);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     try driver.hover(answerAt(1));
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
 
 test "the dialog covers the window and centers its box, from fields with no sheet and from its look under one" {

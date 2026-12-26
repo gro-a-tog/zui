@@ -591,7 +591,7 @@ test "a warm icon rasterizes nothing, uploads nothing and allocates nothing" {
     }
     try testing.expectEqual(calls, solid.calls);
     try testing.expectEqual(0, target.uploads.items.len);
-    try testing.expectEqual(0, failing.allocations);
+    try testing.expectEqual(0, failing.allocated_bytes);
 }
 
 test "an arc bends the way its sweep flag says" {

@@ -396,5 +396,5 @@ test "a steady frame of contained boxes allocates nothing" {
         driver.window.invalidate();
         try driver.settle();
     }
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }

@@ -191,7 +191,7 @@ test "a view that read a rectangle runs again only when the rectangle moves" {
     try driver.settle();
     try testing.expectEqual(runs, log.runs);
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 
     try driver.window.resize(.{ .w = 320, .h = 120 }, 1);
     try driver.settle();
@@ -203,7 +203,7 @@ test "a view that read a rectangle runs again only when the rectangle moves" {
     try testing.expectEqual(runs + 1, log.runs);
     try testing.expectEqual(1, driver.lastFrame().frames);
     try testing.expectEqual(55, log.read.?.x);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
 
 test "a read that a render of its view does not make again is forgotten" {

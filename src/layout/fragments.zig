@@ -6112,5 +6112,5 @@ test "columns laid out again as they were allocate nothing" {
     scratch.gpa = failing.allocator();
     defer scratch.gpa = gpa;
     try layOut(&tape);
-    try testing.expectEqual(0, failing.allocations);
+    try testing.expectEqual(0, failing.allocated_bytes);
 }

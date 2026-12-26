@@ -471,11 +471,11 @@ test "a slider's warm frame allocates nothing, at rest and while it moves" {
             try driver.key("left");
             try harness.advance(.fromMilliseconds(16));
         }
-        const before = harness.counter.allocations;
+        const before = harness.counter.allocated_bytes;
         try driver.key("right");
         try driver.key("left");
         try harness.advance(.fromMilliseconds(16));
         try harness.advance(.fromMilliseconds(16));
-        try testing.expectEqual(before, harness.counter.allocations);
+        try testing.expectEqual(before, harness.counter.allocated_bytes);
     }
 }

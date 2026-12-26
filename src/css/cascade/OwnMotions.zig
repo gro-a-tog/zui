@@ -331,15 +331,15 @@ test "a frame of a transition that var() times allocates nothing" {
     for ([_]bool{ true, false, true }, 0..) |next, i| {
         is_on = next;
         window.invalidate();
-        const allocations = failing.allocations;
+        const allocated_bytes = failing.allocated_bytes;
         try window.frame();
-        if (i == 2) try testing.expectEqual(allocations, failing.allocations);
+        if (i == 2) try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
     }
     try stepTo(&window, 100);
-    const allocations = failing.allocations;
+    const allocated_bytes = failing.allocated_bytes;
     for (2..6) |frame| {
         try stepTo(&window, @intCast(frame * 100));
         try testing.expectEqual(0, window.core.stats.views_rendered);
     }
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }

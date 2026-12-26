@@ -295,7 +295,7 @@ test "a warm frame with paths allocates nothing" {
         try window.frame();
         try testing.expectEqual(1, window.core.stats.views_rendered);
     }
-    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     try testing.expectEqual(before.deallocations, failing.deallocations);
     try testing.expectEqual(3, window.text.stack.rasterize_path_calls);
 }

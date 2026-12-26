@@ -3980,7 +3980,7 @@ test "a warm frame allocates nothing while a sheet sets the grid, margins, trans
         try window.frame();
         try testing.expectEqual(1, window.core.stats.views_rendered);
         if (round < 2) continue;
-        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
         try testing.expectEqual(before.deallocations, failing.deallocations);
     }
     try testing.expect(Records.of(&window.core.views.items(.tape)[0], 5).grid.?.template != null);
