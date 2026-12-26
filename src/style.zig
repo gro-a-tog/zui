@@ -39,6 +39,8 @@ pub const Calculations = @import("style/calculation.zig").Calculations;
 pub const CalculatedSides = @import("style/calculation.zig").Sides;
 pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
+pub const writing_mode = @import("style/writing_mode.zig");
+pub const WritingMode = writing_mode.WritingMode;
 /// How the content of a box breaks into columns, and how the box breaks.
 pub const columns = @import("style/columns.zig");
 pub const anchor = @import("style/anchor.zig");
@@ -2839,6 +2841,7 @@ test {
     _ = shape;
     _ = text_spacing;
     _ = transform_function;
+    _ = writing_mode;
 }
 
 /// Whether `a` holds what `b` holds, as `std.meta.eql` of std/meta.zig says,

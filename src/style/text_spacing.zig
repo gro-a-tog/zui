@@ -12,6 +12,7 @@ const Wrapping = @import("../text/wrapping.zig").Wrapping;
 const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
 const text_overflow = @import("../text/wrapping.zig").text_overflow;
 pub const Emphasis = @import("../text/emphasis.zig").Emphasis;
+const Writing = @import("writing_mode.zig").Writing;
 pub const Autospace = @import("../text/autospace.zig").Autospace;
 pub const Hanging = @import("../text/hanging.zig").Hanging;
 pub const Ruby = @import("../layout/ruby.zig").Ruby;
@@ -71,6 +72,9 @@ pub const TextSpacing = struct {
     /// `text-emphasis` and its kin. A value from the window's table points into
     /// the table, as `overflow_strings` does.
     emphasis: ?*const Emphasis = null,
+    /// Which way the text's lines run and how its glyphs stand in them: CSS's
+    /// `writing-mode`, `text-orientation` and `text-combine-upright`.
+    writing: Writing = .{},
 
     pub const none: TextSpacing = .{};
 
@@ -390,6 +394,7 @@ const Key = extern struct {
     text_box: u8,
     autospace: u8,
     hanging: u8,
+    writing: u8,
     autospace_size: u32,
     start_owner: u16,
     end_owner: u16,
@@ -424,6 +429,7 @@ const Key = extern struct {
                 (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4) | (@as(u8, @backingInt(spacing.ruby.position)) << 5) | (@as(u8, @backingInt(spacing.ruby.alignment)) << 6),
             .autospace = @bitCast(spacing.autospace),
             .hanging = @bitCast(spacing.hanging),
+            .writing = @bitCast(spacing.writing),
             .autospace_size = bits(spacing.autospace_size),
             // An edge that none trims has no owner, so that two values
             // that differ only there are one.
@@ -453,6 +459,7 @@ const Key = extern struct {
             },
             .autospace = @bitCast(key.autospace),
             .hanging = @bitCast(key.hanging),
+            .writing = @bitCast(key.writing),
             .ruby = .{
                 .position = @fromBackingInt(@as(u1, @truncate(key.text_box >> 5))),
                 .alignment = @fromBackingInt(@as(u2, @truncate(key.text_box >> 6))),
@@ -539,4 +546,15 @@ test "a language's case rules come from the primary subtag of its tag, and from 
     try testing.expectEqual(Language.other, Language.ofTag("en-US"));
     try testing.expectEqual(Language.other, Language.ofTag("tr-Cyrl"));
     try testing.expectEqual(Language.other, Language.ofTag(""));
+}
+
+test "a table keeps the writing of a text" {
+    const gpa = std.testing.allocator;
+    var table: Table = .empty;
+    defer table.deinit(gpa);
+    const upright: TextSpacing = .{ .writing = .{ .mode = .vertical_rl, .orientation = .upright, .combine = .digits_2 } };
+    const id = try table.intern(gpa, upright);
+    try std.testing.expectEqual(upright.writing, table.get(id).writing);
+    try std.testing.expect(id != try table.intern(gpa, .{ .writing = .{ .mode = .vertical_rl } }));
+    try std.testing.expectEqual(.none, try table.intern(gpa, .none));
 }
