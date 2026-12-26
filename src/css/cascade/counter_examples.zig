@@ -391,7 +391,7 @@ test "a marker takes the properties of its text alone, and stands where its item
     try testing.expectEqual(0, made.padding.left);
     try testing.expectEqual(1, made.opacity);
     const tape = &core.views.items(.tape)[Core.root];
-    try testing.expectEqual(1, tape.text_shadows.?.around(tape, marker).shadows.len);
+    try testing.expectEqual(1, tape.text_shadows.?.around(tape, marker).list().len);
     try testing.expectEqualStrings("1. ", shown(&window, .named("one"), .marker));
     // Two characters and a space of 7 each, with 2 after each of them.
     try testing.expectEqual(3 * (7 + 2), tape.nodes.items(.rect)[marker].w);

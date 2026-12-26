@@ -954,17 +954,17 @@ test "a look of an item in a menu that a positioned bar holds changes the item a
 /// A button whose look colors a label in a view it mounts, beside a view
 /// that sets a text color of its own.
 const Mounting = struct {
-    pub const Props = struct {};
+    pub const Props = struct { fade: ?*const style.Transition = null };
 
     const ink: Color = .rgb(0x101010);
     const lit: Color = .rgb(0x2080f0);
     const own: Color = .rgb(0x00ff00);
 
-    pub fn render(_: *Mounting, ui: *Ui, _: Props) !void {
+    pub fn render(_: *Mounting, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
         defer ui.close(root);
         ui.styleText(.{ .color = ink, .size = 10 });
-        const button = ui.open(.{ .id = .named("button"), .direction = .row, .gap = 4, .padding = .all(4), .hover = .{ .color = lit }, .clickable = true });
+        const button = ui.open(.{ .id = .named("button"), .direction = .row, .gap = 4, .padding = .all(4), .hover = .{ .color = lit }, .clickable = true, .transition = props.fade });
         defer ui.close(button);
         _ = ui.mount(Label, .{ .color = null }, .{ .id = .named("plain") });
         _ = ui.mount(Label, .{ .color = own }, .{ .id = .named("own") });
@@ -994,6 +994,29 @@ test "a look's color reaches the texts of a view mounted inside the element, and
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
     try driver.leave();
     try testing.expectEqualSlices(Color, &.{ M.ink, M.own }, try glyphColors(driver, &buffer));
+}
+
+test "a transition of the color of a look reaches the texts of a view mounted inside the element" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const fade: style.Transition = .{ .properties = .initOne(.color), .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
+    const driver = try harness.openWindow(Mounting, .{ .fade = &fade }, .{ .size = .{ .w = 200, .h = 60 } });
+    const M = Mounting;
+    const half: Color = .rgb(0x184880);
+    var buffer: [4]Color = undefined;
+    try driver.hover(.{ .id = .named("button") });
+    try testing.expectEqualSlices(Color, &.{ M.ink, M.own }, try glyphColors(driver, &buffer));
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqualSlices(Color, &.{ half, M.own }, try glyphColors(driver, &buffer));
+    try harness.advance(.fromMilliseconds(600));
+    try testing.expectEqualSlices(Color, &.{ M.lit, M.own }, try glyphColors(driver, &buffer));
+    try driver.leave();
+    try testing.expectEqualSlices(Color, &.{ M.lit, M.own }, try glyphColors(driver, &buffer));
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqualSlices(Color, &.{ half, M.own }, try glyphColors(driver, &buffer));
+    try harness.advance(.fromMilliseconds(600));
+    try testing.expectEqualSlices(Color, &.{ M.ink, M.own }, try glyphColors(driver, &buffer));
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
 }
 
 test "a look's color fades with the opacity around the text" {

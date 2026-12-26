@@ -307,13 +307,13 @@ const Wanted = bitpack struct(u32) {
 
 /// Whether the pointer passes over element `node` of `tape`, whose first
 /// element inherits `inherited`: the nearest element at or above it that
-/// declares `pointer-events` declares `none`.
+/// has `pointer-events` of its own has `none`.
 pub fn isPassedOver(tape: *const Tape, node: u32, inherited: PointerEvents) bool {
     if (!tape.hasPointerEvents()) return inherited == .none;
     const parents = tape.nodes.items(.parent);
     var at = node;
     while (true) : (at = parents[at]) {
-        if (tape.pointerEventsOf(at)) |declared| return declared == .none;
+        if (tape.shownPointerEventsOf(at)) |shown| return shown == .none;
         if (parents[at] == at) return inherited == .none;
     }
 }
@@ -321,8 +321,32 @@ pub fn isPassedOver(tape: *const Tape, node: u32, inherited: PointerEvents) bool
 /// `isPassedOver` for element `node` of view `index`, through the slots that
 /// the view and those around it are mounted in.
 fn isPassedOverIn(core: *const Core, index: u32, node: u32) bool {
-    const inherited: PointerEvents = if (index != Core.root and isPassedOverIn(core, core.views.items(.parent)[index], core.views.items(.slot)[index])) .none else .auto;
-    return isPassedOver(&core.views.items(.tape)[index], node, inherited);
+    return isPassedOver(&core.views.items(.tape)[index], node, inheritedBy(core, index));
+}
+
+/// The `pointer-events` that view `index` inherits from its slot.
+pub fn inheritedBy(core: *const Core, index: u32) PointerEvents {
+    if (index == Core.root) return .auto;
+    return if (isPassedOverIn(core, core.views.items(.parent)[index], core.views.items(.slot)[index])) .none else .auto;
+}
+
+/// The `pointer-events` that element `node` of view `index` computes to, as
+/// `visibility.declaredIn` finds a visibility.
+pub fn declaredIn(core: *const Core, index: u32, node: u32) PointerEvents {
+    const views = core.views.slice();
+    var row = index;
+    var at = node;
+    while (true) {
+        const tape = &views.items(.tape)[row];
+        const parents = tape.nodes.items(.parent);
+        if (tape.inherited.items.len != 0) while (true) : (at = parents[at]) {
+            if (tape.pointerEventsOf(at)) |declared| return declared;
+            if (parents[at] == at) break;
+        };
+        if (row == Core.root) return .auto;
+        at = views.items(.slot)[row];
+        row = views.items(.parent)[row];
+    }
 }
 
 /// What a view hides from the pointer: the elements its tape hides and
