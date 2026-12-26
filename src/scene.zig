@@ -5427,6 +5427,31 @@ pub fn fadeGroup(scene: *Scene, index: u32, decor: *const Tape.Decor, opacity: f
     return true;
 }
 
+/// Grows the effect groups around element `node` of `tape`, which segment
+/// `index` draws, to hold its shadow `shadow`, which moved since they were
+/// painted. Returns false where only a paint finds what one draws.
+pub noinline fn holdShadow(scene: *Scene, index: u32, tape: *const Tape, node: u32, shadow: style.Shadow) bool {
+    if (shadow.inset) return true;
+    const nodes = tape.nodes.slice();
+    var buffer: [1]Record = undefined;
+    var drawn: std.ArrayList(Record) = .initBuffer(&buffer);
+    const cast = appendOuterShadow(&drawn, nodes.items(.rect)[node], nodes.items(.paint)[node], shadow, null);
+    const records = scene.segments.items[index].records.items;
+    for (scene.effects.items[index].groups.items) |*group| {
+        const from = group.node orelse continue;
+        if (node < from or node >= nodes.items(.end)[from]) continue;
+        const bounds = group.bounds orelse continue;
+        const reach = if (group.clip_path) |*figure| intersect(cast, figure.bounds()) else cast;
+        if (reach.w <= 0 or reach.h <= 0 or std.meta.eql(hull(bounds, reach), bounds)) continue;
+        const opened = tape.decors.items[tape.decorOf(from).?].opened;
+        if (group.has_mask or scene.extras.plane_groups or opened >= records.len or style.Filter.reachOf(group.filter, scene.filters) != 0) return false;
+        group.bounds = hull(bounds, reach);
+        group.source = hull(group.source, reach);
+        records[opened].rect = hull(records[opened].rect, reach);
+    }
+    return true;
+}
+
 /// Closes the effect group of `decor` after its element's last descendant
 /// painted: appends its mask's records after a mask record, if it has a
 /// mask, and the record that closes it, and gives the record that opens it

@@ -3870,6 +3870,9 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     }
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
+    if (shown.decor.shadow) |shadow| {
+        if (index < core.scene.effects.items.len and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
+    }
     if (tape.transforms != null and scene_fragments.repaint(tape, segment, element.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
     if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;

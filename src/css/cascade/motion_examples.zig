@@ -1090,6 +1090,44 @@ test "a frame of a shadow that grows or shrinks damages where it was and where i
     }
 }
 
+test "a shadow that grows in an element that fades as one picture shows as far as a paint draws it" {
+    inline for (.{
+        "",
+        ".card { clip-path: inset(-12px) }",
+        ".card { filter: blur(1px) }",
+        ".card { mask-image: linear-gradient(#000000, #000000) }",
+        // A plane in it that holds a group.
+        ".leaf { width: 5px; height: 5px; background-color: #00ff00; filter: brightness(0.5); transform: translateZ(1px) }",
+    }) |rules| {
+        errdefer std.debug.print("{s}\n", .{rules});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Family, .{}, .{ .sheet =
+            \\.card { width: 90px; height: 40px; margin: 40px; opacity: 0.5 }
+            \\.inner { width: 50px; height: 20px; background-color: #ff0000; transition: box-shadow 1s linear; box-shadow: 0 0 0 #0000ff }
+            \\.inner:hover { box-shadow: 4px 6px 20px 10px #0000ff }
+        ++ "\n" ++ rules, .has_damage = true, .size = .{ .w = 200, .h = 140 } });
+        defer window.deinit();
+        const core = &window.core;
+        var partial: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+        defer partial.deinit();
+        var whole: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+        defer whole.deinit();
+        try expectSamePicture(&window, &partial, &whole);
+        try window.dispatch(.{ .pointer_move = .{ .x = 60, .y = 50 } });
+        try expectSamePicture(&window, &partial, &whole);
+        for ([_]i96{ 300, 700, 1000 }) |time| {
+            try window.runTimers(.fromNanoseconds(time * std.time.ns_per_ms));
+            try window.runFrameTimers();
+            try expectSamePicture(&window, &partial, &whole);
+            if (rules.len == 0) try testing.expectEqual(0, core.stats.segments_painted);
+            const kept = try testing.allocator.dupe(u8, whole.pixels());
+            defer testing.allocator.free(kept);
+            core.invalidate(Core.root);
+            try expectSamePicture(&window, &partial, &whole);
+            try testing.expectEqualSlices(u8, kept, whole.pixels());
+        }
+    }
+}
+
 /// A box that fades over a link whose text casts a shadow 60 to its right.
 const Linked = struct {
     pub const Props = struct {};
