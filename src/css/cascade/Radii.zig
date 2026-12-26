@@ -85,10 +85,11 @@ pub fn beginSweep(radii: *Radii) void {
     for (radii.slots.items) |*slot| slot.is_named = false;
 }
 
-/// Says that an element has `corners`.
+/// Says that an element has `corners`. A number that no slot has is of a
+/// sheet that went.
 pub fn name(radii: *Radii, corners: geometry.Corners) void {
     for ([4]f32{ corners.top_left, corners.top_right, corners.bottom_right, corners.bottom_left }) |corner| {
-        if (corner < 0) radii.slots.items[indexOf(corner)].is_named = true;
+        if (corner < 0 and indexOf(corner) < radii.slots.items.len) radii.slots.items[indexOf(corner)].is_named = true;
     }
 }
 

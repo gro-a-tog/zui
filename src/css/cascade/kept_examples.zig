@@ -107,6 +107,23 @@ test "a radius that moves leaves none behind, comes back as it was, and those th
     try testing.expect(rules.corner_radii.slots.items.len <= 300);
 }
 
+test "an element whose own radius an animation covers has it back, though radii came and went meanwhile" {
+    const sheet = Page.sheet ++
+        \\@keyframes round { from { border-radius: 2px } to { border-radius: 8px } }
+        \\.apart { animation: round 600s linear }
+        \\.heir:not(:hover) { border-radius: 0px }
+    ;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .with = .corners }, .{ .sheet = sheet });
+    defer window.deinit();
+    for (0..700) |second| try Page.frameAt(&window, @floatFromInt(second));
+    // The box inside takes its parent's radius once the pointer is on it.
+    try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 125 } });
+    try window.frame();
+    try testing.expectEqual(12, window.core.views.items(.tape)[1].nodes.items(.rect)[1].h);
+    const apart: style.paint.Contour.Radius = .{ .x = .{ .px = 18 }, .y = .{ .px = 5 } };
+    for (0..2) |n| try testing.expectEqual(apart, Page.cornerOf(&window, 1, @intCast(n)));
+}
+
 test "a grid whose gap or track moves leaves no template behind" {
     for ([_]Page.With{ .gaps, .tracks }) |with| {
         errdefer std.debug.print("{t}\n", .{with});
