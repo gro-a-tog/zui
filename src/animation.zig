@@ -1052,7 +1052,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .backdrop_filter, .clip_path, .offset_rotate })));
     }
     if (stores.count() != 0) {
-        needs_decor = stores.contains(.filter) or stores.contains(.backdrop_filter) or stores.contains(.clip_path);
+        needs_decor = needs_decor or stores.contains(.filter) or stores.contains(.backdrop_filter) or stores.contains(.clip_path);
         var each = stores.iterator();
         while (each.next()) |property| try ensureStored(table, gpa, key, property);
     }

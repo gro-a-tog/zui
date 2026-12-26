@@ -354,6 +354,21 @@ test "what a transition could move outlives it, once a state takes the transitio
     try testing.expectEqual(45, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle);
 }
 
+test "keyframes that turn an element on its path fade it too" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\@keyframes enter { from { offset-rotate: 0deg; opacity: 0 } }
+        \\.card { width: 50px; height: 50px; offset-path: ray(90deg); offset-rotate: 90deg; animation: enter 1s linear }
+    });
+    defer window.deinit();
+    try window.frame();
+    try stepTo(&window, 500);
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const node = examples.find(&window, .named("card"));
+    try testing.expectApproxEqAbs(0.5, tape.decors.items[tape.decorOf(node).?].opacity, 0.01);
+    try testing.expectApproxEqAbs(45, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle, 0.1);
+}
+
 test "a restyle that changes nothing of what a transition could move paints nothing" {
     var is_on = false;
     var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
