@@ -2185,32 +2185,14 @@ const Collector = struct {
         const s = collector.drawn.scale;
         for (item.half_planes) |half| vectors.appendAssumeCapacity(.{ half.a, half.b, half.c * s, 0 });
 
-        // A view mounted inside a plane draws none of its own contexts, and
-        // the records that stand for them draw nothing, so the run leaves
-        // them out.
-        const runs = &collector.snapshot.runs;
-        const spatial = collector.drawn.spatial.items;
-        var first = item.first;
-        const end = item.first + item.len;
-        if (item.segment < spatial.len) {
-            for (spatial[item.segment].contexts.items) |context| {
-                if (context.record < first or context.record >= end) continue;
-                if (context.record > first) try runs.append(gpa, run(item, plane, first, context.record));
-                first = context.record + 1;
-            }
-        }
-        if (end > first) try runs.append(gpa, run(item, plane, first, end));
-    }
-
-    fn run(item: scene.PlaneItem, plane: u32, first: u32, end: u32) Snapshot.PlaneDraw {
-        return .{
+        try collector.snapshot.runs.append(gpa, .{
             .segment = item.segment,
-            .first = first,
-            .len = end - first,
+            .first = item.first,
+            .len = item.len,
             .plane = plane,
             .half_planes = @intCast(item.half_planes.len),
             .opacity = item.opacity,
-        };
+        });
     }
 };
 

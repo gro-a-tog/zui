@@ -1222,6 +1222,22 @@ const Chat = struct {
         \\.holder { width: 20px; height: 14px; transform: translateZ(1px) }
     ;
 
+    /// The same with messages, bars and tools that rest flat and move by a
+    /// transform.
+    const moving = sheet ++
+        \\
+        \\.message { position: relative; transition: background-color 250ms linear, transform 200ms linear }
+        \\.message:hover { transform: translate(5px, 1px) }
+        \\.bar { position: absolute; top: -5px; right: 9px; opacity: 1; transform: perspective(60px) translateZ(0); transition: transform 150ms linear }
+        \\.bar:hover { transform: perspective(60px) translateZ(-9px) }
+        \\.dot { transition: transform 150ms linear }
+        \\.message:hover .dot { transform: translateY(3px) rotate(30deg) }
+        \\.plain, .framed { transform: perspective(60px) translateZ(0); transition: all 200ms linear }
+        \\.plain:hover, .framed:hover { transform: perspective(60px) translateZ(-7px) rotateX(20deg) }
+        \\.holder { transition: transform 200ms linear; transform: none }
+        \\.holder:hover { transform: scale(1.2) }
+    ;
+
     /// The message the pointer is over, or null, as its place among those the
     /// list holds, in the order that they came in.
     fn hovered(core: *const Core) ?usize {
@@ -1248,11 +1264,11 @@ pub fn expectSamePicture(window: *TestWindow, partial: *Software, whole: *Softwa
     try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
 }
 
-test "hovers that fade draw from their damage what a whole frame draws, while messages come and go and the list scrolls" {
-    for ([_]f32{ 1, 2 }) |scale| {
+test "hovers that fade or move draw from their damage what a whole frame draws, while messages come and go and the list scrolls" {
+    for ([_][]const u8{ Chat.sheet, Chat.moving }, [_]f32{ 2, 1.25 }) |sheet, scale| {
         var ids: [4]u8 = .{ 0, 1, 2, 3 };
         var shown: usize = 3;
-        var window: TestWindow = try .init(testing.allocator, testing.io, Chat, .{ .messages = &ids, .shown = &shown }, .{ .sheet = Chat.sheet, .has_damage = true, .size = .{ .w = 120, .h = 136 }, .scale = scale });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Chat, .{ .messages = &ids, .shown = &shown }, .{ .sheet = sheet, .has_damage = true, .size = .{ .w = 120, .h = 136 }, .scale = scale });
         defer window.deinit();
         const core = &window.core;
         var partial: Software = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
@@ -1292,6 +1308,8 @@ test "hovers that fade draw from their damage what a whole frame draws, while me
             scrolled += @intFromBool(core.views.items(.tape)[Core.root].clips.items[0].offset.y != 0);
             try expectSamePicture(&window, &partial, &whole);
             if (step % 8 != 0) continue;
+            // A hover that this frame found shows in the next.
+            try expectSamePicture(&window, &partial, &whole);
             // Paint writes the records again as the fades left them.
             const kept = try testing.allocator.dupe(u8, whole.pixels());
             defer testing.allocator.free(kept);

@@ -232,9 +232,11 @@ pub fn hasMarks(scene: *const Scene, segment: u32) bool {
     return hasGroups(scene, segment) or (segment < scene.contours.items.len and scene.contours.items[segment].shapes.items.len != 0);
 }
 
-/// Whether segment `segment` has marks, or a view mounted in it does.
+/// Whether segment `segment` has marks, or a view mounted in it or in its
+/// planes does.
 fn reachesMark(scene: *const Scene, segment: u32) bool {
     if (hasMarks(scene, segment)) return true;
+    if (segment < scene.spatial.items.len and scene.spatial.items[segment].contexts.items.len != 0 and reachesMark(scene, scene.spatial.items[segment].segment)) return true;
     for (scene.segments.items[segment].children.items) |child| {
         if (reachesMark(scene, child.segment)) return true;
     }
@@ -506,12 +508,12 @@ const Splitter = struct {
 
 /// The map from the coordinates of a plane's records to those of the view
 /// around it, in logical pixels.
-const Map = struct {
+pub const Map = struct {
     /// Gives a point in device pixels.
     points: space.Homography,
     scale: f32,
 
-    fn init(matrix: space.Mat4, scale: f32) Map {
+    pub fn init(matrix: space.Mat4, scale: f32) Map {
         return .{ .points = .of(matrix), .scale = scale };
     }
 
@@ -574,7 +576,7 @@ const Map = struct {
     }
 
     /// A rectangle that holds what the map makes of `rect`.
-    fn bounds(map: Map, rect: Rect) Rect {
+    pub fn bounds(map: Map, rect: Rect) Rect {
         if (map.shift()) |by| return .{ .x = rect.x + by.x, .y = rect.y + by.y, .w = rect.w, .h = rect.h };
         return map.boundsOf(&cornersOf(rect));
     }

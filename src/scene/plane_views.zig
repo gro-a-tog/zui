@@ -1,0 +1,185 @@
+//! The views mounted inside the planes of a 3D rendering context. `compose`
+//! never reaches them, since a renderer draws them where their context
+//! stands, so this says what of the window they cover and damages it when
+//! one of them changes.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
+const scenes = @import("../scene.zig");
+const Rect = geometry.Rect;
+const Scene = scenes.Scene;
+
+/// Measures what the planes of each view of `scene` hold of other views, and
+/// damages what covers a view in one that changed since the last `compose`.
+/// Call it before `compose` reads the bounds of a view, and `place` after.
+pub noinline fn measure(scene: *Scene, gpa: Allocator) Allocator.Error!void {
+    scene.plane_pass +%= 1;
+    for (0..scene.spatial.items.len) |index| _ = try measureView(scene, gpa, @intCast(index));
+}
+
+/// `measure` for the view whose segment is `index`, once in a pass and after
+/// the views in its planes. Returns whether what its planes draw changed.
+fn measureView(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!bool {
+    const spatial = &scene.spatial.items[index];
+    if (spatial.gpa == null) return false;
+    const children = scene.segments.items[spatial.segment].children.items;
+    if (spatial.pass == scene.plane_pass) return spatial.is_changed;
+    spatial.pass = scene.plane_pass;
+    spatial.is_changed = spatial.is_sorted;
+    spatial.is_sorted = false;
+    if (children.len == 0) return spatial.is_changed;
+    var is_changed = false;
+    for (spatial.contexts.items) |*context| {
+        context.is_changed = false;
+        const run = spatial.runs.items[spatial.planes.items[context.root].run];
+        for (children[run.first_child..run.end_child]) |child| {
+            if (try hasChanged(scene, gpa, child.segment)) context.is_changed = true;
+        }
+        is_changed = is_changed or context.is_changed;
+    }
+    if (is_changed or spatial.is_changed) {
+        spatial.is_changed = true;
+        if (reachOut(scene, spatial, index)) {
+            if (scene.has_damage) scenes.damageContexts(scene, index);
+            try scenes.sortContexts(scene, index);
+            if (scene.has_damage) scenes.damageContexts(scene, index);
+            spatial.is_sorted = false;
+        }
+    }
+    return spatial.is_changed;
+}
+
+/// Whether view segment `index`, or a view in it, was painted or scrolled
+/// since the last `compose`, or was not in this plane then. Damages what it
+/// covered.
+fn hasChanged(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!bool {
+    const segment = &scene.segments.items[index];
+    // A window that keeps no damage remembers nothing of the last frame.
+    var is_changed = !scene.has_damage;
+    if (scene.has_damage and index < scene.drawn.items.len) {
+        const drawn = &scene.drawn.items[index];
+        is_changed = !drawn.is_held or segment.generation != drawn.generation or hasScrolled(segment, drawn);
+        if (is_changed) scene.damageRect(drawn.covered);
+    }
+    for (segment.children.items) |child| {
+        if (try hasChanged(scene, gpa, child.segment)) is_changed = true;
+    }
+    if (index < scene.spatial.items.len and try measureView(scene, gpa, index)) is_changed = true;
+    return is_changed;
+}
+
+fn hasScrolled(segment: *const scenes.Segment, drawn: *const scenes.Drawn) bool {
+    if (segment.clips.items.len != drawn.origins.items.len) return true;
+    for (segment.clips.items, drawn.origins.items) |run, origin| {
+        if (!std.meta.eql(run.origin, origin)) return true;
+    }
+    return false;
+}
+
+/// Notes for each plane of the view whose segment is `index` what the views
+/// in it draw past its outline. Returns whether one changed.
+fn reachOut(scene: *const Scene, spatial: *scenes.Spatial, index: u32) bool {
+    var is_changed = false;
+    spatial.reaches_out = false;
+    for (spatial.planes.items) |*plane| {
+        const run = spatial.runs.items[plane.run];
+        if (run.first_child == run.end_child) continue;
+        const reach = reachOf(scene, spatial, index, plane.run);
+        const mounted: Rect = if (isWithin(reach, plane.outline)) .{} else reach;
+        if (mounted.w > 0) spatial.reaches_out = true;
+        if (std.meta.eql(mounted, plane.mounted)) continue;
+        plane.mounted = mounted;
+        is_changed = true;
+    }
+    return is_changed;
+}
+
+/// A rectangle that holds what the views in run `at` draw that no plane
+/// inside it holds, or an empty one.
+fn reachOf(scene: *const Scene, spatial: *const scenes.Spatial, index: u32, at: u32) Rect {
+    const segments = scene.segments.items;
+    const children = segments[spatial.segment].children.items;
+    const runs = spatial.runs.items;
+    const run = runs[at];
+    var reach: Rect = .{};
+    var child_at = run.first_child;
+    var next = at + 1;
+    while (true) {
+        const is_last = next == run.end_run;
+        for (children[child_at..if (is_last) run.end_child else runs[next].first_child]) |child| {
+            const bounds = segments[child.segment].bounds;
+            reach = add(reach, .{ .x = child.origin.x + bounds.x, .y = child.origin.y + bounds.y, .w = bounds.w, .h = bounds.h });
+        }
+        if (is_last) return reach;
+        const inner = runs[next];
+        switch (inner.kind) {
+            .plane => {},
+            .clip, .sticky => {
+                const origin = segments[index].clips.items[inner.index].origin;
+                const held = reachOf(scene, spatial, index, next);
+                const moved: Rect = .{ .x = held.x + origin.x, .y = held.y + origin.y, .w = held.w, .h = held.h };
+                reach = add(reach, if (inner.kind == .clip) scenes.intersect(moved, inner.rect) else moved);
+            },
+            .curve => reach = add(reach, scenes.intersect(reachOf(scene, spatial, index, next), inner.rect)),
+        }
+        child_at = inner.end_child;
+        next = inner.end_run;
+    }
+}
+
+/// A rectangle that holds `a` and `b`, either of which may be empty.
+fn add(a: Rect, b: Rect) Rect {
+    if (!(b.w > 0 and b.h > 0)) return a;
+    if (!(a.w > 0 and a.h > 0)) return b;
+    return scenes.hull(a, b);
+}
+
+fn isWithin(a: Rect, b: Rect) bool {
+    return a.x >= b.x and a.y >= b.y and a.x + a.w <= b.x + b.w and a.y + a.h <= b.y + b.h;
+}
+
+/// Says what each view inside a plane covers now that `compose` has placed
+/// the view around it: all that its context does.
+pub noinline fn place(scene: *Scene) void {
+    for (scene.spatial.items, 0..) |*spatial, index| {
+        if (spatial.pass != scene.plane_pass or spatial.gpa == null) continue;
+        // The walk of the view around this one places what it holds.
+        if (index >= scene.drawn.items.len or scene.drawn.items[index].is_held) continue;
+        const children = scene.segments.items[spatial.segment].children.items;
+        if (children.len == 0) continue;
+        for (spatial.contexts.items) |*context| {
+            const run = spatial.runs.items[spatial.planes.items[context.root].run];
+            if (run.first_child == run.end_child) continue;
+            const shown = scenes.placeRecord(scene, @intCast(index), context.record, context.box);
+            if (context.is_changed) scene.damageRect(shown);
+            const first = &scene.drawn.items[children[run.first_child].segment];
+            if (!context.is_changed and first.is_held and std.meta.eql(first.covered, shown)) continue;
+            context.is_changed = false;
+            for (children[run.first_child..run.end_child]) |child| hold(scene, child.segment, shown);
+        }
+    }
+}
+
+/// Notes that view segment `index` and what is inside it draw in a plane,
+/// whose context covers `covered`.
+fn hold(scene: *Scene, index: u32, covered: Rect) void {
+    const segment = &scene.segments.items[index];
+    if (index < scene.drawn.items.len) {
+        const drawn = &scene.drawn.items[index];
+        drawn.is_held = true;
+        drawn.is_painted = false;
+        drawn.paints = 0;
+        drawn.generation = segment.generation;
+        drawn.covered = covered;
+        // No place that `compose` gives a view, so that the first that does
+        // after a plane held it damages it.
+        drawn.placement = .{ .clip = .{} };
+        scenes.keepOrigins(segment, drawn);
+    }
+    for (segment.children.items) |child| hold(scene, child.segment, covered);
+    if (index >= scene.spatial.items.len) return;
+    const spatial = &scene.spatial.items[index];
+    if (spatial.gpa == null) return;
+    for (scene.segments.items[spatial.segment].children.items) |child| hold(scene, child.segment, covered);
+}

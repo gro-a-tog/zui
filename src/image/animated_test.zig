@@ -95,10 +95,18 @@ fn frameAt(window: anytype, now: Io.Timestamp) !bool {
 const plain: style.Box = .{};
 
 test "an animated picture moves on when its frame has shown for its time, and runs no body" {
+    try expectMovingOn(&plain);
+}
+
+test "an animated picture in a plane moves on" {
+    try expectMovingOn(&.{ .transform = .translation(.{ .x = 0, .y = 0, .z = 1 }) });
+}
+
+fn expectMovingOn(around: *const style.Box) !void {
     const gpa = testing.allocator;
     var runs: u32 = 0;
     var sources: []const image.Source = &.{};
-    var window: DrawnWindow = try .init(gpa, testing.io, Reel, .{ .sources = &sources, .around = &plain, .runs = &runs }, .{ .size = .{ .w = 100, .h = 60 }, .background = .rgb(0xffffff) });
+    var window: DrawnWindow = try .init(gpa, testing.io, Reel, .{ .sources = &sources, .around = around, .runs = &runs }, .{ .size = .{ .w = 100, .h = 60 }, .background = .rgb(0xffffff) });
     defer window.deinit();
     const handle = try window.addImage(try makeAnimated(gpa, 20, 10, &.{ red, green, blue }, 100, null));
     const one = [_]image.Source{.{ .handle = handle }};
