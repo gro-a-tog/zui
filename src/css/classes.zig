@@ -1107,8 +1107,8 @@ fn withoutBlankLayers(layers: []style.Background) []style.Background {
 }
 
 /// The gradient record of `style.Box.gradient` that draws `layers`, when
-/// they are one linear gradient of two colors at its ends that fills the
-/// border box once.
+/// they are one linear gradient of two opaque colors at its ends that fills
+/// the border box once.
 pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
     if (layers.len != 1) return null;
     const layer = layers[0];
@@ -1123,6 +1123,9 @@ pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
     const first = linear.stops[0];
     const last = linear.stops[1];
     if (first.exact != null or last.exact != null) return null;
+    // The record takes the place of the background color, which shows
+    // through any other gradient (css-backgrounds-3 §background-color).
+    if (first.color.a != 255 or last.color.a != 255) return null;
     if (first.at) |at| if (!std.meta.eql(at, style.Distance{})) return null;
     if (last.at) |at| if (!std.meta.eql(at, style.Distance.share(1))) return null;
     return .{ .angle = linear.angle, .from = first.color, .to = last.color };
@@ -9500,6 +9503,7 @@ test "linear-gradient maps two stops at any angle or side as a background, more 
         \\.placed { background: linear-gradient(red 10%, blue) }
         \\.oklab { background: linear-gradient(in oklab, red, blue) }
         \\.repeat { background: repeating-linear-gradient(red, blue 10px) }
+        \\.fade { background: linear-gradient(red, transparent) }
     );
     const down = app.class("down").box;
     try std.testing.expectEqual(style.Gradient{ .angle = 180, .from = .rgb(0x000000), .to = .rgb(0xffffff) }, down.gradient.?.?);
@@ -9511,9 +9515,9 @@ test "linear-gradient maps two stops at any angle or side as a background, more 
     try std.testing.expectApproxEqAbs(180, app.class("rad").box.gradient.?.?.angle, 0.001);
     try std.testing.expectEqual(90, app.class("grad").box.gradient.?.?.angle);
     try std.testing.expectEqual(0, app.class("zero").box.gradient.?.?.angle);
-    // A third stop, a stop placed inside the line and a repeating line are
-    // layers, and leave no gradient.
-    for ([_][]const u8{ "three", "placed", "repeat" }) |name| {
+    // A third stop, a stop placed inside the line, a repeating line and a
+    // color that shows what is behind are layers, and leave no gradient.
+    for ([_][]const u8{ "three", "placed", "repeat", "fade" }) |name| {
         const box = app.find(name).?.box;
         try std.testing.expectEqual(1, box.backgrounds.?.len);
         try std.testing.expectEqual(null, box.gradient.?);

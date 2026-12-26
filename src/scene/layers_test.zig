@@ -126,6 +126,25 @@ test "a color with no image takes the clip of its bottom layer of none" {
     try plain.expect(50, 15, border_over_violet, 3);
 }
 
+test "the color shows through what a gradient of two colors leaves of it (css-backgrounds-3 §background-color)" {
+    const veil =
+        \\.card { width: 80px; height: 80px; background-color: #7c3aed }
+        \\.clear { background-image: linear-gradient(transparent, transparent) }
+        \\.half { background-image: linear-gradient(#ffffff80, #ffffff80) }
+        \\.fade { background-image: linear-gradient(90deg, #ffffff, transparent) }
+    ;
+    var clear = try draw(&.{ .classes = comptime &.{ .fromName("card"), .fromName("clear") } }, veil);
+    defer clear.deinit();
+    try clear.expect(50, 50, violet, 0);
+    var half = try draw(&.{ .classes = comptime &.{ .fromName("card"), .fromName("half") } }, veil);
+    defer half.deinit();
+    try half.expect(50, 50, .rgb(0xbe9df6), 1);
+    var fade = try draw(&.{ .classes = comptime &.{ .fromName("card"), .fromName("fade") } }, veil);
+    defer fade.deinit();
+    try fade.expect(10, 50, white, 2);
+    try fade.expect(89, 50, violet, 2);
+}
+
 /// A box with a layer that the padding box clips, a thick border and round
 /// corners, whose hover look gives it `hover`, at rest or under the
 /// pointer.
