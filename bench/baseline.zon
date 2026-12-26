@@ -42,5 +42,6 @@
         .{ .name = "sizes font", .instructions_per_frame = 729116 },
         .{ .name = "hovers rest", .instructions_per_frame = 41282 },
         .{ .name = "hovers fade", .instructions_per_frame = 139774 },
+        .{ .name = "light pointer", .instructions_per_frame = 9000000 },
     },
 }

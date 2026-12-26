@@ -44,4 +44,5 @@ test {
     _ = match;
     _ = Motions;
     _ = query;
+    _ = @import("timelines.zig");
 }

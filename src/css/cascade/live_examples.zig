@@ -23,6 +23,20 @@ const sheet =
     \\.plain { width: 40px; height: 40px; background-image: radial-gradient(circle 10px at 50% 50%, #00ff00, transparent) }
 ;
 
+/// The same page, whose dots keyframes move: `--r` out and back by two
+/// animations, the last of which wins while it runs, and `--c` for as long as
+/// the page stands.
+const keyframes_sheet =
+    \\@property --r { syntax: "<length>"; inherits: false; initial-value: 4px }
+    \\@property --c { syntax: "<color>"; inherits: false; initial-value: red }
+    \\@keyframes grow { 25% { --r: 44px; animation-timing-function: ease-in } to { --r: 14px } }
+    \\@keyframes pulse { from { --r: 8px } to { --r: 30px } }
+    \\@keyframes tint { from { --c: #ff0000 } to { --c: #0000ff } }
+    \\.page { width: 400px; height: 100px; flex-direction: row }
+    \\.dot { width: 40px; height: 40px; border-radius: 4px; --r: 4px; animation: grow 100s linear both, pulse 20s linear 30s, tint 40s linear infinite alternate; background-image: radial-gradient(circle var(--r) at 50% 50%, var(--c), transparent), linear-gradient(90deg, #00ff00, #0000ff) }
+    \\.plain { width: 40px; height: 40px; background-image: radial-gradient(circle 10px at 50% 50%, #00ff00, transparent) }
+;
+
 const dots = 3;
 
 const Page = struct {
@@ -64,11 +78,17 @@ fn firstLayerOf(window: *const TestWindow, n: u32) struct { f32, [4]u8 } {
 }
 
 test "each frame of moving registered custom properties draws what restyling the moving elements whole draws" {
+    for ([_][]const u8{ sheet, keyframes_sheet }) |moving_sheet| try expectWhole(moving_sheet);
+}
+
+/// Checks that each frame of the page under `moving_sheet` draws what one
+/// that keeps no reader draws.
+fn expectWhole(moving_sheet: []const u8) !void {
     var followed_on = false;
     var whole_on = false;
-    var followed: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &followed_on }, .{ .sheet = sheet });
+    var followed: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &followed_on }, .{ .sheet = moving_sheet });
     defer followed.deinit();
-    var whole: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &whole_on }, .{ .sheet = sheet });
+    var whole: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &whole_on }, .{ .sheet = moving_sheet });
     defer whole.deinit();
     try open(&followed, &followed_on);
     try open(&whole, &whole_on);
@@ -132,4 +152,66 @@ test "a followed transition that ends shows its end value, and frames stop" {
     try testing.expectEqual([4]u8{ 0, 0, 255, 255 }, color);
     try testing.expect(!window.hasFrameTimers());
     try testing.expectEqual(0, window.core.styles.?.live_readers.readers.items.len);
+}
+
+test "a warm frame of keyframes that move registered custom properties restyles no element and allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var is_on = false;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Page, .{ .is_on = &is_on }, .{ .sheet = keyframes_sheet });
+    defer window.deinit();
+    try open(&window, &is_on);
+    for (1..5) |second| try frameAt(&window, @floatFromInt(second));
+    const styles = window.core.styles.?;
+    const stats = styles.stats;
+    for (5..15) |second| {
+        const before = failing;
+        try frameAt(&window, @floatFromInt(second));
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.deallocations, failing.deallocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+        // A quarter of the way takes 25 seconds, from 4px to 44px.
+        const radius, const color = firstLayerOf(&window, 0);
+        try testing.expectApproxEqAbs(4 + @as(f32, @floatFromInt(second)) * 1.6, radius, 0.001);
+        try testing.expect(color[2] > 0 and color[0] < 255);
+    }
+    try testing.expectEqual(stats.followed + dots * 10, styles.stats.followed);
+    try testing.expectEqual(stats.alone, styles.stats.alone);
+    try testing.expectEqual(stats.views, styles.stats.views);
+}
+
+test "an animation of a registered custom property that is over shows the end of its last keyframe, or the element's own value with no fill" {
+    for ([_]struct { []const u8, f32 }{ .{ "both", 44 }, .{ "none", 4 } }) |case| {
+        const fill, const expected = case;
+        const source = try std.mem.concat(testing.allocator, u8, &.{ sheet, "@keyframes grow { to { --r: 44px } } .dot { transition: none; animation: grow 100s linear ", fill, " }" });
+        defer testing.allocator.free(source);
+        var is_on = false;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &is_on }, .{ .sheet = source });
+        defer window.deinit();
+        try window.frame();
+        for (1..5) |second| try frameAt(&window, @floatFromInt(second));
+        try testing.expect(window.hasFrameTimers());
+        try frameAt(&window, 150);
+        const radius, _ = firstLayerOf(&window, 0);
+        try testing.expectEqual(expected, radius);
+        try testing.expect(!window.hasFrameTimers());
+        try testing.expect(window.core.styles.?.stats.followed > 0);
+    }
+}
+
+test "keyframes move a custom property that no rule declares" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_on = &is_on }, .{ .sheet =
+        \\@property --r { syntax: "<length>"; inherits: false; initial-value: 4px }
+        \\@keyframes grow { from { --r: 10px } to { --r: 110px } }
+        \\.page { width: 400px; height: 100px; flex-direction: row }
+        \\.dot { width: 40px; height: 40px; animation: grow 100s linear; background-image: radial-gradient(circle var(--r) at 50% 50%, #ff0000, transparent) }
+        \\.plain { width: 40px; height: 40px }
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_]f32{ 1, 30, 60 }) |second| {
+        try frameAt(&window, second);
+        const radius, _ = firstLayerOf(&window, 0);
+        try testing.expectApproxEqAbs(10 + second, radius, 0.001);
+    }
 }

@@ -1,0 +1,863 @@
+//! Timelines of progress, which an animation follows in place of the clock:
+//! how far the pointer is across an element's box (pointer-animations-1). An
+//! animation on one is held where its timeline stands, as a paused one is, so
+//! it asks for no frame. `sample` reads the timelines before a frame, and
+//! `place` after a layout.
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const animation = @import("../animation.zig");
+const geometry = @import("../geometry.zig");
+const element_rect = @import("../element_rect.zig");
+const inherit = @import("../inherit.zig");
+const motion = @import("../motion.zig");
+const scene = @import("../scene.zig");
+const space = @import("../space.zig");
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+const Ui = @import("../Ui.zig");
+const tree = @import("../css/tree.zig");
+const Core = @import("../Window.zig");
+const Point = geometry.Point;
+
+/// What an animation follows: CSS's `animation-timeline`, but for `auto`,
+/// which is the clock.
+pub const Attachment = struct {
+    timeline: Timeline,
+    /// Whether `animation-duration` is `auto`, so that the iterations fill the
+    /// timeline and no delay comes before them. Otherwise the duration and
+    /// the delay keep their share of the timeline (web-animations-2 §2.3).
+    is_duration_auto: bool = true,
+};
+
+pub const Timeline = union(enum) {
+    /// No timeline, so that the animation gives no value: `none`.
+    none,
+    /// The pointer over the box of an element: `pointer()`.
+    pointer: Pointer,
+    /// The timeline that an element gives this name.
+    named: Name,
+};
+
+/// The arguments of `pointer()`, at their defaults (pointer-animations-1
+/// §2.3.1).
+pub const Pointer = struct {
+    source: Source = .self,
+    axis: Axis = .@"inline",
+};
+
+/// Whose box a timeline measures: the element's own, that of the element
+/// around it, or that of the root.
+pub const Source = enum(u2) { self, nearest, root };
+
+/// The axis a timeline measures along. zui lays out horizontal text alone,
+/// where `inline` is `x` and `block` is `y`.
+pub const Axis = enum(u2) {
+    block,
+    @"inline",
+    x,
+    y,
+
+    pub fn isHorizontal(axis: Axis) bool {
+        return axis == .x or axis == .@"inline";
+    }
+};
+
+/// The name of a timeline, `--card`, as a hash of it.
+pub const Name = enum(u64) {
+    _,
+
+    /// The name `name`, written with its two dashes.
+    pub fn named(comptime name: []const u8) Name {
+        return comptime fromName(name);
+    }
+
+    pub fn fromName(name: []const u8) Name {
+        return @fromBackingInt(std.hash.Wyhash.hash(0, name));
+    }
+};
+
+/// A timeline that an element gives a name (scroll-animations-1 §4.2).
+pub const Definition = struct {
+    name: Name,
+    /// The axis of the element's box that the pointer is measured along.
+    axis: Axis = .block,
+};
+
+/// What a window keeps of its timelines.
+pub const Store = struct {
+    /// The elements that name a timeline, by key.
+    named: std.array_hash_map.Auto(Tape.Key, Named) = .empty,
+    /// How many elements `named` holds before `noteNamed` next forgets those
+    /// that are gone.
+    sweep_at: u32 = 64,
+    /// Where the pointer was when an animation last read it, which stands
+    /// while the pointer is outside the window.
+    pointer: ?Point = null,
+
+    pub const empty: Store = .{};
+
+    pub fn deinit(store: *Store, gpa: Allocator) void {
+        store.named.deinit(gpa);
+        store.* = undefined;
+    }
+};
+
+/// The timelines one element names.
+const Named = struct {
+    /// The first of a name is the one it names. They live as long as the
+    /// sheet.
+    definitions: []const Definition,
+    view: u32,
+    node: u32,
+    /// The view's `renders` when the cascade last styled the element.
+    renders: u32,
+
+    /// Whether the last render of its view declared the element, which has
+    /// `key`.
+    fn isCurrent(named: Named, core: *const Core, key: Tape.Key) bool {
+        const views = core.views.slice();
+        if (named.view >= views.len or named.renders != views.items(.renders)[named.view]) return false;
+        const keys = views.items(.tape)[named.view].nodes.items(.key);
+        return named.node < keys.len and keys[named.node] == key;
+    }
+
+    fn find(named: Named, name: Name) ?Definition {
+        for (named.definitions) |definition| {
+            if (definition.name == name) return definition;
+        }
+        return null;
+    }
+};
+
+/// How an animation follows its timeline.
+pub const Follower = struct {
+    attachment: Attachment,
+    /// The fill the animation declares, which it has while the timeline is
+    /// active.
+    fill: motion.css.Fill,
+    /// Whether the animation is paused, so that it stays where it is.
+    is_paused: bool,
+    /// The box that the last layout found, or null for a timeline that names
+    /// none.
+    box: ?Box = null,
+    /// How far the timeline is, from 0 at the start of the box to 1 at its
+    /// end and past them outside it, or null while it is inactive.
+    progress: ?f64 = null,
+    /// Whether the timeline moved the animation since its last step.
+    has_moved: bool = false,
+};
+
+/// The box of an element, and the axis along it.
+const Box = struct {
+    view: u32,
+    view_key: Tape.Key,
+    key: Tape.Key,
+    /// Where the element was last found in its view's tape.
+    node: u32,
+    axis: Axis,
+
+    fn of(core: *const Core, element: tree.Element, axis: Axis) Box {
+        return .{
+            .view = element.view,
+            .view_key = core.views.items(.key)[element.view],
+            .key = keyOf(core, element),
+            .node = element.node,
+            .axis = axis,
+        };
+    }
+
+    /// How far `point` is across the padding box, from its start side in the
+    /// element's own direction, or null for an element that is gone or has no
+    /// length along the axis. No transform moves the box
+    /// (pointer-animations-1 §2.1).
+    fn progressAt(box: *Box, core: *const Core, point: Point) ?f64 {
+        const keys = core.views.items(.key);
+        if (box.view >= keys.len or keys[box.view] != box.view_key) return null;
+        const border_box = element_rect.placedRect(core, box.view, box.key, &box.node) orelse return null;
+        const tape = &core.views.items(.tape)[box.view];
+        const styles: style.BorderStyles = if (tape.decorOf(box.node)) |at| tape.decors.items[at].effect.border_styles else .solid;
+        const widths = scene.borderWidthsOf(tape.nodes.items(.paint)[box.node].border_widths, styles);
+        const is_horizontal = box.axis.isHorizontal();
+        const start = if (is_horizontal) border_box.x + widths.left else border_box.y + widths.top;
+        const length = if (is_horizontal) border_box.w - widths.left - widths.right else border_box.h - widths.top - widths.bottom;
+        if (length <= 0) return null;
+        const share = (@as(f64, if (is_horizontal) point.x else point.y) - start) / length;
+        return if (is_horizontal and tape.isRightToLeft(box.node)) 1 - share else share;
+    }
+};
+
+fn keyOf(core: *const Core, element: tree.Element) Tape.Key {
+    return core.views.items(.tape)[element.view].nodes.items(.key)[element.node];
+}
+
+/// How long an animation runs on its timeline, on the clock that
+/// `motion.css.sample` reads: so long that a nanosecond is no step that shows.
+const run_seconds = 1e6;
+
+/// The timing `declared` with its delay and its iterations together as long
+/// as its timeline (web-animations-2 §2.3). Iterations without end, and those
+/// that take no time, are over at once.
+pub fn timingOf(declared: motion.css.Iterations, attachment: *const Attachment) motion.css.Iterations {
+    var timing = declared;
+    timing.duration = .zero;
+    timing.delay = .zero;
+    if (std.math.isInf(declared.count)) {
+        timing.count = 1;
+        return timing;
+    }
+    if (attachment.is_duration_auto) {
+        if (declared.count > 0) timing.duration = secondsToDuration(run_seconds / @as(f64, declared.count));
+        return timing;
+    }
+    const duration: f64 = @floatFromInt(declared.duration.nanoseconds);
+    const delay: f64 = @floatFromInt(declared.delay.nanoseconds);
+    const total = delay + duration * declared.count;
+    if (total <= 0) return timing;
+    timing.duration = secondsToDuration(duration / total * run_seconds);
+    timing.delay = secondsToDuration(delay / total * run_seconds);
+    return timing;
+}
+
+fn secondsToDuration(seconds: f64) std.Io.Duration {
+    return .fromNanoseconds(std.math.lossyCast(i96, @round(seconds * std.time.ns_per_s)));
+}
+
+/// What `follow` changed of an animation.
+pub const Followed = enum {
+    nothing,
+    /// It shows another value where its timeline stands.
+    timing,
+    /// It follows another timeline, or its own again after a pause, which
+    /// the next layout places.
+    timeline,
+};
+
+/// Has `keyframed`, whose element declares it with `declared` and
+/// `play_state`, follow the timeline of `attachment`, from where it stands
+/// when it follows it already.
+pub fn follow(keyframed: *animation.Keyframed, declared: motion.css.Iterations, play_state: style.Animation.PlayState, attachment: *const Attachment) Followed {
+    const is_same = if (keyframed.timeline) |*found| std.meta.eql(found.attachment, attachment.*) else false;
+    const was = keyframed.timing;
+    var follower: Follower = if (is_same) keyframed.timeline.? else .{ .attachment = attachment.*, .fill = undefined, .is_paused = false };
+    const runs_on = follower.is_paused and play_state == .running;
+    follower.fill = declared.fill;
+    follower.is_paused = play_state == .paused;
+    keyframed.timeline = follower;
+    keyframed.timing = timingOf(declared, attachment);
+    _ = hold(&keyframed.timing, &keyframed.paused, follower.fill, follower.progress);
+    if (!is_same or runs_on) return .timeline;
+    return if (std.meta.eql(was, keyframed.timing)) .nothing else .timing;
+}
+
+/// Holds an animation that declares the fill `fill` where its timeline is at
+/// `progress`: writes to `paused` how far it has run there, on the `timing`
+/// that `timingOf` made. Returns whether it shows another value there than
+/// where it was, or came to another phase.
+pub fn hold(timing: *motion.css.Iterations, paused: *?std.Io.Duration, fill: motion.css.Fill, progress: ?f64) bool {
+    const was_timing = timing.*;
+    const was = paused.*;
+    // Before its start with no fill, an animation gives no value.
+    timing.fill = if (progress == null) .none else fill;
+    var elapsed: std.Io.Duration = if (progress) |at| secondsToDuration(at * run_seconds) else .fromNanoseconds(-1);
+    // At the end of its timeline an animation is not over yet
+    // (web-animations-2 §2.4.4).
+    if (progress == 1) elapsed.nanoseconds -= 1;
+    paused.* = elapsed;
+    const before = was orelse return true;
+    return was_timing.phaseOf(before) != timing.phaseOf(elapsed) or
+        !std.meta.eql(motion.css.sample(was_timing, before), motion.css.sample(timing.*, elapsed));
+}
+
+/// Reads the timeline of `keyframed` before a frame. The step that follows
+/// shows the animation where that moved it.
+pub fn sample(core: *Core, keyframed: *animation.Keyframed) void {
+    if (read(core, keyframed)) keyframed.timeline.?.has_moved = true;
+}
+
+/// Finds the box of the timeline of `keyframed`, an animation of an element
+/// that a layout just placed, and reads the timeline. Returns whether it
+/// moved.
+pub fn place(core: *Core, keyframed: *animation.Keyframed) bool {
+    const follower = &keyframed.timeline.?;
+    follower.box = boxOf(core, .{ .view = keyframed.view, .node = keyframed.node }, follower.attachment.timeline);
+    return read(core, keyframed);
+}
+
+fn read(core: *Core, keyframed: *animation.Keyframed) bool {
+    const store = &core.scene.animations.timelines;
+    const follower = &keyframed.timeline.?;
+    if (core.pointer.position) |point| {
+        store.pointer = point;
+    } else if (follower.progress != null and follower.box != null) return false;
+    if (follower.is_paused and follower.progress != null) return false;
+    const progress = if (follower.box) |*box| if (store.pointer) |point| box.progressAt(core, point) else null else null;
+    if (std.meta.eql(progress, follower.progress)) return false;
+    follower.progress = progress;
+    return hold(&keyframed.timing, &keyframed.paused, follower.fill, progress);
+}
+
+/// The box that `timeline` measures for an animation of `element`, or null
+/// for one that names no box.
+fn boxOf(core: *const Core, element: tree.Element, timeline: Timeline) ?Box {
+    switch (timeline) {
+        .none => return null,
+        .pointer => |pointer| return .of(core, switch (pointer.source) {
+            .self => element,
+            .nearest => parentWithBox(core, element) orelse return null,
+            .root => rootOf(core),
+        }, pointer.axis),
+        .named => |name| {
+            const source, const definition = find(core, element, name) orelse return null;
+            return .of(core, source, definition.axis);
+        },
+    }
+}
+
+/// The root element.
+fn rootOf(core: *const Core) tree.Element {
+    const tape = &core.views.items(.tape)[Core.root];
+    var node: u32 = 0;
+    while (node + 1 < tape.nodes.len and tree.isAnonymous(tape, node)) node += 1;
+    return .{ .view = Core.root, .node = node };
+}
+
+/// The nearest element around `element` that has a box.
+fn parentWithBox(core: *const Core, element: tree.Element) ?tree.Element {
+    var ancestors: tree.Ancestors = .init(core, element);
+    while (ancestors.next()) |found| {
+        const tape = &core.views.items(.tape)[found.view];
+        const is_boxless = for (tape.rare_layouts.items) |record| {
+            if (record.node == found.node) break record.display == .contents;
+        } else false;
+        if (!is_boxless) return found;
+    }
+    return null;
+}
+
+/// The element whose timeline `name` is for `element`: its own, or the
+/// nearest one's around it that names it, or else the last one's in tree
+/// order (scroll-animations-1 §4.2).
+fn find(core: *const Core, element: tree.Element, name: Name) ?struct { tree.Element, Definition } {
+    const named = &core.scene.animations.timelines.named;
+    var at = element;
+    while (true) {
+        const key = keyOf(core, at);
+        if (named.get(key)) |found| {
+            if (found.isCurrent(core, key)) if (found.find(name)) |definition| return .{ at, definition };
+        }
+        at = tree.parent(core, at) orelse break;
+    }
+    var last: ?struct { tree.Element, Definition } = null;
+    for (named.keys(), named.values()) |key, found| {
+        if (!found.isCurrent(core, key)) continue;
+        const definition = found.find(name) orelse continue;
+        const source: tree.Element = .{ .view = found.view, .node = found.node };
+        if (last == null or isBefore(core, last.?[0], source)) last = .{ source, definition };
+    }
+    return last;
+}
+
+/// Whether `a` comes before `b`, another element, in tree order.
+fn isBefore(core: *const Core, a: tree.Element, b: tree.Element) bool {
+    var first = a;
+    var second = b;
+    var first_depth = depthOf(core, a.view);
+    var second_depth = depthOf(core, b.view);
+    while (first.view != second.view) {
+        if (first_depth >= second_depth) {
+            first = slotOf(core, first.view);
+            first_depth -= 1;
+        } else {
+            second = slotOf(core, second.view);
+            second_depth -= 1;
+        }
+    }
+    if (first.node != second.node) return first.node < second.node;
+    // One is in a view that the other mounts.
+    return depthOf(core, a.view) < depthOf(core, b.view);
+}
+
+/// How many views the view at row `row` is mounted in.
+fn depthOf(core: *const Core, row: u32) u32 {
+    const parents = core.views.items(.parent);
+    var depth: u32 = 0;
+    var at = row;
+    while (at != Core.root) : (at = parents[at]) depth += 1;
+    return depth;
+}
+
+/// The slot that mounts the view at row `row`.
+fn slotOf(core: *const Core, row: u32) tree.Element {
+    return .{ .view = core.views.items(.parent)[row], .node = core.views.items(.slot)[row] };
+}
+
+/// Keeps `definitions`, the timelines that a sheet has element `node` of the
+/// view at row `row` name, for as long as the sheet lives. The cascade calls
+/// it for each element it restyles while the sheet names one.
+pub fn noteNamed(core: *Core, row: u32, node: u32, definitions: []const Definition) Allocator.Error!void {
+    const store = &core.scene.animations.timelines;
+    const key = keyOf(core, .{ .view = row, .node = node });
+    if (definitions.len == 0) {
+        if (store.named.count() != 0 and store.named.swapRemove(key)) inherit.markLayout(core, row);
+        return;
+    }
+    if (store.named.count() >= store.sweep_at) {
+        sweep(core);
+        store.sweep_at = @max(64, 2 * @as(u32, @intCast(store.named.count())));
+    }
+    const found = try store.named.getOrPut(core.gpa, key);
+    // An animation finds the box of its timeline after a layout.
+    if (!found.found_existing or found.value_ptr.definitions.ptr != definitions.ptr) inherit.markLayout(core, row);
+    found.value_ptr.* = .{ .definitions = definitions, .view = row, .node = node, .renders = core.views.items(.renders)[row] };
+}
+
+/// Forgets the timelines of elements that the last render of their view did
+/// not declare.
+fn sweep(core: *Core) void {
+    const named = &core.scene.animations.timelines.named;
+    var i = named.count();
+    while (i > 0) {
+        i -= 1;
+        if (!named.values()[i].isCurrent(core, named.keys()[i])) named.swapRemoveAt(i);
+    }
+}
+
+/// Forgets every name, whose definitions go with their sheet.
+pub fn forgetNamed(core: *Core) void {
+    const named = &core.scene.animations.timelines.named;
+    if (named.count() == 0) return;
+    named.clearRetainingCapacity();
+    inherit.markLayout(core, Core.root);
+}
+
+const testing = std.testing;
+const Io = std.Io;
+const examples = @import("../css/cascade/examples.zig");
+const Harness = @import("../testing.zig").Harness;
+const TestWindow = @import("../testing.zig").Window;
+
+/// From an opacity of 0 to one of 0.8, so that an element which shows one of
+/// 1, its own, has an animation that gives no value.
+const fade: style.Keyframes = .{ .name = "fade", .frames = &.{
+    .{ .offset = 0, .opacity = 0 },
+    .{ .offset = 1, .opacity = 0.8 },
+} };
+
+/// An animation through `fade` that follows `timeline`.
+fn fading(comptime timeline: Timeline) *const style.Animation {
+    return &struct {
+        const attachment: Attachment = .{ .timeline = timeline };
+        const item: style.Animation = .{ .keyframes = &fade, .duration = .zero, .easing = .linear, .timeline = &attachment };
+    }.item;
+}
+
+/// How far along `fade` the element `id` of the root view is, or null while
+/// the animation gives no value.
+fn progressOf(window: anytype, id: Tape.Id) ?f32 {
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const opacity = if (tape.decorOf(examples.find(window, id))) |at| tape.decors.items[at].opacity else 1;
+    return if (opacity == 1) null else opacity / 0.8;
+}
+
+fn expectProgress(expected: ?f32, window: anytype, id: Tape.Id) !void {
+    const progress = progressOf(window, id);
+    errdefer std.debug.print("expected {?d}, found {?d}\n", .{ expected, progress });
+    if (expected == null or progress == null) return testing.expect(expected == null and progress == null);
+    try testing.expectApproxEqAbs(expected.?, progress.?, 0.0001);
+}
+
+/// Moves the pointer to `at` and draws the frame that follows, if any.
+/// Returns whether one did.
+fn movePointer(window: *TestWindow, at: Point) !bool {
+    try window.dispatch(.{ .pointer_move = at });
+    try window.runFrameTimers();
+    if (!window.needsFrame()) return false;
+    try window.frame();
+    return true;
+}
+
+test "the pointer's place across the padding box is how far an animation on it goes, along each axis (pointer-animations-1 §2.1)" {
+    const root: examples.Element = .{ .box = .{ .direction = .column }, .children = &.{
+        .{ .box = .{ .id = .named("inline"), .width = .{ .fixed = 120 }, .height = .{ .fixed = 60 }, .border = .{ .widths = .all(10) }, .animation = fading(.{ .pointer = .{} }) } },
+        .{ .box = .{ .id = .named("block"), .width = .{ .fixed = 120 }, .height = .{ .fixed = 60 }, .border = .{ .widths = .all(10) }, .animation = fading(.{ .pointer = .{ .axis = .block } }) } },
+        .{ .box = .{ .id = .named("x"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .animation = fading(.{ .pointer = .{ .axis = .x } }) } },
+        .{ .box = .{ .id = .named("y"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 }, .animation = fading(.{ .pointer = .{ .axis = .y } }) } },
+    } };
+    var window: TestWindow = try .init(testing.allocator, testing.io, examples.Page, .{ .root = &root }, .{});
+    defer window.deinit();
+    try window.frame();
+    // No pointer has entered the window, so no timeline is active.
+    for ([_]Tape.Id{ .named("inline"), .named("block"), .named("x"), .named("y") }) |id| try expectProgress(null, &window, id);
+    try testing.expect(!window.hasFrameTimers());
+
+    for ([_]struct { Point, ?f32, ?f32, ?f32, ?f32 }{
+        // The start and the end of each padding box are in it, and past them
+        // an animation that fills neither way gives no value.
+        .{ .{ .x = 10, .y = 70 }, 0, 0, 0.1, null },
+        .{ .{ .x = 9, .y = 69 }, null, null, 0.09, null },
+        .{ .{ .x = 110, .y = 110 }, 1, 1, null, null },
+        .{ .{ .x = 111, .y = 111 }, null, null, null, null },
+        .{ .{ .x = 35, .y = 80 }, 0.25, 0.25, 0.35, null },
+        // The other axis is not read, so a timeline runs on outside the box.
+        .{ .{ .x = 60, .y = 195 }, 0.5, null, 0.6, 0.25 },
+    }) |case| {
+        errdefer std.debug.print("at {any}\n", .{case[0]});
+        try testing.expect(try movePointer(&window, case[0]));
+        try testing.expectEqual(0, window.core.stats.views_rendered);
+        try testing.expectEqual(0, window.core.stats.layouts);
+        try expectProgress(case[1], &window, .named("inline"));
+        try expectProgress(case[2], &window, .named("block"));
+        try expectProgress(case[3], &window, .named("x"));
+        try expectProgress(case[4], &window, .named("y"));
+        try testing.expect(!window.hasFrameTimers());
+    }
+    // A pointer that comes back to where it was moves nothing.
+    try testing.expect(!try movePointer(&window, .{ .x = 60, .y = 195 }));
+}
+
+/// A window of `root`, styled by `sheet` after rules that fade an element of
+/// class `card` along a timeline of the pointer.
+fn openCard(root: *const examples.Element, sheet: []const u8) !TestWindow {
+    var buffer: [2048]u8 = undefined;
+    return examples.open(root, try std.mem.print(&buffer,
+        \\@keyframes fade {{ from {{ opacity: 0 }} to {{ opacity: 0.8 }} }}
+        \\.card {{ width: 100px; height: 100px; animation: fade linear; animation-timeline: pointer(x) }} {s}
+    , .{sheet}));
+}
+
+const card: examples.Element = .{ .box = .{ .id = .named("card"), .classes = examples.classes(&.{"card"}) } };
+const framed: examples.Element = .{ .box = .{ .id = .named("frame"), .classes = examples.classes(&.{"frame"}) }, .children = &.{card} };
+const nested: examples.Element = .{ .box = .{ .id = .named("page"), .classes = examples.classes(&.{"page"}) }, .children = &.{framed} };
+
+test "pointer() measures the element itself, the nearest box around it or the root element (pointer-animations-1 §2.3.1)" {
+    const sheet = ".page { width: 800px; height: 400px; padding: 100px } .frame { width: 200px; height: 200px; padding: 50px } ";
+    for ([_]struct { []const u8, ?f32 }{
+        .{ ".card { animation-timeline: pointer(self x) }", 0.1 },
+        .{ ".card { animation-timeline: pointer(nearest x) }", 0.3 },
+        .{ ".card { animation-timeline: pointer(root x) }", 0.2 },
+        // An element without a box is no box to measure.
+        .{ ".frame { display: contents } .card { animation-timeline: pointer(nearest x) }", 0.2 },
+        // A box with no length has no range.
+        .{ ".card { width: 0px }", null },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var buffer: [512]u8 = undefined;
+        var window = try openCard(&nested, try std.mem.print(&buffer, "{s}{s}", .{ sheet, case[0] }));
+        defer window.deinit();
+        _ = try movePointer(&window, .{ .x = 160, .y = 160 });
+        try expectProgress(case[1], &window, .named("card"));
+    }
+}
+
+test "a timeline along the inline axis starts at the right in a box that runs right to left" {
+    for ([_]struct { []const u8, f32 }{
+        .{ ".card { animation-timeline: pointer() }", 0.7 },
+        .{ ".card { animation-timeline: pointer(x) }", 0.7 },
+        .{ ".card { animation-timeline: pointer(y) }", 0.6 },
+    }) |case| {
+        var buffer: [256]u8 = undefined;
+        var window = try openCard(&card, try std.mem.print(&buffer, ".card {{ direction: rtl }} {s}", .{case[0]}));
+        defer window.deinit();
+        const rect = examples.rect(&window, .named("card"));
+        _ = try movePointer(&window, .{ .x = rect.x + 30, .y = rect.y + 60 });
+        try expectProgress(case[1], &window, .named("card"));
+    }
+}
+
+test "no transform moves the box a timeline measures, neither the element's own nor one around it (pointer-animations-1 §2.1)" {
+    var window = try openCard(&framed, ".frame { width: 100px; transform: translateX(500px) } .card { transform: scale(0.5) rotate(20deg) }");
+    defer window.deinit();
+    _ = try movePointer(&window, .{ .x = 25, .y = 50 });
+    try expectProgress(0.25, &window, .named("card"));
+    _ = try movePointer(&window, .{ .x = 100, .y = 50 });
+    try expectProgress(1, &window, .named("card"));
+    _ = try movePointer(&window, .{ .x = 525, .y = 50 });
+    try expectProgress(null, &window, .named("card"));
+}
+
+test "a scroll under a pointer at rest moves the timeline of an element it scrolls, and runs no body" {
+    const Page = struct {
+        pub const Props = struct { renders: *u32 };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            props.renders.* += 1;
+            const page = ui.scroll(.{ .id = .named("page"), .width = .fill, .height = .fill });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .id = .named("card"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 200 }, .animation = fading(.{ .pointer = .{ .axis = .y } }) }));
+            ui.close(ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 1000 } }));
+        }
+    };
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Page, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 } });
+    try driver.moveTo(.{ .x = 50, .y = 50 });
+    try harness.advance(.zero);
+    try expectProgress(0.25, &driver.window, .named("card"));
+    const at: Point = .{ .x = 50, .y = 50 };
+    try driver.act(&.{.{ .scroll = .{ .position = at, .delta = .{ .x = 0, .y = 100 } } }});
+    // The glide of the wheel, which the timeline follows frame by frame.
+    var last: f32 = 0.25;
+    for (0..60) |_| {
+        try harness.advance(.fromMilliseconds(16));
+        const offset = (try driver.scrollOffset(.{ .id = .named("page") })).y;
+        try expectProgress((50 + offset) / 200, &driver.window, .named("card"));
+        const progress = progressOf(&driver.window, .named("card")).?;
+        try testing.expect(progress >= last);
+        last = progress;
+    }
+    try testing.expectApproxEqAbs(@as(f32, 0.75), last, 0.001);
+    try testing.expectEqual(1, renders);
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
+test "a pointer that leaves the window leaves the timeline where it was, and one held outside of it goes on" {
+    var window = try openCard(&card, ".card { animation-fill-mode: both }");
+    defer window.deinit();
+    try expectProgress(null, &window, .named("card"));
+    _ = try movePointer(&window, .{ .x = 40, .y = 50 });
+    try window.dispatch(.pointer_leave);
+    try window.runFrameTimers();
+    if (window.needsFrame()) try window.frame();
+    try expectProgress(0.4, &window, .named("card"));
+    try testing.expect(!window.hasFrameTimers());
+    // A body that runs meanwhile, and lays out, finds it there.
+    window.invalidate();
+    try window.frame();
+    try expectProgress(0.4, &window, .named("card"));
+    _ = try movePointer(&window, .{ .x = 70, .y = 50 });
+    try expectProgress(0.7, &window, .named("card"));
+    // A button that is held keeps the pointer past the edges of the window,
+    // and the fill holds the animation at its ends.
+    try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 70, .y = 50 }, .button = .left, .pressed = true } });
+    _ = try movePointer(&window, .{ .x = -50, .y = 50 });
+    try expectProgress(0, &window, .named("card"));
+    _ = try movePointer(&window, .{ .x = 5000, .y = 50 });
+    try expectProgress(1, &window, .named("card"));
+}
+
+test "an animation that is paused stays where it is while its timeline moves, and running again goes to where that is" {
+    const Page = struct {
+        pub const Props = struct { is_paused: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            ui.close(ui.open(.{ .id = .named("card"), .classes = &.{.named("card")}, .states = .init(.{ .open = props.is_paused.* }) }));
+        }
+    };
+    var is_paused = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .is_paused = &is_paused }, .{ .sheet =
+        \\@keyframes fade { from { opacity: 0 } to { opacity: 0.8 } }
+        \\.card { width: 100px; height: 100px; animation: fade linear; animation-timeline: pointer(x) }
+        \\.card:open { animation-play-state: paused }
+    });
+    defer window.deinit();
+    try window.frame();
+    // Paused from its start, it takes the first place the timeline has.
+    _ = try movePointer(&window, .{ .x = 20, .y = 50 });
+    try expectProgress(0.2, &window, .named("card"));
+    try testing.expect(!try movePointer(&window, .{ .x = 60, .y = 50 }));
+    try expectProgress(0.2, &window, .named("card"));
+    is_paused = false;
+    window.invalidate();
+    try window.frame();
+    try expectProgress(0.6, &window, .named("card"));
+    _ = try movePointer(&window, .{ .x = 80, .y = 50 });
+    is_paused = true;
+    window.invalidate();
+    try window.frame();
+    _ = try movePointer(&window, .{ .x = 10, .y = 50 });
+    try expectProgress(0.8, &window, .named("card"));
+}
+
+/// A card that a sheet lights and tilts by the pointer, each along its own
+/// axis, whose body counts its runs.
+const Tilted = struct {
+    pub const Props = struct { renders: *u32 };
+
+    const sheet =
+        \\@keyframes light { from { background-color: #000000 } to { background-color: #ff0000 } }
+        \\@keyframes tilt { from { rotate: x 10deg } to { rotate: x -10deg } }
+        \\.card { width: 200px; height: 100px; transform: perspective(600px); background-color: #0000ff;
+        \\  animation: light linear, tilt linear; animation-timeline: pointer(x), pointer(y) }
+    ;
+
+    pub fn render(_: *Tilted, ui: *Ui, props: Props) !void {
+        props.renders.* += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .id = .named("card"), .classes = &.{.named("card")} }));
+    }
+};
+
+/// The color and the matrix the card of `Tilted` is drawn with, on the plane
+/// that its transform gives it.
+fn drawnCard(window: *const TestWindow) !struct { geometry.Color, space.Mat4 } {
+    const drawn = &window.core.scene;
+    const spatial = &drawn.spatial.items[window.core.views.items(.segment)[Core.root]];
+    const rect = examples.rect(window, .named("card"));
+    for (drawn.segments.items[spatial.segment].records.items) |record| {
+        if (record.kind == .quad and std.meta.eql(record.rect, rect)) return .{ record.color, spatial.planes.items[0].transform };
+    }
+    return error.TestUnexpectedResult;
+}
+
+test "two animations of one element follow the pointer along an axis each, and their colors reach a plane that is drawn tilted" {
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Tilted, .{ .renders = &renders }, .{ .sheet = Tilted.sheet });
+    defer window.deinit();
+    try window.frame();
+    const rest = try drawnCard(&window);
+    try testing.expectEqual(geometry.Color.rgb(0x0000ff), rest[0]);
+    try testing.expect(try movePointer(&window, .{ .x = 100, .y = 25 }));
+    const first = try drawnCard(&window);
+    try testing.expectEqual(geometry.Color.rgb(0x800000), first[0]);
+    // Only the light moves, and then only the tilt.
+    try testing.expect(try movePointer(&window, .{ .x = 200, .y = 25 }));
+    const second = try drawnCard(&window);
+    try testing.expectEqual(geometry.Color.rgb(0xff0000), second[0]);
+    try testing.expectEqual(first[1], second[1]);
+    try testing.expect(try movePointer(&window, .{ .x = 200, .y = 75 }));
+    const third = try drawnCard(&window);
+    try testing.expectEqual(geometry.Color.rgb(0xff0000), third[0]);
+    try testing.expect(!std.meta.eql(second[1], third[1]));
+    try testing.expectEqual(1, renders);
+    try testing.expectEqual(0, window.core.stats.layouts);
+}
+
+test "keyframes whose transform has a perspective() lean a card toward the pointer as a still one at that angle leans" {
+    const base = ".card { width: 200px; height: 100px; background-color: #0000ff }";
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Tilted, .{ .renders = &renders }, .{ .sheet = base ++
+        \\@keyframes lean { from { transform: perspective(600px) rotateY(-12deg) } to { transform: perspective(600px) rotateY(12deg) } }
+        \\.card { animation: lean linear both; animation-timeline: pointer(x) }
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_][2]f32{ .{ 50, -6 }, .{ 0, -12 }, .{ 150, 6 }, .{ 260, 12 } }) |case| {
+        errdefer std.debug.print("at {d}\n", .{case[0]});
+        try testing.expect(try movePointer(&window, .{ .x = case[0], .y = 50 }));
+        var buffer: [256]u8 = undefined;
+        var still: TestWindow = try .init(testing.allocator, testing.io, Tilted, .{ .renders = &renders }, .{
+            .sheet = try std.mem.print(&buffer, "{s} .card {{ transform: perspective(600px) rotateY({d}deg) }}", .{ base, case[1] }),
+        });
+        defer still.deinit();
+        try still.frame();
+        const leaning = std.mem.toBytes((try drawnCard(&window))[1]);
+        const expected = std.mem.toBytes((try drawnCard(&still))[1]);
+        for (std.mem.bytesToValue([16]f32, &expected), std.mem.bytesToValue([16]f32, &leaning)) |a, b| try testing.expectApproxEqAbs(a, b, 0.0001);
+    }
+}
+
+test "a pointer that moves many times between two frames is read once, and one that rests asks for no frame" {
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Tilted, .{ .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = Tilted.sheet });
+    try harness.advance(.zero);
+    var moves: [16]@import("../input.zig").Event = undefined;
+    for (&moves, 0..) |*move, i| move.* = .{ .pointer_move = .{ .x = @floatFromInt(10 * i), .y = 20 } };
+    for (moves) |move| try driver.window.dispatch(move);
+    try testing.expect(!driver.window.needsFrame());
+    try harness.advance(.zero);
+    try testing.expectEqual(1, driver.lastFrame().frames);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    for (0..3) |_| {
+        try harness.advance(.fromSeconds(1));
+        try testing.expectEqual(0, driver.lastFrame().frames);
+        try testing.expect(!driver.window.hasFrameTimers());
+    }
+    try testing.expectEqual(1, renders);
+}
+
+test "a frame in which the pointer lights and tilts a card allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var renders: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Tilted, .{ .renders = &renders }, .{ .sheet = Tilted.sheet });
+    defer window.deinit();
+    try window.frame();
+    for (0..24) |i| {
+        const before = failing;
+        try testing.expect(try movePointer(&window, .{ .x = @floatFromInt(20 + 7 * i), .y = @floatFromInt(10 + 3 * i) }));
+        if (i < 4) continue;
+        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
+    }
+    try testing.expectEqual(1, renders);
+}
+
+test "an animation that moves a size lays its element out at each place of the pointer" {
+    var window = try openCard(&nested,
+        \\@keyframes grow { from { width: 100px } to { width: 300px } }
+        \\.frame { width: 400px; height: 200px; pointer-timeline: --frame x }
+        \\.card { animation: grow linear; animation-timeline: --frame }
+    );
+    defer window.deinit();
+    for ([_]f32{ 0, 100, 300, 400, 200 }) |x| {
+        _ = try movePointer(&window, .{ .x = x, .y = 10 });
+        try testing.expectApproxEqAbs(100 + x / 2, examples.rect(&window, .named("card")).w, 0.001);
+        try testing.expectEqual(0, window.core.stats.views_rendered);
+    }
+    try testing.expect(!window.hasFrameTimers());
+}
+
+/// A page whose card follows the timeline that a panel names, a view of its
+/// own that goes and comes back.
+const Panels = struct {
+    pub const Props = struct { has_panel: *const bool, width: *const f32 };
+
+    pub fn render(_: *Panels, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .column });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .id = .named("card"), .classes = &.{.named("card")} }));
+        if (props.has_panel.*) _ = ui.mount(Panel, .{ .width = props.width.* }, .{ .id = .named("panel") });
+    }
+
+    const Panel = struct {
+        pub const Props = struct { width: f32 };
+
+        pub fn render(_: *Panel, ui: *Ui, props: Panel.Props) !void {
+            ui.close(ui.open(.{ .classes = &.{.named("panel")}, .width = .{ .fixed = props.width }, .height = .{ .fixed = 50 } }));
+        }
+    };
+};
+
+test "a timeline follows the element that names it as that element is laid out again, goes and comes back" {
+    var has_panel = true;
+    var width: f32 = 200;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Panels, .{ .has_panel = &has_panel, .width = &width }, .{ .sheet =
+        \\@keyframes fade { from { opacity: 0 } to { opacity: 0.8 } }
+        \\.card { width: 100px; height: 100px; animation: fade linear; animation-timeline: --panel }
+        \\.panel { pointer-timeline: --panel x }
+    });
+    defer window.deinit();
+    try window.frame();
+    _ = try movePointer(&window, .{ .x = 100, .y = 10 });
+    try expectProgress(0.5, &window, .named("card"));
+    width = 400;
+    window.invalidate();
+    try window.frame();
+    try expectProgress(0.25, &window, .named("card"));
+    // While the pointer is outside the window, nothing moves the timeline.
+    try window.dispatch(.pointer_leave);
+    width = 200;
+    window.invalidate();
+    try window.frame();
+    try expectProgress(0.25, &window, .named("card"));
+    has_panel = false;
+    window.invalidate();
+    try window.frame();
+    try expectProgress(null, &window, .named("card"));
+    try testing.expect(!try movePointer(&window, .{ .x = 120, .y = 10 }));
+    has_panel = true;
+    window.invalidate();
+    try window.frame();
+    try expectProgress(0.6, &window, .named("card"));
+    // A sheet that names none leaves the animation without one.
+    try window.setSheet("@keyframes fade { from { opacity: 0 } to { opacity: 0.8 } } .card { width: 100px; height: 100px; animation: fade linear; animation-timeline: --panel }", null);
+    try window.frame();
+    try expectProgress(null, &window, .named("card"));
+    try window.setSheet(null, null);
+    try window.frame();
+    try testing.expect(!window.hasFrameTimers());
+}

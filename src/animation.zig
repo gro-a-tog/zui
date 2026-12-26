@@ -19,6 +19,7 @@ const space = @import("space.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const timer = @import("timer.zig");
+pub const timelines = @import("animation/timelines.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const visibility = @import("visibility.zig");
@@ -62,13 +63,13 @@ pub const Entry = struct {
 
     const resting = std.math.maxInt(u32);
 
-    /// Whether it moves at `now`, or the element's columns show another
-    /// value than the element declares.
+    /// Whether it moves at `now` or follows a timeline, or the element's
+    /// columns show another value than the element declares.
     fn isActive(entry: *const Entry, now: Io.Timestamp) bool {
         return switch (entry.value) {
             .transform => |*transform| transform.running != null,
             .property => |*moving| moving.running != null or moving.measures or !moving.target.eql(moving.declared),
-            .keyframes => |*keyframed| keyframed.applied or keyframed.isMoving(now),
+            .keyframes => |*keyframed| keyframed.applied or keyframed.timeline != null or keyframed.isMoving(now),
         };
     }
 };
@@ -352,6 +353,9 @@ pub const Keyframed = struct {
     /// Whether it runs forever and its element did not show at the last
     /// count, so that it asks for no frame.
     hidden: bool = false,
+    /// The timeline it follows in place of the clock, which holds it as a
+    /// pause does.
+    timeline: ?timelines.Follower = null,
     /// Whether it ended and its element shows where, so that a step leaves
     /// the element to what else moves it.
     is_held: bool = false,
@@ -361,9 +365,10 @@ pub const Keyframed = struct {
         return keyframed.paused orelse keyframed.start.durationTo(now);
     }
 
-    /// Whether frames move it: it runs, and it has not ended.
+    /// Whether the next step moves it: it runs, and it has not ended, or its
+    /// timeline moved.
     pub fn isMoving(keyframed: *const Keyframed, now: Io.Timestamp) bool {
-        if (keyframed.paused != null) return false;
+        if (keyframed.paused != null) return if (keyframed.timeline) |*timeline| timeline.has_moved else false;
         return keyframed.timing.phaseOf(keyframed.elapsed(now)) != .after;
     }
 };
@@ -441,8 +446,9 @@ pub const Table = struct {
     keyframed: u32 = 0,
     /// How many transitions and animations move, which ask for frames.
     running: u32 = 0,
-    /// How many animations that run forever did not show at the last count,
-    /// which ask for no frame until they show.
+    /// How many animations ask for no frame until something else than the
+    /// clock moves them on: those that run forever and did not show at the
+    /// last count, and those that follow a timeline.
     hidden: u32 = 0,
     /// How many animations hold a value without moving, those that ended
     /// and those that are paused.
@@ -471,7 +477,8 @@ pub const Table = struct {
     /// is `none`, kept for their capacity.
     hidden_nodes: std.ArrayList(u32) = .empty,
     /// How many transitions of a size wait for the layout of the frame
-    /// under way to find the size of a keyword, which `measure` takes.
+    /// under way to find the size of a keyword, which `measure` takes, and
+    /// more than none while an animation follows a timeline.
     measures: u32 = 0,
     /// The filter lists and clip paths that motions show, by element and
     /// property, which the elements' decors point at while they move.
@@ -484,6 +491,7 @@ pub const Table = struct {
     hearing: ?*Hearing = null,
     /// The lists of functions that transforms hold of a sheet that is gone.
     lists: std.heap.ArenaAllocator.State = .init,
+    timelines: timelines.Store = .empty,
     stats: Stats = .{},
 
     pub const empty: Table = .{};
@@ -498,6 +506,7 @@ pub const Table = struct {
             gpa.destroy(stored);
         }
         table.stored.deinit(gpa);
+        table.timelines.deinit(gpa);
         table.entries.deinit(gpa);
         table.active.deinit(gpa);
         table.held.deinit(gpa);
@@ -538,6 +547,17 @@ pub const Table = struct {
     /// Whether a take-in has something to find.
     pub fn isNoted(table: *const Table) bool {
         return table.declared.items.len != 0 or table.touched.items.len != 0;
+    }
+
+    /// How far the timeline is that animation `index` of the element with
+    /// `key` follows, through keyframes whose name has the hash `name`. Null
+    /// while the timeline is inactive and before the take-in of such an
+    /// animation.
+    pub fn progressOn(table: *const Table, key: Tape.Key, index: u8, name: u64) ?f64 {
+        const entry = table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index }) orelse return null;
+        const keyframed = &entry.value.keyframes;
+        if (keyframed.name != name) return null;
+        return if (keyframed.timeline) |*timeline| timeline.progress else null;
     }
 
     /// The entry of `key`, for the view whose segment is `segment`. A new one
@@ -1145,7 +1165,8 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         entry.is_restored = false;
         const keyframed = &entry.value.keyframes;
         const timing: css.Iterations = .{ .duration = item.duration, .delay = item.delay, .count = item.iterations, .direction = item.direction, .fill = item.fill };
-        const is_changed = is_new or keyframed.keyframes != item.keyframes or (keyframed.is_held and (keyframed.composition != item.composition or !std.meta.eql(keyframed.timing, timing)));
+        const is_changed = is_new or keyframed.keyframes != item.keyframes or (keyframed.is_held and (keyframed.composition != item.composition or !std.meta.eql(keyframed.timing, timing))) or
+            (keyframed.timeline != null and (keyframed.composition != item.composition or item.timeline == null));
         if (is_changed) try markShown(core, row, item.keyframes);
         // The paint that follows a body or a mark shows where it ended.
         const is_painted = is_changed or keyframed.renders != renders;
@@ -1154,9 +1175,18 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.renders = renders;
         keyframed.keyframes = item.keyframes;
         keyframed.easing = item.easing;
-        keyframed.timing = timing;
         keyframed.base = fresh;
         keyframed.composition = item.composition;
+        if (item.timeline) |attachment| {
+            try followTimeline(core, row, keyframed, item, timing, attachment);
+            continue;
+        }
+        if (keyframed.timeline != null) {
+            keyframed.timeline = null;
+            keyframed.start = now;
+            keyframed.paused = null;
+        }
+        keyframed.timing = timing;
         // A pause holds the time it has run, and running again goes on from
         // there (css-animations-1 §4.8, `animation-play-state`).
         switch (item.play_state) {
@@ -1178,6 +1208,20 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     while (table.entries.getIndex(.{ .element = key, .property = .transform, .animation = index })) |at| : (index +%= 1) {
         _ = applyKeyframes(table, tape, key, &table.entries.values()[at].value.keyframes, now);
         table.follow(at);
+    }
+}
+
+/// Has `keyframed`, an animation of the view at row `row` that declares
+/// `item`, follow the timeline of `attachment`, and marks the view for what
+/// that changes. Out of line, as few animations have a timeline.
+noinline fn followTimeline(core: *Core, row: u32, keyframed: *Keyframed, item: *const style.Animation, declared: css.Iterations, attachment: *const timelines.Attachment) Allocator.Error!void {
+    switch (timelines.follow(keyframed, declared, item.play_state, attachment)) {
+        .nothing => {},
+        .timing => try markShown(core, row, item.keyframes),
+        .timeline => {
+            core.scene.animations.measures += 1;
+            inherit.markLayout(core, row);
+        },
     }
 }
 
@@ -1614,19 +1658,24 @@ fn laidOutSize(tape: *const Tape, node: u32, property: Property) f32 {
 }
 
 /// Starts each transition of a size that waits for the size its keyword
-/// lays out at, now that the layout of the frame under way found it, and
-/// writes where each shows now. Returns whether one started, which asks the
-/// window to lay out again before it paints.
-pub fn measure(core: *Core) bool {
+/// lays out at, now that the layout of the frame under way found it, reads
+/// the timelines whose boxes it placed, and writes where each shows now.
+/// Returns whether that asks the window to lay out again before it paints.
+pub fn measure(core: *Core) Allocator.Error!bool {
     const table = &core.scene.animations;
     table.measures = 0;
     const now = table.now;
     var started = false;
+    var lays_out = false;
     const keys = table.entries.keys();
     var i: usize = 0;
     while (i < table.active.items.len) {
         const at = table.active.items[i];
         const entry = &table.entries.values()[at];
+        if (entry.value == .keyframes and entry.value.keyframes.timeline != null) {
+            table.measures = 1;
+            if (timelines.place(core, &entry.value.keyframes)) lays_out = try showPlaced(core, keys[at].element, &entry.value.keyframes) or lays_out;
+        }
         if (entry.value != .property or !entry.value.property.measures) {
             i += 1;
             continue;
@@ -1651,7 +1700,23 @@ pub fn measure(core: *Core) bool {
         i += @intFromBool(entry.active != Entry.resting);
     }
     if (started) count(table);
-    return started;
+    return started or lays_out;
+}
+
+/// Writes what the element with `key` shows once a layout placed the timeline
+/// of `keyframed`, one of its animations, and marks its view for it. Returns
+/// whether the view lays out again.
+fn showPlaced(core: *Core, key: Tape.Key, keyframed: *Keyframed) Allocator.Error!bool {
+    const table = &core.scene.animations;
+    _ = applyKeyframes(table, &core.views.items(.tape)[keyframed.view], key, keyframed, table.now);
+    var properties = keyframed.keyframes.properties().iterator();
+    while (properties.next()) |property| {
+        if (!property.isLayout()) continue;
+        relayout(core, keyframed.view);
+        return true;
+    }
+    try repaint(core, keyframed.view);
+    return false;
 }
 
 /// The transition that sends `moving` on toward `after` at `now`, where one
@@ -2421,7 +2486,7 @@ fn count(table: *Table) void {
         .property => |*moving| running += @intFromBool(moving.running != null),
         .keyframes => |*keyframed| {
             if (!keyframed.isMoving(table.now)) {
-                holding += 1;
+                if (keyframed.timeline != null) hidden += 1 else holding += 1;
                 continue;
             }
             if (keyframed.hidden) hidden += 1 else running += 1;
@@ -2432,13 +2497,16 @@ fn count(table: *Table) void {
     table.holding = holding;
 }
 
-/// Counts what moves, and finds again whether the element of each animation
-/// that runs forever shows in the scene the last frame composed.
+/// Counts what moves, after it read the timelines and found again whether the
+/// element of each animation that runs forever shows in the scene the last
+/// frame composed.
 fn recount(core: *Core) void {
     const table = &core.scene.animations;
     const values = table.entries.values();
     for (table.active.items) |at| switch (values[at].value) {
-        .keyframes => |*keyframed| keyframed.hidden = std.math.isInf(keyframed.timing.count) and !isShown(core, values[at].segment, keyframed.view, keyframed.node),
+        .keyframes => |*keyframed| if (keyframed.timeline != null) timelines.sample(core, keyframed) else {
+            keyframed.hidden = std.math.isInf(keyframed.timing.count) and !isShown(core, values[at].segment, keyframed.view, keyframed.node);
+        },
         else => {},
     };
     count(table);
@@ -2540,8 +2608,12 @@ pub fn step(core: *Core) Allocator.Error!void {
         const key = keys[at];
         switch (values[at].value) {
             .keyframes => |*keyframed| {
-                if (keyframed.hidden or keyframed.paused != null) continue;
-                if (keyframed.is_held and !values[at].is_restored) continue;
+                if (keyframed.hidden) continue;
+                if (keyframed.timeline) |*timeline| {
+                    if (!timeline.has_moved) continue;
+                    timeline.has_moved = false;
+                    if (table.hearing) |hearing| hearing.was_moving = true;
+                } else if (keyframed.paused != null or (keyframed.is_held and !values[at].is_restored)) continue;
                 table.stats.animated += 1;
                 values[at].is_restored = false;
                 var properties = keyframed.keyframes.properties().iterator();
@@ -2557,7 +2629,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                 }
                 const phase = keyframed.timing.phaseOf(keyframed.elapsed(now));
                 keyframed.applied = keyframed.timing.applies(phase);
-                keyframed.is_held = phase == .after;
+                keyframed.is_held = keyframed.timeline == null and phase == .after;
                 // One that applies a value stays active.
                 if (!keyframed.applied) table.follow(at);
             },
@@ -3076,7 +3148,8 @@ pub const Event = struct {
     motion: Motion,
     /// How long the motion had moved, its delay left out. At its start that
     /// is nothing, or what a negative delay skipped. At its end it is all
-    /// its time, and at a cancel as far as the last frame showed it.
+    /// its time, and at a cancel as far as the last frame showed it. It is
+    /// always nothing for an animation that follows a timeline.
     elapsed: Io.Duration,
 
     pub const Kind = enum {
@@ -3226,7 +3299,8 @@ fn liveOf(entry: *const Entry, now: Io.Timestamp) ?Live {
             const phase = timing.phaseOf(elapsed);
             if (phase == .after) return null;
             const active = timing.activeSeconds();
-            const length: Io.Duration = if (std.math.isInf(active)) .max else .fromNanoseconds(std.math.lossyCast(i96, @round(active * std.time.ns_per_s)));
+            // A timeline has no time to tell of.
+            const length: Io.Duration = if (keyframed.timeline != null) .zero else if (std.math.isInf(active)) .max else .fromNanoseconds(std.math.lossyCast(i96, @round(active * std.time.ns_per_s)));
             return .{
                 .id = keyframed.name,
                 .is_moving = phase == .active,
@@ -3329,6 +3403,10 @@ pub noinline fn tell(core: *Core) Allocator.Error!void {
                 if (!known.is_started and found.is_moving) {
                     known.is_started = true;
                     try hearing.queue(gpa, key, known.name, .start, known.skipped);
+                } else if (known.is_started and !found.is_moving) {
+                    // It is before its start again (css-animations-2 §event-dispatch).
+                    known.is_started = false;
+                    try hearing.queue(gpa, key, known.name, .end, known.ran);
                 }
                 continue;
             };
@@ -6942,6 +7020,29 @@ test "a view hears an animation start, be cancelled when its element stops decla
     try testing.expectEqual(4, log.passes);
 }
 
+test "a view hears an animation start and end each time the pointer goes into its range and out of it at either side" {
+    var on = true;
+    var log: Hearer.Log = .{};
+    var window: TestWindow = try .init(testing.allocator, testing.io, Hearer, .{ .on = &on, .log = &log }, .{ .sheet =
+        \\.swatch { width: 100px; height: 50px; animation: pulse linear; animation-timeline: pointer(x); }
+        \\@keyframes pulse { to { opacity: 0; } }
+    });
+    defer window.deinit();
+    var now: Io.Timestamp = .zero;
+    try turnHearer(&window, &now, 0);
+    try turnHearer(&window, &now, 125);
+    try testing.expectEqual(0, log.len);
+    for ([_]f32{ 50, 60, 150, 40, -10, 20 }, [_]usize{ 1, 1, 2, 3, 4, 5 }, [_]Event.Kind{ .start, .start, .end, .start, .end, .start }) |x, len, kind| {
+        try window.dispatch(.{ .pointer_move = .{ .x = x, .y = 10 } });
+        // The first frame moves it, the second tells of it, and the render
+        // that follows asks for one more.
+        for (0..3) |_| try turnHearer(&window, &now, 125);
+        try testing.expectEqual(len, log.len);
+        try expectTold(&log, len - 1, kind, null, "pulse", 0);
+        try testing.expect(!window.hasFrameTimers());
+    }
+}
+
 test "a frame in the middle of a transition that a view listens to allocates nothing" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var on = false;
@@ -7045,4 +7146,8 @@ test "a sheet read again in the frame of a body leaves that body's elements what
         try testing.expectEqual(Color.rgb(0x0000ff), try backgroundOf(driver, "kept"));
         try testing.expect(!isRunning(&driver.window.core.scene.animations));
     }
+}
+
+test {
+    _ = timelines;
 }
