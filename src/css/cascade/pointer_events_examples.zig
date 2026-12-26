@@ -764,6 +764,123 @@ test "a press that goes through a pop-up closes it where an outside press does, 
     }
 }
 
+/// A button under a pane in a box, and beside them one whose focus a sheet
+/// turns the box to `none` by, with no body run.
+const moving_page: Part = .{ .name = "page", .inside = &.{
+    .{ .name = "under", .box = clickable },
+    .{ .name = "switch", .box = .{ .focusable = true } },
+    .{ .name = "around", .inside = &.{
+        .{ .name = "glass", .box = clickable, .inside = &.{.{ .name = "plate" }} },
+    } },
+} };
+
+const moving_sheet =
+    \\.page { width: 200px; height: 200px }
+    \\.under { width: 200px; height: 80px }
+    \\.switch { width: 200px; height: 20px }
+    \\.around { width: 200px; height: 80px; margin-top: -100px }
+    \\.glass { width: 200px; height: 80px }
+    \\.plate { width: 20px; height: 20px }
+    \\.switch:focus + .around { pointer-events: none }
+    \\@keyframes off { to { pointer-events: none } }
+    \\@keyframes on { to { pointer-events: auto } }
+;
+
+test "keyframes flip pointer-events half way with no body run and nothing painted, and an element whose animation is over follows the one around it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try openPage(&harness, &moving_page, &log, moving_sheet ++ ".glass { animation: off 1s linear }");
+    try driver.hover(id("glass"));
+    const renders = log.renders;
+    try harness.advance(.fromMilliseconds(400));
+    try testing.expect(try isOver(driver, "glass"));
+    for (0..2) |_| {
+        try harness.advance(.fromMilliseconds(200));
+        try testing.expect(!try isOver(driver, "glass"));
+        try testing.expect(try isOver(driver, "under"));
+        try testing.expectEqual(0, driver.lastFrame().stats.segments_painted);
+    }
+    try harness.advance(.fromMilliseconds(400));
+    try testing.expect(try isOver(driver, "glass"));
+    try testing.expect(!driver.window.hasFrameTimers());
+
+    _ = try log.clickOn(driver, id("switch"));
+    try driver.hover(id("glass"));
+    try testing.expect(!try isOver(driver, "glass"));
+    try testing.expect(try isOver(driver, "under"));
+    try testing.expectEqual(renders, log.renders);
+}
+
+test "a transition moves pointer-events only where the item that names it last allows discrete motion, and flips it half way" {
+    const cases = [_]struct { transition: []const u8, flips: bool }{
+        .{ .transition = "pointer-events 1s linear allow-discrete", .flips = true },
+        .{ .transition = "all 1s linear allow-discrete", .flips = true },
+        .{ .transition = "all 1s linear, pointer-events 1s linear allow-discrete", .flips = true },
+        .{ .transition = "pointer-events 1s linear", .flips = false },
+        .{ .transition = "all 1s linear", .flips = false },
+        .{ .transition = "pointer-events 1s linear allow-discrete, all 1s linear", .flips = false },
+        .{ .transition = "opacity 1s linear allow-discrete", .flips = false },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.transition});
+        const sheet = try testing.allocator.print("{s} .glass {{ transition: {s} }} .glass.off {{ pointer-events: none }}", .{ moving_sheet, case.transition });
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var log: Log = .{};
+        const driver = try openPage(&harness, &moving_page, &log, sheet);
+        for ([_]Tape.Class{ off, on }, [_][2][]const u8{ .{ "glass", "under" }, .{ "under", "glass" } }) |state, ends| {
+            log.state = state;
+            driver.window.invalidate();
+            try harness.advance(.zero);
+            try harness.advance(.fromMilliseconds(400));
+            try testing.expectEqualStrings(ends[@intFromBool(!case.flips)], try log.clickOn(driver, id("glass")));
+            try testing.expectEqual(case.flips, driver.window.hasFrameTimers());
+            const has_entry = for (driver.window.core.scene.animations.entries.keys()) |key| {
+                if (key.property == .pointer_events) break true;
+            } else false;
+            try testing.expectEqual(case.flips, has_entry);
+            try harness.advance(.fromMilliseconds(200));
+            try testing.expectEqualStrings(ends[1], try log.clickOn(driver, id("glass")));
+            try harness.advance(.fromMilliseconds(600));
+            try testing.expectEqualStrings(ends[1], try log.clickOn(driver, id("glass")));
+        }
+    }
+}
+
+test "an element that comes to declare the pointer-events it inherited starts no transition of it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try openPage(&harness, &moving_page, &log, moving_sheet ++ ".glass { transition: pointer-events 1s allow-discrete } .glass.off { pointer-events: auto }");
+    log.state = off;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try testing.expectEqual(.auto, try givenTo(driver, "glass"));
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
+test "an element that keyframes turn to auto hands the pointer to the one of none around it, and an important declaration holds against keyframes" {
+    const cases = [_]struct { more: []const u8, clicked: []const u8 }{
+        .{ .more = ".glass { pointer-events: none }", .clicked = "under" },
+        .{ .more = ".glass { pointer-events: none } .plate { animation: on 1s linear -0.4s paused }", .clicked = "under" },
+        .{ .more = ".glass { pointer-events: none } .plate { animation: on 1s linear -0.6s paused }", .clicked = "glass" },
+        .{ .more = ".glass { animation: off 1s linear -0.6s paused }", .clicked = "under" },
+        .{ .more = ".glass { animation: off 1s linear -0.6s paused; pointer-events: auto !important }", .clicked = "glass" },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.more});
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ moving_sheet, case.more });
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var log: Log = .{};
+        const driver = try openPage(&harness, &moving_page, &log, sheet);
+        try testing.expectEqualStrings(case.clicked, try log.clickOn(driver, id("plate")));
+    }
+}
+
 /// The `pointer-events` the sheet gave the part `name` of the root view.
 fn givenTo(driver: *const Harness.Driver, name: []const u8) !?style.PointerEvents {
     const tape = &driver.window.core.views.items(.tape)[Core.root];

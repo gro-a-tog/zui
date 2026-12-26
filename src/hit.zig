@@ -304,7 +304,7 @@ fn passesAny(tape: *const Tape) bool {
 /// Whether the pointer passes over element `node` of `tape`, whose first
 /// element inherits `inherited`: the nearest element at or above it that
 /// declares `pointer-events` declares `none`.
-fn isPassedOver(tape: *const Tape, node: u32, inherited: PointerEvents) bool {
+pub fn isPassedOver(tape: *const Tape, node: u32, inherited: PointerEvents) bool {
     if (tape.transforms == null or tape.inherited.items.len == 0) return inherited == .none;
     const parents = tape.nodes.items(.parent);
     var at = node;
