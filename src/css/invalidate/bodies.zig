@@ -157,6 +157,68 @@ test "a text that an element gains or loses restyles what :empty reaches in a vi
     try testing.expectEqual(1, runs);
 }
 
+/// A root around a view of its own that holds what `inside` says, and around
+/// a second that a `:has()` of the root reaches.
+const Holder = struct {
+    pub const Props = struct { inside: *const Inside, runs: *u32 };
+
+    const Inside = enum { nothing, box, view, field };
+
+    pub fn render(_: *Holder, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const root = ui.open(.{ .classes = &.{.named("holder")} });
+        defer ui.close(root);
+        _ = ui.mount(Held, .{ .inside = props.inside, .runs = props.runs }, .{ .id = .named("held") });
+        _ = ui.mount(Toggle.Leaf, .{ .class = "beside", .runs = props.runs }, .{ .id = .named("beside") });
+    }
+
+    const Held = struct {
+        pub const Props = Holder.Props;
+
+        pub fn render(_: *Held, ui: *Ui, props: Held.Props) !void {
+            // One element takes the place of another as the box comes and goes.
+            const box = ui.open(.{ .id = if (props.inside.* == .box) .named("boxed") else .none });
+            defer ui.close(box);
+            switch (props.inside.*) {
+                .nothing => {},
+                .box => ui.close(ui.open(.{ .classes = &.{.named("mark")} })),
+                .view => _ = ui.mount(Toggle.Leaf, .{ .class = "mark", .runs = props.runs }, .{}),
+                .field => ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .focusable = true })),
+            }
+        }
+    };
+};
+
+test "what comes and goes inside a view restyles what a :has() around the view reaches" {
+    for ([_][]const u8{ ".holder:has(.mark) .beside { padding: 3px }", ".holder:has(:focus) .beside { padding: 3px }" }, 0..) |sheet, by_focus| {
+        var inside: Holder.Inside = .nothing;
+        var runs: u32 = 0;
+        var window: TestWindow = try .init(testing.allocator, testing.io, Holder, .{ .inside = &inside, .runs = &runs }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        const core = &window.core;
+        const payloads = core.views.items(.tape)[Core.root].nodes.items(.payload);
+        const held = payloads[1];
+        const beside = payloads[2];
+        for ([_]Holder.Inside{ .box, .nothing, .view, .nothing, .view, .box, .field, .nothing }) |now| {
+            errdefer std.debug.print("under {s} with {t} inside\n", .{ sheet, now });
+            inside = now;
+            runs = 0;
+            core.invalidate(held);
+            try window.frame();
+            // The root's body runs around the view's, and that beside it
+            // does not.
+            try testing.expectEqual(@as(u32, if (now == .view) 2 else 1), runs);
+            if (now == .field) {
+                try window.dispatch(.{ .key = .{ .keystroke = .{ .key = .tab }, .pressed = true, .repeat = false } });
+                try window.frame();
+            }
+            const matches = if (by_focus == 1) now == .field else now == .box or now == .view;
+            try testing.expectEqual(@as(f32, if (matches) 3 else 0), core.views.items(.tape)[beside].nodes.items(.layout)[0].padding.top);
+        }
+    }
+}
+
 /// `source` with a declaration in each rule's braces, which differs from
 /// rule to rule, so that a rule that matches changes what it styles.
 fn withDeclarations(gpa: Allocator, source: []const u8) ![:0]u8 {

@@ -37,12 +37,15 @@ pub const Feature = struct {
     kind: Kind,
     /// For an id, a class, an attribute or a tag, the atom `Index.Prepared`
     /// holds. For a state, the state's backing integer. Zero for
-    /// `universal`.
+    /// `universal` and `inside`.
     atom: u64,
 
-    pub const Kind = enum(u8) { id, class, attribute, tag, state, user_state, universal };
+    pub const Kind = enum(u8) { id, class, attribute, tag, state, user_state, universal, inside };
 
     pub const universal: Feature = .{ .kind = .universal, .atom = 0 };
+    /// What an element holds, which changes as a child comes or goes and which
+    /// `:has()` reads.
+    pub const inside: Feature = .{ .kind = .inside, .atom = 0 };
 
     pub fn userState(state: Input.State) Feature {
         return .{ .kind = .user_state, .atom = @backingInt(state) };
@@ -459,7 +462,10 @@ const Builder = struct {
     /// is `key`.
     fn visitHas(b: *Builder, range: Sheet.Range, rule: u32, reach: Reach, target: ?Feature, key: ?Feature) Allocator.Error!void {
         // `&` may bring one into the argument of another.
-        if (reach == .everywhere or reach == .anchored) return b.visitList(range, rule, .everywhere, target, null);
+        if (reach == .everywhere or reach == .anchored) {
+            try b.add(.inside, .everywhere, target);
+            return b.visitList(range, rule, .everywhere, target, null);
+        }
         const parts = b.index.sheet.selectors;
         var at = range.start;
         while (at < range.end) : (at = parts[at].complex.end) {
@@ -467,6 +473,7 @@ const Builder = struct {
             if (complex.is_never) continue;
             const lead = b.index.compounds[complex.compounds.start].combinator;
             b.anchor = .{ .key = key, .is_beside = Reach.of(lead) == .siblings, .reach = reach };
+            try b.add(.inside, .anchored, target);
             try b.visitComplex(at, rule, .anchored, target, .{ .is_entry = false, .key = null, .is_argument = true });
         }
     }
