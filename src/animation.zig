@@ -3340,18 +3340,17 @@ pub fn step(core: *Core) Allocator.Error!void {
             },
             .property => |*moving| {
                 const running = if (moving.running) |*running| running else continue;
-                const property = keys[at].property;
+                if (handed_down.contains(keys[at].property)) {
+                    try stepHanded(core, at);
+                    continue;
+                }
                 const is_done = running.isDone(now);
                 const shown = if (is_done) moving.target else moving.during(running, now);
+                if (is_done) moving.running = null;
                 entry.is_restored = false;
-                if (handed_down.contains(property)) {
-                    try stepHanded(core, moving, property, shown, is_done);
-                } else {
-                    if (is_done) moving.running = null;
-                    move(core, moving.view, moving.node, property, shown);
-                }
+                move(core, moving.view, moving.node, keys[at].property, shown);
                 if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element) != null) try holdOver(core, moving.view, moving.node);
-                if (moving.running == null) table.follow(at);
+                if (is_done) table.follow(at);
             },
             .keyframes => {},
         }
@@ -3462,15 +3461,25 @@ noinline fn holdOver(core: *Core, view: u32, node: u32) Allocator.Error!void {
     if (hands) try handShadows(core, view, node);
 }
 
-/// Shows `shown` as `property`, one of `handed_down`, of the element that
-/// `moving` moves, which goes back to what it inherits once the motion is
-/// over, but for as long as one around it moves the same.
-noinline fn stepHanded(core: *Core, moving: *Moving, property: Property, shown: Shown, is_done: bool) Allocator.Error!void {
-    try moveHanded(core, moving.view, moving.node, property, shown);
-    if (!is_done or isInsideMoving(core, moving.view, moving.node, property)) return;
-    moving.running = null;
-    unmove(&core.views.items(.tape)[moving.view], moving.node, property);
-    if (property == .text_shadow) try handShadows(core, moving.view, moving.node);
+/// Steps the transition at `at`, which runs, of one of `handed_down`. Its
+/// element goes back to what it inherits once the motion is over, but for as
+/// long as one around it moves the same.
+noinline fn stepHanded(core: *Core, at: u32) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const key = table.entries.keys()[at];
+    const entry = &table.entries.values()[at];
+    const moving = &entry.value.property;
+    const running = &moving.running.?;
+    const is_done = running.isDone(table.now);
+    entry.is_restored = false;
+    try moveHanded(core, moving.view, moving.node, key.property, if (is_done) moving.target else moving.during(running, table.now));
+    if (is_done and !isInsideMoving(core, moving.view, moving.node, key.property)) {
+        moving.running = null;
+        unmove(&core.views.items(.tape)[moving.view], moving.node, key.property);
+        if (key.property == .text_shadow) try handShadows(core, moving.view, moving.node);
+    }
+    if (table.holding + table.hidden != 0) if (animationOf(table, key.element) != null) try holdOver(core, moving.view, moving.node);
+    if (moving.running == null) table.follow(at);
 }
 
 /// Writes `shown` as `property` of element `node` of the view at row
