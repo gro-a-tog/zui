@@ -1913,8 +1913,9 @@ pub fn contourOf(tape: *const Tape, n: u32) ?style.paint.Contour {
 
 /// The contour that paint draws the element of `decor` by: its own, or an
 /// empty one where a dashed outline runs along round corners, or null.
-/// `paints` is the paint of every element.
-pub fn paintedContourOf(paints: []const Paint, decor: *const Decor) ?style.paint.Contour {
+/// `paints` is the paint of every element. Inlined, as paint asks it of
+/// every element with a decor.
+pub inline fn paintedContourOf(paints: []const Paint, decor: *const Decor) ?style.paint.Contour {
     if (decor.effect.images) |images| if (images.contour) |declared| return declared;
     const outline = decor.effect.outline orelse return null;
     if (!outline.isDashed()) return null;
