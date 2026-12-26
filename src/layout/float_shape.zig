@@ -29,6 +29,15 @@ pub const Shape = struct {
     /// The layout that last asked for it, as `Shapes.layout` counts them.
     used: u32,
 
+    /// A shape as what is kept from one layout to the next has it. The hash
+    /// tells it from another shape that has taken its room since.
+    pub const Ref = struct {
+        at: ?*const Shape = null,
+        hash: u64 = 0,
+
+        pub const none: Ref = .{};
+    };
+
     /// How far a line may stray from a curve of the edge, in pixels.
     const tolerance = 0.01;
     /// How far a line of the edge comes into a stretch to count beside it.
@@ -135,24 +144,24 @@ pub const Shapes = struct {
 
     /// What lines wrap around beside a float that declares `declared`, whose
     /// boxes stand in `edges` with the corner of the margin box at the origin,
-    /// but for their corners, and whose containing block is `width` wide. Null
+    /// but for their corners, and whose containing block is `width` wide. None
     /// where that is the margin box itself. The shape stands for as long as
     /// each layout asks for it, at one address. Out of line, as few floats
     /// have a shape.
-    pub noinline fn of(shapes: *Shapes, gpa: Allocator, declared: *const style.FloatShape, edges: style.shape.Boxes, width: f32) Allocator.Error!?*const Shape {
+    pub noinline fn of(shapes: *Shapes, gpa: Allocator, declared: *const style.FloatShape, edges: style.shape.Boxes, width: f32) Allocator.Error!Shape.Ref {
         var boxes = edges;
         boxes.radius = declared.corners.radius;
         boxes.contour = declared.corners.contour;
         const whole = boxes.rectOf(.margin_box);
         const size: Size = .{ .w = whole.w, .h = whole.h };
-        if (!(size.w > 0 and size.h > 0)) return null;
+        if (!(size.w > 0 and size.h > 0)) return .none;
         var hasher: std.hash.Wyhash = .init(0);
         const figure: ?Figure = switch (declared.outside) {
             .shape => |clip| figure: {
                 const figure = clip.figureIn(boxes);
                 if (figure.plain()) |plain| {
                     const rect, const radius = plain;
-                    if (std.meta.eql(rect, whole) and std.meta.eql(radius, .{})) return null;
+                    if (std.meta.eql(rect, whole) and std.meta.eql(radius, .{})) return .none;
                 }
                 figure.hash(&hasher);
                 break :figure figure;
@@ -160,7 +169,7 @@ pub const Shapes = struct {
             // One that draws nothing is no shape (css-shapes-1
             // §shapes-from-image).
             .image => |image| none: {
-                if (!shapes.pictures.draws(image)) return null;
+                if (!shapes.pictures.draws(image)) return .none;
                 hashValue(&hasher, .{ image, declared.threshold, boxes.rectOf(.content_box) });
                 shapes.pictures.hash(&hasher, image);
                 break :none null;
@@ -170,7 +179,7 @@ pub const Shapes = struct {
         hashValue(&hasher, .{ size, margin });
         const found = try shapes.getOrPut(gpa, hasher.final());
         const shape = found.shape;
-        if (found.found_existing) return shape;
+        if (found.found_existing) return .{ .at = shape, .hash = shape.hash };
         shape.size = size;
         shape.margin = margin;
         errdefer shape.hash = 0;
@@ -180,7 +189,7 @@ pub const Shapes = struct {
             // A circle of no radius draws no line, and its margin still grows it.
             if (shape.lines.items.len == 0) try shape.lines.append(gpa, @splat(placed.start()));
         } else try float_image.appendEdges(gpa, &shape.lines, &shapes.pictures, declared.outside.image, boxes.rectOf(.content_box), declared.threshold);
-        return shape;
+        return .{ .at = shape, .hash = shape.hash };
     }
 
     const GetOrPutResult = struct { shape: *Shape, found_existing: bool };
@@ -229,7 +238,7 @@ test "a line keeps clear of the widest part of a circle beside it (css-shapes-1 
     var shapes: Shapes = .empty;
     defer shapes.deinit(testing.allocator);
     const circle: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .circle = .{} } } } };
-    const shape = (try shapes.of(testing.allocator, &circle, plain_boxes, 500)).?;
+    const shape = (try shapes.of(testing.allocator, &circle, plain_boxes, 500)).at.?;
     try expectReach(.{ 0, 100 }, shape, 40, 60);
     // 20 above the middle, the half width is 45.826.
     try expectReach(.{ 50 - 45.826, 50 + 45.826 }, shape, 10, 30);
@@ -241,13 +250,13 @@ test "a shape stands beside no stretch that it only touches, and none past the m
     var shapes: Shapes = .empty;
     defer shapes.deinit(testing.allocator);
     const inset: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .inset = .{ .top = .pixels(40), .left = .pixels(-30), .right = .pixels(20), .bottom = .pixels(-50) } } } } };
-    const shape = (try shapes.of(testing.allocator, &inset, plain_boxes, 500)).?;
+    const shape = (try shapes.of(testing.allocator, &inset, plain_boxes, 500)).at.?;
     try expectReach(null, shape, 20, 40);
     try expectReach(.{ 0, 80 }, shape, 20, 41);
     try expectReach(.{ 0, 80 }, shape, 90, 120);
     try expectReach(null, shape, 100, 120);
     const beside: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .inset = .{ .left = .pixels(110), .right = .pixels(-30) } } } } };
-    try expectReach(null, (try shapes.of(testing.allocator, &beside, plain_boxes, 500)).?, 0, 100);
+    try expectReach(null, (try shapes.of(testing.allocator, &beside, plain_boxes, 500)).at.?, 0, 100);
 }
 
 test "a line is beside the slanted side of a polygon where the side is farthest out" {
@@ -255,7 +264,7 @@ test "a line is beside the slanted side of a polygon where the side is farthest 
     defer shapes.deinit(testing.allocator);
     const points = [_]style.paint.Position{ .top_left, .{ .x = .share(1), .y = .share(1) }, .{ .x = .{}, .y = .share(1) } };
     const triangle: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .polygon = .{ .points = &points } } } } };
-    const shape = (try shapes.of(testing.allocator, &triangle, plain_boxes, 500)).?;
+    const shape = (try shapes.of(testing.allocator, &triangle, plain_boxes, 500)).at.?;
     try expectReach(.{ 0, 20 }, shape, 0, 20);
     try expectReach(.{ 0, 100 }, shape, 80, 100);
 }
@@ -264,28 +273,28 @@ test "a shape grows by its margin, round its corners, and no farther than the ma
     var shapes: Shapes = .empty;
     defer shapes.deinit(testing.allocator);
     var inset: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .inset = .{ .top = .pixels(40), .right = .pixels(40), .bottom = .pixels(40), .left = .pixels(40) } } } }, .margin = .share(0.02) };
-    const grown = (try shapes.of(testing.allocator, &inset, plain_boxes, 500)).?;
+    const grown = (try shapes.of(testing.allocator, &inset, plain_boxes, 500)).at.?;
     try expectReach(.{ 30, 70 }, grown, 45, 55);
     // 6 above the box, the disk around its corner is 8 wide.
     try expectReach(.{ 32, 68 }, grown, 20, 34);
     try expectReach(null, grown, 0, 30);
     inset.margin = .pixels(60);
-    try expectReach(.{ 0, 100 }, (try shapes.of(testing.allocator, &inset, plain_boxes, 500)).?, 0, 100);
+    try expectReach(.{ 0, 100 }, (try shapes.of(testing.allocator, &inset, plain_boxes, 500)).at.?, 0, 100);
 }
 
 test "the edge of a shape that encloses nothing still holds lines off, and grows by its margin (css-shapes-1 §relation-to-box-model-and-float-behavior)" {
     var shapes: Shapes = .empty;
     defer shapes.deinit(testing.allocator);
     const line_down: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .inset = .{ .left = .share(0.5), .right = .share(0.5) } } } } };
-    try expectReach(.{ 50, 50 }, (try shapes.of(testing.allocator, &line_down, plain_boxes, 500)).?, 20, 40);
+    try expectReach(.{ 50, 50 }, (try shapes.of(testing.allocator, &line_down, plain_boxes, 500)).at.?, 20, 40);
     var across: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .inset = .{ .top = .share(0.5), .bottom = .share(0.5), .right = .pixels(30) } } } } };
-    try expectReach(null, (try shapes.of(testing.allocator, &across, plain_boxes, 500)).?, 0, 100);
+    try expectReach(null, (try shapes.of(testing.allocator, &across, plain_boxes, 500)).at.?, 0, 100);
     across.margin = .pixels(10);
-    try expectReach(.{ 0, 80 }, (try shapes.of(testing.allocator, &across, plain_boxes, 500)).?, 0, 100);
+    try expectReach(.{ 0, 80 }, (try shapes.of(testing.allocator, &across, plain_boxes, 500)).at.?, 0, 100);
     var point: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .circle = .{ .radius = .{ .length = .{} } } } } } };
-    try expectReach(null, (try shapes.of(testing.allocator, &point, plain_boxes, 500)).?, 0, 100);
+    try expectReach(null, (try shapes.of(testing.allocator, &point, plain_boxes, 500)).at.?, 0, 100);
     point.margin = .pixels(20);
-    try expectReach(.{ 30, 70 }, (try shapes.of(testing.allocator, &point, plain_boxes, 500)).?, 0, 100);
+    try expectReach(.{ 30, 70 }, (try shapes.of(testing.allocator, &point, plain_boxes, 500)).at.?, 0, 100);
 }
 
 test "the edge of the margin box is no shape, unless its corners are round or something grows it" {
@@ -293,10 +302,10 @@ test "the edge of the margin box is no shape, unless its corners are round or so
     defer shapes.deinit(testing.allocator);
     const boxes: style.shape.Boxes = .{ .border = .{ .x = 20, .y = 10, .w = 60, .h = 80 }, .margin = .{ .left = 20, .right = 20, .top = 10, .bottom = 10 } };
     const edge: FloatShape = .{ .outside = .{ .shape = .{ .box = .margin_box } } };
-    try testing.expectEqual(null, try shapes.of(testing.allocator, &edge, boxes, 500));
+    try testing.expectEqual(null, (try shapes.of(testing.allocator, &edge, boxes, 500)).at);
     try testing.expectEqual(0, shapes.all.items.len);
     const border: FloatShape = .{ .outside = .{ .shape = .{ .box = .border_box } } };
-    const shape = (try shapes.of(testing.allocator, &border, boxes, 500)).?;
+    const shape = (try shapes.of(testing.allocator, &border, boxes, 500)).at.?;
     try expectReach(.{ 20, 80 }, shape, 0, 100);
     try expectReach(null, shape, 0, 10);
 }
@@ -307,18 +316,21 @@ test "a float that did not change keeps its shape, and one that two layouts left
     const circle: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .circle = .{} } } } };
     var boxes = plain_boxes;
     shapes.start();
-    const first = (try shapes.of(testing.allocator, &circle, boxes, 500)).?;
+    const first = try shapes.of(testing.allocator, &circle, boxes, 500);
     var failing: testing.FailingAllocator = .init(testing.allocator, .{ .fail_index = 0 });
     shapes.start();
-    try testing.expectEqual(first, (try shapes.of(failing.allocator(), &circle, boxes, 500)).?);
+    try testing.expectEqual(first, try shapes.of(failing.allocator(), &circle, boxes, 500));
     boxes.border.w = 60;
     shapes.start();
-    const second = (try shapes.of(testing.allocator, &circle, boxes, 500)).?;
-    try testing.expect(second != first);
+    const second = (try shapes.of(testing.allocator, &circle, boxes, 500)).at.?;
+    try testing.expect(second != first.at.?);
     shapes.start();
     boxes.border.w = 40;
-    // The one that the layout before left out too.
-    try testing.expectEqual(first, (try shapes.of(failing.allocator(), &circle, boxes, 500)).?);
+    // In the room of the one that the layout before left out too, and still
+    // another than it.
+    const third = try shapes.of(failing.allocator(), &circle, boxes, 500);
+    try testing.expectEqual(first.at, third.at);
+    try testing.expect(!std.meta.eql(first, third));
     try testing.expectEqual(2, shapes.all.items.len);
 }
 
@@ -329,11 +341,11 @@ test "a float whose image has no pixel past the threshold leaves lines all of th
     const stops = [_]style.Stop{ .{ .color = .rgb(0), .at = .share(0.5) }, .{ .color = .transparent, .at = .share(0.5) } };
     var drawn: FloatShape = .{ .outside = .{ .image = .{ .linear = .{ .angle = 90, .stops = &stops } } }, .threshold = 0.5 };
     // The left half of the content box.
-    const half = (try shapes.of(testing.allocator, &drawn, boxes, 500)).?;
+    const half = (try shapes.of(testing.allocator, &drawn, boxes, 500)).at.?;
     try expectReach(.{ 15, 35 }, half, 0, 40);
     try expectReach(null, half, 0, 10);
     drawn.threshold = 1;
-    try expectReach(null, (try shapes.of(testing.allocator, &drawn, boxes, 500)).?, 0, 40);
+    try expectReach(null, (try shapes.of(testing.allocator, &drawn, boxes, 500)).at.?, 0, 40);
     drawn.outside.image = .{ .url = "gone.png" };
-    try testing.expectEqual(null, try shapes.of(testing.allocator, &drawn, boxes, 500));
+    try testing.expectEqual(null, (try shapes.of(testing.allocator, &drawn, boxes, 500)).at);
 }

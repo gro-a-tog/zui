@@ -23,7 +23,7 @@ pub const Area = struct {
     /// The side it floats to, which is never `none`.
     side: style.Float,
     /// What lines wrap around where that is not the margin box.
-    shape: ?*const Shape = null,
+    shape: Shape.Ref = .none,
 
     /// Whether it stands beside some of the stretch from `top` down to
     /// `bottom`. A stretch of no height is a line through `top`, and a float
@@ -51,7 +51,7 @@ pub const Area = struct {
     /// that the curve of a shape puts no text between two. Out of line, as few
     /// floats have a shape.
     noinline fn shapeEdges(area: Area, top: f32, bottom: f32) ?[2]f32 {
-        const shape = area.shape.?;
+        const shape = area.shape.at.?;
         const scale = area.shapeScale();
         const left, const right = shape.reach((top - area.top) / scale, (@max(bottom, top + tolerance) - area.top) / scale) orelse return null;
         const is_beside = if (area.side == .left) right > 0 else left < shape.size.w;
@@ -60,7 +60,7 @@ pub const Area = struct {
 
     /// How large a pixel of its shape is in it.
     fn shapeScale(area: Area) f32 {
-        return (area.bottom - area.top) / area.shape.?.size.h;
+        return (area.bottom - area.top) / area.shape.at.?.size.h;
     }
 };
 
@@ -105,7 +105,7 @@ inline fn roomBeside(comptime edges: Edges, areas: []const Area, top: f32, botto
     for (areas) |area| {
         if (!area.isBeside(top, bottom)) continue;
         var across: [2]f32 = .{ area.left, area.right };
-        if (edges == .shapes and area.shape != null) across = area.shapeEdges(top, bottom) orelse continue;
+        if (edges == .shapes and area.shape.at != null) across = area.shapeEdges(top, bottom) orelse continue;
         result.has_beside = true;
         switch (area.side) {
             .left => result.left = @max(result.left, across[1]),
@@ -145,7 +145,7 @@ inline fn belowBeside(comptime edges: Edges, areas: []const Area, top: f32, bott
     for (areas) |area| {
         if (!area.isBeside(top, bottom)) continue;
         var end = area.bottom;
-        if (edges == .shapes and area.shape != null) {
+        if (edges == .shapes and area.shape.at != null) {
             if (area.shapeEdges(top, bottom) == null) continue;
             end = @min(end, top + area.shapeScale());
         }
@@ -400,7 +400,7 @@ test "lines wrap around the shape of a float, and floats and boxes that start a 
     const declared: style.FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .polygon = .{ .points = &points } } } } };
     // The left half of a float of 100 by 100 under its falling diagonal, at
     // half its size in the areas of a paragraph.
-    const shape = (try shapes.of(testing.allocator, &declared, .{ .border = .{ .w = 100, .h = 100 } }, 500)).?;
+    const shape = try shapes.of(testing.allocator, &declared, .{ .border = .{ .w = 100, .h = 100 } }, 500);
     var areas = [_]Area{.{ .left = 10, .right = 60, .top = 20, .bottom = 70, .side = .left, .shape = shape }};
     try testing.expectApproxEqAbs(35, room(&areas, 35, 45, 0, 200).left, 0.02);
     try testing.expectEqual(60, roomForBox(&areas, 35, 45, 0, 200).left);
@@ -419,7 +419,7 @@ test "a float stands beside no line where its shape does not reach, on the side 
     var shapes: Shapes = .empty;
     defer shapes.deinit(testing.allocator);
     const declared: style.FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .inset = .{ .top = .share(0.5), .right = .share(1) } } } } };
-    const shape = (try shapes.of(testing.allocator, &declared, .{ .border = .{ .w = 100, .h = 100 } }, 500)).?;
+    const shape = try shapes.of(testing.allocator, &declared, .{ .border = .{ .w = 100, .h = 100 } }, 500);
     var areas = [_]Area{.{ .left = 100, .right = 200, .top = 0, .bottom = 100, .side = .right, .shape = shape }};
     try testing.expectEqual(Room{ .left = 0, .right = 200, .has_beside = false }, room(&areas, 10, 30, 0, 200));
     try testing.expectEqual(null, below(&areas, 10, 30));

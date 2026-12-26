@@ -7321,12 +7321,12 @@ fn leadingMargin(part: *const Tape, scratch: *const Tape.LayoutScratch, width: f
 }
 
 /// The shape of the float that is the root of `part`, whose margin box is
-/// `size` and whose containing block is `width` wide, or null for its margin
+/// `size` and whose containing block is `width` wide, or none for its margin
 /// box. A paragraph asked for its widest line counts margin boxes alone.
-noinline fn partShape(scratch: *Tape.LayoutScratch, part: *const Tape, size: geometry.Size, width: f32) Allocator.Error!?*const css_float.Shape {
+noinline fn partShape(scratch: *Tape.LayoutScratch, part: *const Tape, size: geometry.Size, width: f32) Allocator.Error!css_float.Shape.Ref {
     const records = part.rare_layouts.items;
-    if (records.len == 0 or records[0].node != 0 or records[0].lengths == Tape.RareLayout.none or !std.math.isFinite(width)) return null;
-    const declared = scratch.lengths.items[records[0].lengths].float_shape orelse return null;
+    if (records.len == 0 or records[0].node != 0 or records[0].lengths == Tape.RareLayout.none or !std.math.isFinite(width)) return .none;
+    const declared = scratch.lengths.items[records[0].lengths].float_shape orelse return .none;
     const nodes = part.nodes.slice();
     const root = nodes.items(.rect)[0];
     const left = leadingMargin(part, scratch, width);

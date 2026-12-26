@@ -3204,7 +3204,7 @@ pub const PartSize = struct {
     float: style.Float = .none,
     clear: style.Clear = .none,
     /// What lines wrap around where that is not the margin box.
-    shape: ?*const float.Shape = null,
+    shape: float.Shape.Ref = .none,
 
     pub fn of(extent: geometry.Size) PartSize {
         return .{ .w = extent.w, .h = extent.h };
