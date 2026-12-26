@@ -88,7 +88,8 @@ pub const Transform = struct {
     /// rest.
     target: Mat4,
     /// The functions a sheet declared `target` with, when it gave a list
-    /// and its matrix is `target`.
+    /// and its matrix is `target`. The sheet's, or `Table.lists`' once that
+    /// sheet is gone, as `declared` is.
     functions: ?*const style.TransformList = null,
     /// What the body declared `target` with, when it takes shares of the
     /// element's box.
@@ -436,6 +437,8 @@ pub const Table = struct {
     active: std.ArrayList(u32) = .empty,
     /// How many entries each view has, by its segment.
     held: std.ArrayList(Held) = .empty,
+    /// How many entries are animations through keyframes.
+    keyframed: u32 = 0,
     /// How many transitions and animations move, which ask for frames.
     running: u32 = 0,
     /// How many animations that run forever did not show at the last count,
@@ -479,6 +482,8 @@ pub const Table = struct {
     /// What the views that asked to hear of an element's motions are told,
     /// or null in a window where no view asked.
     hearing: ?*Hearing = null,
+    /// The lists of functions that transforms hold of a sheet that is gone.
+    lists: std.heap.ArenaAllocator.State = .init,
     stats: Stats = .{},
 
     pub const empty: Table = .{};
@@ -501,7 +506,33 @@ pub const Table = struct {
         table.moved.deinit(gpa);
         table.before.deinit(gpa);
         table.hidden_nodes.deinit(gpa);
+        table.lists.promote(gpa).deinit();
         table.* = undefined;
+    }
+
+    /// Copies the lists of functions that the transforms hold, for a sheet
+    /// that is about to free them. A list there is no memory for goes, and
+    /// its transform is known by its matrix alone.
+    pub fn keepLists(table: *Table, gpa: Allocator) void {
+        var arena: std.heap.ArenaAllocator = .init(gpa);
+        for (table.entries.values()) |*entry| switch (entry.value) {
+            .transform => |*transform| {
+                transform.functions = copyOf(arena.allocator(), transform.functions);
+                transform.declared = copyOf(arena.allocator(), transform.declared);
+                // Known by where it stands, which another sheet's may take.
+                transform.sized = null;
+            },
+            .property, .keyframes => {},
+        };
+        table.lists.promote(gpa).deinit();
+        table.lists = arena.state;
+    }
+
+    fn copyOf(arena: Allocator, list: ?*const style.TransformList) ?*const style.TransformList {
+        const functions = arena.dupe(style.TransformFunction, (list orelse return null).functions) catch return null;
+        const copy = arena.create(style.TransformList) catch return null;
+        copy.* = .{ .functions = functions };
+        return copy;
     }
 
     /// Whether a take-in has something to find.
@@ -518,6 +549,7 @@ pub const Table = struct {
         const kind = kindOf(key);
         if (!found.found_existing) {
             table.held.items[segment].countOf(kind).* += 1;
+            table.keyframed += @intFromBool(kind == .keyframes);
         } else if (found.value_ptr.segment != segment) {
             table.held.items[found.value_ptr.segment].countOf(kind).* -= 1;
             table.held.items[segment].countOf(kind).* += 1;
@@ -559,6 +591,7 @@ pub const Table = struct {
         table.settle(at);
         const entry = &table.entries.values()[at];
         table.held.items[entry.segment].countOf(entry.value).* -= 1;
+        table.keyframed -= @intFromBool(entry.value == .keyframes);
         if (table.stored.count() != 0) table.may_prune = true;
         table.entries.swapRemoveAt(at);
         if (at == table.entries.count()) return;
@@ -2769,8 +2802,13 @@ fn isAnimated(table: *const Table, key: Tape.Key, property: Property) bool {
 /// Whether an animation of the element with `key` that applies now moves or
 /// holds one of `properties`, and so shows it over the element's looks
 /// (css-cascade-5 §cascade-sort).
-pub fn isHeld(table: *const Table, key: Tape.Key, properties: Property.Set) bool {
-    if (table.entries.count() == 0) return false;
+///
+/// In line, so that a window without animations tests one count for it.
+pub inline fn isHeld(table: *const Table, key: Tape.Key, properties: Property.Set) bool {
+    return table.keyframed != 0 and isHeldOf(table, key, properties);
+}
+
+noinline fn isHeldOf(table: *const Table, key: Tape.Key, properties: Property.Set) bool {
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) return false;
@@ -2845,8 +2883,13 @@ const look_properties = [_]Property{ .background, .border_color, .shadow, .color
 /// element with `key` sets, so that `looks.apply` hands the look to
 /// `restate`, as it does for an element whose body declared a transition. An
 /// element that a sheet gives a motion has no flag that says so.
-pub fn movesLook(table: *const Table, key: Tape.Key) bool {
-    if (table.entries.count() == 0) return false;
+///
+/// In line, so that a window in which nothing moves tests one count for it.
+pub inline fn movesLook(table: *const Table, key: Tape.Key) bool {
+    return table.entries.count() != 0 and movesLookOf(table, key);
+}
+
+noinline fn movesLookOf(table: *const Table, key: Tape.Key) bool {
     for (look_properties) |property| {
         if (table.entries.contains(.{ .element = key, .property = property })) return true;
     }
@@ -5419,6 +5462,51 @@ test "a sheet's transition moves transform functions in any order, and back from
         try expectNear(shown(0), try swatchPlane(driver));
         try testing.expect(!driver.window.hasFrameTimers());
     }
+}
+
+test "a transform's transition outlives the sheet it began with: the next sheet's functions start from the last one's" {
+    const rule = ".swatch {{ width: 100px; height: 50px; background-color: #ff0000; transform: perspective(400px) rotateY({d}deg); transition: transform 1s linear; }}";
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const still = try testing.allocator.print(rule, .{0});
+    defer testing.allocator.free(still);
+    const turned = try testing.allocator.print(rule, .{360});
+    defer testing.allocator.free(turned);
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = still });
+    for (0..2) |_| {
+        // The same functions in another sheet change nothing.
+        try driver.window.setSheet(still, null);
+        try harness.advance(.zero);
+        try testing.expect(!driver.window.hasFrameTimers());
+    }
+    try driver.window.setSheet(turned, null);
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(Mat4.perspective(400).times(.rotationY(std.math.pi / 2.0)), try swatchPlane(driver));
+    // A sheet that comes on the way leaves the way as it is.
+    try driver.window.setSheet(turned, null);
+    try harness.advance(.fromMilliseconds(250));
+    try expectNear(Mat4.perspective(400).times(.rotationY(std.math.pi)), try swatchPlane(driver));
+    try driver.window.setSheet(null, null);
+    try harness.advance(.fromSeconds(1));
+    try testing.expectError(error.TestExpectedPlane, swatchPlane(driver));
+}
+
+test "a transition that begins with a new sheet reads no clip path of the last one, whose memory is gone" {
+    var on = false;
+    var renders: u32 = 0;
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Sheeted, .{ .on = &on, .renders = &renders }, .{
+        .size = .{ .w = 320, .h = 240 },
+        .sheet = ".swatch { width: 100px; height: 50px; background-color: #ff0000; clip-path: polygon(0 0, 50% 0, 50% 100%, 0 100%); mask-image: linear-gradient(red, blue); box-shadow: 0 1px red, 0 2px red, 0 3px red; }",
+    });
+    try driver.window.setSheet(".swatch { width: 100px; height: 50px; background-color: #ff0000; clip-path: circle(20px); transition: all 1s linear; }", null);
+    try harness.advance(.zero);
+    try harness.advance(.fromSeconds(2));
+    try testing.expect(!driver.window.hasFrameTimers());
 }
 
 test "a percentage of a transform is of the element's box: another percentage moves in the transition, and another size of the box at once" {
