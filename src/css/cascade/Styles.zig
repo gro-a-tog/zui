@@ -1113,7 +1113,7 @@ fn noteMotions(styles: *Styles) void {
     styles.moves_customs = styles.movesCustoms();
     styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
     if (styles.motions.stepping.len != 0) styles.noteStepping();
-    if ((styles.rules.sets.contains(.visibility) or styles.rules.sets.contains(.pointer_events)) and styles.motions.hasTransitions()) styles.rules.features.insert(.moved_inherited);
+    if (styles.motions.mayMove(styles.handedDown())) styles.rules.features.insert(.moved_inherited);
     if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
 }
 
@@ -2454,6 +2454,21 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (extended and features.contains(.moved_inherited)) try styles.handInherited(core, row);
 }
 
+/// The properties of `animation.handed_down` that some rule sets.
+fn handedDown(styles: *const Styles) style.Animatable.Set {
+    const sets = &styles.rules.sets;
+    return .init(.{ .visibility = sets.contains(.visibility), .text_shadow = sets.contains(.text_shadow), .pointer_events = sets.contains(.pointer_events) });
+}
+
+/// Starts the transitions of what is inside `element`, restyled alone, once
+/// what it hands down of `animation.handed_down` changed.
+noinline fn noteHanded(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+    const is_moved = styles.rules.features.contains(.moved_inherited);
+    const end = core.views.items(.tape)[element.view].nodes.items(.end)[element.node];
+    try animation.noteInheritors(core, element.view, element.node + 1, end, animation.handed_down, is_moved);
+    if (is_moved) try styles.handInherited(core, element.view);
+}
+
 /// Keeps the visibility and the `pointer-events` that the slot of the view at
 /// row `row` hands it, and starts the transitions of what is inside the views
 /// that it hands others than before.
@@ -2471,7 +2486,7 @@ noinline fn handInherited(styles: *Styles, core: *Core, row: u32) Allocator.Erro
         const view = &styles.views.items[child];
         const slot = views.items(.slot)[child];
         if (view.handed_visibility == visibilities.declaredIn(core, row, slot) and view.handed_pointer_events == hit.declaredIn(core, row, slot)) continue;
-        try animation.noteInheritors(core, child, 0, std.math.maxInt(u32), .initMany(&.{ .visibility, .pointer_events }));
+        try animation.noteInheritors(core, child, 0, std.math.maxInt(u32), .initMany(&.{ .visibility, .pointer_events }), true);
         try styles.handInherited(core, child);
     }
 }
@@ -3178,15 +3193,15 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
         last = element;
         if (styles.isRestyled(element.view)) continue;
         styles.stats.rematched += 1;
-        const had_records = styles.matched.hasRulesOf(core, element) and styles.setsRecords(element);
-        if (try styles.matched.rematch(gpa, core, &styles.rules.index, element)) {
+        const rematched = try styles.matched.rematch(gpa, core, &styles.rules.index, element, &styles.rules.record_rules);
+        if (rematched != .same) {
             styles.pending.items[changed] = element;
             changed += 1;
-            if (had_records and !styles.setsRecords(element)) try styles.unrecorded.append(gpa, element);
+            if (rematched == .unmarked) try styles.unrecorded.append(gpa, element);
         }
         // The rules of the boxes generated for the element match from it.
         if (generates) for (styles.generatedBoxes(core, element)) |found| if (found) |box| {
-            if (try styles.matched.rematch(gpa, core, &styles.rules.index, box)) try styles.stated.append(gpa, box);
+            if (try styles.matched.rematch(gpa, core, &styles.rules.index, box, &styles.rules.record_rules) != .same) try styles.stated.append(gpa, box);
         };
     }
     for (styles.pending.items[0..changed]) |element| {
@@ -3411,7 +3426,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     var is_records_restyled = false;
     var has_new_records = false;
     var has_new_visibility = false;
-    var has_new_pointer_events = false;
+    // Its `visibility` or its `pointer-events`, which what is inside takes.
+    var has_new_handed = false;
     const is_unrecorded = styles.unrecorded.items.len != 0 and std.sort.binarySearch(tree.Element, styles.unrecorded.items, element, compareElement) != null;
     if (generated != null or is_unrecorded or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
@@ -3428,8 +3444,9 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             shown.handed.visibility = next_records.handed.visibility;
             // `pointer-events` changes nothing that a paint shows, and the
             // frame finds again what the pointer is over.
-            has_new_pointer_events = next_records.handed.pointer_events != current.handed.pointer_events;
+            const has_new_pointer_events = next_records.handed.pointer_events != current.handed.pointer_events;
             if (has_new_pointer_events) core.is_stale = true;
+            has_new_handed = has_new_visibility or has_new_pointer_events;
             shown.handed.pointer_events = next_records.handed.pointer_events;
             has_new_records = !next_records.eql(shown);
             const has_new_direction = next_records.handed.direction != current.handed.direction;
@@ -3470,10 +3487,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (styled.follows.count() != 0) styles.has_followers = true;
     if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
     try inherit.mark(core, row, change);
-    if (has_new_visibility or has_new_shadows or has_new_pointer_events) {
-        try animation.noteInheritors(core, row, node + 1, nodes.items(.end)[node], animation.handed_down);
-        if ((has_new_visibility or has_new_pointer_events) and styles.rules.features.contains(.moved_inherited)) try styles.handInherited(core, row);
-    }
+    if (has_new_handed or has_new_shadows) try styles.noteHanded(core, element);
 }
 
 /// Notes how `element`, restyled alone to `computed`, scrolls and which

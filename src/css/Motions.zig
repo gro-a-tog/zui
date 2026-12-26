@@ -842,11 +842,27 @@ fn appliedKeyframes(motions: *const Motions, index: u32) ?u32 {
     return found;
 }
 
-/// Whether a rule gives an element a transition, which takes a duration.
-pub fn hasTransitions(motions: *const Motions) bool {
-    return for (motions.reads.items) |read| {
-        if (read.sets.contains(.transition_duration)) break true;
-    } else false;
+/// Whether a transition or keyframes may move one of `moved`. One whose
+/// property another rule may name, or whose value needs the element, may move
+/// them all.
+pub fn mayMove(motions: *const Motions, moved: style.Animatable.Set) bool {
+    if (moved.count() == 0) return false;
+    for (motions.keyframes) |*keyframes| {
+        if (keyframes.properties().intersectWith(moved).count() != 0) return true;
+    }
+    for (motions.reads.items) |read| {
+        if (!read.sets.contains(.transition_property)) {
+            if (read.sets.contains(.transition_duration)) return true;
+            continue;
+        }
+        if (!read.needs.eql(.empty)) return true;
+        const range = read.lists.get(.transition_property);
+        for (motions.items.items[range.start..range.end]) |item| switch (item) {
+            .properties => |set| if (set.intersectWith(moved).count() != 0) return true,
+            else => {},
+        };
+    }
+    return false;
 }
 
 /// Whether an item of a `transition-property` among `reads`, whose lists

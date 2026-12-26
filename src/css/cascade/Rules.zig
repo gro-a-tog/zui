@@ -1169,9 +1169,9 @@ pub const Feature = enum {
     /// A rule or a keyframe sets `text-shadow`, which the texts take from
     /// their elements.
     text_shadows,
-    /// A rule sets `visibility` or `pointer-events` in a sheet with
-    /// transitions, one of which may be of an element inside. `Styles` adds
-    /// it, as it adds `font_sizes`.
+    /// A rule sets an inherited property that a motion of an element inside
+    /// may move, one of `animation.handed_down`. `Styles` adds it, as it adds
+    /// `font_sizes`.
     moved_inherited,
     /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
     /// their elements' color.

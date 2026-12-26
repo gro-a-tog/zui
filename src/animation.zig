@@ -5086,23 +5086,30 @@ fn isInsideMoving(core: *const Core, row: u32, node: u32, property: Property) bo
 /// Notes for the next `takeDeclared` each element of the view at row `row`
 /// from `first` up to `end` that moves one of `properties`, which are
 /// `handed_down`, once what an element around it declares of them changed.
-pub noinline fn noteInheritors(core: *Core, row: u32, first: u32, end: u32, properties: Property.Set) Allocator.Error!void {
-    for (sheetOf(core, row)) |*declared| {
-        if (declared.node >= first and declared.node < end) try noteInheritor(core, row, declared.node, properties);
-    }
+/// `by_sheet` says whether the sheet may move one.
+pub noinline fn noteInheritors(core: *Core, row: u32, first: u32, end: u32, properties: Property.Set, by_sheet: bool) Allocator.Error!void {
+    if (by_sheet) for (sheetOf(core, row)) |*declared| {
+        if (declared.node < first or declared.node >= end) continue;
+        if (movesOneOf(declared.transition, declared.animation, properties)) try restoreElement(core, row, declared.node);
+    };
     for (core.views.items(.tape)[row].declaredTransforms()) |*declared| {
-        if (declared.node >= first and declared.node < end) try noteInheritor(core, row, declared.node, properties);
+        if (declared.node < first or declared.node >= end) continue;
+        if (movesOneOf(declared.transition, declared.animation, properties)) try restoreElement(core, row, declared.node);
     }
 }
 
-fn noteInheritor(core: *Core, row: u32, node: u32, properties: Property.Set) Allocator.Error!void {
-    const motions: Motions = .of(core, row, node);
-    var moved: Property.Set = .empty;
-    var transition = motions.transition;
-    while (transition) |item| : (transition = item.next) moved.setUnion(item.properties);
-    var animated = motions.animation;
-    while (animated) |item| : (animated = item.next) moved.setUnion(item.keyframes.properties());
-    if (moved.intersectWith(properties).count() != 0) try restoreElement(core, row, node);
+/// Whether an item of `transition` or keyframes of `animated` move one of
+/// `properties`.
+fn movesOneOf(transition: ?*const style.Transition, animated: ?*const style.Animation, properties: Property.Set) bool {
+    var item = transition;
+    while (item) |found| : (item = found.next) {
+        if (found.properties.intersectWith(properties).count() != 0) return true;
+    }
+    var animation = animated;
+    while (animation) |found| : (animation = found.next) {
+        if (found.keyframes.properties().intersectWith(properties).count() != 0) return true;
+    }
+    return false;
 }
 
 /// The color of the lines that element `node` of `tape` draws, or a value
