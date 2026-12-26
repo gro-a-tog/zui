@@ -68,7 +68,7 @@ fn isContext(window: *const TestWindow, id: @import("../../Tape.zig").Id) bool {
 
 test "will-change makes the stacking context that a value of the property would (css-will-change-1 §will-change)" {
     @setEvalBranchQuota(10_000);
-    const root = comptime holders(&.{ "auto", "other", "opacity", "isolation", "contain", "position", "level", "relative" });
+    const root = comptime holders(&.{ "auto", "other", "opacity", "isolation", "contain", "position", "level", "relative", "named", "unnamed" });
     var window = try open(&root,
         \\.holder { height: 100px; width: 100px }
         \\.absolute { position: absolute }
@@ -80,10 +80,14 @@ test "will-change makes the stacking context that a value of the property would 
         \\.position { will-change: position }
         \\.level { will-change: z-index }
         \\.relative { will-change: z-index; position: relative }
+        \\.named { view-transition-name: card; will-change: left }
+        \\.unnamed { view-transition-name: none }
     );
     defer window.deinit();
-    inline for (.{ "auto", "other" }) |name| try testing.expect(!isContext(&window, .named(name)));
-    inline for (.{ "opacity", "isolation", "contain", "position", "level", "relative" }) |name| {
+    // A name for a view transition makes one too
+    // (css-view-transitions-1 §view-transition-name).
+    inline for (.{ "auto", "other", "unnamed" }) |name| try testing.expect(!isContext(&window, .named(name)));
+    inline for (.{ "opacity", "isolation", "contain", "position", "level", "relative", "named" }) |name| {
         errdefer std.debug.print("no stacking context: {s}\n", .{name});
         try testing.expect(isContext(&window, .named(name)));
     }

@@ -38,6 +38,7 @@ const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
+const line_snap = @import("line_snap.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
@@ -1279,8 +1280,19 @@ inline fn movedIn(core: *const Core, found: ?u32, key: Tape.Key, hint: ?u32) ?tr
 
 /// Evaluates the media gates and the `media()` tests of `if()` again when
 /// the window changed since they were last evaluated, and returns the bits
-/// of the gates that opened or shut.
+/// of the gates that opened or shut, or another when every view is to be
+/// restyled.
 fn followEnvironment(styles: *Styles, core: *const Core) u64 {
+    const scaled: u64 = if (styles.rules.followScale(core.scene.scale)) 1 else 0;
+    if (scaled != 0) {
+        styles.resolver.forgetValues();
+        styles.is_reordered = true;
+    }
+    return scaled | styles.followMedia(core);
+}
+
+/// The part of `followEnvironment` that a sheet's queries ask for.
+fn followMedia(styles: *Styles, core: *const Core) u64 {
     if (!styles.rules.gates.has_media and styles.rules.test_nodes.len == 0 and !styles.customs.hasMediaTests()) return 0;
     const environment = core.environment();
     if (styles.environment) |was| {
@@ -4712,6 +4724,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
     if (is_rare and rules.has_zoom) try zooming.apply(rules, parent, computed);
+    if (is_rare and rules.snaps_lines) try line_snap.snap(parent.arena, computed, rules.scale.?);
     if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
     if (is_rare and rules.has_legacy_box) try computed.settleBox(parent.arena);
 }

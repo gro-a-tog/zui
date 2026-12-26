@@ -26,6 +26,7 @@ const Sheet = @import("../Sheet.zig");
 const Radii = @import("Radii.zig");
 const Style = @import("Style.zig");
 const Interned = @import("interned.zig").Interned;
+const line_snap = @import("line_snap.zig");
 const attributes = @import("attributes.zig");
 const grid = @import("../../layout/grid.zig");
 const style = @import("../../style.zig");
@@ -157,9 +158,17 @@ sets_outline_parts: bool = false,
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
 /// value that measures the element's font, a size that `calc-size()` may
 /// write, a border's side whose width is left out, an inherited color of a
-/// border or a `-webkit-box`, so that a sheet with none of them takes a
-/// cascade with no test for each (`Styles.cascade`).
+/// border, a line whose width snaps to device pixels or a `-webkit-box`, so
+/// that a sheet with none of them takes a cascade with no test for each
+/// (`Styles.cascade`).
 has_rare_cascade: bool = false,
+/// What widths the rules give borders, outlines and column rules.
+line_widths: line_snap.Kind = .none,
+/// The device pixels of a logical one, which `followScale` sets, or null
+/// before the first restyle.
+scale: ?f32 = null,
+/// Whether such a width may lie between two device pixels at `scale`.
+snaps_lines: bool = false,
 /// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
 /// asks for one, which `Style.settleBox` computes.
 has_legacy_box: bool = false,
@@ -947,9 +956,30 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     } else for (rules.applications) |application| {
         if (takesOwnColor(application.property)) break true;
     } else false;
-    rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box;
+    rules.line_widths = .of(rules);
+    rules.has_rare_cascade = rules.needsRareCascade();
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// Whether the cascade of an element does what `has_rare_cascade` names.
+fn needsRareCascade(rules: *const Rules) bool {
+    return rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box or rules.snaps_lines;
+}
+
+/// Takes `scale` as the one that the widths of lines snap to. Returns whether
+/// widths computed before it are to be computed again.
+pub fn followScale(rules: *Rules, scale: f32) bool {
+    const was = rules.scale;
+    if (was == scale) return false;
+    rules.scale = scale;
+    rules.snaps_lines = switch (rules.line_widths) {
+        .none => false,
+        .whole => rules.has_zoom or scale != @floor(scale),
+        .split => true,
+    };
+    rules.has_rare_cascade = rules.needsRareCascade();
+    return was != null and rules.line_widths != .none;
 }
 
 /// Puts after `source` what closes it where its end cut something off, as
@@ -2657,10 +2687,11 @@ const Builder = struct {
         };
         const value = b.sheet.tokens[d.value.start..d.value.end];
         // A view transition reads these from the sheet when it starts, so
-        // the cascade applies none, as it applies no `color-scheme`.
-        if (properties.Transition.of(d.property)) |which| {
+        // the cascade applies none but the name, which makes its element a
+        // stacking context.
+        if (properties.Transition.of(d.property)) |which| if (which != .name) {
             return .{ .skip = if (which.isValid(value, b.sheet.source)) .custom else .value };
-        }
+        };
         const mapping = properties.mapping(d.property) orelse {
             // `user-select` maps to no field, so it is looked for here,
             // where a declaration that maps to one never comes, and so

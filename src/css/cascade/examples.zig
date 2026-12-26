@@ -601,7 +601,7 @@ test "border-width: inherit takes the parent's computed widths, and an unset wid
     } };
     var window = try open(&root, ".outer { border-width: 4.2px } .b { border-width: inherit } .c { padding: 1px }");
     defer window.deinit();
-    try testing.expectEqual(Edges.all(4.2), computed(&window, .named("b")).border_widths);
+    try testing.expectEqual(Edges.all(4), computed(&window, .named("b")).border_widths);
     try testing.expectEqual(Edges.all(0), computed(&window, .named("c")).border_widths);
     try testing.expectEqual(style.Sizing.auto, computed(&window, .named("c")).width);
 }

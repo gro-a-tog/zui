@@ -1502,7 +1502,10 @@ pub const WillChange = bitpack struct(u8) {
     contains_absolute: bool = false,
     /// The containing block of the `absolute` and `fixed` elements inside it.
     contains_fixed: bool = false,
-    _: u3 = 0,
+    /// The root of what a `backdrop-filter` inside it sees
+    /// (filter-effects-2 §BackdropRoot).
+    roots_backdrop: bool = false,
+    _: u2 = 0,
 
     pub const none: WillChange = .{};
 
@@ -1511,14 +1514,20 @@ pub const WillChange = bitpack struct(u8) {
         return names.get(property) orelse .none;
     }
 
-    const effect: WillChange = .{ .makes_context = true };
-    const filter: WillChange = .{ .makes_context = true, .contains_fixed = true };
+    /// What `will` and `other` make an element together.
+    pub fn with(will: WillChange, other: WillChange) WillChange {
+        return @bitCast(@as(u8, @bitCast(will)) | @as(u8, @bitCast(other)));
+    }
+
+    const context: WillChange = .{ .makes_context = true };
+    const effect: WillChange = .{ .makes_context = true, .roots_backdrop = true };
+    const filter: WillChange = .{ .makes_context = true, .contains_fixed = true, .roots_backdrop = true };
     const transform: WillChange = .{ .transforms = true };
 
     const names = std.StaticStringMapWithEql(WillChange, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
         .{ "opacity", effect },
         .{ "mix-blend-mode", effect },
-        .{ "isolation", effect },
+        .{ "isolation", context },
         .{ "clip-path", effect },
         .{ "mask", effect },
         .{ "mask-image", effect },

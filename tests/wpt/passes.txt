@@ -1422,6 +1422,7 @@ css/CSS2/floats-clear/margin-collapse-121.xht
 css/CSS2/floats-clear/margin-collapse-122.xht
 css/CSS2/floats-clear/margin-collapse-123.xht
 css/CSS2/floats-clear/margin-collapse-125.xht
+css/CSS2/floats-clear/margin-collapse-134.xht
 css/CSS2/floats-clear/margin-collapse-135.xht
 css/CSS2/floats-clear/margin-collapse-142.xht
 css/CSS2/floats-clear/margin-collapse-157.xht
@@ -6127,6 +6128,7 @@ css/css-backgrounds/background-clip-content-box-001.html
 css/css-backgrounds/background-clip-content-box-002.html
 css/css-backgrounds/background-clip-content-box-with-border-radius-002.html
 css/css-backgrounds/background-clip-content-box-with-border-radius-003.html
+css/css-backgrounds/background-clip-padding-box-001.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius-002.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius-003.html
 css/css-backgrounds/background-clip-padding-box-with-border-radius.html
@@ -6400,8 +6402,10 @@ css/css-borders/border-image-outset-004.html
 css/css-borders/border-image-repeat-002.htm
 css/css-borders/border-image-repeat-004.htm
 css/css-borders/border-image-repeat-repeat-001.html
+css/css-borders/border-image-repeat-round-003.html
 css/css-borders/border-image-repeat-round-1.html
 css/css-borders/border-image-repeat-round-2.html
+css/css-borders/border-image-repeat-round-stretch-001.html
 css/css-borders/border-image-repeat-round.html
 css/css-borders/border-image-repeat-space-011.html
 css/css-borders/border-image-repeat-space-1.html
@@ -6416,6 +6420,7 @@ css/css-borders/border-image-repeat-space-6.html
 css/css-borders/border-image-repeat-space-7.html
 css/css-borders/border-image-repeat-space-8.html
 css/css-borders/border-image-repeat-space-9.html
+css/css-borders/border-image-repeat-stretch-round-001.html
 css/css-borders/border-image-round-and-stretch.html
 css/css-borders/border-image-shorthand-001.htm
 css/css-borders/border-image-shorthand-002.htm
@@ -6506,6 +6511,7 @@ css/css-borders/border-top-width-medium.html
 css/css-borders/border-top-width-thick.html
 css/css-borders/border-top-width-thin.html
 css/css-borders/border-width-pixel-snapping-001-a.html
+css/css-borders/border-width-pixel-snapping-001-b.html
 css/css-borders/border-width-small-values-001-a.html
 css/css-borders/border-width-small-values-001-b.html
 css/css-borders/border-width-small-values-001-c.html
@@ -6565,6 +6571,9 @@ css/css-borders/css3-border-image-repeat-repeat.html
 css/css-borders/css3-border-image-repeat-stretch.html
 css/css-borders/css3-border-image-source.html
 css/css-borders/inner-border-non-renderable.html
+css/css-borders/subpixel-border-width.tentative.html
+css/css-borders/subpixel-borders-with-child-border-box-sizing.html
+css/css-borders/subpixel-borders-with-child.html
 css/css-borders/ttwf-reftest-borderRadius.html
 css/css-box/margin-trim/block-container-block-001.html
 css/css-box/margin-trim/block-container-block-002.html
@@ -6727,6 +6736,7 @@ css/css-break/clearance-parallel-flow-001.html
 css/css-break/clearance-self-collapsing-past-fragmented-float.html
 css/css-break/clipping-001.html
 css/css-break/clipping-002.html
+css/css-break/contain-strict-with-opacity-and-oof.html
 css/css-break/flexbox/flex-container-fragmentation-001.html
 css/css-break/flexbox/flex-container-fragmentation-002.html
 css/css-break/flexbox/flex-container-fragmentation-003.html
@@ -7713,6 +7723,7 @@ css/css-color/oklch-l-almost-0.html
 css/css-color/oklch-l-almost-1.html
 css/css-color/oklch-l-over-1-1.html
 css/css-color/oklch-l-over-1-2.html
+css/css-color/opacity-overlapping-letters.html
 css/css-color/out-of-gamut-legacy-rgb.html
 css/css-color/predefined-001.html
 css/css-color/predefined-002.html
@@ -7788,6 +7799,9 @@ css/css-color/t32-opacity-basic-0.6-a.xht
 css/css-color/t32-opacity-basic-1.0-a.xht
 css/css-color/t32-opacity-clamping-0.0-b.xht
 css/css-color/t32-opacity-clamping-1.0-b.xht
+css/css-color/t32-opacity-offscreen-b.xht
+css/css-color/t32-opacity-offscreen-multiple-boxes-1-c.xht
+css/css-color/t32-opacity-offscreen-multiple-boxes-2-c.xht
 css/css-color/t32-opacity-offscreen-with-alpha-c.xht
 css/css-color/t32-opacity-zorder-c.xht
 css/css-color/t41-html4-keywords-a.xht
@@ -13013,6 +13027,7 @@ css/css-sizing/stretch/stretch-table-001.html # positions
 css/css-sizing/table-child-percentage-height-with-border-box.html
 css/css-sizing/table-percentage-min-width-below-float.html # positions
 css/css-sizing/table-percentage-min-width-beside-float.html # positions
+css/css-sizing/thin-element-render.html
 css/css-sizing/whitespace-and-break.html
 css/css-style-attr/style-attr-braces-001.xht
 css/css-style-attr/style-attr-braces-002-quirks.htm
@@ -15138,6 +15153,7 @@ css/css-ui/outline-style-inherit.html
 css/css-ui/pointer-events-no-scrollbars-001.html
 css/css-ui/resize-child-will-change-transform.html
 css/css-ui/resize-generated-content.html
+css/css-ui/subpixel-outline-width.tentative.html
 css/css-ui/translucent-outline.html
 css/css-values/angle-units-001.html
 css/css-values/angle-units-002.html
@@ -15896,7 +15912,12 @@ css/filter-effects/animation/css-filters-animation-opacity.html
 css/filter-effects/animation/css-filters-animation-saturate.html
 css/filter-effects/animation/css-filters-animation-sepia.html
 css/filter-effects/backdrop-filter-3d-transform-perspective.html
+css/filter-effects/backdrop-filter-backdrop-root-backdrop-filter.html
 css/filter-effects/backdrop-filter-backdrop-root-clip-path-2.html
+css/filter-effects/backdrop-filter-backdrop-root-clip-path.html
+css/filter-effects/backdrop-filter-backdrop-root-filter.html
+css/filter-effects/backdrop-filter-backdrop-root-mix-blend-mode.html
+css/filter-effects/backdrop-filter-backdrop-root-opacity.html
 css/filter-effects/backdrop-filter-basic-opacity-2.html
 css/filter-effects/backdrop-filter-basic-opacity.html
 css/filter-effects/backdrop-filter-basic.html

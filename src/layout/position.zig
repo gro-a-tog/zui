@@ -5152,10 +5152,12 @@ test "an opacity under one makes a stacking context, which keeps the levels insi
     defer testing.allocator.free(records);
     // Level 10 orders the green box among what the faded box holds, and the
     // faded box paints at level 0, under the blue box at level 1.
-    try testing.expectEqual(3, records.len);
-    try testing.expectEqual(fade(red), records[0].color);
-    try testing.expectEqual(fade(green), records[1].color);
-    try testing.expectEqual(blue, records[2].color);
+    try testing.expectEqual(5, records.len);
+    try testing.expectEqual(.open, records[0].groupOf().?.part);
+    try testing.expectEqual(red, records[1].color);
+    try testing.expectEqual(green, records[2].color);
+    try testing.expectEqual(.close, records[3].groupOf().?.part);
+    try testing.expectEqual(blue, records[4].color);
 }
 
 /// Two clickable boxes that overlap, the first raised by a level, and what
