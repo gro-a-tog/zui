@@ -2869,8 +2869,9 @@ fn Pass(
         /// size. Only a tape with a block container keeps the marks, which
         /// only a block container reads.
         fn markDefiniteItems(pass: Self, n: usize, items: Items) void {
+            // Without one, the entries are those of a tape before this one.
+            if (!pass.scratch.has_block_entries) return;
             const entries = pass.scratch.block.entries.items;
-            if (n >= entries.len) return;
             if (pass.columns.layout[n].height != .fixed and !pass.isDefiniteLate(n)) return;
             var each = items;
             while (each.next()) |c| entries[c].has_definite_height = true;
@@ -5143,8 +5144,7 @@ fn Pass(
         /// which fills the container and so declares no width of its own.
         fn hasWordFloor(pass: Self, i: usize, c: usize) bool {
             if (i == c) return true;
-            const entries = pass.scratch.block.entries.items;
-            return i < entries.len and entries[i].is_in_flow and pass.columns.layout[i].width == .grow;
+            return pass.scratch.has_block_entries and pass.scratch.block.entries.items[i].is_in_flow and pass.columns.layout[i].width == .grow;
         }
 
         /// The least width the content of element `c` and its padding can
@@ -11558,6 +11558,33 @@ test "a block container holds a child to a minimum and a maximum that are shares
         try std.testing.expectEqual(parent.held, .{ rects[2].h, rects[3].h });
         try std.testing.expectEqual(rects[2].y + rects[2].h, rects[3].y);
     };
+}
+
+test "a tape without a block container reads nothing that one before it left" {
+    const gpa = std.testing.allocator;
+    const space: Space = .{ .width = 800, .height = 600 };
+    const words: Words = .{ .widths = &.{ 30, 40, 20 } };
+    var tape: Tape = .empty;
+    defer tape.deinit(gpa);
+    const before = try append(&tape, .box, null, .{ .display = .block });
+    for (0..2) |_| _ = try append(&tape, .text, before, .{ .width = .fill });
+    _ = try run(Allocator.Error, &tape, space, words, Words.size);
+
+    // More items than there were elements, down a definite height.
+    tape.clearRetainingCapacity();
+    const column = try append(&tape, .box, null, .{ .height = .{ .fixed = 100 }, .wrap = .wrap });
+    for (0..8) |_| _ = try append(&tape, .box, column, fixed(10, 10));
+    _ = try run(Allocator.Error, &tape, space, words, Words.size);
+    for (tape.nodes.items(.rect)[1..], 0..) |rect, i| try std.testing.expectEqual(geometry.Rect{ .x = 0, .y = @floatFromInt(10 * i), .w = 10, .h = 10 }, rect);
+
+    // A text in the place of one that filled a block. It grows from nothing
+    // here, and its words give the item no width.
+    tape.clearRetainingCapacity();
+    const row = try append(&tape, .box, null, flexRow(60, 50, .{}));
+    const item = try append(&tape, .box, row, .{ .flex = .initial });
+    _ = try append(&tape, .text, item, .{ .width = .fill });
+    _ = try run(Allocator.Error, &tape, space, words, Words.size);
+    try std.testing.expectEqual(0, tape.nodes.items(.rect)[1].w);
 }
 
 test "a block that is a grid item holds a child to a share of its area's height (css-grid-2 §6.2)" {
