@@ -450,8 +450,6 @@ pub noinline fn noteJoins(kept: *Kept, copy: *const Tape, scratch: *const Tape.L
 }
 
 fn joinsOf(copy: *const Tape, scratch: *const Tape.LayoutScratch, node: u32) Joins {
-    // The fragments of a column count each line's own height.
-    if (scratch.columns) |columns| if (columns.is_running) return .{};
     const at = phantom.entryOf(copy, &scratch.block, node) orelse return .{};
     const layout = copy.nodes.items(.layout)[node];
     const record = recordOf(copy, node) orelse return .{};

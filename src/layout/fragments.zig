@@ -1960,6 +1960,11 @@ const Walk = struct {
         return found;
     }
 
+    /// The first or the last box in flow of `n`, unless lines are outside it.
+    fn edgeBox(walk: *const Walk, n: u32, comptime which: Edge) ?u32 {
+        return if (walk.paragraphOf(n)) |p| walk.edgeBlock(n, p, which) else walk.edgeChild(n, which);
+    }
+
     /// The top margin of `n` with those of the children that collapse with
     /// it (CSS 2.2 §8.3.1).
     fn topMargin(walk: *const Walk, n: u32) f32 {
@@ -1970,8 +1975,8 @@ const Walk = struct {
             const margin = walk.marginOf(at, .top);
             most = @max(most, margin);
             least = @min(least, margin);
-            if (walk.kinds[at] != .box or !walk.displayOf(at).isPlainBlock() or walk.layouts[at].padding.top != 0 or walk.paragraphOf(at) != null or walk.isMonolithic(at)) break;
-            at = walk.edgeChild(at, .first) orelse break;
+            if (walk.kinds[at] != .box or !walk.displayOf(at).isPlainBlock() or walk.layouts[at].padding.top != 0 or walk.isMonolithic(at)) break;
+            at = walk.edgeBox(at, .first) orelse break;
             if (walk.recordOf(at)) |record| if (walk.scratch.spannedBy(record) != null) break;
         }
         return most + least;
@@ -1995,8 +2000,8 @@ const Walk = struct {
             if (spanned) return @max(most, margin) + @min(least, margin) - most - least;
             most = @max(most, margin);
             least = @min(least, margin);
-            if (walk.kinds[at] != .box or !walk.displayOf(at).isPlainBlock() or walk.layouts[at].padding.top != 0 or walk.paragraphOf(at) != null) return 0;
-            at = walk.edgeChild(at, .first) orelse return 0;
+            if (walk.kinds[at] != .box or !walk.displayOf(at).isPlainBlock() or walk.layouts[at].padding.top != 0) return 0;
+            at = walk.edgeBox(at, .first) orelse return 0;
         }
     }
 
@@ -2009,7 +2014,7 @@ const Walk = struct {
         const own = @max(walk.marginOf(last, .bottom), sibling.topMargin(walk));
         if (gap <= own + tolerance) return 0;
         var at = last;
-        while (walk.edgeChild(at, .last)) |child| {
+        while (walk.edgeBox(at, .last)) |child| {
             if (walk.cutOf().places.items[child].first > column) return gap - own;
             if (walk.kinds[child] != .box) break;
             at = child;
@@ -2023,8 +2028,8 @@ const Walk = struct {
         var at = c;
         while (true) {
             if (walk.recordOf(at)) |record| if (walk.scratch.spannedBy(record) != null) return true;
-            if (walk.kinds[at] != .box or !walk.displayOf(at).isPlainBlock() or walk.layouts[at].padding.top != 0 or walk.paragraphOf(at) != null) return false;
-            at = walk.edgeChild(at, .first) orelse return false;
+            if (walk.kinds[at] != .box or !walk.displayOf(at).isPlainBlock() or walk.layouts[at].padding.top != 0) return false;
+            at = walk.edgeBox(at, .first) orelse return false;
         }
     }
 
@@ -2034,13 +2039,13 @@ const Walk = struct {
         var most: f32 = 0;
         var least: f32 = 0;
         var at = n;
-        while (if (walk.paragraphOf(at)) |p| walk.edgeBlock(at, p, .last) else walk.edgeChild(at, .last)) |last| {
+        while (walk.edgeBox(at, .last)) |last| {
             if (walk.kinds[last] != .box) break;
             const margin = walk.marginOf(last, .bottom);
             most = @max(most, margin);
             least = @min(least, margin);
             const layout_of = &walk.layouts[last];
-            if (!walk.displayOf(last).isPlainBlock() or layout_of.padding.bottom != 0 or layout_of.height == .fixed or walk.paragraphOf(last) != null or walk.isMonolithic(last)) break;
+            if (!walk.displayOf(last).isPlainBlock() or layout_of.padding.bottom != 0 or layout_of.height == .fixed or walk.isMonolithic(last)) break;
             at = last;
         }
         return most + least;
@@ -3171,7 +3176,7 @@ const Walk = struct {
         // The margin under the last box is inside, but the end of a column
         // cuts it off.
         const end = natural + cursor.shift;
-        const margin = if (content == .children and cursor.has_content and !walk.state.is_after_span) walk.bottomMargin(n) else 0;
+        const margin = if (content != .bands and cursor.has_content and !walk.state.is_after_span) walk.bottomMargin(n) else 0;
         const y = @max(if (margin > 0) @max(@min(end + margin, walk.endOf(cursor.column)), end) else end, walk.state.lowest);
         walk.endRun(end, end);
         const c = walk.container();
@@ -3319,9 +3324,9 @@ const Walk = struct {
         const paragraphs = walk.paragraphs.?;
         const kept = &paragraphs.kept.items[p];
         const first_piece = walk.cutOf().pieces.items.len;
-        // A line box that holds nothing takes no height (CSS 2.2 §9.4.2).
-        const count: usize = if (kept.lines.size.h == 0) 0 else kept.lines.lines.items.len;
         const holds_blocks = kept.lines.blocks.items.len != 0 and !walk.state.is_whole;
+        // A line box that holds nothing takes no height (CSS 2.2 §9.4.2).
+        const count: usize = if (kept.lines.size.h == 0 and !holds_blocks) 0 else kept.lines.lines.items.len;
         // The blocks stand where the content of a cell went down to.
         const fall = if (holds_blocks) 0 else walk.fallOf(n);
         const top = walk.contentTop(n) + if (holds_blocks) walk.fallOf(n) else 0;
@@ -3448,12 +3453,17 @@ const Walk = struct {
     /// The end of the lines that count together up to block `from` of `n`.
     fn countedEnd(walk: *const Walk, n: u32, kept: *const inline_layout.Kept, from: usize, all: Lines) u32 {
         var end = all.count;
+        // The end of the last block that counts, however low it is.
+        var least: u32 = 0;
         for (kept.lines.blocks.items[from..]) |item| {
-            if (walk.isInInlineBox(n + kept.shaped.units.items[item.unit].element)) continue;
-            end = @min(block_item.lineOf(kept, item), all.count);
-            break;
+            const line = @min(block_item.lineOf(kept, item), all.count);
+            if (!walk.isInInlineBox(n + kept.shaped.units.items[item.unit].element)) {
+                end = line;
+                break;
+            }
+            least = @min(line + 1, all.count);
         }
-        while (end != 0 and all.items[end - 1].height == 0) end -= 1;
+        while (end > least and all.items[end - 1].height == 0) end -= 1;
         return end;
     }
 

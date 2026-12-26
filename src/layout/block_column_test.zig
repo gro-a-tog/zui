@@ -199,6 +199,28 @@ test "the end of a column cuts off the margin of a block among the runs of a par
     });
 }
 
+test "the margins of the first and the last block of a paragraph collapse with its own in columns (CSS 2.2 §8.3.1)" {
+    const margins: style.Box = .{ .margin = .{ .top = .{ .fixed = 30 }, .bottom = .{ .fixed = 30 } } };
+    const around: Piece = .{ .open_paragraph = .{ .display = .block, .margin = .{ .top = .{ .fixed = 10 }, .bottom = .{ .fixed = 10 } } } };
+    try expectParts(&.{
+        .{
+            .pieces = &.{ .{ .text = "aa" }, around, block(20, margins), .close, .close, .{ .text = "cc" } },
+            .parts = &.{ &.{at(0, 0, 16, 16)}, &.{ at(0, 46, 40, 18), at(40, 0, 40, 2) }, null, &.{ at(0, 46, 40, 18), at(40, 0, 40, 2) }, &.{at(40, 32, 16, 16)} },
+        },
+        // The end of the column cuts the one that they come to.
+        .{
+            .pieces = &.{ .{ .text = "aa" }, around, block(10, margins), .close, .close, .{ .text = "cc" } },
+            .parts = &.{ &.{at(0, 0, 16, 16)}, &.{at(0, 46, 40, 10)}, null, &.{at(0, 46, 40, 10)}, &.{at(40, 0, 16, 16)} },
+        },
+        // A margin that goes past the column takes a paragraph with it whose
+        // block has no height.
+        .{
+            .pieces = &.{ .{ .open_paragraph = .{ .display = .block } }, block(0, .{ .margin = .{ .top = .{ .fixed = 70 } } }), .close, .close },
+            .parts = &.{ &.{at(40, 0, 40, 0)}, null, &.{at(40, 0, 40, 0)} },
+        },
+    });
+}
+
 test "a block among the runs of a paragraph goes on beside a float in the next column (CSS 2.2 §9.5)" {
     const float: Piece = .{ .open = .{ .display = .block, .float = .left, .width = .{ .fixed = 16 }, .height = .{ .fixed = 100 } } };
     try expectParts(&.{
@@ -292,6 +314,12 @@ test "a block in an inline box counts as a line of its paragraph for the orphans
             .pieces = &.{ span, .{ .text = "aa" }, block(16, .{}), .close, block(32, .{}), .close, .{ .text = "bb" }, .close },
             .parts = &.{ null, null, &.{at(0, 16, 40, 16)}, &.{at(0, 32, 40, 32)}, &.{at(40, 0, 16, 16)} },
         },
+        // So does one with no height, which leaves the last line one widow.
+        .{
+            .least = 2,
+            .pieces = &.{ block(30, .{}), .close, span, .{ .text = "aaaaa bbbbb" }, block(0, .{ .margin = .{ .top = .{ .fixed = 10 } } }), .close, .close },
+            .parts = &.{ &.{at(0, 0, 40, 30)}, null, &.{at(40, 0, 48, 32)}, &.{at(40, 42, 40, 0)} },
+        },
     });
 }
 
@@ -330,11 +358,19 @@ test "a break goes through blocks inside a block among the runs, and past the en
 }
 
 test "columns balance with a block among the runs of a paragraph (css-multicol-1 §7.1)" {
-    try expectParts(&.{.{
-        .fill = .balance,
-        .pieces = &.{ .{ .text = "aa" }, block(100, .{}), .close, .{ .text = "bb" } },
-        .parts = &.{ &.{at(0, 0, 16, 16)}, &.{ at(0, 16, 40, 17), at(40, 0, 40, 33), at(80, 0, 40, 33), at(120, 0, 40, 17) }, &.{at(120, 17, 16, 16)} },
-    }});
+    try expectParts(&.{
+        .{
+            .fill = .balance,
+            .pieces = &.{ .{ .text = "aa" }, block(100, .{}), .close, .{ .text = "bb" } },
+            .parts = &.{ &.{at(0, 0, 16, 16)}, &.{ at(0, 16, 40, 17), at(40, 0, 40, 33), at(80, 0, 40, 33), at(120, 0, 40, 17) }, &.{at(120, 17, 16, 16)} },
+        },
+        // The margin under the last block counts too.
+        .{
+            .fill = .balance,
+            .pieces = &.{ .{ .text = "aa" }, block(64, .{ .margin = .{ .bottom = .{ .fixed = 32 } } }), .close },
+            .parts = &.{ &.{at(0, 0, 16, 16)}, &.{ at(0, 16, 40, 12), at(40, 0, 40, 28), at(80, 0, 40, 24) } },
+        },
+    });
 }
 
 test "lines that a float pushes down from the top of a column break there with too few of them, since nothing can move (css-break-3 §3.3)" {
