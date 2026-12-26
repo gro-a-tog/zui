@@ -218,6 +218,8 @@ one_class: ?OneClass = null,
 templates: std.ArrayList(*const grid.Template) = .empty,
 /// The shapes of floats that restyles composed, each once.
 float_shapes: std.ArrayList(*const style.FloatShape) = .empty,
+/// The motion paths that restyles composed, each once.
+offsets: std.ArrayList(*const style.Offset) = .empty,
 /// The background layers and masks that styles composed from their
 /// longhands, kept while the sheet stands, as `templates` keeps grids.
 painted: std.ArrayList([]const style.Background) = .empty,
@@ -1680,6 +1682,8 @@ inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.templates.deinit(gpa);
     for (rules.float_shapes.items) |shape| gpa.destroy(shape);
     rules.float_shapes.deinit(gpa);
+    for (rules.offsets.items) |offset| gpa.destroy(offset);
+    rules.offsets.deinit(gpa);
     for (rules.painted.items) |layers| gpa.free(layers);
     rules.painted.deinit(gpa);
     for (rules.images.items) |group| gpa.destroy(group);
@@ -1739,13 +1743,23 @@ pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Al
 /// asked for again shares, so that a restyle that computes it again keeps the
 /// element's layout. What it points at outlives it, as `internTemplate` says.
 pub fn internFloatShape(rules: *Rules, gpa: Allocator, shape: style.FloatShape) Allocator.Error!*const style.FloatShape {
-    for (rules.float_shapes.items) |kept| {
-        if (Style.eqlDeep(kept.*, shape)) return kept;
+    return internIn(style.FloatShape, &rules.float_shapes, gpa, shape);
+}
+
+/// `internFloatShape` for the motion path of an element.
+pub fn internOffset(rules: *Rules, gpa: Allocator, offset: style.Offset) Allocator.Error!*const style.Offset {
+    return internIn(style.Offset, &rules.offsets, gpa, offset);
+}
+
+/// The item of `list` equal to `value`, which it adds where it has none.
+fn internIn(comptime T: type, list: *std.ArrayList(*const T), gpa: Allocator, value: T) Allocator.Error!*const T {
+    for (list.items) |kept| {
+        if (Style.eqlDeep(kept.*, value)) return kept;
     }
-    try rules.float_shapes.ensureUnusedCapacity(gpa, 1);
-    const made = try gpa.create(style.FloatShape);
-    made.* = shape;
-    rules.float_shapes.appendAssumeCapacity(made);
+    try list.ensureUnusedCapacity(gpa, 1);
+    const made = try gpa.create(T);
+    made.* = value;
+    list.appendAssumeCapacity(made);
     return made;
 }
 

@@ -7079,6 +7079,34 @@ test "an element is moved from the box of its containing block along a ray, a sh
     }
 }
 
+/// Two boxes, one below the other.
+const Pair = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pair, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .classes = &.{.named("mover")} }));
+        ui.close(ui.open(.{ .classes = &.{.named("other")} }));
+    }
+};
+
+test "an element stays on its motion path while a hover gives another element one" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Pair, .{}, .{ .sheet =
+        \\.mover { width: 40px; height: 20px; offset-path: circle(50px at 100px 100px); offset-rotate: 0deg; }
+        \\.other { width: 40px; height: 40px; }
+        \\.other:hover { height: 30px; offset-path: content-box; offset-rotate: 0deg; }
+    });
+    defer window.deinit();
+    for ([_]f32{ 200, 25, 200, 25 }, [_]usize{ 1, 2, 1, 2 }) |y, moved| {
+        try window.dispatch(.{ .pointer_move = .{ .x = 10, .y = y } });
+        try window.frame();
+        const planes = window.core.scene.spatial.items[window.core.views.items(.segment)[0]].planes.items;
+        try testing.expectEqual(moved, planes.len);
+        try expectNear(Mat4.translation(.{ .x = 130, .y = 90, .z = 0 }), planes[0].transform);
+    }
+}
+
 test "a transition of offset-rotate turns the plane through the angles between, reverse moves as auto turned half way round, and a fixed angle and one that follows the path jump (css-motion-1 §offset-rotate)" {
     const path = ".swatch { width: 40px; height: 20px; offset-path: path(\"M 0 100 L 200 0\"); offset-distance: 50%; ";
     var on = false;

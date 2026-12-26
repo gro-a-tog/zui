@@ -3051,13 +3051,11 @@ noinline fn containedSize(s: *const Style) style.IntrinsicSize {
     return .{ .w = table.contain_intrinsic_width, .h = table.contain_intrinsic_height };
 }
 
-/// The motion path that the longhands of `transforms` give, kept in
-/// `arena`, or null for none.
-fn offsetOf(arena: Allocator, transforms: *const Transforms) Allocator.Error!?*const style.Offset {
+/// The motion path that the longhands of `transforms` give, kept by `rules`,
+/// or null for none.
+fn offsetOf(gpa: Allocator, rules: *Rules, transforms: *const Transforms) Allocator.Error!?*const style.Offset {
     const path = transforms.offset_path orelse return null;
-    const offset = try arena.create(style.Offset);
-    offset.* = .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position };
-    return offset;
+    return try rules.internOffset(gpa, .{ .path = path.*, .rotate = transforms.offset_rotate, .anchor = transforms.offset_anchor, .position = transforms.offset_position });
 }
 
 /// The records an element of this style keeps, over `declared_records`, what
@@ -3195,7 +3193,7 @@ pub fn nextRecords(
             .scale = transforms.scale,
             .box = transforms.transform_box,
             .will_change = transforms.will_change,
-            .offset = try offsetOf(arena, transforms),
+            .offset = try offsetOf(gpa, rules, transforms),
             .distance = transforms.offset_distance,
         },
     };
