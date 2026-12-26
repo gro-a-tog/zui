@@ -191,10 +191,15 @@ test "the end of a column cuts off the margin of a block among the runs of a par
             .pieces = &.{ .{ .text = "aa" }, block(20, .{ .margin = .{ .bottom = .{ .fixed = 20 } } }), .close, block(20, .{ .margin = .{ .top = .{ .fixed = 10 } } }), .close, .{ .text = "cc" } },
             .parts = &.{ &.{at(0, 0, 16, 16)}, &.{at(0, 16, 40, 20)}, &.{ at(0, 56, 40, 8), at(40, 0, 40, 12) }, &.{at(40, 12, 16, 16)} },
         },
-        // The margin of the last block of a paragraph is at the end of it.
+        // The margin of the last block of a paragraph is at the end of it, or
+        // inside one that no margin leaves.
         .{
             .pieces = &.{ .{ .open_paragraph = .{ .display = .block } }, .{ .text = "aa" }, block(40, .{ .margin = .{ .bottom = .{ .fixed = 20 } } }), .close, .close, .{ .text = "cc" } },
-            .parts = &.{ null, null, &.{at(0, 0, 16, 16)}, &.{at(0, 16, 40, 40)}, &.{at(40, 0, 16, 16)} },
+            .parts = &.{ &.{at(0, 0, 40, 56)}, null, &.{at(0, 0, 16, 16)}, &.{at(0, 16, 40, 40)}, &.{at(40, 0, 16, 16)} },
+        },
+        .{
+            .pieces = &.{ .{ .open_paragraph = .{ .display = .flow_root } }, .{ .text = "aa" }, block(40, .{ .margin = .{ .bottom = .{ .fixed = 20 } } }), .close, .close, .{ .text = "cc" } },
+            .parts = &.{ &.{at(0, 0, 40, 64)}, null, &.{at(0, 0, 16, 16)}, &.{at(0, 16, 40, 40)}, &.{at(40, 0, 16, 16)} },
         },
     });
 }
@@ -314,7 +319,11 @@ test "a block in an inline box counts as a line of its paragraph for the orphans
             .pieces = &.{ span, .{ .text = "aa" }, block(16, .{}), .close, block(32, .{}), .close, .{ .text = "bb" }, .close },
             .parts = &.{ null, null, &.{at(0, 16, 40, 16)}, &.{at(0, 32, 40, 32)}, &.{at(40, 0, 16, 16)} },
         },
-        // So does one with no height, which leaves the last line one widow.
+        // So does one with no height.
+        .{
+            .pieces = &.{ block(36, .{}), .close, span, block(20, .{ .margin = .{ .bottom = .{ .fixed = 10 } } }), .close, block(0, .{}), .close, .close },
+            .parts = &.{ &.{at(0, 0, 40, 36)}, null, &.{at(0, 36, 40, 20)}, &.{at(40, 0, 40, 0)} },
+        },
         .{
             .least = 2,
             .pieces = &.{ block(30, .{}), .close, span, .{ .text = "aaaaa bbbbb" }, block(0, .{ .margin = .{ .top = .{ .fixed = 10 } } }), .close, .close },
