@@ -310,10 +310,15 @@ pub const Builder = struct {
         const owner = b.current() orelse return;
         const last: Index = @intCast(b.nodes.len - 1);
         if (last != owner and b.nodes.items(.kind)[last] == .text and b.nodes.items(.parent)[last] == owner) {
-            // The bytes of the text before are the last bytes written.
             const span = &b.nodes.items(.span)[last];
-            assert(span.start + span.len == b.bytes.items.len);
-            try b.bytes.appendSlice(b.gpa, bytes);
+            try b.bytes.ensureUnusedCapacity(b.gpa, span.len + bytes.len);
+            // The attributes of a later tag may stand after the text before.
+            if (span.start + span.len != b.bytes.items.len) {
+                const start: u32 = @intCast(b.bytes.items.len);
+                b.bytes.appendSliceAssumeCapacity(b.bytes.items[span.start..][0..span.len]);
+                span.start = start;
+            }
+            b.bytes.appendSliceAssumeCapacity(bytes);
             span.len += @intCast(bytes.len);
             return;
         }

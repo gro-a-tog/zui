@@ -1008,13 +1008,13 @@ test "the root keeps the attributes of its tag, and a page with no content has a
 
 test "a later tag of the root or the body adds the attributes that it lacks" {
     try expectTree(
-        \\<link rel=match><html lang=en id=a><html lang=de class=b><body id=c><body id=d class=e>x
+        \\<link rel=match><html lang=en id=a><html lang=de class=b><body id=c>x<body id=d class=e>y
     ,
         \\<html lang="en" id="a" class="b">
         \\  <head>
         \\    <link rel="match">
         \\  <body id="c" class="e">
-        \\    "x"
+        \\    "xy"
         \\
     );
 }

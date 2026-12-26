@@ -362,8 +362,11 @@ pub fn Renderer(comptime Backend: type) type {
             defer shown.deinit();
             const window = &shown.window;
             var is_redrawn = shown.is_redrawn;
-            if (try canvasOf(shown.arena.allocator(), &shown.plan, &window.core)) |canvas| {
+            if (try canvasOf(shown.arena.allocator(), &shown.plan, &window.core)) |ground| {
+                const canvas = zui.color.over(ground.color, window.core.scene.background);
                 if (!std.meta.eql(canvas, window.core.scene.background)) {
+                    // The canvas shows it once.
+                    if (ground.color.a != 255) shown.plan.boxes[ground.from] = shown.plan.boxes[ground.from].with(.{ .background = .transparent });
                     // A resize to the same size makes the next frame draw
                     // every pixel, where it would draw only what changed.
                     window.core.scene.background = canvas;
@@ -415,14 +418,14 @@ pub fn Renderer(comptime Backend: type) type {
 /// the canvas too, which then shows no more than the box of the root. Images
 /// and gradients do not reach the canvas, which the report lists among the
 /// departures.
-fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.geometry.Color {
+fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?Ground {
     const document = &plan.page.document;
     const root_node = plan.tape_nodes[0];
     if (root_node == declare.Plan.no_node) return null;
     const root = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = root_node });
     if (root.display == .none) return null;
     if (root.layers) |layers| if (layers.clip_path != null) return null;
-    if (root.background.a != 0) return root.background;
+    if (root.background.a != 0) return .{ .color = faded(root.background, root.opacity), .from = 0 };
     if (isContained(core, root_node)) return null;
     if (!document.is_xml or document.namespace(0) == .html) {
         var children = document.children(0);
@@ -432,11 +435,21 @@ fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.ge
             if (body_node == declare.Plan.no_node) return null;
             const body = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = body_node });
             if (body.display == .none or body.display == .contents) return null;
-            if (body.background.a != 0 and !isContained(core, body_node)) return body.background;
+            if (body.background.a != 0 and !isContained(core, body_node)) return .{ .color = faded(body.background, root.opacity), .from = child };
             return null;
         }
     }
     return null;
+}
+
+/// The color that an element gives the canvas.
+const Ground = struct {
+    color: zui.geometry.Color,
+    from: Document.Index,
+};
+
+fn faded(color: zui.geometry.Color, opacity: f32) zui.geometry.Color {
+    return zui.color.withAlpha(color, @as(f32, @floatFromInt(color.a)) / 255 * opacity);
 }
 
 /// Whether the element at `node` of the root's tape has containment, which
