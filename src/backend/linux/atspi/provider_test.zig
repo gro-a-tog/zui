@@ -72,7 +72,7 @@ fn hasRequest(provider: *atspi.Provider) bool {
 /// Waits for the next method call, past the signals the bus sends.
 fn receiveCall(connection: *Connection) !Message {
     while (true) {
-        const message = try connection.receive();
+        const message = try atspi.testing.receive(connection);
         if (message.kind == .method_call) return message;
     }
 }
@@ -80,7 +80,7 @@ fn receiveCall(connection: *Connection) !Message {
 /// Waits for the signal `member` of `interface`, past every other message.
 fn receiveSignal(connection: *Connection, interface: []const u8, member: []const u8) !Message {
     while (true) {
-        const message = try connection.receive();
+        const message = try atspi.testing.receive(connection);
         if (message.isSignal(interface, member)) return message;
     }
 }
@@ -88,7 +88,7 @@ fn receiveSignal(connection: *Connection, interface: []const u8, member: []const
 /// Calls a method and returns its reply, which must not be an error.
 fn call(connection: *Connection, serial: u32) !Message {
     try connection.send();
-    const reply = try connection.waitReply(serial, Connection.Refuse{});
+    const reply = try atspi.testing.receiveReply(connection, serial);
     if (reply.kind != .method_return) {
         std.debug.print("error reply {s}\n", .{reply.error_name.?});
         return error.ErrorReply;

@@ -10,6 +10,7 @@ pub const constants = @import("constants.zig");
 pub const Context = @import("Context.zig");
 pub const events = @import("events.zig");
 pub const Provider = @import("Provider.zig");
+pub const testing = @import("testing.zig");
 
 test {
     std.testing.refAllDecls(@This());
