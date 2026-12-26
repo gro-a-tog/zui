@@ -415,6 +415,8 @@ fn pump(connection: *Connection, deadline: ?Io.Clock.Timestamp) WaitError!Round 
         // Events that the dispatch above queued go out now, and this round
         // only collects what else is ready.
         if (connection.events.len != 0) break :sleep .{ .sec = 0, .nsec = 0 };
+        // So does a change of the displays, which queues no event.
+        if (connection.outputs.generation != connection.told_generation) break :sleep .{ .sec = 0, .nsec = 0 };
         var left: ?i96 = if (deadline) |until| until.durationFromNow(io).raw.nanoseconds else null;
         // A held key repeats on time even when the caller would sleep on.
         if (connection.seat.nextRepeat()) |next| {
@@ -619,6 +621,8 @@ pub const Input = struct {
     offset: zui.geometry.Point,
 };
 
+const display_test = @import("test.zig");
+
 test offers {
     const seat: Global = .{ .name = 7, .interface = "wl_seat", .version = 9 };
     try std.testing.expect(offers(seat, wl.Seat));
@@ -643,7 +647,6 @@ test offers {
 }
 
 test "a display that goes away leaves the windows that were on it" {
-    const display_test = @import("test.zig");
     var platform = try display_test.connect();
     defer platform.deinit();
     const window = try platform.openWindow(.{ .title = "display gone" });
@@ -662,4 +665,25 @@ test "a display that goes away leaves the windows that were on it" {
     const after = platform.displays();
     try std.testing.expect(after.generation != before.generation);
     try std.testing.expectEqual(before.list.len - 1, after.list.len);
+}
+
+test "a change of the displays that a renderer read from the socket ends the wait" {
+    const io = std.testing.io;
+    var session: display_test.Session = undefined;
+    try session.start(.{ .changes_display = true });
+    defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
+    const platform = &session.platform;
+    const before = platform.displays().generation;
+    // A renderer reads the socket for a queue of its own, and what comes for
+    // the platform stays in the platform's.
+    const queue = try platform.connection.display.createQueue();
+    defer queue.destroy();
+    try std.testing.expectEqual(.SUCCESS, platform.connection.display.roundtripQueue(queue));
+
+    const timeout: Io.Duration = .fromSeconds(5);
+    const start = Io.Clock.awake.now(io);
+    var out: [4]input.Envelope = undefined;
+    try std.testing.expectEqual(0, try platform.wait(.{ .duration = .{ .raw = timeout, .clock = .awake } }, &out));
+    try std.testing.expect(platform.displays().generation != before);
+    try std.testing.expect(start.durationTo(Io.Clock.awake.now(io)).nanoseconds < timeout.nanoseconds);
 }
