@@ -2468,8 +2468,11 @@ pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.
     if (records.handed.direction.unwrap()) |direction| result.text_direction = direction;
     const inline_bidi: ?text.bidi.UnicodeBidi = if (records.inline_align) |found| found.unicode_bidi else null;
     if (records.paragraph_bidi orelse inline_bidi) |unicode_bidi| result.unicode_bidi = unicode_bidi;
-    if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
-    if (records.handed.pointer_events.unwrap()) |pointer_events| try result.set(arena, .pointer_events, .{ .pointer_events = pointer_events });
+    // One test for the two, as few elements have either.
+    if (records.handed.visibility != .none or records.handed.pointer_events != .none) {
+        if (records.handed.visibility.unwrap()) |visibility| try result.set(arena, .visibility, .{ .visibility = visibility });
+        if (records.handed.pointer_events.unwrap()) |pointer_events| try result.set(arena, .pointer_events, .{ .pointer_events = pointer_events });
+    }
 }
 
 /// The `vertical-align` that puts an element on its line where a cell's
@@ -3094,27 +3097,10 @@ fn gridLonghands(s: *const Style) classes.Longhands {
 }
 
 /// What the rare layout record of an element of this style holds past its
-/// fields, with the insets of `placement`, written into `arena`, or null for
-/// none. A shape of a float is that of `declared_lengths`, what the body
-/// declared, where it is the same, and else one that `rules` keep. Out of
-/// line, so that an element with neither keeps no room for it.
-noinline fn recordLengths(s: *const Style, gpa: Allocator, arena: Allocator, rules: *Rules, placement: *const Placement, declared_lengths: ?*const style.Lengths) Allocator.Error!?*const style.Lengths {
-    const result = try s.placedLengths(arena, placement) orelse return null;
-    const group = (s.table orelse return result).float_shape orelse return result;
-    const shape = group.declared(s, rules) orelse return result;
-    const own = if (declared_lengths) |found| found.float_shape else null;
-    result.float_shape = if (own != null and eqlDeep(own.?.*, shape))
-        own
-    else if (rules.features.contains(.float_shape_motions))
-        try rules.float_shapes.internCopy(gpa, shape)
-    else
-        try rules.float_shapes.intern(gpa, shape);
-    return result;
-}
-
-/// The lengths of `recordLengths` without the shape of a float, which an
-/// element out of flow has none of.
-pub fn placedLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*style.Lengths {
+/// fields but the shape of a float, with the insets of `placement`, written
+/// into `arena`, or null for none. Out of line, so that an element with
+/// neither keeps no room for it.
+pub noinline fn recordLengths(s: *const Style, arena: Allocator, placement: *const Placement) Allocator.Error!?*style.Lengths {
     const inset = placement.offsets();
     if (s.lengths == null and std.meta.eql(inset, geometry.Edges{}) and (s.table == null or (std.meta.eql(s.containedSize(), style.IntrinsicSize{}) and !s.hasFallbacks()))) return null;
     const result = try arena.create(style.Lengths);
@@ -3126,6 +3112,17 @@ pub fn placedLengths(s: *const Style, arena: Allocator, placement: *const Placem
         if (table.columns) |columns| result.columns = columns.declared(s.column_gap, s.row_gap);
     }
     return result;
+}
+
+/// The shape that an element of this style gives the lines beside it: that of
+/// `declared_lengths`, what the body declared, where it is the same, and else
+/// one that `rules` keep, or null for none. Out of line, as few elements have
+/// one.
+noinline fn recordShape(s: *const Style, gpa: Allocator, rules: *Rules, declared_lengths: ?*const style.Lengths) Allocator.Error!?*const style.FloatShape {
+    const shape = s.rare(.float_shape).declared(s, rules) orelse return null;
+    if (declared_lengths) |found| if (found.float_shape) |own| if (eqlDeep(own.*, shape)) return own;
+    if (rules.features.contains(.float_shape_motions)) return try rules.float_shapes.internCopy(gpa, shape);
+    return try rules.float_shapes.intern(gpa, shape);
 }
 
 /// Whether the element tries more than one position, for which layout writes the
@@ -3150,6 +3147,56 @@ noinline fn offsetOf(gpa: Allocator, rules: *Rules, transforms: *const Transform
     return rules.offsets.intern(gpa, offset);
 }
 
+/// The 3D record of an element of this style, written into `arena`, over
+/// `declared_transform`, what its body declared, and `current`, what the tape
+/// holds, or null for none. `is_flat` is whether another property flattens what is
+/// inside it. Out of line, as few elements have one.
+noinline fn nextTransform(
+    s: *const Style,
+    gpa: Allocator,
+    arena: Allocator,
+    rules: *Rules,
+    node: u32,
+    declared_transform: ?*const Tape.Transform,
+    current: ?*const Tape.Transform,
+    is_flat: bool,
+) Allocator.Error!?*const Tape.Transform {
+    const transforms = s.rare(.transforms);
+    var transform: Tape.Transform = .{
+        .node = node,
+        .matrix = transforms.transform,
+        .sized = transforms.sized_transform,
+        .origin = transforms.transform_origin,
+        .style = if (is_flat) .flat else transforms.transform_style,
+        .perspective = transforms.perspective,
+        .perspective_origin = transforms.perspective_origin,
+        .backface = transforms.backface_visibility,
+        .transition = if (declared_transform) |own| own.transition else null,
+        .animation = if (declared_transform) |own| own.animation else null,
+        .individual = .{
+            .translate = transforms.translate,
+            .rotate = transforms.rotate,
+            .scale = transforms.scale,
+            .box = transforms.transform_box,
+            .will_change = transforms.will_change.with(transforms.view_transition_name),
+            .offset = if (transforms.offset_path) |path| try offsetOf(gpa, rules, transforms, path, if (declared_transform) |own| own.individual.offset else null) else null,
+            .distance = transforms.offset_distance,
+        },
+    };
+    if (current) |held| {
+        transform.role = held.role;
+        transform.outer = held.outer;
+        transform.plane = held.plane;
+    }
+    // An origin alone keeps the record too, as `style.Box.hasTransform` keeps
+    // it, so that a transition of `transform` to or from `none` turns about
+    // the origin the sheet gives (css-transforms-1 §transform-origin-property).
+    const is_transformed = transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
+        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.will_change != style.WillChange.none or transforms.view_transition_name != style.WillChange.none or transforms.offset_path != null or
+        !std.meta.eql(transforms.transform_origin, style.Pivot{}) or !std.meta.eql(transforms.perspective_origin, style.Pivot{});
+    return if (declared_transform != null or is_transformed) try Records.copyOne(arena, transform) else null;
+}
+
 /// The records an element of this style keeps, over `declared_records`, what
 /// its body declared, and `current`, what the tape holds now, whose fields
 /// that layout and paint write it keeps. `outer_align` is the parent's
@@ -3169,7 +3216,6 @@ pub fn nextRecords(
     outer_align: inline_layout.TextAlign,
 ) Allocator.Error!Records {
     var result: Records = .{};
-    const transforms = s.rare(.transforms);
     const placement = s.rare(.placement);
     const clamp = s.clampOf();
     var gaps = s.flexGaps();
@@ -3218,13 +3264,14 @@ pub fn nextRecords(
         if (!s.display.isGrid() and Tape.RareLayout.alignsLines(s.align_content, flexbox.display, s.wrap)) flexbox.has_padding_share = true;
         flexbox.display = flexbox.display.aligned(s.align_content);
     }
-    const lengths = if (s.lengths == null and s.table == null and !s.hasRare(.placement)) null else try s.recordLengths(gpa, arena, rules, placement, declared_records.lengths);
+    const lengths = if (s.lengths == null and s.table == null and !s.hasRare(.placement)) null else try s.recordLengths(arena, placement);
     if (declared_records.flexbox != null or lengths != null or s.width.isIntrinsic() or s.height.isIntrinsic() or
         s.align_main.isRare() or s.align_cross.isRare() or !flexbox.isPlain())
     {
         result.flexbox = flexbox;
         if (lengths) |found| {
             result.lengths = found;
+            if (s.hasRare(.float_shape)) found.float_shape = try s.recordShape(gpa, rules, declared_records.lengths);
             // A container of columns starts a formatting context, as `Tape` has it.
             if (flexbox.display == .block and found.columns.isContainer()) result.flexbox.?.display = .flow_root;
             if (found.is_replaced) {
@@ -3267,42 +3314,8 @@ pub fn nextRecords(
     const has_box = s.display != .contents;
     const used = classes.overflowOf(s.overflow_x, s.overflow_y);
     const clips = used.clip or used.scroll != .none or s.display == .none;
-    const groups = clips or s.opacity != 1;
-    var transform: Tape.Transform = .{
-        .node = node,
-        .matrix = transforms.transform,
-        .sized = transforms.sized_transform,
-        .origin = transforms.transform_origin,
-        .style = if (groups) .flat else transforms.transform_style,
-        .perspective = transforms.perspective,
-        .perspective_origin = transforms.perspective_origin,
-        .backface = transforms.backface_visibility,
-        .transition = if (declared_records.transform) |own| own.transition else null,
-        .animation = if (declared_records.transform) |own| own.animation else null,
-        .individual = .{
-            .translate = transforms.translate,
-            .rotate = transforms.rotate,
-            .scale = transforms.scale,
-            .box = transforms.transform_box,
-            .will_change = transforms.will_change.with(transforms.view_transition_name),
-            .offset = if (transforms.offset_path) |path| try offsetOf(gpa, rules, transforms, path, if (declared_records.transform) |own| own.individual.offset else null) else null,
-            .distance = transforms.offset_distance,
-        },
-    };
-    if (current.transform) |held| {
-        transform.role = held.role;
-        transform.outer = held.outer;
-        transform.plane = held.plane;
-    }
-    // An origin alone keeps the record too, as `style.Box.hasTransform` keeps
-    // it, so that a transition of `transform` to or from `none` turns about
-    // the origin the sheet gives (css-transforms-1 §transform-origin-property).
-    // A style that sets no property of the group has zui's defaults, which
-    // transform nothing, so most elements stop at the first test.
-    const is_transformed = s.transforms != null and (transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
-        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.will_change != style.WillChange.none or transforms.view_transition_name != style.WillChange.none or transforms.offset_path != null or
-        !std.meta.eql(transforms.transform_origin, style.Pivot{}) or !std.meta.eql(transforms.perspective_origin, style.Pivot{}));
-    if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
+    // Most elements set no property of the group, which transforms nothing.
+    if (declared_records.transform != null or (s.transforms != null and has_box)) result.transform = try s.nextTransform(gpa, arena, rules, node, declared_records.transform, current.transform, clips or s.opacity != 1);
 
     if (declared_records.clip != null or (clips and has_box)) {
         var clip = nextClip(tape, node, current);
@@ -3320,17 +3333,18 @@ pub fn nextRecords(
         result.clip = try Records.copyOne(arena, clip);
     }
 
-    const placed: Tape.Position = .{
-        .node = node,
-        .position = placement.position,
-        .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
-        .z_index = placement.z_index,
-        .text_align = outer_align,
-    };
     // The insets of a static element do nothing but wait for a child whose
     // own inherit them (CSS 2.2 §6.2.1), which reads them from its record.
     const is_inherited = rules.inherits_inset and placement.hasInset();
-    if (declared_records.position != null or placement.position != .static or placement.z_index != null or is_inherited) result.position = try Records.copyOne(arena, placed);
+    if (declared_records.position != null or placement.position != .static or placement.z_index != null or is_inherited) {
+        result.position = try Records.copyOne(arena, Tape.Position{
+            .node = node,
+            .position = placement.position,
+            .inset = .{ .top = placement.inset_top.length, .right = placement.inset_right.length, .bottom = placement.inset_bottom.length, .left = placement.inset_left.length },
+            .z_index = placement.z_index,
+            .text_align = outer_align,
+        });
+    }
 
     // Only an element that its body opened as a paragraph has lines to put
     // in place, and the body keeps the paragraph's record. Such an element

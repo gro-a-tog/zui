@@ -865,6 +865,28 @@ test "an element whose transition moves pointer-events flips half way when the o
     try testing.expect(!driver.window.hasFrameTimers());
 }
 
+test "a transition of pointer-events flips under an animation of the element that is over and holds its value" {
+    for ([_]struct { held: []const u8, clicked: []const u8 }{
+        .{ .held = "opacity: 0.5", .clicked = "under" },
+        .{ .held = "pointer-events: auto", .clicked = "glass" },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.held});
+        const sheet = try testing.allocator.print("{s} @keyframes hold {{ to {{ {s} }} }} .glass {{ animation: hold 100ms linear forwards; transition: pointer-events 1s linear allow-discrete }} .glass.off {{ pointer-events: none }}", .{ moving_sheet, case.held });
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var log: Log = .{};
+        const driver = try openPage(&harness, &moving_page, &log, sheet);
+        try harness.advance(.fromMilliseconds(200));
+        log.state = off;
+        driver.window.invalidate();
+        try harness.advance(.zero);
+        for (0..3) |_| try harness.advance(.fromMilliseconds(400));
+        try testing.expectEqualStrings(case.clicked, try log.clickOn(driver, id("glass")));
+        try testing.expect(!driver.window.hasFrameTimers());
+    }
+}
+
 test "an element that comes to declare the pointer-events it inherited starts no transition of it" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

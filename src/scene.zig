@@ -2675,7 +2675,7 @@ noinline fn paintSubstituteDecor(
     if (substitute.kind == .background) {
         look.border_widths = substitute.halves;
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 2);
-        drawn = if (hasOwnEffect(bare.effect))
+        drawn = if (hasOwnEffect(&bare.effect))
             try appendEffect(scene, gpa, system, frame, tape, segment, index, n, substitute.rect, look, tape.nodes.items(.layout)[n].padding, &bare, has_look)
         else
             appendDecorated(&segment.records, substitute.rect, look, bare.shadow, bare.gradient, has_look);
@@ -2929,7 +2929,8 @@ fn paintStacked(
     var inner_plane: u32 = Tape.Transform.none;
     // Such a tape opens no group, so that an `own` step only paints.
     const is_bare = !planes and !curves and !broken and tape.decors.items.len == 0;
-    // Without one, `paintOwn` would hand each element on to `paintAnyOwn`.
+    // Without one, `paintUndecorated` would hand each element on to
+    // `paintAnyOwn`.
     const has_plain = tape.declaredParagraphs().len == 0 and substitutesOf(tape) == null;
     var at: usize = 0;
     while (at < steps.len) {
@@ -2962,7 +2963,9 @@ fn paintStacked(
             const around = groups[open_groups - 1].alpha;
             step.alpha = if (around > 0) step.alpha / around else 0;
         }
-        if (step.kind == .own and open_groups < groups.len) if (tape.decorOf(step.index)) |found| if (opensGroup(tape, found)) {
+        // The decor of an element that paints of its own, looked for once.
+        const found = if (step.kind == .own) tape.decorOf(step.index) orelse Tape.Decor.none else Tape.Decor.none;
+        if (found != Tape.Decor.none and open_groups < groups.len and opensGroup(tape, found)) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
             try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
@@ -2971,7 +2974,7 @@ fn paintStacked(
             if (curves and !is_held) groups[open_groups].run = try openFilterRun(scene, gpa, tape, out, out_index, found);
             open_groups += 1;
             step.alpha = 1;
-        };
+        }
         if (curves and isolating.len != 0 and step.kind == .own and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
@@ -2981,7 +2984,7 @@ fn paintStacked(
             open_groups += 1;
         }
         if (is_held) {
-            try paintHeldStep(broken, scene, gpa, system, frame, tape, view, held, spatial, segments, step);
+            try paintHeldStep(broken, scene, gpa, system, frame, tape, view, held, spatial, segments, step, found);
             if (broken) try reserve.readyMore(gpa, view);
             if (step.kind == .plane_close) inner_plane = tape.declaredTransforms()[step.index].outer;
             continue;
@@ -2990,10 +2993,10 @@ fn paintStacked(
             .own => drawn: {
                 const rect = if (broken)
                     try scene_fragments.paintOwn(true, scene, gpa, system, frame, tape, .{ .segment = out }, segments, step.index, step.alpha)
-                else if (has_plain)
-                    try paintOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha)
+                else if (has_plain and found == Tape.Decor.none)
+                    try paintUndecorated(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha)
                 else
-                    try paintAnyOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, step.alpha);
+                    try paintAnyOwn(true, scene, gpa, system, frame, tape, out, segments, step.index, found, step.alpha);
                 // A contoured element, the filter of a group and the cuts of a
                 // broken element took runs that no step opened.
                 if (curves and out.clips.items.len != first_run) {
@@ -3384,23 +3387,23 @@ fn placeProxy(gpa: Allocator, tape: *const Tape, out: *Segment, proxy: position.
     return null;
 }
 
-/// Fades a walk that reached decor `index` of `tape`, whose alpha is `alpha`.
-/// Returns what fades the group that the element opens, inside which `alpha` is
-/// 1, or null where each record fades apart. Out of line, as few elements fade.
+/// Returns what fades the group that the element of decor `index` of `tape`
+/// opens, or null where each record fades apart, by `alpha`, which the walk
+/// that reached it gave it. Inside a group `alpha` is 1. Out of line, as few
+/// elements fade.
 noinline fn fadeDecor(tape: *Tape, index: u32, has_look: bool, alpha: *f32) ?f32 {
     const decor = &tape.decors.items[index];
-    const faded = alpha.* * std.math.clamp(decor.opacity, 0, 1);
-    const is_whole = fade.isWhole(tape, decor);
-    decor.opened = Tape.Decor.apart;
-    alpha.* = if (is_whole) 1 else faded;
-    decor.alpha = alpha.*;
+    if (!fade.isWhole(tape, decor)) return null;
+    const faded = alpha.*;
+    alpha.* = 1;
+    decor.alpha = 1;
     if (has_look) {
         const target = &tape.targets.items[tape.targetOf(decor.node).?];
         // The record that opens a group comes before the element's.
-        target.record += @intFromBool(is_whole);
-        target.alpha = alpha.*;
+        target.record += 1;
+        target.alpha = 1;
     }
-    return if (is_whole) faded else null;
+    return faded;
 }
 
 /// Whether the element of decor `found` of `tape` opens a group for an effect
@@ -3622,7 +3625,8 @@ const held_mark: u32 = 1 << 31;
 /// that holds nothing, which a scroll moves by the run's source as it
 /// moves any other, and `pending` keeps the plane's run, marked by
 /// `held_mark`. Nothing that a view hands, and no top layer, stands inside
-/// a plane.
+/// a plane. `found` is the decor of the element of an `own` step, as
+/// `paintAnyOwn` takes it.
 fn paintHeldStep(
     comptime broken: bool,
     scene: *Scene,
@@ -3635,14 +3639,17 @@ fn paintHeldStep(
     spatial: *Spatial,
     segments: []const u32,
     step: position.Step,
+    found: u32,
 ) @TypeOf(system.*).Error!void {
     const scratch = tape.positionScratch().?;
     switch (step.kind) {
         .own => {
             _ = if (broken)
                 try scene_fragments.paintOwn(false, scene, gpa, system, frame, tape, .{ .segment = held, .view = view, .spatial = spatial }, segments, step.index, step.alpha)
+            else if (found == Tape.Decor.none)
+                try paintUndecorated(false, scene, gpa, system, frame, tape, held, segments, step.index, step.alpha)
             else
-                try paintOwn(false, scene, gpa, system, frame, tape, held, segments, step.index, step.alpha);
+                try paintAnyOwn(false, scene, gpa, system, frame, tape, held, segments, step.index, found, step.alpha);
             if (tape.bullets != null) try paintHeldBullet(scene, gpa, system, tape, held, step.index);
             forgetHeld(tape, step.index);
         },
@@ -3728,8 +3735,7 @@ pub fn reserveAll(gpa: Allocator, tape: *const Tape, segment: *Segment) Allocato
 /// null when it drew nothing. An element with a look always has a record,
 /// and its target learns where. `segment` is one of the scene's, and
 /// `has_runs` says that it holds the element's runs, as the segment of a
-/// plane does not. Each argument that every box passes costs it two
-/// instructions.
+/// plane does not.
 pub fn paintOwn(
     comptime has_runs: bool,
     scene: *Scene,
@@ -3742,10 +3748,28 @@ pub fn paintOwn(
     n: u32,
     alpha: f32,
 ) @TypeOf(system.*).Error!?Rect {
+    if (tape.decorOf(n)) |found| return paintAnyOwn(has_runs, scene, gpa, system, frame, tape, segment, segments, n, found, alpha);
+    return paintUndecorated(has_runs, scene, gpa, system, frame, tape, segment, segments, n, alpha);
+}
+
+/// `paintOwn` for an element with no decor. Each argument that every box
+/// passes costs it two instructions.
+fn paintUndecorated(
+    comptime has_runs: bool,
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    segments: []const u32,
+    n: u32,
+    alpha: f32,
+) @TypeOf(system.*).Error!?Rect {
     // Most elements with a step of their own are boxes with a look alone.
-    const is_plain = tape.nodes.items(.kind)[n] == .box and alpha == 1 and tape.targetOf(n) == null and tape.decorOf(n) == null and
+    const is_plain = tape.nodes.items(.kind)[n] == .box and alpha == 1 and tape.targetOf(n) == null and
         tape.declaredParagraphs().len == 0 and substitutesOf(tape) == null;
-    if (!is_plain) return paintAnyOwn(has_runs, scene, gpa, system, frame, tape, segment, segments, n, alpha);
+    if (!is_plain) return paintAnyOwn(has_runs, scene, gpa, system, frame, tape, segment, segments, n, Tape.Decor.none, alpha);
     const look = &tape.nodes.items(.paint)[n];
     const rect = tape.nodes.items(.rect)[n];
     if (!showsLook(look)) return null;
@@ -3757,9 +3781,9 @@ pub fn paintOwn(
 /// that holds what they drew, inside out for nothing.
 const OwnRun = struct { len: usize, low: @Vector(2, f32), high: @Vector(2, f32) };
 
-/// Paints the `own` steps that `steps` starts with, as `paintOwn` paints each.
-/// Out of line, so that nothing else `paintStacked` holds takes a register in
-/// its loop.
+/// Paints the `own` steps that `steps` starts with, for a tape with no decor,
+/// as `paintOwn` paints each. Out of line, so that nothing else `paintStacked`
+/// holds takes a register in its loop.
 noinline fn paintOwnRun(
     scene: *Scene,
     gpa: Allocator,
@@ -3774,7 +3798,7 @@ noinline fn paintOwnRun(
     var high: @Vector(2, f32) = @splat(-std.math.inf(f32));
     const len = for (steps, 0..) |step, i| {
         if (step.kind != .own) break i;
-        const rect = try @call(.always_inline, paintOwn, .{ true, scene, gpa, system, frame, tape, segment, segments, step.index, step.alpha }) orelse continue;
+        const rect = try @call(.always_inline, paintUndecorated, .{ true, scene, gpa, system, frame, tape, segment, segments, step.index, step.alpha }) orelse continue;
         low = @min(low, @Vector(2, f32){ rect.x, rect.y });
         high = @max(high, @Vector(2, f32){ rect.x + rect.w, rect.y + rect.h });
     } else steps.len;
@@ -3797,8 +3821,9 @@ inline fn lookQuad(look: *const Tape.Paint, rect: Rect) Record {
     });
 }
 
-/// `paintOwn` for an element that may be more than a box with a look. Out of
-/// line, so that `paintOwn` saves no register for it.
+/// `paintOwn` for an element that may be more than a box with a look, whose
+/// decor is `found`, as an index into `decors`, or `Tape.Decor.none`. Out of
+/// line, so that `paintUndecorated` saves no register for it.
 noinline fn paintAnyOwn(
     comptime has_runs: bool,
     scene: *Scene,
@@ -3809,31 +3834,31 @@ noinline fn paintAnyOwn(
     segment: *Segment,
     segments: []const u32,
     n: u32,
+    found: u32,
     alpha: f32,
 ) @TypeOf(system.*).Error!?Rect {
     const nodes = tape.nodes.slice();
     const first = segment.records.items.len;
-    const target: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
-    const has_look = if (target) |found| found.flags.hasAny(.looks) else false;
+    const target: ?*Tape.Target = if (tape.targetOf(n)) |at| &tape.targets.items[at] else null;
+    const has_look = if (target) |pointed| pointed.flags.hasAny(.looks) else false;
     var drawn: ?Rect = null;
     const substitute = if (substitutesOf(tape)) |tables| tables.substituteOf(n) else null;
-    if (substitute != null and (tape.decorOf(n) == null or !tape.decors.items[tape.decorOf(n).?].isGroup())) {
-        if (tape.decorOf(n)) |found| {
+    if (substitute != null and (found == Tape.Decor.none or !tape.decors.items[found].isGroup())) {
+        if (found != Tape.Decor.none) {
             tape.decors.items[found].alpha = alpha;
             drawn = try paintSubstituteDecor(scene, gpa, system, frame, tape, segment, indexOf(scene, segment), n, substitute.?, tape.decors.items[found], has_look, 0);
             try reserveAll(gpa, tape, segment);
         } else if (substitute.?.has_contour) {
             drawn = try paintUnderContours(scene, gpa, tape, segment, indexOf(scene, segment), substitute.?, nodes.items(.paint)[n], has_look, nodes.len + tape.decors.items.len);
         } else drawn = try paintSubstitute(gpa, segment, substitutesOf(tape).?, substitute.?, nodes.items(.paint)[n], has_look, nodes.len + tape.decors.items.len);
-    } else if (tape.decorOf(n)) |found| {
+    } else if (found != Tape.Decor.none) {
         const decor = &tape.decors.items[found];
         if (decor.opacity != 1) decor.alpha = alpha;
         const own: Runs.Run = .{ .kind = .decor, .start = n, .end = n + 1, .decor = found, .has_look = has_look };
         const index = indexOf(scene, segment);
-        const contour_of = Tape.paintedContourOf(nodes.items(.paint), decor);
         drawn = if (inline_fragments.iterate(tape, n, scene.scale)) |pieces|
             try paintPieces(scene, gpa, system, frame, tape, segment, index, has_runs, segments, own, alpha, pieces)
-        else if (contour_of) |declared|
+        else if (Tape.paintedContourOf(nodes.items(.paint), decor)) |declared|
             try paintContoured(scene, gpa, system, frame, tape, segment, index, segments, own, declared, alpha)
         else
             try paintDecorated(scene, gpa, system, frame, tape, segment, index, segments, own, alpha);
@@ -4005,7 +4030,7 @@ fn paintTape(
     // spares most tapes both calls.
     while (if (decorated) runs.next(segment.records.items.len, decorated, hiding) else runs.nextPlain(segment.records.items.len)) |run| {
         const first = segment.records.items.len;
-        switch (run.kind) {
+        paint: switch (run.kind) {
             // Each case is a loop of its own, so that the loop over elements
             // with no look does not ask about one.
             inline .elements, .look => |kind| for (kinds[run.start..run.end], looks[run.start..run.end], rects[run.start..run.end], run.start..) |element, *look, rect, n| {
@@ -4065,8 +4090,11 @@ fn paintTape(
                     high = @max(high, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
                 }
             } else unreachable,
-            .decor, .group => if (decorated) {
-                if (run.kind == .group) if (fadeDecor(tape, run.decor, run.has_look, &runs.alpha)) |faded| try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], faded);
+            .group => if (decorated) {
+                if (fadeDecor(tape, run.decor, run.has_look, &runs.alpha)) |faded| try openGroup(scene, gpa, tape, segment, index, &tape.decors.items[run.decor], faded);
+                continue :paint .decor;
+            } else unreachable,
+            .decor => if (decorated) {
                 const substitute = if (tabled and !tape.decors.items[run.decor].isGroup()) substitutes.find(run.start) else null;
                 const drawn = if (substitute) |found|
                     try paintSubstituteDecor(scene, gpa, system, frame, tape, segment, index, run.start, found, tape.decors.items[run.decor], run.has_look, nodes.len - run.start + tape.decors.items.len)
@@ -4185,7 +4213,7 @@ noinline fn paintDecorated(
     const decor = &tape.decors.items[run.decor];
     const rect = nodes.items(.rect)[n];
     var drawn: ?Rect = undefined;
-    if (hasOwnEffect(decor.effect)) {
+    if (hasOwnEffect(&decor.effect)) {
         drawn = try appendEffect(scene, gpa, system, frame, tape, segment, index, n, rect, nodes.items(.paint)[n], nodes.items(.layout)[n].padding, decor, run.has_look);
         try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + nodes.len - n + tape.decors.items.len);
         if (run.has_look and decor.effect.more_shadows_len != 0) passLaterShadows(tape, n, decor.effect);
@@ -4458,8 +4486,9 @@ noinline fn appendInsetDecorated(out: *std.ArrayList(Record), rect: Rect, look: 
 /// Whether an effect paints records of the element's own, past its shadow
 /// and its quad: a border that is not solid or has a color for each side,
 /// an outline, background layers, or more shadows.
-fn hasOwnEffect(effect: Tape.Effect) bool {
-    return !effect.border_styles.isSolid() or effect.border_colors != null or (effect.outline != null and !effect.outline.?.style.isNone()) or effect.backgrounds.len != 0 or effect.more_shadows_len != 0 or (effect.images != null and effect.images.?.border != null);
+fn hasOwnEffect(effect: *const Tape.Effect) bool {
+    if (effect.outline) |outline| if (!outline.style.isNone()) return true;
+    return !effect.border_styles.isSolid() or effect.border_colors != null or effect.backgrounds.len != 0 or effect.more_shadows_len != 0 or (effect.images != null and effect.images.?.border != null);
 }
 
 /// Appends the records of an element with a decor whose effect paints
@@ -6836,11 +6865,14 @@ const Runs = struct {
                 const is_group = decor.opacity != 1 or decor.isGroup();
                 if (is_group or decor.effect.text_decoration != 0) {
                     decor.parent = runs.group;
-                    decor.alpha = runs.alpha;
                     runs.group = index;
+                    runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
+                    decor.alpha = runs.alpha;
+                    decor.opened = Tape.Decor.apart;
                     if (decor.effect.text_decoration != 0) runs.lines += 1;
                 }
-                run = .{ .kind = if (is_group) .group else .decor, .start = start, .end = start + 1, .decor = index, .has_look = looked != null };
+                // An element that shows nothing needs no picture.
+                run = .{ .kind = if (is_group and (decor.opacity != 0 or decor.isGroup())) .group else .decor, .start = start, .end = start + 1, .decor = index, .has_look = looked != null };
             } else if (looked == null) continue;
             if (looked) |target| {
                 target.record = @intCast(record);
@@ -8236,7 +8268,7 @@ fn paintPlanes(
         const is_held = runs.inner_plane != Tape.Transform.none and run.kind != .open_plane;
         const out = if (is_held or run.kind == .close_plane) held else view;
         const first = out.records.items.len;
-        switch (run.kind) {
+        paint: switch (run.kind) {
             inline .elements, .look => |kind| for (looks[run.start..run.end], rects[run.start..run.end], run.start..) |*look, rect, n| {
                 if (tabled) if (tables.substituteOf(@intCast(n))) |substitute| {
                     if (try paintSubstitute(gpa, out, tables, substitute, look.*, kind == .look, nodes.len - n + tape.decors.items.len)) |drawn| if (!is_held) {
@@ -8269,10 +8301,13 @@ fn paintPlanes(
                 }
                 try paintContent(scene, gpa, system, frame, tape, &nodes, out, segments, n, runs.alpha, is_held, &low, &high);
             },
-            .decor, .group => {
+            .group => {
+                if (fadeDecor(tape, run.decor, run.has_look, &runs.alpha)) |faded| try openGroup(scene, gpa, tape, out, if (is_held) spatial.segment else index, &tape.decors.items[run.decor], faded);
+                continue :paint .decor;
+            },
+            .decor => {
                 const decorated: Runs.Run = .{ .kind = .decor, .start = run.start, .end = run.end, .decor = run.decor, .has_look = run.has_look };
                 const holder = if (is_held) spatial.segment else index;
-                if (run.kind == .group) if (fadeDecor(tape, run.decor, run.has_look, &runs.alpha)) |faded| try openGroup(scene, gpa, tape, out, holder, &tape.decors.items[run.decor], faded);
                 const substitute = if (!tabled or tape.decors.items[run.decor].isGroup()) null else tables.substituteOf(@intCast(run.start));
                 const pieces = if (has_paragraphs and substitute == null) inline_fragments.iterate(tape, @intCast(run.start), scene.scale) else null;
                 const drawn = if (substitute) |found|
@@ -8924,8 +8959,10 @@ const PlaneRuns = struct {
                 const is_group = decor.opacity != 1 or decor.isGroup();
                 if (is_group) {
                     decor.parent = runs.group;
-                    decor.alpha = runs.alpha;
                     runs.group = decor_index;
+                    runs.alpha *= std.math.clamp(decor.opacity, 0, 1);
+                    decor.alpha = runs.alpha;
+                    decor.opened = Tape.Decor.apart;
                 }
                 run = .{ .kind = if (is_group) .group else .decor, .start = start, .end = start + 1, .decor = decor_index, .has_look = looked != null };
             } else if (looked == null) continue;

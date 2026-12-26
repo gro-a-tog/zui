@@ -925,9 +925,10 @@ pub fn movesStepped(motions: *const Motions, rules: *const Rules, entries: []con
     } else false;
 }
 
-/// The transition of each property of `Stepped` that `built` holds.
-pub fn stepTransitionsOf(motions: *const Motions, built: Built) StepTransitions {
-    return if (built.steps == .none) .initFill(null) else motions.step_transitions.items[@backingInt(built.steps)];
+/// The transition of each property of `Stepped` that `built` holds, valid
+/// until the next `resolve`.
+pub fn stepTransitionsOf(motions: *const Motions, built: *const Built) *const StepTransitions {
+    return if (built.steps == .none) comptime &StepTransitions.initFill(null) else &motions.step_transitions.items[@backingInt(built.steps)];
 }
 
 /// The properties whose every part an important declaration of `entries`

@@ -17,7 +17,31 @@ const Rect = geometry.Rect;
 /// over another. An element that shows nothing needs no picture.
 pub noinline fn isWhole(tape: *const Tape, decor: *const Tape.Decor) bool {
     if (decor.effect.isGroup()) return true;
-    return decor.opacity > 0 and decor.opacity < 1 and overlaps(tape, decor.node);
+    return decor.opacity > 0 and decor.opacity < 1 and !hasOnePart(tape, decor) and overlaps(tape, decor.node);
+}
+
+/// Whether an element of `look` that faded apart may have come to draw a part
+/// over another since the frame before, whose first record of it is `drawn`:
+/// a shadow, which moves, or a background or a border that did not show.
+pub fn mayMeet(decor: *const Tape.Decor, look: *const Tape.Paint, drawn: *const scene.Record) bool {
+    if (decor.shadow != null or drawn.kind != .quad or (drawn.color.a == 0 and look.background.a != 0)) return true;
+    if (!scene.hasBorder(look.border_widths)) return false;
+    // Rounder corners bring the border closer to what it holds.
+    const next: scene.Record = .quad(.{ .rect = drawn.rect, .corner_radii = look.radius });
+    return (drawn.border_color.a == 0 and look.border_color.a != 0) or !std.mem.eql(u16, &drawn.a, &next.a);
+}
+
+/// Whether the element of `decor` holds nothing and draws a background alone,
+/// whatever its colors, so that no walk has to say that it fades apart.
+fn hasOnePart(tape: *const Tape, decor: *const Tape.Decor) bool {
+    const nodes = tape.nodes.slice();
+    const n = decor.node;
+    const effect = &decor.effect;
+    return nodes.items(.kind)[n] == .box and nodes.items(.end)[n] == n + 1 and
+        decor.shadow == null and decor.image == null and decor.path == Tape.Decor.none and
+        effect.outline == null and effect.images == null and effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and
+        !scene.hasBorder(nodes.items(.paint)[n].border_widths) and
+        scene.substitutesOf(tape) == null and tape.columnScratch() == null;
 }
 
 /// A rectangle that an element draws.
@@ -94,7 +118,7 @@ const Parts = struct {
 /// draw lies over another, as far as their boxes tell. Where the tape does not
 /// say what one draws, as of a mounted view, or a scroll or a plane moves it,
 /// it does.
-fn overlaps(tape: *const Tape, n: u32) bool {
+noinline fn overlaps(tape: *const Tape, n: u32) bool {
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[n];
     if (movesInside(tape, n, end)) return true;

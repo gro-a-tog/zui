@@ -241,12 +241,6 @@ pub const Shown = struct {
     pub const Class = enum {
         /// Numbers that move: a color, a length, edges, corners.
         number,
-        /// The shadows of a box or of a text: none, one or a list of them.
-        shadow,
-        /// One shadow that is inset, or `none` on its way to or from one.
-        inset_shadow,
-        /// One shadow in the color of each text it falls from.
-        current_shadow,
         /// Numbers that move among themselves and to no `number`: the circle
         /// of a clip path, an angle that follows a path.
         other,
@@ -258,29 +252,46 @@ pub const Shown = struct {
         /// `fixed`, as CSS interpolates a `<length-percentage>`
         /// (css-values-4 §combine-mixed).
         percent,
+        /// A size that does not move, such as `auto`, whose kind and numbers
+        /// the vector holds, and which a transition jumps to or from.
+        discrete,
+        /// The shadows of a box or of a text: none, one or a list of them. The
+        /// first of the classes that `mayHold` names, which end the list.
+        shadow,
+        /// One shadow that is inset, or `none` on its way to or from one.
+        inset_shadow,
+        /// One shadow in the color of each text it falls from.
+        current_shadow,
         /// A clip path that `clip` alone holds, and which moves to one of its
         /// kind and to no other.
         shape,
         /// A border shape, which moves so too.
         border,
-        /// A size that does not move, such as `auto`, whose kind and numbers
-        /// the vector holds, and which a transition jumps to or from.
-        discrete,
     };
 
     pub fn eql(a: Shown, b: Shown) bool {
+        if (a.class != b.class or a.filters != b.filters or a.mayHold()) return a.eqlHeld(b);
+        return a.eqlNumbers(b);
+    }
+
+    fn eqlNumbers(a: Shown, b: Shown) bool {
+        return a.is_none == b.is_none and a.autos == b.autos and a.is_calc_size == b.is_calc_size and css.eql(a.vector, b.vector) and
+            (a.calculations[0] == null or (eqlCalculations(a.calculations[0], b.calculations[0]) and eqlCalculations(a.calculations[1], b.calculations[1])));
+    }
+
+    /// `eql` for two of different classes or lists of filters, and for shapes and
+    /// shadows. Out of line, as most values are numbers of one class.
+    noinline fn eqlHeld(a: Shown, b: Shown) bool {
         if (a.isShadow() and b.isShadow()) return shadows.eql(a.items().slice(), b.items().slice());
         if (a.filters != b.filters) {
             const pair = pairFilters(a, b) orelse return false;
             return css.eql(pair[0].vector, pair[1].vector);
         }
-        return a.class == b.class and a.is_none == b.is_none and a.autos == b.autos and a.is_calc_size == b.is_calc_size and css.eql(a.vector, b.vector) and
-            (a.calculations[0] == null or (eqlCalculations(a.calculations[0], b.calculations[0]) and eqlCalculations(a.calculations[1], b.calculations[1]))) and
-            switch (a.class) {
-                .shape => a.held.clip.?.eql(b.held.clip.?),
-                .border => a.held.border.eql(b.held.border),
-                else => true,
-            };
+        return a.class == b.class and a.eqlNumbers(b) and switch (a.class) {
+            .shape => a.held.clip.?.eql(b.held.clip.?),
+            .border => a.held.border.eql(b.held.border),
+            else => true,
+        };
     }
 
     /// `isInterpolable` for two values of which one is a shape or a shadow. Out
@@ -293,10 +304,7 @@ pub const Shown = struct {
 
     /// Whether it is of a class whose values `held` holds, or some of them.
     fn mayHold(shown: Shown) bool {
-        return switch (shown.class) {
-            .shape, .border, .shadow, .inset_shadow, .current_shadow => true,
-            else => false,
-        };
+        return @backingInt(shown.class) >= @backingInt(Class.shadow);
     }
 
     /// Whether `held` holds the value, which no numbers do.
@@ -404,13 +412,16 @@ pub const Moving = struct {
 
     /// The value at `now`.
     pub fn at(moving: *const Moving, now: Io.Timestamp) Shown {
+        const running = if (moving.running) |*running| running else return moving.target;
+        return if (running.isDone(now)) moving.target else moving.during(running, now);
+    }
+
+    /// The value at `now`, before the end of `running`, its transition. In line,
+    /// as each frame asks it of each transition under way.
+    inline fn during(moving: *const Moving, running: *const css.Transition, now: Io.Timestamp) Shown {
         if (moving.measures) return moving.target;
-        const running = moving.running orelse return moving.target;
-        if (running.isDone(now)) return moving.target;
-        const shown = running.at(now);
-        if (moving.flips) |from| return if (shown[0] < 0.5) from else moving.target;
-        if (moving.stored) |stored| return stored.between(moving.target.class == .border, stored.ends[0], stored.ends[1], shown[0]);
-        if (moving.lists) |lists| return shadowsShown(lists.at(shown[0]));
+        const shown = css.lerp(running.from, running.to, running.run.output(now));
+        if (moving.flips != null or moving.stored != null or moving.lists != null) return moving.duringHeld(shown[0]);
         const class: Shown.Class = switch (moving.target.class) {
             // A size on its way to or from a keyword moves as a length.
             .discrete => .fixed,
@@ -421,6 +432,13 @@ pub const Moving = struct {
             else => |class| class,
         };
         return .{ .vector = shown, .class = class, .autos = moving.target.autos, .filters = moving.target.filters, .calculations = moving.calculations };
+    }
+
+    /// `during` for a value that no numbers hold, `fraction` of its way.
+    noinline fn duringHeld(moving: *const Moving, fraction: f32) Shown {
+        if (moving.flips) |from| return if (fraction < 0.5) from else moving.target;
+        if (moving.stored) |stored| return stored.between(moving.target.class == .border, stored.ends[0], stored.ends[1], fraction);
+        return shadowsShown(moving.lists.?.at(fraction));
     }
 
     /// Comes to rest at `after`.
@@ -474,6 +492,8 @@ pub const Keyframed = struct {
     /// sheet's keyframes live as long as the sheet, and the take-in after a
     /// new sheet finds them again.
     keyframes: *const style.Keyframes,
+    /// The properties that `keyframes` sets, as `runThrough` found them.
+    sets: Property.Set = .empty,
     /// A hash of the keyframes' name, which tells another animation from
     /// this one across a new sheet.
     name: u64,
@@ -505,6 +525,12 @@ pub const Keyframed = struct {
     /// the element to what else moves it.
     is_held: bool = false,
 
+    /// Takes `keyframes` as those it runs through.
+    pub fn runThrough(keyframed: *Keyframed, keyframes: *const style.Keyframes) void {
+        keyframed.keyframes = keyframes;
+        keyframed.sets = keyframes.properties();
+    }
+
     /// How far it has run at `now`, its pauses left out.
     pub fn elapsed(keyframed: *const Keyframed, now: Io.Timestamp) Io.Duration {
         return keyframed.paused orelse keyframed.start.durationTo(now);
@@ -519,9 +545,9 @@ pub const Keyframed = struct {
 };
 
 /// An element that the step under way moved, and what moving it asks for.
-const Moved = struct {
-    view: u32,
-    node: u32,
+const Moved = bitpack struct(u128) {
+    view: u32 = 0,
+    node: u32 = 0,
     /// A property that layout reads moved.
     layout: bool = false,
     /// A property that the element's own records show moved.
@@ -538,6 +564,29 @@ const Moved = struct {
     /// A property that moves its plane moved, an individual transform or
     /// the transform of an animation.
     plane: bool = false,
+    _: u57 = 0,
+
+    /// What a move of each property asks for, by property, of no element.
+    const asked: [property_count]Moved = table: {
+        var table: [property_count]Moved = undefined;
+        for (std.enums.values(Property)) |property| {
+            const is_own = !property.isLayout() and property != .color and property != .visibility and property != .pointer_events and !property.isPlane();
+            table[@backingInt(property)] = .{
+                .layout = property.isLayout(),
+                .own = is_own,
+                .opacity = property == .opacity,
+                .look = is_own and property != .opacity,
+                .recolor = property == .color,
+                .plane = property.isPlane(),
+            };
+        }
+        break :table table;
+    };
+
+    /// Adds what a move of `property` asks for.
+    fn ask(moved: *Moved, property: Property) void {
+        moved.* = @bitCast(@as(u128, @bitCast(moved.*)) | @as(u128, @bitCast(asked[@backingInt(property)])));
+    }
 };
 
 /// How many entries the elements of one view have.
@@ -725,7 +774,7 @@ pub const Table = struct {
                 nameCorners(rules, moving.target);
                 if (moving.flips) |from| nameCorners(rules, from);
             },
-            .keyframes => |*keyframed| if (keyframed.keyframes.properties().contains(.radius)) {
+            .keyframes => |*keyframed| if (keyframed.sets.contains(.radius)) {
                 nameCorners(rules, keyframed.base[@backingInt(Property.radius)]);
             },
         };
@@ -1324,6 +1373,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     var item_at = animated;
     while (item_at) |item| : (item_at = item.next) {
         const sets = item.keyframes.properties();
+        wanted.setUnion(sets);
         if (sets.intersectWith(comptime outline_properties.unionWith(.initMany(&.{ .shadow, .opacity }))).count() != 0) needs_decor = true;
         needs_line = needs_line or sets.contains(.text_decoration_color);
         stores.setUnion(sets.intersectWith(.initMany(&.{ .filter, .backdrop_filter, .clip_path, .border_shape, .offset_rotate })));
@@ -1335,8 +1385,6 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     }
     if (needs_decor) try ensureDecor(tape, gpa, node);
     if (needs_line) try ownLine(tape, gpa, node);
-    item_at = animated;
-    while (item_at) |item| : (item_at = item.next) wanted.setUnion(item.keyframes.properties());
     wanted.remove(.transform);
     if (wanted.intersectWith(mixed_properties).count() != 0) {
         try ensureOffsets(tape, gpa, node);
@@ -1540,7 +1588,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         keyframed.view = row;
         keyframed.node = node;
         keyframed.renders = renders;
-        keyframed.keyframes = item.keyframes;
+        keyframed.runThrough(item.keyframes);
         keyframed.easing = item.easing;
         keyframed.base = fresh;
         keyframed.composition = item.composition;
@@ -2352,7 +2400,7 @@ pub fn measure(core: *Core) Allocator.Error!bool {
 fn showPlaced(core: *Core, key: Tape.Key, keyframed: *Keyframed) Allocator.Error!bool {
     const table = &core.scene.animations;
     _ = applyKeyframes(table, &core.views.items(.tape)[keyframed.view], key, keyframed, table.now);
-    var properties = keyframed.keyframes.properties().iterator();
+    var properties = keyframed.sets.iterator();
     while (properties.next()) |property| {
         if (!property.isLayout()) continue;
         relayout(core, keyframed.view);
@@ -2567,7 +2615,7 @@ fn applyKeyframes(table: *const Table, tape: *Tape, key: Tape.Key, keyframed: *K
     if (!applies and !keyframed.applied) return false;
     keyframed.applied = applies;
     var reshaped = false;
-    var properties = keyframed.keyframes.properties().iterator();
+    var properties = keyframed.sets.iterator();
     while (properties.next()) |property| {
         if (property != .transform and write(table, tape, keyframed.node, property, stacked(table, tape, key, property, keyframed.base[@backingInt(property)], now))) reshaped = true;
     }
@@ -2584,7 +2632,7 @@ fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Prop
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) break;
         const keyframed = &entry.value.keyframes;
-        if (!keyframed.keyframes.sets(property)) continue;
+        if (!keyframed.sets.contains(property)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(now)) orelse continue;
         under = keyframeValue(keyframed, stored, tape, property, at, under);
     }
@@ -2661,8 +2709,9 @@ fn shadowBetween(from: Shown, to: Shown) Shown.Class {
 
 /// The value of `property` that `frame` of `keyframed` gives over `base`, or
 /// `base` where `frame` is null.
-fn frameValue(keyframed: *const Keyframed, tape: *const Tape, property: Property, frame: ?*const style.Keyframe, base: Shown) Shown {
-    return compose(property, base, encodeKeyframe(frame orelse return base, property, tape, keyframed.node), keyframed.composition);
+inline fn frameValue(keyframed: *const Keyframed, tape: *const Tape, property: Property, frame: ?*const style.Keyframe, base: Shown) Shown {
+    const value = encodeKeyframe(frame orelse return base, property, tape, keyframed.node);
+    return if (keyframed.composition == .replace) value else compose(property, base, value, keyframed.composition);
 }
 
 /// `frameValue` for a list of shadows, which `out` keeps unless it is
@@ -3203,7 +3252,7 @@ fn count(table: *Table) void {
 fn recount(core: *Core) void {
     const table = &core.scene.animations;
     const values = table.entries.values();
-    for (table.active.items) |at| switch (values[at].value) {
+    if (table.keyframed != 0) for (table.active.items) |at| switch (values[at].value) {
         .keyframes => |*keyframed| if (keyframed.timeline != null) timelines.sample(core, keyframed) else {
             keyframed.hidden = std.math.isInf(keyframed.timing.count) and !isShown(core, values[at].segment, keyframed.view, keyframed.node);
         },
@@ -3257,6 +3306,7 @@ pub fn step(core: *Core) Allocator.Error!void {
     const none = std.math.maxInt(u32);
     var moved: u32 = none;
     table.moved.clearRetainingCapacity();
+    try table.moved.ensureTotalCapacity(core.gpa, table.active.items.len);
     const keys = table.entries.keys();
     const values = table.entries.values();
     // One that comes to rest leaves its place to the last, which this walk
@@ -3277,7 +3327,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                     table.settle(at);
                 }
                 if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element)) |keyframed| {
-                    (try noteMoved(core, keyframed.view, keyframed.node)).plane = true;
+                    noteMoved(table, keyframed.view, keyframed.node).plane = true;
                     continue;
                 };
                 // A paint that failed may have left the plane out, and the next
@@ -3289,25 +3339,27 @@ pub fn step(core: *Core) Allocator.Error!void {
                 }
             },
             .property => |*moving| {
-                const running = moving.running orelse continue;
+                const running = if (moving.running) |*running| running else continue;
                 const property = keys[at].property;
-                const is_handed = handed_down.contains(property);
-                if (running.isDone(now) and !(is_handed and isInsideMoving(core, moving.view, moving.node, property))) moving.running = null;
+                const is_done = running.isDone(now);
+                const shown = if (is_done) moving.target else moving.during(running, now);
+                const rests = is_done and !(handed_down.contains(property) and isInsideMoving(core, moving.view, moving.node, property));
+                if (rests) moving.running = null;
                 entry.is_restored = false;
-                try move(core, moving.view, moving.node, property, moving.at(now));
-                if (is_handed and moving.running == null) {
+                try move(core, moving.view, moving.node, property, shown);
+                if (rests and handed_down.contains(property)) {
                     unmove(&core.views.items(.tape)[moving.view], moving.node, property);
                     if (property == .text_shadow) try handShadows(core, moving.view, moving.node);
                 }
-                if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element) != null) try holdOver(core);
-                if (moving.running == null) table.follow(at);
+                if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element) != null) try holdOver(core, moving.view, moving.node);
+                if (rests) table.follow(at);
             },
             .keyframes => {},
         }
     }
     // An animation's value wins over a transition's, and one that holds its
     // value wrote it above over what a transition moved.
-    i = table.active.items.len;
+    i = if (table.keyframed != 0) table.active.items.len else 0;
     while (i != 0) {
         i -= 1;
         const at = table.active.items[i];
@@ -3322,12 +3374,12 @@ pub fn step(core: *Core) Allocator.Error!void {
                 } else if (keyframed.paused != null or (keyframed.is_held and !values[at].is_restored)) continue;
                 table.stats.animated += 1;
                 values[at].is_restored = false;
-                var properties = keyframed.keyframes.properties().iterator();
+                var properties = keyframed.sets.iterator();
                 while (properties.next()) |property| {
                     // `shownOf` samples the transform at the same clock, and the
                     // plane takes it with the individual transforms below.
                     if (property == .transform) {
-                        (try noteMoved(core, keyframed.view, keyframed.node)).plane = true;
+                        noteMoved(table, keyframed.view, keyframed.node).plane = true;
                         continue;
                     }
                     const tape = &core.views.items(.tape)[keyframed.view];
@@ -3336,7 +3388,7 @@ pub fn step(core: *Core) Allocator.Error!void {
                 const phase = keyframed.timing.phaseOf(keyframed.elapsed(now));
                 keyframed.applied = keyframed.timing.applies(phase);
                 keyframed.is_held = keyframed.timeline == null and phase == .after;
-                const handed = keyframed.keyframes.properties().intersectWith(handed_down);
+                const handed = keyframed.sets.intersectWith(handed_down);
                 // One that applies a value stays active.
                 if (!keyframed.applied) {
                     table.follow(at);
@@ -3391,23 +3443,21 @@ fn animationOf(table: *const Table, key: Tape.Key) ?*Keyframed {
     return &entry.value.keyframes;
 }
 
-/// Writes what the animations of the element noted last show over what a
-/// transition moved of it.
-noinline fn holdOver(core: *Core) Allocator.Error!void {
+/// Writes what the animations of element `node` of the view at row `view` show
+/// over what a transition moved of it.
+noinline fn holdOver(core: *Core, view: u32, node: u32) Allocator.Error!void {
     const table = &core.scene.animations;
-    const element = &table.moved.items[table.moved.items.len - 1];
-    const view, const node = .{ element.view, element.node };
     const tape = &core.views.items(.tape)[view];
     const key = tape.nodes.items(.key)[node];
     var hands = false;
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         const keyframed = &entry.value.keyframes;
-        if (keyframed.keyframes.sets(.text_shadow)) {
+        if (keyframed.sets.contains(.text_shadow)) {
             try ownRecord(core, view, node, .text_shadow);
             hands = true;
         }
-        if (applyKeyframes(table, tape, key, keyframed, table.now)) element.reshaped = true;
+        if (applyKeyframes(table, tape, key, keyframed, table.now)) noteMoved(table, view, node).reshaped = true;
     }
     if (hands) try handShadows(core, view, node);
 }
@@ -3419,21 +3469,18 @@ fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) All
     // inherits.
     if (property == .text_shadow) try ownRecord(core, view, node, property);
     const reshaped = write(&core.scene.animations, &core.views.items(.tape)[view], node, property, shown);
-    if (reshaped and property == .pointer_events) {
+    switch (property) {
         // It shows nothing, so the pointer looks again and nothing paints.
-        core.is_stale = true;
-        return;
+        .pointer_events => if (reshaped) {
+            core.is_stale = true;
+            return;
+        },
+        .text_shadow => try handShadows(core, view, node),
+        else => {},
     }
-    if (property == .text_shadow) try handShadows(core, view, node);
-    const element = try noteMoved(core, view, node);
-    element.layout = element.layout or property.isLayout();
-    const is_own = !property.isLayout() and property != .color and property != .visibility and property != .pointer_events and !property.isPlane();
-    element.own = element.own or is_own;
-    element.opacity = element.opacity or property == .opacity;
-    element.look = element.look or (is_own and property != .opacity);
-    element.recolor = element.recolor or property == .color;
-    element.reshaped = element.reshaped or reshaped;
-    element.plane = element.plane or property.isPlane();
+    const element = noteMoved(&core.scene.animations, view, node);
+    element.ask(property);
+    if (reshaped) element.reshaped = true;
 }
 
 /// Hands the text shadows that element `node` of the view at row `view` shows
@@ -3457,9 +3504,9 @@ noinline fn handShadows(core: *Core, view: u32, node: u32) Allocator.Error!void 
 }
 
 /// The note of element `node` of the view at row `view` among the elements
-/// the step under way moved, added when it has none.
-fn noteMoved(core: *Core, view: u32, node: u32) Allocator.Error!*Moved {
-    const table = &core.scene.animations;
+/// the step under way moved, added when it has none. `step` made room for one
+/// from each active entry.
+inline fn noteMoved(table: *Table, view: u32, node: u32) *Moved {
     const items = table.moved.items;
     // The entries of one element are taken in together and lie side by side,
     // so the last element noted is the one to look at. An element noted twice
@@ -3468,8 +3515,9 @@ fn noteMoved(core: *Core, view: u32, node: u32) Allocator.Error!*Moved {
         const last = &items[items.len - 1];
         if (last.view == view and last.node == node) return last;
     }
-    try table.moved.append(core.gpa, .{ .view = view, .node = node });
-    return &table.moved.items[table.moved.items.len - 1];
+    const added = table.moved.addOneAssumeCapacity();
+    added.* = .{ .view = view, .node = node };
+    return added;
 }
 
 /// Draws the plane of `element` where it shows now, its individual
@@ -3606,19 +3654,18 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own, fades: *bool) bool {
     const index = views.items(.segment)[element.view];
     const segment = &core.scene.segments.items[index];
     const was = segment.generation;
-    var is_whole = false;
+    // The decor whose opacity fades each part of the element apart.
+    var apart: u32 = Tape.Decor.none;
     if (element.opacity) {
-        const decor = &tape.decors.items[tape.decorOf(element.node) orelse return false];
-        // A background that moves too may have come to lie under a part.
-        if (decor.opened == Tape.Decor.none or (decor.opened == Tape.Decor.apart and element.look)) {
-            if (scene.fade.isWhole(tape, decor)) return false;
-            decor.opened = Tape.Decor.apart;
-        } else if (decor.opened != Tape.Decor.apart) {
+        const faded = tape.decorOf(element.node) orelse return false;
+        const decor = &tape.decors.items[faded];
+        if (decor.opened == Tape.Decor.none or decor.opened == Tape.Decor.apart) {
+            apart = faded;
+        } else {
             // An opaque element needs no group, which a paint takes away.
             if (decor.opacity == 1) return false;
-            if (!scene.fadeGroup(&core.scene, index, decor, alphaAround(tape, element.node) * decor.opacity)) return false;
+            if (!scene.fadeGroup(&core.scene, index, decor, alphaAround(tape, faded) * decor.opacity)) return false;
             if (!element.look) return true;
-            is_whole = true;
         }
     }
     const found = tape.targetOf(element.node) orelse return false;
@@ -3627,10 +3674,17 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own, fades: *bool) bool {
     // A part of a table paints its background in a record for each cell.
     if (scene.tablePieces(tape, element.node) != null) return false;
     const nodes = tape.nodes.slice();
-    if (element.opacity and !is_whole) {
+    if (apart != Tape.Decor.none) {
         if (nodes.items(.kind)[element.node] != .box) return false;
-        const decor = &tape.decors.items[tape.decorOf(element.node) orelse return false];
-        decor.alpha = alphaAround(tape, element.node) * decor.opacity;
+        const decor = &tape.decors.items[apart];
+        const records = segment.records.items;
+        if (decor.opened == Tape.Decor.none or
+            (element.look and (target.record >= records.len or scene.fade.mayMeet(decor, &nodes.items(.paint)[element.node], &records[target.record]))))
+        {
+            if (scene.fade.isWhole(tape, decor)) return false;
+            decor.opened = Tape.Decor.apart;
+        }
+        decor.alpha = alphaAround(tape, apart) * decor.opacity;
         target.alpha = decor.alpha;
         // What is inside fades with it, as a group of its own would, where
         // paint left a note of where each record is.
@@ -3650,10 +3704,25 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own, fades: *bool) bool {
     return true;
 }
 
-/// What the elements around element `n` of `tape` fade it by, up to the
-/// innermost that fades as one picture.
-fn alphaAround(tape: *const Tape, n: u32) f32 {
-    return if (tape.nodes.items(.parent)[n] == n) 1 else looks.alphaOf(tape, n);
+/// What the elements around the element of decor `index` of `tape` fade it by,
+/// up to the innermost that fades as one picture.
+fn alphaAround(tape: *const Tape, index: u32) f32 {
+    const Order = struct {
+        fn node(n: u32, decor: Tape.Decor) std.math.Order {
+            return std.math.order(n, decor.node);
+        }
+    };
+    const parents = tape.nodes.items(.parent);
+    var at = tape.decors.items[index].node;
+    // The elements around one come before it, and so do their decors.
+    var around = tape.decors.items[0..index];
+    while (around.len != 0 and parents[at] != at) {
+        at = parents[at];
+        const found = std.sort.lowerBound(Tape.Decor, around, at, Order.node);
+        if (found != around.len and around[found].node == at and around[found].opacity != 1) return around[found].alpha;
+        around = around[0..found];
+    }
+    return 1;
 }
 
 /// Repaints target `found` of the view at row `view`, whose record a plane
@@ -3725,7 +3794,7 @@ noinline fn isHeldOf(table: *const Table, key: Tape.Key, properties: Property.Se
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) return false;
         const keyframed = &entry.value.keyframes;
-        if (keyframed.applied and keyframed.keyframes.properties().intersectWith(properties).count() != 0) return true;
+        if (keyframed.applied and keyframed.sets.intersectWith(properties).count() != 0) return true;
     }
     return false;
 }
@@ -3867,24 +3936,26 @@ fn lookOver(table: *const Table, tape: *const Tape, node: u32, target: Tape.Targ
             paint.border_color = colorOf(declared.vector, 0);
             return colorShown(looks.resolve(paint, target, state).border_color);
         },
-        .shadow => {
-            // A look colors the first shadow and gives none to an element
-            // with none.
-            if (declared.is_none) return declared;
-            const items = declared.items();
-            const decor: Tape.Decor = .{ .node = node, .shadow = items.slice()[0].toShadow(), .gradient = null, .opacity = 1 };
-            const looked = shadowShown(looks.resolveDecor(decor, target, state).shadow);
-            if (declared.held.list == null) return looked;
-            const list = listsOf(table, tape.nodes.items(.key)[node], property).?.keep(.looked, items.slice());
-            list.items[0] = looked.items().slice()[0];
-            return shadowsShown(list);
-        },
+        .shadow => return lookOverShadow(table, tape, node, target, state, declared),
         .color => {
             if (declared.class == .discrete) return declared;
             return colorShown(looks.colorOf(target, state) orelse colorOf(declared.vector, 0));
         },
         else => return declared,
     }
+}
+
+/// `lookOver` for the shadows of an element, of which a look colors the first
+/// and gives none to an element with none.
+noinline fn lookOverShadow(table: *const Table, tape: *const Tape, node: u32, target: Tape.Target, state: looks.State, declared: Shown) Shown {
+    if (declared.is_none) return declared;
+    const items = declared.items();
+    const decor: Tape.Decor = .{ .node = node, .shadow = items.slice()[0].toShadow(), .gradient = null, .opacity = 1 };
+    const looked = shadowShown(looks.resolveDecor(decor, target, state).shadow);
+    if (declared.held.list == null) return looked;
+    const list = listsOf(table, tape.nodes.items(.key)[node], .shadow).?.keep(.looked, items.slice());
+    list.items[0] = looked.items().slice()[0];
+    return shadowsShown(list);
 }
 
 /// Puts back in each element's columns what its body and its sheet gave it,
@@ -3963,7 +4034,7 @@ fn restore(core: *Core, at: u32) void {
             if (handed_down.contains(key.property)) unmove(tape, moving.node, key.property) else _ = write(table, tape, moving.node, key.property, moving.declared);
         },
         .keyframes => |*keyframed| if (tapeTakenIn(core, key.element, keyframed.view, keyframed.node, keyframed.renders)) |tape| {
-            var properties = keyframed.keyframes.properties().iterator();
+            var properties = keyframed.sets.iterator();
             while (properties.next()) |property| {
                 if (property == .transform) continue;
                 if (handed_down.contains(property)) unmove(tape, keyframed.node, property) else _ = write(table, tape, keyframed.node, property, keyframed.base[@backingInt(property)]);

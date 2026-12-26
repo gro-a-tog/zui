@@ -295,6 +295,35 @@ test "a state moves the font size with no body run, and a look goes over the siz
     try testing.expectEqual(Color.rgb(0x0000ff), left[0].color);
 }
 
+test "a motion that the rule of a state declares ends with the state" {
+    for ([_][]const u8{ "font-size: 30px", "shape-outside: circle(50px)" }) |moved| {
+        for ([_][]const u8{ "transition: all 1s linear", "animation: move 1s linear infinite" }) |motion| {
+            errdefer std.debug.print("{s}; {s}\n", .{ moved, motion });
+            const is_transition = std.mem.startsWith(u8, motion, "transition");
+            var buffer: [512]u8 = undefined;
+            var dial: Dial = .{};
+            try dial.init(try std.mem.print(&buffer,
+                \\@keyframes move {{ to {{ {s} }} }}
+                \\.card {{ float: left; font-size: 10px; width: 100px; height: 10px; shape-outside: circle(10px) }}
+                \\.card:hover {{ {s}; {s} }}
+            , .{ moved, if (is_transition) moved else "", motion }));
+            defer dial.window.deinit();
+            const styles = dial.window.core.styles.?;
+            try dial.window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+            try dial.window.frame();
+            try dial.step(500);
+            try testing.expect(styles.isMovingCustoms());
+            try dial.window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 400 } });
+            try dial.window.frame();
+            try testing.expectEqual(0, dial.window.core.stats.views_rendered);
+            try testing.expect(!styles.isMovingCustoms());
+            try testing.expectEqual(10, examples.inherited(&dial.window, .named("card")).size);
+            const motions = &styles.custom_motions;
+            try testing.expectEqual(0, motions.sizes.count() + motions.shapes.count() + motions.animated.items.len);
+        }
+    }
+}
+
 test "keyframes that declare a custom property and a font size step both once a frame" {
     var dial: Dial = .{};
     try dial.init(

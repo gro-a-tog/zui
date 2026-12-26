@@ -14,6 +14,7 @@ const tokenizer = @import("../tokenizer.zig");
 const values = @import("../values.zig");
 const animation = @import("../../animation.zig");
 const motion = @import("../../motion.zig");
+const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Customs = @import("Customs.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
@@ -247,6 +248,17 @@ pub const Place = struct {
     table: *const animation.Table,
 };
 
+/// What moves the properties of `Motions.Stepped` of an element at `now`, which
+/// `font_sizes.zig` and `float_shape_motions.zig` step.
+pub const Step = struct {
+    place: Place,
+    now: Io.Timestamp,
+    animations: []const Motions.CustomAnimation,
+    transitions: *const Motions.StepTransitions,
+    /// The transition of every other property.
+    transition: ?*const style.Transition,
+};
+
 /// The value a property under way shows, as a run of the tokens that
 /// `Customs` keeps, or null for the guaranteed-invalid value.
 pub const Shown = struct {
@@ -304,6 +316,18 @@ pub fn isMoving(motions: *const CustomMotions) bool {
     return false;
 }
 
+/// Whether a frame may have a motion to step or a timeline to read. In
+/// line, so that a frame of a window with none tests two counts.
+pub inline fn isStepped(motions: *const CustomMotions) bool {
+    return motions.under_way != 0 or motions.animated.items.len != 0;
+}
+
+/// Whether `hasElement` holds for some element. In line, so that a restyle
+/// in a window with no such motion tests two counts.
+pub inline fn hasElements(motions: *const CustomMotions) bool {
+    return motions.running.items.len != 0 or motions.animated.items.len != 0;
+}
+
 /// Whether the table holds a transition under way or an animation of
 /// element `element`.
 pub fn hasElement(motions: *const CustomMotions, element: Tape.Key) bool {
@@ -321,6 +345,12 @@ pub fn hasElement(motions: *const CustomMotions, element: Tape.Key) bool {
 pub fn transitionsOf(motions: *const CustomMotions, element: Tape.Key) []const Running {
     const span = motions.spanOf(element);
     return motions.running.items[span.start..span.end];
+}
+
+/// Where the transitions of element `element` begin in `running`, or its
+/// length when it has none.
+pub fn firstOf(motions: *const CustomMotions, element: Tape.Key) usize {
+    return motions.spanOf(element).start;
 }
 
 /// Reads the timelines that animations follow from `table`, and returns
@@ -461,13 +491,33 @@ fn hasOneRegion(customs: *const Customs, slot: ?Customs.Slot) bool {
     return customs.live.items[@backingInt(slot orelse return false)].count == 1;
 }
 
-/// Moves the live value of each transition and animation of element
-/// `element` to where it is at `now`, writing no text, for a frame in which
-/// only the clock moved for the element. Returns false when one has ended,
-/// moves discretely, shows no live value, inherits or changed form, or when
-/// an animation begins or stops to give values. The cascade then follows
-/// the element whole.
-pub fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape.Key, now: Io.Timestamp, stamp: u32) bool {
+/// Moves the live values of element `element`, whose transitions begin at
+/// `first`, to where they are at `now`, and returns where the next element's
+/// begin, or null when one takes a restyle, as the end of a motion does.
+pub inline fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape.Key, first: usize, now: Io.Timestamp, stamp: u32) ?usize {
+    if (motions.animated.items.len != 0 and !motions.stepLiveAnimations(customs, element, now, stamp)) return null;
+    const items = motions.running.items;
+    var at = first;
+    while (at < items.len and items[at].element == element) : (at += 1) {
+        // The live value of one that moves discretely, inherits or changed
+        // form is not the element's own to move.
+        const typed = switch (items[at].way) {
+            .typed => |*typed| typed,
+            .discrete => return null,
+        };
+        const slot = items[at].slot orelse return null;
+        const transition = &typed.transition;
+        if (transition.isDone(now) or !hasOneRegion(customs, slot)) return null;
+        const shown: registered.Typed = .fromVector(typed.syntax, motion.css.lerp(transition.from, transition.to, transition.run.output(now)));
+        if (!customs.isLiveFor(slot, shown)) return null;
+        customs.moveLive(slot, shown, stamp);
+    }
+    return at;
+}
+
+/// `stepLive` for the animations of the element. An entry of `animating` has
+/// one of `animated`.
+noinline fn stepLiveAnimations(motions: *CustomMotions, customs: *Customs, element: Tape.Key, now: Io.Timestamp, stamp: u32) bool {
     for (motions.animated.items) |*animated| {
         if (animated.element != element) continue;
         if (!animated.is_live or animated.applied != (animated.progressAt(now) != null)) return false;
@@ -482,19 +532,6 @@ pub fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape.Key, n
         if (!customs.isLiveFor(animating.slot.?, shown)) return false;
         customs.moveLive(animating.slot.?, shown, stamp);
     }
-    const span = motions.spanOf(element);
-    for (motions.running.items[span.start..span.end]) |running| {
-        const typed = switch (running.way) {
-            .typed => |typed| typed,
-            .discrete => return false,
-        };
-        const slot = running.slot orelse return false;
-        if (typed.transition.isDone(now) or customs.live.items[@backingInt(slot)].count != 1) return false;
-        const shown: registered.Typed = .fromVector(typed.syntax, typed.transition.at(now));
-        if (!customs.isLiveFor(slot, shown)) return false;
-        customs.moveLive(slot, shown, stamp);
-    }
-    motions.cursor = span.end;
     return true;
 }
 
@@ -658,7 +695,7 @@ pub fn follow(
 fn spanOf(motions: *const CustomMotions, element: Tape.Key) Span {
     const items = motions.running.items;
     const at = motions.cursor;
-    const first = if (at < items.len and items[at].element == element and (at == 0 or items[at - 1].element != element)) at else for (items, 0..) |running, i| {
+    const first = if (at < items.len and items[at].element == element and (at == 0 or items[at - 1].element != element)) at else for (items, 0..) |*running, i| {
         if (running.element == element) break i;
     } else return .{ .start = items.len, .end = items.len };
     var end = first + 1;

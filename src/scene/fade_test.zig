@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
+const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
 const Color = geometry.Color;
 
@@ -145,6 +146,66 @@ test "an element whose will-change names an effect roots what a backdrop filter 
 test "a shadow that its box covers fades with the box, and one cut by it beside it" {
     try expectFade(".box { background: red; box-shadow: 4px 4px blue; opacity: 0.5 }", 1, &.{ .{ 35, 35, .rgb(0xff8080) }, .{ 42, 30, .rgb(0x8080ff) } });
     try expectFade(".box { box-shadow: 4px 4px blue; opacity: 0.5 }", 0, &.{ .{ 35, 35, white }, .{ 42, 30, .rgb(0x8080ff) } });
+}
+
+/// A box that moves to the second of `boxes` as `on` turns, around a blue one
+/// of the margin `margin`, or around nothing. The blue one has a look, so that
+/// a frame finds its record to fade it.
+const Mover = struct {
+    pub const Props = struct { on: *const bool, boxes: *const [2]style.Box, margin: ?f32 };
+
+    const transition: style.Transition = .{
+        .properties = .initMany(&.{ .opacity, .background, .border_color, .radius }),
+        .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } },
+    };
+
+    pub fn render(_: *Mover, ui: *Ui, props: Props) !void {
+        var look = props.boxes[@intFromBool(props.on.*)];
+        look.id = .named("box");
+        look.width = .{ .fixed = 40 };
+        look.height = .{ .fixed = 40 };
+        look.opacity = if (props.on.*) 0.2 else 0.8;
+        look.transition = &transition;
+        const box = ui.open(look);
+        defer ui.close(box);
+        if (props.margin) |margin| ui.close(ui.open(.{ .width = .fill, .height = .fill, .margin = .all(margin), .background = .rgb(0x0000ff), .hover = .{ .background = .rgb(0x000080) } }));
+    }
+};
+
+test "a fade becomes one picture in the frame that brings a part over another, and moves the rest in its records" {
+    const red: Color = .rgb(0xff0000);
+    const lime: Color = .rgb(0x00ff00);
+    const cases = [_]struct { [2]style.Box, ?f32, bool }{
+        // A background and a border that did not show, and corners whose curve
+        // reaches the box inside.
+        .{ .{ .{}, .{ .background = red } }, 0, true },
+        .{ .{ .{ .border = .{ .widths = .all(4) } }, .{ .border = .{ .widths = .all(4), .color = red } } }, -4, true },
+        .{ .{ .{ .border = .{ .widths = .all(4), .color = red } }, .{ .border = .{ .widths = .all(4), .color = red }, .radius = .all(20) } }, 0, true },
+        .{ .{ .{ .border = .{ .widths = .all(4), .color = red } }, .{ .border = .{ .widths = .all(4), .color = lime } } }, 0, false },
+        .{ .{ .{ .background = red }, .{ .background = lime } }, null, false },
+        .{ .{ .{}, .{ .background = lime } }, null, false },
+    };
+    for (&cases, 0..) |*case, at| {
+        const boxes, const margin, const is_whole = case.*;
+        errdefer std.debug.print("case {d}\n", .{at});
+        var on = false;
+        var window: Window = try .init(testing.allocator, testing.io, Mover, .{ .on = &on, .boxes = &boxes, .margin = margin }, .{ .size = .{ .w = 80, .h = 80 } });
+        defer window.deinit();
+        try window.frame();
+        on = true;
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(0, groupsOf(&window));
+        var paints: usize = 0;
+        for (1..10) |step| {
+            try window.runTimers(.fromNanoseconds(@as(i96, step) * 100 * std.time.ns_per_ms));
+            try window.runFrameTimers();
+            try window.frame();
+            paints += window.core.stats.segments_painted;
+        }
+        try testing.expectEqual(@intFromBool(is_whole), groupsOf(&window));
+        try testing.expectEqual(@intFromBool(is_whole), paints);
+    }
 }
 
 /// How `window` draws its whole scene anew.
