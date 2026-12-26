@@ -3343,16 +3343,15 @@ pub fn step(core: *Core) Allocator.Error!void {
                 const property = keys[at].property;
                 const is_done = running.isDone(now);
                 const shown = if (is_done) moving.target else moving.during(running, now);
-                const rests = is_done and !(handed_down.contains(property) and isInsideMoving(core, moving.view, moving.node, property));
-                if (rests) moving.running = null;
                 entry.is_restored = false;
-                try move(core, moving.view, moving.node, property, shown);
-                if (rests and handed_down.contains(property)) {
-                    unmove(&core.views.items(.tape)[moving.view], moving.node, property);
-                    if (property == .text_shadow) try handShadows(core, moving.view, moving.node);
+                if (handed_down.contains(property)) {
+                    try stepHanded(core, moving, property, shown, is_done);
+                } else {
+                    if (is_done) moving.running = null;
+                    move(core, moving.view, moving.node, property, shown);
                 }
                 if (table.holding + table.hidden != 0) if (animationOf(table, keys[at].element) != null) try holdOver(core, moving.view, moving.node);
-                if (rests) table.follow(at);
+                if (moving.running == null) table.follow(at);
             },
             .keyframes => {},
         }
@@ -3383,7 +3382,8 @@ pub fn step(core: *Core) Allocator.Error!void {
                         continue;
                     }
                     const tape = &core.views.items(.tape)[keyframed.view];
-                    try move(core, keyframed.view, keyframed.node, property, stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now));
+                    const shown = stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now);
+                    if (handed_down.contains(property)) try moveHanded(core, keyframed.view, keyframed.node, property, shown) else move(core, keyframed.view, keyframed.node, property, shown);
                 }
                 const phase = keyframed.timing.phaseOf(keyframed.elapsed(now));
                 keyframed.applied = keyframed.timing.applies(phase);
@@ -3462,9 +3462,28 @@ noinline fn holdOver(core: *Core, view: u32, node: u32) Allocator.Error!void {
     if (hands) try handShadows(core, view, node);
 }
 
+/// Shows `shown` as `property`, one of `handed_down`, of the element that
+/// `moving` moves, which goes back to what it inherits once the motion is
+/// over, but for as long as one around it moves the same.
+noinline fn stepHanded(core: *Core, moving: *Moving, property: Property, shown: Shown, is_done: bool) Allocator.Error!void {
+    try moveHanded(core, moving.view, moving.node, property, shown);
+    if (!is_done or isInsideMoving(core, moving.view, moving.node, property)) return;
+    moving.running = null;
+    unmove(&core.views.items(.tape)[moving.view], moving.node, property);
+    if (property == .text_shadow) try handShadows(core, moving.view, moving.node);
+}
+
 /// Writes `shown` as `property` of element `node` of the view at row
 /// `view`, and notes what that asks of the frame.
-fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) Allocator.Error!void {
+inline fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) void {
+    const reshaped = write(&core.scene.animations, &core.views.items(.tape)[view], node, property, shown);
+    const element = noteMoved(&core.scene.animations, view, node);
+    element.ask(property);
+    if (reshaped) element.reshaped = true;
+}
+
+/// `move` for one of `handed_down`.
+noinline fn moveHanded(core: *Core, view: u32, node: u32, property: Property, shown: Shown) Allocator.Error!void {
     // Keyframes that a delay held back took the entry of an element that only
     // inherits.
     if (property == .text_shadow) try ownRecord(core, view, node, property);
@@ -3545,27 +3564,40 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 /// instead.
 fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
-    if (!element.own and !element.recolor) return true;
+    if (element.recolor) recolorInside(core, element.view, element.node);
+    if (!element.own) return true;
     const index = core.views.items(.segment)[element.view];
     const segment = &core.scene.segments.items[index];
     const was = segment.generation;
-    if (element.recolor) _ = recolorTexts(core, element.view, element.node);
-    const recolored = segment.generation;
     var own: ?Own = null;
-    var fades = false;
-    const is_rewritten = !element.own or rewriteRecords(core, element, &own, &fades);
+    const is_rewritten = rewriteRecords(core, element, &own);
     if (!core.scene.has_damage or segment.generation == was or index >= core.scene.drawn.items.len) return is_rewritten;
     const drawn = &core.scene.drawn.items[index];
     // `compose` compares a painted segment with what was drawn.
     if (drawn.is_painted) return is_rewritten;
-    if (segment.generation != recolored and own == null) {
-        core.scene.damageRect(drawn.covered);
+    if (own) |records| {
+        damageOwn(&core.scene, index, records);
+        if (records.fades) damageInside(core, element.view, element.node, true);
     } else {
-        if (own) |records| damageOwn(&core.scene, index, records);
-        if (recolored != was or fades) damageInside(core, element.view, element.node, fades);
+        core.scene.damageRect(drawn.covered);
     }
     drawn.generation +%= segment.generation -% was;
     return is_rewritten;
+}
+
+/// Rewrites the records of the texts and icons inside element `node` of the
+/// view at row `view` that take their color from it, and adds where they show
+/// to the damage.
+noinline fn recolorInside(core: *Core, view: u32, node: u32) void {
+    const index = core.views.items(.segment)[view];
+    const segment = &core.scene.segments.items[index];
+    const was = segment.generation;
+    if (!recolorTexts(core, view, node) or !core.scene.has_damage or index >= core.scene.drawn.items.len) return;
+    const drawn = &core.scene.drawn.items[index];
+    // `compose` compares a painted segment with what was drawn.
+    if (drawn.is_painted) return;
+    damageInside(core, view, node, false);
+    drawn.generation +%= segment.generation -% was;
 }
 
 /// Adds to the damage where the texts and the icons inside element `node` of
@@ -3627,8 +3659,9 @@ const Damaged = struct {
 };
 
 /// The records of one element in its view's segment: its own, and that of
-/// its shadow when it has one.
-const Own = struct { first: u32, len: u32 };
+/// its shadow when it has one. `fades` says whether its opacity rewrote what is
+/// inside it too.
+const Own = struct { first: u32, len: u32, fades: bool };
 
 /// Adds to the damage where `records` of segment `index` show, and grows
 /// what the segment covers by them, since a shadow may reach out of it.
@@ -3646,14 +3679,14 @@ fn damageOwn(target: *scene.Scene, index: u32, records: Own) void {
 }
 
 /// Rewrites the records of `element` and those its opacity fades. Sets `own`
-/// to the records of the element when it rewrote no other of the element,
-/// and `fades` when its opacity rewrote what is inside it.
-fn rewriteRecords(core: *Core, element: Moved, own: *?Own, fades: *bool) bool {
+/// to the records of the element when it rewrote no other of the element.
+fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[element.view];
     const index = views.items(.segment)[element.view];
     const segment = &core.scene.segments.items[index];
     const was = segment.generation;
+    var fades = false;
     // The decor whose opacity fades each part of the element apart.
     var apart: u32 = Tape.Decor.none;
     if (element.opacity) {
@@ -3688,15 +3721,17 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own, fades: *bool) bool {
         target.alpha = decor.alpha;
         // What is inside fades with it, as a group of its own would, where
         // paint left a note of where each record is.
-        if (nodes.items(.end)[element.node] != element.node + 1 and !looks.fadeInside(core, element.view, element.node)) return false;
-        fades.* = segment.generation != was;
+        if (nodes.items(.end)[element.node] != element.node + 1) {
+            if (!looks.fadeInside(core, element.view, element.node)) return false;
+            fades = segment.generation != was;
+        }
     }
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
     if (tape.transforms != null and scene_fragments.repaint(tape, segment, element.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
     if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;
-        own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)) };
+        own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)), .fades = fades };
         // A shadow may reach less far than it did.
         if (has_shadow and core.scene.has_damage and index < core.scene.drawn.items.len) damageOwn(&core.scene, index, own.*.?);
     }
@@ -5039,7 +5074,7 @@ noinline fn ownRecord(core: *Core, row: u32, node: u32, property: Property) Allo
 fn unmove(tape: *Tape, node: u32, property: Property) void {
     switch (property) {
         .visibility => if (inheritedOf(tape, node)) |record| {
-            record.moved_visibility = null;
+            record.moveVisibility(null);
         },
         .text_shadow => if (tape.text_shadows) |declared| declared.stop(node),
         .pointer_events => if (inheritedOf(tape, node)) |record| {
@@ -5389,7 +5424,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             const record = inheritedOf(tape, node) orelse return false;
             const next = visibilityOf(v);
             const was = record.moved_visibility;
-            record.moved_visibility = next;
+            record.moveVisibility(next);
             return was != next;
         },
         // An outline that draws nothing before and after paints nothing again.

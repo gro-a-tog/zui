@@ -811,6 +811,9 @@ pub const Inherited = struct {
     /// The visibility that a transition or an animation shows in its place, or
     /// null when none moves it.
     moved_visibility: ?style.Visibility = null,
+    /// The one of the two that shows, or null for the one around the element. A
+    /// hit test reads it of each record.
+    shown_visibility: ?style.Visibility = null,
     /// Whether a sheet hides everything inside it, whatever visibility that
     /// declares, as `content-visibility: hidden` does.
     skips_contents: bool = false,
@@ -821,9 +824,10 @@ pub const Inherited = struct {
     /// their place, or `inherit` when none moves them.
     moved_pointer_events: style.PointerEvents.Declared = .inherit,
 
-    /// The visibility the element shows, or null for the one around it.
-    pub fn shownVisibility(record: *const Inherited) ?style.Visibility {
-        return record.moved_visibility orelse record.visibility;
+    /// Has the element show `moved`, or what it declares where that is null.
+    pub fn moveVisibility(record: *Inherited, moved: ?style.Visibility) void {
+        record.moved_visibility = moved;
+        record.shown_visibility = moved orelse record.visibility;
     }
 
     /// The `pointer-events` that hold for the element, or null for those of
@@ -3183,7 +3187,7 @@ noinline fn gatherTableParts(copy: *Tape, gpa: Allocator, tape: *const Tape, sou
     const visibilityOf = @import("visibility.zig").visibilityOf;
     copy.decors.clearRetainingCapacity();
     const has_collapse = for (tape.inherited.items) |record| {
-        if (record.shownVisibility() == .collapse) break true;
+        if (record.shown_visibility == .collapse) break true;
     } else false;
     if (!has_collapse and tape.decors.items.len == 0) return;
     for (copy.rare_layouts.items) |record| {
@@ -3219,6 +3223,7 @@ pub fn declareVisibility(tape: *Tape, gpa: Allocator, node: u32, visibility: ?st
     }
     const record = try tape.inheritedRecord(gpa, node);
     record.visibility = visibility;
+    record.moveVisibility(record.moved_visibility);
 }
 
 /// Keeps whether element `node` hides everything inside it, as
