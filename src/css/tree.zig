@@ -562,11 +562,11 @@ test "a warm frame whose elements declare classes, attributes and states allocat
     window.invalidate();
     try window.frame();
 
-    const allocations = failing.allocations;
+    const allocated_bytes = failing.allocated_bytes;
     label = "other".*;
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
     try testing.expectEqual(1, window.core.stats.views_rendered);
     try testing.expectEqualStrings("other", declaredBy(&window.core, rootElement(3)).attribute(.named("aria-label")).?);
 }

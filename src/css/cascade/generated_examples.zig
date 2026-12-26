@@ -627,7 +627,7 @@ test "a warm frame allocates nothing while a body changes the custom properties 
         const before = failing;
         window.invalidate();
         try window.frame();
-        try testing.expectEqual(before.allocations, failing.allocations);
+        try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
         try testing.expectEqual(before.deallocations, failing.deallocations);
         try testing.expectEqualStrings(texts[step], textOf(&window.core, boxesOf(&window, .named("page"))[1].?));
     }

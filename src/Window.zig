@@ -3009,7 +3009,7 @@ test "a view that takes the row of a destroyed view of its type reuses its memor
     names = "ef";
     core.invalidate(root);
     try core.render();
-    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     try testing.expectEqual(before.deallocations, failing.deallocations);
     const list = Tape.hashKey(root_key, .none, 0);
     for ("ef") |name| {

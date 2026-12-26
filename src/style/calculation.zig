@@ -5,6 +5,7 @@
 const std = @import("std");
 const geometry = @import("../geometry.zig");
 const values = @import("../css/values.zig");
+const Anchored = @import("anchor.zig").Anchored;
 
 /// A length that only layout knows. It stands where a percentage stands,
 /// and is `auto` where a percentage is.
@@ -21,6 +22,9 @@ pub const Calculation = union(enum) {
     of_content: []const values.Node,
     /// A size on its way from one of these to another, as a motion shows it.
     mix: Mix,
+    /// A math function or an anchor function over lengths of anchors. What
+    /// resolves it before layout finds them takes that none is found.
+    anchored: Anchored,
 
     /// Pixels and a share beside a part of each of two trees of nodes, since
     /// CSS interpolates a math function as the sum of the two ends, each times
@@ -60,13 +64,14 @@ pub const Calculation = union(enum) {
             .stretch => basis - around,
             .nodes, .of_content => |nodes| @floatCast(values.inLayout(nodes, basis, 0)),
             .mix => |*mix| mix.resolve(basis),
+            .anchored => |*anchored| @floatCast(values.inLayout(anchored.without orelse return 0, basis, 0)),
         };
     }
 
     /// Its length in pixels where the size of content comes to `size`.
     pub fn resolveContent(calculation: *const Calculation, basis: f32, size: f32) f32 {
         return switch (calculation.*) {
-            .stretch, .nodes, .mix => size,
+            .stretch, .nodes, .mix, .anchored => size,
             .of_content => |nodes| @floatCast(values.inLayout(nodes, basis, size)),
         };
     }

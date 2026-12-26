@@ -413,14 +413,14 @@ test "a tooltip that shows and hides again allocates nothing" {
     for (0..3) |round| {
         const is_warm = round == 2;
         try bar.hover(.{ .id = .named("save") });
-        if (is_warm) try testing.expectEqual(0, bar.lastFrame().allocations);
+        if (is_warm) try testing.expectEqual(0, bar.lastFrame().allocated_bytes);
         try harness.advance(.fromMilliseconds(500));
-        if (is_warm) try testing.expectEqual(0, bar.lastFrame().allocations);
+        if (is_warm) try testing.expectEqual(0, bar.lastFrame().allocated_bytes);
         bar.window.invalidate();
         try bar.settle();
-        if (is_warm) try testing.expectEqual(0, bar.lastFrame().allocations);
+        if (is_warm) try testing.expectEqual(0, bar.lastFrame().allocated_bytes);
         try bar.hover(.{ .id = .named("other") });
-        if (is_warm) try testing.expectEqual(0, bar.lastFrame().allocations);
+        if (is_warm) try testing.expectEqual(0, bar.lastFrame().allocated_bytes);
     }
     try bar.expectNoText("Save the file");
 }

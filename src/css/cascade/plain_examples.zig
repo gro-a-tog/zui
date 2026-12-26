@@ -118,6 +118,7 @@ const Note = struct {
 fn sheetOf(feature: Rules.Feature) []const u8 {
     return switch (feature) {
         .cursor => ".a { cursor: pointer }",
+        .pointer_events => ".a { pointer-events: auto }",
         .text_align => ".a { text-align: center }",
         .direction => ".a { direction: rtl }",
         .generated => ".a::before { content: \"x\" }",
@@ -132,6 +133,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .hyphenation => ".a { hyphenate-character: \"=\" }",
         .attributes => ".b { width: attr(data-width px, 5px) }",
         .corner_radii => ".a { border-radius: 50% }",
+        .anchors => ".a { anchor-name: --a }",
         .inline_align => ".p { white-space-trim: discard-inner; wrap-inside: avoid }",
         .font_sizes => ".a { font-size: 10px; transition: font-size 1s }",
     };
@@ -150,6 +152,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
     const tape = &window.core.views.items(.tape)[0];
     return switch (feature) {
         .cursor => view.weighs_cursor,
+        .pointer_events => if (tape.targetOf(0)) |target| tape.targets.items[target].flags.restores else false,
         .text_align => view.aligns.items.len != 0,
         .direction => view.directions.items.len != 0,
         .generated => view.rooms.list.items.len != 0,
@@ -169,6 +172,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         // Neither box takes the style of the other.
         .attributes => styles.stats.shared == 0,
         .corner_radii => tape.contourOf(0) != null,
+        .anchors => if (tape.anchors()) |declared| declared.entries.items.len != 0 else false,
         .inline_align => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming and paragraphs.has_avoids else false,
         .font_sizes => styles.custom_motions.sizes.count() != 0,
     };

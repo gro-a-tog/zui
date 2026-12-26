@@ -74,7 +74,7 @@ defer harness.deinit();
 const w = try harness.openWindow(TodoApp, .{ .todos = &todos, .gpa = gpa }, .{});
 try w.click(.{ .id = .named("delete"), .in = .index(milk) });
 try w.expectNoText("Buy milk");
-try std.testing.expectEqual(0, w.lastFrame().allocations);
+try std.testing.expectEqual(0, w.lastFrame().allocated_bytes);
 ```
 
 The design was written against ten call sites, from a counter to a 100,000-row table. `examples/todo.zig` runs the second of them, and its test is the tenth.
@@ -179,7 +179,7 @@ How it stays fast, and what each point rests on:
 ## Deviations in the core as built
 
 - **The root's body is one more erased call.** A frame starts at the root, and `frame()` takes no type, so a window keeps one function pointer that runs its root view. It recovers the typed root with `@fieldParentPtr`, as destroying a view does. Every other body still runs typed, at its `mount`.
-- **The core does not count allocations.** Counting needs an allocator that wraps the app's, which is a runtime interface with `anyopaque`. The testing harness counts instead. It hands its windows the allocator of a `std.testing.FailingAllocator` that never fails, and `lastFrame().allocations` is that count across one action, as the test under "Usage" reads it. The core's `FrameStats` has no `allocations`.
+- **The core does not count allocations.** Counting needs an allocator that wraps the app's, which is a runtime interface with `anyopaque`. The testing harness counts instead. It hands its windows the allocator of a `std.testing.FailingAllocator` that never fails, and `lastFrame()` gives what one action took: `allocations` counts the new ones, and `allocated_bytes` the bytes, those of a list that grew where it lies included, as the test under "Usage" reads them. The core's `FrameStats` has no `allocations`.
 - **A view is laid out in the content box of its slot.** The slot's padding and background belong to the parent. A view whose first element grows takes the slot's final height in a second layout, because a slot's height is known only after its parent's layout ends. A view whose first element fits its content takes no more width than the slot has, down to its least width, as the same boxes would in the parent. A row without room for the content asks the view for that least width, which lays the view out with no room, once until the view changes. A slot that fills has no least width, and a grid's track and a table's column take the view's content for it.
 - **`Ui.open` is inline.** A `Box` handed over in memory made `open` wait on the stores of its caller. Inline, the large `rebuild` frame took about 298 µs where it had taken about 390 µs, as the medians of three interleaved runs on a loaded machine.
 - **The linter does not judge the name of a struct with no fields.** `declaration_naming` took a stateless view and `Props = struct {}` for namespaces and asked for snake_case. That check is off, so a view with no state keeps its TitleCase name with no comment. `lint/README.md` has the count that decided it.

@@ -20,6 +20,9 @@ test {
     _ = Rules;
     _ = Style;
     _ = Styles;
+    _ = @import("cascade/anchor_examples.zig");
+    _ = @import("cascade/anchor_scroll_examples.zig");
+    _ = @import("cascade/view_anchor_examples.zig");
     _ = @import("cascade/attached.zig");
     _ = @import("cascade/attribute_examples.zig");
     _ = @import("cascade/color_examples.zig");
@@ -46,6 +49,7 @@ test {
     _ = @import("cascade/zoom_examples.zig");
     _ = @import("cascade/clip_examples.zig");
     _ = @import("cascade/logical_examples.zig");
+    _ = @import("cascade/pointer_events_examples.zig");
     _ = @import("cascade/scheme_examples.zig");
     _ = @import("cascade/selector_examples.zig");
     _ = @import("cascade/text_spacing_examples.zig");

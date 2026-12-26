@@ -8,6 +8,7 @@ const std = @import("std");
 const tokenizer = @import("tokenizer.zig");
 const Truth = @import("query/evaluate.zig").Truth;
 const Customs = @import("cascade/Customs.zig");
+const css_anchor = @import("anchor.zig");
 const Token = tokenizer.Token;
 
 const inf = std.math.inf(f64);
@@ -661,6 +662,36 @@ pub fn sumOf(terms: *const [3]Numeric) [4]Node {
     return nodes;
 }
 
+/// The tree of `nodes`, as `beforeLayout` keeps one, with the length that
+/// `lengths` hold for it in the place of each function that takes one from an
+/// anchor, and its fallback where they hold none. Null where a function that
+/// counts has neither. `buffer` has room for `nodes`.
+pub fn withAnchors(nodes: []const Node, lengths: []const ?f32, buffer: []Node) ?[]const Node {
+    const tree = buffer[0..nodes.len];
+    @memcpy(tree, nodes);
+    for (tree) |*node| {
+        if (node.tag != .anchor) continue;
+        const next = node.next;
+        const index: usize = @intFromFloat(node.value.value);
+        if (lengths[index]) |length| {
+            node.* = .{ .tag = .value, .value = .init(length, .px), .next = next };
+        } else if (node.first != .none) {
+            node.* = .{ .tag = .sum, .first = node.first, .next = next };
+        }
+    }
+    return if (isWhole(tree, 0)) tree else null;
+}
+
+/// Whether the node at `at` and those under it name no anchor.
+fn isWhole(nodes: []const Node, at: u8) bool {
+    if (nodes[at].tag == .anchor) return false;
+    var child = nodes[at].first;
+    while (child != .none) : (child = nodes[@backingInt(child)].next) {
+        if (!isWhole(nodes, @backingInt(child))) return false;
+    }
+    return true;
+}
+
 /// What the tree of `nodes`, as `beforeLayout` keeps one, comes to in
 /// pixels where its percentages are of `basis` and `size` is `size`. NaN is
 /// zero, and an infinity is the largest length (§calc-ieee).
@@ -756,6 +787,9 @@ pub const Node = struct {
         product,
         negate,
         invert,
+        /// A function that takes a length from an anchor, whose value is its
+        /// index among them and whose one child is its fallback.
+        anchor,
         min,
         max,
         clamp,
@@ -859,6 +893,9 @@ pub const Reader = struct {
     /// §calc-keywords, such as the channel keywords of a relative color
     /// (css-color-5 §relative-colors). Empty for most values.
     keywords: []const Keyword = &.{},
+    /// Where the functions that take a length from an anchor go, or null for a
+    /// value that takes none.
+    anchors: ?*css_anchor.Functions = null,
 
     /// A name that a math function reads as a number, or as a dimension
     /// of `unit`, as `calc-size()` reads `size` as a length (css-sizing-4
@@ -1022,6 +1059,16 @@ fn inRange(numeric: Numeric, accepts: Accepts) bool {
 pub fn parseSum(reader: *Reader, accepts: Accepts, table: *Table) ?Value {
     var p: Parser = .{ .reader = reader };
     const root = p.sum() orelse return null;
+    return finishMath(&p, root, accepts, table);
+}
+
+/// Reads a function that takes a length from an anchor, which `reader` must
+/// have room for, as `parseSum` reads a sum.
+pub fn parseAnchor(reader: *Reader, accepts: Accepts, table: *Table) ?Value {
+    var p: Parser = .{ .reader = reader };
+    const token = reader.next() orelse return null;
+    if (token.tag != .function) return null;
+    const root = p.anchor(token) orelse return null;
     return finishMath(&p, root, accepts, table);
 }
 
@@ -1248,9 +1295,29 @@ const Parser = struct {
                 if (!r.isClose()) return null;
                 return inner;
             },
-            .function => return p.function(mathFunction(r, token) orelse return null),
+            .function => return p.function(mathFunction(r, token) orelse return p.anchor(token)),
             else => return null,
         }
+    }
+
+    /// `anchor()` or `anchor-size()`, whose name `token` is, up to its `)`, with
+    /// its fallback under it (css-anchor-position-1 §3.2 and §5.1).
+    fn anchor(p: *Parser, token: Token) ?Index {
+        const r = p.reader;
+        const functions = r.anchors orelse return null;
+        if (p.depth == max_depth) return null;
+        p.depth += 1;
+        defer p.depth -= 1;
+        const index = functions.read(r, r.functionName(token)) orelse return null;
+        const node = p.pool.add(.{ .tag = .anchor, .value = .init(@floatFromInt(index), .number) }) orelse return null;
+        if (r.isComma()) {
+            const fallback = p.value() orelse return null;
+            const child = p.pool.at(fallback);
+            // A bare zero is a length (§lengths).
+            if (child.tag == .value and child.value.unit == .number and child.value.value == 0) child.value.unit = .px;
+            p.pool.at(node).first = fallback;
+        }
+        return if (r.isClose()) node else null;
     }
 
     /// The type of the tree under `index` (§calc-type-checking), or null when
@@ -1269,6 +1336,13 @@ const Parser = struct {
                 return .{ .powers = Type.of(.percent).powers, .hint = .percent };
             },
             .negate => return p.typeOf(node.first, accepts),
+            .anchor => {
+                if (node.first != .none) {
+                    const t = p.typeOf(node.first, .length_percentage) orelse return null;
+                    _ = t.match(.length_percentage) orelse return null;
+                }
+                return .of(.px);
+            },
             .invert => return (p.typeOf(node.first, accepts) orelse return null).invert(),
             .product => {
                 var t: Type = .{};
@@ -1365,6 +1439,7 @@ fn simplify(pool: *Pool, root: Index, info: *const Info) ?Index {
     }
     return switch (node.tag) {
         .value => unreachable,
+        .anchor => root,
         .negate => negate(pool, root),
         .invert => invert(pool, root),
         .sum => simplifySum(pool, root),

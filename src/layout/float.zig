@@ -277,6 +277,14 @@ pub const Scratch = struct {
         return null;
     }
 
+    /// Forgets the texts from `first` up to `end` cut around floats, as a layout
+    /// of those elements alone starts.
+    pub noinline fn forgetTextsIn(scratch: *Scratch, first: u32, end: u32) void {
+        for (scratch.texts.items) |*text| {
+            if (text.node >= first and text.node < end) text.node = std.math.maxInt(u32);
+        }
+    }
+
     /// Forgets the texts cut around floats, as a layout of the tape starts.
     pub fn forgetTexts(scratch: *Scratch) void {
         scratch.texts.clearRetainingCapacity();

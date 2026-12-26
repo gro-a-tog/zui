@@ -601,10 +601,10 @@ test "a frame of a dialog over an unchanged window runs no body, and a warm one 
     }
     try driver.hover(.{ .id = .named("dialog") });
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     try driver.moveTo(.{ .x = 5, .y = 190 });
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
 
 test "a sheet places a dialog as CSS places a modal dialog, and one that sizes nothing fits its content" {

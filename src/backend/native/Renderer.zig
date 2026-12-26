@@ -469,7 +469,7 @@ pub fn draw(renderer: *Renderer, drawn: *const Scene) !void {
     if (stand_in.image) |*image| {
         // A first frame shows on a surface that showed nothing.
         const whole = [1]zui.scene.PixelRect{.{ .w = software.size[0], .h = software.size[1] }};
-        const changed = if (stand_in.last == null) &whole else drawn.damage.rects();
+        const changed = if (stand_in.last == null) &whole else software.areas_drawn.rects();
         try image.show(software.pixels(), software.size, changed);
         zui.trace.frameMark();
         if (stand_in.last == null) zui.trace.mark("shown");

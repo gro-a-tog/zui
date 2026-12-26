@@ -19,6 +19,7 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         .imports = &.{
             .{ .name = "zui", .module = zui },
             .{ .name = "native", .module = native },
+            .{ .name = "wayland", .module = @import("wayland.zig").module(b, zui) },
         },
     }) });
     b.step("test-gpu-fallback", "Run the tests of a window that draws on the CPU while the GPU has no memory for its renderer, which need a GPU").dependOn(&@import("tests.zig").run(b, fallback_tests).step);

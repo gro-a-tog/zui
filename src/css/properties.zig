@@ -459,6 +459,14 @@ pub const mapped = [_]Mapping{
     // The motion path, which no field of the box holds and the cascade
     // composes into the element's 3D record.
     .{ .property = "offset-anchor", .target = .box, .fields = &.{} },
+    .{ .property = "anchor-name", .target = .box, .fields = &.{} },
+    .{ .property = "anchor-scope", .target = .box, .fields = &.{} },
+    .{ .property = "position-anchor", .target = .box, .fields = &.{} },
+    .{ .property = "position-area", .target = .box, .fields = &.{} },
+    .{ .property = "position-try", .target = .box, .fields = &.{} },
+    .{ .property = "position-try-fallbacks", .target = .box, .fields = &.{} },
+    .{ .property = "position-try-order", .target = .box, .fields = &.{} },
+    .{ .property = "position-visibility", .target = .box, .fields = &.{} },
     .{ .property = "offset-distance", .target = .box, .fields = &.{} },
     .{ .property = "offset-path", .target = .box, .fields = &.{} },
     .{ .property = "offset-position", .target = .box, .fields = &.{} },
@@ -513,6 +521,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "place-content", .target = .box, .fields = &.{ "align_content", "align_main", "grid" } },
     .{ .property = "place-items", .target = .box, .fields = &.{ "align_cross", "grid" } },
     .{ .property = "place-self", .target = .box, .fields = &.{ "align_self", "justify_self" } },
+    // The cascade writes it into the tape's inherited records, as it writes
+    // the visibility.
+    .{ .property = "pointer-events", .target = .box, .fields = &.{} },
     .{ .property = "position", .target = .box, .fields = &.{"position"} },
     .{ .property = "right", .target = .box, .fields = &.{"inset"} },
     // The individual transforms are no field of the box: the cascade

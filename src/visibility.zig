@@ -632,7 +632,7 @@ test "a steady frame of a window that hides elements allocates nothing" {
     try driver.settle();
     driver.window.invalidate();
     try driver.settle();
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
 
 /// The bands of `Bands`, hidden and shown again by a sheet's classes.
@@ -1034,5 +1034,5 @@ test "a steady frame of a window with a view in a hidden element allocates nothi
     try hideBand(driver, &log, false);
     try hideBand(driver, &log, true);
     try hideBand(driver, &log, true);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }

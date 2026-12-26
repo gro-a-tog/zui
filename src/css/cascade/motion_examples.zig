@@ -53,7 +53,7 @@ test "a longhand of motion that inherits takes the parent's, and its initial val
     try testing.expectEqual(std.Io.Duration.fromSeconds(2), c.animation.?.delay);
     // `transition-property` does not inherit, and its initial value is `all`.
     try testing.expectEqual(std.Io.Duration.fromSeconds(3), c.transition.?.timing.eased.duration);
-    try testing.expect(c.transition.?.properties.eql(.full));
+    try testing.expect(c.transition.?.properties.eql(style.Animatable.interpolated));
     try testing.expectEqual(null, declared(&window, .named("a")).?.animation);
 }
 
@@ -126,7 +126,7 @@ test "a frame of a size with a share or a calculation runs no body and allocates
     window.invalidate();
     try window.frame();
     try stepTo(&window, 100);
-    const allocations = failing.allocations;
+    const allocated_bytes = failing.allocated_bytes;
     for (2..6) |frame| {
         try stepTo(&window, @intCast(frame * 100));
         try testing.expectEqual(0, window.core.stats.views_rendered);
@@ -134,7 +134,7 @@ test "a frame of a size with a share or a calculation runs no body and allocates
         try testing.expectEqual(@as(f32, @floatFromInt(100 + (frame * 10))), inner.w);
         try testing.expectEqual(@as(f32, @floatFromInt(80 - (frame * 2))), inner.h);
     }
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
 
 test "a calculation on its way turns around, jumps to a third, and outlives the sheet it came from" {
@@ -354,6 +354,21 @@ test "what a transition could move outlives it, once a state takes the transitio
     try testing.expectEqual(45, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle);
 }
 
+test "keyframes that turn an element on its path fade it too" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\@keyframes enter { from { offset-rotate: 0deg; opacity: 0 } }
+        \\.card { width: 50px; height: 50px; offset-path: ray(90deg); offset-rotate: 90deg; animation: enter 1s linear }
+    });
+    defer window.deinit();
+    try window.frame();
+    try stepTo(&window, 500);
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const node = examples.find(&window, .named("card"));
+    try testing.expectApproxEqAbs(0.5, tape.decors.items[tape.decorOf(node).?].opacity, 0.01);
+    try testing.expectApproxEqAbs(45, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle, 0.1);
+}
+
 test "a restyle that changes nothing of what a transition could move paints nothing" {
     var is_on = false;
     var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
@@ -507,10 +522,10 @@ test "a warm hover and the frames of its fade allocate nothing" {
     var window: TestWindow = try .init(failing.allocator(), testing.io, Board, .{}, .{ .sheet = Board.sheet });
     defer window.deinit();
     try window.frame();
-    var allocations: usize = 0;
+    var allocated_bytes: usize = 0;
     var time: i96 = 0;
-    for (0..4) |round| {
-        if (round == 2) allocations = failing.allocations;
+    for (0..8) |round| {
+        if (round == 2) allocated_bytes = failing.allocated_bytes;
         for ([_]geometry.Point{ Board.overNote(0), Board.overButton(3, 0), Board.overButton(4, 0), Board.overNote(1) }) |point| {
             _ = try Board.hover(&window, point);
             for (0..3) |_| {
@@ -519,7 +534,7 @@ test "a warm hover and the frames of its fade allocate nothing" {
             }
         }
     }
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
 
 /// A card with a box inside it and a view that shows two more.

@@ -303,7 +303,7 @@ test "a value is made on first use and kept across renders" {
     try driver.settle();
     try testing.expectEqual([2]bool{ true, false }, log.open);
     try testing.expectEqual(3, driver.window.core.element_states.entries.count());
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
 
 test "writing a value runs the view that keeps it and the views above it, and no other" {
