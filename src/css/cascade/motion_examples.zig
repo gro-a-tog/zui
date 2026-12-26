@@ -1317,3 +1317,9 @@ test "a color that moves damages the texts that take it, with their lines and th
     // The same and the background.
     try expectDamage(pair_sheet ++ ".moved { background-color: #000000; transition: color 1s linear, background-color 1s linear } .moved:hover { color: #0000ff; background-color: #ffffff }", 9);
 }
+
+test "an opacity that moves damages the element and the texts it fades, and not the rest of the view" {
+    try expectDamage(pair_sheet ++ ".moved { opacity: 0.4; background-color: #000000; transition: opacity 1s linear } .moved:hover { opacity: 1 }", 9);
+    // A text that hangs out of its element.
+    try expectDamage(pair_sheet ++ ".moved { width: 10px; height: 60px; opacity: 0.4; background-color: #000000; transition: opacity 1s linear } .moved:hover { opacity: 1 }", 9);
+}

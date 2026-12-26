@@ -2839,7 +2839,8 @@ fn rewrite(core: *Core, element: Moved) bool {
     if (element.recolor) _ = recolorTexts(core, element.view, element.node);
     const recolored = segment.generation;
     var own: ?Own = null;
-    const is_rewritten = !element.own or rewriteRecords(core, element, &own);
+    var fades = false;
+    const is_rewritten = !element.own or rewriteRecords(core, element, &own, &fades);
     if (!core.scene.has_damage or segment.generation == was or index >= core.scene.drawn.items.len) return is_rewritten;
     const drawn = &core.scene.drawn.items[index];
     // `compose` compares a painted segment with what was drawn.
@@ -2848,7 +2849,7 @@ fn rewrite(core: *Core, element: Moved) bool {
         core.scene.damageRect(drawn.covered);
     } else {
         if (own) |records| damageOwn(&core.scene, index, records);
-        if (recolored != was) damageTexts(core, element.view, element.node);
+        if (recolored != was or fades) damageInside(core, element.view, element.node, fades);
     }
     drawn.generation +%= segment.generation -% was;
     return is_rewritten;
@@ -2856,37 +2857,43 @@ fn rewrite(core: *Core, element: Moved) bool {
 
 /// Adds to the damage where the texts and the icons inside element `node` of
 /// the view at row `view` show that take their color from it or from around
-/// it, with the lines and the shadows of those texts.
-noinline fn damageTexts(core: *Core, view: u32, node: u32) void {
+/// it, with the lines and the shadows of those texts. With `fades` it adds
+/// all that `looks.fadeInside` rewrites.
+noinline fn damageInside(core: *Core, view: u32, node: u32, fades: bool) void {
     const views = core.views.slice();
     const tape = &views.items(.tape)[view];
     const nodes = tape.nodes.slice();
     const end = nodes.items(.end)[node];
     var shown: Damaged = .{ .target = &core.scene, .index = views.items(.segment)[view] };
+    const source = if (fades) std.math.maxInt(u32) else node;
     for (node + 1..end) |n| {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
-            .box, .slot => {},
+            .slot => {},
+            .box => if (fades) if (tape.targetOf(@intCast(n))) |found| {
+                // A look may have rewritten a record on each line of the box.
+                if (tape.targets.items[found].flags.hasAny(.looks)) return core.scene.damageRect(core.scene.drawn.items[shown.index].covered);
+            },
             .text => {
                 const run = tape.texts.items[payload];
-                if (run.color_source <= node) shown.add(run.first_record, run.end_record);
+                if (run.color_source <= source) shown.add(run.first_record, run.end_record);
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
-                if (drawn.color_source <= node and drawn.record != Tape.Target.no_record) shown.add(drawn.record, drawn.record + 1);
+                if (drawn.color_source <= source and drawn.record != Tape.Target.no_record) shown.add(drawn.record, drawn.record + 1);
             },
         }
     }
     const isInside = struct {
-        fn isInside(of: *const Tape, text: u32, from: u32, to: u32) bool {
-            return text > from and text < to and of.texts.items[of.nodes.items(.payload)[text]].color_source <= from;
+        fn isInside(of: *const Tape, text: u32, from: u32, to: u32, of_source: u32) bool {
+            return text > from and text < to and of.texts.items[of.nodes.items(.payload)[text]].color_source <= of_source;
         }
     }.isInside;
     if (tape.decorations != null) for (text_decoration.drawnOf(tape)) |drawn| {
-        if (isInside(tape, drawn.text, node, end)) shown.add(drawn.first, drawn.end);
+        if (isInside(tape, drawn.text, node, end, source)) shown.add(drawn.first, drawn.end);
     };
     if (tape.text_shadows) |declared| for (declared.drawn.items) |drawn| {
-        if (isInside(tape, drawn.text, node, end)) shown.add(drawn.first, drawn.end);
+        if (isInside(tape, drawn.text, node, end, source)) shown.add(drawn.first, drawn.end);
     };
     if (shown.rect) |rect| core.scene.damageRect(rect);
 }
@@ -2926,8 +2933,9 @@ fn damageOwn(target: *scene.Scene, index: u32, records: Own) void {
 }
 
 /// Rewrites the records of `element` and those its opacity fades. Sets `own`
-/// to the records of the element when it rewrote no other.
-fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
+/// to the records of the element when it rewrote no other of the element,
+/// and `fades` when its opacity rewrote what is inside it.
+fn rewriteRecords(core: *Core, element: Moved, own: *?Own, fades: *bool) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[element.view];
     const index = views.items(.segment)[element.view];
@@ -2948,11 +2956,12 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
         // What is inside fades with it, as a group of its own would, where
         // paint left a note of where each record is.
         if (nodes.items(.end)[element.node] != element.node + 1 and !looks.fadeInside(core, element.view, element.node)) return false;
+        fades.* = segment.generation != was;
     }
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
     if (tape.transforms != null and scene_fragments.repaint(tape, segment, element.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
-    if (segment.generation == was and segment.effect_looks.items.len == 0) {
+    if (segment.effect_looks.items.len == 0) {
         const has_shadow = shown.decor.shadow != null;
         own.* = .{ .first = target.record, .len = 1 + @as(u32, @intFromBool(has_shadow)) };
         // A shadow may reach less far than it did.
