@@ -279,6 +279,26 @@ test "a gradient centered at infinity shows the color that its center would" {
     try drawn.expect(10, 10, blue);
 }
 
+test "the pieces of a gradient that round corners cut take each pixel once at every size of the box" {
+    // The border has the corners cut the tile, and the center of the box,
+    // where the pieces meet, is a pixel's center.
+    const stops = [_]style.Stop{ .{ .color = .rgba(0x00000080) }, .{ .color = .rgba(0x00000080) } };
+    const layers = [_]style.Background{.{ .image = .{ .radial = .{ .stops = &stops } } }};
+    const page: style.Box = .{ .padding = .all(3) };
+    for ([_]f32{ 1, 1.1, 1.5 }) |scale| for (0..10) |depth| {
+        const size = 1 - @as(f32, @floatFromInt(depth)) / 100;
+        errdefer std.debug.print("at {d} of its size at a scale of {d}\n", .{ size, scale });
+        const box = sized(45 / scale, 37 / scale, .{ .radius = .all(12), .border = .{ .widths = .all(1), .color = .transparent }, .backgrounds = &layers, .transform = .scaling(.{ .x = size, .y = size, .z = 1 }) });
+        var drawn: Drawn = .{ .window = try .init(testing.allocator, testing.io, One, .{ .box = &page, .child = &box }, .{ .size = .{ .w = 60, .h = 60 }, .scale = scale }) };
+        defer drawn.deinit();
+        drawn.window.core.scene.background = white;
+        try drawn.window.frame();
+        const from: usize = @intFromFloat(@round(3 * scale));
+        for (from + 5..from + 40) |x| try drawn.expect(x, from + 18, .rgb(0x7f7f7f));
+        for (from + 5..from + 32) |y| try drawn.expect(from + 22, y, .rgb(0x7f7f7f));
+    };
+}
+
 test "a conic gradient turns clockwise from up" {
     const layers = [_]style.Background{.{ .image = .{ .conic = .{ .stops = &.{ .{ .color = red }, .{ .color = blue } } } } }};
     const box = sized(40, 40, .{ .backgrounds = &layers });

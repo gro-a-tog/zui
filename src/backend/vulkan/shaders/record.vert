@@ -170,6 +170,9 @@ const float ramp_range_steps = 4096.0;
 const float ramp_turn_steps = 32768.0;
 const float ramp_stretch_steps = 32767.0;
 
+// The steps of a seam between two ramps in one device pixel.
+const float seam_steps = 256.0;
+
 // The relative luminance of WCAG 2, of a color with straight alpha.
 float luminance(vec3 c) {
     vec3 linear = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
@@ -367,7 +370,10 @@ void main() {
                 // `RampShape` in `software/Renderer.zig` makes it: its
                 // center and half size go in `widths`, its radii in
                 // `radii`, the most of a pixel it covers in `limits.y`,
-                // and the seams in `band.x`.
+                // the seams in `band.x`, where the one across and the one
+                // down are in `band.yz`, and the scale in `band.w`. The two
+                // ramps that meet at a seam work it out from rectangles of
+                // their own, and round it to the same step.
                 uint corner = a.w & 3u;
                 vec2 outward = vec2(corner == 1u || corner == 2u ? 1.0 : -1.0, corner >= 2u ? 1.0 : -1.0);
                 float radius = float(a.x) * to_device;
@@ -378,7 +384,9 @@ void main() {
                 radii = vec4(0.0);
                 radii[corner] = radius;
                 limits.y = coverageLimit(cut_half);
-                band = vec4(float((a.w >> 2u) & 15u), 0.0, 0.0, 0.0);
+                uint seams = (a.w >> 2u) & 15u;
+                vec2 seam = center + half_size * vec2((seams & 1u) != 0u ? -1.0 : 1.0, (seams & 2u) != 0u ? -1.0 : 1.0);
+                band = vec4(float(seams), floor(seam * seam_steps + 0.5) / seam_steps, frame.scale);
             }
         }
         if (record_kind == kind_gradient) {
