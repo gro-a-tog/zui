@@ -6,8 +6,6 @@ const geometry = @import("../geometry.zig");
 const paint = @import("paint.zig");
 const shapes = @import("shape.zig");
 
-const FloatShape = @This();
-
 outside: Outside,
 /// How far the shape grows on every side. A share is of the width of the
 /// float's containing block.

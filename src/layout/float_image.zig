@@ -11,7 +11,6 @@ const layers = @import("../scene/layers.zig");
 const paint = @import("../style/paint.zig");
 const scene = @import("../scene.zig");
 const scratchOf = @import("float.zig").scratchOf;
-const Store = @import("../image/Store.zig");
 const Tape = @import("../Tape.zig");
 const Wake = @import("../input/Wake.zig");
 const Point = geometry.Point;

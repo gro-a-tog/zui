@@ -287,7 +287,7 @@ const returning = rules ++
     \\
 ;
 
-test "a paragraph that comes back to the layout lays out its floats and inline boxes as before" {
+test "a paragraph that comes back to the layout lays out its floats and inline boxes again" {
     try expectReturn(returning, .{ .{ 100, 30 }, .{ 100, 50 } }, .{ .{ 100, 30 }, .{ 100, 50 } });
 }
 
