@@ -69,8 +69,8 @@ pub fn forget(declared: *Declared) void {
 }
 
 /// Appends to `out` each feature that an element of view `row` changed
-/// since the run `declared` kept, that `sets` reads, and keeps the run the
-/// tape holds now. `keys` is room for a map from a key to its record.
+/// since the run `declared` kept, that `sets` reads, in the order of the
+/// elements, and keeps the run the tape holds now. `keys` is room for a map from a key to its record.
 pub fn take(
     declared: *Declared,
     gpa: Allocator,
