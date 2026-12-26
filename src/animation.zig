@@ -3675,7 +3675,7 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 /// instead.
 noinline fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
-    if (element.recolor) recolorInside(core, element.view, element.node + 1, element.node);
+    if (element.recolor and !recolorInside(core, element.view, element.node + 1, element.node)) return false;
     if (!element.own) return true;
     const index = core.views.items(.segment)[element.view];
     const segment = &core.scene.segments.items[index];
@@ -3698,17 +3698,20 @@ noinline fn rewrite(core: *Core, element: Moved) bool {
 
 /// Rewrites the records of the texts and icons from element `first` to the end
 /// of element `node` of the view at row `view` that take their color from it or
-/// from around it, and adds where they show to the damage.
-pub noinline fn recolorInside(core: *Core, view: u32, first: u32, node: u32) void {
+/// from around it, and adds where they show to the damage. Returns false when
+/// only a paint of the view shows the color of all of them.
+pub noinline fn recolorInside(core: *Core, view: u32, first: u32, node: u32) bool {
     const index = core.views.items(.segment)[view];
     const segment = &core.scene.segments.items[index];
     const was = segment.generation;
-    if (!recolorTexts(core, view, first, node) or !core.scene.has_damage or index >= core.scene.drawn.items.len) return;
+    const recolored = recolorTexts(core, view, first, node);
+    if (!recolored.is_changed or !core.scene.has_damage or index >= core.scene.drawn.items.len) return !recolored.is_held;
     const drawn = &core.scene.drawn.items[index];
     // `compose` compares a painted segment with what was drawn.
-    if (drawn.is_painted) return;
+    if (drawn.is_painted) return !recolored.is_held;
     damageInside(core, view, first, node, false);
     drawn.generation +%= segment.generation -% was;
+    return !recolored.is_held;
 }
 
 /// Adds to the damage where the texts and the icons from element `first` to
@@ -3951,18 +3954,30 @@ fn hidesLook(table: *const Table, key: Tape.Key, property: Property) bool {
     return table.entries.contains(.{ .element = key, .property = property }) or isHeld(table, key, .initOne(property));
 }
 
+/// What `recolorTexts` did.
+pub const Recolored = struct {
+    /// Whether a record of the view's segment changed.
+    is_changed: bool,
+    /// Whether a plane or what the view hands to the one around it holds a
+    /// text or an icon, which keeps the color it was painted in.
+    is_held: bool,
+};
+
 /// Gives the glyph records of the texts and icons from element `first` to the
 /// end of element `node` of the view at row `view` that take their color from
-/// it or from around it the color their runs hold, as `looks` colors them, and
-/// returns whether a record changed.
-pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) bool {
+/// it or from around it the color their runs hold, as `looks` colors them.
+pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) Recolored {
     const views = core.views.slice();
     const tape = &views.items(.tape)[view];
-    const segment = &core.scene.segments.items[views.items(.segment)[view]];
+    const index = views.items(.segment)[view];
+    const segment = &core.scene.segments.items[index];
     const records = segment.records.items;
     const nodes = tape.nodes.slice();
     const casts = tape.text_shadows != null;
     var changed = false;
+    // Paint forgets where the records are that it wrote elsewhere, and those
+    // of what it passed over.
+    var is_lost = false;
     for (first..nodes.items(.end)[node]) |n| {
         const payload = nodes.items(.payload)[n];
         switch (nodes.items(.kind)[n]) {
@@ -3970,19 +3985,24 @@ pub fn recolorTexts(core: *Core, view: u32, first: u32, node: u32) bool {
             .text => {
                 const run = tape.texts.items[payload];
                 if (run.color_source > node) continue;
+                is_lost = is_lost or run.end_record == 0;
                 changed = looks.recolor(records, run.first_record, run.end_record, run.color, looks.alphaOf(tape, n)) or changed;
                 if (casts) changed = text_shadow.recolor(tape, records, @intCast(n), run.color, looks.alphaOf(tape, n)) or changed;
             },
             .icon => {
                 const drawn = tape.icons.items[payload];
-                if (drawn.color_source > node or drawn.record == Tape.Target.no_record) continue;
+                if (drawn.color_source > node) continue;
+                if (drawn.record == Tape.Target.no_record) {
+                    is_lost = true;
+                    continue;
+                }
                 changed = looks.recolor(records, drawn.record, drawn.record + 1, drawn.color, looks.alphaOf(tape, n)) or changed;
             },
         }
     }
     if (tape.decorations != null) changed = recolorLines(tape, records, node) or changed;
     if (changed) segment.generation +%= 1;
-    return changed;
+    return .{ .is_changed = changed, .is_held = is_lost and scene.holdsElsewhere(&core.scene, index) };
 }
 
 /// Gives the lines in `currentcolor` that element `node` and those inside
@@ -4050,7 +4070,7 @@ pub fn restate(core: *Core, at: hit.Hit, state: looks.State) bool {
     }
     // A look's color colored the texts where it goes, and they show where
     // the transition has them.
-    const recolored = has_color and recolorTexts(core, at.view, node + 1, node);
+    const recolored = has_color and recolorTexts(core, at.view, node + 1, node).is_changed;
     if (has_color) handLook(core, at.view, node);
     if (target.record == Tape.Target.no_record) return (repaintHeld(core, at.view, at.target) orelse false) or recolored;
     const shown = paintOf(core, tape, node, target.*, state);

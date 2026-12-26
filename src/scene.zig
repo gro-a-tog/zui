@@ -7911,6 +7911,13 @@ pub fn heldLook(scene: *const Scene, index: u32, target: u32) ?struct { u32, u32
     return null;
 }
 
+/// Whether a plane of the view whose segment is `index`, or what the view
+/// hands to the view around it, holds records of it.
+pub fn holdsElsewhere(scene: *const Scene, index: u32) bool {
+    if (index < scene.spatial.items.len and scene.spatial.items[index].segment != Plane.none) return true;
+    return index < scene.lifted.items.len and scene.lifted.items[index].hands.items.len != 0;
+}
+
 fn orderLiftedLook(target: u32, look: LiftedLook) std.math.Order {
     return std.math.order(target, look.target);
 }
