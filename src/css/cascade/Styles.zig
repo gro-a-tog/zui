@@ -968,7 +968,7 @@ pub fn motionsOf(styles: *const Styles, row: u32) []const animation.Declared {
 
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
 /// is empty, and the next view in its row starts from its own body.
-pub fn forget(styles: *Styles, row: u32) void {
+pub fn forget(styles: *Styles, core: *const Core, row: u32) void {
     styles.matched.forget(row);
     if (styles.counters.is_active) styles.counters.forget(row);
     if (row >= styles.views.items.len) return;
@@ -990,6 +990,11 @@ pub fn forget(styles: *Styles, row: u32) void {
     view.directions.clearRetainingCapacity();
     view.handed_align = .start;
     view.handed_direction = .left_to_right;
+    if (styles.custom_motions.hasPlaces() or styles.custom_motions.sizes.count() != 0) {
+        const key = core.views.items(.key)[row];
+        styles.custom_motions.dropView(core.gpa, &styles.customs, key);
+        styles.live_readers.dropView(key);
+    }
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
@@ -2260,7 +2265,12 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.note(&core.scene.animations, gpa, row);
     // Each element whose transition moves custom properties noted what it
     // showed in this pass, and those that did not went.
-    if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.gpa, &styles.customs, core.views.items(.key)[row], styles.pass);
+    if (styles.custom_motions.hasPlaces()) {
+        const key = core.views.items(.key)[row];
+        styles.custom_motions.sweep(core.gpa, &styles.customs, key, styles.pass);
+        // A frame records them again for the elements that move.
+        styles.live_readers.dropView(key);
+    }
     if (extended and features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
 }
 

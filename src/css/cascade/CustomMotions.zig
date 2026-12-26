@@ -421,6 +421,18 @@ pub fn dropSize(motions: *CustomMotions, element: Tape.Key) void {
     if (dropped.value.transition != null) motions.under_way -= 1;
 }
 
+/// Ends every motion of the elements of view `view`, which is gone, and
+/// forgets what they showed.
+pub fn dropView(motions: *CustomMotions, gpa: Allocator, customs: *Customs, view: Tape.Key) void {
+    var i = motions.running.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (motions.running.items[i].view == view) motions.remove(gpa, customs, i);
+    }
+    motions.sweep(gpa, customs, view, null);
+    motions.sweepSizes(view, null);
+}
+
 /// Keeps `map` as what the element at `place` showed, which a transition
 /// moved at `moved`, or null where none did since the element was last
 /// followed.
@@ -439,8 +451,8 @@ pub fn hasPlaces(motions: *const CustomMotions) bool {
 /// Forgets what each element of view `view` showed that pass `stamp`, which
 /// restyled every element of the view, did not reach, and ends its
 /// animations: the elements that went, and those whose motions no longer
-/// move custom properties.
-pub fn sweep(motions: *CustomMotions, gpa: Allocator, customs: *Customs, view: Tape.Key, stamp: u32) void {
+/// move custom properties. With no `stamp`, every element of the view.
+pub fn sweep(motions: *CustomMotions, gpa: Allocator, customs: *Customs, view: Tape.Key, stamp: ?u32) void {
     const showed = motions.showed.values();
     var i = showed.len;
     while (i > 0) {
@@ -456,8 +468,9 @@ pub fn sweep(motions: *CustomMotions, gpa: Allocator, customs: *Customs, view: T
 }
 
 /// Forgets the font size of each element of view `view` that pass `stamp`,
-/// which restyled every element of the view, did not reach.
-pub fn sweepSizes(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
+/// which restyled every element of the view, did not reach. With no
+/// `stamp`, every element of the view.
+pub fn sweepSizes(motions: *CustomMotions, view: Tape.Key, stamp: ?u32) void {
     var i = motions.sizes.count();
     while (i > 0) {
         i -= 1;

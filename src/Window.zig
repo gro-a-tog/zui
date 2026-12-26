@@ -2056,7 +2056,7 @@ fn destroyView(core: *Self, index: u32) void {
     if (core.timers.count() != 0) timer.drop(core, index);
     if (core.lists.states.count() != 0) measured_list.retire(core, index);
     if (core.scene.animations.entries.count() != 0) animation.drop(&core.scene.animations, views.items(.segment)[index]);
-    if (core.styles) |styles| styles.forget(index);
+    if (core.styles) |styles| styles.forget(core, index);
     // The memory waits in the row for the next view of the same type.
     views.items(.header)[index].retire(core.io);
     views.items(.retired)[index] = views.items(.header)[index];
