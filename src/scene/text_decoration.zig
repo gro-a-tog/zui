@@ -546,7 +546,8 @@ const Painter = struct {
         const run = tape.texts.items[nodes.items(.payload)[n]];
         const px = run.size * painter.scale;
         if (!(px > 0)) return;
-        const metrics = try system.fontMetrics(painter.gpa, run.font, px);
+        const face = try text_element.faceOf(system, painter.gpa, tape, run);
+        const metrics = system.fontMetrics(face, px);
         var span: Span = .{
             .scale = painter.scale,
             .x = 0,
@@ -555,7 +556,7 @@ const Painter = struct {
             .size = px,
             .ascent = @round(metrics.ascent),
             .descent = @round(metrics.descent),
-            .metrics = try system.decorationMetrics(painter.gpa, run.font, px),
+            .metrics = system.decorationMetrics(face, px),
         };
         // A text inside a float or an atomic inline is on the lines of
         // the paragraph inside that box, which is a block container of
@@ -583,11 +584,12 @@ const Painter = struct {
                     const of = if (outer == 0) tape.texts.items[nodes.items(.payload)[paragraph + 1]] else text_element.boxRun(tape, decorator) orelse run;
                     const size = of.size * painter.scale;
                     if (size > 0) {
-                        const around = try system.fontMetrics(painter.gpa, of.font, size);
+                        const outer_face = try text_element.faceOf(system, painter.gpa, tape, of);
+                        const around = system.fontMetrics(outer_face, size);
                         span.size = size;
                         span.ascent = @round(around.ascent);
                         span.descent = @round(around.descent);
-                        span.metrics = try system.decorationMetrics(painter.gpa, of.font, size);
+                        span.metrics = system.decorationMetrics(outer_face, size);
                     }
                 }
             }

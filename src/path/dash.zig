@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const Point = geometry.Point;
 const path = @import("../path.zig");
+const curves = @import("curve.zig");
 
 /// The most dashes one call cuts. A pattern finer than that draws solid
 /// lines, which is what a finer one looks like at any size worth drawing.
@@ -106,23 +107,22 @@ fn walkLines(drawn: path.Path, tolerance: f32, visitor: anytype) Allocator.Error
             at = to;
         },
         .quad => |curve| {
-            const count = pieces(secondDifference(at, curve.control, curve.to) / 4, tolerance);
+            const count = curves.quadPieces(at, curve.control, curve.to, tolerance);
             var from = at;
             for (1..count + 1) |i| {
                 const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count));
-                const to = if (i == count) curve.to else quadAt(at, curve.control, curve.to, t);
+                const to = if (i == count) curve.to else curves.quadAt(at, curve.control, curve.to, t);
                 try visitor.step(.{ .line = .{ .from = from, .to = to } });
                 from = to;
             }
             at = curve.to;
         },
         .cubic => |curve| {
-            const bend = @max(secondDifference(at, curve.control_0, curve.control_1), secondDifference(curve.control_0, curve.control_1, curve.to));
-            const count = pieces(bend * 3 / 4, tolerance);
+            const count = curves.cubicPieces(at, curve.control_0, curve.control_1, curve.to, tolerance);
             var from = at;
             for (1..count + 1) |i| {
                 const t = @as(f32, @floatFromInt(i)) / @as(f32, @floatFromInt(count));
-                const to = if (i == count) curve.to else cubicAt(at, curve.control_0, curve.control_1, curve.to, t);
+                const to = if (i == count) curve.to else curves.cubicAt(at, curve.control_0, curve.control_1, curve.to, t);
                 try visitor.step(.{ .line = .{ .from = from, .to = to } });
                 from = to;
             }
@@ -133,39 +133,6 @@ fn walkLines(drawn: path.Path, tolerance: f32, visitor: anytype) Allocator.Error
             try visitor.step(.close);
             at = start;
         },
-    };
-}
-
-/// How far a curve bends: the length of the second difference of three
-/// points along its control polygon.
-fn secondDifference(a: Point, b: Point, c: Point) f32 {
-    return std.math.hypot(a.x - 2 * b.x + c.x, a.y - 2 * b.y + c.y);
-}
-
-/// How many lines follow a curve within `tolerance`, when its chords stray
-/// by at most `bend` divided by the square of their count.
-fn pieces(bend: f32, tolerance: f32) usize {
-    const count = @ceil(@sqrt(bend / @max(tolerance, 1e-6)));
-    return @intFromFloat(std.math.clamp(count, 1, 1024));
-}
-
-fn quadAt(p0: Point, p1: Point, p2: Point, t: f32) Point {
-    const u = 1 - t;
-    return .{
-        .x = u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
-        .y = u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y,
-    };
-}
-
-fn cubicAt(p0: Point, p1: Point, p2: Point, p3: Point, t: f32) Point {
-    const u = 1 - t;
-    const a = u * u * u;
-    const b = 3 * u * u * t;
-    const c = 3 * u * t * t;
-    const d = t * t * t;
-    return .{
-        .x = a * p0.x + b * p1.x + c * p2.x + d * p3.x,
-        .y = a * p0.y + b * p1.y + c * p2.y + d * p3.y,
     };
 }
 

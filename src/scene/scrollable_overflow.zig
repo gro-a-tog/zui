@@ -468,7 +468,7 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
         if (rects[at].w > 0 and rects[at].h > 0) reach.add(if (moves) map else null, rects[at]);
         while (next < clips.len and clips[next].node < at) next += 1;
         const is_cut = next < clips.len and clips[next].node == at;
-        if (is_cut and clips[next].edge != Tape.Clip.Edge{}) {
+        if (is_cut and !clips[next].edge.isPlain()) {
             const past = farCornerPast(tape, @intCast(next), if (moves and map != null) nowhere else near);
             reach.add(if (moves) map else null, .{ .x = rects[at].x, .y = rects[at].y, .w = past.x - rects[at].x, .h = past.y - rects[at].y });
         }

@@ -18,6 +18,7 @@ const clamp = @import("clamp.zig");
 const LineCache = @import("../text/LineCache.zig");
 const wrap = @import("../text/wrap.zig");
 const layout = @import("../layout.zig");
+const leaf_callback = @import("leaf_callback.zig");
 const alignment = @import("alignment.zig");
 const grid = @import("grid.zig");
 const grid_area = @import("grid_area.zig");
@@ -100,6 +101,9 @@ pub const Scratch = struct {
     member: std.ArrayList(u32) = .empty,
     /// Written by paint: whether `clip` cuts an element, as `cutOf` says.
     has_cuts: bool = false,
+    /// Written by paint: whether that or a clip path keeps the pointer from
+    /// some of an element.
+    cuts_pointer: bool = false,
     /// Scratch of paint: the stacked elements in declaration order, their
     /// indices sorted by stacking context and level, and a stack that the
     /// walks push to and pop from.
@@ -162,6 +166,8 @@ pub const Scratch = struct {
     /// `fixed` element of a nested view is placed against, or null for a
     /// root view, whose space is the window's.
     viewport: ?geometry.Size = null,
+    /// Written by `run`: the space it laid the tape out in.
+    space: layout.Space = .{ .width = std.math.inf(f32), .height = std.math.inf(f32) },
     /// Written by `run`: the inline boxes of paragraphs that are `relative`
     /// and that their insets move, whose runs paint reads the place of from
     /// the paragraph's lines.
@@ -483,6 +489,42 @@ pub fn marginOf(tape: *const Tape, record: *const Tape.RareLayout, width: f32) g
         .bottom = resolveLength(margin.bottom, added.bottom, width) orelse 0,
         .left = resolveLength(margin.left, added.left, width) orelse 0,
     };
+}
+
+/// The used margins of element `n` of the laid out `tape`, whose shares are
+/// of what its parent leaves inside its padding.
+pub fn usedMarginOf(tape: *const Tape, n: u32) geometry.Edges {
+    const parent = boxParent(tape, n);
+    const padding = tape.nodes.items(.layout)[parent].padding;
+    const record = rareLayoutOf(tape, n);
+    return marginOf(tape, &record, @max(tape.nodes.items(.rect)[parent].w - padding.left - padding.right, 0));
+}
+
+/// Where the boxes of element `n` of the laid out `tape` are.
+pub fn boxesOf(tape: *const Tape, n: u32) style.shape.Boxes {
+    const nodes = tape.nodes.slice();
+    const paint = nodes.items(.paint)[n];
+    return .{
+        .border = nodes.items(.rect)[n],
+        .widths = paint.border_widths,
+        .insets = nodes.items(.layout)[n].padding,
+        .margin = usedMarginOf(tape, n),
+        .radius = paint.radius,
+        .contour = tape.contourOf(n) orelse .{},
+    };
+}
+
+/// Where the boxes are of the element whose box holds element `n` of the
+/// laid out `tape` as its containing block, or the initial containing block
+/// alone where none does.
+pub fn containerBoxesOf(tape: *const Tape, n: u32) style.shape.Boxes {
+    if (tape.declaredPositions().len == 0) return boxesOf(tape, boxParent(tape, n));
+    const scratch = tape.positionScratch().?;
+    const own = scratch.positionOf(n);
+    if (own != .absolute and own != .fixed) return boxesOf(tape, boxParent(tape, n));
+    if (containerAround(scratch, tape, n, own)) |at| return boxesOf(tape, at);
+    if (own == .fixed) if (scratch.viewport) |viewport| return .{ .border = .{ .w = viewport.w, .h = viewport.h } };
+    return .{ .border = initialBlock(scratch.space, tape.nodes.items(.rect)[0]) };
 }
 
 /// The box inside `rect` less `edges`.
@@ -961,6 +1003,7 @@ pub fn run(
     // tells where baselines lie, says what a `fixed` element is placed
     // against in a view mounted in another.
     scratch.viewport = if (comptime std.meta.hasMethod(@TypeOf(context), "viewport")) context.viewport() else null;
+    scratch.space = space;
 
     scratch.has_containers = hasContainers(tape);
     scratch.is_cut = if (tape.layout_scratch.?.columns) |columns| columns.is_running else false;
@@ -984,7 +1027,7 @@ pub fn run(
         // Through a leaf type of its own, so that the passes keep the one caller
         // with `context` that LLVM inlines: a second costs the benchmark's text
         // scene about 2,000 instructions a frame, on tapes that position nothing.
-        const Leaf = Whole(Error, @TypeOf(context), leafSize);
+        const Leaf = Whole(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize));
         size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
@@ -1287,18 +1330,17 @@ fn isKept(scratch: *const Scratch, n: u32) bool {
     return at < scratch.part_nodes.items.len and scratch.part_nodes.items[at] == n;
 }
 
-/// The leaf callback of a whole tape, which hands each leaf to `leafSize`
-/// as it is.
-fn Whole(
-    comptime Error: type,
-    comptime Context: type,
-    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
-) type {
+/// The leaf callback of a whole tape, which hands each leaf to that of
+/// `Outer` as it is.
+pub fn Whole(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
 
-        fn size(whole: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
-            return leafSize(whole.context, node, width);
+        pub const Around = Outer.Around;
+        const Context = Outer.Context;
+
+        pub fn size(whole: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            return Outer.size(whole.context, node, width);
         }
 
         pub fn baseline(whole: @This(), node: Tape.Node, width: f32) ?layout.Baselines {
@@ -1321,13 +1363,9 @@ fn Whole(
     };
 }
 
-/// The leaf callback of a part, which hands each leaf to `leafSize` by its
+/// The leaf callback of a part, which hands each leaf to that of `Outer` by its
 /// index on the tape the part was gathered from.
-fn Part(
-    comptime Error: type,
-    comptime Context: type,
-    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
-) type {
+pub fn Part(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
         nodes: []const u32,
@@ -1336,8 +1374,11 @@ fn Part(
         /// across, and down.
         is_static: [2]bool = .{ false, false },
 
-        fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
-            return leafSize(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
+        pub const Around = Outer.Around;
+        const Context = Outer.Context;
+
+        pub fn size(part: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            return Outer.size(part.context, @fromBackingInt(part.nodes[@backingInt(node)]), width);
         }
 
         pub const keeps_rects = true;
@@ -1392,7 +1433,7 @@ fn layOutPart(
     is_static: [2]bool,
 ) Error!geometry.Size {
     const part = &scratch.part;
-    const Leaf = Part(Error, @TypeOf(context), leafSize);
+    const Leaf = Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize));
     const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .is_static = is_static };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
@@ -1436,7 +1477,7 @@ fn leastWidthOfPart(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!f32 {
     const part = &scratch.part;
-    const Leaf = Part(Error, @TypeOf(context), leafSize);
+    const Leaf = Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize));
     const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch };
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
@@ -2801,14 +2842,19 @@ pub fn rootMakesContext(scratch: *const Scratch, tape: *const Tape) bool {
 pub fn cutOf(tape: *const Tape, n: u32) ?Rect {
     const effect = &tape.decors.items[tape.decorOf(n) orelse return null].effect;
     const path = effect.clip_path orelse return null;
-    if (!path.isClip() or effect.isGroup()) return null;
-    return path.inset.within(tape.nodes.items(.rect)[n]);
+    if (!path.is_clip or effect.isGroup()) return null;
+    return path.shape.?.inset.within(tape.nodes.items(.rect)[n]);
+}
+
+fn clipPathOf(tape: *const Tape, n: u32) ?*const style.ClipPath {
+    return tape.decors.items[tape.decorOf(n) orelse return null].effect.clip_path;
 }
 
 /// Whether `decor`, which has a clip path, makes its element a stacking
-/// context. Notes in `scratch` one whose path is a `clip`, which cuts the
-/// element in place.
+/// context. Notes in `scratch` that the tape has one, and one whose path is a
+/// `clip`, which cuts the element in place.
 noinline fn isFadedOrCut(scratch: *Scratch, decor: *const Tape.Decor) bool {
+    scratch.cuts_pointer = true;
     if (!decor.isGroup()) scratch.has_cuts = true;
     return decor.opacity < 1 or decor.effect.isContext();
 }
@@ -2966,6 +3012,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     // before what its view hands, which is inside it.
     scratch.stacked.clearRetainingCapacity();
     scratch.has_cuts = false;
+    scratch.cuts_pointer = false;
     const records = scratch.records.items;
     const decors = tape.decors.items;
     const proxies = scratch.proxies.items;
@@ -4105,7 +4152,7 @@ pub fn reach(tape: *const Tape, n: u32, point: Point, scale: f32) ?Point {
 /// came into the plane. With `outermost` of `none`, every one does.
 pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermost: u32) ?Point {
     const scratch = tape.positionScratch().?;
-    if (scratch.has_cuts and isOutsideCut(tape, n, point, scale, outermost)) return null;
+    if (scratch.cuts_pointer and isOutsideCut(tape, n, point, scale, outermost)) return null;
     const clips = tape.clips.items;
     // What every mover around the element adds, then each clip's rectangle
     // checked in the coordinates of the movers around it alone.
@@ -4130,14 +4177,18 @@ pub fn reachWithin(tape: *const Tape, n: u32, point: Point, scale: f32, outermos
     return .{ .x = point.x + total.x, .y = point.y + total.y };
 }
 
-/// Whether `clip` cuts away what `reachWithin` finds of element `n` at
-/// `point`. Out of line, as few tapes have a `clip`.
+/// Whether `clip` or a clip path cuts away what `reachWithin` finds of
+/// element `n` at `point` (css-masking-1 §the-clip-path). Out of line, as few
+/// tapes have either.
 noinline fn isOutsideCut(tape: *const Tape, n: u32, point: Point, scale: f32, outermost: u32) bool {
     var at = n;
     while (true) : (at = tape.nodes.items(.parent)[at]) {
-        if (cutOf(tape, at)) |rect| {
-            const shift = shiftWithin(tape, at, scale, outermost);
-            if (!contains(rect, .{ .x = point.x + shift.x, .y = point.y + shift.y })) return true;
+        if (clipPathOf(tape, at)) |path| {
+            // The path of an element with a plane cuts inside the plane.
+            if (at == outermost or planeOf(tape, at) == none) {
+                const shift = shiftWithin(tape, at, scale, outermost);
+                if (!path.figureIn(boxesOf(tape, at)).contains(.{ .x = point.x + shift.x, .y = point.y + shift.y })) return true;
+            }
         }
         if (at == 0 or at == outermost) return false;
     }
@@ -5325,10 +5376,12 @@ test "an opacity under one makes a stacking context, which keeps the levels insi
     defer testing.allocator.free(records);
     // Level 10 orders the green box among what the faded box holds, and the
     // faded box paints at level 0, under the blue box at level 1.
-    try testing.expectEqual(3, records.len);
-    try testing.expectEqual(fade(red), records[0].color);
-    try testing.expectEqual(fade(green), records[1].color);
-    try testing.expectEqual(blue, records[2].color);
+    try testing.expectEqual(5, records.len);
+    try testing.expectEqual(.open, records[0].groupOf().?.part);
+    try testing.expectEqual(red, records[1].color);
+    try testing.expectEqual(green, records[2].color);
+    try testing.expectEqual(.close, records[3].groupOf().?.part);
+    try testing.expectEqual(blue, records[4].color);
 }
 
 /// Two clickable boxes that overlap, the first raised by a level, and what

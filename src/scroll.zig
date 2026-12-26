@@ -608,7 +608,7 @@ fn start(core: *Core, container: Container, kind: Motion.Kind, curve: Curve, tar
 
 /// The container that `view_key` and `key` name, looked for first at
 /// `view` and `clip`, or null when a render left it out.
-fn locate(core: *const Core, view_key: Tape.Key, key: Tape.Key, view: u32, clip: u32) ?Container {
+pub fn locate(core: *const Core, view_key: Tape.Key, key: Tape.Key, view: u32, clip: u32) ?Container {
     const views = core.views.slice();
     const index = if (view < views.len and views.items(.key)[view] == view_key and core.by_key.get(view_key) == view) view else core.by_key.get(view_key) orelse return null;
     const tape = &views.items(.tape)[index];
@@ -743,7 +743,7 @@ fn chooseAlong(boxes: []const Box, comptime axis: AxisName, port: snap.Port, str
 
 /// A length of `scroll-padding` in logical pixels, for a container
 /// `length` long along the side's axis.
-fn resolve(padding: style.Mixed(style.Length), along: f32) f32 {
+pub fn resolve(padding: style.Mixed(style.Length), along: f32) f32 {
     return switch (padding.length) {
         .fixed => |pixels| @max(pixels, 0),
         .percent => |share| @max(share * along + padding.offset, 0),

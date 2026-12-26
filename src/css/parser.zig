@@ -9,6 +9,7 @@ const Diagnostics = @import("Diagnostics.zig");
 const properties = @import("properties.zig");
 const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
+const timelines = @import("timelines.zig");
 const tokenizer = @import("tokenizer.zig");
 const AtRule = Sheet.AtRule;
 const Range = Sheet.Range;
@@ -822,12 +823,15 @@ const Parser = struct {
         };
     }
 
-    /// `<keyframe-selector>#`: `from`, `to` and percentages.
+    /// `<keyframe-selector>#`: `from`, `to` and percentages, those of a named
+    /// range of a timeline too (scroll-animations-1, appendix A).
     fn checkKeyframeSelectors(p: *Parser, prelude: Span) Error!void {
         var t: Tokenizer = .initRange(p.tokenizer.buffer, prelude.bytes());
         while (true) {
-            const token = nextSolid(&t);
-            const is_offset = token.tag == .percentage or (token.tag == .ident and
+            var token = nextSolid(&t);
+            const is_in_range = token.tag == .ident and timelines.isRangeName(p.text(token));
+            if (is_in_range) token = nextSolid(&t);
+            const is_offset = token.tag == .percentage or (token.tag == .ident and !is_in_range and
                 (tokenizer.eqlKeyword(p.text(token), "from") or tokenizer.eqlKeyword(p.text(token), "to")));
             if (!is_offset) return p.fail(.invalid_prelude, token.loc);
             const after = nextSolid(&t);

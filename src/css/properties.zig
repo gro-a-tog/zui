@@ -355,7 +355,9 @@ pub const mapped = [_]Mapping{
     .{ .property = "font-feature-settings", .target = .box, .fields = &.{} },
     .{ .property = "font-kerning", .target = .box, .fields = &.{} },
     .{ .property = "font-language-override", .target = .box, .fields = &.{} },
+    .{ .property = "font-palette", .target = .box, .fields = &.{} },
     .{ .property = "font-size", .target = .inherited, .fields = &.{"size"} },
+    .{ .property = "font-size-adjust", .target = .box, .fields = &.{} },
     .{ .property = "font-stretch", .target = .box, .fields = &.{} },
     .{ .property = "font-style", .target = .box, .fields = &.{} },
     .{ .property = "font-synthesis", .target = .box, .fields = &.{} },
@@ -458,6 +460,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "object-view-box", .target = .box, .fields = &.{} },
     // The motion path, which no field of the box holds and the cascade
     // composes into the element's 3D record.
+    .{ .property = "offset", .target = .box, .fields = &.{} },
     .{ .property = "offset-anchor", .target = .box, .fields = &.{} },
     .{ .property = "anchor-name", .target = .box, .fields = &.{} },
     .{ .property = "anchor-scope", .target = .box, .fields = &.{} },
@@ -563,6 +566,11 @@ pub const mapped = [_]Mapping{
     .{ .property = "scrollbar-color", .target = .box, .fields = &.{} },
     .{ .property = "scrollbar-gutter", .target = .box, .fields = &.{} },
     .{ .property = "scrollbar-width", .target = .box, .fields = &.{} },
+    // The shape that lines wrap around is no field of the box: the cascade
+    // writes it beside the element's lengths.
+    .{ .property = "shape-image-threshold", .target = .box, .fields = &.{} },
+    .{ .property = "shape-margin", .target = .box, .fields = &.{} },
+    .{ .property = "shape-outside", .target = .box, .fields = &.{} },
     .{ .property = "tab-size", .target = .box, .fields = &.{} },
     .{ .property = "table-layout", .target = .box, .fields = &.{"table_layout"} },
     .{ .property = "text-align", .target = .line, .fields = &.{"text_align"} },
@@ -583,6 +591,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "text-autospace-size", .target = .box, .fields = &.{} },
     .{ .property = "hanging-punctuation", .target = .box, .fields = &.{} },
     .{ .property = "ruby-align", .target = .box, .fields = &.{} },
+    .{ .property = "ruby-overhang", .target = .box, .fields = &.{} },
     .{ .property = "ruby-position", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-skip-ink", .target = .box, .fields = &.{} },
     .{ .property = "text-decoration-style", .target = .box, .fields = &.{} },
@@ -612,6 +621,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "translate", .target = .box, .fields = &.{} },
     .{ .property = "unicode-bidi", .target = .line, .fields = &.{"unicode_bidi"} },
     .{ .property = "vertical-align", .target = .line, .fields = &.{"vertical_align"} },
+    .{ .property = "view-transition-name", .target = .box, .fields = &.{} },
     // Visibility is no field of the box: the cascade writes it into the
     // tape's inherited records, as `Ui.styleVisibility` declares it.
     .{ .property = "visibility", .target = .box, .fields = &.{} },
@@ -632,8 +642,8 @@ pub const mapped = [_]Mapping{
 /// The properties that name an element for a view transition
 /// (css-view-transitions-1 §view-transition-name, and `view-transition-class`
 /// and `view-transition-group` of level 2). A transition reads them from the
-/// matched rules when it starts, so they map to no field and no element pays
-/// for them.
+/// matched rules when it starts, so they map to no field. The cascade takes
+/// from the name alone that its element stacks what is inside it.
 pub const Transition = enum {
     name,
     class,

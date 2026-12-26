@@ -43,14 +43,24 @@ pub const Declared = struct {
         /// shadow at all for `none`, and null for an element that inherits
         /// what `moved` moves.
         shadows: ?[]const Shadow,
-        /// The one shadow a transition or an animation shows in place of
-        /// `shadows`, or null when none moves them.
-        moved: ?Shadow = null,
+        /// What a transition or an animation shows in place of `shadows`.
+        moved: Moved = .no,
+
+        pub const Moved = union(enum) {
+            no,
+            one: Shadow,
+            /// None or more than one, which the animation keeps until after
+            /// the restyle that ends it.
+            list: []const Shadow,
+        };
 
         /// The shadows the element shows.
         pub fn list(entry: *const Entry) []const Shadow {
-            if (entry.moved) |*one| return one[0..1];
-            return entry.shadows orelse &.{};
+            return switch (entry.moved) {
+                .no => entry.shadows orelse &.{},
+                .one => |*one| one[0..1],
+                .list => |shown| shown,
+            };
         }
 
         pub fn eql(a: Entry, b: Entry) bool {
@@ -160,7 +170,7 @@ pub const Declared = struct {
     /// Has element `node` show what it declares or inherits again.
     pub fn stop(declared: *Declared, node: u32) void {
         const at = std.sort.binarySearch(Entry, declared.entries.items, node, orderEntry) orelse return;
-        declared.entries.items[at].moved = null;
+        declared.entries.items[at].moved = .no;
         if (declared.entries.items[at].shadows == null) _ = declared.entries.orderedRemove(at);
     }
 
@@ -189,16 +199,25 @@ pub const Declared = struct {
     /// has one, or what the slot hands the tape. The walk goes up
     /// `parent`, as `looks.alphaOf` walks to an opacity.
     pub fn around(declared: *const Declared, tape: *const Tape, n: u32) *const Entry {
+        return among(declared.entries.items, &declared.handed, tape, n);
+    }
+
+    /// `around` as the restyle before had it, for element `n` of `tape`, which
+    /// held the elements then.
+    pub fn before(declared: *const Declared, tape: *const Tape, n: u32) *const Entry {
+        return among(declared.last.items, &declared.last_handed, tape, n);
+    }
+
+    fn among(items: []const Entry, handed: *const Entry, tape: *const Tape, n: u32) *const Entry {
         const parents = tape.nodes.items(.parent);
-        const items = declared.entries.items;
         var at = n;
         if (items.len != 0) while (true) {
-            if (std.sort.binarySearch(Entry, items, at, orderEntry)) |found| if (items[found].shadows != null or items[found].moved != null) return &items[found];
+            if (std.sort.binarySearch(Entry, items, at, orderEntry)) |found| if (items[found].shadows != null or items[found].moved != .no) return &items[found];
             const parent = parents[at];
             if (parent == at) break;
             at = parent;
         };
-        return &declared.handed;
+        return handed;
     }
 
     /// Whether any text of the tape casts a shadow.

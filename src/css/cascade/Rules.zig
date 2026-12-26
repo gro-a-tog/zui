@@ -17,6 +17,7 @@ const Input = @import("../match/Input.zig");
 const Look = @import("Look.zig");
 const MovingLayers = @import("MovingLayers.zig");
 const scope = @import("../match/scope.zig");
+const Motions = @import("../Motions.zig");
 const parser = @import("../parser.zig");
 const properties = @import("../properties.zig");
 const namespaces = @import("../match/namespaces.zig");
@@ -27,6 +28,7 @@ const Radii = @import("Radii.zig");
 const Style = @import("Style.zig");
 const Interned = @import("interned.zig").Interned;
 const anchors = @import("anchors.zig");
+const line_snap = @import("line_snap.zig");
 const attributes = @import("attributes.zig");
 const grid = @import("../../layout/grid.zig");
 const style = @import("../../style.zig");
@@ -37,6 +39,7 @@ const color_scheme = @import("../color_scheme.zig");
 const hyphenation = @import("../hyphenation.zig");
 const css_color = @import("../color.zig");
 const logical = @import("../logical.zig");
+const timelines = @import("../timelines.zig");
 const css_values = @import("../values.zig");
 const user_select = @import("../../selection/user_select.zig");
 const Token = tokenizer.Token;
@@ -90,9 +93,9 @@ has_control_colors: bool = false,
 /// custom property, so that a container's new size restyles its element.
 has_container_units: bool = false,
 /// Whether a value measures the element's own font with `ex`, `cap`, `ch`,
-/// `ic` or `lh`, or the root's with `rex`, `rch` or `ric`, so that the
-/// cascade computes the element's font family and weight before its other
-/// values.
+/// `ic` or `lh`, or the root's with `rex`, `rcap`, `rch`, `ric` or `rlh`, so
+/// that the cascade computes the element's font family and weight before its
+/// other values.
 has_font_metrics: bool = false,
 /// Whether one of those is `ic` or `ric`, which measures "水", a character
 /// that may open a face only to be measured.
@@ -137,9 +140,9 @@ starting_rules: std.bit_set.Dynamic = .{},
 /// Whether a layer's image that a declaration sets may be a picture named
 /// by `url()`, which a restyle then asks the window's store to load: one
 /// that a value names, or any that waits for its element. Also set for a
-/// sheet that sets a contour, a filter, a blend mode, `isolation`, an outline or
-/// `background-attachment`, for which the restyle marks the view's tape by
-/// `Tape.markStepped`.
+/// sheet that sets a contour, a filter, a blend mode, `isolation`,
+/// `clip-path`, an outline or `background-attachment`, for which the restyle
+/// marks the view's tape by `Tape.markStepped`.
 has_pictures: bool = false,
 /// Whether a declaration sets a side that follows `direction`, which
 /// `Application.flow` marks, so that the cascade tracks each element's
@@ -152,12 +155,15 @@ has_widthless_borders: bool = false,
 hands_border_color: bool = false,
 /// Whether a rule sets the style of a border's side.
 sets_border_style: bool = false,
+/// Whether a rule sets a part of an outline other than its style.
+sets_outline_parts: bool = false,
 /// Whether the cascade does more for each element than offer and resolve
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
 /// value that measures the element's font, a size that `calc-size()` may
 /// write, a border's side whose width is left out, an inherited color of a
-/// border or a `-webkit-box`, so that a sheet with none of them takes a
-/// cascade with no test for each (`Styles.cascade`).
+/// border, a line whose width snaps to device pixels or a `-webkit-box`, so
+/// that a sheet with none of them takes a cascade with no test for each
+/// (`Styles.cascade`).
 has_rare_cascade: bool = false,
 /// Whether a declaration sets a property or a value of
 /// css-anchor-position-1, which `anchors.settle` computes.
@@ -165,6 +171,13 @@ has_anchors: bool = false,
 /// Whether a scroll may move or restyle an element past those that the scroll
 /// container holds.
 follows_scroll: bool = false,
+/// What widths the rules give borders, outlines and column rules.
+line_widths: line_snap.Kind = .none,
+/// The device pixels of a logical one, which `followScale` sets, or null
+/// before the first restyle.
+scale: ?f32 = null,
+/// Whether such a width may lie between two device pixels at `scale`.
+snaps_lines: bool = false,
 /// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
 /// asks for one, which `Style.settleBox` computes.
 has_legacy_box: bool = false,
@@ -228,6 +241,8 @@ position_try_reach: u64 = 0,
 one_class: ?OneClass = null,
 /// The grid templates that restyles composed.
 templates: Interned(grid.Template) = .{},
+/// The shapes of floats that restyles composed.
+float_shapes: Interned(style.FloatShape) = .{},
 /// The motion paths that restyles composed.
 offsets: Interned(style.Offset) = .{},
 /// The background layers and masks that styles composed from their
@@ -628,6 +643,8 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 needs.insert(.font);
             } else if (property == .font_weight and (tokenizer.eqlKeyword(raw, "bolder") or tokenizer.eqlKeyword(raw, "lighter"))) {
                 needs.insert(.font);
+            } else if (property == .font_size_adjust and tokenizer.eqlKeyword(raw, "from-font")) {
+                needs.setUnion(.initMany(&.{ .font, .glyph_metrics }));
             } else if (systemColorOf(property, raw) != null) {
                 needs.insert(.scheme);
             },
@@ -654,10 +671,38 @@ pub fn needsOfKeyframe(sheet: *const Sheet, rule: Sheet.Rule) Needs {
     for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
         if (d.important or d.property == .custom) continue;
         var needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .background);
-        if (std.ascii.eqlIgnoreCase(sheet.propertyName(d), "text-shadow")) needs.remove(.color);
+        const name = sheet.propertyName(d);
+        if (std.ascii.eqlIgnoreCase(name, "text-shadow")) needs.remove(.color);
+        const takes_ink = std.ascii.eqlIgnoreCase(name, "box-shadow") or std.ascii.eqlIgnoreCase(name, "outline") or std.ascii.eqlIgnoreCase(name, "outline-color");
+        if (takes_ink and isUncolored(sheet.tokens[d.value.start..d.value.end], sheet.source)) needs.insert(.color);
         all.setUnion(needs);
     }
     return all;
+}
+
+/// Whether an item of the list `tokens` names no color. `none` is no item.
+fn isUncolored(tokens: []const Token, source: []const u8) bool {
+    var is_colored = true;
+    var depth: u32 = 0;
+    for (tokens, 0..) |token, i| {
+        switch (token.tag) {
+            .whitespace => continue,
+            .r_paren => depth -|= 1,
+            .comma => if (depth == 0) {
+                if (!is_colored) return true;
+                is_colored = false;
+                continue;
+            },
+            else => {},
+        }
+        if (depth == 0) {
+            if (i == 0) is_colored = false;
+            var reader: css_values.Reader = .{ .tokens = tokens[i..], .source = source };
+            if (css_color.parse(&reader, .{}) != null or tokenizer.eqlKeyword(token.loc.slice(source), "none")) is_colored = true;
+        }
+        if (token.tag == .function or token.tag == .l_paren) depth += 1;
+    }
+    return !is_colored;
 }
 
 /// Whether a value of `property` that names no color is drawn in the
@@ -886,7 +931,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     builder.corner_radii = .{};
     rules.corner_radii.keepDeclared();
     for (rules.applications) |application| rules.sets.insert(application.property);
-    rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter) or rules.sets.contains(.background_attachment) or rules.sets.contains(.outline_style) or hasPictures(rules.values, rules.contextual);
+    rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.clip_path) or rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter) or rules.sets.contains(.background_attachment) or rules.sets.contains(.outline_style) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
     rules.has_flow_relative = noteFlow(rules);
     const font_units = fontUnitsOf(rules);
@@ -898,6 +943,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.sets_border_style = for (rules.applications) |application| {
         if (Style.borderWidthOf(application.property) != null) break true;
     } else false;
+    rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.has_legacy_box = hasLegacyBox(rules);
@@ -928,9 +974,30 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     } else for (rules.applications) |application| {
         if (takesOwnColor(application.property)) break true;
     } else false;
-    rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box or rules.has_anchors;
+    rules.line_widths = .of(rules);
+    rules.has_rare_cascade = rules.needsRareCascade();
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// Whether the cascade of an element does what `has_rare_cascade` names.
+fn needsRareCascade(rules: *const Rules) bool {
+    return rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box or rules.has_anchors or rules.snaps_lines;
+}
+
+/// Takes `scale` as the one that the widths of lines snap to. Returns whether
+/// widths computed before it are to be computed again.
+pub fn followScale(rules: *Rules, scale: f32) bool {
+    const was = rules.scale;
+    if (was == scale) return false;
+    rules.scale = scale;
+    rules.snaps_lines = switch (rules.line_widths) {
+        .none => false,
+        .whole => rules.has_zoom or scale != @floor(scale),
+        .split => true,
+    };
+    rules.has_rare_cascade = rules.needsRareCascade();
+    return was != null and rules.line_widths != .none;
 }
 
 /// Puts after `source` what closes it where its end cut something off, as
@@ -1049,12 +1116,14 @@ fn errorOf(sheet: *const Sheet, skipped: Skipped) ?Diagnostics.Error {
 /// Whether another part of zui reads `property` from the sheet itself,
 /// though the cascade maps no field from it: the transitions and
 /// animations that `Motions` reads, the content and quotes that
-/// `Generated` reads, and the counters and markers that `Counters` reads.
+/// `Generated` reads, the counters and markers that `Counters` reads, and
+/// the timelines that `css/timelines.zig` reads.
 fn isReadElsewhere(property: properties.Name) bool {
     const name = property.text() orelse return false;
     for ([_][]const u8{ "transition", "animation", "counter-", "list-style" }) |prefix| {
         if (std.mem.startsWith(u8, name, prefix)) return true;
     }
+    if (timelines.isRead(property)) return true;
     return std.mem.eql(u8, name, "content") or std.mem.eql(u8, name, "quotes");
 }
 
@@ -1092,7 +1161,8 @@ pub const Feature = enum {
     generated,
     /// A rule styles a first line or a first letter.
     firsts,
-    /// A rule sets `text-shadow`, which the texts take from their elements.
+    /// A rule or a keyframe sets `text-shadow`, which the texts take from
+    /// their elements.
     text_shadows,
     /// A rule sets `visibility` or `pointer-events` in a sheet with
     /// transitions, one of which may be of an element inside. `Styles` adds
@@ -1133,10 +1203,15 @@ pub const Feature = enum {
     /// A rule sets a property or a value of css-anchor-position-1, which
     /// layout reads from `layout/anchor.zig`.
     anchors,
-    /// A transition or keyframes may move `font-size`, as
-    /// `Motions.movesFontSize` says. `Styles` adds it, since `Motions` reads
-    /// the rules.
+    /// A transition or keyframes may move `font-size`, as `Motions.stepped`
+    /// says. `Styles` adds it, since `Motions` reads the rules.
     font_sizes,
+    /// A transition or keyframes may move the shape of a float, as the feature
+    /// before says of a font size.
+    float_shape_motions,
+    /// A rule gives its elements' timelines names, which the window keeps for
+    /// an animation to follow.
+    timelines,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1149,7 +1224,10 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .direction => rules.sets.contains(.text_direction) or rules.has_flow_relative,
         .generated => !rules.index.generated.isEmpty(),
         .firsts => !rules.index.typographic.isEmpty(),
-        .text_shadows => rules.sets.contains(.text_shadow),
+        // Keyframes give shadows to an element that no rule gives any.
+        .text_shadows => rules.sets.contains(.text_shadow) or for (rules.sheet.declarations) |d| {
+            if (d.property == comptime properties.lookup("text-shadow").?) break true;
+        } else false,
         .text_fill => rules.sets.contains(.text_fill_color),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
         .scrolling => inline for (@typeInfo(Style.Scrolling).@"struct".field_names) |name| {
@@ -1169,7 +1247,10 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes, .moved_inherited => false,
+        .font_sizes, .float_shape_motions, .moved_inherited => false,
+        .timelines => for (rules.sheet.declarations) |declaration| {
+            if (timelines.isNaming(declaration.property)) break true;
+        } else false,
     });
     return features;
 }
@@ -1400,6 +1481,8 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
     for (rules.contextual) |contextual| {
         const d = sheet.declarations[contextual.declaration];
         noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
+        // `from-font`, which a `var()` may hold, takes any metric.
+        if (contextual.property == .font_size_adjust) units.setUnion(.full);
     }
     for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
     for (sheet.rules) |rule| {
@@ -1516,6 +1599,20 @@ pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
 /// `value` says `currentcolor`.
 pub fn isCurrentBackground(rules: *const Rules, rank: Rank, value: u32) bool {
     return !rules.isInitial(value) and (rules.namesCurrent(rank, value) orelse false);
+}
+
+/// Whether a shadow of the application of rank `rank` and value `value` is in
+/// `currentcolor`.
+pub fn holdsCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
+    if (rules.isInitial(value) or rank.band == .agent) return false;
+    const sheet = &rules.sheet;
+    if (rank.order >= sheet.declarations.len) return false;
+    const range = sheet.declarations[rank.order].value;
+    const tokens = sheet.tokens[range.start..range.end];
+    for (tokens) |token| {
+        if (token.tag == .ident and tokenizer.eqlKeyword(token.loc.slice(sheet.source), "currentcolor")) return true;
+    }
+    return isUncolored(tokens, sheet.source);
 }
 
 /// Whether the color that the application of rank `rank` and value `value`
@@ -1635,15 +1732,14 @@ pub fn isInitial(rules: *const Rules, value: u32) bool {
 }
 
 /// Adds to `units` what each font-relative unit of `tokens` measures. `em`
-/// needs only a size, and the root's font is the window's, whose `rcap` and
-/// `rlh` need no measure of their own.
+/// and `rem` need only a size.
 fn noteFontUnits(units: *std.EnumSet(FontUnit), tokens: []const Token, source: []const u8) void {
     for (tokens) |token| {
         if (token.tag != .dimension) continue;
         const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
         switch (unit) {
             .ic, .ric => units.insert(.water),
-            .ex, .rex, .cap, .ch, .rch, .lh => units.insert(.other),
+            .ex, .rex, .cap, .rcap, .ch, .rch, .lh, .rlh => units.insert(.other),
             else => {},
         }
     }
@@ -1706,6 +1802,7 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
 /// Frees what the rules built from the sheet, and leaves the sheet.
 inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.templates.deinit(gpa);
+    rules.float_shapes.deinit(gpa);
     rules.offsets.deinit(gpa);
     for (rules.painted.items) |*kept| gpa.free(kept.room);
     rules.painted.deinit(gpa);
@@ -2569,7 +2666,7 @@ const Builder = struct {
         for (sheet.rules) |rule| {
             if (rule.kind != .keyframe) continue;
             b.keyframe_needs.setUnion(b.widened(needsOfKeyframe(sheet, rule)));
-            try b.addKeyframeSizes(rule);
+            try b.addKeyframeSteps(rule);
         }
         for (sheet.rules, 0..) |rule, r| {
             if (b.index.hasDeclarations(@intCast(r))) {
@@ -2677,10 +2774,11 @@ const Builder = struct {
         };
         const value = b.sheet.tokens[d.value.start..d.value.end];
         // A view transition reads these from the sheet when it starts, so
-        // the cascade applies none, as it applies no `color-scheme`.
-        if (properties.Transition.of(d.property)) |which| {
+        // the cascade applies none but the name, which makes its element a
+        // stacking context.
+        if (properties.Transition.of(d.property)) |which| if (which != .name) {
             return .{ .skip = if (which.isValid(value, b.sheet.source)) .custom else .value };
-        }
+        };
         const mapping = properties.mapping(d.property) orelse {
             // `user-select` maps to no field, so it is looked for here,
             // where a declaration that maps to one never comes, and so
@@ -2697,6 +2795,8 @@ const Builder = struct {
             // `smaller` and `larger` are of the parent's font size.
             if (std.mem.eql(u8, mapping.property, "font-weight") and needsOf(value, b.sheet.source, .font_weight).count() != 0) return .contextual;
             if (std.mem.eql(u8, mapping.property, "font-size") and needsOf(value, b.sheet.source, .font_size).count() != 0) return .contextual;
+            // `from-font` is what the element's font measures.
+            if (std.mem.eql(u8, mapping.property, "font-size-adjust") and needsOf(value, b.sheet.source, .font_size_adjust).count() != 0) return .contextual;
         }
         if (css_values.hasVar(value, b.sheet.source)) return .contextual;
         if (query.Units.find(b.sheet, d.value)) |found| {
@@ -3046,21 +3146,24 @@ const Builder = struct {
     }
 
     /// Adds the contextual value of each declaration of the keyframe `rule`
-    /// that gives a font size, which no entry applies: `Motions` finds it by
-    /// its declaration, for each element that the keyframes move.
-    fn addKeyframeSizes(b: *Builder, rule: Sheet.Rule) Allocator.Error!void {
+    /// that gives a property of `Motions.Stepped`, which no entry applies:
+    /// `Motions` finds it by its declaration, for each element that the
+    /// keyframes move.
+    fn addKeyframeSteps(b: *Builder, rule: Sheet.Rule) Allocator.Error!void {
         const sheet = b.sheet;
         for (sheet.declarations[rule.declarations.start..rule.declarations.end], rule.declarations.start..) |declaration, d| {
             if (declaration.important) continue;
             const name = sheet.propertyName(declaration);
-            const is_shorthand = std.ascii.eqlIgnoreCase(name, "font");
-            if (!is_shorthand and !std.ascii.eqlIgnoreCase(name, "font-size")) continue;
+            const stepped = Motions.Stepped.named(name) orelse continue;
+            const property: Style.Property = switch (stepped) {
+                inline else => |tag| @field(Style.Property, @tagName(tag)),
+            };
             const value = sheet.tokens[declaration.value.start..declaration.value.end];
-            var needs = b.widened(needsOf(value, sheet.source, .font_size));
+            var needs = b.widened(needsOf(value, sheet.source, property));
             // `Resolver` reads a CSS-wide keyword where a `var()` may make
             // one.
             if (Customs.keywordOf(value, sheet.source) != null) needs.insert(.customs);
-            try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = .font_size, .needs = needs, .is_shorthand = is_shorthand });
+            try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = property, .needs = needs, .is_shorthand = std.ascii.eqlIgnoreCase(name, "font") });
         }
     }
 
@@ -3253,8 +3356,8 @@ const SupportsDecider = struct {
         }
         const declared: Sheet.Declaration = .{ .property = property, .name = name, .value = value, .important = false };
         if (containerOf(sheet, declared)) |plan| return plan == .container;
-        if (properties.mapping(property) == null) return false;
         const tokens = sheet.tokens[value.start..value.end];
+        if (properties.mapping(property) == null) return timelines.isSupported(property, .{ .tokens = tokens, .source = sheet.source });
         if (tokens.len == 1 and tokens[0].tag == .ident and Style.Value.keyword(tokens[0].loc.slice(sheet.source)) != null) return true;
         // Only an element decides what a `var()` stands for.
         if (css_values.hasVar(tokens, sheet.source)) return decider.parses(raw, sheet.rangeText(value));

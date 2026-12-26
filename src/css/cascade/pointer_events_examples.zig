@@ -877,6 +877,25 @@ test "an element that comes to declare the pointer-events it inherited starts no
     try testing.expect(!driver.window.hasFrameTimers());
 }
 
+test "an element whose keyframes of visibility are over hides with the one around it" {
+    const visibility = @import("../../visibility.zig");
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try openPage(&harness, &moving_page, &log, moving_sheet ++
+        \\@keyframes hide { from { visibility: hidden } }
+        \\.glass { animation: hide 1s linear }
+        \\.switch:focus + .around { visibility: hidden }
+    );
+    try harness.advance(.fromMilliseconds(500));
+    try harness.advance(.fromMilliseconds(700));
+    const key = (try driver.find(id("glass"))).key;
+    _ = try log.clickOn(driver, id("switch"));
+    const tape = &driver.window.core.views.items(.tape)[Core.root];
+    const node: u32 = @intCast(std.mem.findScalar(Tape.Key, tape.nodes.items(.key), key).?);
+    try testing.expectEqual(.hidden, visibility.visibilityOf(tape, node));
+}
+
 test "an element that keyframes turn to auto hands the pointer to the one of none around it, and an important declaration holds against keyframes" {
     const cases = [_]struct { more: []const u8, clicked: []const u8 }{
         .{ .more = ".glass { pointer-events: none }", .clicked = "under" },

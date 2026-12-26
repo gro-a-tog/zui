@@ -8,6 +8,8 @@ const std = @import("std");
 const uucode = @import("uucode");
 const geometry = @import("geometry.zig");
 const scene = @import("scene.zig");
+const css_color = @import("css/color.zig");
+const Color = geometry.Color;
 
 /// Which way a run of text reads, which `shape` takes.
 pub const Direction = bidi.Direction;
@@ -232,6 +234,8 @@ pub const Variant = extern struct {
     /// The axes that `font-variation-settings` sets, in order. A later
     /// setting of the same axis wins.
     variations: FeatureList = .none,
+    size_adjust: SizeAdjust = .none,
+    palette: Palette = .normal,
     features: Features = .{},
     stretch: Stretch = .normal,
     /// The angle of `oblique` in degrees, or 0 where the font is upright or
@@ -261,18 +265,65 @@ pub const Variant = extern struct {
 
     /// Whether the face it asks for may differ from the one `Font` alone
     /// finds: a width other than `normal`, an oblique, a synthesis it turns
-    /// off, an axis it sets, or a language that asks for its own forms of
-    /// Han, whose Han, kana, Hangul and punctuation of CJK the faces the
-    /// font finds for those forms draw. Any other language leaves the face
-    /// as it is, and changes only how its text is shaped.
+    /// off, an axis, an aspect or a palette it sets, or a language that asks
+    /// for its own forms of Han, whose Han, kana, Hangul and punctuation of
+    /// CJK the faces the font finds for those forms draw. Any other language
+    /// leaves the face as it is, and changes only how its text is shaped.
     pub fn choosesFace(variant: Variant) bool {
-        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or variant.variations != .none or variant.language.han() != null;
+        return variant.stretch != .normal or variant.oblique != 0 or variant.synthesis != Synthesis{} or variant.variations != .none or !variant.size_adjust.isNone() or variant.palette != .normal or variant.language.han() != null;
+    }
+
+    /// What of it chooses the metrics of a face, with all else at its initial
+    /// value, so that two variants of one measure are equal.
+    pub fn faceOnly(variant: *const Variant) Variant {
+        return .{
+            .stretch = variant.stretch,
+            .oblique = variant.oblique,
+            .synthesis = variant.synthesis,
+            .variations = variant.variations,
+            .size_adjust = variant.size_adjust,
+        };
     }
 
     /// Whether it names an OpenType language system with
     /// `font-language-override`.
     pub fn overridesLanguage(variant: *const Variant) bool {
         return !variant.language_override.isNormal();
+    }
+};
+
+/// The aspect of css-fonts-5's `font-size-adjust` (§3.4): the share of the
+/// font size that a metric of every face is to be, for which each face is
+/// drawn larger or smaller.
+pub const SizeAdjust = extern struct {
+    /// The bits of the aspect, an `f32` of 0 or more.
+    bits: u32 = 0,
+    metric: Metric = .none,
+    /// Fills the struct out to its size, as `Variant.unused` does.
+    unused: [3]u8 = @splat(0),
+
+    pub const Metric = enum(u8) {
+        /// Each face keeps its size.
+        none,
+        ex_height,
+        cap_height,
+        ch_width,
+        ic_width,
+        ic_height,
+    };
+
+    pub const none: SizeAdjust = .{};
+
+    pub fn of(metric: Metric, share: f32) SizeAdjust {
+        return .{ .bits = @bitCast(@abs(share)), .metric = metric };
+    }
+
+    pub fn aspect(adjust: SizeAdjust) f32 {
+        return @bitCast(adjust.bits);
+    }
+
+    pub fn isNone(adjust: SizeAdjust) bool {
+        return adjust.metric == .none;
     }
 };
 
@@ -567,6 +618,72 @@ pub const FeatureList = enum(u32) {
     };
 };
 
+/// The palette in which a color font draws, as `font-palette` (css-fonts-4
+/// §9.1) gives one: the font's first, the first that it marks for a light or a
+/// dark background, or one of a sheet, named by a hash as a `Family` names a
+/// list. A stack draws one that neither `System.setPalettes` nor
+/// `System.addPaletteMix` told it of as `normal`.
+pub const Palette = enum(u32) {
+    normal = 0,
+    light = 1,
+    dark = 2,
+    _,
+
+    /// The palette that `@font-palette-values` defines under `name`.
+    pub fn named(name: []const u8) Palette {
+        return fromHash(std.hash.Wyhash.hash(0, name));
+    }
+
+    fn fromHash(hash: u64) Palette {
+        return @fromBackingInt(@as(u32, @truncate(hash)) | (1 << 31));
+    }
+};
+
+/// What a `@font-palette-values` rule (css-fonts-4 §9.2) says of the fonts of
+/// one family: a palette of theirs, and the colors it changes in it.
+pub const PaletteValues = struct {
+    palette: Palette,
+    family: []const u8,
+    base: Base = .{ .index = 0 },
+    /// The last of two for one index wins, and one past the palette's colors
+    /// changes nothing.
+    overrides: []const Override = &.{},
+
+    pub const Base = union(enum) { light, dark, index: u32 };
+
+    pub const Override = struct { index: u32, color: Color };
+
+    pub fn eql(a: PaletteValues, b: PaletteValues) bool {
+        if (a.palette != b.palette or !std.meta.eql(a.base, b.base) or !std.mem.eql(u8, a.family, b.family) or a.overrides.len != b.overrides.len) return false;
+        for (a.overrides, b.overrides) |x, y| if (!std.meta.eql(x, y)) return false;
+        return true;
+    }
+};
+
+/// A `palette-mix()` (css-fonts-4 §9.1), whose every color mixes those of the
+/// same index in its parts, as `color-mix()` does.
+pub const PaletteMix = struct {
+    method: css_color.Method = .{},
+    parts: []const Part,
+
+    /// A palette and its percentage, from 0 to 100, or null where the others
+    /// leave it one.
+    pub const Part = struct { palette: Palette, percentage: ?f64 = null };
+
+    /// The palette that stands for the mix in a text.
+    pub fn palette(mix: PaletteMix) Palette {
+        var hasher: std.hash.Wyhash = .init(1);
+        hasher.update(&.{ @backingInt(mix.method.space), @backingInt(mix.method.hue) });
+        for (mix.parts) |part| {
+            hasher.update(std.mem.asBytes(&@backingInt(part.palette)));
+            // No percentage is under 0.
+            const percentage: f64 = part.percentage orelse -1;
+            hasher.update(std.mem.asBytes(&percentage));
+        }
+        return .fromHash(hasher.final());
+    }
+};
+
 /// A function of `font-variant-alternates` (css-fonts-4 §6.8) and one name
 /// it gives, which a block of `@font-feature-values` of the same kind
 /// gives values for the families it names (§6.9).
@@ -706,7 +823,10 @@ pub const Synthesis = bitpack struct(u8) {
     no_style: bool = false,
     no_small_caps: bool = false,
     no_position: bool = false,
-    unused: u4 = 0,
+    /// `oblique-only`: a slant is made up for `oblique` alone, and an oblique
+    /// face draws an `italic` text only where its family has no other.
+    oblique_only: bool = false,
+    unused: u3 = 0,
 };
 
 /// What the core asks of a stack that shapes with a variant, beyond the
@@ -752,6 +872,21 @@ pub const FaceRule = struct {
     /// The axes that its descriptor `font-variation-settings` sets, under
     /// those of the property (§7.2), or none.
     variations: FeatureList = .none,
+    /// The share of the font size its glyphs and metrics are drawn at, as
+    /// `size-adjust` gives it (css-fonts-5 §4.4), which `font-size-adjust`
+    /// overrides.
+    size_adjust: f32 = 1,
+    overrides: Overrides = .{},
+
+    /// The metrics of its line that take the place of the font's, each as a
+    /// share of the size the face is drawn at, or null for `normal`:
+    /// `ascent-override`, `descent-override` and `line-gap-override`
+    /// (css-fonts-4 §4.11).
+    pub const Overrides = struct {
+        ascent: ?f32 = null,
+        descent: ?f32 = null,
+        line_gap: ?f32 = null,
+    };
 
     /// A run of code points, both ends included, as one item of
     /// `unicode-range` names it.
@@ -978,6 +1113,8 @@ pub const GlyphImage = struct {
 ///     addFaceRule(stack: *Stack, rule: FaceRule) !bool
 ///     addFeatures(stack: *Stack, list: FeatureList, entries: []const FeatureList.Entry) !bool
 ///     addFeatureValues(stack: *Stack, values: FeatureValues) !bool
+///     setPalettes(stack: *Stack, palettes: []const PaletteValues) !bool
+///     addPaletteMix(stack: *Stack, mix: PaletteMix) !bool
 ///     familyNames(stack: *Stack, gpa: Allocator, out: *std.ArrayList([]const u8)) !void
 ///
 /// `matchVariant` finds the face for a font and the variant of a text that
@@ -985,8 +1122,10 @@ pub const GlyphImage = struct {
 /// `addFamily` tells the stack the names of a list, `addFile` gives it a
 /// font file the app holds, `addFaceRule` a sheet's `@font-face`,
 /// `addFeatures` the entries of a list of features, `addFeatureValues` one
-/// name of a sheet's `@font-feature-values`, and `familyNames` lists the
-/// families a font may name. Each that adds returns whether the stack
+/// name of a sheet's `@font-feature-values`, `setPalettes` the
+/// palettes of a sheet's `@font-palette-values`, in place of those before,
+/// `addPaletteMix` one `palette-mix()`, and `familyNames` lists the families a
+/// font may name. Each that adds returns whether the stack
 /// learned something, which one it holds already does not, except
 /// `addFile`, and the first three forget the face they found for a font
 /// they may now match anew.
@@ -1161,7 +1300,7 @@ test Variant {
     try std.testing.expectEqual(Stretch.ultra_expanded, Stretch.of(400));
     try std.testing.expectEqual(4, @sizeOf(Features));
     // No padding, so that a variant's bytes key it.
-    try std.testing.expectEqual(36, @sizeOf(Variant));
+    try std.testing.expectEqual(48, @sizeOf(Variant));
     try std.testing.expect(!(Variant{ .language_override = LanguageSystem.of("TRK").? }).choosesFace());
     try std.testing.expect((Variant{ .language_override = LanguageSystem.of("TRK").? }).overridesLanguage());
     try std.testing.expect(!Variant.none.overridesLanguage());
@@ -1309,6 +1448,7 @@ test {
     _ = @import("text/wrap_inside_test.zig");
     _ = @import("text/decoration_break_test.zig");
     _ = @import("layout/block_item_test.zig");
+    _ = @import("layout/float_shape_test.zig");
     _ = @import("layout/wrap_end_test.zig");
     _ = @import("layout/ruby_test.zig");
     _ = @import("text/white_space_test.zig");

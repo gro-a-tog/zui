@@ -103,7 +103,7 @@ test "a size of the parent's font, and a line height of the element's own" {
 test "font resets each longhand it leaves out, an earlier rule's too, and leaves font-synthesis" {
     const page = Family(&.{ "child", "earlier", "later" });
     var window = try examples.open(&page.root,
-        \\.p { font: italic small-caps bold expanded 40px/3 serif; font-variant-numeric: oldstyle-nums; font-kerning: none; font-feature-settings: "liga" 0; font-variation-settings: "GRAD" 88; font-synthesis: none; font-language-override: "TRK" }
+        \\.p { font: italic small-caps bold expanded 40px/3 serif; font-variant-numeric: oldstyle-nums; font-kerning: none; font-feature-settings: "liga" 0; font-variation-settings: "GRAD" 88; font-synthesis: none; font-language-override: "TRK"; font-size-adjust: 0.6 }
         \\.child { font: 12px monospace }
         \\.earlier { font-variant-caps: all-small-caps; font-weight: 900; line-height: 5 }
         \\.earlier { font: 12px monospace }
@@ -114,6 +114,7 @@ test "font resets each longhand it leaves out, an earlier rule's too, and leaves
     try testing.expectEqual(text.Features.Kerning.none, parent.features.kerning);
     try testing.expect(parent.settings != .none);
     try testing.expect(parent.variations != .none);
+    try testing.expectEqual(text.SizeAdjust.of(.ex_height, 0.6), parent.size_adjust);
     try testing.expectEqual(text.LanguageSystem.of("TRK").?, parent.language_override);
     const all_off: text.Synthesis = .{ .no_weight = true, .no_style = true, .no_small_caps = true, .no_position = true };
     inline for ([_][]const u8{ "child", "earlier" }) |name| {

@@ -16,9 +16,12 @@ pub fn declare(ui: *zui.Ui) void {
     }
 }
 
+const Shape = zui.style.Shape;
+const twelve: Shape.CornerRadius = .{ .x = .pixels(12), .y = .pixels(12) };
+
 const shapes = [_]zui.style.ClipPath{
-    .{ .inset = .{ .top = .pixels(10), .right = .pixels(5), .bottom = .pixels(20), .left = .pixels(15), .radius = .all(12) } },
-    .{ .circle = .{ .radius = .{ .length = .share(0.4) } } },
-    .{ .ellipse = .{ .x = .{ .length = .pixels(30) }, .y = .{ .length = .pixels(40) }, .center = .{ .x = .share(0.4), .y = .share(0.5) } } },
-    .{ .polygon = &.{ .{ .x = .share(0.5), .y = .share(0) }, .{ .x = .share(1), .y = .share(1) }, .{ .x = .share(0), .y = .share(1) } } },
+    .{ .shape = .{ .inset = .{ .top = .pixels(10), .right = .pixels(5), .bottom = .pixels(20), .left = .pixels(15), .radii = @splat(twelve) } } },
+    .{ .shape = .{ .circle = .{ .radius = .{ .length = .share(0.4) } } } },
+    .{ .shape = .{ .ellipse = .{ .x = .{ .length = .pixels(30) }, .y = .{ .length = .pixels(40) }, .center = .{ .x = .share(0.4), .y = .share(0.5) } } } },
+    .{ .shape = .{ .polygon = .{ .points = &.{ .{ .x = .share(0.5), .y = .share(0) }, .{ .x = .share(1), .y = .share(1) }, .{ .x = .share(0), .y = .share(1) } } } } },
 };

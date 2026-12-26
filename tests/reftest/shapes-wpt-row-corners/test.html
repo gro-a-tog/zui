@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The background of a row and of a column, a color or a gradient, under cells
+   whose corners are round, with separate borders and with collapsed ones. */
+.page { width: 400px; }
+.table { display: table; border-spacing: 4px; }
+.collapsed { border-collapse: collapse; }
+.columns { display: table-column-group; }
+.column { display: table-column; }
+.row { display: table-row; }
+.cell { display: table-cell; box-sizing: border-box; width: 80px; height: 56px; padding: 0; border-radius: 20px; }
+.one { border-radius: 0 28px 0 12px; }
+.framed { border: 6px solid #0f172a; }
+.square { border-radius: 0; }
+.blue { background: #2563eb; }
+.shaded { background: linear-gradient(90deg, #2563eb, #f59e0b); }
+</style>
+<div class="page">
+<div class="table"><div class="row blue"><div class="cell"></div><div class="cell one"></div><div class="cell framed"></div><div class="cell square"></div></div></div>
+<div class="table"><div class="columns"><div class="column blue"></div><div class="column"></div><div class="column shaded"></div></div><div class="row"><div class="cell"></div><div class="cell"></div><div class="cell one"></div></div></div>
+<div class="table collapsed"><div class="row blue"><div class="cell"></div><div class="cell one"></div></div></div>
+</div>

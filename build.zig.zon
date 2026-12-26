@@ -46,8 +46,8 @@
             .hash = "translate_c-3.0.0-dev.2-Q_BUWl-EBwC8c2qv2dhavG4I-HFa1OGyd5DH_C2dTTPY",
         },
         .svg2tvg = .{
-            .url = "git+https://github.com/gro-a-tog/svg2tvg#b742130396d778da72c729476ec1a293eb93501c",
-            .hash = "svg2tvg-0.0.0-3iq7BWYuBwDQs-c6ZlYqP6fqAsA5OrxK6LwO982wu57H",
+            .url = "git+https://github.com/gro-a-tog/svg2tvg#769d0b82154d2dfe8fa6400a47237509a6828b4e",
+            .hash = "svg2tvg-0.0.0-3iq7BaYvBwAYVN0Y4OAy2zyhejjQa2GJJ_8HivWuAcKW",
         },
         // The XML reader of the CSS reference tests' XHTML pages, which
         // only `zig build wpt` takes. The head of the fork's branch

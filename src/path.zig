@@ -14,6 +14,7 @@ pub const Cache = @import("path/Cache.zig");
 pub const Declared = @import("path/Declared.zig");
 pub const dash = @import("path/dash.zig").dash;
 pub const element = @import("path/element.zig");
+pub const curve = @import("path/curve.zig");
 
 /// One step of a path, which takes the points that `pointCount` says.
 pub const Verb = enum(u8) {
@@ -205,41 +206,8 @@ pub const Builder = struct {
     ) Allocator.Error!void {
         const from = builder.current;
         if (from.x == to.x and from.y == to.y) return;
-        var rx = @abs(radii.w);
-        var ry = @abs(radii.h);
-        if (rx == 0 or ry == 0) return builder.lineTo(gpa, to);
-
-        const phi = std.math.degreesToRadians(degrees);
-        const cos_phi = @cos(phi);
-        const sin_phi = @sin(phi);
-        const half_x = (from.x - to.x) / 2;
-        const half_y = (from.y - to.y) / 2;
-        const x1 = cos_phi * half_x + sin_phi * half_y;
-        const y1 = -sin_phi * half_x + cos_phi * half_y;
-        const lambda = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry);
-        if (lambda > 1) {
-            rx *= @sqrt(lambda);
-            ry *= @sqrt(lambda);
-        }
-        const numerator = rx * rx * ry * ry - rx * rx * y1 * y1 - ry * ry * x1 * x1;
-        const denominator = rx * rx * y1 * y1 + ry * ry * x1 * x1;
-        var factor = @sqrt(@max(0, numerator / denominator));
-        if (is_large == is_clockwise) factor = -factor;
-        const cx1 = factor * rx * y1 / ry;
-        const cy1 = -factor * ry * x1 / rx;
-        const ellipse: Ellipse = .{
-            .cx = cos_phi * cx1 - sin_phi * cy1 + (from.x + to.x) / 2,
-            .cy = sin_phi * cx1 + cos_phi * cy1 + (from.y + to.y) / 2,
-            .rx = rx,
-            .ry = ry,
-            .cos_phi = cos_phi,
-            .sin_phi = sin_phi,
-        };
-        const start = std.math.atan2((y1 - cy1) / ry, (x1 - cx1) / rx);
-        var sweep = std.math.atan2((-y1 - cy1) / ry, (-x1 - cx1) / rx) - start;
-        if (is_clockwise and sweep < 0) sweep += std.math.tau;
-        if (!is_clockwise and sweep > 0) sweep -= std.math.tau;
-        try builder.addArc(gpa, ellipse, start, sweep, to);
+        const drawn = curve.Arc.between(from, radii, degrees, is_large, is_clockwise, to) orelse return builder.lineTo(gpa, to);
+        try builder.addArc(gpa, drawn.ellipse, drawn.start, drawn.sweep, to);
     }
 
     /// An arc of the circle about `center`, from `start` to `end` radians,
@@ -256,7 +224,7 @@ pub const Builder = struct {
         end: f32,
         is_counterclockwise: bool,
     ) Allocator.Error!void {
-        const ellipse: Ellipse = .{ .cx = center.x, .cy = center.y, .rx = @abs(radius), .ry = @abs(radius), .cos_phi = 1, .sin_phi = 0 };
+        const ellipse: curve.Ellipse = .{ .cx = center.x, .cy = center.y, .rx = @abs(radius), .ry = @abs(radius) };
         var sweep = end - start;
         if (is_counterclockwise) {
             sweep = if (sweep <= -std.math.tau) -std.math.tau else -@mod(-sweep, std.math.tau);
@@ -281,7 +249,7 @@ pub const Builder = struct {
 
     /// Appends cubic curves of at most a quarter turn each along `ellipse`,
     /// from parameter `start` through `sweep`, ending exactly at `to`.
-    fn addArc(builder: *Builder, gpa: Allocator, ellipse: Ellipse, start: f32, sweep: f32, to: Point) Allocator.Error!void {
+    fn addArc(builder: *Builder, gpa: Allocator, ellipse: curve.Ellipse, start: f32, sweep: f32, to: Point) Allocator.Error!void {
         const count: u32 = @max(1, @as(u32, @intFromFloat(@ceil(@abs(sweep) / (std.math.pi / 2.0) - 1e-4))));
         const step = sweep / @as(f32, @floatFromInt(count));
         // The handle of a cubic that follows a circle through `step`.
@@ -300,28 +268,6 @@ pub const Builder = struct {
                 if (i + 1 == count) to else p1,
             );
         }
-    }
-};
-
-/// An ellipse turned by an angle, to walk along by its parameter.
-const Ellipse = struct {
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    cos_phi: f32,
-    sin_phi: f32,
-
-    fn point(e: Ellipse, angle: f32) Point {
-        const x = e.rx * @cos(angle);
-        const y = e.ry * @sin(angle);
-        return .{ .x = e.cx + x * e.cos_phi - y * e.sin_phi, .y = e.cy + x * e.sin_phi + y * e.cos_phi };
-    }
-
-    fn tangent(e: Ellipse, angle: f32) Point {
-        const x = -e.rx * @sin(angle);
-        const y = e.ry * @cos(angle);
-        return .{ .x = x * e.cos_phi - y * e.sin_phi, .y = x * e.sin_phi + y * e.cos_phi };
     }
 };
 
@@ -513,5 +459,6 @@ test "a path's content size is its view box, or how far it and its stroke reach"
 }
 
 test {
+    _ = curve;
     _ = @import("path/test.zig");
 }

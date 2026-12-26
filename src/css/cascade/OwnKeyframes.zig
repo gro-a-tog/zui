@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Color = @import("../../geometry.zig").Color;
 const style = @import("../../style.zig");
 const Styles = @import("Styles.zig");
 const Rules = @import("Rules.zig");
@@ -27,7 +28,7 @@ const Key = struct {
     /// The animation the sheet gives them.
     animation: *const style.Animation,
     /// A hash of its keyframes' rules, as written out, and of the element's
-    /// zoom.
+    /// zoom and color.
     digest: u64,
 };
 
@@ -84,12 +85,16 @@ pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *St
         out.writer.writeByte(0) catch return error.OutOfMemory;
     }
     if (out.written().len == 0) return animation;
-    const key: Key = .{ .animation = animation, .digest = std.hash.Wyhash.hash(@as(u32, @bitCast(zoom)), out.written()) };
+    const color = if (styles.rules.keyframe_needs.contains(.color)) parent.own_color else null;
+    var hasher: std.hash.Wyhash = .init(@as(u32, @bitCast(zoom)));
+    if (color) |own| hasher.update(&.{ own.r, own.g, own.b, own.a });
+    hasher.update(out.written());
+    const key: Key = .{ .animation = animation, .digest = hasher.final() };
     if (kept.memo.get(key)) |found| return found;
     try kept.memo.ensureUnusedCapacity(gpa, 1);
     var arena = kept.arena.promote(gpa);
     defer kept.arena = arena.state;
-    const made = try read(gpa, &arena, styles, animation, zoom, out.written());
+    const made = try read(gpa, &arena, styles, animation, color, zoom, out.written());
     kept.memo.putAssumeCapacity(key, made);
     return made;
 }
@@ -122,7 +127,7 @@ fn writeRule(gpa: Allocator, out: *std.Io.Writer.Allocating, styles: *Styles, pa
 
 /// A copy of `animation` whose items that wait run through the keyframes of
 /// `written`, a rule and a NUL for each.
-fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, animation: *const style.Animation, zoom: f32, written: []const u8) Allocator.Error!*const style.Animation {
+fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, animation: *const style.Animation, color: ?Color, zoom: f32, written: []const u8) Allocator.Error!*const style.Animation {
     var rest = written;
     var first: ?*style.Animation = null;
     var last: ?*style.Animation = null;
@@ -133,7 +138,7 @@ fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, 
         copy.next = null;
         if (styles.motions.waiting.get(item)) |waiting| {
             const len = std.mem.findScalar(u8, rest, 0).?;
-            copy.keyframes = try styles.motions.readKeyframesOf(gpa, arena, &styles.rules, rest[0..len :0], item, zoom, waiting.fixed);
+            copy.keyframes = try styles.motions.readKeyframesOf(gpa, arena, &styles.rules, rest[0..len :0], item, color, zoom, waiting.fixed);
             rest = rest[len + 1 ..];
         }
         if (last) |previous| previous.next = copy else first = copy;
@@ -144,7 +149,6 @@ fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, 
 
 const testing = std.testing;
 const examples = @import("examples.zig");
-const Color = @import("../../geometry.zig").Color;
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
 

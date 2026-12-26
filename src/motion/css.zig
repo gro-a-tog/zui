@@ -311,7 +311,7 @@ pub const Interval = struct {
 };
 
 /// The stops that `at`, a progress through an iteration, lies between, of
-/// `stops` in the order of their offsets, which run from 0 to 1. A progress
+/// `stops` in the order of their offsets, which cover 0 to 1. A progress
 /// outside them takes the stops at that end, and where several stops share
 /// an offset at either end, the first at 0 or the last at 1 stands alone.
 pub fn between(stops: []const Stop, at: f32) Interval {
@@ -322,6 +322,8 @@ pub fn between(stops: []const Stop, at: f32) Interval {
     var first: usize = 0;
     if (at >= 1) {
         first = last - 1;
+        // A keyframe may stand past the end, at a point of a timeline.
+        while (first > 0 and stops[first].offset > at) first -= 1;
     } else if (at >= 0) {
         for (stops[0..last], 0..) |stop, i| {
             if (stop.offset <= at and stop.offset < 1) first = i;

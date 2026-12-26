@@ -29,6 +29,8 @@ test {
     _ = @import("cascade/alignment_examples.zig");
     _ = @import("cascade/baseline_examples.zig");
     _ = @import("cascade/contour_examples.zig");
+    _ = @import("cascade/float_shape_examples.zig");
+    _ = @import("cascade/float_shape_motion_examples.zig");
     _ = @import("cascade/kept_examples.zig");
     _ = @import("cascade/containment_examples.zig");
     _ = @import("cascade/overflow_examples.zig");
@@ -47,11 +49,13 @@ test {
     _ = @import("cascade/will_change_examples.zig");
     _ = @import("cascade/input_examples.zig");
     _ = @import("cascade/zoom_examples.zig");
+    _ = @import("cascade/line_snap.zig");
     _ = @import("cascade/clip_examples.zig");
     _ = @import("cascade/logical_examples.zig");
     _ = @import("cascade/pointer_events_examples.zig");
     _ = @import("cascade/scheme_examples.zig");
     _ = @import("cascade/selector_examples.zig");
+    _ = @import("cascade/shadow_motion_examples.zig");
     _ = @import("cascade/text_spacing_examples.zig");
     _ = @import("cascade/typographic_examples.zig");
     _ = @import("cascade/side_examples.zig");

@@ -227,7 +227,7 @@ fn placementOf(source: *const Source, computed: *const Style) Allocator.Error!an
         .max_width = computed.max_width,
         .min_height = computed.min_height,
         .max_height = computed.max_height,
-        .lengths = if (try computed.recordLengths(source.styles.rare.allocator(), placed)) |lengths| lengths.* else .{},
+        .lengths = if (try computed.placedLengths(source.styles.rare.allocator(), placed)) |lengths| lengths.* else .{},
         .position_anchor = own.position_anchor,
         .position_area = own.position_area,
         .alignments = .{ own.justify_anchored, own.align_anchored },

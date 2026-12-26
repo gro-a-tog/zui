@@ -849,7 +849,7 @@ pub const Target = struct {
     record: u32 = no_record,
     /// Written by paint, with `record`: what multiplies the alpha of the
     /// element's records, from its own opacity and the opacity of every
-    /// element around it.
+    /// element around it up to the innermost group.
     alpha: f32 = 1,
     /// Where the element stands in the order the keys move the focus
     /// through, as `Ui.tabIndex` gave it. It stands in the padding after
@@ -990,20 +990,23 @@ pub const Decor = struct {
     /// `paths`, which `Ui.path` gives it, or `none`.
     path: u32 = none,
     /// Written by paint, for a decor whose opacity is under one: the
-    /// product of its opacity and the opacity of every element around it.
+    /// product of its opacity and the opacity of every element around it up to
+    /// the innermost group, which is 1 for one that opens a group.
     alpha: f32 = 1,
     /// Written by paint, for a decor whose opacity is under one, that is a
     /// group or that decorates text: the innermost element around this one
     /// that is one of those too, as an index into `decors`, or `none`.
     parent: u32 = none,
-    /// Written by paint, for a decor that is a group: the group, as an
-    /// index into its segment's `scene.Effects.groups`, or `none`.
-    group: u32 = none,
+    /// Written by paint, for a decor that is a group or whose opacity is under
+    /// one: the record that opens its group, `apart` where each part fades
+    /// alone, or `none` where no paint decided since a fade started.
+    opened: u32 = none,
     /// What it paints of `style/paint.zig`, which `style.Box.hasEffect`
     /// says it has.
     effect: Effect = .{},
 
     pub const none = std.math.maxInt(u32);
+    pub const apart = none - 1;
 
     /// What `box` declares for the element at `node`.
     pub fn init(node: u32, box: style.Box) Decor {
@@ -1014,6 +1017,12 @@ pub const Decor = struct {
     /// texture first, as `style.Box.isGroup` says.
     pub fn isGroup(decor: *const Decor) bool {
         return decor.effect.isGroup();
+    }
+
+    /// Whether the paint that reaches the end of the element opened a group
+    /// for it.
+    pub fn hasOpened(decor: *const Decor) bool {
+        return decor.opened < apart and (decor.opacity != 1 or decor.isGroup());
     }
 };
 
@@ -1062,7 +1071,7 @@ pub const Effect = struct {
     }
 
     pub fn isGroup(effect: Effect) bool {
-        return (effect.clip_path != null and !effect.clip_path.?.isClip()) or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
+        return (effect.clip_path != null and !effect.clip_path.?.is_clip) or effect.filter.len != 0 or effect.backdrop_filter.len != 0 or (effect.images != null and effect.images.?.hasMask()) or effect.blend.mixes();
     }
 
     /// Whether it filters the element or what is behind it.
@@ -1372,10 +1381,24 @@ pub const Clip = struct {
         is_open_across: bool = false,
         /// Whether it leaves whole what reaches past its top and bottom edges.
         is_open_down: bool = false,
-        _: u4 = 0,
+        /// Whether it is no scroll container along x. `overflow: clip` makes
+        /// none, and `overflow: hidden` one that no person can scroll
+        /// (css-overflow-3 §3.1). Both cut the same.
+        is_fixed_across: bool = false,
+        /// Whether it is no scroll container along y.
+        is_fixed_down: bool = false,
+        _: u2 = 0,
 
         pub fn isOpen(edge: Edge) bool {
             return edge.is_open_across or edge.is_open_down;
+        }
+
+        /// Whether it is the whole of its element's padding edge.
+        pub fn isPlain(edge: Edge) bool {
+            var cut = edge;
+            cut.is_fixed_across = false;
+            cut.is_fixed_down = false;
+            return cut == Edge{};
         }
     };
 
@@ -1936,6 +1959,17 @@ pub fn contourOf(tape: *const Tape, n: u32) ?style.paint.Contour {
     return images.contour;
 }
 
+/// The contour that paint draws the element of `decor` by: its own, or an
+/// empty one where a dashed outline runs along round corners, or null.
+/// `paints` is the paint of every element. Inlined, as paint asks it of
+/// every element with a decor.
+pub inline fn paintedContourOf(paints: []const Paint, decor: *const Decor) ?style.paint.Contour {
+    if (decor.effect.images) |images| if (images.contour) |declared| return declared;
+    const outline = decor.effect.outline orelse return null;
+    if (!outline.isDashed()) return null;
+    return if (std.meta.eql(paints[decor.node].radius, .{})) null else .{};
+}
+
 fn isWritten(comptime T: type, comptime name: []const u8) bool {
     for (writtenBy(T)) |written| {
         if (std.mem.eql(u8, written, name)) return true;
@@ -2125,6 +2159,9 @@ pub const LayoutScratch = struct {
     /// `is_width_natural` or `is_height_share`, for which `runHeld` of
     /// layout.zig looks only on a tape that has one.
     has_natural_width: bool = false,
+    /// Whether an image gives a float of the tape its shape, whose pictures the
+    /// window finds before it lays the tape out.
+    has_shape_image: bool = false,
     /// Whether an element of the tape ever had a size that is a calculation,
     /// which layout resolves only on a tape that has had one.
     has_calculation: bool = false,
@@ -2355,6 +2392,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     if (tape.rare_layouts.items.len == 0) {
         scratch.lengths.clearRetainingCapacity();
         scratch.has_natural_width = false;
+        scratch.has_shape_image = false;
         scratch.columns_use = .none;
     }
     // Room first, so that the record is written once, into the list.
@@ -2368,6 +2406,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
         if (value.is_width_natural or value.is_replaced) tape.notePicture(flexbox.node, &scratch.lengths.items[index]);
+        if (value.float_shape) |shape| scratch.has_shape_image = scratch.has_shape_image or shape.outside == .image;
         if (value.calculations.isAny()) {
             scratch.has_calculation = true;
             if (value.calculations.margin.isAny()) scratch.may_overlap = true;
@@ -2417,6 +2456,9 @@ pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.
     const list = &tape.layout_scratch.?.lengths;
     if (lengths) |found| {
         if (found.is_width_natural or found.is_replaced) tape.notePicture(record.node, found);
+        if (found.float_shape) |shape| if (shape.outside == .image) {
+            tape.layout_scratch.?.has_shape_image = true;
+        };
         if (found.calculations.isAny()) tape.layout_scratch.?.has_calculation = true;
     }
     if (record.lengths != RareLayout.none) {
@@ -2482,8 +2524,9 @@ pub noinline fn markRoundClip(tape: *Tape, gpa: Allocator) Allocator.Error!void 
 /// `position.plan` whether or not it positions one: one with an element that
 /// has a `style.paint.Contour`, that lines cut or that has a layer attached
 /// to something else or a filter that spreads, which takes runs of its own,
-/// with one that blends or isolates, whose stacking context draws into a
-/// texture, or with an outline, which goes over the elements in flow.
+/// with one that blends, isolates or has a clip path, whose stacking context
+/// draws into a texture, or with an outline, which goes over the elements in
+/// flow.
 pub noinline fn markStepped(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.markRoundClip(gpa);
     tape.layout_scratch.?.is_stepped = true;

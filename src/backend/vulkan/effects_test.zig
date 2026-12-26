@@ -12,6 +12,7 @@ const Color = zui.geometry.Color;
 const style = zui.style;
 const Ui = zui.Ui;
 const build_options = @import("build_options");
+const Planner = @import("Effects.zig");
 const Renderer = @import("Renderer.zig");
 const test_context = @import("test_context.zig");
 
@@ -28,9 +29,9 @@ const stripes = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .re
 } } } }};
 const gradient = [_]style.Background{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red }, .{ .color = amber }, .{ .color = blue } } } } }};
 const fade: style.Background = .{ .image = .{ .linear = .{ .stops = &.{ .{ .color = .rgb(0x000000) }, .{ .color = .rgba(0x00000000) } } } } };
-const circle: style.ClipPath = .{ .circle = .{} };
-const triangle: style.ClipPath = .{ .polygon = &.{ .{ .x = .share(0.5), .y = .share(0) }, .{ .x = .share(1), .y = .share(1) }, .{ .x = .share(0), .y = .share(1) } } };
-const inset: style.ClipPath = .{ .inset = .{ .top = .pixels(6), .right = .pixels(4), .bottom = .pixels(8), .left = .pixels(10), .radius = .all(6) } };
+const circle: style.ClipPath = .{ .shape = .{ .circle = .{} } };
+const triangle: style.ClipPath = .{ .shape = .{ .polygon = .{ .points = &.{ .{ .x = .share(0.5), .y = .share(0) }, .{ .x = .share(1), .y = .share(1) }, .{ .x = .share(0), .y = .share(1) } } } } };
+const inset: style.ClipPath = .{ .shape = .{ .inset = .{ .top = .pixels(6), .right = .pixels(4), .bottom = .pixels(8), .left = .pixels(10), .radii = @splat(.{ .x = .pixels(6), .y = .pixels(6) }) } } };
 const blur = [_]style.Filter{.{ .blur = 3 }};
 const colors = [_]style.Filter{ .{ .grayscale = 0.5 }, .{ .hue_rotate = 90 }, .{ .contrast = 1.5 } };
 const frost = [_]style.Filter{.{ .blur = 4 }};
@@ -731,6 +732,75 @@ test "a kept group draws again when a look or a view changes in a plane inside i
     for ([_]usize{ 20, 40 }, [_][4]u8{ .{ 0, 51, 0, 255 }, .{ 0, 0, 51, 255 } }) |y, expected| try testing.expectEqual(expected, pixels[(y * size[0] + 30) * 4 ..][0..4].*);
 }
 
+/// A tile that a transform makes a plane, which fades under the pointer, half
+/// under glass with `has_glass`.
+const Tile = struct {
+    pub const Props = struct { has_glass: bool };
+
+    pub fn render(_: *Tile, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 } });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .classes = &.{.named("tile")} }));
+        if (props.has_glass) ui.close(ui.open(.{ .classes = &.{.named("glass")} }));
+    }
+
+    const sheet =
+        \\.tile { width: 40px; height: 40px; background-color: #ff0000; transform: translate(10px, 10px); transition: opacity 1s linear }
+        \\.tile:hover { opacity: 0 }
+        \\.glass { position: absolute; left: 30px; top: 0; width: 30px; height: 60px; backdrop-filter: brightness(0.2) }
+    ;
+};
+
+/// A view of a tile inside a group.
+const Grouped = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Grouped, ui: *Ui, _: Props) !void {
+        const group = ui.open(.{ .filter = &.{.{ .brightness = 0.2 }} });
+        defer ui.close(group);
+        _ = ui.mount(Tile, .{ .has_glass = false }, .{});
+    }
+};
+
+test "a plane that its view alone paints again in its place draws again in the group around the view" {
+    try expectFaded(Grouped, .{});
+}
+
+test "a plane that its view paints again in its place draws again under glass" {
+    try expectFaded(Tile, .{ .has_glass = true });
+}
+
+/// Fades the tile of a window of `View` and checks that each frame, drawn
+/// over the one before, is the frame drawn whole.
+fn expectFaded(comptime View: type, props: View.Props) !void {
+    const io = testing.io;
+    var window: zui.testing.Window = try .init(gpa, io, View, props, .{ .size = .{ .w = 60, .h = 60 }, .background = .rgb(0xffffff), .has_damage = true, .sheet = Tile.sheet });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    const context = try test_context.get();
+    var kept: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+    defer kept.deinit();
+    try kept.draw(drawn);
+    drawn.damage.clear();
+    try window.dispatch(.{ .pointer_move = .{ .x = 15, .y = 30 } });
+    for (0..6) |step| {
+        try window.runTimers(.fromNanoseconds(@as(i96, step) * 100 * std.time.ns_per_ms));
+        try window.runFrameTimers();
+        try window.frame();
+        try kept.draw(drawn);
+        drawn.damage.clear();
+        const pixels = try kept.readPixels(gpa);
+        defer gpa.free(pixels);
+        var anew: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+        defer anew.deinit();
+        try anew.draw(drawn);
+        const expected = try anew.readPixels(gpa);
+        defer gpa.free(expected);
+        try testing.expectEqualSlices(u8, expected, pixels);
+    }
+}
+
 /// Two groups that a sheet makes, the first around a box that fades and one
 /// in a plane, the second around another group.
 const Fading = struct {
@@ -796,7 +866,6 @@ test "a frame that changes what records hold alone keeps the plan of its groups,
 }
 
 test "the stamps of a plan kept through a fade are those of a plan made anew" {
-    const Planner = @import("Effects.zig");
     var window: zui.testing.Window = try .init(gpa, testing.io, Fading, .{}, .{ .size = .{ .w = 120, .h = 100 }, .has_damage = true, .sheet = Fading.sheet });
     defer window.deinit();
     try window.frame();
@@ -830,6 +899,164 @@ test "the stamps of a plan kept through a fade are those of a plan made anew" {
             try testing.expectEqual(4, kept.draws.items.len);
             for (kept.draws.items, anew.draws.items) |draw, expected| try testing.expectEqual(expected.stamp, draw.stamp);
             if (step >= 2) try testing.expect(before != kept.draws.items[0].stamp);
+        }
+    }
+}
+
+/// Boxes that an opacity fades as one picture, alone and with each other
+/// effect, over stripes.
+const Faded = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Faded, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .backgrounds = &stripes, .padding = .all(16), .gap = 16 });
+        defer ui.close(root);
+        box(ui, .{ .background = amber, .opacity = 0.5 }, 1);
+        box(ui, .{ .background = amber, .opacity = 0.7 }, 0.4);
+        box(ui, .{ .backdrop_filter = &frost, .background = .rgba(0xffffff4d), .opacity = 0.6 }, 1);
+        box(ui, .{ .backdrop_filter = &frost, .background = .rgba(0xffffff4d), .filter = &inverted, .opacity = 0.6 }, 1);
+        box(ui, .{ .background = amber, .images = &.{ .mask = &.{fade} }, .opacity = 0.8 }, 1);
+        box(ui, .{ .background = amber, .clip_path = &circle, .blend = .multiply, .opacity = 0.8 }, 0.5);
+    }
+
+    /// A box with a smaller one of opacity `inner` over it, which holds two
+    /// that lie over each other.
+    fn box(ui: *Ui, options: style.Box, inner: f32) void {
+        const outer = ui.open(Effects.sized(options));
+        defer ui.close(outer);
+        const held = ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 30 }, .background = blue, .opacity = inner });
+        defer ui.close(held);
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = red }));
+    }
+};
+
+test "elements that fade as one picture, alone and beside other effects, match the software renderer's pictures" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Faded, .{}, .{ .size = .{ .w = 460, .h = 100 }, .scale = scale, .background = .rgb(0xffffff) });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        // One for each box and for two of those inside, and the page, which
+        // the blend mode mixes with.
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "faded-scale-{d}", .{scale}), 9, &report.writer);
+        failed = failed or difference.over != 0;
+    }
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+/// Boxes inside each other, `count` deep, each of which fades as one picture.
+const Deep = struct {
+    pub const Props = struct { count: u32, opacity: f32 };
+
+    pub fn render(_: *Deep, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        hold(ui, props, props.count);
+    }
+
+    fn hold(ui: *Ui, props: Props, left: u32) void {
+        if (left == 0) return;
+        const box = ui.open(.{ .id = .index(left), .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .background = blue, .opacity = props.opacity });
+        defer ui.close(box);
+        hold(ui, props, left - 1);
+        ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = red }));
+    }
+};
+
+test "elements too deep for a texture of their own fade in the one around them" {
+    var half_planes: std.ArrayList(zui.space.HalfPlane) = .empty;
+    defer half_planes.deinit(gpa);
+    var plan: Planner.Plan = .{};
+    defer plan.deinit(gpa);
+    for ([_]f32{ 0.5, 1 }) |opacity| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Deep, .{ .count = Planner.max_depth + 2, .opacity = opacity }, .{ .size = .{ .w = 400, .h = 400 } });
+        defer window.deinit();
+        try window.frame();
+        const drawn = &window.core.scene;
+        try Planner.plan(gpa, &plan, drawn, drawn.pixelSize(), 4096, 0, &half_planes);
+        try testing.expectEqual(opacity != 1, plan.has_faded_run);
+        if (opacity == 1) continue;
+        try testing.expectEqual(Planner.max_depth, plan.draws.items.len);
+        var least: f32 = 1;
+        for (plan.runs.items) |run| least = @min(least, run.opacity);
+        try testing.expectApproxEqAbs(opacity * opacity, least, 0.01);
+        try testing.expectEqual(1, plan.runs.items[plan.runs.items.len - 1].opacity);
+    }
+}
+
+/// Boxes that a hover fades as one picture: one in the group of a filter,
+/// one with a backdrop filter of its own, and one whose filter holds that.
+const Dimming = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Dimming, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .classes = &.{.named("page")} });
+        defer ui.close(page);
+        for ([_]zui.Tape.Class{ .named("gray"), .named("plain"), .named("plain") }, [_]zui.Tape.Class{ .named("flat"), .named("glass"), .named("held") }, 0..) |class, held, i| {
+            const group = ui.open(.{ .id = .index(i), .classes = &.{class} });
+            defer ui.close(group);
+            const box = ui.open(.{ .classes = &.{ .named("box"), held } });
+            defer ui.close(box);
+            ui.close(ui.open(.{ .classes = &.{.named("mark")} }));
+        }
+    }
+
+    const sheet =
+        \\.page { flex-direction: row; width: 100%; height: 100%; gap: 10px; padding: 10px; background-image: linear-gradient(90deg, #ff0000, #0000ff) }
+        \\.gray { filter: grayscale(0.5) }
+        \\.box { width: 30px; height: 40px; border-radius: 6px; background-color: #ffffff60; opacity: 0.9; transition: opacity 1s linear }
+        \\.box:hover { opacity: 0.2 }
+        \\.mark { width: 20px; height: 20px; background-color: #00ff00 }
+        \\.glass { backdrop-filter: blur(3px) }
+        \\.held { backdrop-filter: blur(3px); filter: brightness(1.2) }
+    ;
+};
+
+test "a frame that fades an element as one picture keeps the plan of its groups, and draws what one made anew does" {
+    const io = testing.io;
+    var window: zui.testing.Window = try .init(gpa, io, Dimming, .{}, .{ .size = .{ .w = 130, .h = 60 }, .has_damage = true, .sheet = Dimming.sheet });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    const context = try test_context.get();
+    var kept: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+    defer kept.deinit();
+    var software: zui.software.Renderer = try .init(gpa, io, .headless, drawn.pixelSize());
+    defer software.deinit();
+    var frames: usize = 0;
+    var last: ?[]u8 = null;
+    defer if (last) |pixels| gpa.free(pixels);
+    for ([_]f32{ 25, 65, 105 }) |x| {
+        try window.dispatch(.{ .pointer_move = .{ .x = x, .y = 30 } });
+        for (0..6) |step| {
+            frames += 1;
+            try window.runTimers(.fromNanoseconds(@as(i96, frames) * 100 * std.time.ns_per_ms));
+            try window.runFrameTimers();
+            try window.frame();
+            try kept.draw(drawn);
+            if (step >= 3) try testing.expect(kept.stats.is_kept);
+            const pixels = try kept.readPixels(gpa);
+            if (last) |before| {
+                defer gpa.free(before);
+                if (step >= 2) try testing.expect(!std.mem.eql(u8, before, pixels));
+            }
+            last = pixels;
+            var anew: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+            defer anew.deinit();
+            try anew.draw(drawn);
+            const expected = try anew.readPixels(gpa);
+            defer gpa.free(expected);
+            try testing.expectEqualSlices(u8, expected, pixels);
+            // The software renderer keeps its textures through the fade too.
+            try software.draw(drawn);
+            for (software.pixels(), pixels) |a, b| try testing.expect(@max(a, b) - @min(a, b) <= tolerance);
+            drawn.damage.clear();
         }
     }
 }

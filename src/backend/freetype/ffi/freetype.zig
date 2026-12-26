@@ -252,6 +252,27 @@ pub const Face = struct {
         };
     }
 
+    pub const PaletteError = error{ OutOfMemory, PaletteNotFound };
+
+    /// Sets the colors that a glyph in layers draws in, by their index, each as
+    /// red, green, blue and alpha that nothing multiplied. Asserts that there
+    /// are as many as a palette of the font has.
+    pub fn setPalette(face: Face, colors: []const [4]u8) PaletteError!void {
+        var data: c.FT_Palette_Data = undefined;
+        if (c.FT_Palette_Data_Get(face.handle, &data) != c.FT_Err_Ok) return error.PaletteNotFound;
+        std.safety.assert(data.num_palette_entries == colors.len);
+        var entries: [*c]c.FT_Color = null;
+        switch (c.FT_Palette_Select(face.handle, 0, &entries)) {
+            c.FT_Err_Ok => {},
+            c.FT_Err_Out_Of_Memory => return error.OutOfMemory,
+            // A font with no palettes, or a FreeType built without them.
+            else => return error.PaletteNotFound,
+        }
+        for (entries[0..colors.len], colors) |*entry, color| {
+            entry.* = .{ .red = color[0], .green = color[1], .blue = color[2], .alpha = color[3] };
+        }
+    }
+
     pub const RenderOptions = struct {
         /// Shifts an outline right before it is rendered, in sixty-fourths
         /// of a pixel.

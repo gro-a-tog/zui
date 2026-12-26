@@ -280,6 +280,25 @@ test "a shadow of the text that an element brings or takes away starts from none
     try shown.expectShadow(0);
 }
 
+test "keyframes move a shadow that an element inherits after a delay, and hold it past the end of a transition" {
+    const fall = size ++ "@keyframes fall { from { text-shadow: 0 10px black } to { text-shadow: 0 20px black } } .card { text-shadow: 0 2px black } ";
+    var delayed: Shown = .{};
+    try delayed.init(fall ++ ".box { animation: fall 1s linear 500ms }");
+    defer delayed.window.deinit();
+    for ([_][2]f32{ .{ 200, 2 }, .{ 400, 2 }, .{ 1000, 15 }, .{ 1600, 2 } }) |step| {
+        try stepTo(&delayed.window, @trunc(step[0]));
+        try delayed.expectShadow(step[1]);
+    }
+    var held: Shown = .{};
+    try held.init(fall ++ ".page:hover .card { text-shadow: 0 4px black } .box { transition: text-shadow 2s linear; animation: fall 1s linear forwards }");
+    defer held.window.deinit();
+    try held.turn(.hover, true);
+    for ([_][2]f32{ .{ 500, 15 }, .{ 1100, 20 }, .{ 2100, 20 }, .{ 2500, 20 } }) |step| {
+        try stepTo(&held.window, @trunc(step[0]));
+        try held.expectShadow(step[1]);
+    }
+}
+
 test "an element whose keyframes of visibility are over or go hides and shows with the one around it" {
     for ([_][]const u8{ "", "both" }) |fill| for (std.enums.values(Change)) |change| {
         errdefer std.debug.print("{s} by {t}\n", .{ fill, change });

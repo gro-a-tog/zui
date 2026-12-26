@@ -564,11 +564,19 @@ test "controls that a sheet shows under :has(:focus-visible) show while a key ga
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
 }
 
-/// How much of the element shows: the share of its background's alpha
-/// that the paint left its record.
+/// How much of the element shows: the alpha of its background's record, as
+/// far as the groups around it show it.
 fn opacityOf(driver: *const Harness.Driver, target: Harness.Target) !f32 {
-    const color = try colorOf(driver, try rectOf(driver, target)) orelse return error.TargetNotFound;
-    return @as(f32, @floatFromInt(color.a)) / 255;
+    const rect = try rectOf(driver, target);
+    const placed = try driver.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    var found: ?f32 = null;
+    for (placed) |drawn| {
+        if (drawn.record.kind != .quad or !std.meta.eql(drawn.record.rect, rect)) continue;
+        if (drawn.record.groupOf() != null) continue;
+        found = drawn.opacity * @as(f32, @floatFromInt(drawn.record.color.a)) / 255;
+    }
+    return found orelse error.TargetNotFound;
 }
 
 /// The records a window draws that show.

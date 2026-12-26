@@ -590,6 +590,8 @@ const scenes = struct {
             .{ .rect = .{ .x = 48, .y = 0, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 5, 0, 0 }, .kind = .bake },
             .{ .rect = .{ .x = 0, .y = 16, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 9, 0, 0 }, .kind = .bake },
             .{ .rect = .{ .x = 16, .y = 16, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 32, 11, 0, 0 }, .flags = 1, .kind = .bake },
+            .{ .rect = .{ .x = 32, .y = 16, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 13, 0, 0 }, .kind = .bake },
+            .{ .rect = .{ .x = 48, .y = 16, .w = 16, .h = 16 }, .a = effect_source, .b = .{ 0, 22, 0, 0 }, .kind = .bake },
         },
     };
 
@@ -674,14 +676,25 @@ const effect_uploads = [_]Scene.Upload{
 const effect_source: [4]u16 = .{ 48, 0, 16, 16 };
 
 /// The shapes of `scenes.bakes`, in device pixels of the target: an inset
-/// with rounded corners at 0, an ellipse at 3, a triangle at 5, a circle
-/// at 9, and a circle at 11 that the last pass cuts its masked source to.
+/// with rounded corners at 0, an ellipse at 3, the lines of a triangle at 5,
+/// a circle at 9, a circle at 11 that a pass cuts its masked source to, at
+/// 13 a square with a square hole by the even-odd rule, and at 22 a strip
+/// half a pixel wide.
 const bake_shapes = [_][4]f32{
-    .{ 1, 0, 0, 0 },   .{ 18, 2, 12, 12 }, .{ 4, 2, 4, 0 },
-    .{ 2, 0, 0, 0 },   .{ 40, 8, 7, 4.5 }, .{ 3, 3, 0, 0 },
-    .{ 56, 1, 0, 0 },  .{ 63, 15, 0, 0 },  .{ 49, 15, 0, 0 },
-    .{ 4, 0, 0, 0 },   .{ 8, 24, 6.5, 0 }, .{ 4, 0, 0, 0 },
-    .{ 24, 24, 7, 0 },
+    .{ 1, 0, 0, 0 },           .{ 18, 2, 12, 12 },
+    .{ 4, 2, 4, 0 },           .{ 2, 0, 0, 0 },
+    .{ 40, 8, 7, 4.5 },        .{ 3, 3, 0, 0 },
+    .{ 56, 1, 63, 15 },        .{ 63, 15, 49, 15 },
+    .{ 49, 15, 56, 1 },        .{ 4, 0, 0, 0 },
+    .{ 8, 24, 6.5, 0 },        .{ 4, 0, 0, 0 },
+    .{ 24, 24, 7, 0 },         .{ 3, 8, 1, 0 },
+    .{ 34, 18, 46, 18 },       .{ 46, 18, 46, 30 },
+    .{ 46, 30, 34, 30 },       .{ 34, 30, 34, 18 },
+    .{ 37, 21, 43, 21 },       .{ 43, 21, 43, 27 },
+    .{ 43, 27, 37, 27 },       .{ 37, 27, 37, 21 },
+    .{ 3, 4, 0, 0 },           .{ 52.25, 18, 52.75, 18 },
+    .{ 52.75, 18, 52.75, 30 }, .{ 52.75, 30, 52.25, 30 },
+    .{ 52.25, 30, 52.25, 18 },
 };
 
 /// The source composited with each blend mode, in cells of 12 by 12, four
@@ -1221,6 +1234,15 @@ test "a bake pass multiplies the source by the mask and cuts it to its shape" {
         .{ 23, 7, .{ 255, 0, 0, 255 } },
         .{ 8, 24, .{ 128, 128, 128, 255 } },
         .{ 0, 16, nothing },
+        .{ 56, 12, .{ 128, 128, 128, 255 } },
+        .{ 50, 4, nothing },
+        // The even-odd rule leaves the inner square out.
+        .{ 35, 24, .{ 0, 0, 255, 255 } },
+        .{ 40, 24, nothing },
+        .{ 33, 24, nothing },
+        // Half of each pixel of a strip half a pixel wide.
+        .{ 52, 20, .{ 128, 0, 0, 128 } },
+        .{ 51, 20, nothing },
     });
 }
 

@@ -1,7 +1,8 @@
 //! What a page's sheet says to zui, where the page means something else by
 //! it. An HTML page reads the names of elements and attributes, and the
-//! values of some attributes, in any case (HTML §4.16.2), and `initial` is
-//! CSS's initial value, where a program's is zui's own.
+//! values of some attributes, in any case (HTML §4.16.2), and `initial` and
+//! the font of a list with no font here are CSS's, where a program's are
+//! zui's own.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -39,9 +40,13 @@ pub fn rewrite(arena: Allocator, source: [:0]const u8, is_html: bool) Allocator.
     var edits: std.ArrayList(Edit) = .empty;
     if (is_html) try foldNames(arena, &sheet, text, &edits);
     for (sheet.declarations) |declaration| try writeInitial(arena, &sheet, declaration, &edits);
+    const described = try describedFamilies(arena, &sheet);
     for (sheet.rules) |rule| {
+        if (rule.kind == .at) continue;
+        const declarations = sheet.declarations[rule.declarations.start..rule.declarations.end];
+        for (declarations) |declaration| try writeDefaultFamily(arena, &sheet, described, declaration, &edits);
         if (rule.kind != .style or !selectsRoot(&sheet, rule.selectors)) continue;
-        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |declaration| try writeRootSize(arena, &sheet, declaration, &edits);
+        for (declarations) |declaration| try writeRootSize(arena, &sheet, declaration, &edits);
     }
     if (edits.items.len == 0) return text;
     std.mem.sort(Edit, edits.items, {}, Edit.isBefore);
@@ -117,6 +122,69 @@ fn writeRootSize(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Decla
     }
 }
 
+/// The words after which a list of families needs no family more: the generic
+/// families that zui serves, and CSS's keywords for a whole value.
+const closing = std.StaticStringMapWithEql(void, std.ascii.eqlIgnoreCase).initComptime(.{
+    .{"serif"},   .{"sans-serif"}, .{"monospace"}, .{"ui-serif"}, .{"ui-sans-serif"}, .{"ui-monospace"}, .{"system-ui"},
+    .{"inherit"}, .{"initial"},    .{"unset"},     .{"revert"},   .{"revert-layer"},
+});
+
+/// The names of the families that an `@font-face` rule of `sheet` gives a file,
+/// as written. A rule of `local()` alone gives a font that is not here.
+fn describedFamilies(arena: Allocator, sheet: *const Sheet) Allocator.Error![]const []const u8 {
+    var names: std.ArrayList([]const u8) = .empty;
+    for (sheet.rules) |rule| {
+        if (rule.kind != .at or rule.at != .font_face) continue;
+        var family: ?[]const u8 = null;
+        var has_file = false;
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |declaration| {
+            const value = sheet.tokens[declaration.value.start..declaration.value.end];
+            if (value.len == 0) continue;
+            const name = sheet.propertyName(declaration);
+            if (std.ascii.eqlIgnoreCase(name, "font-family")) {
+                family = std.mem.trim(u8, sheet.source[value[0].loc.start..value[value.len - 1].loc.end], " \t\n\"'");
+            } else if (std.ascii.eqlIgnoreCase(name, "src")) {
+                for (value) |token| {
+                    if (token.tag == .url or (token.tag == .function and tokenizer.eqlKeyword(token.loc.slice(sheet.source), "url("))) has_file = true;
+                }
+            }
+        }
+        if (has_file) if (family) |name| try names.append(arena, name);
+    }
+    return names.toOwnedSlice(arena);
+}
+
+/// Ends the list of families of `declaration` with the initial font when the
+/// list names no generic family and none of `described`, which a list with no
+/// font here falls back to (css-fonts-4 §5.2). A list with a font of the page
+/// takes only the characters that font lacks from an installed one, which a
+/// browser picks alike for every generic family.
+fn writeDefaultFamily(arena: Allocator, sheet: *const Sheet, described: []const []const u8, declaration: Sheet.Declaration, edits: *std.ArrayList(Edit)) Allocator.Error!void {
+    const name = sheet.propertyName(declaration);
+    const is_shorthand = std.ascii.eqlIgnoreCase(name, "font");
+    if (!is_shorthand and !std.ascii.eqlIgnoreCase(name, "font-family")) return;
+    const value = sheet.tokens[declaration.value.start..declaration.value.end];
+    // A shorthand of one word is a keyword.
+    if (value.len == 0 or (is_shorthand and value.len == 1)) return;
+    for (value) |token| switch (token.tag) {
+        .ident => if (closing.has(token.loc.slice(sheet.source))) return,
+        .function => if (tokenizer.eqlKeyword(token.loc.slice(sheet.source), "var(")) return,
+        else => {},
+    };
+    const end = value[value.len - 1].loc.end;
+    var families = std.mem.splitScalar(u8, sheet.source[value[0].loc.start..end], ',');
+    while (families.next()) |part| {
+        const family = std.mem.trim(u8, part, " \t\n\"'");
+        for (described) |name_of_page| {
+            if (!std.ascii.endsWithIgnoreCase(family, name_of_page)) continue;
+            // The first family of `font` follows the other parts of the value.
+            const before = family.len - name_of_page.len;
+            if (before == 0 or std.mem.findScalar(u8, " \t\n\"'", family[before - 1]) != null) return;
+        }
+    }
+    try edits.append(arena, .{ .start = end, .end = end, .text = ", serif" });
+}
+
 /// The size of `font-size: medium` in pixels, CSS's initial value.
 const medium = 16;
 
@@ -172,4 +240,17 @@ test "the root's font size is relative to CSS's initial value and not zui's" {
     try expectRewritten("html, :root { font-size: 32px }", "html, :root { font-size: 2em }", false);
     try expectRewritten(":root { font-size: calc(16px + 4px) }", ":root { font-size: calc(1rem + 25%) }", false);
     try expectRewritten("html, p { font-size: 2em }", "html, p { font-size: 2em }", false);
+}
+
+test "a list with no generic family falls back to CSS's initial font and not zui's" {
+    try expectRewritten("p { font-family: Foo Bar, \"Baz\", serif; font: italic 1em/2 Foo, serif !important }", "p { font-family: Foo Bar, \"Baz\"; font: italic 1em/2 Foo !important }", false);
+    try expectRewritten("p { b { font: 1em cursive, serif } font-family: A, serif }", "p { b { font: 1em cursive } font-family: A }", false);
+    try expectRewritten("@font-face { font-family: A; src: local(B) } p { font-family: A, serif }", "@font-face { font-family: A; src: local(B) } p { font-family: A }", false);
+    inline for (.{
+        "p { font-family: Foo, Sans-Serif }",
+        "p { font-family: inherit; font: caption }",
+        "p { font-family: var(--list); font: 1em var(--list) }",
+        "@font-face { font-family: Foo; src: url(foo.ttf) }",
+        "@font-face { font-family: 'Foo Bar'; src: url(foo.ttf) } p { font-family: Baz, Foo Bar; font: 1em \"foo bar\" }",
+    }) |source| try expectRewritten(source, source, false);
 }

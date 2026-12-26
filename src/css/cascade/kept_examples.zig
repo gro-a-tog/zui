@@ -1,5 +1,5 @@
-//! What the rules keep of a radius and of a grid template that change from
-//! frame to frame: only what an element of the window still has.
+//! What the rules keep of a radius, a grid template and the shape of a float
+//! that change from frame to frame: only what an element of the window still has.
 
 const std = @import("std");
 const testing = std.testing;
@@ -15,7 +15,7 @@ const Page = struct {
     pub const Props = struct { with: With };
 
     /// The class of both boxes, which says what the length sizes.
-    const With = enum { corners, shares, gaps, tracks, widths };
+    const With = enum { corners, shares, gaps, tracks, widths, floats };
 
     pub fn render(_: *Page, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .classes = classesOf(&.{"page"}) });
@@ -62,6 +62,7 @@ const Page = struct {
         \\.gaps { display: grid; grid-template-columns: 10px 10px; column-gap: var(--r) }
         \\.tracks { display: grid; grid-template-columns: var(--r) 10px }
         \\.widths { display: grid; grid-template-columns: 10px 10px; column-gap: 1vw }
+        \\.floats { float: left; shape-outside: circle(); shape-margin: var(--r) }
     ;
 
     fn frameAt(window: *TestWindow, seconds: f64) !void {
@@ -73,6 +74,15 @@ const Page = struct {
     /// The first corner of element `n` of view `view`.
     fn cornerOf(window: *const TestWindow, view: u32, n: u32) ?style.paint.Contour.Radius {
         return (window.core.views.items(.tape)[view].contourOf(n) orelse return null).radii[0];
+    }
+
+    /// How far the shape of element `n` of the page grows.
+    fn marginOf(window: *const TestWindow, n: u32) ?f32 {
+        const tape = &window.core.views.items(.tape)[0];
+        for (tape.rare_layouts.items) |*record| {
+            if (record.node == n) return (tape.lengthsOf(record) orelse return null).float_shape.?.margin.px;
+        }
+        return null;
     }
 
     /// How far to the right of the first box inside `of` the other starts.
@@ -138,6 +148,18 @@ test "a grid whose gap or track moves leaves no template behind" {
         }
         try testing.expect(rules.templates.held.items.len <= 300);
     }
+}
+
+test "a float whose shape moves leaves none behind, and those that stay keep theirs" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .with = .floats }, .{ .sheet = Page.sheet });
+    defer window.deinit();
+    const rules = &window.core.styles.?.rules;
+    for (0..1000) |second| {
+        try Page.frameAt(&window, @floatFromInt(second));
+        try testing.expectApproxEqAbs(@as(f32, @floatFromInt(4 + second)), Page.marginOf(&window, Page.mover).?, 0.001);
+        try testing.expectEqual(6, Page.marginOf(&window, Page.still).?);
+    }
+    try testing.expect(rules.float_shapes.held.items.len <= 300);
 }
 
 test "a radius and a gap that follow the width of the window leave none behind" {

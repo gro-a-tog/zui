@@ -14,6 +14,7 @@ const scene = zui.scene;
 const filter_reach = scene.filter_reach;
 const space = zui.space;
 const style = zui.style;
+const Figure = style.shape.Figure;
 const vk = @import("ffi/vk.zig");
 
 /// The first three layers, as `Layer` names them, each null until a frame
@@ -180,6 +181,8 @@ pub const Pass = extern struct {
         blur_down = 17,
         color = 18,
         bake = 19,
+        /// A group over what is behind it, with blend mode `b[0]`, faded by
+        /// `b[1]` of 65535.
         composite = 20,
         /// The picture of a backdrop filter, cut to the shape `b[1]` and to
         /// the one before `b[0]`, unless that is 0, and faded by `b[2]` of
@@ -297,6 +300,8 @@ pub const Draw = struct {
     /// The group around it, as an index into the plan's draws, or `none`
     /// when it composites into the target.
     parent: u32 = none,
+    /// Its group's `alpha`, as its passes have it.
+    alpha: f32 = 1,
     /// Whether it composites into the mask of the group around it, in the
     /// third layer, and not into that group's texture.
     in_mask: bool = false,
@@ -349,6 +354,9 @@ pub const Run = struct {
     /// version that it draws so.
     stamp: u64 = 0,
     version: ?scene.context_stamp.Version = null,
+    /// The alphas of the groups around it that draw with no effect of their
+    /// own, multiplied.
+    opacity: f32 = 1,
 
     /// For `fold` and `folded`, `first` and `end` are a range of the
     /// plan's steps: those that fold the layer of the mask drawn before
@@ -740,10 +748,16 @@ pub const Plan = struct {
     generations: std.ArrayList(u32) = .empty,
     /// Whether a draw keeps the picture of its backdrop filter.
     has_kept_backdrop: bool = false,
+    /// Whether a run has an `opacity`, which `stamp` does not work out again.
+    has_faded_run: bool = false,
+    /// Whether `stamp` changed a pass since the renderer last wrote them.
+    has_new_pass: bool = false,
 
     pub fn clear(planned: *Plan) void {
         planned.generations.clearRetainingCapacity();
         planned.has_kept_backdrop = false;
+        planned.has_faded_run = false;
+        planned.has_new_pass = false;
         planned.draws.clearRetainingCapacity();
         planned.runs.clearRetainingCapacity();
         planned.steps.clearRetainingCapacity();
@@ -810,6 +824,9 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
     // mask's records the walk passes over, or 0.
     var ignored: u32 = 0;
     var skipping: u32 = 0;
+    // The alphas of those groups, multiplied, but for one at 0, whose
+    // records the walk passes over.
+    var faded: f32 = 1;
     var shelves: Shelves = .{ .size = size };
     const has_videos = drawn.videos.entries.items.len != 0;
     for (items, 0..) |item, item_index| {
@@ -825,13 +842,13 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
             const is_context = record.contextIndex() != null and record.rect.w > 0;
             const video = if (has_videos and depth != 0) record.videoIndex() else null;
             if (depth != 0 and (mark != null or is_context or video != null)) {
-                if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = index, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records });
+                if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = index, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records, .opacity = faded });
                 run_start = null;
                 // A 3D context inside a group draws into its texture, as
                 // the software renderer draws it, and moves with its planes.
-                if (is_context and skipping == 0) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask_context else .context, .record = index });
+                if (is_context and skipping == 0) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask_context else .context, .record = index, .opacity = faded });
                 // A video draws its picture there with its own pipeline.
-                if (video != null and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .video, .record = index });
+                if (video != null and skipping == 0 and !masking[depth - 1]) try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = index, .end = index + 1, .owner = open[depth - 1], .part = .video, .record = index, .opacity = faded });
             }
             if (mark == null) {
                 if (depth != 0 and skipping == 0 and (is_context or video != null)) run_start = index + 1;
@@ -839,13 +856,14 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
             }
             switch (mark.?.part) {
                 .open => open: {
+                    const group = &drawn.effects.items[item.segment].groups.items[mark.?.index];
                     if (ignored != 0 or depth == max_depth) {
                         ignored += 1;
+                        ignore(out, group.alpha, ignored, &faded, &skipping);
                         break :open;
                     }
                     const placement = drawn.placements.items[item.placement];
                     const parent: u32 = if (depth == 0) none else open[depth - 1];
-                    const group = &drawn.effects.items[item.segment].groups.items[mark.?.index];
                     const within: filter_reach.Extent = if (parent == none) .ofWindow(size) else out.draws.items[parent].texture.held;
                     var texture: filter_reach.Texture = .of(group, record.rect, placement, drawn.scale, within);
                     if (!std.meta.eql(texture.held, texture.shown) and !shelves.widen(texture.held, largest)) texture.held = texture.shown;
@@ -867,6 +885,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     // state of a view transition over the new one.
                     if (held.isEmpty() or (!is_own and parent != none and group.picture == null)) {
                         ignored += 1;
+                        ignore(out, group.alpha, ignored, &faded, &skipping);
                         break :open;
                     }
                     const draw_index: u32 = @intCast(out.draws.items.len);
@@ -895,6 +914,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .end_composite = 0,
                         .parent = parent,
                         .in_mask = parent != none and masking[depth - 1],
+                        .alpha = group.alpha,
                         .records = if (parent == none) .first else recordsLayer(group, drawn.filters, out.draws.items[parent].records),
                     };
                     try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &draw, @intCast(item_index));
@@ -934,6 +954,10 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                 .close => if (ignored != 0) {
                     if (skipping == ignored) skipping = 0;
                     ignored -= 1;
+                    if (faded != 1) {
+                        const alpha = drawn.effects.items[item.segment].groups.items[mark.?.index].alpha;
+                        faded = if (ignored == 0) 1 else if (alpha > 0) faded / alpha else faded;
+                    }
                 } else if (depth != 0) {
                     depth -= 1;
                     const draw_index = open[depth];
@@ -951,25 +975,35 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     const record_at = drawn.segments.items[open_item.segment].records.items[draw.open_record];
                     const group = &drawn.effects.items[open_item.segment].groups.items[record_at.groupOf().?.index];
                     draw.is_local = group.filter.len == 0 and group.blend == .normal and group.picture == null and !draw.has_mask;
-                    if (draw.is_local) {
-                        var hasher: std.hash.Wyhash = .init(0);
-                        hashGroup(&hasher, group);
-                        draw.look = hasher.final();
-                    }
+                    if (draw.is_local) draw.look = lookOf(group);
                     try planSteps(gpa, out, drawn, group, drawn.placements.items[open_item.placement], size, shapes_base, &shelves, draw_index);
                 },
             }
             if (depth != 0 and skipping == 0) run_start = index + 1;
         }
-        if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = item.first + item.len, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records });
+        if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = item.first + item.len, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records, .opacity = faded });
     }
     try stamp(gpa, out, drawn, half_planes);
+}
+
+/// Counts the alpha of a group that draws with no effect of its own, the
+/// `ignored`th open, into `faded`, or has the walk pass over the records of
+/// one at 0.
+fn ignore(out: *Plan, alpha: f32, ignored: u32, faded: *f32, skipping: *u32) void {
+    if (alpha == 1) return;
+    out.has_faded_run = true;
+    if (alpha > 0) {
+        faded.* *= alpha;
+    } else if (skipping.* == 0) {
+        skipping.* = ignored;
+    }
 }
 
 /// Works out the stamp of each draw of `planned`, which `plan` made for the
 /// items that `drawn` still has where they were: a hash of all that draws
 /// into its texture. Past the first time only the runs whose records changed
-/// since are hashed. `half_planes` is the renderer's, as `plan` takes it.
+/// since are hashed. Gives the passes of a group whose alpha changed the one
+/// it has now. `half_planes` is the renderer's, as `plan` takes it.
 pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_planes: *std.ArrayList(space.HalfPlane)) Allocator.Error!void {
     const items = drawn.items.items;
     const draws = planned.draws.items;
@@ -1003,7 +1037,7 @@ pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_pla
                     .first = run.first,
                     .end = run.end,
                     .is_mask = @intFromBool(run.part == .mask),
-                    .placement = drawn.placements.items[item.placement],
+                    .placement = placementOf(drawn, item, run.*),
                 }));
             },
             .context, .mask_context => hash: {
@@ -1017,7 +1051,7 @@ pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_pla
                     .segment = item.segment,
                     .record = run.record,
                     .is_mask = @intFromBool(run.part == .mask_context),
-                    .placement = drawn.placements.items[item.placement],
+                    .placement = placementOf(drawn, item, run.*),
                 }));
             },
             // A new picture changes no record.
@@ -1034,7 +1068,11 @@ pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_pla
     }
     try planned.generations.resize(gpa, items.len);
     for (planned.generations.items, items) |*generation, item| generation.* = drawn.segments.items[item.segment].generation;
-    for (draws) |*draw| draw.stamp = draw.own_stamp;
+    for (draws) |*draw| {
+        draw.stamp = draw.own_stamp;
+        const group = groupOf(drawn, draw.*);
+        if (group.alpha != draw.alpha) refade(planned, drawn, draw, group);
+    }
     // A draw comes after the group around it, so from the last back each is
     // whole when the one around it takes it.
     var index = draws.len;
@@ -1043,11 +1081,50 @@ pub fn stamp(gpa: Allocator, planned: *Plan, drawn: *const scene.Scene, half_pla
         const draw = &draws[index];
         if (draw.parent == none) continue;
         const around = &draws[draw.parent];
-        around.stamp = std.hash.Wyhash.hash(around.stamp, std.mem.asBytes(&[_]u64{ draw.stamp, draw.first_run - around.first_run }));
+        const alpha: u32 = @bitCast(draw.alpha);
+        around.stamp = std.hash.Wyhash.hash(around.stamp, std.mem.asBytes(&[_]u64{ draw.stamp, (@as(u64, alpha) << 32) | (draw.first_run - around.first_run) }));
         // A picture moves with no record changed.
-        const record = drawn.segments.items[draw.segment].records.items[draw.open_record];
-        if (drawn.effects.items[draw.segment].groups.items[record.groupOf().?.index].picture) |shown| around.stamp = std.hash.Wyhash.hash(around.stamp, std.mem.asBytes(shown));
+        if (groupOf(drawn, draw.*).picture) |shown| around.stamp = std.hash.Wyhash.hash(around.stamp, std.mem.asBytes(shown));
     }
+}
+
+/// The group that `draw` draws.
+fn groupOf(drawn: *const scene.Scene, draw: Draw) *const scene.Group {
+    const record = drawn.segments.items[draw.segment].records.items[draw.open_record];
+    return &drawn.effects.items[draw.segment].groups.items[record.groupOf().?.index];
+}
+
+/// Where the records of `run`, a run of `item`, draw, with its opacity.
+fn placementOf(drawn: *const scene.Scene, item: scene.DrawItem, run: Run) scene.Placement {
+    var placement = drawn.placements.items[item.placement];
+    placement.opacity *= run.opacity;
+    return placement;
+}
+
+/// Gives the passes that draw `draw` from its texture the alpha that its
+/// group, `group`, has now.
+fn refade(planned: *Plan, drawn: *const scene.Scene, draw: *Draw, group: *const scene.Group) void {
+    draw.alpha = group.alpha;
+    planned.has_new_pass = true;
+    const steps = planned.steps.items;
+    if (group.picture == null) planned.passes.items[steps[draw.end_composite - 1].pass].b[1] = unorm(1 - group.alpha);
+    if (draw.end_backdrop != draw.first_backdrop and !draw.holds_backdrop) {
+        const placement = drawn.placements.items[drawn.items.items[draw.open_item].placement];
+        planned.passes.items[steps[draw.end_backdrop - 1].pass].b[2] = unorm(1 - backdropAlpha(group, placement));
+    }
+    if (draw.is_local) draw.look = lookOf(group);
+}
+
+/// How far the picture of `group`'s backdrop filter shows where it draws:
+/// a texture that holds it fades with the group.
+fn backdropAlpha(group: *const scene.Group, placement: scene.Placement) f32 {
+    const alpha = group.backdrop_alpha * placement.opacity;
+    return std.math.clamp(if (group.holdsBackdrop()) alpha else alpha * group.alpha, 0, 1);
+}
+
+/// `value` of 0 to 1 as a pass holds it.
+fn unorm(value: f32) u16 {
+    return @round(std.math.clamp(value, 0, 1) * 65535);
 }
 
 /// Plans the fold of the layer of draw `index`'s mask that its runs drew
@@ -1157,6 +1234,8 @@ pub fn behindStamp(gpa: Allocator, drawn: *const scene.Scene, draw: Draw, size: 
             }
         } else {
             hasher.update(std.mem.asBytes(&segment.generation));
+            // A group fades with no record changed.
+            if (item.segment < drawn.effects.items.len) for (drawn.effects.items[item.segment].groups.items) |group| hasher.update(std.mem.asBytes(&group.alpha));
         }
         if (!has_extras) continue;
         var stops: scene.Stops = .init(drawn, .{ .segment = item.segment, .first = item.first, .len = end - item.first, .placement = item.placement }, true);
@@ -1169,6 +1248,13 @@ pub fn behindStamp(gpa: Allocator, drawn: *const scene.Scene, draw: Draw, size: 
     return hasher.final();
 }
 
+/// A hash of everything of `group` that draws.
+fn lookOf(group: *const scene.Group) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    hashGroup(&hasher, group);
+    return hasher.final();
+}
+
 /// Adds to `hasher` everything of `group` that draws, field by field, since
 /// a float or a union may hold bytes between its fields that are not part
 /// of its value.
@@ -1177,38 +1263,16 @@ fn hashGroup(hasher: *std.hash.Wyhash, group: *const scene.Group) void {
     hasher.update(std.mem.asBytes(&group.radii));
     hashFilters(hasher, group.filter);
     hashFilters(hasher, group.backdrop_filter);
-    if (group.clip_path) |clip| hashClipPath(hasher, clip);
+    if (group.clip_path) |*figure| figure.hash(hasher);
     hasher.update(std.mem.asBytes(&@backingInt(group.blend)));
+    hasher.update(std.mem.asBytes(&group.alpha));
+    hasher.update(std.mem.asBytes(&group.backdrop_alpha));
     if (group.picture) |shown| {
         hasher.update(std.mem.asBytes(&shown.from));
         hasher.update(std.mem.asBytes(&shown.to));
         hasher.update(std.mem.asBytes(&shown.opacity));
         hasher.update(std.mem.asBytes(&@backingInt(shown.blend)));
     }
-}
-
-/// Adds `clip` to `hasher` by what it holds, not where, since whoever
-/// declared it may write a new shape over the old.
-fn hashClipPath(hasher: *std.hash.Wyhash, clip: *const style.ClipPath) void {
-    hasher.update(std.mem.asBytes(&@backingInt(std.meta.activeTag(clip.*))));
-    switch (clip.*) {
-        .inset => |inset| hasher.update(std.mem.asBytes(&inset)),
-        .circle => |circle| {
-            hashShapeRadius(hasher, circle.radius);
-            hasher.update(std.mem.asBytes(&circle.center));
-        },
-        .ellipse => |ellipse| {
-            hashShapeRadius(hasher, ellipse.x);
-            hashShapeRadius(hasher, ellipse.y);
-            hasher.update(std.mem.asBytes(&ellipse.center));
-        },
-        .polygon => |points| hasher.update(std.mem.sliceAsBytes(points)),
-    }
-}
-
-fn hashShapeRadius(hasher: *std.hash.Wyhash, radius: style.paint.ShapeRadius) void {
-    hasher.update(std.mem.asBytes(&@backingInt(std.meta.activeTag(radius))));
-    if (radius == .length) hasher.update(std.mem.asBytes(&radius.length));
 }
 
 fn hashFilters(hasher: *std.hash.Wyhash, filters: []const style.Filter) void {
@@ -1396,46 +1460,36 @@ pub fn shiftOf(around: ?Draw) [2]f32 {
     };
 }
 
-/// Appends a shape of a clip path, or a backdrop's rounded border box when
-/// `shape` is null, to the shapes, in device pixels of the window, and
-/// returns where it starts in the buffer of planes.
-fn appendShape(gpa: Allocator, out: *Plan, shape: ?*const style.ClipPath, box: geometry.Rect, radii: geometry.Corners, scale: f32, shapes_base: u32, shift: [2]f32) Allocator.Error!u16 {
-    const start: u16 = @intCast(shapes_base + out.shapes.items.len);
-    const min: [2]f32 = .{ box.x * scale + shift[0], box.y * scale + shift[1] };
-    const size: [2]f32 = .{ box.w * scale, box.h * scale };
-    const clip = shape orelse {
-        try out.shapes.appendSlice(gpa, &.{ .{ 5, 0, 0, 0 }, .{ min[0], min[1], size[0], size[1] }, .{ radii.top_left * scale, radii.top_right * scale, radii.bottom_right * scale, radii.bottom_left * scale } });
-        return start;
-    };
-    const w = box.w;
-    const h = box.h;
-    switch (clip.*) {
-        .inset => |inset| {
-            const left = inset.left.resolve(w) * scale;
-            const top = inset.top.resolve(h) * scale;
-            const right = inset.right.resolve(w) * scale;
-            const bottom = inset.bottom.resolve(h) * scale;
-            const r = inset.radius;
-            try out.shapes.appendSlice(gpa, &.{ .{ 1, 0, 0, 0 }, .{ min[0] + left, min[1] + top, size[0] - left - right, size[1] - top - bottom }, .{ r.top_left * scale, r.top_right * scale, r.bottom_right * scale, r.bottom_left * scale } });
-        },
-        .circle => |circle| {
-            const center: geometry.Point = .{ .x = circle.center.x.resolve(w), .y = circle.center.y.resolve(h) };
-            const radius = circle.radius.ofCircle(center, .{ .w = w, .h = h });
-            try out.shapes.appendSlice(gpa, &.{ .{ 4, 0, 0, 0 }, .{ min[0] + center.x * scale, min[1] + center.y * scale, radius * scale, 0 } });
-        },
-        .ellipse => |ellipse| {
-            const center: geometry.Point = .{ .x = ellipse.center.x.resolve(w), .y = ellipse.center.y.resolve(h) };
-            const rx = ellipse.x.ofEllipse(false, center, .{ .w = w, .h = h });
-            const ry = ellipse.y.ofEllipse(true, center, .{ .w = w, .h = h });
-            try out.shapes.appendSlice(gpa, &.{ .{ 2, 0, 0, 0 }, .{ min[0] + center.x * scale, min[1] + center.y * scale, rx * scale, ry * scale } });
-        },
-        .polygon => |points| {
-            try out.shapes.append(gpa, .{ 3, @floatFromInt(points.len), 0, 0 });
-            for (points) |point| try out.shapes.append(gpa, .{ min[0] + point.x.resolve(w) * scale, min[1] + point.y.resolve(h) * scale, 0, 0 });
-        },
+/// Appends `figure`, a clip path or the path of a backdrop, or the rounded
+/// border box of `group` where it is null, to the shapes, in device pixels
+/// `shift` from those of the window, and returns where it starts in the
+/// buffer of planes, or `Pass.no_shape` past the places a pass can name.
+fn appendShape(gpa: Allocator, out: *Plan, figure: ?Figure, group: *const scene.Group, placement: scene.Placement, scale: f32, shapes_base: u32, shift: [2]f32) Allocator.Error!u16 {
+    const start = shapes_base + out.shapes.items.len;
+    if (start >= Pass.no_shape - 1) return Pass.no_shape;
+    const whole: Figure = .{ .box = .{ .corners = .init(group.box, .{}, group.radii) } };
+    const placed = (figure orelse whole).placed(placement.offset, scale).placed(.{ .x = shift[0], .y = shift[1] }, 1);
+    if (placed.plain()) |plain| {
+        const rect, const r = plain;
+        const kind: f32 = if (figure == null) 5 else 1;
+        try out.shapes.appendSlice(gpa, &.{ .{ kind, 0, 0, 0 }, .{ rect.x, rect.y, rect.w, rect.h }, .{ r.top_left, r.top_right, r.bottom_right, r.bottom_left } });
+    } else if (placed == .oval) {
+        const oval = placed.oval;
+        const is_circle = oval.radii.w == oval.radii.h and oval.radii.w > 0;
+        try out.shapes.appendSlice(gpa, &.{ .{ if (is_circle) 4 else 2, 0, 0, 0 }, .{ oval.center.x, oval.center.y, oval.radii.w, oval.radii.h } });
+    } else {
+        const head = out.shapes.items.len;
+        try out.shapes.append(gpa, undefined);
+        var walk = placed.lines(.closed, line_tolerance);
+        while (walk.next()) |line| try out.shapes.append(gpa, .{ line[0].x, line[0].y, line[1].x, line[1].y });
+        out.shapes.items[head] = .{ 3, @floatFromInt(out.shapes.items.len - head - 1), @floatFromInt(@backingInt(placed.rule())), 0 };
     }
-    return start;
+    return @intCast(start);
 }
+
+/// How far the lines of a shape stray from a curve at most, in device
+/// pixels.
+const line_tolerance = 0.025;
 
 /// Plans a group's backdrop filter: a copy of what is behind its border box
 /// into the third layer, the filters at a home of their own, and the
@@ -1445,7 +1499,7 @@ fn appendShape(gpa: Allocator, out: *Plan, shape: ?*const style.ClipPath, box: g
 fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *const scene.Group, placement: scene.Placement, size: [2]u32, shapes_base: u32, shelves: *Shelves, draw: *Draw, item: u32) Allocator.Error!void {
     draw.first_backdrop = @intCast(out.steps.items.len);
     draw.end_backdrop = draw.first_backdrop;
-    const faded = 1 - std.math.clamp(group.backdrop_alpha * placement.opacity, 0, 1);
+    const faded = 1 - backdropAlpha(group, placement);
     if (group.backdrop_filter.len == 0 or !(faded < 1)) return;
     const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
     const around: ?Draw = if (draw.parent != none) out.draws.items[draw.parent] else null;
@@ -1468,14 +1522,14 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
     // A group with a backdrop and none around it has its home placed after
     // this, so the pass into its texture waits for `placeHeldBackdrop`.
     var pass: Pass = .{ .rect = undefined, .a = texels(holds, 0), .kind = .backdrop };
-    pass.b[2] = @round(faded * 65535);
+    pass.b[2] = unorm(faded);
     if (draw.holds_backdrop) {
         draw.end_backdrop = @intCast(out.steps.items.len);
         try appendPass(gpa, out, pass, .{ .what = .pass, .from = result, .to = to, .keeps = true, .rect = target });
         return appendRun(gpa, out, .{ .item = item, .first = draw.end_backdrop, .end = draw.end_backdrop + 1, .owner = @intCast(out.draws.items.len), .part = .backdrop });
     }
-    pass.b[1] = try appendShape(gpa, out, group.backdrop_path, box, group.radii, drawn.scale, shapes_base, shiftOf(around));
-    if (group.clip_path) |clip| pass.b[0] = 1 + try appendShape(gpa, out, clip, box, group.radii, drawn.scale, shapes_base, shiftOf(around));
+    pass.b[1] = try appendShape(gpa, out, if (group.backdrop_path) |path| path.* else null, group, placement, drawn.scale, shapes_base, shiftOf(around));
+    if (group.clip_path) |clip| pass.b[0] = (try appendShape(gpa, out, clip, group, placement, drawn.scale, shapes_base, shiftOf(around))) +% 1;
     pass.rect = logical(target, drawn.scale);
     var step: Step = .{ .what = .pass, .from = result, .to = to, .keeps = true, .rect = target };
     if (around == null) if (keepBackdrop(out, drawn.scale, first_filter, out.shapes.items[first_shape..end_shape], target, home)) |backdrop| {
@@ -1493,9 +1547,9 @@ fn planBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *c
 fn placeHeldBackdrop(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *const scene.Group, placement: scene.Placement, size: [2]u32, shapes_base: u32, draw: *const Draw) Allocator.Error!void {
     if (!draw.holds_backdrop) return;
     const step = &out.steps.items[draw.end_backdrop];
-    const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
     const pass = &out.passes.items[step.pass];
-    pass.b[1] = try appendShape(gpa, out, group.backdrop_path, box, group.radii, drawn.scale, shapes_base, shiftOf(draw.*));
+    pass.b[1] = try appendShape(gpa, out, if (group.backdrop_path) |path| path.* else null, group, placement, drawn.scale, shapes_base, shiftOf(draw.*));
+    const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
     const within: filter_reach.Extent = if (draw.parent != none) out.draws.items[draw.parent].texture.held else .ofWindow(size);
     const filtered = filter_reach.Extent.of(box, drawn.scale).intersect(within);
     const shown = filtered.intersect(draw.texture.shown);
@@ -1577,7 +1631,7 @@ fn appendPicture(gpa: Allocator, out: *Plan, shown: *const scene.Picture, scale:
     if (shown.blend == .add) try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = covered });
     var pass: Pass = .{ .rect = to, .a = texels(draw.home, 0), .kind = .picture };
     pass.b[0] = @backingInt(shown.blend);
-    pass.b[1] = @round(std.math.clamp(shown.opacity, 0, 1) * 65535);
+    pass.b[1] = unorm(shown.opacity);
     try appendPass(gpa, out, pass, .{ .what = .pass, .from = at, .to = into, .keeps = true, .composites = true, .rect = covered });
 }
 
@@ -1593,9 +1647,8 @@ fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *cons
     draw.first_step = @intCast(out.steps.items.len);
     var at, _ = try appendFilters(gpa, out, group.filter, drawn.filters, scale, home, draw.records, home, shiftOf(draw), false, shapes_base, shelves);
     if (group.clip_path != null or draw.has_mask) {
-        const box: geometry.Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
         var pass: Pass = .{ .rect = logical(home, scale), .a = texels(home, 0), .kind = .bake, .flags = @intFromBool(draw.has_mask) };
-        pass.b[1] = if (group.clip_path) |shape| try appendShape(gpa, out, shape, box, group.radii, scale, shapes_base, shiftOf(draw)) else Pass.no_shape;
+        pass.b[1] = if (group.clip_path) |clip| try appendShape(gpa, out, clip, group, placement, scale, shapes_base, shiftOf(draw)) else Pass.no_shape;
         const to = other(at);
         try appendPass(gpa, out, pass, .{ .what = .pass, .from = at, .to = to, .composites = true, .rect = home });
         at = to;
@@ -1621,6 +1674,7 @@ fn planSteps(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, group: *cons
     if (blend != .normal) try out.steps.append(gpa, .{ .what = .copy_behind, .to = into, .rect = target });
     var pass: Pass = .{ .rect = logical(target, scale), .a = texels(shifted(draw.texture.shown, draw), 0), .kind = .composite };
     pass.b[0] = @backingInt(blend);
+    pass.b[1] = unorm(1 - group.alpha);
     try appendPass(gpa, out, pass, .{ .what = .pass, .from = at, .to = into, .keeps = true, .composites = !draw.in_mask, .rect = target });
     draw.end_composite = @intCast(out.steps.items.len);
     out.draws.items[index] = draw;

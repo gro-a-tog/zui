@@ -328,7 +328,7 @@ test "an element keeps its motion path when the view after it is restyled" {
     try window.frame();
     for ([_]usize{ 2, 3 }, 1..) |points, row| {
         const record = window.core.views.items(.tape)[row].declaredTransforms()[0];
-        try testing.expectEqual(points, record.individual.offset.?.path.points.points.len);
+        try testing.expectEqual(points, record.individual.offset.?.path.line.path.commands.len);
     }
 }
 
@@ -336,12 +336,12 @@ test "what a transition could move outlives it, once a state takes the transitio
     var is_on = false;
     var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
         \\.card { width: 50px; height: 50px }
-        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); offset-rotate: 45deg; transition: all 1s linear }
+        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); border-shape: polygon(0 0, 9px 0, 0 9px); offset-path: ray(90deg); offset-rotate: 45deg; transition: all 1s linear }
         \\.card:hover .inner { transition: none }
     });
     defer window.deinit();
     try window.frame();
-    try testing.expectEqual(4, window.core.scene.animations.stored.count());
+    try testing.expectEqual(5, window.core.scene.animations.stored.count());
     try window.dispatch(.{ .pointer_move = .{ .x = 45, .y = 45 } });
     try window.frame();
     try testing.expectEqual(0, window.core.scene.animations.stored.count());
@@ -350,7 +350,8 @@ test "what a transition could move outlives it, once a state takes the transitio
     const effect = &tape.decors.items[tape.decorOf(node).?].effect;
     try testing.expectEqualSlices(style.Filter, &.{.{ .blur = 2 }}, effect.filter);
     try testing.expectEqualSlices(style.Filter, &.{.{ .blur = 1 }}, effect.backdrop_filter);
-    try testing.expectEqual(10, effect.clip_path.?.circle.radius.length.px);
+    try testing.expectEqual(10, effect.clip_path.?.shape.?.circle.radius.length.px);
+    try testing.expectEqual(9, effect.images.?.contour.?.border_shape.?.outer.shape.?.polygon.points[1].x.px);
     try testing.expectEqual(45, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle);
 }
 
@@ -373,7 +374,7 @@ test "a restyle that changes nothing of what a transition could move paints noth
     var is_on = false;
     var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
         \\.card { width: 50px; height: 50px }
-        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); transition: all 1s }
+        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); border-shape: polygon(0 0, 9px 0, 0 9px); offset-path: ray(90deg); transition: all 1s }
         \\.card:hover .inner { width: 10px }
     });
     defer window.deinit();
@@ -396,7 +397,7 @@ test "a transition that the next sheet brings starts from what the last sheet ga
     try stepTo(&window, 500);
     const tape = &window.core.views.items(.tape)[Core.root];
     const effect = &tape.decors.items[tape.decorOf(examples.find(&window, .named("card"))).?].effect;
-    try testing.expectApproxEqAbs(15, effect.clip_path.?.circle.radius.length.px, 0.01);
+    try testing.expectApproxEqAbs(15, effect.clip_path.?.shape.?.circle.radius.length.px, 0.01);
     const planes = window.core.scene.spatial.items[window.core.views.items(.segment)[Core.root]].planes.items;
     try testing.expectEqual(space.Mat4.translation(.{ .x = 25, .y = 0, .z = 0 }), planes[0].transform);
 }
@@ -1146,7 +1147,7 @@ const Chat = struct {
 /// Draws the frame of `window` that waits, if any, with `partial` from its
 /// damage and with `whole` from nothing, the textures of its effect groups
 /// too, and fails unless both give the same picture.
-fn expectSamePicture(window: *TestWindow, partial: *Software, whole: *Software) !void {
+pub fn expectSamePicture(window: *TestWindow, partial: *Software, whole: *Software) !void {
     const core = &window.core;
     if (!try core.update(&window.text)) return;
     defer core.scene.damage.clear();
@@ -1262,24 +1263,27 @@ test "a pointer at rest comes to the message that a new one or a scroll moves un
 
 /// Two boxes with a text each, the first of which takes the pointer.
 const Pair = struct {
-    pub const Props = struct {};
+    /// `fade` is a transition of the first box that its body declares.
+    pub const Props = struct { fade: ?*const style.Transition = null };
 
-    pub fn render(_: *Pair, ui: *Ui, _: Props) !void {
+    pub fn render(_: *Pair, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .classes = examples.classes(&.{"page"}) });
         defer ui.close(page);
         inline for (.{ "moved", "still" }) |class| {
-            const box = ui.open(.{ .id = .named(class), .classes = examples.classes(&.{class}) });
+            const box = ui.open(.{ .id = .named(class), .classes = examples.classes(&.{class}), .transition = if (comptime std.mem.eql(u8, class, "moved")) props.fade else null });
             defer ui.close(box);
             ui.write("abc", .{});
         }
     }
 };
 
-/// Moves what `sheet` gives the first box of a `Pair` under the pointer, and
-/// checks that each frame damages the `count` records it changes and nothing
-/// of the second box.
-fn expectDamage(sheet: []const u8, count: usize) !void {
-    var window: TestWindow = try .init(testing.allocator, testing.io, Pair, .{}, .{ .has_damage = true, .size = .{ .w = 300, .h = 200 }, .sheet = sheet });
+/// Moves what `sheet` gives the first box of a `Pair` of `props` under the
+/// pointer, and checks that each frame damages the `count` records it changes
+/// and nothing of the second box. A frame that changes none, since what it
+/// moves is of a group, damages every record of the first.
+fn expectDamage(props: Pair.Props, sheet: []const u8, count: usize) !void {
+    errdefer std.debug.print("{s}\n", .{sheet});
+    var window: TestWindow = try .init(testing.allocator, testing.io, Pair, props, .{ .has_damage = true, .size = .{ .w = 300, .h = 200 }, .sheet = sheet });
     defer window.deinit();
     try window.frame();
     try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 50 } });
@@ -1295,9 +1299,10 @@ fn expectDamage(sheet: []const u8, count: usize) !void {
         try testing.expectEqual(0, window.core.stats.segments_painted);
         var changed: usize = 0;
         for (before, drawn.segments.items[index].records.items, 0..) |was, is, record| {
-            if (std.meta.eql(was, is)) continue;
-            changed += 1;
-            try testing.expect(drawn.damage.holds(.of(scene.shownRecord(drawn, index, @intCast(record)), drawn.scale, drawn.pixelSize())));
+            const shown: scene.PixelRect = .of(scene.shownRecord(drawn, index, @intCast(record)), drawn.scale, drawn.pixelSize());
+            const is_changed = !std.meta.eql(was, is);
+            changed += @intFromBool(is_changed);
+            if (is_changed or (count == 0 and !shown.overlaps(.of(still, drawn.scale, drawn.pixelSize())))) try testing.expect(drawn.damage.holds(shown));
         }
         try testing.expectEqual(count, changed);
         for (drawn.damage.rects()) |rect| try testing.expect(!rect.overlaps(.of(still, drawn.scale, drawn.pixelSize())));
@@ -1313,13 +1318,18 @@ const pair_sheet =
 
 test "a color that moves damages the texts that take it, with their lines and their shadows, and not the rest of the view" {
     // Three glyphs and a line, and their shadows.
-    try expectDamage(pair_sheet ++ ".moved { transition: color 1s linear } .moved:hover { color: #0000ff }", 8);
+    try expectDamage(.{}, pair_sheet ++ ".moved { transition: color 1s linear } .moved:hover { color: #0000ff }", 8);
     // The same and the background.
-    try expectDamage(pair_sheet ++ ".moved { background-color: #000000; transition: color 1s linear, background-color 1s linear } .moved:hover { color: #0000ff; background-color: #ffffff }", 9);
+    try expectDamage(.{}, pair_sheet ++ ".moved { background-color: #000000; transition: color 1s linear, background-color 1s linear } .moved:hover { color: #0000ff; background-color: #ffffff }", 9);
 }
 
 test "an opacity that moves damages the element and the texts it fades, and not the rest of the view" {
-    try expectDamage(pair_sheet ++ ".moved { opacity: 0.4; background-color: #000000; transition: opacity 1s linear } .moved:hover { opacity: 1 }", 9);
-    // A text that hangs out of its element.
-    try expectDamage(pair_sheet ++ ".moved { width: 10px; height: 60px; opacity: 0.4; background-color: #000000; transition: opacity 1s linear } .moved:hover { opacity: 1 }", 9);
+    const plain = ".page { flex-direction: column; width: 200px; height: 160px } .moved, .still { width: 200px; height: 80px } ";
+    // Three glyphs and a border around them, each faded alone.
+    const fade: style.Transition = .{ .properties = .initOne(.opacity), .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
+    try expectDamage(.{ .fade = &fade }, plain ++ ".moved { border: 1px solid #000000; opacity: 0.4 } .page:hover .moved { opacity: 1 }", 4);
+    // A text on a background, which fade as one picture.
+    try expectDamage(.{}, plain ++ ".moved { opacity: 0.4; background-color: #000000; transition: opacity 1s linear } .moved:hover { opacity: 1 }", 0);
+    // One that hangs out of its element, with a line and a shadow.
+    try expectDamage(.{}, pair_sheet ++ ".moved { width: 10px; height: 60px; opacity: 0.4; background-color: #000000; transition: opacity 1s linear } .moved:hover { opacity: 1 }", 0);
 }

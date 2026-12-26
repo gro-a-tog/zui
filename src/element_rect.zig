@@ -101,7 +101,7 @@ fn isMounted(core: *const Core, views: std.MultiArrayList(view.Record).Slice, in
 /// Where the element whose key is `key` in view `index` stands in the window
 /// after layout and scrolling, or null when the view's tape no longer declares
 /// it. `node` is where to look first, and is set to where it was found.
-fn placedRect(core: *const Core, index: u32, key: Tape.Key, node: *u32) ?geometry.Rect {
+pub fn placedRect(core: *const Core, index: u32, key: Tape.Key, node: *u32) ?geometry.Rect {
     const views = core.views.slice();
     const tape = &views.items(.tape)[index];
     const keys = tape.nodes.items(.key);

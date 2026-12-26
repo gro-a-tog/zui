@@ -453,45 +453,12 @@ pub fn applyMatrix(matrix: Matrix, color: Color) Color {
     return .{ out[0] * out[3], out[1] * out[3], out[2] * out[3], out[3] };
 }
 
-/// How much of the pixel centered on `point` a clip path's shape covers,
-/// measured in `box`, the element's border box, with corners `radii` for an
-/// inset, all in device pixels, at `scale` device pixels to a logical one.
-pub fn clipCoverage(shape: *const style.ClipPath, box: Box, scale: f32, point: Vec2) f32 {
-    const size = box.max - box.min;
-    switch (shape.*) {
-        .inset => |inset| {
-            const min = box.min + Vec2{ inset.left.resolve(size[0] / scale) * scale, inset.top.resolve(size[1] / scale) * scale };
-            const max = box.max - Vec2{ inset.right.resolve(size[0] / scale) * scale, inset.bottom.resolve(size[1] / scale) * scale };
-            const r = inset.radius;
-            return roundedCoverage(.{ .min = min, .max = max }, .{ r.top_left * scale, r.top_right * scale, r.bottom_right * scale, r.bottom_left * scale }, point);
-        },
-        .circle => |circle| {
-            const center = box.min + Vec2{ circle.center.x.resolve(size[0] / scale) * scale, circle.center.y.resolve(size[1] / scale) * scale };
-            const radius = circle.radius.ofCircle(unscaled(center - box.min, scale), .{ .w = size[0] / scale, .h = size[1] / scale }) * scale;
-            return std.math.clamp(radius - length(point - center) + 0.5, 0, 1);
-        },
-        .ellipse => |ellipse| {
-            const center = box.min + Vec2{ ellipse.center.x.resolve(size[0] / scale) * scale, ellipse.center.y.resolve(size[1] / scale) * scale };
-            const at = unscaled(center - box.min, scale);
-            const logical: geometry.Size = .{ .w = size[0] / scale, .h = size[1] / scale };
-            const radii: Vec2 = .{ ellipse.x.ofEllipse(false, at, logical) * scale, ellipse.y.ofEllipse(true, at, logical) * scale };
-            if (!(radii[0] > 0 and radii[1] > 0)) return 0;
-            return std.math.clamp(0.5 - ellipseDistance(point - center, radii), 0, 1);
-        },
-        .polygon => |points| return polygonCoverage(points, box, scale, point),
-    }
-}
-
 /// A rectangle in device pixels.
 pub const Box = struct { min: Vec2, max: Vec2 };
 
-fn unscaled(vector: Vec2, scale: f32) geometry.Point {
-    return .{ .x = vector[0] / scale, .y = vector[1] / scale };
-}
-
 /// How much of the pixel centered on `point` a rectangle with rounded
 /// corners covers, antialiased over a pixel.
-fn roundedCoverage(box: Box, radii: [4]f32, point: Vec2) f32 {
+pub fn roundedCoverage(box: Box, radii: [4]f32, point: Vec2) f32 {
     const half = (box.max - box.min) * @as(Vec2, @splat(0.5));
     if (!(half[0] > 0 and half[1] > 0)) return 0;
     const center = box.min + half;
@@ -504,42 +471,16 @@ fn roundedCoverage(box: Box, radii: [4]f32, point: Vec2) f32 {
     return std.math.clamp(0.5 - distance, 0, 1);
 }
 
-/// How much of the pixel centered on `point` a polygon covers by the
-/// nonzero rule, antialiased over a pixel by the distance to its nearest
-/// edge.
-fn polygonCoverage(points: []const style.ClipPath.Point, box: Box, scale: f32, point: Vec2) f32 {
-    if (points.len < 3) return 0;
-    const size = box.max - box.min;
-    var winding: i32 = 0;
-    var nearest = std.math.inf(f32);
-    for (points, 0..) |from_point, i| {
-        const to_point = points[(i + 1) % points.len];
-        const a = box.min + Vec2{ from_point.x.resolve(size[0] / scale) * scale, from_point.y.resolve(size[1] / scale) * scale };
-        const b = box.min + Vec2{ to_point.x.resolve(size[0] / scale) * scale, to_point.y.resolve(size[1] / scale) * scale };
-        const edge = b - a;
-        const t = std.math.clamp(@reduce(.Add, (point - a) * edge) / @max(@reduce(.Add, edge * edge), 1e-12), 0, 1);
-        nearest = @min(nearest, length(point - (a + edge * @as(Vec2, @splat(t)))));
-        const cross = edge[0] * (point[1] - a[1]) - edge[1] * (point[0] - a[0]);
-        if (a[1] <= point[1]) {
-            if (b[1] > point[1] and cross > 0) winding += 1;
-        } else if (b[1] <= point[1] and cross < 0) {
-            winding -= 1;
-        }
-    }
-    const signed = if (winding != 0) nearest else -nearest;
-    return std.math.clamp(0.5 + signed, 0, 1);
-}
-
 /// An estimate of the signed distance from a point to an ellipse, as the
 /// renderer's quads measure one.
-fn ellipseDistance(from_center: Vec2, radii: Vec2) f32 {
+pub fn ellipseDistance(from_center: Vec2, radii: Vec2) f32 {
     const k0 = length(from_center / radii);
     const k1 = length(from_center / (radii * radii));
     if (k1 == 0) return -@min(radii[0], radii[1]);
     return k0 * (k0 - 1) / k1;
 }
 
-fn length(vector: Vec2) f32 {
+pub fn length(vector: Vec2) f32 {
     return @sqrt(@reduce(.Add, vector * vector));
 }
 
@@ -775,25 +716,6 @@ test "a blur keeps what it spreads and spreads it as a Gaussian" {
     try testing.expectApproxEqAbs(1, total, 1e-4);
     // One deviation out, a Gaussian is e^-1/2 of its peak.
     try testing.expectApproxEqAbs(@exp(@as(f32, -0.5)), pixels[10 * 21 + 12][3] / pixels[10 * 21 + 10][3], 1e-4);
-}
-
-test "a clip path's shapes cover what css-shapes-1 says" {
-    const box: Box = .{ .min = .{ 0, 0 }, .max = .{ 100, 50 } };
-    const circle: style.ClipPath = .{ .circle = .{} };
-    // The closest side of the center is 25 away.
-    try testing.expectEqual(1, clipCoverage(&circle, box, 1, .{ 50, 25 }));
-    try testing.expectEqual(1, clipCoverage(&circle, box, 1, .{ 70, 25 }));
-    try testing.expectEqual(0, clipCoverage(&circle, box, 1, .{ 80, 25 }));
-    const inset: style.ClipPath = .{ .inset = .{ .left = .pixels(10), .top = .share(0.2) } };
-    try testing.expectEqual(0, clipCoverage(&inset, box, 1, .{ 5.5, 30 }));
-    try testing.expectEqual(1, clipCoverage(&inset, box, 1, .{ 12.5, 30 }));
-    try testing.expectEqual(0, clipCoverage(&inset, box, 1, .{ 50, 5.5 }));
-    const triangle: style.ClipPath = .{ .polygon = &.{ .{ .x = .share(0.5), .y = .{} }, .{ .x = .share(1), .y = .share(1) }, .{ .x = .{}, .y = .share(1) } } };
-    try testing.expectEqual(1, clipCoverage(&triangle, box, 1, .{ 50.5, 40.5 }));
-    try testing.expectEqual(0, clipCoverage(&triangle, box, 1, .{ 5.5, 5.5 }));
-    const ellipse: style.ClipPath = .{ .ellipse = .{} };
-    try testing.expectEqual(1, clipCoverage(&ellipse, box, 1, .{ 90.5, 25.5 }));
-    try testing.expectEqual(0, clipCoverage(&ellipse, box, 1, .{ 95.5, 5.5 }));
 }
 
 /// A blur over a whole plane of scratch, across and then down, with every
