@@ -792,8 +792,14 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
         const cast = if (at > 0) more[at - 1] else element.decor.shadow orelse break;
         if (!cast.inset or (cast.color.a == 0 and !element.has_look)) continue;
         const deviation = @max(cast.blur, 0) / 2;
-        const run = try painter.open(edge.inner, .{}, false, scene.everywhere);
-        const record = try painter.shade(edge.inner.movedIn(.all(cast.spread)), cast.offset, cast.color, deviation, grown(run.rect, 3 * deviation));
+        // A blur fills more than the box, whose sides end it too.
+        const is_box = edge.inner == .box;
+        const run = if (is_box)
+            try painter.openAround(edge.inner, grown(edge.inner.bounds(), 3 * deviation), scene.everywhere)
+        else
+            try painter.open(edge.inner, .{}, false, scene.everywhere);
+        const hole = if (is_box) run.rect else grown(run.rect, 3 * deviation);
+        const record = try painter.shade(edge.inner.movedIn(.all(cast.spread)), cast.offset, cast.color, deviation, hole);
         if (at == 0) painted.shadow = record;
         painter.close(run);
     }
