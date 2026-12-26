@@ -3510,19 +3510,18 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     const was = segment.generation;
     if (element.recolor) _ = recolorTexts(core, element.view, element.node);
     if (!element.own) return true;
-    var is_whole = false;
+    // The decor whose opacity fades each part of the element apart.
+    var apart: u32 = Tape.Decor.none;
     if (element.opacity) {
-        const decor = &tape.decors.items[tape.decorOf(element.node) orelse return false];
-        // A background that moves too may have come to lie under a part.
-        if (decor.opened == Tape.Decor.none or (decor.opened == Tape.Decor.apart and element.look)) {
-            if (scene.fade.isWhole(tape, decor)) return false;
-            decor.opened = Tape.Decor.apart;
-        } else if (decor.opened != Tape.Decor.apart) {
+        const faded = tape.decorOf(element.node) orelse return false;
+        const decor = &tape.decors.items[faded];
+        if (decor.opened == Tape.Decor.none or decor.opened == Tape.Decor.apart) {
+            apart = faded;
+        } else {
             // An opaque element needs no group, which a paint takes away.
             if (decor.opacity == 1) return false;
-            if (!scene.fadeGroup(&core.scene, index, decor, alphaAround(tape, element.node) * decor.opacity)) return false;
+            if (!scene.fadeGroup(&core.scene, index, decor, alphaAround(tape, faded) * decor.opacity)) return false;
             if (!element.look) return true;
-            is_whole = true;
         }
     }
     const found = tape.targetOf(element.node) orelse return false;
@@ -3531,10 +3530,17 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     // A part of a table paints its background in a record for each cell.
     if (scene.tablePieces(tape, element.node) != null) return false;
     const nodes = tape.nodes.slice();
-    if (element.opacity and !is_whole) {
+    if (apart != Tape.Decor.none) {
         if (nodes.items(.kind)[element.node] != .box) return false;
-        const decor = &tape.decors.items[tape.decorOf(element.node) orelse return false];
-        decor.alpha = alphaAround(tape, element.node) * decor.opacity;
+        const decor = &tape.decors.items[apart];
+        const records = segment.records.items;
+        if (decor.opened == Tape.Decor.none or
+            (element.look and (target.record >= records.len or scene.fade.mayMeet(decor, &nodes.items(.paint)[element.node], &records[target.record]))))
+        {
+            if (scene.fade.isWhole(tape, decor)) return false;
+            decor.opened = Tape.Decor.apart;
+        }
+        decor.alpha = alphaAround(tape, apart) * decor.opacity;
         target.alpha = decor.alpha;
         // What is inside fades with it, as a group of its own would, where
         // paint left a note of where each record is.
@@ -3553,10 +3559,25 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     return true;
 }
 
-/// What the elements around element `n` of `tape` fade it by, up to the
-/// innermost that fades as one picture.
-fn alphaAround(tape: *const Tape, n: u32) f32 {
-    return if (tape.nodes.items(.parent)[n] == n) 1 else looks.alphaOf(tape, n);
+/// What the elements around the element of decor `index` of `tape` fade it by,
+/// up to the innermost that fades as one picture.
+fn alphaAround(tape: *const Tape, index: u32) f32 {
+    const Order = struct {
+        fn node(n: u32, decor: Tape.Decor) std.math.Order {
+            return std.math.order(n, decor.node);
+        }
+    };
+    const parents = tape.nodes.items(.parent);
+    var at = tape.decors.items[index].node;
+    // The elements around one come before it, and so do their decors.
+    var around = tape.decors.items[0..index];
+    while (around.len != 0 and parents[at] != at) {
+        at = parents[at];
+        const found = std.sort.lowerBound(Tape.Decor, around, at, Order.node);
+        if (found != around.len and around[found].node == at and around[found].opacity != 1) return around[found].alpha;
+        around = around[0..found];
+    }
+    return 1;
 }
 
 /// Repaints target `found` of the view at row `view`, whose record a plane
