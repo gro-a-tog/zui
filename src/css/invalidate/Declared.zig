@@ -165,12 +165,23 @@ const Reader = struct {
 /// that the elements that stay pay nothing for it.
 noinline fn addMoved(declared: *const Declared, gpa: Allocator, core: *const Core, sets: *const Sets, element: tree.Element, was: Element, now: Tape.Declared, out: *std.ArrayList(Change)) Allocator.Error!void {
     try addEvery(gpa, core, sets, element, now, out);
-    try declared.addChanged(gpa, sets, element, was, now, out);
+    if (was.tag != now.tag) try add(gpa, sets, element, .{ .kind = .tag, .atom = @backingInt(was.tag) }, out);
+    var states = was.states.differenceWith(now.states).iterator();
+    while (states.next()) |state| try add(gpa, sets, element, .declaredState(state), out);
+    for (declared.classes.items[was.classes.start..was.classes.end]) |class| {
+        if (std.mem.findScalar(Tape.Class, now.classes, class) == null) try add(gpa, sets, element, .{ .kind = .class, .atom = @backingInt(class) }, out);
+    }
+    // One that it has still is among those of `now`.
+    for (declared.attributes.items[was.attributes.start..was.attributes.end]) |attribute| {
+        for (now.attributes) |kept| {
+            if (kept.name == attribute.name) break;
+        } else try add(gpa, sets, element, .{ .kind = .attribute, .atom = @backingInt(attribute.name) }, out);
+    }
 }
 
 /// Appends the features that `element`, which was `was` and declares `now`,
 /// gained or lost.
-inline fn addChanged(declared: *const Declared, gpa: Allocator, sets: *const Sets, element: tree.Element, was: Element, now: Tape.Declared, out: *std.ArrayList(Change)) Allocator.Error!void {
+fn addChanged(declared: *const Declared, gpa: Allocator, sets: *const Sets, element: tree.Element, was: Element, now: Tape.Declared, out: *std.ArrayList(Change)) Allocator.Error!void {
     if (now.tag != was.tag) {
         try add(gpa, sets, element, .{ .kind = .tag, .atom = @backingInt(was.tag) }, out);
         try add(gpa, sets, element, .{ .kind = .tag, .atom = @backingInt(now.tag) }, out);
