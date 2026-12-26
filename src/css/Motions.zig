@@ -465,8 +465,9 @@ pub fn statesOf(motions: *const Motions, rules: *const Rules, entries: []const u
 /// important value, which takes its property from an animation
 /// (css-cascade-5 §cascade-sort).
 fn isMotion(motions: *const Motions, rules: *const Rules, entry: u32) bool {
-    const run = motions.runs[rules.index.entries[entry].rule];
-    if (run.start != run.end) return true;
+    const rule = rules.index.entries[entry].rule;
+    const run = motions.runs[rule];
+    if (run.start != run.end or motions.timelines.declares(rule)) return true;
     if (!motions.weighs_animations) return false;
     return for (rules.applicationsOf(entry)) |application| {
         if (application.is_important and animatableOf(application.property) != null) break true;

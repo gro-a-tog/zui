@@ -174,6 +174,33 @@ const growing_sheets = [_][]const u8{
     \\
 };
 
+test "a rule for :hover that sets nothing but a timeline has the animation follow the pointer while it matches" {
+    for (growing_sheets) |growing| for ([_]struct { []const u8, [3]f32 }{
+        // On the clock the animation, which takes no time, is over.
+        .{ ".card:hover { animation-timeline: pointer(x) }", .{ 80, 50, 60 } },
+        .{ ".page:hover .card { animation-timeline: pointer(x) }", .{ 80, 50, 60 } },
+        // With no timeline of the name the animation has no effect.
+        .{ ".card { animation-timeline: --page } .page:hover { pointer-timeline: --page x }", .{ 20, 45, 50 } },
+    }) |case| {
+        const rule, const heights = case;
+        errdefer std.debug.print("{s}{s}\n", .{ growing, rule });
+        var buffer: [1024]u8 = undefined;
+        var window = try examples.open(&paged, try std.mem.print(&buffer, "{s}{s}", .{ growing, rule }));
+        defer window.deinit();
+        for (0..2) |_| {
+            try testing.expectEqual(heights[0], cardSize(&window).h);
+            for ([_]f32{ 50, 100 }, heights[1..]) |x, height| {
+                try testing.expect(try movePointer(&window, .{ .x = x, .y = 10 }));
+                try testing.expectEqual(height, cardSize(&window).h);
+                try testing.expectEqual(0, window.core.stats.views_rendered);
+                try testing.expect(!window.hasFrameTimers());
+            }
+            try testing.expect(try movePointer(&window, .{ .x = 500, .y = 300 }));
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+        }
+    };
+}
+
 test "a rule for :hover that gives an animation or a transition of a custom property leaves the element alone while it does not match" {
     for (growing_sheets) |growing| {
         errdefer std.debug.print("{s}\n", .{growing});
