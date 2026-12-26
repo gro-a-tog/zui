@@ -1315,10 +1315,8 @@ fn markFractions(dirty: *view.Dirty, first: *const Tape.RareLayout) void {
 }
 
 /// The context `layout.run` hands back with each leaf it sizes: the rows, the
-/// tape being laid out, and the text system that sizes its texts. With
-/// `standing_in`, a slot may have a `display` of `contents`, sized as
-/// `standIn` has it.
-fn Leaf(comptime System: type, comptime standing_in: bool) type {
+/// tape being laid out, and the text system that sizes its texts.
+fn Leaf(comptime System: type) type {
     return struct {
         core: *Self,
         system: *System,
@@ -1335,12 +1333,17 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
             const payload = leaf.payloads[@backingInt(node)];
             return switch (leaf.kinds[@backingInt(node)]) {
                 .box, .icon => unreachable,
-                .slot => if (standing_in and isStandIn(leaf.tape, @backingInt(node)))
-                    core.viewSizeFilling(leaf.system, leaf.views, payload, width)
-                else
-                    core.viewSize(leaf.system, leaf.views, payload, width),
+                .slot => core.viewSize(leaf.system, leaf.views, payload, width),
                 .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
             };
+        }
+
+        /// `size` for a tape that `layoutStandingIn` lays out: a slot whose
+        /// `display` is `contents` has the size that `standIn` gave its view.
+        pub fn sizeStandingIn(leaf: @This(), node: Tape.Node, width: ?f32) System.Error!geometry.Size {
+            const n = @backingInt(node);
+            if (leaf.kinds[n] != .slot or !isStandIn(leaf.tape, n)) return leaf.size(node, width);
+            return leaf.core.viewSizeFilling(leaf.system, leaf.views, leaf.payloads[n], width);
         }
 
         /// Where each node of the tape keeps how far its corner stood from
@@ -1415,7 +1418,14 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
         pub fn leastWidth(leaf: @This(), node: Tape.Node) System.Error!?f32 {
             const n = @backingInt(node);
             if (leaf.kinds[n] != .slot) return null;
-            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], standing_in and isStandIn(leaf.tape, n));
+            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], false);
+        }
+
+        /// `leastWidth` for a tape that `layoutStandingIn` lays out.
+        pub fn leastWidthStandingIn(leaf: @This(), node: Tape.Node) System.Error!?f32 {
+            const n = @backingInt(node);
+            if (leaf.kinds[n] != .slot) return null;
+            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], isStandIn(leaf.tape, n));
         }
 
         /// What a `fixed` element of the view is placed against: the
@@ -1568,7 +1578,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
         if (try core.prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
     }
     const nodes = tape.nodes.slice();
-    const leaf: Leaf(System, false) = .{
+    const leaf: Leaf(System) = .{
         .core = core,
         .system = system,
         .views = views,
@@ -1578,7 +1588,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
     };
     // In line, so that the passes keep the columns of `leaf` in registers, and
     // not as LLVM weighs the two, which any change to either tips over.
-    const size = try @call(.always_inline, layout.run, .{ System.Error, tape, layout.Space{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size });
+    const size = try @call(.always_inline, layout.run, .{ System.Error, tape, layout.Space{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System).size });
     marks.layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
@@ -1626,13 +1636,13 @@ noinline fn prepareRareLayoutView(core: *Self, views: *const Rows.Slice, index: 
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
 /// `contents`, or with a clamp, which it lays out until the clamp is settled.
-/// Out of line, through a leaf of its own type, so that the passes `layoutView`
-/// runs keep the one caller LLVM inlines them into.
+/// Out of line, through passes of their own, so that those `layoutView` runs
+/// keep the one caller LLVM inlines them into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     const tape = &views.items(.tape)[index];
     const nodes = tape.nodes.slice();
-    const leaf: Leaf(System, true) = .{
+    const leaf: Leaf(System) = .{
         .core = core,
         .system = system,
         .views = views,
@@ -1648,7 +1658,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         defer if (has_clamp) css_clamp.restore(tape);
         var rounds: css_clamp.Rounds = .{};
         while (true) {
-            const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System, true).size);
+            const size = try layout.runStandingIn(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System).size);
             core.stats.layouts += 1;
             core.stats.elements_laid_out += @intCast(nodes.len);
             if (!has_clamp or !try rounds.next(system, core.gpa, tape, scale, core.frame)) break :settled size;
@@ -3461,6 +3471,63 @@ test "a slot whose display is contents and whose view grows gives its parent the
     defer gpa.free(records);
     try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 90 }, records[1].rect);
     try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 10 }, records[2].rect);
+}
+
+/// `Contents` whose view's element has a margin and breaks its two boxes into
+/// lines, in a row too narrow for one of them, beside a view that places a box
+/// against the window.
+const FittedContents = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FittedContents, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .direction = .column });
+        defer ui.close(page);
+        const row = ui.open(.{ .direction = .row, .width = .{ .fixed = 45 }, .background = .rgb(0xa) });
+        const pane = ui.open(.{ .flex = .{ .shrink = 1 }, .background = .rgb(0xb) });
+        _ = ui.mount(Note, .{ .width = 40 }, .{ .display = .contents });
+        ui.close(pane);
+        ui.close(row);
+        _ = ui.mount(Corner, .{}, .{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 30 } });
+    }
+
+    const Note = struct {
+        pub const Props = struct { width: f32 };
+
+        pub fn render(_: *Note, ui: *Ui, props: Note.Props) !void {
+            const page = ui.open(.{ .direction = .row, .wrap = .wrap, .margin = .all(5) });
+            defer ui.close(page);
+            for (0..2) |_| ui.close(ui.open(.{ .width = .{ .fixed = props.width }, .height = .{ .fixed = 10 } }));
+        }
+    };
+
+    const Corner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Corner, ui: *Ui, _: Corner.Props) !void {
+            const page = ui.open(.{});
+            defer ui.close(page);
+            _ = ui.mount(Note, .{ .width = 10 }, .{ .display = .contents });
+            ui.close(ui.open(.{
+                .position = .fixed,
+                .inset = &.{ .right = .{ .fixed = 10 }, .bottom = .{ .fixed = 10 } },
+                .width = .{ .fixed = 20 },
+                .height = .{ .fixed = 20 },
+                .background = .rgb(0xc),
+            }));
+        }
+    };
+};
+
+test "a slot whose display is contents counts the margin of its view's element once, and a fixed element beside it stands against the window (css-display-3 2.5)" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, FittedContents, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(Rect{ .w = 45, .h = 30 }, records[0].rect);
+    try testing.expectEqual(Rect{ .w = 50, .h = 30 }, records[1].rect);
+    try testing.expectEqual(Rect{ .x = 170, .y = 70, .w = 20, .h = 20 }, records[2].rect);
 }
 
 /// A text system that keeps which faces a sheet's rules offer it, one bit

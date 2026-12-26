@@ -26,6 +26,7 @@ const css_position = @import("layout/position.zig");
 const css_ratio = @import("layout/ratio.zig");
 const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
+const leaf_callback = @import("layout/leaf_callback.zig");
 const Extreme = inline_layout.Extreme;
 const phantom = @import("layout/phantom.zig");
 const ruby = @import("layout/ruby.zig");
@@ -144,22 +145,34 @@ pub fn leafCorner(context: anytype, node: Tape.Node) *LineCache.Corner {
 
 /// Whether passes tell a context of type `Context` how wide each text is
 /// before its edges move to device pixels, by its method `keepWidth`: one
-/// that declares `keeps_widths` as true.
-fn keepsWidths(comptime Context: type) bool {
+/// that declares `keeps_widths` as true. Null where `isKeepingWidths` tells it
+/// of each context of the type.
+pub fn keepsWidths(comptime Context: type) ?bool {
     return switch (@typeInfo(Context)) {
-        .@"struct" => @hasDecl(Context, "keeps_widths") and Context.keeps_widths,
+        .@"struct", .@"union" => if (@hasDecl(Context, "keeps_widths")) Context.keeps_widths else false,
         else => false,
     };
 }
 
+/// `keepsWidths` of `context`.
+pub inline fn isKeepingWidths(context: anytype) bool {
+    return (comptime keepsWidths(@TypeOf(context))) orelse context.isKeepingWidths();
+}
+
 /// Whether passes tell a context of type `Context` where each element stands
 /// across before its edges move to device pixels, by its method `keepRect`:
-/// one that declares `keeps_rects` as true.
-fn keepsRects(comptime Context: type) bool {
+/// one that declares `keeps_rects` as true. Null where `isKeepingRects` tells
+/// it of each context of the type.
+pub fn keepsRects(comptime Context: type) ?bool {
     return switch (@typeInfo(Context)) {
-        .@"struct" => @hasDecl(Context, "keeps_rects") and Context.keeps_rects,
+        .@"struct", .@"union" => if (@hasDecl(Context, "keeps_rects")) Context.keeps_rects else false,
         else => false,
     };
+}
+
+/// `keepsRects` of `context`.
+pub inline fn isKeepingRects(context: anytype) bool {
+    return (comptime keepsRects(@TypeOf(context))) orelse context.isKeepingRects();
 }
 
 /// Asks `context` for its column of corners, where it keeps one and `tape`
@@ -295,6 +308,21 @@ pub const FloatArea = css_float.Area;
 pub fn leafSizeAround(comptime Error: type, context: anytype, node: Tape.Node, width: f32, around: []const FloatArea) Error!?geometry.Size {
     if (comptime !std.meta.hasMethod(@TypeOf(context), "sizeAround")) return null;
     return context.sizeAround(node, width, around);
+}
+
+/// `run` for a tape some of whose slots stand in for what they mount, as
+/// `leaf_callback.StandIn` sizes them.
+pub fn runStandingIn(
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    try prepareCorners(Error, tape, context);
+    const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
+    const own: leaf_callback.StandIn(Error, Outer) = .{ .context = context };
+    return run(Error, tape, space, Outer.Around.hold(&own), Outer.Around.size);
 }
 
 /// `run` with every element in flow where it stands, its position aside,
@@ -501,7 +529,7 @@ fn runAs(
 ) Error!geometry.Size {
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .{};
-    const scratch: *Tape.LayoutScratch = if (flexible or comptime (keepsWidths(@TypeOf(context)) or keepsRects(@TypeOf(context)))) tape.layout_scratch.? else undefined;
+    const scratch: *Tape.LayoutScratch = if (flexible or comptime (keepsWidths(@TypeOf(context)) != false or keepsRects(@TypeOf(context)) != false)) tape.layout_scratch.? else undefined;
     var displays: Displays = .empty;
     var has_share = false;
     var asked: u32 = 0;
@@ -4255,7 +4283,7 @@ fn Pass(
                     @branchHint(.unlikely);
                     root.w = if (flexible) try pass.whole.fitRoot(corner, available) else try pass.fitRoot(corner, available);
                 }
-                if (comptime axis == .horizontal and (flexible or keepsWidths(@TypeOf(pass.context)))) pass.scratch.root_width = root.w;
+                if (axis == .horizontal and (flexible or isKeepingWidths(pass.context))) pass.scratch.root_width = root.w;
                 return;
             }
             const flexbox = columns.rareLayoutOf(0);
@@ -4304,7 +4332,7 @@ fn Pass(
             const width = pass.columns.rect[0].w;
             // The room of a box out of flow is not its containing block's
             // width, so the positioned layout holds the box to it itself.
-            if ((flexible or comptime keepsRects(@TypeOf(pass.context))) and pass.scratch.padding_basis != null) return width;
+            if ((flexible or isKeepingRects(pass.context)) and pass.scratch.padding_basis != null) return width;
             // A width that a height gives by the ratio fits no content
             // (css-sizing-4 §5.1).
             if (flexible and pass.transferred(.horizontal, 0) != null) return width;
@@ -4340,7 +4368,7 @@ fn Pass(
         /// its edges moved to device pixels where a paragraph is inside.
         fn rootSize(pass: Self, width: f32) geometry.Size {
             var root = pass.columns.rect[0];
-            if (comptime keepsWidths(@TypeOf(pass.context))) root.w = pass.scratch.root_width;
+            if (isKeepingWidths(pass.context)) root.w = pass.scratch.root_width;
             if (!flexible or pass.columns.flexbox[0] == Tape.RareLayout.none) return .{ .w = root.w, .h = root.h };
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
             return .{
@@ -4360,7 +4388,7 @@ fn Pass(
             // dividing each edge by the scale.
             const pixel = 1 / scale;
             const corner_column = pass.corner_column;
-            if (comptime flexible and corners == .none and !keepsWidths(Context) and !keepsRects(Context)) {
+            if (comptime flexible and corners == .none and keepsWidths(Context) == false and keepsRects(Context) == false) {
                 var n = begin;
                 while (n < end) {
                     if (columns.end[n] > n + 1) try pass.arrangeChildren(axis, n, &columns.rect[n], &columns.layout[n]);
@@ -4376,10 +4404,10 @@ fn Pass(
                 return;
             }
             for (columns.rect[begin..end], columns.layout[begin..end], columns.end[begin..end], begin..) |*rect, *layout, last, n| {
-                if (comptime axis == .horizontal and keepsWidths(@TypeOf(pass.context))) {
+                if (comptime axis == .horizontal and keepsWidths(@TypeOf(pass.context)) != false) {
                     if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
                 }
-                if (comptime axis == .horizontal and keepsRects(@TypeOf(pass.context))) pass.context.keepRect(@fromBackingInt(@intCast(n)), rect.*, scale);
+                if (comptime axis == .horizontal and keepsRects(@TypeOf(pass.context)) != false) pass.context.keepRect(@fromBackingInt(@intCast(n)), rect.*, scale);
                 if (last > n + 1) {
                     try pass.arrangeChildren(axis, n, rect, layout);
                 } else if (corners == .column and !flexible) {
@@ -6661,8 +6689,10 @@ fn runParagraphs(
     }
 
     const copy = &paragraphs.copy;
-    const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .keys = nodes.items(.key), .payloads = copy.nodes.items(.payload), .scratch = tape.layout_scratch.?, .copy = copy, .has_parts = has_parts };
+    const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
+    const own: ParagraphLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .keys = nodes.items(.key), .payloads = copy.nodes.items(.payload), .scratch = tape.layout_scratch.?, .copy = copy, .has_parts = has_parts };
+    const leaf = leaf_callback.given(&own);
+    const Leaf = @TypeOf(leaf);
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     const floats = tape.layout_scratch.?.floats;
@@ -7290,8 +7320,10 @@ fn sizePartIn(
         try part.grids.append(gpa, record);
     }
     try part.copyDirections(gpa, tape, if (is_block) .{ .under = .{ .root = paragraph, .first = base } } else .{ .first = base });
-    const Leaf = FloatLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = floatLeaf(Error, context, leafSize, base);
+    const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
+    const own: FloatLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .first = base };
+    const Leaf: type = Outer.Around;
+    const leaf: Leaf = .hold(&own);
     if (std.math.isFinite(kept.part_height)) holdPart(part, n - base, tape.layout_scratch.?, kept.part_height);
     const around = tape.layout_scratch.?.given_floats;
     tape.layout_scratch.?.given_floats = floats;
@@ -7438,48 +7470,26 @@ noinline fn sizeParagraphPart(
     return size;
 }
 
-/// Whether `Context` is the leaf callback of a part that `sizeFloat` lays
-/// out, as `std.meta.hasFn` tells whether a type declares a function.
-fn isFloatLeaf(comptime Context: type) bool {
-    switch (@typeInfo(Context)) {
-        .@"struct" => {},
-        else => return false,
-    }
-    return @hasDecl(Context, "is_float_leaf");
-}
-
-/// The leaf callback of the part whose first element is element `first` of
-/// the tape that `context` lays out. A part inside a part takes the type of
-/// the part around it, further along the tape, so that the types of the
-/// leaves end however deep the parts go.
-fn floatLeaf(
-    comptime Error: type,
-    context: anytype,
-    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
-    first: u32,
-) FloatLeaf(Error, @TypeOf(context), leafSize) {
-    if (comptime isFloatLeaf(@TypeOf(context))) return .{ .context = context.context, .first = context.first + first };
-    return .{ .context = context, .first = first };
+/// Whether `context` is the leaf callback of a part that `sizeFloat` lays
+/// out.
+inline fn isFloatLeaf(context: anytype) bool {
+    if (comptime !std.meta.hasMethod(@TypeOf(context), "isFloat")) return false;
+    return context.isFloat();
 }
 
 /// The leaf callback of the part that `sizeFloat` lays out, which hands
-/// each leaf to `leafSize` by its index on the tape, `first` past its own.
-fn FloatLeaf(
-    comptime Error: type,
-    comptime Context: type,
-    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
-) type {
-    if (isFloatLeaf(Context)) return Context;
+/// each leaf to that of `Outer` by its index on the tape, `first` past its
+/// own. Passes take it as a `leaf_callback.Nested` whatever it wraps.
+pub fn FloatLeaf(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
         first: u32,
 
-        /// Tells `isFloatLeaf` the type. Public, since `@hasDecl` finds
-        /// no other declaration.
-        pub const is_float_leaf = true;
+        pub const Around = Outer.Around;
+        const Context = Outer.Context;
 
-        fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
-            return leafSize(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);
+        pub fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            return Outer.size(leaf.context, @fromBackingInt(leaf.first + @backingInt(node)), width);
         }
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
@@ -7655,13 +7665,9 @@ noinline fn isInBlock(tape: *const Tape, n: u32) bool {
 }
 
 /// The leaf callback of the copy that `gatherParagraphs` makes, which hands
-/// each leaf to `leafSize` by its index on the tape it was gathered from,
+/// each leaf to that of `Outer` by its index on the tape it was gathered from,
 /// and a paragraph to its anchor.
-fn ParagraphLeaf(
-    comptime Error: type,
-    comptime Context: type,
-    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
-) type {
+pub fn ParagraphLeaf(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
         nodes: []const u32,
@@ -7680,10 +7686,13 @@ fn ParagraphLeaf(
         /// tells it.
         has_parts: bool,
 
-        fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+        pub const Around = Outer.Around;
+        const Context = Outer.Context;
+
+        pub fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
             const at = leaf.nodes[@backingInt(node)];
             // A box is a leaf of the copy only when it is a paragraph.
-            if (leaf.kinds[at] != .box) return leafSize(leaf.context, @fromBackingInt(at), width);
+            if (leaf.kinds[at] != .box) return Outer.size(leaf.context, @fromBackingInt(at), width);
             leaf.scratch.block.is_paragraph_heard = true;
             if (leaf.scratch.floats) |floats| try aroundFloats(leaf.scratch.paragraphs.?, floats, at);
             const kept = &leaf.scratch.paragraphs.?.kept.items[leaf.payloads[@backingInt(node)]];
@@ -7693,7 +7702,7 @@ fn ParagraphLeaf(
             // out its width before its paragraph asks.
             const i = @backingInt(node);
             const columns = if (i != 0 and leaf.nodes[i - 1] == at) null else leaf.scratch.columns;
-            var held = try leafSize(leaf.context, @fromBackingInt(at + 1), if (columns) |cut| columnWidth(cut, kept, leaf.keys[at], width) else width);
+            var held = try Outer.size(leaf.context, @fromBackingInt(at + 1), if (columns) |cut| columnWidth(cut, kept, leaf.keys[at], width) else width);
             if (leaf.has_parts) {
                 if ((width orelse 0) == 0) held.w = extremeWidth(kept, held.w, if (width == null) .largest else .least);
                 if (kept.held_height) |height| held.h = height;
@@ -7724,6 +7733,10 @@ fn ParagraphLeaf(
         pub const keeps_widths = true;
         pub const keeps_rects = keepsRects(Context);
 
+        pub fn isKeepingRects(leaf: @This()) bool {
+            return leaf.context.isKeepingRects();
+        }
+
         /// Notes how wide a paragraph `rect` across makes its content box,
         /// before and after its edges move to device pixels.
         pub fn keepWidth(leaf: @This(), node: Tape.Node, rect: geometry.Rect, padding: geometry.Edges, scale: f32) void {
@@ -7737,7 +7750,7 @@ fn ParagraphLeaf(
             kept.box_width = @max(@floor((rect.x + rect.w) * scale + 0.5) - @floor(rect.x * scale + 0.5) - extra, 0);
         }
 
-        fn keepRect(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+        pub fn keepRect(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
             leaf.context.keepRect(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, scale);
         }
 
@@ -7798,14 +7811,16 @@ pub fn leastWidth(
     if (tape.declaredParagraphs().len == 0) return leastOfBoxes(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);
-    const Leaf = ParagraphLeaf(Error, @TypeOf(context), leafSize);
     const copy = &paragraphs.copy;
     const has_parts = paragraphs.has_blocks or hasPartRecord(tape.rare_layouts.items);
     if (has_parts) {
         for (paragraphs.found.items) |found| paragraphs.kept.items[found.paragraph].is_least_asked = true;
         _ = try findExtremes(Error, paragraphs, tape, space.scale, context, leafSize);
     }
-    const leaf: Leaf = .{ .context = context, .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .keys = tape.nodes.items(.key), .payloads = copy.nodes.items(.payload), .scratch = tape.layout_scratch.?, .copy = copy, .has_parts = has_parts };
+    const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
+    const own: ParagraphLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .nodes = paragraphs.copy_nodes.items, .kinds = tape.nodes.items(.kind), .keys = tape.nodes.items(.key), .payloads = copy.nodes.items(.payload), .scratch = tape.layout_scratch.?, .copy = copy, .has_parts = has_parts };
+    const leaf = leaf_callback.given(&own);
+    const Leaf = @TypeOf(leaf);
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
     return leastOfBoxes(Error, copy, space, leaf, Leaf.size);
@@ -7828,8 +7843,10 @@ fn leastOfBoxes(
     try gatherBoxes(scratch, tape);
     const boxes = &scratch.block.boxes;
     if (boxes.nodes.len == 0) return 0;
-    const Leaf = BoxLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = scratch.block.nodes.items };
+    const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
+    const own: BoxLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .nodes = scratch.block.nodes.items };
+    const leaf = leaf_callback.given(&own);
+    const Leaf = @TypeOf(leaf);
     boxes.layout_scratch = scratch;
     defer boxes.layout_scratch = null;
     if (boxes.grids.items.len != 0) return leastOf(true, true, Error, boxes, space, leaf, Leaf.size);
@@ -8003,7 +8020,9 @@ fn placeParagraphs(
         if (has_tables and !found.is_table_part) rects[n].w = roundedWidth(rect, kept.corner.offset().x, scale);
         // Inside a float or an atomic inline, the corner counts how far
         // that box stands from its device pixel on its line.
-        if (comptime keepsCorners(@TypeOf(context)) and isFloatLeaf(@TypeOf(context))) kept.corner = shiftedCorner(kept.corner, kept.shift);
+        if (comptime keepsCorners(@TypeOf(context))) if (isFloatLeaf(context)) {
+            kept.corner = shiftedCorner(kept.corner, kept.shift);
+        };
         // In an element out of flow inside such a box it counts that along
         // the axes the element's leaf says.
         if (comptime keepsCorners(@TypeOf(context)) and std.meta.hasMethod(@TypeOf(context), "shiftOf")) {
@@ -8348,8 +8367,10 @@ fn runBoxes(
     try gatherBoxes(scratch, tape);
     const boxes = &kept.boxes;
     if (boxes.nodes.len == 0) return .{};
-    const Leaf = BoxLeaf(Error, @TypeOf(context), leafSize);
-    const leaf: Leaf = .{ .context = context, .nodes = kept.nodes.items };
+    const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
+    const own: BoxLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .nodes = kept.nodes.items };
+    const leaf = leaf_callback.given(&own);
+    const Leaf = @TypeOf(leaf);
     boxes.layout_scratch = scratch;
     defer boxes.layout_scratch = null;
     const size = if (isGridded(boxes))
@@ -8364,19 +8385,18 @@ fn runBoxes(
     return size;
 }
 
-/// The leaf callback of a tape of boxes, which hands each leaf to
-/// `leafSize` by its index on the tape it was gathered from.
-fn BoxLeaf(
-    comptime Error: type,
-    comptime Context: type,
-    comptime leafSize: fn (Context, node: Tape.Node, width: ?f32) Error!geometry.Size,
-) type {
+/// The leaf callback of a tape of boxes, which hands each leaf to that of
+/// `Outer` by its index on the tape it was gathered from.
+pub fn BoxLeaf(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
         nodes: []const u32,
 
-        fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
-            return leafSize(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width);
+        pub const Around = Outer.Around;
+        const Context = Outer.Context;
+
+        pub fn size(leaf: @This(), node: Tape.Node, width: ?f32) Error!geometry.Size {
+            return Outer.size(leaf.context, @fromBackingInt(leaf.nodes[@backingInt(node)]), width);
         }
 
         pub fn baseline(leaf: @This(), node: Tape.Node, width: f32) ?Baselines {
@@ -8394,11 +8414,19 @@ fn BoxLeaf(
         pub const keeps_widths = keepsWidths(Context);
         pub const keeps_rects = keepsRects(Context);
 
-        fn keepWidth(leaf: @This(), node: Tape.Node, rect: geometry.Rect, padding: geometry.Edges, scale: f32) void {
+        pub fn isKeepingWidths(leaf: @This()) bool {
+            return leaf.context.isKeepingWidths();
+        }
+
+        pub fn isKeepingRects(leaf: @This()) bool {
+            return leaf.context.isKeepingRects();
+        }
+
+        pub fn keepWidth(leaf: @This(), node: Tape.Node, rect: geometry.Rect, padding: geometry.Edges, scale: f32) void {
             leaf.context.keepWidth(@fromBackingInt(leaf.nodes[@backingInt(node)]), rect, padding, scale);
         }
 
-        fn keepRect(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+        pub fn keepRect(leaf: @This(), node: Tape.Node, rect: geometry.Rect, scale: f32) void {
             const at = leaf.nodes[@backingInt(node)];
             // The tape has no element for a box that CSS makes around the
             // parts of a table.
@@ -8986,6 +9014,7 @@ test {
     _ = css_float;
     _ = css_grid_area;
     _ = css_fragments;
+    _ = leaf_callback;
 }
 
 /// Appends an element to a tape built by hand, in declaration order, and
