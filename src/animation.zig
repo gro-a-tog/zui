@@ -2836,16 +2836,75 @@ fn rewrite(core: *Core, element: Moved) bool {
     const index = core.views.items(.segment)[element.view];
     const segment = &core.scene.segments.items[index];
     const was = segment.generation;
+    if (element.recolor) _ = recolorTexts(core, element.view, element.node);
+    const recolored = segment.generation;
     var own: ?Own = null;
-    const is_rewritten = rewriteRecords(core, element, &own);
+    const is_rewritten = !element.own or rewriteRecords(core, element, &own);
     if (!core.scene.has_damage or segment.generation == was or index >= core.scene.drawn.items.len) return is_rewritten;
     const drawn = &core.scene.drawn.items[index];
     // `compose` compares a painted segment with what was drawn.
     if (drawn.is_painted) return is_rewritten;
-    if (own) |records| damageOwn(&core.scene, index, records) else core.scene.damageRect(drawn.covered);
+    if (segment.generation != recolored and own == null) {
+        core.scene.damageRect(drawn.covered);
+    } else {
+        if (own) |records| damageOwn(&core.scene, index, records);
+        if (recolored != was) damageTexts(core, element.view, element.node);
+    }
     drawn.generation +%= segment.generation -% was;
     return is_rewritten;
 }
+
+/// Adds to the damage where the texts and the icons inside element `node` of
+/// the view at row `view` show that take their color from it or from around
+/// it, with the lines and the shadows of those texts.
+noinline fn damageTexts(core: *Core, view: u32, node: u32) void {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[view];
+    const nodes = tape.nodes.slice();
+    const end = nodes.items(.end)[node];
+    var shown: Damaged = .{ .target = &core.scene, .index = views.items(.segment)[view] };
+    for (node + 1..end) |n| {
+        const payload = nodes.items(.payload)[n];
+        switch (nodes.items(.kind)[n]) {
+            .box, .slot => {},
+            .text => {
+                const run = tape.texts.items[payload];
+                if (run.color_source <= node) shown.add(run.first_record, run.end_record);
+            },
+            .icon => {
+                const drawn = tape.icons.items[payload];
+                if (drawn.color_source <= node and drawn.record != Tape.Target.no_record) shown.add(drawn.record, drawn.record + 1);
+            },
+        }
+    }
+    const isInside = struct {
+        fn isInside(of: *const Tape, text: u32, from: u32, to: u32) bool {
+            return text > from and text < to and of.texts.items[of.nodes.items(.payload)[text]].color_source <= from;
+        }
+    }.isInside;
+    if (tape.decorations != null) for (text_decoration.drawnOf(tape)) |drawn| {
+        if (isInside(tape, drawn.text, node, end)) shown.add(drawn.first, drawn.end);
+    };
+    if (tape.text_shadows) |declared| for (declared.drawn.items) |drawn| {
+        if (isInside(tape, drawn.text, node, end)) shown.add(drawn.first, drawn.end);
+    };
+    if (shown.rect) |rect| core.scene.damageRect(rect);
+}
+
+/// The rectangle around where records of segment `index` show.
+const Damaged = struct {
+    target: *const scene.Scene,
+    index: u32,
+    rect: ?geometry.Rect = null,
+
+    fn add(damaged: *Damaged, first: u32, end: u32) void {
+        // A plane keeps the records of what it holds in a segment of its own.
+        if (first >= end or end > damaged.target.segments.items[damaged.index].records.items.len) return;
+        const rect = scene.shownRecords(damaged.target, damaged.index, first, end);
+        if (rect.w <= 0 or rect.h <= 0) return;
+        damaged.rect = if (damaged.rect) |held| scene.hull(held, rect) else rect;
+    }
+};
 
 /// The records of one element in its view's segment: its own, and that of
 /// its shadow when it has one.
@@ -2866,16 +2925,14 @@ fn damageOwn(target: *scene.Scene, index: u32, records: Own) void {
     }
 }
 
-/// `rewrite` without the damage. Sets `own` to the records of the element
-/// when it rewrote no other.
+/// Rewrites the records of `element` and those its opacity fades. Sets `own`
+/// to the records of the element when it rewrote no other.
 fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     const views = core.views.slice();
     const tape = &views.items(.tape)[element.view];
     const index = views.items(.segment)[element.view];
     const segment = &core.scene.segments.items[index];
     const was = segment.generation;
-    if (element.recolor) _ = recolorTexts(core, element.view, element.node);
-    if (!element.own) return true;
     const found = tape.targetOf(element.node) orelse return false;
     const target = &tape.targets.items[found];
     if (target.record == Tape.Target.no_record) return !element.recolor and !element.opacity and repaintHeld(core, element.view, @intCast(found)) != null;
