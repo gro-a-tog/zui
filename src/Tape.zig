@@ -2221,6 +2221,9 @@ pub const LayoutScratch = struct {
     /// for which `position.containerAround` looks only on a tape that has had
     /// one.
     has_filter: bool = false,
+    /// Whether an element of the tape ever declared `pointer-events`, for
+    /// which a hit test looks only on a tape that has had one.
+    has_pointer_events: bool = false,
     /// Whether an element of the tape ever had an outline, which paint looks
     /// for only on a tape that has had one.
     has_outline: bool = false,
@@ -2542,6 +2545,12 @@ pub fn hasOutline(tape: *const Tape) bool {
 pub fn hasFilter(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     return scratch.has_filter;
+}
+
+/// Whether an element of the tape ever declared `pointer-events`.
+pub fn hasPointerEvents(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_pointer_events;
 }
 
 /// Whether `markStepped` marked the tape.
@@ -3212,6 +3221,8 @@ pub fn declarePointerEvents(tape: *Tape, gpa: Allocator, node: u32, pointer_even
     const record = try tape.inheritedRecord(gpa, node);
     try tape.declareVisibility(gpa, node, record.visibility);
     (try tape.inheritedRecord(gpa, node)).pointer_events = .fromOptional(pointer_events);
+    try tape.ensureLayoutScratch(gpa);
+    tape.layout_scratch.?.has_pointer_events = true;
 }
 
 /// The record of element `node` in `inherited`, made empty when it has
