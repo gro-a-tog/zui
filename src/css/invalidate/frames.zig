@@ -290,3 +290,26 @@ test "a hover inside :not() that changes an inherited property restyles what oth
     try moveTo(&window, 5, 5);
     try testing.expectEqual(1, try colorCount(&window, .rgb(0xffff00)));
 }
+
+/// A card around a space of its own that its body declared.
+const Space = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Space, ui: *Ui, _: Props) !void {
+        const card = ui.open(.{ .classes = &.{.named("card")}, .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 } });
+        defer ui.close(card);
+        ui.close(ui.open(.{ .classes = &.{.named("space")}, .width = .{ .fixed = 20 }, .height = .{ .fixed = 5 }, .transform_style = .preserve_3d }));
+    }
+};
+
+test "an opacity that a hover sets flattens the space an element's body declared, and no longer (css-transforms-2 §grouping-property-values)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Space, .{}, .{ .sheet = ".card:hover .space { opacity: 0.5 }" });
+    defer window.deinit();
+    try window.frame();
+    const transforms = &window.core.views.items(.tape)[0].transforms;
+    try testing.expectEqual(.preserve_3d, transforms.*.?.items[0].style);
+    try moveTo(&window, 5, 5);
+    try testing.expectEqual(.flat, transforms.*.?.items[0].style);
+    try moveTo(&window, 400, 400);
+    try testing.expectEqual(.preserve_3d, transforms.*.?.items[0].style);
+}

@@ -808,12 +808,33 @@ pub const Inherited = struct {
     /// The visibility it declared with `Ui.styleVisibility` or a sheet gave it,
     /// or null for what the elements around it hand down.
     visibility: ?style.Visibility = null,
+    /// The visibility that a transition or an animation shows in its place, or
+    /// null when none moves it.
+    moved_visibility: ?style.Visibility = null,
+    /// The one of the two that shows, or null for the one around the element. A
+    /// hit test reads it of each record.
+    shown_visibility: ?style.Visibility = null,
     /// Whether a sheet hides everything inside it, whatever visibility that
     /// declares, as `content-visibility: hidden` does.
     skips_contents: bool = false,
     /// The `pointer-events` a sheet gave it, or that it takes what the
     /// elements around it hand down.
     pointer_events: style.PointerEvents.Declared = .inherit,
+    /// The `pointer-events` that a transition or an animation gives it in
+    /// their place, or `inherit` when none moves them.
+    moved_pointer_events: style.PointerEvents.Declared = .inherit,
+
+    /// Has the element show `moved`, or what it declares where that is null.
+    pub fn moveVisibility(record: *Inherited, moved: ?style.Visibility) void {
+        record.moved_visibility = moved;
+        record.shown_visibility = moved orelse record.visibility;
+    }
+
+    /// The `pointer-events` that hold for the element, or null for those of
+    /// the one around it.
+    pub fn shownPointerEvents(record: *const Inherited) ?style.PointerEvents {
+        return record.moved_pointer_events.unwrap() orelse record.pointer_events.unwrap();
+    }
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -3166,7 +3187,7 @@ noinline fn gatherTableParts(copy: *Tape, gpa: Allocator, tape: *const Tape, sou
     const visibilityOf = @import("visibility.zig").visibilityOf;
     copy.decors.clearRetainingCapacity();
     const has_collapse = for (tape.inherited.items) |record| {
-        if (record.visibility == .collapse) break true;
+        if (record.shown_visibility == .collapse) break true;
     } else false;
     if (!has_collapse and tape.decors.items.len == 0) return;
     for (copy.rare_layouts.items) |record| {
@@ -3202,6 +3223,7 @@ pub fn declareVisibility(tape: *Tape, gpa: Allocator, node: u32, visibility: ?st
     }
     const record = try tape.inheritedRecord(gpa, node);
     record.visibility = visibility;
+    record.moveVisibility(record.moved_visibility);
 }
 
 /// Keeps whether element `node` hides everything inside it, as
@@ -3217,6 +3239,13 @@ pub fn declareSkipped(tape: *Tape, gpa: Allocator, node: u32, skips_contents: bo
 pub fn pointerEventsOf(tape: *const Tape, node: u32) ?style.PointerEvents {
     const index = std.sort.binarySearch(Inherited, tape.inherited.items, node, orderInherited) orelse return null;
     return tape.inherited.items[index].pointer_events.unwrap();
+}
+
+/// The `pointer-events` that hold for element `node`, what a motion gives it
+/// among them, or null for those of the one around it.
+pub fn shownPointerEventsOf(tape: *const Tape, node: u32) ?style.PointerEvents {
+    const index = std.sort.binarySearch(Inherited, tape.inherited.items, node, orderInherited) orelse return null;
+    return tape.inherited.items[index].shownPointerEvents();
 }
 
 /// Keeps the `pointer-events` of element `node`, as `declareVisibility`

@@ -120,6 +120,8 @@ noinline fn compare(
             }
             expected = keys.get(key) orelse {
                 try addEvery(gpa, core, sets, element, now, out);
+                // It took the place of another, which no parent here lost.
+                if (n == 0) try add(gpa, sets, element, .inside, out);
                 continue;
             };
         }
@@ -127,6 +129,7 @@ noinline fn compare(
         expected += 1;
         if (was.siblings != siblingsOf(hashes, element.node, up) or was.children != hashes[element.node]) {
             try addEvery(gpa, core, sets, element, now, out);
+            if (was.children != hashes[element.node]) try add(gpa, sets, element, .inside, out);
             continue;
         }
         try declared.addChanged(gpa, sets, element, was, now, out);

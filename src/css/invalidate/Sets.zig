@@ -20,6 +20,8 @@ const Sets = @This();
 features: std.hash_map.Auto(Feature, Set),
 /// The keys of every reach, each reach's in one run, sorted.
 keys: []const Feature,
+/// The compounds with a `:has()` that each set names, in one run a set.
+anchored: []const Anchored,
 /// For each user action pseudo-class, the elements whose state any rule
 /// reads, by a key of the compounds that hold it.
 anchors: std.EnumArray(Input.State, Targets),
@@ -35,12 +37,15 @@ pub const Feature = struct {
     kind: Kind,
     /// For an id, a class, an attribute or a tag, the atom `Index.Prepared`
     /// holds. For a state, the state's backing integer. Zero for
-    /// `universal`.
+    /// `universal` and `inside`.
     atom: u64,
 
-    pub const Kind = enum(u8) { id, class, attribute, tag, state, user_state, universal };
+    pub const Kind = enum(u8) { id, class, attribute, tag, state, user_state, universal, inside };
 
     pub const universal: Feature = .{ .kind = .universal, .atom = 0 };
+    /// What an element holds, which changes as a child comes or goes and which
+    /// `:has()` reads.
+    pub const inside: Feature = .{ .kind = .inside, .atom = 0 };
 
     pub fn userState(state: Input.State) Feature {
         return .{ .kind = .user_state, .atom = @backingInt(state) };
@@ -78,6 +83,24 @@ pub const Set = struct {
     siblings: Targets = .{},
     sibling_descendants: Targets = .{},
     everywhere: Targets = .{},
+    /// The compounds whose `:has()` reads the feature, a run of
+    /// `Sets.anchored`.
+    anchored: Sheet.Range = .empty,
+    /// Whether it reaches past what is inside the element and its siblings.
+    is_wide: bool = false,
+};
+
+/// A compound with a `:has()`. A change inside the argument reaches the
+/// elements the compound may match, which are around the change, and from
+/// each the subjects.
+pub const Anchored = struct {
+    anchors: Targets,
+    /// Whether the argument is of the siblings after an anchor and of what
+    /// they hold, and not of what the anchor holds.
+    is_beside: bool,
+    /// Where the subjects stand to an anchor.
+    reach: Reach,
+    subjects: Targets,
 };
 
 /// How the element that matches one compound stands to the subject of its
@@ -88,20 +111,25 @@ pub const Reach = enum(u8) {
     siblings,
     sibling_descendants,
     everywhere,
+    /// Out to the element that the `:has()` being gathered is of, and from
+    /// there to the subject.
+    anchored,
 
     /// Where `inner`, which leads from an element to one that matches a
     /// compound, and then `outer`, from there to the subject, lead.
     pub fn then(inner: Reach, outer: Reach) Reach {
         if (inner == .everywhere or outer == .everywhere) return .everywhere;
+        if (inner == .self) return outer;
+        // What stands outside the argument may be anywhere to its anchor.
+        if (outer == .anchored) return .everywhere;
         return switch (inner) {
-            .self => outer,
             .descendants, .sibling_descendants => inner,
             .siblings => switch (outer) {
                 .self, .siblings => .siblings,
                 .descendants, .sibling_descendants => .sibling_descendants,
-                .everywhere => unreachable,
+                .everywhere, .anchored => unreachable,
             },
-            .everywhere => unreachable,
+            .self, .everywhere, .anchored => unreachable,
         };
     }
 
@@ -125,6 +153,7 @@ pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Sets {
 pub fn deinit(sets: *Sets, gpa: Allocator) void {
     sets.features.deinit(gpa);
     gpa.free(sets.keys);
+    gpa.free(sets.anchored);
     sets.* = undefined;
 }
 
@@ -152,22 +181,59 @@ pub fn collect(
     const set = sets.get(feature) orelse return;
     if (set.is_self) try out.append(gpa, element);
     if (!set.descendants.isEmpty()) try sets.collectInside(gpa, core, set.descendants, element, out);
-    if (!set.siblings.isEmpty() or !set.sibling_descendants.isEmpty()) {
-        const nodes = core.views.items(.tape)[element.view].nodes.slice();
-        const up = nodes.items(.parent)[element.node];
-        // The first element of a view is the only child of its slot.
-        if (up != element.node) {
-            const ends = nodes.items(.end);
-            var at = up + 1;
-            while (at < ends[up]) : (at = ends[at]) {
-                if (at == element.node or nodes.items(.kind)[at] == .text) continue;
-                const sibling: tree.Element = .{ .view = element.view, .node = at };
-                if (sets.passes(core, set.siblings, sibling)) try out.append(gpa, sibling);
-                if (!set.sibling_descendants.isEmpty()) try sets.collectInside(gpa, core, set.sibling_descendants, sibling, out);
+    if (!set.siblings.isEmpty() or !set.sibling_descendants.isEmpty()) try sets.collectBeside(gpa, core, set.siblings, set.sibling_descendants, element, out);
+    if (set.is_wide) try sets.collectWide(gpa, core, set, element, out);
+}
+
+/// Appends the siblings of `element` that `siblings` names and the elements
+/// inside its siblings that `inside` names.
+inline fn collectBeside(sets: *const Sets, gpa: Allocator, core: *const Core, siblings: Targets, inside: Targets, element: tree.Element, out: *std.ArrayList(tree.Element)) Allocator.Error!void {
+    const nodes = core.views.items(.tape)[element.view].nodes.slice();
+    const up = nodes.items(.parent)[element.node];
+    // The first element of a view is the only child of its slot.
+    if (up == element.node) return;
+    const ends = nodes.items(.end);
+    var at = up + 1;
+    while (at < ends[up]) : (at = ends[at]) {
+        if (at == element.node or nodes.items(.kind)[at] == .text) continue;
+        const sibling: tree.Element = .{ .view = element.view, .node = at };
+        if (sets.passes(core, siblings, sibling)) try out.append(gpa, sibling);
+        if (!inside.isEmpty()) try sets.collectInside(gpa, core, inside, sibling, out);
+    }
+}
+
+/// Appends what `set`, of a change on `element`, names around the element.
+noinline fn collectWide(sets: *const Sets, gpa: Allocator, core: *const Core, set: *const Set, element: tree.Element, out: *std.ArrayList(tree.Element)) Allocator.Error!void {
+    if (!set.everywhere.isEmpty()) try sets.collectRange(gpa, core, set.everywhere, Core.root, 0, @intCast(core.views.items(.tape)[Core.root].nodes.len), out);
+    for (sets.anchored[set.anchored.start..set.anchored.end]) |*anchored| {
+        var outermost: ?tree.Element = null;
+        var next: ?tree.Element = element;
+        while (next) |at| {
+            next = tree.parent(core, at);
+            if (anchored.is_beside) {
+                var before = tree.previousSibling(core, at);
+                while (before) |sibling| : (before = tree.previousSibling(core, sibling)) {
+                    if (sets.passes(core, anchored.anchors, sibling)) try sets.collectFrom(gpa, core, anchored, sibling, out);
+                }
+            } else if (next) |up| {
+                if (!sets.passes(core, anchored.anchors, up)) continue;
+                // What is inside one is inside each around it.
+                if (anchored.reach == .descendants) outermost = up else try sets.collectFrom(gpa, core, anchored, up, out);
             }
         }
+        if (outermost) |anchor| try sets.collectFrom(gpa, core, anchored, anchor, out);
     }
-    if (!set.everywhere.isEmpty()) try sets.collectRange(gpa, core, set.everywhere, Core.root, 0, @intCast(core.views.items(.tape)[Core.root].nodes.len), out);
+}
+
+/// Appends the subjects of `anchored` that `anchor` leads to.
+fn collectFrom(sets: *const Sets, gpa: Allocator, core: *const Core, anchored: *const Anchored, anchor: tree.Element, out: *std.ArrayList(tree.Element)) Allocator.Error!void {
+    switch (anchored.reach) {
+        .self => if (sets.passes(core, anchored.subjects, anchor)) try out.append(gpa, anchor),
+        .descendants => try sets.collectInside(gpa, core, anchored.subjects, anchor, out),
+        .siblings => try sets.collectBeside(gpa, core, anchored.subjects, .{}, anchor, out),
+        .sibling_descendants => try sets.collectBeside(gpa, core, .{}, anchored.subjects, anchor, out),
+        .everywhere, .anchored => unreachable,
+    }
 }
 
 /// Appends the elements inside `element`, across views, that `targets`
@@ -233,12 +299,18 @@ const Builder = struct {
     found: std.array_hash_map.Auto(Feature, Gathered) = .empty,
     anchors: [Input.States.len]Gathered.Keys = @splat(.{}),
     reads_empty: bool = false,
+    /// The compound whose `:has()` is visited, for `Reach.anchored`.
+    anchor: Anchor = undefined,
+
+    const Anchor = struct { key: ?Feature, is_beside: bool, reach: Reach };
 
     /// What a feature's set has gathered.
     const Gathered = struct {
         is_self: bool = false,
         /// By `Reach`, past `self`.
         reaches: [4]Keys = @splat(.{}),
+        /// The subjects from each compound whose `:has()` reads the feature.
+        anchored: std.array_hash_map.Auto(Anchor, Keys) = .empty,
 
         const Keys = struct {
             is_all: bool = false,
@@ -259,6 +331,8 @@ const Builder = struct {
     fn deinit(b: *Builder) void {
         for (b.found.values()) |*gathered| {
             for (&gathered.reaches) |*keys| keys.keys.deinit(b.gpa);
+            for (gathered.anchored.values()) |*keys| keys.keys.deinit(b.gpa);
+            gathered.anchored.deinit(b.gpa);
         }
         b.found.deinit(b.gpa);
         for (&b.anchors) |*keys| keys.keys.deinit(b.gpa);
@@ -286,8 +360,10 @@ const Builder = struct {
 
     /// How a complex selector is visited: whether it is an entry's own,
     /// and the key of the compound around it that its subject compound is
-    /// matched against the same element as.
-    const Visit = struct { is_entry: bool, key: ?Feature };
+    /// matched against the same element as. `is_argument` holds for one of
+    /// the list of a `:has()`, each of whose compounds stands inside or
+    /// beside the anchor.
+    const Visit = struct { is_entry: bool, key: ?Feature, is_argument: bool = false };
 
     /// Gathers the features of the complex selector at part `part`, of
     /// style rule `rule`, whose subject stands to the entry's subject as
@@ -300,7 +376,7 @@ const Builder = struct {
         const last = complex.compounds.end - 1;
         var k = first;
         while (k <= last) : (k += 1) {
-            const reach = within(compounds[k + 1 .. last + 1]).then(outer);
+            const reach = if (visit.is_argument) outer else within(compounds[k + 1 .. last + 1]).then(outer);
             const is_subject = k == last;
             try b.visitCompound(compounds[k], rule, reach, target, .{
                 .is_entry = visit.is_entry and is_subject,
@@ -362,7 +438,7 @@ const Builder = struct {
                 try b.visitList(arguments, rule, reach, target, key);
                 try b.visitList(arguments, rule, Reach.siblings.then(reach), target, null);
             },
-            .has => try b.visitList(arguments, rule, .everywhere, target, null),
+            .has => try b.visitHas(arguments, rule, reach, target, key),
             // The language and the direction come from the element or the
             // nearest one around it that declares them.
             .lang, .dir => {
@@ -378,6 +454,27 @@ const Builder = struct {
             .target_within => try b.add(.declaredState(.target), .everywhere, target),
             .empty => b.reads_empty = true,
             else => {},
+        }
+    }
+
+    /// Gathers the features of `range`, the argument of a `:has()` of a
+    /// compound that `reach` leads from to the entry's subject and whose key
+    /// is `key`.
+    fn visitHas(b: *Builder, range: Sheet.Range, rule: u32, reach: Reach, target: ?Feature, key: ?Feature) Allocator.Error!void {
+        // `&` may bring one into the argument of another.
+        if (reach == .everywhere or reach == .anchored) {
+            try b.add(.inside, .everywhere, target);
+            return b.visitList(range, rule, .everywhere, target, null);
+        }
+        const parts = b.index.sheet.selectors;
+        var at = range.start;
+        while (at < range.end) : (at = parts[at].complex.end) {
+            const complex = b.index.complexes[at];
+            if (complex.is_never) continue;
+            const lead = b.index.compounds[complex.compounds.start].combinator;
+            b.anchor = .{ .key = key, .is_beside = Reach.of(lead) == .siblings, .reach = reach };
+            try b.add(.inside, .anchored, target);
+            try b.visitComplex(at, rule, .anchored, target, .{ .is_entry = false, .key = null, .is_argument = true });
         }
     }
 
@@ -403,6 +500,10 @@ const Builder = struct {
         if (!result.found_existing) result.value_ptr.* = .{};
         switch (reach) {
             .self => result.value_ptr.is_self = true,
+            .anchored => {
+                const found = try result.value_ptr.anchored.getOrPutValue(b.gpa, b.anchor, .{});
+                try found.value_ptr.add(b.gpa, target);
+            },
             else => try result.value_ptr.reaches[@backingInt(reach) - 1].add(b.gpa, target),
         }
     }
@@ -431,6 +532,8 @@ const Builder = struct {
         const gpa = b.gpa;
         var keys: std.ArrayList(Feature) = .empty;
         errdefer keys.deinit(gpa);
+        var anchored: std.ArrayList(Anchored) = .empty;
+        errdefer anchored.deinit(gpa);
         var features: std.hash_map.Auto(Feature, Set) = .empty;
         errdefer features.deinit(gpa);
         try features.ensureTotalCapacity(gpa, @intCast(b.found.count()));
@@ -440,6 +543,20 @@ const Builder = struct {
             set.siblings = try settle(gpa, &keys, &gathered.reaches[1]);
             set.sibling_descendants = try settle(gpa, &keys, &gathered.reaches[2]);
             set.everywhere = try settle(gpa, &keys, &gathered.reaches[3]);
+            set.anchored.start = @intCast(anchored.items.len);
+            for (gathered.anchored.keys(), gathered.anchored.values()) |anchor, *subjects| {
+                var own: Gathered.Keys = .{};
+                defer own.keys.deinit(gpa);
+                try own.add(gpa, anchor.key);
+                try anchored.append(gpa, .{
+                    .anchors = try settle(gpa, &keys, &own),
+                    .is_beside = anchor.is_beside,
+                    .reach = anchor.reach,
+                    .subjects = try settle(gpa, &keys, subjects),
+                });
+            }
+            set.anchored.end = @intCast(anchored.items.len);
+            set.is_wide = !set.everywhere.isEmpty() or set.anchored.len() != 0;
             features.putAssumeCapacity(feature, set);
         }
         var anchors: std.EnumArray(Input.State, Targets) = .initUndefined();
@@ -448,7 +565,9 @@ const Builder = struct {
             anchors.set(state, try settle(gpa, &keys, &b.anchors[@backingInt(state)]));
             read_states.setPresent(state, features.contains(.userState(state)));
         }
-        return .{ .features = features, .keys = try keys.toOwnedSlice(gpa), .anchors = anchors, .read_states = read_states, .reads_empty = b.reads_empty };
+        const anchored_list = try anchored.toOwnedSlice(gpa);
+        errdefer gpa.free(anchored_list);
+        return .{ .features = features, .keys = try keys.toOwnedSlice(gpa), .anchored = anchored_list, .anchors = anchors, .read_states = read_states, .reads_empty = b.reads_empty };
     }
 
     /// Moves the keys `gathered` holds into `keys`, sorted and each once.
@@ -520,8 +639,15 @@ test "a selector's compounds reach where their combinators put them" {
     try testing.expect(sets.get(class("j")).?.is_self);
     try testing.expectEqualSlices(Feature, &.{class("m")}, keyed.names(&sets, sets.get(class("k")).?.descendants));
     try testing.expectEqualSlices(Feature, &.{class("m")}, keyed.names(&sets, sets.get(class("l")).?.descendants));
-    // `:has()` reaches up, so anywhere.
-    try testing.expectEqualSlices(Feature, &.{class("p")}, keyed.names(&sets, sets.get(class("o")).?.everywhere));
+    // `:has()` reaches out to its anchors, and from each to the subjects.
+    const o = sets.get(class("o")).?;
+    try testing.expect(o.everywhere.isEmpty());
+    try testing.expectEqual(1, o.anchored.len());
+    const n = sets.anchored[o.anchored.start];
+    try testing.expectEqualSlices(Feature, &.{class("n")}, keyed.names(&sets, n.anchors));
+    try testing.expectEqualSlices(Feature, &.{class("p")}, keyed.names(&sets, n.subjects));
+    try testing.expectEqual(Reach.descendants, n.reach);
+    try testing.expect(!n.is_beside);
     // An element of `S` moves the place of each sibling, and of itself.
     try testing.expect(sets.get(class("q")).?.is_self);
     try testing.expect(sets.get(class("q")).?.siblings.is_all);
@@ -801,7 +927,7 @@ test "a change of hover reaches every element whose rules it changes" {
             const i = places.get(each).?;
             if (is_named[i]) continue;
             is_named[i] = true;
-            if (try matched.rematch(gpa, core, &index, each)) changed += 1;
+            if (try matched.rematch(gpa, core, &index, each) != .same) changed += 1;
         }
         try matchFresh(gpa, &fresh, core, &index, &matched.input);
         for (elements.items) |each| {
