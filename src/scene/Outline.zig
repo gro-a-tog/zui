@@ -149,10 +149,10 @@ pub fn miterOf(figure: *const Figure) f32 {
 }
 
 /// Appends the lines of `figure` to `points`, close enough to it for `scale`
-/// device pixels to a length, and returns the edge that `form` says and a
+/// device pixels to a length, and returns the edge that `form` says, a
 /// rectangle that holds it with a pixel around, from whose corner the lines
-/// are measured.
-pub fn trace(figure: *const Figure, gpa: Allocator, points: *std.ArrayList([2]f32), form: Form, scale: f32) Allocator.Error!struct { Outline, Rect } {
+/// are measured, and one that holds it with nothing around.
+pub fn trace(figure: *const Figure, gpa: Allocator, points: *std.ArrayList([2]f32), form: Form, scale: f32) Allocator.Error!struct { Outline, Rect, Rect } {
     var outline: Outline = .{ .first = @intCast(points.items.len), .rule = figure.rule(), .form = form, .miter = miterOf(figure) };
     const shown: Shown = .of(figure, form.reach() * @max(outline.miter, 1));
     // The sides of `shown` that the last line lies past.
@@ -177,8 +177,11 @@ pub fn trace(figure: *const Figure, gpa: Allocator, points: *std.ArrayList([2]f3
         past = sides;
     }
     if (form == .stroke and form.stroke.out != 0) try outline.moveOut(gpa, points, form.stroke.out);
-    const rect = try outline.finish(gpa, points, scale) orelse return .{ outline, .{ .x = figure.start().x, .y = figure.start().y } };
-    return .{ outline, rect };
+    const rect, const bounds = try outline.finish(gpa, points, scale) orelse {
+        const start: Rect = .{ .x = figure.start().x, .y = figure.start().y };
+        return .{ outline, start, start };
+    };
+    return .{ outline, rect, bounds };
 }
 
 /// The sides of what a figure can show, and which of them a point is past.
@@ -213,8 +216,9 @@ const Shown = struct {
 
 /// The edge that `outline`, whose lines in `points` are measured from
 /// `corner`, makes on the screen, where `map` takes it. Appends its lines to
-/// `into`, and returns what `trace` does. A stroke is as wide at every place
-/// as the map makes it, `by` times its width, in the middle.
+/// `into`, and returns the edge and the rectangle with a pixel around, as
+/// `trace` does. A stroke is as wide at every place as the map makes it, `by`
+/// times its width, in the middle.
 pub fn through(outline: *const Outline, gpa: Allocator, points: []const [2]f32, corner: Vec2, into: *std.ArrayList([2]f32), map: space.Homography, by: f32, scale: f32) Allocator.Error!struct { Outline, Rect } {
     var mapped: Outline = .{ .first = @intCast(into.items.len), .rule = outline.rule, .form = outline.form.scaled(by), .miter = outline.miter };
     const drawn = points[outline.first..][0 .. 2 * @as(usize, outline.drawn)];
@@ -225,7 +229,7 @@ pub fn through(outline: *const Outline, gpa: Allocator, points: []const [2]f32, 
         if (!std.meta.eql(line[0], line[1])) into.appendSliceAssumeCapacity(&line);
     }
     const start = placed(map, corner);
-    const rect = try mapped.finish(gpa, into, scale) orelse return .{ mapped, .{ .x = start[0], .y = start[1] } };
+    const rect, _ = try mapped.finish(gpa, into, scale) orelse return .{ mapped, .{ .x = start[0], .y = start[1] } };
     return .{ mapped, rect };
 }
 
@@ -236,9 +240,10 @@ fn placed(map: space.Homography, point: Vec2) Vec2 {
 }
 
 /// Fits the dashes of `outline`, whose drawn lines are the last of `points`,
-/// closes its contours, and measures the lines from the corner of the
-/// rectangle that it returns, or null where there are none.
-fn finish(outline: *Outline, gpa: Allocator, points: *std.ArrayList([2]f32), scale: f32) Allocator.Error!?Rect {
+/// closes its contours, and measures the lines from the corner of the first
+/// of the rectangles that it returns, those of `trace`, or null where there
+/// are none.
+fn finish(outline: *Outline, gpa: Allocator, points: *std.ArrayList([2]f32), scale: f32) Allocator.Error!?struct { Rect, Rect } {
     if (outline.form == .stroke) {
         if (outline.form.stroke.dash) |dash| outline.form.stroke.dash = dash.fitted(longestOf(points.items[outline.first..]));
     }
@@ -252,12 +257,13 @@ fn finish(outline: *Outline, gpa: Allocator, points: *std.ArrayList([2]f32), sca
     outline.drawn = @intCast(drawn);
     outline.len = @intCast(points.items[outline.first..].len / 2);
     if (outline.len == 0) return null;
+    const bounds = extent.rect(0);
     const rect = extent.rect(1 / scale);
     for (points.items[outline.first..]) |*point| point.* = @as(Vec2, point.*) - Vec2{ rect.x, rect.y };
     outline.calm = outline.calmOf(points.items[outline.first..], .{ rect.w, rect.h }, 1 / scale);
     const middle = Vec2{ outline.calm[0] + outline.calm[2], outline.calm[1] + outline.calm[3] } * splat(scale / 2);
     outline.is_calm_inside = outline.measured(points.items, middle, scale) > 0.5;
-    return rect;
+    return .{ rect, bounds };
 }
 
 /// What stays of the rectangle of `size` that holds `outline` once each of
@@ -768,7 +774,7 @@ fn shareAt(drawn: shape.Shape, form: Form, x: f32, y: f32) !f32 {
     const figure: Figure = .of(drawn, .{ .w = 100, .h = 100 });
     var points: std.ArrayList([2]f32) = .empty;
     defer points.deinit(testing.allocator);
-    const outline, const rect = try trace(&figure, testing.allocator, &points, form, 1);
+    const outline, const rect, _ = try trace(&figure, testing.allocator, &points, form, 1);
     return outline.coverage(points.items, .{ x - rect.x, y - rect.y }, 1);
 }
 
@@ -830,6 +836,27 @@ test "the line that closes an open path is filled to and not stroked" {
     try testing.expectEqual(1, try shareAt(drawn, .{ .stroke = .{ .half = 4 } }, 50, 22));
 }
 
+test "a tab takes eight lines for each of its round corners, and eleven or twelve at twice the scale" {
+    const Arc = shape.Shape.Command.Arc;
+    const round: @FieldType(Arc, "radii") = .{ .x = .pixels(10), .y = .pixels(10) };
+    const tab = [_]shape.Shape.Command{
+        .{ .move = place(0, 100) }, .{ .arc = .{ .to = place(10, 90), .radii = round } },
+        .{ .line = place(10, 10) }, .{ .arc = .{ .to = place(20, 0), .radii = round, .is_clockwise = true } },
+        .{ .line = place(80, 0) },  .{ .arc = .{ .to = place(90, 10), .radii = round, .is_clockwise = true } },
+        .{ .line = place(90, 90) }, .{ .arc = .{ .to = place(100, 100), .radii = round } },
+    };
+    const drawn: shape.Shape = .{ .path = .{ .commands = &tab } };
+    const figure: Figure = .of(drawn, .{ .w = 100, .h = 100 });
+    // Three sides that it draws, and one that closes it.
+    for ([_]f32{ 1, 2 }, [_]u32{ 4 * 8 + 4, 4 * 12 + 4 }) |scale, count| {
+        var points: std.ArrayList([2]f32) = .empty;
+        defer points.deinit(testing.allocator);
+        const outline, _, _ = try trace(&figure, testing.allocator, &points, .{ .edge = 0 }, scale);
+        try testing.expectEqual(count, outline.len);
+        try testing.expectEqual(count - 1, outline.drawn);
+    }
+}
+
 test "a figure far wider than its box takes few lines out there, and fills the box as before" {
     // Squares of longer lines than the last overflow.
     for ([_]f32{ 3e4, 1e6, 1e12, 1e18 }) |far| {
@@ -838,7 +865,7 @@ test "a figure far wider than its box takes few lines out there, and fills the b
         const figure: Figure = .of(drawn, .{ .w = 100, .h = 100 });
         var points: std.ArrayList([2]f32) = .empty;
         defer points.deinit(testing.allocator);
-        const outline, _ = try trace(&figure, testing.allocator, &points, .{ .edge = 0 }, 1);
+        const outline, _, _ = try trace(&figure, testing.allocator, &points, .{ .edge = 0 }, 1);
         if (far > farthest) try testing.expect(outline.len < 8);
         // The second contour comes back to where it starts.
         for (0..outline.len) |i| try testing.expect(!std.meta.eql(points.items[2 * i], points.items[2 * i + 1]));
@@ -891,7 +918,7 @@ test "the calm rectangle of an edge holds most of a tab, and only pixels that no
             for ([_]f32{ 1, 1.5 }) |scale| {
                 var points: std.ArrayList([2]f32) = .empty;
                 defer points.deinit(testing.allocator);
-                const outline, const rect = try trace(&figure, testing.allocator, &points, form, scale);
+                const outline, const rect, _ = try trace(&figure, testing.allocator, &points, form, scale);
                 const left, const top, const right, const bottom = outline.calm;
                 try testing.expect((right - left) * (bottom - top) > least * 100 * 100);
                 try testing.expectEqual(is_inside and form == .edge, outline.is_calm_inside);

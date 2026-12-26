@@ -2724,7 +2724,6 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.overflow_width = kept.marks.widthOf(.overflow);
     kept.lines.overflow_room = kept.marks.overflow_room;
     kept.lines.is_phantom = kept.shaped.is_phantom;
-    kept.lines.ends_in_floats = kept.shaped.ends_in_floats;
     kept.lines.is_rare = !kept.lines.indent.isZero() or !wrapping.isNone() or kept.shaped.fallbacks.items.len != 0 or !kept.lines.trim.isNone() or kept.shaped.is_phantom;
 }
 
@@ -2746,10 +2745,12 @@ noinline fn placeFirsts(paragraphs: *inline_layout.Scratch, p: u32, scale: f32) 
 }
 
 /// Gives the lines of a paragraph the margin box of each float among its runs,
-/// a floating first letter included, in device pixels, as layout sized it.
+/// a floating first letter included, in device pixels, as layout sized it, and
+/// says whether the last line holds floats alone.
 /// Out of line and asked for only by a paragraph that has or had floats, so
 /// that one with none pays one test.
 noinline fn setFloatSizes(gpa: Allocator, kept: *inline_layout.Kept, scale: f32) Allocator.Error!void {
+    kept.lines.ends_in_floats = kept.shaped.ends_in_floats;
     const sizes = &kept.lines.float_sizes;
     sizes.clearRetainingCapacity();
     const letter = &kept.typographic;
