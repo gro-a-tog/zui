@@ -680,6 +680,90 @@ test "what is under a modal dialog stays inert, where the pointer passes over th
     }
 }
 
+/// A button, and over it two pop-ups that an outside press closes: a wide
+/// one, and over its corner a small one that holds a knob, and a tab that
+/// stands out of it.
+const Dismissed = struct {
+    pub const Props = struct { log: *Log, closed: *Closed };
+
+    /// Which of the two the last press closed.
+    const Closed = struct { wide: bool = false, small: bool = false };
+
+    pub fn render(_: *Dismissed, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .classes = &.{.named("page")} });
+        defer ui.close(page);
+        const anchor = ui.open(.{ .classes = &.{.named("anchor")} });
+        ui.close(anchor);
+        button(ui, "under", props.log);
+        var box: style.Box = .{ .position = .{ .anchored = .{ .to = anchor, .alignment = .start } }, .dismiss = .outside_press };
+        box.classes = &.{.named("wide")};
+        const wide = ui.open(box);
+        ui.close(wide);
+        if (ui.wasDismissed(wide)) props.closed.wide = true;
+        box.classes = &.{.named("small")};
+        const small = ui.open(box);
+        defer ui.close(small);
+        if (ui.wasDismissed(small)) props.closed.small = true;
+        button(ui, "knob", props.log);
+        button(ui, "tab", props.log);
+    }
+
+    fn button(ui: *Ui, name: []const u8, log: *Log) void {
+        const node = ui.open(.{ .classes = &.{.fromName(name)}, .clickable = true });
+        ui.close(node);
+        if (ui.wasClicked(node)) log.clicked = name;
+    }
+};
+
+test "a press that goes through a pop-up closes it where an outside press does, and one on what is in it does not, as light dismiss asks what the press hit" {
+    const base =
+        \\.page { width: 200px; height: 200px }
+        \\.anchor { width: 20px; height: 20px }
+        \\.under { width: 200px; height: 180px }
+        \\.wide { width: 150px; height: 100px }
+        \\.small { width: 100px; height: 60px }
+        \\.knob, .tab { width: 20px; height: 20px }
+        \\.tab { position: absolute; left: 100px; top: 0 }
+    ;
+    const in_small: Point = .{ .x = 50, .y = 60 };
+    const on_knob: Point = .{ .x = 10, .y = 30 };
+    const on_tab: Point = .{ .x = 110, .y = 30 };
+    const in_wide: Point = .{ .x = 110, .y = 70 };
+    const outside: Point = .{ .x = 180, .y = 180 };
+    const none: Dismissed.Closed = .{};
+    const small: Dismissed.Closed = .{ .small = true };
+    const both: Dismissed.Closed = .{ .small = true, .wide = true };
+    const cases = [_]struct { more: []const u8, at: Point, closed: Dismissed.Closed, clicked: []const u8 = "" }{
+        .{ .more = "", .at = in_small, .closed = none },
+        .{ .more = "", .at = on_knob, .closed = none, .clicked = "knob" },
+        .{ .more = "", .at = on_tab, .closed = none, .clicked = "tab" },
+        .{ .more = "", .at = in_wide, .closed = small },
+        .{ .more = "", .at = outside, .closed = both },
+        .{ .more = ".small { pointer-events: none }", .at = in_small, .closed = small },
+        .{ .more = ".small { pointer-events: none }", .at = on_knob, .closed = small },
+        .{ .more = ".small { pointer-events: none } .knob { pointer-events: auto }", .at = on_knob, .closed = none, .clicked = "knob" },
+        .{ .more = ".small, .wide { pointer-events: none }", .at = in_small, .closed = both },
+        .{ .more = ".small { visibility: hidden }", .at = in_small, .closed = small },
+    };
+    for (cases) |case| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ base, case.more });
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var log: Log = .{};
+        var closed: Dismissed.Closed = .{};
+        const driver = try harness.openWindow(Dismissed, .{ .log = &log, .closed = &closed }, .{ .size = .{ .w = 200, .h = 200 }, .sheet = sheet });
+        try driver.act(&.{
+            .{ .pointer_move = case.at },
+            .{ .pointer_button = .{ .position = case.at, .button = .left, .pressed = true } },
+            .{ .pointer_button = .{ .position = case.at, .button = .left, .pressed = false } },
+        });
+        errdefer std.debug.print("{s} at {d},{d}\n", .{ case.more, case.at.x, case.at.y });
+        try testing.expectEqual(case.closed, closed);
+        try testing.expectEqualStrings(case.clicked, log.clicked);
+    }
+}
+
 /// The `pointer-events` the sheet gave the part `name` of the root view.
 fn givenTo(driver: *const Harness.Driver, name: []const u8) !?style.PointerEvents {
     const tape = &driver.window.core.views.items(.tape)[Core.root];

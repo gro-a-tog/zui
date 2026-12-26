@@ -963,8 +963,9 @@ pub const Anchor = struct {
 pub const Dismiss = enum(u1) {
     /// Nothing else.
     none,
-    /// A press of any pointer button outside it, which then reaches
-    /// nothing under it, as a popover's light dismiss does in HTML.
+    /// A press of any pointer button that hits neither it nor anything
+    /// inside it, as HTML's light dismiss asks of a popover. The press then
+    /// reaches nothing under it.
     outside_press,
 };
 
