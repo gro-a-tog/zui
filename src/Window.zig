@@ -1148,6 +1148,15 @@ fn keepUnchanged(core: *Self) void {
     }
 }
 
+/// Empties the tapes that renders kept, which point into a sheet that goes.
+/// The views of the render under way then draw again.
+pub fn forgetKept(core: *Self) void {
+    core.kept.clearRetainingCapacity();
+    for (core.spares.items) |*spare| {
+        if (spare.tape) |tape| tape.clearRetainingCapacity();
+    }
+}
+
 /// Whether view `index`, whose tape `turnKeeping` kept, shows what it
 /// showed before: the render declared the same, no view it mounts lays out
 /// again, and it has no text field and reports no caret.

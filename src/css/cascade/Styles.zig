@@ -42,6 +42,7 @@ const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const timelines = @import("../../animation/timelines.zig");
+const view_transition = @import("../../view_transition.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const scene = @import("../../scene.zig");
@@ -193,10 +194,6 @@ moves_customs: bool = false,
 /// The elements whose moving custom properties a frame follows by writing
 /// only what their live values reach.
 live_readers: LiveReaders = .{},
-/// Whether the caller of a restyle with no body puts back what the
-/// transitions and animations of the whole window show, and takes them in
-/// again, as `setSheet` does.
-is_motion_bracketed: bool = false,
 /// What the cascade gave the last elements of the view being restyled,
 /// which a sibling that would compute the same takes instead.
 sharing: Sharing = .{},
@@ -769,14 +766,8 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
 /// Only memory fails. A new sheet restyles every view, runs no body, and
 /// starts the transitions of the values it changes.
 pub fn setSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics) Error!void {
-    animation.restoreDeclared(core);
-    if (core.styles) |styles| styles.is_motion_bracketed = true;
-    defer if (core.styles) |styles| {
-        styles.is_motion_bracketed = false;
-    };
     const had_sheet = core.styles != null;
     try replaceSheet(core, source, diagnostics, false);
-    try animation.takeDeclared(core, true);
     // A component declares the fields of its plain look where the window
     // has no sheet and none of them where it has one, so its body runs.
     if (core.component_looks.is_offered and had_sheet != (core.styles != null)) runAll(core, Core.root);
@@ -797,7 +788,7 @@ noinline fn takeLooks(styles: *Styles, core: *Core) Allocator.Error!void {
 /// it tells the values the restyle changed from those a motion wrote.
 /// `takeInMotions` takes them in again.
 fn restoreMotions(styles: *Styles, core: *Core, row: u32, alone: ?u32) Allocator.Error!void {
-    if (styles.is_motion_bracketed or core.scene.animations.entries.count() == 0) return;
+    if (core.scene.animations.entries.count() == 0) return;
     // `inherit` reads the columns of an element that is not restyled.
     if (styles.rules.hands_down) try animation.restoreMoving(core);
     if (alone) |node| try animation.restoreElement(core, row, node) else try animation.restoreView(core, row);
@@ -808,7 +799,7 @@ fn restoreMotions(styles: *Styles, core: *Core, row: u32, alone: ?u32) Allocator
 /// (css-transitions-1 §3), and writes what moves back into the columns.
 fn takeInMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (styles.motions.has_widened) try styles.followWidened(core);
-    if (!styles.is_motion_bracketed and core.scene.animations.isNoted()) try animation.takeDeclared(core, false);
+    if (core.scene.animations.isNoted()) try animation.takeDeclared(core, false);
 }
 
 /// Restyles every view once a `var()` in a transition gave the first that
@@ -825,29 +816,41 @@ noinline fn followWidened(styles: *Styles, core: *Core) Allocator.Error!void {
 /// Styles `core` from `source` as `setSheet` says. With `keeps_text` the
 /// text is the one the window has, read again with its looks, and the
 /// sheet read before stays in `Look.Taken.retired`, which has room for it.
+///
+/// What the window drew from the sheet before points into it, and what moves
+/// starts from what it gave, so it is freed once every view is restyled and
+/// `animation` took in what they declare.
 fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, keeps_text: bool) Error!void {
     const gpa = core.gpa;
     const text = source orelse {
         const styles = core.styles orelse return;
         if (styles.makesBoxes()) runAll(core, Core.root);
+        animation.restoreDeclared(core);
         styles.restoreAll(core);
         text_shadows.forgetAll(core);
         core.scene.animations.keepLists(gpa);
         timelines.forgetNamed(core);
-        styles.destroy(gpa);
         core.styles = null;
-        core.component_looks.clear(gpa);
+        defer {
+            core.forgetKept();
+            styles.destroy(gpa);
+            core.component_looks.clear(gpa);
+        }
         // The texts and icons took what the sheet handed down.
-        return inherit.restyleAll(core);
+        try inherit.restyleAll(core);
+        try animation.takeDeclared(core, true);
+        return view_transition.restyle(core);
     };
     const styles = core.styles orelse {
         const made = try create(gpa, text, diagnostics);
+        animation.restoreDeclared(core);
         core.styles = made;
         if (made.makesBoxes()) runAll(core, Core.root);
         // Even a sheet that matches nothing takes a frame, so that the
         // caller sees one.
         inherit.markLayout(core, Core.root);
-        return made.restyleWhole(core);
+        try made.restyleWhole(core);
+        return view_transition.restyle(core);
     };
     var next: Rules = undefined;
     try next.initWith(gpa, text, core.component_looks.list.items, diagnostics);
@@ -897,33 +900,40 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.media_open = next_open;
     styles.environment = null;
     styles.flipped = 0;
+    animation.restoreDeclared(core);
     core.scene.animations.keepLists(gpa);
-    styles.motions.deinit(gpa);
+    var last_motions = styles.motions;
     styles.motions = next_motions;
-    styles.own_keyframes.reset(gpa);
-    styles.own_motions.reset();
+    var last_rules = styles.rules;
+    last_rules.index.sheet = &last_rules.sheet;
+    styles.rules = next;
+    defer {
+        core.forgetKept();
+        styles.resolver.freeForgotten(gpa);
+        styles.own_keyframes.freeForgotten(gpa);
+        last_motions.deinit(gpa);
+        if (keeps_text) {
+            core.component_looks.retired.appendAssumeCapacity(last_rules.deinitKeepingText(gpa));
+        } else {
+            last_rules.deinit(gpa);
+            core.component_looks.freeRetired(gpa);
+        }
+    }
     styles.sets.deinit(gpa);
     styles.sets = next_sets;
-    // The custom properties and contextual values point into the sheet, and
-    // so do the texts' shadows.
-    text_shadows.forgetAll(core);
     timelines.forgetNamed(core);
-    styles.customs.reset(gpa);
+    try styles.resolver.forget(gpa);
     styles.resolver.reset(gpa);
+    styles.own_keyframes.forget(gpa);
+    styles.own_motions.reset();
+    // The custom properties point into the sheet.
+    styles.customs.reset(gpa);
     for (styles.views.items) |*view| {
         view.customs.clearRetainingCapacity();
         view.handed_customs = .empty;
     }
-    // So do the lists of the decors the sheet restyled, which the restyle
-    // below would compare with the new sheet's, item by item.
-    styles.forgetLists(core);
-    if (keeps_text) {
-        core.component_looks.retired.appendAssumeCapacity(styles.rules.deinitKeepingText(gpa));
-    } else {
-        styles.rules.deinit(gpa);
-        core.component_looks.freeRetired(gpa);
-    }
-    styles.rules = next;
+    // A restyle writes the shadows of texts only where the sheet sets some.
+    if (!text_shadows.isWriting(&styles.rules)) text_shadows.forgetAll(core);
     core.component_looks.is_wanting = false;
     // The index points at the sheet, which moved with the rest.
     styles.rules.index.sheet = &styles.rules.sheet;
@@ -937,6 +947,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     styles.has_followers = false;
     inherit.markLayout(core, Core.root);
     try styles.restyleWhole(core);
+    try view_transition.restyle(core);
 }
 
 /// Restyles every view from a sheet that none was styled from, and keeps
@@ -1140,19 +1151,20 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     try styles.walkCounters(core);
 }
 
-/// Whether values that moved left so many lists of layers, grid templates or
-/// radii that a sweep may find some that no element has.
+/// Whether values that moved left so many lists of layers, grid templates,
+/// motion paths or radii that a sweep may find some that no element has.
 fn isCrowded(rules: *const Rules) bool {
-    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.corner_radii.isFull();
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull();
 }
 
-/// Lets go of the lists of layers, the grid templates and the radii that no
-/// element of the window has: those that an element had before its values
-/// moved on, before its body ran, or before it went.
+/// Lets go of the lists of layers, the grid templates, the motion paths and
+/// the radii that no element of the window has: those that an element had
+/// before its values moved on, before its body ran, or before it went.
 noinline fn sweep(styles: *Styles, core: *const Core) void {
     const rules = &styles.rules;
     rules.moving.beginSweep(rules);
     rules.templates.beginSweep();
+    rules.offsets.beginSweep();
     const has_radii = rules.corner_radii.hasComputed();
     if (has_radii) {
         styles.resolver.forgetNumbers();
@@ -1162,8 +1174,10 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     for (core.spares.items) |spare| {
         if (spare.tape) |tape| nameHeld(rules, tape, has_radii);
     }
+    core.scene.animations.nameHeld(rules);
     rules.moving.forgetUnnamed(core.gpa, rules);
     rules.templates.forgetUnnamed(core.gpa);
+    rules.offsets.forgetUnnamed(core.gpa);
     if (has_radii) rules.corner_radii.forgetUnnamed();
 }
 
@@ -1172,6 +1186,9 @@ fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
     for (tape.decors.items) |*decor| rules.moving.name(rules, &decor.effect);
     for (tape.grids.items) |*record| {
         if (record.template) |template| rules.templates.name(template);
+    }
+    for (tape.declaredTransforms()) |*record| {
+        if (record.individual.offset) |offset| rules.offsets.name(offset);
     }
     if (!has_radii) return;
     for (tape.nodes.items(.paint)) |*paint| rules.corner_radii.name(paint.radius);
@@ -4646,36 +4663,6 @@ fn restoreAll(styles: *Styles, core: *Core) void {
         const had_targets = view.targets.items.len != 0;
         putBackTargets(tape, view);
         if (restore(tape, view) or had_targets) inherit.markLayout(core, @intCast(row));
-    }
-}
-
-/// Clears what points into the sheet about to be freed in the decor of
-/// every element the sheet restyled, for a window that takes another sheet:
-/// its lists, its clip path and its images. The rest of a decor stays, since
-/// a transition of the next sheet starts from it. A view that lost any is
-/// marked for layout.
-fn forgetLists(styles: *Styles, core: *Core) void {
-    const views = core.views.slice();
-    for (styles.views.items, 0..) |*view, row| {
-        if (view.renders == null or row >= views.len) continue;
-        // A view whose body ran since was declared anew and holds no style.
-        if (view.renders != views.items(.renders)[row]) continue;
-        const tape = &views.items(.tape)[row];
-        var had_any = false;
-        for (view.saved.items) |kept| {
-            const found = tape.decorOf(kept.node) orelse continue;
-            const effect = &tape.decors.items[found].effect;
-            if (effect.backgrounds.len == 0 and effect.more_shadows_len == 0 and effect.filter.len == 0 and effect.backdrop_filter.len == 0 and effect.clip_path == null and effect.images == null) continue;
-            effect.backgrounds = &.{};
-            effect.more_shadows_ptr = &[_]style.Shadow{};
-            effect.more_shadows_len = 0;
-            effect.filter = &.{};
-            effect.backdrop_filter = &.{};
-            effect.clip_path = null;
-            effect.images = null;
-            had_any = true;
-        }
-        if (had_any) inherit.markLayout(core, @intCast(row));
     }
 }
 

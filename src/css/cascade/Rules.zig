@@ -25,8 +25,9 @@ const css_selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Radii = @import("Radii.zig");
 const Style = @import("Style.zig");
-const Templates = @import("Templates.zig");
+const Interned = @import("interned.zig").Interned;
 const attributes = @import("attributes.zig");
+const grid = @import("../../layout/grid.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
@@ -218,7 +219,9 @@ typographic_reach: u64 = 0,
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
 /// The grid templates that restyles composed.
-templates: Templates = .{},
+templates: Interned(grid.Template) = .{},
+/// The motion paths that restyles composed.
+offsets: Interned(style.Offset) = .{},
 /// The background layers and masks that styles composed from their
 /// longhands, each once, kept until a sweep of `moving` finds that no
 /// element paints them.
@@ -1691,6 +1694,7 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
 /// Frees what the rules built from the sheet, and leaves the sheet.
 inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.templates.deinit(gpa);
+    rules.offsets.deinit(gpa);
     for (rules.painted.items) |*kept| gpa.free(kept.room);
     rules.painted.deinit(gpa);
     for (rules.images.items) |kept| gpa.destroy(kept.group);
