@@ -1,8 +1,9 @@
 //! A compositor that a test serves on a socket of its own, offering what no
 //! compositor on the machine need offer, and logging each request of a
-//! window's backdrop, inhibitor, bell and icon. It speaks the Wayland wire
-//! format itself and serves one client. It reads no ancillary data, so it
-//! sees the size of a buffer and none of its pixels.
+//! window's backdrop, inhibitor, bell and icon, and the damage of its
+//! buffers. It speaks the Wayland wire format itself and serves one client.
+//! It reads no ancillary data, so it sees the size of a buffer and none of
+//! its pixels.
 
 const FakeCompositor = @This();
 
@@ -256,6 +257,13 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
             },
             4 => try fake.print("wl_surface.set_opaque_region {s}", .{fake.objectName(try args.uint())}),
             6 => try fake.commit(out, id),
+            9 => {
+                const x = try args.int();
+                const y = try args.int();
+                const w = try args.int();
+                const h = try args.int();
+                try fake.print("wl_surface.damage_buffer {d} {d} {d} {d}", .{ x, y, w, h });
+            },
             else => {},
         },
         .wm_base => switch (opcode) {

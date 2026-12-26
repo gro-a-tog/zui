@@ -6,6 +6,7 @@
 const Platform = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -16,6 +17,9 @@ const Connection = @import("Connection.zig");
 pub const Popup = @import("Popup.zig");
 pub const SharedImage = @import("SharedImage.zig");
 pub const Window = @import("Window.zig");
+/// The fake compositor and the waits for events, for the tests of a module
+/// that shows something on a window.
+pub const testing = if (builtin.is_test) @import("test.zig") else @compileError("not testing");
 
 connection: *Connection,
 

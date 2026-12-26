@@ -15,6 +15,7 @@ const Ui = zui.Ui;
 // into another module for a value.
 const Renderer: type = @import("native").Renderer;
 const Software: type = zui.software.Renderer;
+const wayland = @import("wayland");
 
 /// What the window shows, which a test changes from one frame to the next.
 const State = struct {
@@ -53,6 +54,18 @@ const Page = struct {
 
 const invert = [_]zui.style.Filter{.{ .invert = 1 }};
 
+/// A box under a sheet of glass, which blurs what lies under it.
+const Glass = struct {
+    pub const Props = struct { state: *const State };
+
+    pub fn render(_: *Glass, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(30), .background = .rgb(0xf4f1ea) });
+        defer ui.close(root);
+        ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 16 }, .background = if (props.state.lit % 2 == 0) .rgb(0x2563eb) else .rgb(0xdc2626) }));
+        ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = 0 }, .top = .{ .fixed = 0 } }, .width = .{ .fixed = window_size.w }, .height = .{ .fixed = window_size.h }, .backdrop_filter = &.{.{ .blur = 4 }} }));
+    }
+};
+
 /// How large the window is, in logical pixels.
 const window_size: zui.geometry.Size = .{ .w = 120, .h = 80 };
 
@@ -89,7 +102,7 @@ const Loop = struct {
     }
 };
 
-/// A window of `Page` on the testing backend, whose frames the native
+/// A window of a page on the testing backend, whose frames the native
 /// renderer under test draws, and a software renderer of the test's own
 /// beside it.
 const Frames = struct {
@@ -101,8 +114,13 @@ const Frames = struct {
     /// Lays out the first frame. `frames` stays where it is, since the
     /// window's root points at its state.
     fn init(frames: *Frames) !void {
+        return frames.initPage(Page);
+    }
+
+    /// `init` for a window that shows `View`.
+    fn initPage(frames: *Frames, comptime View: type) !void {
         frames.* = .{ .window = undefined, .reference = undefined };
-        frames.window = try .init(gpa, io, Page, .{ .state = &frames.state }, .{ .size = window_size, .background = .rgb(0xffffff), .has_damage = true });
+        frames.window = try .init(gpa, io, View, .{ .state = &frames.state }, .{ .size = window_size, .background = .rgb(0xffffff), .has_damage = true });
         errdefer frames.window.deinit();
         _ = try frames.window.core.update(&frames.window.text);
         frames.reference = try .init(gpa, io, .headless, frames.size());
@@ -598,4 +616,56 @@ test "a first draw that the GPU has no room for an atlas keeps the window on the
     try testing.expectEqual(1, renderer.failures);
     try frames.loop.untilTakenOver(&renderer, frames.scene());
     try frames.expectShown(&renderer, .gpu);
+}
+
+test "a change under a backdrop filter damages the window as far as the blur spreads it, while the CPU draws" {
+    // The window warns of the fallback that the test causes.
+    testing.log_level = .err;
+    defer testing.log_level = .warn;
+    // `icon_sizes` brings `wl_shm`, which the CPU's image needs.
+    var session: wayland.testing.Session = undefined;
+    try session.start(.{ .icon_sizes = &.{} });
+    defer session.stop() catch |err| std.debug.panic("the fake compositor failed: {t}", .{err});
+    const window = try session.platform.openWindow(.{ .title = "glass", .size = window_size });
+    defer session.platform.closeWindow(window);
+    _ = try wayland.testing.expectEvent(&session.platform, window, .resize);
+
+    var context = try initContext();
+    defer context.deinit();
+    context.injectFailures(.{ .builds = std.math.maxInt(u32) });
+    var frames: Frames = undefined;
+    try frames.initPage(Glass);
+    defer frames.deinit();
+    var renderer: Renderer = try .init(gpa, io, &context, window.surface(), frames.size());
+    defer renderer.deinit();
+    renderer.setWake(&frames.loop.wake);
+    try frames.draw(&renderer);
+    const before = try shown(&renderer);
+    defer gpa.free(before);
+    const first = try session.logged();
+    defer gpa.free(first);
+
+    try frames.light();
+    try frames.draw(&renderer);
+    try frames.expectShown(&renderer, .cpu);
+    const log = try session.logged();
+    defer gpa.free(log);
+    var told: zui.scene.Damage = .{};
+    var lines = std.mem.tokenizeScalar(u8, log[first.len..], '\n');
+    while (lines.next()) |line| {
+        var numbers = std.mem.tokenizeScalar(u8, std.mem.cutPrefix(u8, line, "wl_surface.damage_buffer ") orelse continue, ' ');
+        var rect: [4]u32 = undefined;
+        for (&rect) |*number| number.* = try std.fmt.parseInt(u32, numbers.next().?, 10);
+        told.add(.{ .x = rect[0], .y = rect[1], .w = rect[2], .h = rect[3] });
+    }
+    const width = frames.size()[0];
+    const after = std.mem.bytesAsSlice([4]u8, renderer.stand_in.?.software.pixels());
+    var changed: usize = 0;
+    for (std.mem.bytesAsSlice([4]u8, before), after, 0..) |was, is, index| {
+        if (std.mem.eql(u8, &was, &is)) continue;
+        changed += 1;
+        try testing.expect(told.holds(.{ .x = @intCast(index % width), .y = @intCast(index / width), .w = 1, .h = 1 }));
+    }
+    // The box alone is 30 by 16.
+    try testing.expect(changed > 30 * 16);
 }
