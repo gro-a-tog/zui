@@ -142,50 +142,87 @@ pub const AtRule = enum(u8) {
 /// Parses `source` strictly: text that is not valid CSS fails with
 /// `error.ParseCss`, and `diagnostics` says why.
 pub fn parse(gpa: Allocator, source: [:0]const u8, diagnostics: ?*Diagnostics) (Allocator.Error || Error)!Sheet {
-    var counts: parser.Storage = .{};
-    try parser.parse(source, &counts, diagnostics);
-    const tokens = try gpa.alloc(Token, counts.tokens.len);
-    errdefer gpa.free(tokens);
-    const rules = try gpa.alloc(Rule, counts.rules.len);
-    errdefer gpa.free(rules);
-    const declarations = try gpa.alloc(Declaration, counts.declarations.len);
-    errdefer gpa.free(declarations);
-    const parts = try gpa.alloc(selector.Part, counts.selectors.len);
-    errdefer gpa.free(parts);
-    var storage: parser.Storage = .{
-        .tokens = .{ .items = tokens },
-        .rules = .{ .items = rules },
-        .declarations = .{ .items = declarations },
-        .selectors = .{ .items = parts },
-    };
-    parser.parse(source, &storage, null) catch unreachable;
-    return .{ .source = source, .tokens = tokens, .rules = rules, .declarations = declarations, .selectors = parts };
+    var buffer: [scratch_size]u8 = undefined;
+    var bfa_state: std.heap.BufferFirstAllocator = .init(&buffer, gpa);
+    const bfa = bfa_state.allocator();
+    var storage = try initStorage(bfa, source);
+    defer freeStorage(bfa, &storage);
+    try parser.parse(source, &storage, diagnostics);
+    if (try growStorage(bfa, &storage)) parser.parse(source, &storage, null) catch unreachable;
+    return dupeStorage(gpa, source, &storage);
 }
 
 /// Parses `source` with the error recovery of CSS Syntax Level 3, so only
 /// memory fails it: each error drops what the specification drops for it,
 /// the end of the sheet closes what it cuts off, and `errors` lists each.
 pub fn parseRecovering(gpa: Allocator, source: [:0]const u8) Allocator.Error!Sheet {
-    var counts: parser.Storage = .{};
-    parser.parseRecovering(source, &counts);
-    const tokens = try gpa.alloc(Token, counts.tokens.len);
-    errdefer gpa.free(tokens);
-    const rules = try gpa.alloc(Rule, counts.rules.len);
-    errdefer gpa.free(rules);
-    const declarations = try gpa.alloc(Declaration, counts.declarations.len);
-    errdefer gpa.free(declarations);
-    const parts = try gpa.alloc(selector.Part, counts.selectors.len);
-    errdefer gpa.free(parts);
-    const errors = try gpa.alloc(Diagnostics.Error, counts.errors.len);
-    errdefer gpa.free(errors);
-    var storage: parser.Storage = .{
-        .tokens = .{ .items = tokens },
-        .rules = .{ .items = rules },
-        .declarations = .{ .items = declarations },
-        .selectors = .{ .items = parts },
-        .errors = .{ .items = errors },
-    };
+    var buffer: [scratch_size]u8 = undefined;
+    var bfa_state: std.heap.BufferFirstAllocator = .init(&buffer, gpa);
+    const bfa = bfa_state.allocator();
+    var storage = try initStorage(bfa, source);
+    defer freeStorage(bfa, &storage);
     parser.parseRecovering(source, &storage);
+    if (try growStorage(bfa, &storage)) parser.parseRecovering(source, &storage);
+    return dupeStorage(gpa, source, &storage);
+}
+
+/// The stack room for the lists of a short sheet, such as one of a single
+/// class.
+const scratch_size = 4096;
+
+/// Lists with room for what a sheet of this length most likely holds, so that
+/// one parse writes it all.
+fn initStorage(gpa: Allocator, source: []const u8) Allocator.Error!parser.Storage {
+    var storage: parser.Storage = .{};
+    errdefer freeStorage(gpa, &storage);
+    // Empirically, a sheet has more than 2 bytes to a token, 16 to a rule and
+    // to a declaration, 12 to a part of a selector and 256 to an error.
+    storage.tokens.items = try gpa.alloc(Token, source.len / 2 + 8);
+    storage.rules.items = try gpa.alloc(Rule, source.len / 16 + 2);
+    storage.declarations.items = try gpa.alloc(Declaration, source.len / 16 + 2);
+    storage.selectors.items = try gpa.alloc(selector.Part, source.len / 12 + 4);
+    storage.errors.items = try gpa.alloc(Diagnostics.Error, source.len / 256 + 4);
+    return storage;
+}
+
+/// Empties the lists for another parse when one of them had too little room,
+/// and gives that one the room it counted. Returns whether one had.
+fn growStorage(gpa: Allocator, storage: *parser.Storage) Allocator.Error!bool {
+    const names = @typeInfo(parser.Storage).@"struct".field_names;
+    var has_grown = false;
+    inline for (names) |name| {
+        const list = &@field(storage, name);
+        if (list.len > list.items.len) {
+            const Item = std.meta.Child(@TypeOf(list.items));
+            gpa.free(list.items);
+            list.items = &.{};
+            list.items = try gpa.alloc(Item, list.len);
+            has_grown = true;
+        }
+    }
+    if (has_grown) inline for (names) |name| {
+        @field(storage, name).len = 0;
+    };
+    return has_grown;
+}
+
+fn freeStorage(gpa: Allocator, storage: *parser.Storage) void {
+    inline for (@typeInfo(parser.Storage).@"struct".field_names) |name| gpa.free(@field(storage, name).items);
+    storage.* = undefined;
+}
+
+/// The sheet that `storage` holds, in lists of their exact length, since
+/// libc's allocator keeps what a shrunk allocation gives up.
+fn dupeStorage(gpa: Allocator, source: [:0]const u8, storage: *const parser.Storage) Allocator.Error!Sheet {
+    const tokens = try gpa.dupe(Token, storage.tokens.items[0..storage.tokens.len]);
+    errdefer gpa.free(tokens);
+    const rules = try gpa.dupe(Rule, storage.rules.items[0..storage.rules.len]);
+    errdefer gpa.free(rules);
+    const declarations = try gpa.dupe(Declaration, storage.declarations.items[0..storage.declarations.len]);
+    errdefer gpa.free(declarations);
+    const parts = try gpa.dupe(selector.Part, storage.selectors.items[0..storage.selectors.len]);
+    errdefer gpa.free(parts);
+    const errors = try gpa.dupe(Diagnostics.Error, storage.errors.items[0..storage.errors.len]);
     return .{ .source = source, .tokens = tokens, .rules = rules, .declarations = declarations, .selectors = parts, .errors = errors };
 }
 
@@ -338,6 +375,44 @@ pub const Children = struct {
         return it.index;
     }
 };
+
+test "a sheet denser than its length suggests parses again, to the sheet that the compiler makes of it" {
+    // One list of each sheet passes the room for it: tokens, rules,
+    // declarations, parts of selectors and errors.
+    const repeated = struct {
+        fn repeated(comptime text: []const u8) [:0]const u8 {
+            var all: [:0]const u8 = "";
+            for (0..40) |_| all = all ++ text;
+            return all;
+        }
+    }.repeated;
+    const sources = comptime [_][:0]const u8{
+        ".a { --x: " ++ repeated(",+") ++ " }",
+        repeated("a{}"),
+        "a{" ++ repeated("gap:0;") ++ "}",
+        "a" ++ repeated(">a") ++ "{gap:0}",
+        ".b { " ++ repeated("gap 1px; ") ++ "}",
+    };
+    inline for (sources, .{ "tokens", "rules", "declarations", "selectors", "errors" }) |source, name| {
+        const expected = comptime parseComptimeRecovering(source);
+        {
+            var storage = try initStorage(std.testing.allocator, source);
+            defer freeStorage(std.testing.allocator, &storage);
+            try std.testing.expect(@field(expected, name).len > @field(storage, name).items.len);
+        }
+        try std.testing.checkAllAllocationFailures(std.testing.allocator, struct {
+            fn run(gpa: Allocator) !void {
+                var sheet = try parseRecovering(gpa, source);
+                defer sheet.deinit(gpa);
+                try std.testing.expectEqualDeep(expected, sheet);
+            }
+        }.run, .{});
+        if (expected.errors.len != 0) continue;
+        var sheet = try parse(std.testing.allocator, source, null);
+        defer sheet.deinit(std.testing.allocator);
+        try std.testing.expectEqualDeep(expected, sheet);
+    }
+}
 
 test "a sheet at run time and in the compiler" {
     const source =

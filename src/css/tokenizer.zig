@@ -132,7 +132,8 @@ pub const Tokenizer = struct {
                 break :tag .{ t.consumeIdentLike(), .{} };
             },
             ' ', '\t', '\n', '\r', '\x0c' => {
-                while (isWhitespace(t.at(0))) t.index += 1;
+                t.index += 1;
+                while (t.index < t.limit and isWhitespace(t.buffer[t.index])) t.index += 1;
                 break :tag .{ .whitespace, .{} };
             },
             '"', '\'' => .{ t.consumeString(), .{} },
@@ -228,13 +229,14 @@ pub const Tokenizer = struct {
         while (t.at(0) == '/' and t.at(1) == '*') {
             const start = t.index;
             t.index += 2;
-            while (true) {
-                if (t.isEof()) return t.fail(.unterminated_comment, start);
-                if (t.at(0) == '*' and t.at(1) == '/') {
-                    t.index += 2;
-                    break;
-                }
+            while (std.mem.findScalarPos(u8, t.buffer[0..t.limit], t.index, '*')) |star| {
+                t.index = @intCast(star + 1);
+                if (t.at(0) != '/') continue;
                 t.index += 1;
+                break;
+            } else {
+                t.index = t.limit;
+                return t.fail(.unterminated_comment, start);
             }
         }
     }
@@ -267,13 +269,10 @@ pub const Tokenizer = struct {
     /// at-keyword or a hash.
     fn consumeIdentSequence(t: *Tokenizer) void {
         while (true) {
-            const c = t.at(0);
-            if (t.isIdentAt(0)) {
-                t.index += 1;
-            } else if (isValidEscape(c, t.at(1))) {
-                t.index += 1;
-                t.consumeEscape();
-            } else return;
+            while (t.index < t.limit and char_is_ident[t.buffer[t.index]]) t.index += 1;
+            if (!isValidEscape(t.at(0), t.at(1))) return;
+            t.index += 1;
+            t.consumeEscape();
         }
     }
 
@@ -506,6 +505,10 @@ pub const CodePoints = struct {
     pub fn next(it: *CodePoints) ?u21 {
         if (it.index >= it.raw.len) return null;
         const c = it.raw[it.index];
+        if (c < 0x80 and c != '\\' and c != 0) {
+            it.index += 1;
+            return c;
+        }
         if (c == '\\') {
             it.index += 1;
             if (it.index >= it.raw.len) return 0xfffd;
@@ -554,7 +557,8 @@ fn isPlain(raw: []const u8) bool {
 /// Whether the name `raw`, decoded, equals `keyword` in ASCII case-insensitive
 /// comparison, as CSS compares its keywords. `keyword` is lowercase ASCII.
 pub fn eqlKeyword(raw: []const u8, keyword: []const u8) bool {
-    if (isPlain(raw)) return std.ascii.eqlIgnoreCase(raw, keyword);
+    // An escape is longer than the letter it stands for.
+    if (raw.len <= keyword.len) return std.ascii.eqlIgnoreCase(raw, keyword);
     var it: CodePoints = .{ .raw = raw };
     for (keyword) |k| {
         const c = it.next() orelse return false;
@@ -600,6 +604,15 @@ fn isIdentStart(c: u8) bool {
 fn isIdent(c: u8) bool {
     return isIdentStart(c) or isDigit(c) or c == '-';
 }
+
+/// Whether each byte of a text is part of an ident code point, as NUL is,
+/// which preprocessing makes U+FFFD.
+const char_is_ident: [256]bool = table: {
+    @setEvalBranchQuota(2_000);
+    var is_ident: [256]bool = undefined;
+    for (&is_ident, 0..) |*is, c| is.* = c == 0 or isIdent(c);
+    break :table is_ident;
+};
 
 /// Section 4.3.8: whether two code points are a valid escape.
 fn isValidEscape(first: u8, second: u8) bool {

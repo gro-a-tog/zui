@@ -389,8 +389,8 @@ test TransitionArgument {
 }
 
 /// Where the parts go: a slice that receives them while it has room, and
-/// the count of parts there would be. The parse counts with an empty slice
-/// first and writes into one of that length after.
+/// the count of parts there would be. A parse that counts more than the slice
+/// has room for runs again with one of that length.
 pub fn Buffer(comptime T: type) type {
     return struct {
         items: []T,
