@@ -1122,13 +1122,15 @@ fn forgetCustoms(styles: *Styles, core: *Core) Allocator.Error!void {
     }
 }
 
-/// Notes what the motions of a sheet that was just read ask of a restyle.
+/// Notes what the rules and the motions of a sheet that was just read ask of a
+/// restyle.
 fn noteMotions(styles: *Styles) void {
     styles.moves_customs = styles.movesCustoms();
     styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
     if (styles.motions.stepping.len != 0) styles.noteStepping();
     if (styles.motions.mayMove(styles.handedDown())) styles.rules.features.insert(.moved_inherited);
     if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
+    styles.matched.marked = if (styles.rules.has_records) &styles.rules.record_rules else null;
 }
 
 /// Notes what the rules that may move a property of `Motions.Stepped` ask of a
@@ -3204,10 +3206,10 @@ fn followsState(styles: *const Styles, core: *const Core, element: tree.Element,
 /// both lists. All match before any restyles, so that a view restyled whole
 /// reads every element's new rules and its elements need no restyle alone.
 fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
+    if (styles.pending.items.len + styles.stated.items.len == 0) return styles.restyleQueued(core);
     const gpa = core.gpa;
     std.mem.sort(tree.Element, styles.pending.items, {}, orderElement);
     const generates = styles.makesBoxes();
-    styles.matched.marked = if (styles.rules.has_records) &styles.rules.record_rules else null;
     var changed: usize = 0;
     var last: ?tree.Element = null;
     for (styles.pending.items) |element| {

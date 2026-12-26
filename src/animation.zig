@@ -546,11 +546,15 @@ pub const Keyframed = struct {
     is_held: bool = false,
     /// `Moving.has_views` for keyframes that set the text color.
     has_views: bool = false,
+    /// Whether they set one of `inherited`, which `runThrough` notes so that a
+    /// step of any others asks once.
+    is_inherited: bool = false,
 
     /// Takes `keyframes` as those it runs through.
     pub fn runThrough(keyframed: *Keyframed, keyframes: *const style.Keyframes) void {
         keyframed.keyframes = keyframes;
         keyframed.sets = keyframes.properties();
+        keyframed.is_inherited = keyframed.sets.intersectWith(inherited).count() != 0;
     }
 
     /// How far it has run at `now`, its pauses left out.
@@ -1580,11 +1584,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         table.follow(found.index);
         steps_record = steps_record or (entered.running != null and record_properties.contains(property));
     };
-    item_at = animated;
-    while (item_at) |item| : (item_at = item.next) {
-        var handed = item.keyframes.properties().intersectWith(handed_down).iterator();
-        while (handed.next()) |property| try ownRecord(core, row, node, property);
-    }
+    if (animated) |first| if (wanted.intersectWith(handed_down).count() != 0) try ownRecords(core, row, node, first);
 
     var index: u8 = 1;
     item_at = animated;
@@ -3427,7 +3427,6 @@ pub fn step(core: *Core) Allocator.Error!void {
     while (i != 0) {
         i -= 1;
         const at = table.active.items[i];
-        const key = keys[at];
         switch (values[at].value) {
             .keyframes => |*keyframed| {
                 if (keyframed.hidden) continue;
@@ -3438,35 +3437,13 @@ pub fn step(core: *Core) Allocator.Error!void {
                 } else if (keyframed.paused != null or (keyframed.is_held and !values[at].is_restored)) continue;
                 table.stats.animated += 1;
                 values[at].is_restored = false;
-                var properties = keyframed.sets.iterator();
-                while (properties.next()) |property| {
-                    // `shownOf` samples the transform at the same clock, and the
-                    // plane takes it with the individual transforms below.
-                    if (property == .transform) {
-                        noteMoved(table, keyframed.view, keyframed.node).plane = true;
-                        continue;
-                    }
-                    const tape = &core.views.items(.tape)[keyframed.view];
-                    const shown = stacked(table, tape, key.element, property, keyframed.base[@backingInt(property)], now);
-                    if (inherited.contains(property)) try moveInherited(core, keyframed.view, keyframed.node, property, shown, keyframed.has_views) else move(core, keyframed.view, keyframed.node, property, shown);
+                if (keyframed.is_inherited) {
+                    try stepInheritedKeyframes(core, at);
+                    continue;
                 }
-                const phase = keyframed.timing.phaseOf(keyframed.elapsed(now));
-                keyframed.applied = keyframed.timing.applies(phase);
-                keyframed.is_held = keyframed.timeline == null and phase == .after;
-                const handed = keyframed.sets.intersectWith(handed_down);
+                try stepKeyframes(core, keys[at].element, keyframed, false);
                 // One that applies a value stays active.
-                if (!keyframed.applied) {
-                    table.follow(at);
-                    var each = handed.iterator();
-                    while (each.next()) |property| {
-                        const transition = table.entries.getPtr(.{ .element = key.element, .property = property });
-                        if (transition == null or transition.?.value.property.running == null) unmove(&core.views.items(.tape)[keyframed.view], keyframed.node, property);
-                    }
-                }
-                if (handed.contains(.text_shadow)) try handShadows(core, keyframed.view, keyframed.node);
-                if (!keyframed.applied and keyframed.sets.contains(.color)) if (text_color.around(core, keyframed.view, keyframed.node)) |color| {
-                    try moveInherited(core, keyframed.view, keyframed.node, .color, colorShown(color), keyframed.has_views);
-                };
+                if (!keyframed.applied) table.follow(at);
             },
             else => {},
         }
@@ -3550,6 +3527,52 @@ noinline fn stepInherited(core: *Core, at: u32) Allocator.Error!void {
     }
     if (table.holding + table.hidden != 0) if (animationOf(table, key.element) != null) try holdOver(core, moving.view, moving.node);
     if (moving.running == null) table.follow(at);
+}
+
+/// Shows what `keyframed`, of the element with key `element`, gives each
+/// property now, and notes where that leaves it. Only with `inherits` may it set
+/// one of `inherited`.
+inline fn stepKeyframes(core: *Core, element: Tape.Key, keyframed: *Keyframed, comptime inherits: bool) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const now = table.now;
+    var properties = keyframed.sets.iterator();
+    while (properties.next()) |property| {
+        // `shownOf` samples the transform at the same clock, and the plane takes
+        // it with the individual transforms, as `movePlane` moves them.
+        if (property == .transform) {
+            noteMoved(table, keyframed.view, keyframed.node).plane = true;
+            continue;
+        }
+        const tape = &core.views.items(.tape)[keyframed.view];
+        const shown = stacked(table, tape, element, property, keyframed.base[@backingInt(property)], now);
+        if (inherits and inherited.contains(property)) try moveInherited(core, keyframed.view, keyframed.node, property, shown, keyframed.has_views) else move(core, keyframed.view, keyframed.node, property, shown);
+    }
+    const phase = keyframed.timing.phaseOf(keyframed.elapsed(now));
+    keyframed.applied = keyframed.timing.applies(phase);
+    keyframed.is_held = keyframed.timeline == null and phase == .after;
+}
+
+/// Steps the keyframes at `at`, which set one of `inherited`. Once they apply
+/// no more, their element goes back to what it inherits.
+noinline fn stepInheritedKeyframes(core: *Core, at: u32) Allocator.Error!void {
+    const table = &core.scene.animations;
+    const element = table.entries.keys()[at].element;
+    const keyframed = &table.entries.values()[at].value.keyframes;
+    try stepKeyframes(core, element, keyframed, true);
+    const handed = keyframed.sets.intersectWith(handed_down);
+    // One that applies a value stays active.
+    if (!keyframed.applied) {
+        table.follow(at);
+        var each = handed.iterator();
+        while (each.next()) |property| {
+            const transition = table.entries.getPtr(.{ .element = element, .property = property });
+            if (transition == null or transition.?.value.property.running == null) unmove(&core.views.items(.tape)[keyframed.view], keyframed.node, property);
+        }
+    }
+    if (handed.contains(.text_shadow)) try handShadows(core, keyframed.view, keyframed.node);
+    if (!keyframed.applied and keyframed.sets.contains(.color)) if (text_color.around(core, keyframed.view, keyframed.node)) |color| {
+        try moveInherited(core, keyframed.view, keyframed.node, .color, colorShown(color), keyframed.has_views);
+    };
 }
 
 /// Writes `shown` as `property` of element `node` of the view at row
@@ -3643,8 +3666,14 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
 /// that take its color or its opacity, and adds where they show to the
 /// damage. Returns false when it cannot, and the element is painted again
 /// instead.
-fn rewrite(core: *Core, element: Moved) bool {
+inline fn rewrite(core: *Core, element: Moved) bool {
     if (element.reshaped) return false;
+    if (!element.own and !element.recolor) return true;
+    return rewriteShown(core, element);
+}
+
+/// `rewrite` for an element whose records or whose texts show what moved.
+noinline fn rewriteShown(core: *Core, element: Moved) bool {
     if (element.recolor) recolorInside(core, element.view, element.node + 1, element.node);
     if (!element.own) return true;
     const index = core.views.items(.segment)[element.view];
@@ -4690,6 +4719,16 @@ fn pseudoNumbers(comptime n: usize, item: *const style.Animation, progress: f32,
     var result: [n]f32 = undefined;
     for (&result, values[interval.first], values[interval.second]) |*out, from, to| out.* = from + (to - from) * interval.fraction;
     return result;
+}
+
+/// Gives the element at `node` of the view at row `row` the records that hold
+/// each of `handed_down` that the keyframes from `first` on set.
+noinline fn ownRecords(core: *Core, row: u32, node: u32, first: *const style.Animation) Allocator.Error!void {
+    var next: ?*const style.Animation = first;
+    while (next) |item| : (next = item.next) {
+        var handed = item.keyframes.properties().intersectWith(handed_down).iterator();
+        while (handed.next()) |property| try ownRecord(core, row, node, property);
+    }
 }
 
 /// Gives element `node` of the view at row `row`, which has no target, one, so
