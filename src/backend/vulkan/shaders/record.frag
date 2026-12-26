@@ -320,26 +320,33 @@ float tileShift(vec2 at_pixel) {
     return dot(tiles * tile, texel_bounds.xy);
 }
 
+// The point of the plane under the center of the pixel, in its device
+// pixels at `scale`, by the inverse of its map. What the rasterizer
+// interpolates differs a little from one quad of a plane to the next.
+vec2 pointInPlane(float scale) {
+    vec3 row_x = planes[cuts.x - 3u].xyz;
+    vec3 row_y = planes[cuts.x - 2u].xyz;
+    vec3 row_w = planes[cuts.x - 1u].xyz;
+    vec3 point = cross(row_y, row_w) * gl_FragCoord.x + cross(row_w, row_x) * gl_FragCoord.y + cross(row_x, row_y);
+    return point.xy / point.z * scale;
+}
+
 // The share of a pixel that a ramp cut by a corner of its box covers, as
 // `RampShape` in `software/Renderer.zig` measures it: its rectangle with
 // square corners, whose seams cut hard at the pixel's center, within the
 // box that cuts it, which `record.vert` puts in `widths` and `radii`.
 // `at_pixel` is the pixel's center, and `from_outer` that less the
 // rectangle's center. A center on a left or a top seam is the ramp's, and
-// one on a right or a bottom seam is not, so the two pieces of a tile take
-// each pixel once.
+// one on a right or a bottom seam is not. Both pieces at a seam compare the
+// same point with the same place, so they take each pixel once.
 float cutCoverage(vec2 at_pixel, vec2 from_outer, vec2 dx, vec2 dy) {
     uint seams = uint(band.x + 0.5);
-    vec2 past = abs(from_outer) - outer.zw;
-    bvec2 is_seam = bvec2(
-        from_outer.x < 0.0 ? (seams & 1u) != 0u : (seams & 4u) != 0u,
-        from_outer.y < 0.0 ? (seams & 2u) != 0u : (seams & 8u) != 0u);
-    bvec2 is_inside = bvec2(
-        from_outer.x < 0.0 ? past.x <= 0.0 : past.x < 0.0,
-        from_outer.y < 0.0 ? past.y <= 0.0 : past.y < 0.0);
+    vec2 point = is_projective ? pointInPlane(band.w) : at_pixel;
+    bvec2 is_after = greaterThanEqual(point, band.yz);
+    if (((seams & 1u) != 0u && !is_after.x) || ((seams & 4u) != 0u && is_after.x)) return 0.0;
+    if (((seams & 2u) != 0u && !is_after.y) || ((seams & 8u) != 0u && is_after.y)) return 0.0;
     float covered;
     if (is_projective) {
-        if ((is_seam.x && !is_inside.x) || (is_seam.y && !is_inside.y)) return 0.0;
         // An edge past a seam is too far away to smooth.
         vec2 low = outer.xy - outer.zw;
         vec2 high = outer.xy + outer.zw;
@@ -350,9 +357,9 @@ float cutCoverage(vec2 at_pixel, vec2 from_outer, vec2 dx, vec2 dy) {
         vec2 half_size = (high - low) * 0.5;
         covered = coverageInPlane(at_pixel - (low + half_size), half_size, 0.0, dx, dy);
     } else {
-        vec2 along = clamp(0.5 - past, vec2(0.0), clamp(2.0 * outer.zw, 0.0, 1.0));
-        if (is_seam.x) along.x = is_inside.x ? 1.0 : 0.0;
-        if (is_seam.y) along.y = is_inside.y ? 1.0 : 0.0;
+        vec2 along = clamp(0.5 - abs(from_outer) + outer.zw, vec2(0.0), clamp(2.0 * outer.zw, 0.0, 1.0));
+        if (from_outer.x < 0.0 ? (seams & 1u) != 0u : (seams & 4u) != 0u) along.x = 1.0;
+        if (from_outer.y < 0.0 ? (seams & 2u) != 0u : (seams & 8u) != 0u) along.y = 1.0;
         covered = along.x * along.y;
     }
     if (!(max(max(radii.x, radii.y), max(radii.z, radii.w)) > 0.0)) return covered;

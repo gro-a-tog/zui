@@ -2385,12 +2385,27 @@ const RampShape = struct {
 
     const Cut = struct {
         seams: Record.Ramp.Cut.Sides,
+        /// Where the seam across and the seam down are, to a step of
+        /// `seam_steps`. The two spans that meet at a seam work it out from
+        /// rectangles of their own.
+        seam: Vec2,
         /// The box that cuts the span: from the corner of the box it
         /// paints in, far enough past the span's other sides that only
         /// the corner's curve and its two sides cut it.
         center: Vec2,
         half_size: Vec2,
         radius: f32,
+
+        const seam_steps: Vec2 = @splat(256);
+
+        /// Whether `point`, a pixel's center, is past no seam. One on a left
+        /// or a top seam is the span's, and one on a right or a bottom seam
+        /// is not.
+        fn holds(cut: Cut, point: Vec2) bool {
+            const seams = cut.seams;
+            if ((seams.left and !(point[0] >= cut.seam[0])) or (seams.right and point[0] >= cut.seam[0])) return false;
+            return !((seams.top and !(point[1] >= cut.seam[1])) or (seams.bottom and point[1] >= cut.seam[1]));
+        }
 
         /// Whether the side of the span that `from`, a vector from its
         /// center along `axis`, points to is a seam.
@@ -2419,8 +2434,10 @@ const RampShape = struct {
         const half = @as(Vec2, @splat(2)) * @max(extent, @as(Vec2, @splat(radius))) + @as(Vec2, @splat(1));
         var radii: [4]f32 = @splat(0);
         radii[corner] = radius;
+        const seam = center + half_size * @as(Vec2, .{ if (cut.seams.left) -1 else 1, if (cut.seams.top) -1 else 1 });
         return .{ .center = center, .half_size = half_size, .radii = radii, .corners = .even(radii), .cut = .{
             .seams = cut.seams,
+            .seam = @floor(seam * Cut.seam_steps + @as(Vec2, @splat(0.5))) / Cut.seam_steps,
             .center = near - outward * half,
             .half_size = half,
             .radius = radius,
@@ -2431,14 +2448,14 @@ const RampShape = struct {
     /// drawn flat.
     fn coverageAt(shape: RampShape, point: Vec2) f32 {
         const from = point - shape.center;
-        const past = @abs(from) - shape.half_size;
         const cut = shape.cut orelse {
             const own: Quad.Rectangle = .init(shape.center, shape.half_size);
             return own.coverageNear(from, &shape.corners);
         };
-        var along = std.math.clamp(@as(Vec2, @splat(0.5)) - past, zero2, spanOf(shape.half_size));
+        if (!cut.holds(point)) return 0;
+        var along = std.math.clamp(@as(Vec2, @splat(0.5)) - @abs(from) + shape.half_size, zero2, spanOf(shape.half_size));
         inline for (0..2) |axis| {
-            if (cut.isSeam(axis, from[axis])) along[axis] = if (isInsideSeam(from[axis], past[axis])) 1 else 0;
+            if (cut.isSeam(axis, from[axis])) along[axis] = 1;
         }
         const covered = along[0] * along[1];
         if (!(cut.radius > 0)) return covered;
@@ -2451,14 +2468,12 @@ const RampShape = struct {
     /// the span covers, measured in the plane as a quad's is.
     fn coverageInPlane(shape: RampShape, local: Local) f32 {
         const cut = shape.cut orelse return Projected.coverage(local, shape.center, shape.half_size, shape.radii);
-        const from = local.point - shape.center;
-        const past = @abs(from) - shape.half_size;
+        if (!cut.holds(local.point)) return 0;
         // A seam cuts hard, and the edge past it is too far to smooth.
         var low = shape.center - shape.half_size;
         var high = shape.center + shape.half_size;
         const far: f32 = 1e6;
         inline for (0..2) |axis| {
-            if (cut.isSeam(axis, from[axis]) and !isInsideSeam(from[axis], past[axis])) return 0;
             if (if (axis == 0) cut.seams.left else cut.seams.top) low[axis] -= far;
             if (if (axis == 0) cut.seams.right else cut.seams.bottom) high[axis] += far;
         }
@@ -2466,13 +2481,6 @@ const RampShape = struct {
         const covered = Projected.coverage(local, low + half, half, @splat(0));
         if (!(cut.radius > 0)) return covered;
         return @min(covered, Projected.coverage(local, cut.center, cut.half_size, shape.radii));
-    }
-
-    /// Whether a center `past` the edge of a seam on the side `from`
-    /// points to is the span's: one on a left or a top seam is, and one on
-    /// a right or a bottom seam is not.
-    fn isInsideSeam(from: f32, past: f32) bool {
-        return if (from < 0) past <= 0 else past < 0;
     }
 };
 

@@ -51,6 +51,9 @@ const ramp_range_steps = 4096.0;
 const ramp_turn_steps = 32768.0;
 const ramp_stretch_steps = 32767.0;
 
+/// The steps of a seam between two ramps in one device pixel.
+const seam_steps = 256.0;
+
 const Frame = extern struct {
     /// The size of the target, in logical pixels.
     viewport: Vec2,
@@ -273,7 +276,10 @@ export fn vertex() callconv(.spirv_vertex) void {
                     if (cut_corner == 3) radius else 0.0,
                 };
                 limits[1] = coverageLimit(cut_half);
-                band = .{ @floatFromInt((raw_a[3] >> 2) & 15), 0.0, 0.0, 0.0 };
+                const seams = (raw_a[3] >> 2) & 15;
+                const seam = center + half_size * Vec2{ if (seams & 1 != 0) -1.0 else 1.0, if (seams & 2 != 0) -1.0 else 1.0 };
+                const placed = @floor(seam * vec2(seam_steps) + vec2(0.5)) / vec2(seam_steps);
+                band = .{ @floatFromInt(seams), placed[0], placed[1], frame.scale };
             }
         }
         if (drawn_kind == kind_gradient) {
@@ -877,6 +883,21 @@ fn ramp(at: Vec2, is_projective: bool, dx: Vec2, dy: Vec2) Vec4 {
     return if (is_inside) mix(in.fill.*, in.fill_end.*, share) * vec4(covered) else vec4(0);
 }
 
+/// The point of the plane under the center of the pixel, in its device
+/// pixels at `scale`, by the inverse of its map, as `record.frag` has it.
+fn pointInPlane(scale: f32) Vec2 {
+    const first = in.cuts.*[0];
+    const x = row(first - 3);
+    const y = row(first - 2);
+    const w = row(first - 1);
+    const point = cross(y, w) * @as(Vec3, @splat(frag_coord.*[0])) + cross(w, x) * @as(Vec3, @splat(frag_coord.*[1])) + cross(x, y);
+    return Vec2{ point[0], point[1] } / vec2(point[2]) * vec2(scale);
+}
+
+fn cross(a: Vec3, b: Vec3) Vec3 {
+    return .{ a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+}
+
 /// The share of a pixel that a ramp cut by a corner of its box covers, as
 /// `cutCoverage` in `record.frag` measures it.
 fn cutCoverage(at: Vec2, from_outer: Vec2, is_projective: bool, dx: Vec2, dy: Vec2) f32 {
@@ -885,14 +906,14 @@ fn cutCoverage(at: Vec2, from_outer: Vec2, is_projective: bool, dx: Vec2, dy: Ve
     const box = in.widths.*;
     const seams: u32 = @intFromFloat(in.band.*[0] + 0.5);
     const half_size: Vec2 = .{ outer[2], outer[3] };
-    const past = @abs(from_outer) - half_size;
-    const is_seam_x = if (from_outer[0] < 0.0) seams & 1 != 0 else seams & 4 != 0;
-    const is_seam_y = if (from_outer[1] < 0.0) seams & 2 != 0 else seams & 8 != 0;
-    const is_inside_x = if (from_outer[0] < 0.0) past[0] <= 0.0 else past[0] < 0.0;
-    const is_inside_y = if (from_outer[1] < 0.0) past[1] <= 0.0 else past[1] < 0.0;
+    const place = in.band.*;
+    const point = if (is_projective) pointInPlane(place[3]) else at;
+    const is_after_x = point[0] >= place[1];
+    const is_after_y = point[1] >= place[2];
+    if ((seams & 1 != 0 and !is_after_x) or (seams & 4 != 0 and is_after_x)) return 0.0;
+    if ((seams & 2 != 0 and !is_after_y) or (seams & 8 != 0 and is_after_y)) return 0.0;
     var covered: f32 = undefined;
     if (is_projective) {
-        if ((is_seam_x and !is_inside_x) or (is_seam_y and !is_inside_y)) return 0.0;
         var low = Vec2{ outer[0], outer[1] } - half_size;
         var high = Vec2{ outer[0], outer[1] } + half_size;
         if (seams & 1 != 0) low[0] -= 4096.0;
@@ -902,9 +923,9 @@ fn cutCoverage(at: Vec2, from_outer: Vec2, is_projective: bool, dx: Vec2, dy: Ve
         const grown_half = (high - low) * vec2(0.5);
         covered = coverageInPlane(at - (low + grown_half), grown_half, 0.0, dx, dy);
     } else {
-        var along = @min(@max(vec2(0.5) - past, vec2(0.0)), @min(@max(half_size * vec2(2.0), vec2(0.0)), vec2(1.0)));
-        if (is_seam_x) along[0] = if (is_inside_x) 1.0 else 0.0;
-        if (is_seam_y) along[1] = if (is_inside_y) 1.0 else 0.0;
+        var along = @min(@max(vec2(0.5) - @abs(from_outer) + half_size, vec2(0.0)), @min(@max(half_size * vec2(2.0), vec2(0.0)), vec2(1.0)));
+        if (if (from_outer[0] < 0.0) seams & 1 != 0 else seams & 4 != 0) along[0] = 1.0;
+        if (if (from_outer[1] < 0.0) seams & 2 != 0 else seams & 8 != 0) along[1] = 1.0;
         covered = along[0] * along[1];
     }
     if (!(@max(@max(radii[0], radii[1]), @max(radii[2], radii[3])) > 0.0)) return covered;

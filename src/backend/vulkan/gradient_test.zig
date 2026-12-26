@@ -210,3 +210,70 @@ test "a radial gradient under a turn, a skew and a turn about an axis, and layer
         return error.TestExpectedEqual;
     }
 }
+
+/// How much of its size the box of `Pressed` keeps.
+var pressed: f32 = 1;
+
+/// Half of white, which a pixel painted once shows as 128 over black.
+const half_white = [_]zui.style.Stop{ .{ .color = .rgba(0xffffff80) }, .{ .color = .rgba(0xffffff80) } };
+
+/// A box of 89 by 37 device pixels, whose border has its round corners cut
+/// the tile into four pieces, scaled about its center, which a pixel's center
+/// is.
+const Pressed = struct {
+    pub const Props = struct { scale: f32 };
+
+    const layers = [_]zui.style.Background{.{ .image = .{ .radial = .{ .stops = &half_white } } }};
+
+    pub fn render(_: *Pressed, ui: *zui.Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(3) });
+        defer ui.close(page);
+        ui.close(ui.open(.{
+            .width = .{ .fixed = 89 / props.scale },
+            .height = .{ .fixed = 37 / props.scale },
+            .radius = .all(12),
+            .border = .{ .widths = .all(1), .color = .transparent },
+            .backgrounds = &layers,
+            .transform = .scaling(.{ .x = pressed, .y = pressed, .z = 1 }),
+        }));
+    }
+};
+
+/// Checks that each pixel of `pixels`, `width` across, on the lines through
+/// the middle of a `Pressed` box at `from` and well inside it was painted
+/// once.
+fn expectOnce(pixels: []const u8, width: usize, from: usize) !void {
+    for (from + 10..from + 80) |x| try expectHalf(pixels[((from + 18) * width + x) * 4], x, from + 18);
+    for (from + 8..from + 29) |y| try expectHalf(pixels[(y * width + from + 44) * 4], from + 44, y);
+}
+
+fn expectHalf(shown: u8, x: usize, y: usize) !void {
+    if (shown >= 126 and shown <= 130) return;
+    std.debug.print("at {d} of its size, the pixel at {d}, {d} shows {d} and not 128\n", .{ pressed, x, y, shown });
+    return error.TestExpectedEqual;
+}
+
+test "the pieces of a gradient that round corners cut take each pixel once at every size of the box" {
+    defer pressed = 1;
+    for ([_]f32{ 1, 1.1, 1.5 }) |scale| {
+        errdefer std.debug.print("at a scale of {d}\n", .{scale});
+        pressed = 1;
+        var window: zui.testing.Window = try .init(gpa, testing.io, Pressed, .{ .scale = scale }, .{ .size = .{ .w = 100, .h = 50 }, .scale = scale, .background = .rgb(0) });
+        defer window.deinit();
+        try window.frame();
+        const drawn = &window.core.scene;
+        drawn.has_damage = true;
+        const size = drawn.pixelSize();
+        var vulkan: Renderer = try .init(gpa, testing.io, try test_context.get(), .headless, size);
+        defer vulkan.deinit();
+        for (0..73) |depth| {
+            pressed = 1 - @as(f32, @floatFromInt(depth)) / 720;
+            window.invalidate();
+            try window.frame();
+            try vulkan.draw(drawn);
+            const pixels = try vulkan.readPixels(gpa);
+            defer gpa.free(pixels);
+            try expectOnce(pixels, size[0], @intFromFloat(@round(3 * scale)));
+        }
+    }
+}

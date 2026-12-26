@@ -615,7 +615,8 @@ const Snapshot = struct {
 fn ensureCapacity(renderer: *const Renderer, buffer: *vk.Buffer, size: usize, usage: vk.Buffer.Usage) vk.Error!void {
     if (buffer.bytes.len >= size) return;
     if (vk.takeRefusal(renderer.buffer_failures)) return error.OutOfDeviceMemory;
-    const larger: vk.Buffer = try .init(renderer.device, std.ArrayList(u8).growCapacity(size), usage);
+    var larger: vk.Buffer = try .init(renderer.device, std.ArrayList(u8).growCapacity(size), usage);
+    larger.generation = buffer.generation +% 1;
     buffer.deinit(renderer.device);
     buffer.* = larger;
 }

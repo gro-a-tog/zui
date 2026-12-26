@@ -41,6 +41,10 @@ pub const Options = struct {
     /// there, and `savePipelineCache` writes it back. Null keeps the cache
     /// in memory, for this context only.
     pipeline_cache_dir: ?[]const u8 = null,
+    /// Whether to load the Khronos validation layer when it is installed. The
+    /// layer hands out handles of its own and never one twice, as a driver
+    /// does.
+    validate: bool = builtin.mode == .debug,
 };
 
 /// Loads the driver and picks the device that every renderer of the context
@@ -64,7 +68,7 @@ pub fn initOptions(gpa: Allocator, io: std.Io, options: Options) !Context {
     if (capture.renderdoc != null and !wayland) log.warn("RenderDoc's layer offers no Wayland surface, so no window draws with Vulkan while it captures. Capture a headless renderer, such as `vulkan-demo headless`, or use a RenderDoc built with Wayland", .{});
     var instance: vk.Instance = try .init(.{
         .wayland = wayland,
-        .validate = builtin.mode == .debug,
+        .validate = options.validate,
         .names = builtin.mode == .debug or capture.renderdoc != null,
     });
     errdefer instance.deinit();

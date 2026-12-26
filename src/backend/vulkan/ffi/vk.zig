@@ -487,19 +487,24 @@ pub const Device = struct {
         _ = c.vkDeviceWaitIdle(device.handle);
     }
 
-    fn findMemoryType(device: Device, type_bits: u32, flags: c.VkMemoryPropertyFlags) Error!u32 {
+    fn findMemoryType(device: Device, type_bits: u32, flags: c.VkMemoryPropertyFlags) ?u32 {
         for (device.memory.memoryTypes[0..device.memory.memoryTypeCount], 0..) |memory_type, index| {
             const bit = @as(u32, 1) << @intCast(index);
             if ((type_bits & bit) != 0 and (memory_type.propertyFlags & flags) == flags) return @intCast(index);
         }
-        return error.Unexpected;
+        return null;
     }
 
-    fn allocate(device: Device, requirements: c.VkMemoryRequirements, flags: c.VkMemoryPropertyFlags) Error!c.VkDeviceMemory {
+    /// Allocates memory of the first type that has all of `flags` and
+    /// `preferred`, or of the first that has all of `flags` when none has
+    /// both.
+    fn allocate(device: Device, requirements: c.VkMemoryRequirements, flags: c.VkMemoryPropertyFlags, preferred: c.VkMemoryPropertyFlags) Error!c.VkDeviceMemory {
+        const bits = requirements.memoryTypeBits;
         const info: c.VkMemoryAllocateInfo = .{
             .sType = c.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
             .allocationSize = requirements.size,
-            .memoryTypeIndex = try device.findMemoryType(requirements.memoryTypeBits, flags),
+            .memoryTypeIndex = device.findMemoryType(bits, flags | preferred) orelse
+                device.findMemoryType(bits, flags) orelse return error.Unexpected,
         };
         var memory: c.VkDeviceMemory = null;
         try check(c.vkAllocateMemory(device.handle, &info, null, &memory));
@@ -595,6 +600,9 @@ pub const Buffer = struct {
     handle: c.VkBuffer,
     memory: c.VkDeviceMemory,
     bytes: []u8,
+    /// One more than that of the buffer whose place it took. A driver may
+    /// give a new buffer the handle of one that is gone.
+    generation: u32 = 0,
 
     pub const Usage = enum {
         /// Vertex input.
@@ -625,7 +633,9 @@ pub const Buffer = struct {
 
         var requirements: c.VkMemoryRequirements = undefined;
         c.vkGetBufferMemoryRequirements(device.handle, handle, &requirements);
-        const memory = try device.allocate(requirements, c.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        // On NVIDIA the GPU may read zeros where the host wrote into a new
+        // allocation of memory that the host does not cache.
+        const memory = try device.allocate(requirements, c.VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | c.VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, c.VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
         errdefer c.vkFreeMemory(device.handle, memory, null);
         try check(c.vkBindBufferMemory(device.handle, handle, memory, 0));
 
@@ -688,7 +698,7 @@ pub const Image = struct {
 
         var requirements: c.VkMemoryRequirements = undefined;
         c.vkGetImageMemoryRequirements(device.handle, handle, &requirements);
-        const memory = try device.allocate(requirements, c.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const memory = try device.allocate(requirements, c.VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
         errdefer c.vkFreeMemory(device.handle, memory, null);
         try check(c.vkBindImageMemory(device.handle, handle, memory, 0));
 
@@ -732,9 +742,9 @@ pub const Pipeline = struct {
     pool: c.VkDescriptorPool,
     /// The descriptor sets, which differ only in their storage buffer.
     sets: [max_sets]c.VkDescriptorSet,
-    /// The storage buffer each set holds, or null for a set that holds none
-    /// yet.
-    set_buffers: [max_sets]c.VkBuffer,
+    /// The generation of the storage buffer each set holds, or null for a set
+    /// that holds none yet.
+    set_generations: [max_sets]?u32,
     set_count: u32,
     /// The binding of the storage buffer, the one after the textures.
     buffer_binding: u32,
@@ -995,7 +1005,7 @@ pub const Pipeline = struct {
             .set_layout = set_layout,
             .pool = pool,
             .sets = sets,
-            .set_buffers = @splat(null),
+            .set_generations = @splat(null),
             .set_count = options.sets,
             .buffer_binding = texture_count,
             .push_constant_size = options.push_constant_size,
@@ -1004,11 +1014,12 @@ pub const Pipeline = struct {
     }
 
     /// Makes descriptor set `set` hold `buffer` as its storage buffer, if it
-    /// holds another. The GPU must have finished every draw that bound the
-    /// set, and no command buffer that is recording may have bound it.
+    /// holds one whose place `buffer` took. The GPU must have finished every
+    /// draw that bound the set, and no command buffer that is recording may
+    /// have bound it.
     pub fn useBuffer(pipeline: *Pipeline, device: Device, set: u32, buffer: Buffer) void {
         assert(set < pipeline.set_count);
-        if (pipeline.set_buffers[set] == buffer.handle) return;
+        if (pipeline.set_generations[set] == buffer.generation) return;
         const info: c.VkDescriptorBufferInfo = .{ .buffer = buffer.handle, .range = c.VK_WHOLE_SIZE };
         const write: c.VkWriteDescriptorSet = .{
             .sType = c.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -1019,7 +1030,7 @@ pub const Pipeline = struct {
             .pBufferInfo = &info,
         };
         c.vkUpdateDescriptorSets(device.handle, 1, &write, 0, null);
-        pipeline.set_buffers[set] = buffer.handle;
+        pipeline.set_generations[set] = buffer.generation;
     }
 
     /// Makes binding `binding` of descriptor set `set`, one of the
