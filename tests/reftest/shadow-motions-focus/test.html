@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* Tab gives the first field the focus, and its ring of two shadows and the
+   outline of its button grow out of them in two seconds at an even pace. Both
+   sides hold the page half way. */
+.page { padding: 40px; gap: 40px; background-color: #f9fafb; }
+.field { width: 200px; height: 40px; border: 1px solid #9ca3af; background-color: #ffffff; box-shadow: 0 1px 2px #0000001a, 0 0 0 0px #2563eb; outline: 0px solid #93c5fd; transition: box-shadow 2s linear, outline 2s linear, outline-offset 2s linear; }
+.field:focus-visible { box-shadow: 0 1px 2px #0000001a, 0 0 0 8px #2563eb; outline: 4px solid #dc2626; outline-offset: 16px; }
+</style>
+<meta name="input" content="tab; wait 1000">
+<div class="page">
+  <div class="field" tabindex="0"></div>
+  <div class="field" tabindex="0"></div>
+</div>

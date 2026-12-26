@@ -129,6 +129,10 @@ const tolerance = 0.05;
 /// it, in device pixels.
 const tie = 1.0 / 1024.0;
 
+/// How far from its box, in lengths, the lines of a figure are its own. Past
+/// it the steps of an `f32` are longer than `tolerance`.
+const farthest = 1 << 20;
+
 /// The longest miter of a stroke along `figure`.
 pub fn miterOf(figure: *const Figure) f32 {
     switch (figure.*) {
@@ -150,14 +154,62 @@ pub fn miterOf(figure: *const Figure) f32 {
 /// are measured.
 pub fn trace(figure: *const Figure, gpa: Allocator, points: *std.ArrayList([2]f32), form: Form, scale: f32) Allocator.Error!struct { Outline, Rect } {
     var outline: Outline = .{ .first = @intCast(points.items.len), .rule = figure.rule(), .form = form, .miter = miterOf(figure) };
+    const shown: Shown = .of(figure, form.reach() * @max(outline.miter, 1));
+    // The sides of `shown` that the last line lies past.
+    var past: Shown.Sides = @splat(false);
     var lines = figure.lines(.as_drawn, tolerance / scale);
     while (lines.next()) |line| {
-        if (!std.meta.eql(line[0], line[1])) try points.appendSlice(gpa, &[2][2]f32{ vec2(line[0]), vec2(line[1]) });
+        if (std.meta.eql(line[0], line[1])) continue;
+        const from, const to = .{ vec2(line[0]), vec2(line[1]) };
+        const sides = shown.past(from) & shown.past(to);
+        const shared = past & sides;
+        // Lines past one side go around nothing that shows, and neither does
+        // one line from the first to the last of them, unless it has no length.
+        if (@reduce(.Or, shared)) {
+            const last = points.items[points.items.len - 2 ..][0..2];
+            if (@reduce(.And, @as(Vec2, last[1]) == from) and @reduce(.Or, @as(Vec2, last[0]) != to)) {
+                last[1] = to;
+                past = shared;
+                continue;
+            }
+        }
+        try points.appendSlice(gpa, &[2][2]f32{ from, to });
+        past = sides;
     }
     if (form == .stroke and form.stroke.out != 0) try outline.moveOut(gpa, points, form.stroke.out);
     const rect = try outline.finish(gpa, points, scale) orelse return .{ outline, .{ .x = figure.start().x, .y = figure.start().y } };
     return .{ outline, rect };
 }
+
+/// The sides of what a figure can show, and which of them a point is past.
+const Shown = struct {
+    /// The least of `inward` of a point that is past none.
+    least: @Vector(4, f32),
+
+    const Sides = @Vector(4, bool);
+
+    /// Those of `figure`, whose edge reaches `around` from its lines.
+    fn of(figure: *const Figure, around: f32) Shown {
+        const on = switch (figure.*) {
+            // Their corners have few lines, whatever their size.
+            .box, .oval => return .{ .least = @splat(-std.math.inf(f32)) },
+            inline .polygon, .path => |drawn| drawn.on,
+        };
+        const from = vec2(on.origin);
+        const to = from + Vec2{ on.size.w, on.size.h } * splat(on.scale);
+        return .{ .least = @min(inward(from), inward(to)) - @as(@Vector(4, f32), @splat(farthest + around)) };
+    }
+
+    /// What grows as `point` goes in from each side: left, top, right, bottom.
+    fn inward(point: Vec2) @Vector(4, f32) {
+        return .{ point[0], point[1], -point[0], -point[1] };
+    }
+
+    /// A number that is none is past every side.
+    fn past(shown: Shown, point: Vec2) Sides {
+        return (inward(point) >= shown.least) != @as(Sides, @splat(true));
+    }
+};
 
 /// The edge that `outline`, whose lines in `points` are measured from
 /// `corner`, makes on the screen, where `map` takes it. Appends its lines to
@@ -776,6 +828,29 @@ test "the line that closes an open path is filled to and not stroked" {
     try testing.expectEqual(1, try shareAt(drawn, .{ .edge = -4 }, 52, 48));
     try testing.expectEqual(0, try shareAt(drawn, .{ .stroke = .{ .half = 4 } }, 50, 50));
     try testing.expectEqual(1, try shareAt(drawn, .{ .stroke = .{ .half = 4 } }, 50, 22));
+}
+
+test "a figure far wider than its box takes few lines out there, and fills the box as before" {
+    // Squares of longer lines than the last overflow.
+    for ([_]f32{ 3e4, 1e6, 1e12, 1e18 }) |far| {
+        const lobe = [_]shape.Shape.Command{ .{ .move = place(20, 0) }, .{ .cubic = .{ place(far, 0), place(far, far), place(20, far) } }, .close, .{ .move = place(far, far) }, .{ .cubic = .{ place(2 * far, far), place(far, 2 * far), place(far, far) } } };
+        const drawn: shape.Shape = .{ .path = .{ .commands = &lobe } };
+        const figure: Figure = .of(drawn, .{ .w = 100, .h = 100 });
+        var points: std.ArrayList([2]f32) = .empty;
+        defer points.deinit(testing.allocator);
+        const outline, _ = try trace(&figure, testing.allocator, &points, .{ .edge = 0 }, 1);
+        if (far > farthest) try testing.expect(outline.len < 8);
+        // The second contour comes back to where it starts.
+        for (0..outline.len) |i| try testing.expect(!std.meta.eql(points.items[2 * i], points.items[2 * i + 1]));
+        for ([_]Form{ .{ .edge = 0 }, .{ .edge = 6 }, .{ .stroke = .{ .half = 4 } } }) |form| {
+            const is_filled = form == .edge;
+            const out = if (is_filled) form.edge else 4;
+            try testing.expectEqual(0, try shareAt(drawn, form, 20 - out - 2, 50));
+            try testing.expectEqual(1, try shareAt(drawn, form, 20 - out + 2, 50));
+            try testing.expectEqual(@as(f32, if (is_filled) 1 else 0), try shareAt(drawn, form, 60, 50));
+            try testing.expectEqual(0, try shareAt(drawn, form, 60, -out - 2));
+        }
+    }
 }
 
 test "a figure holds what its traced edge covers" {

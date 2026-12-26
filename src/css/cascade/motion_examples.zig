@@ -1147,7 +1147,7 @@ const Chat = struct {
 /// Draws the frame of `window` that waits, if any, with `partial` from its
 /// damage and with `whole` from nothing, the textures of its effect groups
 /// too, and fails unless both give the same picture.
-fn expectSamePicture(window: *TestWindow, partial: *Software, whole: *Software) !void {
+pub fn expectSamePicture(window: *TestWindow, partial: *Software, whole: *Software) !void {
     const core = &window.core;
     if (!try core.update(&window.text)) return;
     defer core.scene.damage.clear();

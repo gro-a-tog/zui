@@ -199,6 +199,8 @@ pub const Transforms = struct {
     scale: ?style.Scale = null,
     transform_box: style.TransformBox = .view_box,
     will_change: style.WillChange = .none,
+    /// What a name for a view transition makes the element.
+    view_transition_name: style.WillChange = .none,
     /// `zoom`, which `zoom.zig` takes up once the cascade computed the element.
     zoom: f32 = 1,
     /// The motion path and where along it, which `style.Offset` and
@@ -323,6 +325,13 @@ pub const Layers = struct {
     /// the decoration's lines, since a group of its own made each `Style` a
     /// pointer larger.
     text_shadow: ?[]const text_shadow.Shadow = null,
+
+    /// Whether each part of the outline but its style has its initial value.
+    pub fn isOutlineInitial(l: *const Layers) bool {
+        const initial_layers: Layers = .{};
+        const offset = l.outline_offset orelse return false;
+        return l.outline_width == initial_layers.outline_width and l.outline_color == null and offset == initial_layers.outline_offset.?;
+    }
 
     /// The field here of each field of `style.TextDecoration`.
     const decoration_fields = .{
@@ -741,6 +750,7 @@ pub const Property = enum(u16) {
     scale,
     transform_box,
     will_change,
+    view_transition_name,
     zoom,
     offset_path,
     offset_distance,
@@ -1803,7 +1813,8 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     decor.effect = .{
         .border_styles = .{ .top = s.border_top_style, .right = s.border_right_style, .bottom = s.border_bottom_style, .left = s.border_left_style },
         .border_colors = classes.sideColors(s.border_color, .{ s.border_top_color, s.border_right_color, s.border_bottom_color, s.border_left_color }),
-        .outline = if (l.outline_style.isNone()) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset orelse -l.outline_width },
+        // A motion starts from the parts of an outline that draws nothing.
+        .outline = if (l.outline_style.isNone() and (!rules.sets_outline_parts or l.isOutlineInitial())) null else .{ .width = l.outline_width, .style = l.outline_style, .color = l.outline_color orelse current_color, .offset = l.outline_offset orelse -l.outline_width },
         .backgrounds = l.backgrounds,
         .more_shadows_ptr = l.more_shadows.ptr,
         .more_shadows_len = @intCast(l.more_shadows.len),
@@ -3256,7 +3267,7 @@ pub fn nextRecords(
             .rotate = transforms.rotate,
             .scale = transforms.scale,
             .box = transforms.transform_box,
-            .will_change = transforms.will_change,
+            .will_change = transforms.will_change.with(transforms.view_transition_name),
             .offset = if (transforms.offset_path) |path| try offsetOf(gpa, rules, transforms, path, if (declared_records.transform) |own| own.individual.offset else null) else null,
             .distance = transforms.offset_distance,
         },
@@ -3272,7 +3283,7 @@ pub fn nextRecords(
     // A style that sets no property of the group has zui's defaults, which
     // transform nothing, so most elements stop at the first test.
     const is_transformed = s.transforms != null and (transforms.transform != null or transforms.transform_style != .flat or transforms.perspective != null or transforms.backface_visibility != .visible or
-        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.will_change != style.WillChange.none or transforms.offset_path != null or
+        transforms.translate != null or transforms.rotate != null or transforms.scale != null or transforms.transform_box != .view_box or transforms.will_change != style.WillChange.none or transforms.view_transition_name != style.WillChange.none or transforms.offset_path != null or
         !std.meta.eql(transforms.transform_origin, style.Pivot{}) or !std.meta.eql(transforms.perspective_origin, style.Pivot{}));
     if (declared_records.transform != null or (is_transformed and has_box)) result.transform = try Records.copyOne(arena, transform);
 

@@ -19,7 +19,7 @@ const moving =
     \\@property --r { syntax: "<number>"; inherits: true; initial-value: 1 }
     \\@keyframes all { from {
     \\  transform: translateX(10%) rotate(3deg); translate: 5px; filter: blur(1px); backdrop-filter: blur(3px); clip-path: circle(9px);
-    \\  border-shape: polygon(0 0, 90% 0, 0 9px) circle(3px); offset-rotate: 10deg; border-radius: 1px; box-shadow: 0 3px red; text-shadow: 0 3px red; width: calc(12px + 10%);
+    \\  border-shape: polygon(0 0, 90% 0, 0 9px) circle(3px); offset-rotate: 10deg; border-radius: 1px; box-shadow: 0 3px red, 0 4px blue; text-shadow: 0 3px red, 0 4px blue; outline: 4px solid red; width: calc(12px + 10%);
     \\  margin: calc(1px + 1%); opacity: 0.5; background-color: red; color: red; --r: 3 } }
     \\@keyframes slide { from { translate: 0 40px } }
     \\.page { width: 400px; height: 300px }
@@ -129,11 +129,13 @@ fn readAll(value: anytype) void {
     }
 }
 
-/// Reads the shapes that `shown` points at, whose union has no tag.
-fn readShapes(shown: animation.Shown) void {
+/// Reads the shapes and the shadows that `shown` points at, whose union has no
+/// tag.
+fn readHeld(shown: animation.Shown) void {
     switch (shown.class) {
         .shape => readAll(shown.held.clip),
         .border => readAll(shown.held.border),
+        .shadow, .inset_shadow, .current_shadow => readAll(shown.held.list),
         else => {},
     }
 }
@@ -158,8 +160,8 @@ fn readWindow(window: *const TestWindow) void {
         .keyframes => |keyframed| {
             readAll(keyframed.keyframes);
             readAll(keyframed.easing);
-            for ([_]animation.Property{ .clip_path, .border_shape }) |property| {
-                if (keyframed.keyframes.sets(property)) readShapes(keyframed.base[@backingInt(property)]);
+            for ([_]animation.Property{ .clip_path, .border_shape, .shadow, .text_shadow }) |property| {
+                if (keyframed.keyframes.sets(property)) readHeld(keyframed.base[@backingInt(property)]);
             }
         },
         .transform => |moved| readAll(moved),
@@ -169,7 +171,7 @@ fn readWindow(window: *const TestWindow) void {
             if (moved.stored) |stored| readAll(stored.ends);
             moved.stored = null;
             readAll(moved);
-            for ([_]?animation.Shown{ moved.declared, moved.target, moved.flips }) |shown| readShapes(shown orelse continue);
+            for ([_]?animation.Shown{ moved.declared, moved.target, moved.flips }) |shown| readHeld(shown orelse continue);
         },
     };
     for (core.scene.animations.stored.values()) |stored| readAll(stored.own);

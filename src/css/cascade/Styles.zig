@@ -38,6 +38,7 @@ const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
+const line_snap = @import("line_snap.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
@@ -976,6 +977,14 @@ pub fn motionsOf(styles: *const Styles, row: u32) []const animation.Declared {
     return styles.views.items[row].motions.items;
 }
 
+/// The group that element `node` of view `row` hands down, or null where no
+/// restyle of the view kept it.
+pub fn groupOf(styles: *const Styles, row: u32, node: u32) ?inherit.Group {
+    if (row >= styles.views.items.len) return null;
+    const groups = styles.views.items[row].groups.items;
+    return if (node < groups.len) groups[node] else null;
+}
+
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
 /// is empty, and the next view in its row starts from its own body.
 pub fn forget(styles: *Styles, row: u32) void {
@@ -1282,8 +1291,19 @@ inline fn movedIn(core: *const Core, found: ?u32, key: Tape.Key, hint: ?u32) ?tr
 
 /// Evaluates the media gates and the `media()` tests of `if()` again when
 /// the window changed since they were last evaluated, and returns the bits
-/// of the gates that opened or shut.
+/// of the gates that opened or shut, or another when every view is to be
+/// restyled.
 fn followEnvironment(styles: *Styles, core: *const Core) u64 {
+    const scaled: u64 = if (styles.rules.followScale(core.scene.scale)) 1 else 0;
+    if (scaled != 0) {
+        styles.resolver.forgetValues();
+        styles.is_reordered = true;
+    }
+    return scaled | styles.followMedia(core);
+}
+
+/// The part of `followEnvironment` that a sheet's queries ask for.
+fn followMedia(styles: *Styles, core: *const Core) u64 {
     if (!styles.rules.gates.has_media and styles.rules.test_nodes.len == 0 and !styles.customs.hasMediaTests()) return 0;
     const environment = core.environment();
     if (styles.environment) |was| {
@@ -2207,7 +2227,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 if (hyphenates) hyphenated = shared.applicable.items;
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
-                if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list);
+                if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list, .whole);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{
                     .node = node,
                     .transition = moves.transition,
@@ -2466,7 +2486,7 @@ fn shareOrCascade(
         try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contained.contain.size);
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
-    slot.current_color = currentOf(&slot.styled.computed, &up);
+    slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
     try slot.applicable.appendSlice(gpa, applicable);
     if (is_shareable) {
@@ -2552,7 +2572,7 @@ fn styleGenerated(
         .substituted => unreachable,
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
-    slot.current_color = currentOf(&slot.styled.computed, &up);
+    slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
     return made;
 }
 
@@ -3209,7 +3229,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
-        current_color = currentOf(&styled.computed, &up);
+        current_color = currentOf(&styles.rules, &styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets, those in the views mounted inside among them.
         if (styles.counters.is_active and styles.counters.hasStatedListStyle(&styles.rules, entries)) return styles.restyleTree(core, row);
@@ -3389,7 +3409,7 @@ fn setMotions(styles: *Styles, core: *Core, row: u32, node: u32, moves: Motions.
     const at = std.sort.lowerBound(animation.Declared, list.items, node, orderMotion);
     const was = at < list.items.len and list.items[at].node == node;
     if (styles.motions.sets_sizes) try setSizes(gpa, view, node, moves.sizes);
-    if (moves.transition) |transition| try animation.keepBefore(core, row, node, transition);
+    if (moves.transition) |transition| try animation.keepBefore(core, row, node, transition, .alone);
     const has_new_motion = !was or list.items[at].transition != moves.transition or list.items[at].animation != moves.animation;
     if (moves.transition == null and moves.animation == null) {
         if (!was) return;
@@ -4600,8 +4620,9 @@ noinline fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void 
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
     if (effect.isFilter()) try tape.markFilter(core.gpa, effect);
-    if (effect.outline != null) try tape.markOutline(core.gpa);
-    if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal and effect.clip_path == null and effect.outline == null) return;
+    const outline = if (effect.outline) |outline| (if (outline.style.isNone()) null else outline) else null;
+    if (outline != null) try tape.markOutline(core.gpa);
+    if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal and effect.clip_path == null and outline == null) return;
     const has_contour = Tape.paintedContourOf(tape.nodes.items(.paint), &tape.decors.items[found]) != null;
     if (has_contour or effect.blend != .normal or effect.clip_path != null or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);
     try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, tape, effect, core.views.items(.key)[row]);
@@ -4767,6 +4788,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
     if (is_rare and rules.has_zoom) try zooming.apply(rules, parent, computed);
+    if (is_rare and rules.snaps_lines) try line_snap.snap(parent.arena, computed, rules.scale.?);
     if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
     if (is_rare and rules.has_legacy_box) try computed.settleBox(parent.arena);
     if (is_rare and rules.has_anchors) try anchors.settle(computed, parent.arena);
@@ -4885,9 +4907,9 @@ fn flowingOf(application: Rules.Application, parent: *const Parent) struct { Sty
 /// cross as a transition moves it. An outline that names no color takes it
 /// too (css-ui-4 §outline-color). Transparent for an element that draws
 /// neither, which reads nothing more.
-fn currentOf(computed: *const Style, parent: *const Parent) Color {
+fn currentOf(rules: *const Rules, computed: *const Style, parent: *const Parent) Color {
     const l = computed.layers orelse return .transparent;
-    const is_read = (!l.text_decoration_line.isNone() and l.text_decoration_color == null) or (!l.outline_style.isNone() and l.outline_color == null);
+    const is_read = (!l.text_decoration_line.isNone() and l.text_decoration_color == null) or (l.outline_color == null and (!l.outline_style.isNone() or (rules.sets_outline_parts and !l.isOutlineInitial())));
     if (!is_read) return .transparent;
     return computed.color orelse parent.color;
 }

@@ -27,6 +27,7 @@ const Radii = @import("Radii.zig");
 const Style = @import("Style.zig");
 const Interned = @import("interned.zig").Interned;
 const anchors = @import("anchors.zig");
+const line_snap = @import("line_snap.zig");
 const attributes = @import("attributes.zig");
 const grid = @import("../../layout/grid.zig");
 const style = @import("../../style.zig");
@@ -152,12 +153,15 @@ has_widthless_borders: bool = false,
 hands_border_color: bool = false,
 /// Whether a rule sets the style of a border's side.
 sets_border_style: bool = false,
+/// Whether a rule sets a part of an outline other than its style.
+sets_outline_parts: bool = false,
 /// Whether the cascade does more for each element than offer and resolve
 /// its declarations: a rule inside `@scope`, a flow-relative property, a
 /// value that measures the element's font, a size that `calc-size()` may
 /// write, a border's side whose width is left out, an inherited color of a
-/// border or a `-webkit-box`, so that a sheet with none of them takes a
-/// cascade with no test for each (`Styles.cascade`).
+/// border, a line whose width snaps to device pixels or a `-webkit-box`, so
+/// that a sheet with none of them takes a cascade with no test for each
+/// (`Styles.cascade`).
 has_rare_cascade: bool = false,
 /// Whether a declaration sets a property or a value of
 /// css-anchor-position-1, which `anchors.settle` computes.
@@ -165,6 +169,13 @@ has_anchors: bool = false,
 /// Whether a scroll may move or restyle an element past those that the scroll
 /// container holds.
 follows_scroll: bool = false,
+/// What widths the rules give borders, outlines and column rules.
+line_widths: line_snap.Kind = .none,
+/// The device pixels of a logical one, which `followScale` sets, or null
+/// before the first restyle.
+scale: ?f32 = null,
+/// Whether such a width may lie between two device pixels at `scale`.
+snaps_lines: bool = false,
 /// Whether a declaration sets a `display` of `-webkit-box` or a clamp that
 /// asks for one, which `Style.settleBox` computes.
 has_legacy_box: bool = false,
@@ -656,10 +667,38 @@ pub fn needsOfKeyframe(sheet: *const Sheet, rule: Sheet.Rule) Needs {
     for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
         if (d.important or d.property == .custom) continue;
         var needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .background);
-        if (std.ascii.eqlIgnoreCase(sheet.propertyName(d), "text-shadow")) needs.remove(.color);
+        const name = sheet.propertyName(d);
+        if (std.ascii.eqlIgnoreCase(name, "text-shadow")) needs.remove(.color);
+        const takes_ink = std.ascii.eqlIgnoreCase(name, "box-shadow") or std.ascii.eqlIgnoreCase(name, "outline") or std.ascii.eqlIgnoreCase(name, "outline-color");
+        if (takes_ink and isUncolored(sheet.tokens[d.value.start..d.value.end], sheet.source)) needs.insert(.color);
         all.setUnion(needs);
     }
     return all;
+}
+
+/// Whether an item of the list `tokens` names no color. `none` is no item.
+fn isUncolored(tokens: []const Token, source: []const u8) bool {
+    var is_colored = true;
+    var depth: u32 = 0;
+    for (tokens, 0..) |token, i| {
+        switch (token.tag) {
+            .whitespace => continue,
+            .r_paren => depth -|= 1,
+            .comma => if (depth == 0) {
+                if (!is_colored) return true;
+                is_colored = false;
+                continue;
+            },
+            else => {},
+        }
+        if (depth == 0) {
+            if (i == 0) is_colored = false;
+            var reader: css_values.Reader = .{ .tokens = tokens[i..], .source = source };
+            if (css_color.parse(&reader, .{}) != null or tokenizer.eqlKeyword(token.loc.slice(source), "none")) is_colored = true;
+        }
+        if (token.tag == .function or token.tag == .l_paren) depth += 1;
+    }
+    return !is_colored;
 }
 
 /// Whether a value of `property` that names no color is drawn in the
@@ -900,6 +939,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.sets_border_style = for (rules.applications) |application| {
         if (Style.borderWidthOf(application.property) != null) break true;
     } else false;
+    rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
     rules.has_legacy_box = hasLegacyBox(rules);
@@ -930,9 +970,30 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     } else for (rules.applications) |application| {
         if (takesOwnColor(application.property)) break true;
     } else false;
-    rules.has_rare_cascade = rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box or rules.has_anchors;
+    rules.line_widths = .of(rules);
+    rules.has_rare_cascade = rules.needsRareCascade();
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
+}
+
+/// Whether the cascade of an element does what `has_rare_cascade` names.
+fn needsRareCascade(rules: *const Rules) bool {
+    return rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box or rules.has_anchors or rules.snaps_lines;
+}
+
+/// Takes `scale` as the one that the widths of lines snap to. Returns whether
+/// widths computed before it are to be computed again.
+pub fn followScale(rules: *Rules, scale: f32) bool {
+    const was = rules.scale;
+    if (was == scale) return false;
+    rules.scale = scale;
+    rules.snaps_lines = switch (rules.line_widths) {
+        .none => false,
+        .whole => rules.has_zoom or scale != @floor(scale),
+        .split => true,
+    };
+    rules.has_rare_cascade = rules.needsRareCascade();
+    return was != null and rules.line_widths != .none;
 }
 
 /// Puts after `source` what closes it where its end cut something off, as
@@ -1094,7 +1155,8 @@ pub const Feature = enum {
     generated,
     /// A rule styles a first line or a first letter.
     firsts,
-    /// A rule sets `text-shadow`, which the texts take from their elements.
+    /// A rule or a keyframe sets `text-shadow`, which the texts take from
+    /// their elements.
     text_shadows,
     /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
     /// their elements' color.
@@ -1147,7 +1209,10 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .direction => rules.sets.contains(.text_direction) or rules.has_flow_relative,
         .generated => !rules.index.generated.isEmpty(),
         .firsts => !rules.index.typographic.isEmpty(),
-        .text_shadows => rules.sets.contains(.text_shadow),
+        // Keyframes give shadows to an element that no rule gives any.
+        .text_shadows => rules.sets.contains(.text_shadow) or for (rules.sheet.declarations) |d| {
+            if (d.property == comptime properties.lookup("text-shadow").?) break true;
+        } else false,
         .text_fill => rules.sets.contains(.text_fill_color),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
         .scrolling => inline for (@typeInfo(Style.Scrolling).@"struct".field_names) |name| {
@@ -1514,6 +1579,20 @@ pub fn isCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
 /// `value` says `currentcolor`.
 pub fn isCurrentBackground(rules: *const Rules, rank: Rank, value: u32) bool {
     return !rules.isInitial(value) and (rules.namesCurrent(rank, value) orelse false);
+}
+
+/// Whether a shadow of the application of rank `rank` and value `value` is in
+/// `currentcolor`.
+pub fn holdsCurrent(rules: *const Rules, rank: Rank, value: u32) bool {
+    if (rules.isInitial(value) or rank.band == .agent) return false;
+    const sheet = &rules.sheet;
+    if (rank.order >= sheet.declarations.len) return false;
+    const range = sheet.declarations[rank.order].value;
+    const tokens = sheet.tokens[range.start..range.end];
+    for (tokens) |token| {
+        if (token.tag == .ident and tokenizer.eqlKeyword(token.loc.slice(sheet.source), "currentcolor")) return true;
+    }
+    return isUncolored(tokens, sheet.source);
 }
 
 /// Whether the color that the application of rank `rank` and value `value`
@@ -2676,10 +2755,11 @@ const Builder = struct {
         };
         const value = b.sheet.tokens[d.value.start..d.value.end];
         // A view transition reads these from the sheet when it starts, so
-        // the cascade applies none, as it applies no `color-scheme`.
-        if (properties.Transition.of(d.property)) |which| {
+        // the cascade applies none but the name, which makes its element a
+        // stacking context.
+        if (properties.Transition.of(d.property)) |which| if (which != .name) {
             return .{ .skip = if (which.isValid(value, b.sheet.source)) .custom else .value };
-        }
+        };
         const mapping = properties.mapping(d.property) orelse {
             // `user-select` maps to no field, so it is looked for here,
             // where a declaration that maps to one never comes, and so

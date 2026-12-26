@@ -732,6 +732,7 @@ pub const Longhands = struct {
     scale: ??style.Scale = null,
     transform_box: ?style.TransformBox = null,
     will_change: ?style.WillChange = null,
+    view_transition_name: ?style.WillChange = null,
     zoom: ?f32 = null,
     offset_path: ??*const style.Offset.Path = null,
     offset_distance: ?style.Distance = null,
@@ -850,7 +851,7 @@ pub const Longhands = struct {
 
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
-    pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .will_change, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .will_change, .view_transition_name, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
     /// The longhands of anchors, which no class composes.
     pub const of_anchors = [_]Name{ .anchor_name, .anchor_scope, .position_anchor, .position_area, .position_try_fallbacks, .position_try_order, .position_visibility };
     /// The longhands that the cascade writes as records of the tape, which
@@ -2828,6 +2829,8 @@ const Builder = struct {
             }) orelse return false, at);
         } else if (eql(u8, property, "will-change")) {
             setLonghand(entry, .will_change, values.willChange() orelse return false, at);
+        } else if (eql(u8, property, "view-transition-name")) {
+            setLonghand(entry, .view_transition_name, values.transitionName() orelse return false, at);
         } else if (eql(u8, property, "zoom")) {
             setLonghand(entry, .zoom, values.zoom() orelse return false, at);
         } else if (eql(u8, property, "offset")) {
@@ -4442,6 +4445,7 @@ const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptim
     .{ "scale", &[_]Longhands.Name{.scale} },
     .{ "transform-box", &[_]Longhands.Name{.transform_box} },
     .{ "will-change", &[_]Longhands.Name{.will_change} },
+    .{ "view-transition-name", &[_]Longhands.Name{.view_transition_name} },
     .{ "zoom", &[_]Longhands.Name{.zoom} },
     .{ "offset", &[_]Longhands.Name{ .offset_position, .offset_path, .offset_distance, .offset_rotate, .offset_anchor } },
     .{ "offset-path", &[_]Longhands.Name{.offset_path} },
@@ -8922,7 +8926,7 @@ const Values = struct {
     /// element (css-will-change-1 §will-change).
     fn willChange(v: *Values) ?style.WillChange {
         if (v.isKeyword("auto")) return .none;
-        var result: u8 = 0;
+        var result: style.WillChange = .none;
         while (true) {
             const token = v.next() orelse return null;
             if (token.tag != .ident) return null;
@@ -8930,11 +8934,20 @@ const Values = struct {
             for ([_][]const u8{ "auto", "none", "all", "will-change", "initial", "inherit", "unset", "revert", "revert-layer", "default" }) |reserved| {
                 if (tokenizer.eqlKeyword(raw, reserved)) return null;
             }
-            result |= @bitCast(style.WillChange.of(raw));
-            if (v.isEnd()) return @bitCast(result);
+            result = result.with(.of(raw));
+            if (v.isEnd()) return result;
             const comma = v.next() orelse return null;
             if (comma.tag != .comma) return null;
         }
+    }
+
+    /// What a value of `view-transition-name` makes its element: nothing for
+    /// `none`, and what `will-change` with that property makes one for a name
+    /// (css-view-transitions-1 §view-transition-name).
+    fn transitionName(v: *Values) ?style.WillChange {
+        if (v.isKeyword("none")) return .none;
+        const token = v.next() orelse return null;
+        return if (token.tag == .ident and v.isEnd()) .of("view-transition-name") else null;
     }
 
     /// A value of `zoom`: `normal`, a number or a percentage, none negative,

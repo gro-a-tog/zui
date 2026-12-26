@@ -686,10 +686,10 @@ fn winnerOf(motions: *const Motions, rules: *const Rules, longhand: Longhand, su
 /// Reads the one `@keyframes` rule of the sheet `source` into `arena` as the
 /// keyframes of `item`, which the rule stands in the place of, with their
 /// lengths times `zoom` and without the properties `fixed`.
-pub fn readKeyframesOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, zoom: f32, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
+pub fn readKeyframesOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, current: ?geometry.Color, zoom: f32, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
     var sheet = try Sheet.parseRecovering(gpa, source);
     defer sheet.deinit(gpa);
-    var builder: Builder = .{ .gpa = gpa, .points = motions.points, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.* };
+    var builder: Builder = .{ .gpa = gpa, .points = motions.points, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.*, .current = current };
     defer {
         arena.* = builder.arena;
         builder.arena = .init(gpa);
@@ -857,12 +857,24 @@ noinline fn inkedBy(rules: *const Rules, entries: []const u32, subject: ?*const 
     const colored = [_]Style.Property{ .background, .border_color, .border_top_color, .border_right_color, .border_bottom_color, .border_left_color };
     var winners: [colored.len]?Winner = @splat(null);
     var has_border = false;
+    // The last of the outline's color and of the shadows in the cascade.
+    var outline: ?Winner = null;
+    var shadow: ?Winner = null;
     for (entries) |entry| {
         const ranks = rules.ranksAt(entry, subject);
         for (rules.applicationsOf(entry)) |application| {
             if (application.property == .border_widths or application.property.whole() == .border_widths) has_border = true;
-            const at = std.mem.findScalar(Style.Property, &colored, application.property) orelse continue;
             const rank = ranks.of(application);
+            const later: ?*?Winner = switch (application.property) {
+                .outline_color => &outline,
+                .shadow => &shadow,
+                else => null,
+            };
+            if (later) |held| {
+                if (held.* == null or !rank.isBelow(held.*.?.rank)) held.* = .{ .rank = rank, .value = application.value };
+                continue;
+            }
+            const at = std.mem.findScalar(Style.Property, &colored, application.property) orelse continue;
             if (winners[at]) |winner| if (rank.isBelow(winner.rank)) continue;
             winners[at] = .{ .rank = rank, .value = application.value };
         }
@@ -876,6 +888,8 @@ noinline fn inkedBy(rules: *const Rules, entries: []const u32, subject: ?*const 
         } else true;
         if (is_current) inked.insert(.border_color);
     }
+    if (outline) |winner| if (rules.isCurrent(winner.rank, winner.value)) inked.insert(.outline_color);
+    if (shadow) |winner| if (rules.holdsCurrent(winner.rank, winner.value)) inked.insert(.shadow);
     return inked;
 }
 
@@ -949,6 +963,12 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .offset_distance => .offset_distance,
         .offset_rotate => .offset_rotate,
         .visibility => .visibility,
+        .more_shadows => .shadow,
+        .text_shadow => .text_shadow,
+        .outline_color => .outline_color,
+        .outline_width => .outline_width,
+        .outline_offset => .outline_offset,
+        .outline_style => .outline_style,
         else => null,
     };
 }
@@ -1015,9 +1035,15 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         const moves_color = key.inked.count() != 0 and for (list) |item| {
             if (item.properties.contains(.color)) break true;
         } else false;
-        if (moves_color) for (list) |*item| {
-            item.properties = if (item.properties.contains(.color)) item.properties.unionWith(key.inked) else item.properties.differenceWith(key.inked);
-        };
+        if (moves_color) {
+            var inked = key.inked;
+            // Shadows are more than their color, so an item that names them
+            // moves them.
+            for (list) |item| if (item.properties.contains(.shadow)) inked.remove(.shadow);
+            for (list) |*item| {
+                item.properties = if (item.properties.contains(.color)) item.properties.unionWith(inked) else item.properties.differenceWith(inked);
+            }
+        }
         if (list.len != 0) built.transition = &list[0];
         const moves_transform = for (list) |item| {
             if (item.properties.contains(.transform)) break true;
@@ -1336,6 +1362,11 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "offset-distance", &.{.offset_distance} },
         .{ "offset-rotate", &.{.offset_rotate} },
         .{ "visibility", &.{.visibility} },
+        .{ "outline", &.{ .outline_color, .outline_width, .outline_style } },
+        .{ "outline-color", &.{.outline_color} },
+        .{ "outline-width", &.{.outline_width} },
+        .{ "outline-offset", &.{.outline_offset} },
+        .{ "outline-style", &.{.outline_style} },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
@@ -1654,6 +1685,8 @@ const Builder = struct {
     /// Whether the sheet sets `zoom`, which multiplies the lengths of a
     /// keyframe by the zoom of each element that runs it.
     has_zoom: bool = false,
+    /// The color of the element whose own keyframes are read.
+    current: ?geometry.Color = null,
     /// `Rules.contextual`, among them the font sizes of the keyframes.
     contextual: []const Rules.Contextual = &.{},
     keyframes: std.ArrayList(style.Keyframes) = .empty,
@@ -1724,7 +1757,7 @@ const Builder = struct {
             try b.waiting_rules.append(b.gpa, if (is_waiting) r else none);
         }
         if (!has_waiting) b.waiting_rules.clearRetainingCapacity();
-        try fillValues(b.gpa, b.arena.allocator(), &text, targets.items, read.items);
+        try b.fillValues(&text, targets.items, read.items);
         var at: usize = 0;
         for (found.items) |r| {
             const start = b.frames.items.len;
@@ -1839,9 +1872,8 @@ const Builder = struct {
     /// keyframe, which property, and its class in the sheet that reads it.
     const Target = struct {
         frame: u32,
-        property: style.Animatable,
-        /// Of `border`, which sets the widths too.
-        both_borders: bool = false,
+        /// More than one of a shorthand.
+        properties: style.Animatable.Set,
         class: u32,
     };
 
@@ -1867,15 +1899,21 @@ const Builder = struct {
         const set = animatedBy(name);
         if (set.count() == 0 or set.contains(.transform)) return;
         const class: u32 = @intCast(targets.items.len);
-        text.print(".k{d} {{ {s}: {s} }}\n", .{ class, name, sheet.rangeText(d.value) }) catch return error.OutOfMemory;
-        var members = set.iterator();
-        try targets.append(b.gpa, .{ .frame = index, .property = members.next().?, .both_borders = set.count() == 2, .class = class });
+        text.print(".k{d} {{ ", .{class}) catch return error.OutOfMemory;
+        // A shadow and an outline that name no color take the element's.
+        if (b.current) |c| if (set.contains(.shadow) or set.contains(.outline_color)) {
+            text.print("color: #{x:0>2}{x:0>2}{x:0>2}{x:0>2}; ", .{ c.r, c.g, c.b, c.a }) catch return error.OutOfMemory;
+        };
+        text.print("{s}: {s} }}\n", .{ name, sheet.rangeText(d.value) }) catch return error.OutOfMemory;
+        try targets.append(b.gpa, .{ .frame = index, .properties = set, .class = class });
     }
 
     /// Reads the values `targets` note with `css.compile`, and writes each
     /// into its keyframe of `frames`. A value it does not read sets
     /// nothing.
-    fn fillValues(gpa: Allocator, arena: Allocator, text: *std.Io.Writer.Allocating, targets: []const Target, frames: []style.Keyframe) Allocator.Error!void {
+    fn fillValues(b: *Builder, text: *std.Io.Writer.Allocating, targets: []const Target, frames: []style.Keyframe) Allocator.Error!void {
+        const gpa = b.gpa;
+        const arena = b.arena.allocator();
         if (targets.len == 0) return;
         text.writer.writeByte(0) catch return error.OutOfMemory;
         const written = text.written();
@@ -1893,18 +1931,17 @@ const Builder = struct {
             const inherited = compiled.classes[target.class].class.text;
             const longhands = compiled.classes[target.class].longhands;
             const frame = &frames[target.frame];
-            switch (target.property) {
+            var each = target.properties.iterator();
+            while (each.next()) |property_set| switch (property_set) {
                 .background => frame.background = box.background orelse frame.background,
-                .border_color => {
-                    frame.border_color = box.border.color orelse frame.border_color;
-                    if (target.both_borders) frame.border_widths = box.border.widths orelse frame.border_widths;
-                },
+                .border_color => frame.border_color = box.border.color orelse frame.border_color,
                 .border_widths => frame.border_widths = box.border.widths orelse frame.border_widths,
                 .radius => if (longhands.corner_radii == null) {
                     frame.radius = box.radius orelse frame.radius;
                 },
                 .shadow => if (box.shadow) |shadow| {
-                    frame.shadow = shadow orelse .{ .color = .transparent };
+                    const later: []const style.Shadow = if (box.more_shadows) |more| (if (more) |found| found.list else &.{}) else &.{};
+                    frame.shadow = if (shadow) |first| try std.mem.concat(arena, style.Shadow, &.{ &.{first}, later }) else &.{};
                 },
                 .opacity => frame.opacity = box.opacity orelse frame.opacity,
                 inline .width, .height, .min_width, .max_width, .min_height, .max_height => |property| {
@@ -1926,11 +1963,8 @@ const Builder = struct {
                 .text_decoration_color => if (longhands.text_decoration_color) |color| {
                     frame.text_decoration_color = color orelse frame.text_decoration_color;
                 },
-                // One shadow moves, and `none` is a transparent one, as a
-                // box's is.
                 .text_shadow => if (longhands.text_shadow) |held| if (held) |list| {
-                    if (list.len == 0) frame.text_shadow = .{ .color = .transparent };
-                    if (list.len == 1) frame.text_shadow = list[0];
+                    frame.text_shadow = try arena.dupe(style.TextShadow, list);
                 },
                 .transform => {},
                 // A keyframe holds `none` as the value that moves as it
@@ -1974,7 +2008,16 @@ const Builder = struct {
                 .offset_distance => frame.offset_distance = longhands.offset_distance orelse frame.offset_distance,
                 .offset_rotate => frame.offset_rotate = longhands.offset_rotate orelse frame.offset_rotate,
                 .visibility => frame.visibility = longhands.visibility orelse frame.visibility,
-            }
+                .outline_color => if (longhands.outline_color) |color| {
+                    frame.outline_color = color orelse b.current orelse frame.outline_color;
+                },
+                .outline_width => frame.outline_width = longhands.outline_width orelse frame.outline_width,
+                // `inset` takes the width that the keyframe names before it.
+                .outline_offset => if (longhands.outline_offset) |offset| {
+                    frame.outline_offset = offset orelse -(frame.outline_width orelse (style.Outline{}).width);
+                },
+                .outline_style => frame.outline_style = longhands.outline_style orelse frame.outline_style,
+            };
         }
     }
 
@@ -2055,7 +2098,7 @@ const Builder = struct {
             }
             b.starting_runs[r] = .{ .start = start, .end = @intCast(b.startings.items.len) };
         }
-        try fillValues(b.gpa, b.arena.allocator(), &text, targets.items, frames.items);
+        try b.fillValues(&text, targets.items, frames.items);
         for (b.startings.items, frames.items) |*read, frame| read.values = frame;
     }
 
