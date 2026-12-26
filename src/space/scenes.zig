@@ -114,17 +114,11 @@ const tolerance = 0.5;
 const width: usize = @trunc(viewport[0]);
 const height: usize = @trunc(viewport[1]);
 
-/// What `check` found over the times it checked.
-const Tally = struct {
-    covered: u64 = 0,
-    wrong: u64 = 0,
-};
-
 /// Sorts `scene` at `times` times of its turn with `method`, or with the
-/// sort `Order` chooses when it is null, and counts the pixels the order
-/// draws wrong against a depth buffer.
-fn check(gpa: Allocator, scene: Scene, method: ?Order.Method, times: u32) !Tally {
-    const drawn = try gpa.alloc(u32, width * height);
+/// sort `Order` chooses when it is null, and checks against a depth buffer
+/// that the order draws no pixel wrong.
+fn check(gpa: Allocator, scene: Scene, method: ?Order.Method, times: u32) !void {
+    const drawn = try gpa.alloc(f32, width * height);
     defer gpa.free(drawn);
     const nearest = try gpa.alloc(f32, width * height);
     defer gpa.free(nearest);
@@ -133,31 +127,35 @@ fn check(gpa: Allocator, scene: Scene, method: ?Order.Method, times: u32) !Tally
     var order: Order = .empty;
     defer order.deinit(gpa);
 
-    var tally: Tally = .{};
     for (0..times) |step| {
         scene.fill(@as(f32, @floatFromInt(step)) / @as(f32, @floatFromInt(times)), matrices);
         order.clearRetainingCapacity();
         for (matrices, 0..) |m, i| _ = try order.addPlane(gpa, m, scene.rect(), @intCast(i));
         try order.sortBy(gpa, method orelse order.choose());
-        @memset(drawn, Bsp.none);
-        @memset(nearest, -std.math.inf(f32));
+        @memset(drawn, uncovered);
+        @memset(nearest, uncovered);
         for (order.pieces) |index| paint(&order.bsp, index, drawn, nearest);
-        for (drawn, nearest, 0..) |piece, depth, pixel| {
-            if (piece == Bsp.none) continue;
-            tally.covered += 1;
-            if (depth - Overlap.depthAt(order.bsp.polygons.items[piece], centerOf(pixel)) > tolerance) tally.wrong += 1;
+        try std.testing.expect(!std.mem.allEqual(f32, drawn, uncovered));
+        var wrong: u32 = 0;
+        for (0..height) |y| {
+            const last = drawn[y * width ..][0..width];
+            const depths = nearest[y * width ..][0..width];
+            // Where the order is right, most rows are the same to the bit.
+            if (std.mem.eql(u8, std.mem.sliceAsBytes(last), std.mem.sliceAsBytes(depths))) continue;
+            for (last, depths) |shown, depth| {
+                if (depth - shown > tolerance) wrong += 1;
+            }
         }
+        try std.testing.expectEqual(0, wrong);
     }
-    return tally;
 }
 
-fn centerOf(pixel: usize) [2]f32 {
-    return .{ @as(f32, @floatFromInt(pixel % width)) + 0.5, @as(f32, @floatFromInt(pixel / width)) + 0.5 };
-}
+/// The depth at a pixel that no plane covers.
+const uncovered = -std.math.inf(f32);
 
-/// Marks the piece as drawn over every pixel whose center it covers, and
-/// keeps the nearest depth seen at each.
-fn paint(bsp: *const Bsp, index: u32, drawn: []u32, nearest: []f32) void {
+/// Draws the piece over every pixel whose center it covers: puts its depth
+/// there in `drawn`, and keeps the nearest depth seen in `nearest`.
+fn paint(bsp: *const Bsp, index: u32, drawn: []f32, nearest: []f32) void {
     const polygon = bsp.polygons.items[index];
     if (@abs(polygon.normal.z) < 1e-6) return;
     const corners = bsp.cornersOf(polygon);
@@ -178,16 +176,17 @@ fn paint(bsp: *const Bsp, index: u32, drawn: []u32, nearest: []f32) void {
     const y1: usize = @trunc(std.math.clamp(@ceil(bottom), 0, viewport[1]));
     for (y0..y1) |y| {
         for (x0..x1) |x| {
-            const pixel = y * width + x;
-            const center = centerOf(pixel);
+            const center = [2]f32{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
             const is_inside = for (corners, 0..) |p, i| {
                 const q = corners[(i + 1) % corners.len];
                 const side = (q.x - p.x) * (center[1] - p.y) - (q.y - p.y) * (center[0] - p.x);
                 if (turn * side < 0) break false;
             } else true;
             if (!is_inside) continue;
-            drawn[pixel] = index;
-            nearest[pixel] = @max(nearest[pixel], Overlap.depthAt(polygon, center));
+            const pixel = y * width + x;
+            const depth = Overlap.depthAt(polygon, center);
+            drawn[pixel] = depth;
+            if (depth > nearest[pixel]) nearest[pixel] = depth;
         }
     }
 }
@@ -208,20 +207,12 @@ test "every plane of every scene stays in front of the viewer" {
 }
 
 test "the order the scene's sort chooses draws no pixel of the five scenes wrong" {
-    for (Scene.all) |scene| {
-        const tally = try check(std.testing.allocator, scene, null, 16);
-        try std.testing.expect(tally.covered > 0);
-        try std.testing.expectEqual(0, tally.wrong);
-    }
+    for (Scene.all) |scene| try check(std.testing.allocator, scene, null, 16);
 }
 
 test "the tree and the pairwise sort each draw no pixel of the five scenes wrong" {
     for (Scene.all) |scene| {
-        for ([_]Order.Method{ .tree, .pairwise }) |method| {
-            const tally = try check(std.testing.allocator, scene, method, 4);
-            try std.testing.expect(tally.covered > 0);
-            try std.testing.expectEqual(0, tally.wrong);
-        }
+        for ([_]Order.Method{ .tree, .pairwise }) |method| try check(std.testing.allocator, scene, method, 4);
     }
 }
 

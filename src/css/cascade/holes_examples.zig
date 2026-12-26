@@ -5,7 +5,8 @@
 
 const std = @import("std");
 const testing = std.testing;
-const classesOf = @import("examples.zig").classes;
+const examples = @import("examples.zig");
+const classesOf = examples.classes;
 const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const css_classes = @import("../classes.zig");
@@ -353,16 +354,26 @@ test "elements that come and go while their layers move leave none of them behin
         var window: TestWindow = try .init(counting.allocator(), testing.io, Passing, .{ .count = 3, .epoch = &epoch }, .{ .sheet = Passing.sheet(property) });
         defer window.deinit();
         const rules = &window.core.styles.?.rules;
+        var pairs: examples.Sweeps = .{};
+        var lists: examples.Sweeps = .{};
         var held: usize = 0;
-        for (0..1600) |round| {
+        // A sweep comes every 85 rounds or so, and each 254 rounds end as the
+        // 254 before them did. The rooms of the lists are at their largest
+        // after three times that. The rounds that follow are enough for an
+        // array list to grow that keeps an entry of each.
+        const warm = 768;
+        for (0..warm + 448) |round| {
             epoch += 1;
             window.invalidate();
             try frameAt(&window, @as(f64, @floatFromInt(round)) / 4);
             try testing.expect(rules.moving.count() <= rules.moving.limits.pairs);
             try testing.expect(rules.painted.items.len <= rules.moving.limits.painted);
+            try pairs.see(rules.moving.count());
+            try lists.see(rules.painted.items.len);
             const now = counting.allocated_bytes - counting.freed_bytes;
-            if (round < 800) held = @max(held, now) else try testing.expect(now <= held);
+            if (round < warm) held = @max(held, now) else try testing.expect(now <= held);
         }
+        try testing.expect(pairs.count >= 2 and lists.count >= 2);
     }
 }
 
