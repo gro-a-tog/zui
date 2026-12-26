@@ -273,9 +273,10 @@ pub const View = struct {
     directions: std.ArrayList(bidi.Direction) = .empty,
     handed_align: inline_layout.TextAlign = .start,
     handed_direction: bidi.Direction = .left_to_right,
-    /// The visibility its slot handed it when a restyle last looked, where a
-    /// transition may move one.
+    /// The visibility and the `pointer-events` its slot handed it when a
+    /// restyle last looked, where a transition may move one.
     handed_visibility: visibilities.Visibility = .visible,
+    handed_pointer_events: hit.PointerEvents = .auto,
     /// The elements whose rules set `interpolate-size`, in the order of the
     /// elements, with what they set, from which an element finds what it
     /// inherits (css-values-5 §interpolate-size). Only an element with a
@@ -1009,6 +1010,7 @@ pub fn forget(styles: *Styles, row: u32) void {
     view.handed_align = .start;
     view.handed_direction = .left_to_right;
     view.handed_visibility = .visible;
+    view.handed_pointer_events = .auto;
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
@@ -1089,7 +1091,7 @@ fn noteMotions(styles: *Styles) void {
     styles.moves_customs = styles.movesCustoms();
     styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
     if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
-    if (styles.rules.sets.contains(.visibility) and styles.motions.hasTransitions()) styles.rules.features.insert(.moved_visibility);
+    if ((styles.rules.sets.contains(.visibility) or styles.rules.sets.contains(.pointer_events)) and styles.motions.hasTransitions()) styles.rules.features.insert(.moved_inherited);
     if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
 }
 
@@ -2309,22 +2311,28 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
     if (extended and features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
-    if (extended and features.contains(.moved_visibility)) try styles.handVisibility(core, row);
+    if (extended and features.contains(.moved_inherited)) try styles.handInherited(core, row);
 }
 
-/// Keeps the visibility that the slot of the view at row `row` hands it and
-/// those that its own slots hand down, and starts the transitions of those
-/// that changed.
-noinline fn handVisibility(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+/// Keeps the visibility and the `pointer-events` that the slot of the view at
+/// row `row` hands it, and starts the transitions of what is inside the views
+/// that it hands others than before.
+noinline fn handInherited(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
     const views = core.views.slice();
-    if (row != Core.root) styles.views.items[row].handed_visibility = visibilities.declaredIn(core, views.items(.parent)[row], views.items(.slot)[row]);
+    if (row != Core.root) {
+        const view = &styles.views.items[row];
+        const around = views.items(.parent)[row];
+        view.handed_visibility = visibilities.declaredIn(core, around, views.items(.slot)[row]);
+        view.handed_pointer_events = hit.declaredIn(core, around, views.items(.slot)[row]);
+    }
     for (views.items(.children)[row].items) |child| {
         // A view that was not restyled yet finds its own.
         if (styles.hasRun(core, child)) continue;
-        const handed = visibilities.declaredIn(core, row, views.items(.slot)[child]);
-        if (styles.views.items[child].handed_visibility == handed) continue;
-        try animation.noteInheritors(core, child, 0, std.math.maxInt(u32), .initOne(.visibility));
-        try styles.handVisibility(core, child);
+        const view = &styles.views.items[child];
+        const slot = views.items(.slot)[child];
+        if (view.handed_visibility == visibilities.declaredIn(core, row, slot) and view.handed_pointer_events == hit.declaredIn(core, row, slot)) continue;
+        try animation.noteInheritors(core, child, 0, std.math.maxInt(u32), .initMany(&.{ .visibility, .pointer_events }));
+        try styles.handInherited(core, child);
     }
 }
 
@@ -3263,6 +3271,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     var is_records_restyled = false;
     var has_new_records = false;
     var has_new_visibility = false;
+    var has_new_pointer_events = false;
     const is_unrecorded = styles.unrecorded.items.len != 0 and std.sort.binarySearch(tree.Element, styles.unrecorded.items, element, compareElement) != null;
     if (generated != null or is_unrecorded or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
@@ -3279,7 +3288,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             shown.handed.visibility = next_records.handed.visibility;
             // `pointer-events` changes nothing that a paint shows, and the
             // frame finds again what the pointer is over.
-            if (next_records.handed.pointer_events != current.handed.pointer_events) core.is_stale = true;
+            has_new_pointer_events = next_records.handed.pointer_events != current.handed.pointer_events;
+            if (has_new_pointer_events) core.is_stale = true;
             shown.handed.pointer_events = next_records.handed.pointer_events;
             has_new_records = !next_records.eql(shown);
             const has_new_direction = next_records.handed.direction != current.handed.direction;
@@ -3333,9 +3343,9 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (styled.follows.count() != 0) styles.has_followers = true;
     if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
     try inherit.mark(core, row, change);
-    if (has_new_visibility or has_new_shadows) {
-        try animation.noteInheritors(core, row, node + 1, nodes.items(.end)[node], .initMany(&.{ .visibility, .text_shadow }));
-        if (has_new_visibility and styles.rules.features.contains(.moved_visibility)) try styles.handVisibility(core, row);
+    if (has_new_visibility or has_new_shadows or has_new_pointer_events) {
+        try animation.noteInheritors(core, row, node + 1, nodes.items(.end)[node], animation.handed_down);
+        if ((has_new_visibility or has_new_pointer_events) and styles.rules.features.contains(.moved_inherited)) try styles.handInherited(core, row);
     }
 }
 

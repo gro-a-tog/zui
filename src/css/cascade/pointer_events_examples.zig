@@ -849,6 +849,22 @@ test "a transition moves pointer-events only where the item that names it last a
     }
 }
 
+test "an element whose transition moves pointer-events flips half way when the one around it takes others, and has its own in between" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try openPage(&harness, &moving_page, &log, moving_sheet ++ ".glass { transition: pointer-events 1s linear allow-discrete }");
+    _ = try log.clickOn(driver, id("switch"));
+    try driver.hover(id("glass"));
+    try harness.advance(.fromMilliseconds(400));
+    try testing.expect(try isOver(driver, "glass"));
+    try harness.advance(.fromMilliseconds(200));
+    try testing.expect(!try isOver(driver, "glass"));
+    try harness.advance(.fromMilliseconds(600));
+    try testing.expect(!try isOver(driver, "glass"));
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
 test "an element that comes to declare the pointer-events it inherited starts no transition of it" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

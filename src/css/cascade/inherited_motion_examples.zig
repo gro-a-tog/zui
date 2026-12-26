@@ -6,6 +6,7 @@ const std = @import("std");
 const testing = std.testing;
 const animation = @import("../../animation.zig");
 const geometry = @import("../../geometry.zig");
+const hit = @import("../../hit.zig");
 const visibility = @import("../../visibility.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
@@ -82,6 +83,14 @@ const Shown = struct {
 
     fn expectVisible(shown: *const Shown, is_visible: bool) !void {
         for (shown.texts()) |text| try testing.expectEqual(is_visible, !visibility.isHiddenIn(&shown.window.core, text.row, text.node));
+    }
+
+    fn expectPointerEvents(shown: *const Shown, wanted: hit.PointerEvents) !void {
+        const core = &shown.window.core;
+        for (shown.texts()) |text| {
+            const tape = &core.views.items(.tape)[text.row];
+            try testing.expectEqual(wanted == .none, hit.isPassedOver(tape, text.node, hit.inheritedBy(core, text.row)));
+        }
     }
 
     fn expectColor(shown: *const Shown, color: Color) !void {
@@ -174,6 +183,29 @@ test "a transition of visibility runs for its own time inside an element that mo
         try stepTo(&shown.window, 6000);
         try shown.expectVisible(true);
     };
+}
+
+test "a transition of pointer-events that allows it flips half way when an element around changes them, in a view mounted inside too" {
+    for (std.enums.values(Change)) |change| {
+        errdefer std.debug.print("by {t}\n", .{change});
+        var shown: Shown = .{};
+        try shown.init(size ++ ".page:hover .card, .on { pointer-events: none } .box { transition: all 1s linear allow-discrete }");
+        defer shown.window.deinit();
+        for ([_]i96{ 0, 4000 }) |start| {
+            try shown.turn(change, true);
+            try stepTo(&shown.window, start + 400);
+            try shown.expectPointerEvents(.auto);
+            try stepTo(&shown.window, start + 600);
+            try shown.expectPointerEvents(.none);
+            try stepTo(&shown.window, start + 2000);
+            try shown.expectPointerEvents(.none);
+            try shown.turn(change, false);
+            try stepTo(&shown.window, start + 2400);
+            try shown.expectPointerEvents(.none);
+            try stepTo(&shown.window, start + 4000);
+            try shown.expectPointerEvents(.auto);
+        }
+    }
 }
 
 test "an element's transition moves the color and the shadow of its texts when one around it changes them" {

@@ -1094,9 +1094,10 @@ pub const Feature = enum {
     firsts,
     /// A rule sets `text-shadow`, which the texts take from their elements.
     text_shadows,
-    /// A rule sets `visibility` in a sheet with transitions, one of which may
-    /// be of an element inside. `Styles` adds it, as it adds `font_sizes`.
-    moved_visibility,
+    /// A rule sets `visibility` or `pointer-events` in a sheet with
+    /// transitions, one of which may be of an element inside. `Styles` adds
+    /// it, as it adds `font_sizes`.
+    moved_inherited,
     /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
     /// their elements' color.
     text_fill,
@@ -1168,7 +1169,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes, .moved_visibility => false,
+        .font_sizes, .moved_inherited => false,
     });
     return features;
 }

@@ -36,7 +36,7 @@ pub const Property = style.Animatable;
 /// The inherited properties that an element keeps in a record of its own.
 /// What a motion of one shows stands there beside what the element declares,
 /// so that the element goes on inheriting.
-const handed_down: Property.Set = .initMany(&.{ .visibility, .text_shadow });
+pub const handed_down: Property.Set = .initMany(&.{ .visibility, .text_shadow, .pointer_events });
 
 const property_count = @typeInfo(Property).@"enum".field_names.len;
 
@@ -1093,7 +1093,6 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     item_at = animated;
     while (item_at) |item| : (item_at = item.next) wanted.setUnion(item.keyframes.properties());
     wanted.remove(.transform);
-    if (wanted.contains(.pointer_events)) try ensurePointerEvents(tape, gpa, node);
     if (wanted.intersectWith(mixed_properties).count() != 0) {
         try ensureOffsets(tape, gpa, node);
     } else if (showsContentSize(animated, starting)) {
@@ -1167,7 +1166,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
                 .is_hidden = is_hidden,
             } } };
             if (start) |from| {
-                const between = allowsBetween(allows, property, from, after);
+                const between = allowsBetween(allows, from, after);
                 const past = if (between.keywords and isKeyword(from)) spareSize(core, row, key, property) else null;
                 sendOn(table, &found.value_ptr.value.property, after, now, between, past);
             }
@@ -1206,7 +1205,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             moving.timing = item.timing;
             moving.delay = item.delay;
             if (!moving.target.eql(after)) {
-                const between = allowsBetween(allows, property, moving.target, after);
+                const between = allowsBetween(allows, moving.target, after);
                 const past = if (between.keywords and isKeyword(moving.target)) pastSize(core, row, key, node, property, was_renders == renders) else null;
                 sendOn(table, moving, after, now, between, past);
             }
@@ -1543,10 +1542,13 @@ fn spareBefore(core: *const Core, row: u32, key: Tape.Key, property: Property) ?
 }
 
 /// `read` for element `node` of `tape`, the tape of the view at row `row` or
-/// one kept of it, which inherits the visibility of the view's slot.
+/// one kept of it, whose first element inherits from the view's slot.
 fn readIn(core: *const Core, row: u32, tape: *const Tape, node: u32, property: Property) Shown {
-    if (property != .visibility) return read(tape, node, property);
-    return visibilityShown(visibility.visibilityUnder(tape, node, visibility.inheritedBy(core, row)));
+    return switch (property) {
+        .visibility => visibilityShown(visibility.visibilityUnder(tape, node, visibility.inheritedBy(core, row))),
+        .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, hit.inheritedBy(core, row))) .none else .auto),
+        else => read(tape, node, property),
+    };
 }
 
 /// The tape that `Window.allowKeep` let the window keep while the body of
@@ -3783,7 +3785,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .text_decoration_color => decorationColorShown(tape, node),
         .text_shadow => textShadowShown(tape, node),
         .visibility => visibilityShown(visibility.visibilityOf(tape, node)),
-        .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, .auto)) .none else .auto, tape.pointerEventsOf(node) == null),
+        .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, .auto)) .none else .auto),
     };
 }
 
@@ -3803,15 +3805,12 @@ fn visibilityOf(vector: Vector) visibility.Visibility {
     return if (vector[1] > 0.5) .collapse else .hidden;
 }
 
-/// A `pointer-events`, of which `none` is 1. A second number says whether the
-/// element inherits it, so that one which moves no more follows the
-/// elements around it again.
-fn pointerEventsShown(shown: style.PointerEvents, is_inherited: bool) Shown {
-    return .{ .vector = numbers(2, .{ @floatFromInt(@intFromBool(shown == .none)), @floatFromInt(@intFromBool(is_inherited)) }).vector, .class = .discrete };
+/// A `pointer-events`, of which `none` is 1.
+fn pointerEventsShown(shown: style.PointerEvents) Shown {
+    return .{ .vector = numbers(1, .{@floatFromInt(@intFromBool(shown == .none))}).vector, .class = .discrete };
 }
 
-fn pointerEventsOf(vector: Vector) ?style.PointerEvents {
-    if (vector[1] != 0) return null;
+fn pointerEventsOf(vector: Vector) style.PointerEvents {
     return if (vector[0] != 0) .none else .auto;
 }
 
@@ -4127,6 +4126,7 @@ noinline fn ownRecord(core: *Core, row: u32, node: u32, property: Property) Allo
         .visibility => if (inheritedOf(tape, node) == null) try tape.declareVisibility(core.gpa, node, null),
         // Only a tape that a sheet gave shadows has any to move.
         .text_shadow => if (tape.text_shadows) |declared| try declared.own(core.gpa, node),
+        .pointer_events => try ensurePointerEvents(tape, core.gpa, node),
         else => unreachable,
     }
 }
@@ -4139,6 +4139,9 @@ fn unmove(tape: *Tape, node: u32, property: Property) void {
             record.moved_visibility = null;
         },
         .text_shadow => if (tape.text_shadows) |declared| declared.stop(node),
+        .pointer_events => if (inheritedOf(tape, node)) |record| {
+            record.moved_pointer_events = .inherit;
+        },
         else => unreachable,
     }
 }
@@ -4168,6 +4171,7 @@ fn computed(core: *const Core, row: u32, node: u32, property: Property) Shown {
     const tape = &core.views.items(.tape)[row];
     return switch (property) {
         .visibility => visibilityShown(visibility.declaredIn(core, row, node)),
+        .pointer_events => pointerEventsShown(hit.declaredIn(core, row, node)),
         .text_shadow => if (tape.text_shadows) |declared| textShadowOf(tape, node, declared.computed(tape, node)) else .{ .is_none = true },
         else => unreachable,
     };
@@ -4456,9 +4460,10 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         },
         .pointer_events => {
             const record = inheritedOf(tape, node) orelse return false;
-            const was = hit.isPassedOver(tape, node, .auto);
-            record.pointer_events = .fromOptional(pointerEventsOf(v));
-            return was != hit.isPassedOver(tape, node, .auto);
+            const next: style.PointerEvents.Declared = .fromOptional(pointerEventsOf(v));
+            const was = record.moved_pointer_events;
+            record.moved_pointer_events = next;
+            return was != next;
         },
     }
     return false;
@@ -4600,16 +4605,14 @@ fn sizeShown(tape: *const Tape, node: u32, sizing: style.Sizing, comptime proper
     return shown;
 }
 
-/// What `allows` lets `property` move between `before` and `after`: a size to
-/// and from a keyword also where either side was written as `calc-size()`,
+/// What `allows` lets a size move between `before` and `after`: to and
+/// from a keyword also where either side was written as `calc-size()`,
 /// which interpolates with a length (css-sizing-4 §7.2), and to and from
-/// what only layout works out by no flip. A `pointer-events` that is the same
-/// inherited and declared does not flip.
-fn allowsBetween(allows: Allows, property: Property, before: Shown, after: Shown) Allows {
+/// what only layout works out by no flip.
+fn allowsBetween(allows: Allows, before: Shown, after: Shown) Allows {
     var both = allows;
     both.keywords = allows.keywords or before.is_calc_size or after.is_calc_size;
     both.discrete = allows.discrete and !before.eql(calculated) and !after.eql(calculated);
-    if (property == .pointer_events and before.vector[0] == after.vector[0]) both.discrete = false;
     return both;
 }
 
@@ -4675,7 +4678,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         // (css-color-4 §currentcolor-color).
         .text_shadow => textShadowVector(keyframe.text_shadow.?, if (keyframe.text_shadow.?.color == null) colorOf(textColorShown(tape, node).vector, 0) else .transparent),
         .visibility => visibilityShown(keyframe.visibility.?),
-        .pointer_events => pointerEventsShown(keyframe.pointer_events.?, false),
+        .pointer_events => pointerEventsShown(keyframe.pointer_events.?),
     };
 }
 

@@ -817,10 +817,19 @@ pub const Inherited = struct {
     /// The `pointer-events` a sheet gave it, or that it takes what the
     /// elements around it hand down.
     pointer_events: style.PointerEvents.Declared = .inherit,
+    /// The `pointer-events` that a transition or an animation gives it in
+    /// their place, or `inherit` when none moves them.
+    moved_pointer_events: style.PointerEvents.Declared = .inherit,
 
     /// The visibility the element shows, or null for the one around it.
     pub fn shownVisibility(record: *const Inherited) ?style.Visibility {
         return record.moved_visibility orelse record.visibility;
+    }
+
+    /// The `pointer-events` that hold for the element, or null for those of
+    /// the one around it.
+    pub fn shownPointerEvents(record: *const Inherited) ?style.PointerEvents {
+        return record.moved_pointer_events.unwrap() orelse record.pointer_events.unwrap();
     }
 };
 
@@ -3169,6 +3178,13 @@ pub fn declareSkipped(tape: *Tape, gpa: Allocator, node: u32, skips_contents: bo
 pub fn pointerEventsOf(tape: *const Tape, node: u32) ?style.PointerEvents {
     const index = std.sort.binarySearch(Inherited, tape.inherited.items, node, orderInherited) orelse return null;
     return tape.inherited.items[index].pointer_events.unwrap();
+}
+
+/// The `pointer-events` that hold for element `node`, what a motion gives it
+/// among them, or null for those of the one around it.
+pub fn shownPointerEventsOf(tape: *const Tape, node: u32) ?style.PointerEvents {
+    const index = std.sort.binarySearch(Inherited, tape.inherited.items, node, orderInherited) orelse return null;
+    return tape.inherited.items[index].shownPointerEvents();
 }
 
 /// Keeps the `pointer-events` of element `node`, as `declareVisibility`
