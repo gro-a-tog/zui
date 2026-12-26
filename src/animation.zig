@@ -409,6 +409,9 @@ pub const Moving = struct {
     /// Whether its transition moves an outline too and the element had none at
     /// the last take-in, which left the outline no entries.
     is_bare: bool = false,
+    /// Whether it moves one of `handed_down`, here so that a step of any other
+    /// property looks up no key for it.
+    is_inherited: bool,
 
     /// The value at `now`.
     pub fn at(moving: *const Moving, now: Io.Timestamp) Shown {
@@ -1457,6 +1460,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             };
             if (start) |from| if (isSize(property) and from.class == .discrete and sizingOf(from).isIntrinsic()) try ensureRareLayout(tape, gpa, node);
             found.value_ptr.* = .{ .segment = segment, .seen = table.pass, .value = .{ .property = .{
+                .is_inherited = handed_down.contains(property),
                 .view = row,
                 .node = node,
                 .renders = renders,
@@ -3340,7 +3344,7 @@ pub fn step(core: *Core) Allocator.Error!void {
             },
             .property => |*moving| {
                 const running = if (moving.running) |*running| running else continue;
-                if (handed_down.contains(keys[at].property)) {
+                if (moving.is_inherited) {
                     try stepHanded(core, at);
                     continue;
                 }
@@ -8151,7 +8155,7 @@ test "a filter sent to a longer list and back mid-way goes on from what it shows
     const timing: motion.Timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } };
     const blurred = filterShown(&.{.{ .blur = 8 }});
     const both = filterShown(&.{ .{ .blur = 8 }, .{ .brightness = 3 } });
-    var moving: Moving = .{ .view = 0, .node = 0, .renders = 0, .declared = blurred, .target = filterShown(&.{}), .timing = timing, .delay = .zero };
+    var moving: Moving = .{ .view = 0, .node = 0, .renders = 0, .declared = blurred, .target = filterShown(&.{}), .timing = timing, .delay = .zero, .is_inherited = false };
     var buffer: [@typeInfo(Vector).vector.len]style.Filter = undefined;
     const start: Io.Timestamp = .zero;
     restart(&moving, blurred, start);
