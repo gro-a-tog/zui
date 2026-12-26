@@ -2324,13 +2324,18 @@ const Walk = struct {
     }
 
     /// Where a line goes that a float before the cut left no room above
-    /// `natural`: under the float, and otherwise where `end` says, in the
-    /// column that holds it.
-    fn underFloat(walk: *Walk, natural: f32, end: End) End {
-        var under = end;
+    /// `natural`, in the column that holds it: under the float, but not above
+    /// `y`, where the flow stands. Where `end` says with no such float.
+    fn underFloat(walk: *Walk, natural: f32, y: f32, end: End) End {
+        var lowest: ?Float = null;
         for (walk.cutOf().floats.items) |float| {
-            if (@abs(float.natural - natural) > tolerance or float.bottom <= under.bottom) continue;
-            under = .{ .bottom = float.bottom, .column = @max(float.column, end.column) };
+            if (@abs(float.natural - natural) > tolerance) continue;
+            if (lowest == null or float.bottom > lowest.?.bottom) lowest = float;
+        }
+        var under = end;
+        if (lowest) |float| {
+            under.bottom = @max(float.bottom, y);
+            if (float.bottom > y) under.column = @max(float.column, end.column);
         }
         const columns_of = walk.container().columns.items;
         while (under.column + 1 < columns_of.len and under.bottom >= walk.endOf(under.column) - tolerance) {
@@ -3637,15 +3642,17 @@ const Walk = struct {
             const height = @max(line[1] - line[0] - cut, 0);
             walk.state.is_after_span = false;
             if (line[0] > (if (i == 0) all.start else all.of(i - 1, walk.scale)[1]) + tolerance and !walk.state.is_whole) {
-                // A float left the line no room higher up (CSS 2.2 §9.5).
-                var under = walk.underFloat(line[0], .{ .bottom = line[0] + by, .column = column });
-                walk.endRun((if (i == 0) all.start else all.of(i - 1, walk.scale)[1]) + by, under.bottom);
+                // A float left the line no room higher up (CSS 2.2 §9.5), which
+                // one that ended in a column before this does not.
+                const y = (if (i == 0) all.start else all.of(i - 1, walk.scale)[1]) + by;
+                var under = walk.underFloat(line[0], @max(y, walk.startOf(column)), .{ .bottom = line[0] + by, .column = column });
+                walk.endRun(y, under.bottom);
                 while (under.bottom > walk.endOf(under.column) - tolerance) {
                     walk.noteShortage(under.bottom + height - walk.endOf(under.column));
                     under.column = try walk.next(under.column, under.bottom);
                     walk.state.best = null;
                 }
-                if (under.column != column or under.bottom > line[0] + by + tolerance) {
+                if (under.column != column or @abs(under.bottom - line[0] - by) > tolerance) {
                     if (i != first) try pieces.append(walk.gpaOf(), all.piece(walk, n, .{ first, i }, by, column));
                     if (under.column != column) orphans = walk.state.orphans;
                     column = under.column;

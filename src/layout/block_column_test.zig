@@ -388,3 +388,24 @@ test "lines that a float pushes down from the top of a column break there with t
         },
     });
 }
+
+test "lines that a float held down go up again in a column that the float does not reach (CSS 2.2 §9.5)" {
+    const float: Piece = .{ .open = .{ .display = .block, .float = .left, .width = .{ .fixed = 16 }, .height = .{ .fixed = 24 } } };
+    const inner: Piece = .{ .open_paragraph = .{ .display = .block } };
+    try expectParts(&.{
+        .{
+            .least = 2,
+            .pieces = &.{ block(16, .{}), .close, float, .close, inner, .{ .text = "bbbbb bbbbb bbbbb" }, .close },
+            .parts = &.{ null, &.{at(0, 16, 16, 24)}, &.{at(40, 0, 40, 48)}, null, &.{at(40, 0, 48, 48)} },
+        },
+        .{
+            .least = 3,
+            .pieces = &.{ block(16, .{}), .close, float, .close, inner, .{ .text = "aa\nbbbbb bbbbb bbbbb" }, .close },
+            .parts = &.{ null, &.{at(0, 16, 16, 24)}, &.{at(40, 0, 40, 64)}, null, &.{at(40, 0, 48, 64)} },
+        },
+        .{
+            .pieces = &.{ block(16, .{}), .close, float, .close, inner, .{ .text = "bbbbb bbbbb bbbbb" }, .close },
+            .parts = &.{ null, &.{at(0, 16, 16, 24)}, &.{ at(0, 16, 40, 48), at(40, 0, 40, 32) }, null, &.{at(0, 0, 88, 56)} },
+        },
+    });
+}
