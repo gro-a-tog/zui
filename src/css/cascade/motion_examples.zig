@@ -811,6 +811,26 @@ test "an element that can move its transform has a plane from the paint that sta
     }
 }
 
+test "an element that turns all the way has a plane from the paint that starts the motion, though both ends show it alike" {
+    for ([_][2][]const u8{ .{ "none", "rotate(360deg)" }, .{ "rotate(0deg)", "rotate(360deg)" }, .{ "scale(1) scale(1)", "scale(-1) scale(-1)" } }, [_]f32{ 0, 0, 0.25 }) |case, across| {
+        errdefer std.debug.print("{s} to {s}\n", .{ case[0], case[1] });
+        var buffer: [512]u8 = undefined;
+        var window = try Family.open(try std.mem.print(&buffer,
+            \\.card {{ width: 200px; height: 60px; padding: 10px }}
+            \\.inner {{ width: 50px; height: 20px; background-color: #000000; transform: {s}; transition: transform 1s linear }}
+            \\.card:hover .inner {{ transform: {s} }}
+        , .{ case[0], case[1] }));
+        defer window.deinit();
+        try testing.expectEqual(null, planeShift(&window));
+        try window.dispatch(.{ .pointer_move = .{ .x = 150, .y = 50 } });
+        try window.frame();
+        try testing.expect(planeShift(&window) != null);
+        try stepTo(&window, 250);
+        try testing.expectEqual(0, window.core.stats.segments_painted);
+        try testing.expectApproxEqAbs(across, innerPlane(&window).r0.x, 1e-3);
+    }
+}
+
 test "an element makes a stacking context while its transform moves it, and at rest only where it declares one (css-transforms-1 §transform-rendering)" {
     for ([_][]const u8{ "", "transform: translateX(0);" }) |transform| {
         errdefer std.debug.print("at rest: {s}\n", .{transform});

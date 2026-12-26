@@ -1449,7 +1449,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
                 rest_functions = list_shown;
             };
         }
-        try declareFunctions(core, key, segment, rest, rest_functions, functions);
+        try declareFunctions(core, row, key, rest, rest_functions, functions);
     };
     var fresh: [property_count]Shown = undefined;
     var wanted_each = wanted.iterator();
@@ -2107,11 +2107,18 @@ fn takeMotion(tape: *Tape, declared: *const Declared) void {
 /// transform with, for the paint after the take-in, which starts its
 /// transition. An element with no transition of its transform yet rests at
 /// `rest`, of the functions `rest_functions`.
-fn declareFunctions(core: *Core, key: Tape.Key, segment: u32, rest: Mat4, rest_functions: ?*const style.TransformList, functions: ?*const style.TransformList) Allocator.Error!void {
+fn declareFunctions(core: *Core, row: u32, key: Tape.Key, rest: Mat4, rest_functions: ?*const style.TransformList, functions: ?*const style.TransformList) Allocator.Error!void {
     const table = &core.scene.animations;
+    const segment = core.views.items(.segment)[row];
     const found = try table.put(core.gpa, .{ .element = key, .property = .transform }, segment);
     if (found.found_existing) {
-        found.value_ptr.value.transform.declared = functions;
+        const transform = &found.value_ptr.value.transform;
+        transform.declared = functions;
+        // Lists of one matrix, as `rotate(0deg)` and `rotate(360deg)`, are no
+        // change to the restyle, which asks for no paint then.
+        if (transform.functions) |was| if (functions) |next| {
+            if (was != next and !was.eql(next.*)) try inherit.mark(core, row, .paint);
+        };
         return;
     }
     // The paint after this take-in finds it and gives it its plane, and
