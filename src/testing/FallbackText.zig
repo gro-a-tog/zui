@@ -20,9 +20,9 @@ pub const Options = Text.Options;
 
 /// The face of "W", which reaches 16 above the baseline and 8 below at 16
 /// pixels, where the font reaches 12 and 4.
-pub const tall_face: text.FontId = .fromIndex(text.FontId.max_count - 1).?;
+pub const tall_face: text.FontId = text.FontId.fromIndex(text.FontId.max_count - 1).?;
 /// The face of "V", which has the metrics of the font.
-pub const twin_face: text.FontId = .fromIndex(text.FontId.max_count - 2).?;
+pub const twin_face: text.FontId = text.FontId.fromIndex(text.FontId.max_count - 2).?;
 
 pub fn init(gpa: Allocator, io: std.Io, options: Options) !FallbackText {
     return .{ .inner = try .init(gpa, io, options) };

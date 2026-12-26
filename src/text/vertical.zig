@@ -7,7 +7,6 @@ const Allocator = std.mem.Allocator;
 const uucode = @import("uucode");
 const geometry = @import("../geometry.zig");
 const text = @import("../text.zig");
-const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
 const writing_mode = @import("../style/writing_mode.zig");
 const Turn = writing_mode.Turn;
@@ -15,7 +14,7 @@ const Writing = writing_mode.Writing;
 const WritingMode = writing_mode.WritingMode;
 
 /// Unicode's Vertical_Orientation.
-pub const Orientation = uucode.types.VerticalOrientation;
+pub const Orientation: type = uucode.types.VerticalOrientation;
 
 /// A stretch of a text whose glyphs stand one way, in bytes.
 pub const Stretch = struct {
@@ -118,7 +117,58 @@ pub fn rectOf(mode: WritingMode, rect: geometry.Rect) geometry.Rect {
     };
 }
 
+/// Where what paint draws beside the glyphs of a vertical text stands on the
+/// screen: x runs along the line, and y toward line-under, both from the corner
+/// where the flow of a box starts.
+pub const Frame = struct {
+    mode: WritingMode,
+    /// That corner on the screen, in device pixels.
+    corner: geometry.Point,
+
+    /// The frame of `rect`, a box on the screen in logical pixels.
+    pub fn of(mode: WritingMode, rect: geometry.Rect, scale: f32) Frame {
+        const corner = cornerOf(mode, rect);
+        return .{ .mode = mode, .corner = .{ .x = corner.x * scale, .y = corner.y * scale } };
+    }
+
+    /// How far `y` of the flow stands toward line-under.
+    pub fn underOf(frame: Frame, y: f32) f32 {
+        return if (frame.mode.hasFlippedLines()) -y else y;
+    }
+
+    /// The whole pixel toward line-under that a glyph takes whose baseline
+    /// stands at `y` of the flow.
+    pub fn baselineOf(frame: Frame, y: f32) f32 {
+        const shown = @floor(penOf(frame.mode, 0, y, 0).x + 0.5);
+        return if (frame.mode == .sideways_lr) shown else -shown;
+    }
+
+    /// Where `rect` of the frame stands on the screen, in device pixels.
+    pub fn rectOf(frame: Frame, rect: geometry.Rect) geometry.Rect {
+        // The feet of the glyphs point left in every mode but one.
+        const turned = vertical.rectOf(if (frame.mode == .sideways_lr) .sideways_lr else .vertical_rl, rect);
+        return .{ .x = frame.corner.x + turned.x, .y = frame.corner.y + turned.y, .w = turned.w, .h = turned.h };
+    }
+};
+
+const vertical = @This();
+
 const testing = std.testing;
+
+test Frame {
+    const box: geometry.Rect = .{ .x = 7, .y = 9, .w = 60, .h = 100 };
+    // A line 2 thick, 3 under a baseline 20 across the lines, from 12 to 42
+    // along it.
+    for ([_]WritingMode{ .vertical_rl, .vertical_lr, .sideways_lr }, [_]geometry.Rect{
+        .{ .x = 7 + 60 - 20 - 3 - 2, .y = 9 + 12, .w = 2, .h = 30 },
+        .{ .x = 7 + 20 - 3 - 2, .y = 9 + 12, .w = 2, .h = 30 },
+        .{ .x = 7 + 20 + 3, .y = 9 + 100 - 12 - 30, .w = 2, .h = 30 },
+    }) |mode, expected| {
+        const frame: Frame = .of(mode, box, 1);
+        try testing.expectEqual(frame.underOf(20), frame.baselineOf(20));
+        try testing.expectEqual(expected, frame.rectOf(.{ .x = 12, .y = frame.baselineOf(20) + 3, .w = 30, .h = 2 }));
+    }
+}
 
 test orientationOf {
     try testing.expectEqual(.rotated, orientationOf("A"));

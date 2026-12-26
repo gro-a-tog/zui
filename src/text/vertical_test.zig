@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
 const Rect = @import("../geometry.zig").Rect;
@@ -12,6 +13,11 @@ const TestWindow = @import("../testing.zig").Window;
 /// `words` of 14 pixels, whose lines are 15 high, in a box 45 pixels square at
 /// (10, 20), as one text or as the runs of a paragraph.
 fn Page(comptime words: []const []const u8, comptime spacing: style.TextSpacing, comptime is_paragraph: bool) type {
+    return DecoratedPage(words, spacing, is_paragraph, null);
+}
+
+/// `Page` whose box draws `decoration`.
+fn DecoratedPage(comptime words: []const []const u8, comptime spacing: style.TextSpacing, comptime is_paragraph: bool, comptime decoration: ?style.TextDecoration) type {
     return struct {
         pub const Props = struct {};
 
@@ -22,10 +28,12 @@ fn Page(comptime words: []const []const u8, comptime spacing: style.TextSpacing,
             if (is_paragraph) {
                 const paragraph = ui.openParagraph(.{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 } }, .{});
                 defer ui.closeParagraph(paragraph);
+                if (decoration) |declared| ui.decorateText(declared);
                 for (words) |word| ui.write(word, .{});
             } else {
                 const box = ui.open(.{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 } });
                 defer ui.close(box);
+                if (decoration) |declared| ui.decorateText(declared);
                 ui.write(words[0], .{ .wrap = .words, .width = .fill });
             }
         }
@@ -33,12 +41,17 @@ fn Page(comptime words: []const []const u8, comptime spacing: style.TextSpacing,
 }
 
 fn expectGlyphs(window: *const TestWindow, expected: []const Rect) !void {
+    return expectRecords(window, .glyph, expected);
+}
+
+/// The places on the screen of the records of `kind`, in the order they paint.
+fn expectRecords(window: *const TestWindow, kind: scene.Record.Kind, expected: []const Rect) !void {
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     var rects: std.ArrayList(Rect) = .empty;
     defer rects.deinit(testing.allocator);
     for (records) |record| {
-        if (record.kind == .glyph) try rects.append(testing.allocator, record.rect);
+        if (record.kind == kind) try rects.append(testing.allocator, record.rect);
     }
     try testing.expectEqualSlices(Rect, expected, rects.items);
 }
@@ -132,6 +145,45 @@ test "a character of the orientation Tr lies on its side without a glyph for a v
         .{ .x = 43, .y = 20, .w = 7, .h = 11 },
         .{ .x = 44, .y = 34, .w = 11, .h = 7 },
     });
+}
+
+fn expectLines(comptime word: []const u8, comptime spacing: style.TextSpacing, comptime decoration: style.TextDecoration, expected: []const Rect) !void {
+    var window: TestWindow = try .init(testing.allocator, testing.io, DecoratedPage(&.{word}, spacing, true, decoration), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try expectRecords(&window, .quad, expected);
+}
+
+test "an underline of a vertical line goes on the side that its position or its language says, and the overline on the other (css-text-decor-4 2.7)" {
+    // The text of the first line is 40 to 55 in vertical-rl, and 10 to 25 in
+    // vertical-lr, whose ascenders point the same way.
+    const left: Rect = .{ .x = 38, .y = 20, .w = 1, .h = 28 };
+    const right: Rect = .{ .x = 56, .y = 20, .w = 1, .h = 28 };
+    const word = "ab\u{6f22}";
+    const vertical_rl: Writing = .{ .mode = .vertical_rl };
+    try expectLines(word, .{ .writing = vertical_rl }, .underline, &.{left});
+    try expectLines(word, .{ .writing = .{ .mode = .vertical_lr } }, .underline, &.{.{ .x = 8, .y = 20, .w = 1, .h = 28 }});
+    try expectLines(word, .{ .writing = vertical_rl, .variant = .{ .language = .of("ja") } }, .underline, &.{right});
+    try expectLines(word, .{ .writing = vertical_rl, .variant = .{ .language = .of("ja") } }, .{ .line = .{ .underline = true }, .underline_position = .{ .side = .left } }, &.{left});
+    try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .underline = true }, .underline_position = .{ .side = .right }, .underline_offset = .{ .length = 4 } }, &.{.{ .x = 59, .y = 20, .w = 1, .h = 28 }});
+    // The overline touches the text from inside, and moves over when the
+    // underline takes its side.
+    try expectLines(word, .{ .writing = vertical_rl }, .overline, &.{.{ .x = 54, .y = 20, .w = 1, .h = 28 }});
+    try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .overline = true }, .underline_position = .{ .side = .right } }, &.{left});
+}
+
+test "an underline of a sideways line stands beside the alphabetic baseline" {
+    // The baseline is at 44, and at 21 where the lines run up from (10, 65).
+    try expectLines("abc", .{ .writing = .{ .mode = .sideways_rl } }, .underline, &.{.{ .x = 42, .y = 20, .w = 1, .h = 21 }});
+    try expectLines("abc", .{ .writing = .{ .mode = .vertical_rl, .orientation = .sideways } }, .underline, &.{.{ .x = 42, .y = 20, .w = 1, .h = 21 }});
+    try expectLines("abc", .{ .writing = .{ .mode = .sideways_lr } }, .underline, &.{.{ .x = 22, .y = 44, .w = 1, .h = 21 }});
+}
+
+test "an underline of a vertical line skips the ink of the turned glyphs it crosses" {
+    // The boxes of the letters fill 7 of 7 pixels, and leave no line. The
+    // upright glyph cuts none.
+    const raised: style.TextDecoration = .{ .line = .{ .underline = true }, .underline_offset = .{ .length = -8 } };
+    try expectLines("ab\u{6f22}", .{ .writing = .{ .mode = .vertical_rl } }, raised, &.{.{ .x = 47, .y = 35, .w = 1, .h = 13 }});
 }
 
 test "a warm frame of vertical text allocates nothing" {

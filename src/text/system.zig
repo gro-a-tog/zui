@@ -722,7 +722,8 @@ pub fn System(comptime Stack: type) type {
             target: *scene.Scene,
             out: *std.ArrayList(scene.Record),
         ) Error!void {
-            assert(options.scale > 0 and mode.isVertical());
+            assert(options.scale > 0);
+            assert(mode.isVertical());
             const cached = system.lines.at(ref);
             cached.cut(options.width, options.cut);
             if (cached.records_scale != options.scale or cached.records_generation != system.atlas.generation or !cached.records_corner.eql(options.corner)) {

@@ -6080,16 +6080,18 @@ const Values = struct {
         return if (distance.px == 0) .{ .percent = distance.percent } else .{ .sum = distance };
     }
 
-    /// A `text-underline-position` in a horizontal writing mode: `auto`,
-    /// `from-font`, or `under`, with `left` or `right` beside, which name
-    /// the side in a vertical one (css-text-decor-4 §3.3).
+    /// A `text-underline-position`: `auto`, or `from-font` or `under` and
+    /// `left` or `right` in any order, or one of them (css-text-decor-4 §2.7).
     fn underlinePosition(v: *Values) ?style.text_decoration.UnderlinePosition {
+        const Position = style.text_decoration.UnderlinePosition;
+        const baselines = [_]struct { []const u8, Position.Line }{ .{ "from-font", .from_font }, .{ "under", .under } };
+        const sides = [_]struct { []const u8, Position.Side }{ .{ "left", .left }, .{ "right", .right } };
         if (v.isKeyword("auto")) return .auto;
-        if (v.isKeyword("from-font")) return .from_font;
-        const side = v.isKeyword("left") or v.isKeyword("right");
-        if (!v.isKeyword("under")) return if (side) .auto else null;
-        if (!side) _ = v.isKeyword("left") or v.isKeyword("right");
-        return .under;
+        const before = v.maybeKeyword(Position.Side, &sides);
+        const by = v.maybeKeyword(Position.Line, &baselines);
+        const side = before orelse v.maybeKeyword(Position.Side, &sides);
+        if (by == null and side == null) return null;
+        return .{ .line = by orelse .auto, .side = side orelse .auto };
     }
 
     fn isDelim(v: *Values, c: u8) bool {
