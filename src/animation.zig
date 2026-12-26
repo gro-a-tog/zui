@@ -437,6 +437,8 @@ pub const Table = struct {
     active: std.ArrayList(u32) = .empty,
     /// How many entries each view has, by its segment.
     held: std.ArrayList(Held) = .empty,
+    /// How many entries are animations through keyframes.
+    keyframed: u32 = 0,
     /// How many transitions and animations move, which ask for frames.
     running: u32 = 0,
     /// How many animations that run forever did not show at the last count,
@@ -547,6 +549,7 @@ pub const Table = struct {
         const kind = kindOf(key);
         if (!found.found_existing) {
             table.held.items[segment].countOf(kind).* += 1;
+            table.keyframed += @intFromBool(kind == .keyframes);
         } else if (found.value_ptr.segment != segment) {
             table.held.items[found.value_ptr.segment].countOf(kind).* -= 1;
             table.held.items[segment].countOf(kind).* += 1;
@@ -588,6 +591,7 @@ pub const Table = struct {
         table.settle(at);
         const entry = &table.entries.values()[at];
         table.held.items[entry.segment].countOf(entry.value).* -= 1;
+        table.keyframed -= @intFromBool(entry.value == .keyframes);
         if (table.stored.count() != 0) table.may_prune = true;
         table.entries.swapRemoveAt(at);
         if (at == table.entries.count()) return;
@@ -2798,8 +2802,13 @@ fn isAnimated(table: *const Table, key: Tape.Key, property: Property) bool {
 /// Whether an animation of the element with `key` that applies now moves or
 /// holds one of `properties`, and so shows it over the element's looks
 /// (css-cascade-5 §cascade-sort).
-pub fn isHeld(table: *const Table, key: Tape.Key, properties: Property.Set) bool {
-    if (table.entries.count() == 0) return false;
+///
+/// In line, so that a window without animations tests one count for it.
+pub inline fn isHeld(table: *const Table, key: Tape.Key, properties: Property.Set) bool {
+    return table.keyframed != 0 and isHeldOf(table, key, properties);
+}
+
+noinline fn isHeldOf(table: *const Table, key: Tape.Key, properties: Property.Set) bool {
     var index: u8 = 1;
     while (table.entries.getPtr(.{ .element = key, .property = .transform, .animation = index })) |entry| : (index +%= 1) {
         if (entry.value != .keyframes) return false;
