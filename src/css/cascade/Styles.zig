@@ -40,6 +40,7 @@ const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
 const line_snap = @import("line_snap.zig");
+const logical = @import("../logical.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
@@ -137,10 +138,10 @@ scratch: std.ArrayList(u32) = .empty,
 /// `restyleView` sets for `shareOrCascade` only while it tracks one, so as
 /// not to pass it to every element.
 outer_align: inline_layout.TextAlign = .start,
-/// The direction that the element being restyled inherits, which
+/// The flow that the element being restyled inherits, which
 /// `restyleView` sets for `shareOrCascade` only while it tracks one, as it
 /// sets `outer_align`.
-outer_direction: bidi.Direction = .left_to_right,
+outer_flow: logical.Flow = .initial,
 /// What the last run of each body read with `Ui.inherited` inside its own
 /// elements, which each restyle of its view compares with what it computes.
 reads: std.ArrayList(Read) = .empty,
@@ -278,9 +279,9 @@ pub const View = struct {
     /// lists are empty while no rule of the sheet sets either and the slot
     /// hands the initial ones, which most views are.
     aligns: std.ArrayList(inline_layout.TextAlign) = .empty,
-    directions: std.ArrayList(bidi.Direction) = .empty,
+    flows: std.ArrayList(logical.Flow) = .empty,
     handed_align: inline_layout.TextAlign = .start,
-    handed_direction: bidi.Direction = .left_to_right,
+    handed_flow: logical.Flow = .initial,
     /// The visibility and the `pointer-events` its slot handed it when a
     /// restyle last looked, where a transition may move one.
     handed_visibility: visibilities.Visibility = .visible,
@@ -301,7 +302,7 @@ pub const View = struct {
         view.rooms.deinit(gpa);
         view.customs.deinit(gpa);
         view.aligns.deinit(gpa);
-        view.directions.deinit(gpa);
+        view.flows.deinit(gpa);
         view.sizes.deinit(gpa);
         view.containers.deinit(gpa);
         view.last_containers.deinit(gpa);
@@ -1046,9 +1047,9 @@ pub noinline fn forget(styles: *Styles, core: *const Core, row: u32) void {
     view.customs.clearRetainingCapacity();
     view.handed_customs = .empty;
     view.aligns.clearRetainingCapacity();
-    view.directions.clearRetainingCapacity();
+    view.flows.clearRetainingCapacity();
     view.handed_align = .start;
-    view.handed_direction = .left_to_right;
+    view.handed_flow = .initial;
     view.handed_visibility = .visible;
     view.handed_pointer_events = .auto;
     if (styles.custom_motions.hasPlaces() or styles.custom_motions.sizes.count() != 0) {
@@ -2037,13 +2038,25 @@ fn isNodeFree(records: Style.Records) bool {
     return records.grid == null and records.transform == null and records.clip == null and records.position == null and records.inline_align == null;
 }
 
-/// Notes in `records` of element `node` whether it reads from right to left,
-/// by its own direction or by `inherited`, and gives one that does a rare
-/// layout record.
-fn noteDirection(records: *Style.Records, node: u32, inherited: bidi.Direction) void {
-    const is_rtl = (records.handed.direction.unwrap() orelse inherited) == .right_to_left;
-    if (is_rtl and records.flexbox == null) records.flexbox = .{ .node = node };
-    if (records.flexbox) |*record| record.is_rtl = is_rtl;
+/// Notes in `records` of element `node`, whose computed style is `computed`,
+/// its flow: its own direction and writing mode, or those of `outer`, which
+/// it inherits. Gives one whose flow is not the initial one a rare layout
+/// record.
+fn noteFlow(records: *Style.Records, tape: *const Tape, node: u32, computed: *const Style, outer: logical.Flow) void {
+    const is_rtl = if (records.handed.direction.unwrap()) |direction| direction == .right_to_left else outer.is_rtl;
+    const flow: logical.Flow = .{ .mode = modeOf(computed) orelse outer.mode, .is_rtl = is_rtl };
+    if (flow != logical.Flow.initial and records.flexbox == null) records.flexbox = .bare(tape.nodes.slice(), node);
+    if (records.flexbox) |*record| {
+        record.is_rtl = is_rtl;
+        record.marks.mode = flow.mode;
+    }
+}
+
+/// The writing mode that `computed` sets, or null for one that inherits its
+/// parent's.
+fn modeOf(computed: *const Style) ?style.WritingMode {
+    const group = computed.text_spacing orelse return null;
+    return group.writing_mode;
 }
 
 /// The size a container at `node` of view `row` is queried at: its content
@@ -2144,9 +2157,9 @@ fn isExtended(styles: *const Styles, core: *const Core, row: u32) bool {
         if (paragraphs.firsts.items.len != 0) return true;
     }
     const view = &styles.views.items[row];
-    if (view.handed_align != .start or view.handed_direction != .left_to_right) return true;
-    const aligned, const direction = styles.handedLine(core, row);
-    if (aligned != .start or direction != .left_to_right) return true;
+    if (view.handed_align != .start or view.handed_flow != logical.Flow.initial) return true;
+    const aligned, const flow = styles.handedLine(core, row);
+    if (aligned != .start or flow != logical.Flow.initial) return true;
     for (tape.inherited.items) |record| {
         if (!record.attached.eql(.empty)) return true;
     }
@@ -2195,21 +2208,21 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     try core.restyles.reserve(gpa, nodes.len);
     try view.customs.resize(gpa, nodes.len);
     view.handed_customs = styles.handedCustoms(core, row);
-    const was_direction = view.handed_direction;
-    if (extended) view.handed_align, view.handed_direction = styles.handedLine(core, row);
+    const was_flow = view.handed_flow;
+    if (extended) view.handed_align, view.handed_flow = styles.handedLine(core, row);
     // The plain copy knows at compile time that it does no feature's work.
     const features: std.EnumSet(Rules.Feature) = if (extended) styles.rules.features else .empty;
     view.weighs_cursor = features.contains(.cursor);
-    // `text-align` and `direction` inherit: each element's goes down to
-    // the elements inside it and through a slot to the view it mounts.
+    // `text-align`, `direction` and `writing-mode` inherit: each element's go
+    // down to the elements inside it and through a slot to the view it mounts.
     const tracks_align = features.contains(.text_align) or (extended and view.handed_align != .start);
-    // A side that follows the direction reads each element's, which may
-    // be one declared in Zig.
-    const tracks_direction = features.contains(.direction) or (extended and view.handed_direction != .left_to_right);
+    // A side that follows the flow reads each element's, which may be one
+    // declared in Zig.
+    const tracks_flow = features.contains(.flow) or (extended and view.handed_flow != logical.Flow.initial);
     if (tracks_align) try view.aligns.resize(gpa, nodes.len) else view.aligns.clearRetainingCapacity();
-    if (tracks_direction) try view.directions.resize(gpa, nodes.len) else view.directions.clearRetainingCapacity();
+    if (tracks_flow) try view.flows.resize(gpa, nodes.len) else view.flows.clearRetainingCapacity();
     view.sizes.clearRetainingCapacity();
-    const tracks_line = tracks_align or tracks_direction;
+    const tracks_line = tracks_align or tracks_flow;
     // Only a sheet that makes boxes for `::before` and `::after` has any
     // in the tape, and the room of their texts is that of the last run.
     const generates = features.contains(.generated);
@@ -2315,9 +2328,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         // What the cascade aligned the element to, when a rule names it.
         var own_align: ?inline_layout.TextAlign = null;
         const generated: ?Tape.Generated = if (generates) Tape.generatedOf(nodes, node) else null;
-        const outer_direction: ?bidi.Direction = if (!tracks_direction) null else if (parent == node) view.handed_direction else view.directions.items[parent];
-        const is_in_rtl = tracks_direction and outer_direction.? == .right_to_left;
-        if (entries.len != 0 or was_saved or takes_align or generated != null or is_in_rtl) {
+        const outer_flow: ?logical.Flow = if (!tracks_flow) null else if (parent == node) view.handed_flow else view.flows.items[parent];
+        // A body may have declared a mode that the rules around it take back.
+        const is_flowed = tracks_flow and (outer_flow.? != logical.Flow.initial or tape.modeOf(node).isVertical());
+        if (entries.len != 0 or was_saved or takes_align or generated != null or is_flowed) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
             const found = tape.decorOf(node);
@@ -2344,7 +2358,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 break :shared slot;
             } else shared: {
                 if (tracks_align) styles.outer_align = outer_align;
-                if (outer_direction) |direction| styles.outer_direction = direction;
+                if (outer_flow) |flow| styles.outer_flow = flow;
                 break :shared try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
             };
             const is_styled = entries.len != 0 or generated != null;
@@ -2383,7 +2397,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 });
             }
             const directions = tape.inherited.items.len;
-            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, outer_direction, &has_new_direction)) {
+            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, outer_flow, &has_new_direction)) {
                 styles.stats.changed += 1;
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
@@ -2392,7 +2406,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
             if (writes_anchors) {
                 var fields_own: Own = .init(fields, outer_align);
-                if (outer_direction) |direction| fields_own.direction = direction;
+                if (outer_flow) |flow| fields_own.flow = flow;
                 try anchors.note(&.{
                     .styles = styles,
                     .core = core,
@@ -2439,14 +2453,18 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             const has_new_customs = child < styles.views.items.len and styles.views.items[child].handed_customs != own_customs;
             // A view that this one handed other values before has them to
             // put back.
-            const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_direction != .left_to_right;
+            const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_flow != logical.Flow.initial;
             const has_new_shadows = writes_shadows and text_shadows.isHandedNew(core, tape, node, child);
             if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
         }
     }
-    if (has_new_direction or (extended and (view.handed_direction != was_direction or view.handed_direction != .left_to_right))) {
-        text_element.assignDirectionsFrom(tape, view.handed_direction);
-        if (view.handed_direction != was_direction) change = .layout;
+    if (extended and (tracks_flow or view.handed_flow != was_flow)) if (tape.layout_scratch) |scratch| {
+        scratch.mode = view.handed_flow.mode;
+        scratch.has_modes = scratch.mode.isVertical() or tape.hasModes();
+    };
+    if (has_new_direction or (extended and (view.handed_flow != was_flow or view.handed_flow != logical.Flow.initial))) {
+        text_element.assignDirectionsFrom(tape, if (view.handed_flow.is_rtl) .right_to_left else .left_to_right);
+        if (view.handed_flow != was_flow) change = .layout;
     }
     if (extended) change = change.max(firsts_cascade.finish(styles, tape));
     if (styles.rules.may_overlap or styles.rules.trims_margins) if (tape.layout_scratch) |scratch| {
@@ -2668,7 +2686,7 @@ fn shareOrCascade(
     var own: Own = undefined;
     if (extended) {
         own = .init(fields, styles.outer_align);
-        own.direction = styles.outer_direction;
+        own.flow = styles.outer_flow;
         up.own = &own;
     }
     // Before `styleOne`, whose result may be in the scratch that this writes.
@@ -3412,11 +3430,11 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         const conditional = conditionalOf(&styles.rules.index, entries);
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
         var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
-        const tracks_direction = view.directions.items.len > node;
+        const tracks_flow = view.flows.items.len > node;
         var asked: Own = undefined;
-        if (tracks_align or tracks_direction or !fields.eql(.empty)) {
+        if (tracks_align or tracks_flow or !fields.eql(.empty)) {
             asked = .init(fields, outer_align);
-            if (tracks_direction) asked.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
+            if (tracks_flow) asked.flow = if (parent == node) view.handed_flow else view.flows.items[parent];
             up.own = &asked;
         }
         const picture = pictureOf(&declared);
@@ -3463,11 +3481,11 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     const is_flattened = styles.rules.sets.contains(.opacity) and tape.transformOf(node) != null;
     if (generated != null or is_unrecorded or is_flattened or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
-        const outer_direction: ?bidi.Direction = if (view.directions.items.len <= node) null else if (parent == node) view.handed_direction else view.directions.items[parent];
+        const outer_flow: ?logical.Flow = if (view.flows.items.len <= node) null else if (parent == node) view.handed_flow else view.flows.items[parent];
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current, outer_align);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
         if (styles.rules.features.contains(.inline_align)) try styled.computed.alignRecords(&next_records, styles.rare.allocator(), node);
-        if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
+        if (outer_flow) |outer_of| noteFlow(&next_records, tape, node, &styled.computed, outer_of);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -3541,7 +3559,7 @@ noinline fn noteAnchors(styles: *Styles, core: *Core, element: tree.Element, app
     const tape = &core.views.items(.tape)[element.view];
     const parent = tape.nodes.items(.parent)[node];
     var own: Own = .init(fields, view.alignAround(tape, node));
-    if (view.directions.items.len > node) own.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
+    if (view.flows.items.len > node) own.flow = if (parent == node) view.handed_flow else view.flows.items[parent];
     return anchors.noteAlone(&.{
         .styles = styles,
         .core = core,
@@ -3976,19 +3994,16 @@ pub const Own = struct {
     keeps_gap: bool = false,
     keeps_line_gap: bool = false,
     text_align: inline_layout.TextAlign = .start,
-    /// The direction the element inherits, which the inline sides of
-    /// `float` and `clear` follow, as do the sides of the flow-relative
-    /// properties where the element sets none of its own.
-    direction: bidi.Direction = .left_to_right,
+    /// The flow the element inherits, which the inline sides of `float` and
+    /// `clear` follow, as do the sides of the flow-relative properties where
+    /// the element sets none of its own.
+    flow: logical.Flow = .initial,
     /// Whether the size that `attached` holds is the one that
     /// `font_sizes.apply` found under way, over any declaration.
     shows_size: bool = false,
-    /// Where the cascade mirrors what follows the direction, for its second
-    /// pass over an element whose direction or containing block is `rtl`
-    /// (`mirrorFlow`), or null for the first pass.
-    flowing: ?Flowing = null,
-
-    const Flowing = struct { is_rtl: bool, is_outer_rtl: bool };
+    /// The element's own flow, for the second pass of the cascade, which
+    /// turns to it what follows the flow (`turnFlow`), or null for the first.
+    flowing: ?logical.Flow = null,
 
     pub fn init(fields: style.Box.Attached, text_align: inline_layout.TextAlign) Own {
         if (fields.eql(.empty)) return .{ .text_align = text_align };
@@ -4274,19 +4289,19 @@ fn fontOf(size: f32, line_height: f32, proportions: ?css_values.Proportions) css
     };
 }
 
-/// The `text-align` and the `direction` the slot of view `row` hands it:
-/// what the element it sits in hands down, as the restyle of the view
-/// around it found them.
-fn handedLine(styles: *const Styles, core: *const Core, row: u32) struct { inline_layout.TextAlign, bidi.Direction } {
-    if (row == Core.root) return .{ .start, .left_to_right };
+/// The `text-align` and the flow the slot of view `row` hands it: what the
+/// element it sits in hands down, as the restyle of the view around it found
+/// them.
+fn handedLine(styles: *const Styles, core: *const Core, row: u32) struct { inline_layout.TextAlign, logical.Flow } {
+    if (row == Core.root) return .{ .start, .initial };
     const views = core.views.slice();
     const up = views.items(.parent)[row];
-    if (up >= styles.views.items.len) return .{ .start, .left_to_right };
+    if (up >= styles.views.items.len) return .{ .start, .initial };
     const around = &styles.views.items[up];
     const slot = views.items(.slot)[row];
     return .{
         if (slot < around.aligns.items.len) around.aligns.items[slot] else .start,
-        if (slot < around.directions.items.len) around.directions.items[slot] else .left_to_right,
+        if (slot < around.flows.items.len) around.flows.items[slot] else .initial,
     };
 }
 
@@ -4321,13 +4336,17 @@ fn orderSizes(node: u32, set: SizesSet) std.math.Order {
 
 /// Keeps what element `node` of `view`, whose parent is `parent`, hands
 /// down of the lines: `aligned`, the alignment the cascade gave it or it
-/// inherits, since only a paragraph keeps one in its tape, and the
-/// direction it or a sheet declared, or else the one it inherits. Out of
-/// line, as most views track neither.
+/// inherits, since only a paragraph keeps one in its tape, and its flow: the
+/// direction it or a sheet declared, or else the one it inherits, and the
+/// writing mode of its record. Out of line, as most views track neither.
 noinline fn noteLine(view: *View, tape: *const Tape, node: u32, parent: u32, aligned: inline_layout.TextAlign) void {
     if (view.aligns.items.len != 0) view.aligns.items[node] = aligned;
-    if (view.directions.items.len != 0) {
-        view.directions.items[node] = directionOf(tape, node) orelse if (parent == node) view.handed_direction else view.directions.items[parent];
+    if (view.flows.items.len != 0) {
+        const outer = if (parent == node) view.handed_flow else view.flows.items[parent];
+        view.flows.items[node] = .{
+            .mode = tape.modeOf(node),
+            .is_rtl = if (directionOf(tape, node)) |direction| direction == .right_to_left else outer.is_rtl,
+        };
     }
 }
 
@@ -4335,8 +4354,8 @@ noinline fn noteLine(view: *View, tape: *const Tape, node: u32, parent: u32, ali
 /// it handed it before.
 fn hasNewLine(child: *const View, view: *const View, slot: u32) bool {
     const aligned: inline_layout.TextAlign = if (view.aligns.items.len != 0) view.aligns.items[slot] else .start;
-    const direction: bidi.Direction = if (view.directions.items.len != 0) view.directions.items[slot] else .left_to_right;
-    return child.handed_align != aligned or child.handed_direction != direction;
+    const flow: logical.Flow = if (view.flows.items.len != 0) view.flows.items[slot] else .initial;
+    return child.handed_align != aligned or child.handed_flow != flow;
 }
 
 /// The alignment paragraph `node` of `tape` holds, or null for an element
@@ -4729,7 +4748,7 @@ fn put(
     computed: *const Style,
     found: ?u32,
     contain: Tape.RareLayout.Contain,
-    outer_direction: ?bidi.Direction,
+    outer_flow: ?logical.Flow,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
     const declared_style = &shared.declared;
@@ -4770,7 +4789,7 @@ fn put(
     };
     if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
     if (extended and rules.features.contains(.inline_align)) try computed.alignRecords(&next_records, arena, node);
-    if (outer_direction) |inherited| noteDirection(&next_records, node, inherited);
+    if (outer_flow) |outer| noteFlow(&next_records, tape, node, computed, outer);
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);
@@ -4897,7 +4916,7 @@ fn restore(tape: *Tape, view: *View) bool {
         if (Style.Records.of(tape, saved.node).handed.direction != values.handed.direction) has_direction = true;
         Style.restoreRecords(tape, saved.node, values);
     }
-    if (has_direction) text_element.assignDirectionsFrom(tape, view.handed_direction);
+    if (has_direction) text_element.assignDirectionsFrom(tape, if (view.handed_flow.is_rtl) .right_to_left else .left_to_right);
     const had_any = view.saved.items.len != 0;
     view.saved.clearRetainingCapacity();
     view.extras.clearRetainingCapacity();
@@ -5038,7 +5057,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
 noinline fn settleComputed(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     if (rules.has_zoom) try zooming.apply(rules, parent, computed);
     if (rules.snaps_lines) try line_snap.snap(parent.arena, computed, rules.scale.?);
-    if (rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
+    if (rules.has_flow_relative) try turnFlow(rules, entries, declared, parent, computed);
     if (rules.has_legacy_box) try computed.settleBox(parent.arena);
     if (rules.has_anchors) try anchors.settle(computed, parent.arena);
 }
@@ -5129,38 +5148,45 @@ fn resolveFirst(rules: *const Rules, entries: []const u32, winners: *const Winne
     if (resolve(rules, entries, winners, property, declared, parent, parent.color)) |value| try computed.set(parent.arena, property, value);
 }
 
-/// Cascades again an element whose direction, or whose containing block's,
-/// is `rtl`, where one of `entries` follows the direction, with each such
+/// Cascades again an element whose flow, or whose containing block's, is not
+/// the initial one, where one of `entries` follows it, with each such
 /// application offered to the side it names there
-/// (`Rules.Application.flowing`). The first pass computed the direction,
-/// which no flow-relative property sets. Out of line, as few sheets hold
-/// a flow-relative property.
-noinline fn mirrorFlow(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
+/// (`Rules.Application.flowing`). The first pass computed the flow, which no
+/// flow-relative property sets. Out of line, as few sheets hold a
+/// flow-relative property.
+noinline fn turnFlow(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
     const own = parent.own orelse return;
     if (own.flowing != null) return;
-    const is_outer_rtl = own.direction == .right_to_left;
-    const is_rtl = (computed.text_direction orelse own.direction) == .right_to_left;
-    if (!is_rtl and !is_outer_rtl) return;
+    const flow: logical.Flow = .{
+        .mode = modeOf(computed) orelse own.flow.mode,
+        .is_rtl = if (computed.text_direction) |direction| direction == .right_to_left else own.flow.is_rtl,
+    };
     for (entries) |entry| {
         for (rules.applicationsOf(entry)) |application| {
-            if (application.flow != .none) break;
+            const is_turned = switch (application.flow) {
+                .none => false,
+                .direction => flow != logical.Flow.initial,
+                .mode => flow.mode.isVertical(),
+                .value => own.flow.is_rtl,
+            };
+            if (is_turned) break;
         } else continue;
         break;
     } else return;
-    var mirrored = own.*;
-    mirrored.flowing = .{ .is_rtl = is_rtl, .is_outer_rtl = is_outer_rtl };
-    parent.own = &mirrored;
+    var turned = own.*;
+    turned.flowing = flow;
+    parent.own = &turned;
     defer parent.own = own;
     try cascade(rules, entries, declared, parent, computed);
 }
 
 /// The property and the value that `application` gives the element of
-/// `parent`, mirrored where its pass of the cascade mirrors what follows
-/// the direction.
+/// `parent`, turned to its flow where its pass of the cascade turns what
+/// follows it.
 fn flowingOf(application: Rules.Application, parent: *const Parent) struct { Style.Property, u32 } {
     const own = parent.own orelse return .{ application.property, application.value };
-    const flowing = own.flowing orelse return .{ application.property, application.value };
-    return application.flowing(flowing.is_rtl, flowing.is_outer_rtl);
+    const flow = own.flowing orelse return .{ application.property, application.value };
+    return application.flowing(flow, own.flow);
 }
 
 /// The color of an element whose style is `computed` and whose parent is
@@ -5441,7 +5467,7 @@ noinline fn resolveFrom(
 /// last lines go.
 noinline fn matchParent(property: Style.Property, parent: *const Parent) Style.Value {
     const own: *const Own = parent.own orelse &.{};
-    const is_rtl = own.direction == .right_to_left;
+    const is_rtl = own.flow.is_rtl;
     const all = own.text_align.physical(is_rtl);
     if (property == .text_align) return .of(inline_layout.TextAlign, all);
     const last = if (parent.core.groups.spacings) |table| table.get(parent.around.spacing).wrapping.align_last else .auto;

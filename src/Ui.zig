@@ -22,6 +22,7 @@ const scrollbar = @import("scrollbar.zig");
 const sliders = @import("slider.zig");
 const text_selection = @import("selection.zig");
 const field = @import("field.zig");
+const flows = @import("layout/flows.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const Icon = @import("icon.zig").Icon;
@@ -1666,6 +1667,21 @@ pub fn runRoot(ui: *Ui, comptime V: type, state: *V, props: V.Props) Allocator.E
     return ui.runBody(V, state, Core.root, props, true);
 }
 
+/// Gives the elements of the view whose body ran the writing modes they
+/// declared, which a sheet has the cascade follow. Out of line, as few windows
+/// have a vertical text.
+noinline fn noteModes(ui: *Ui) Allocator.Error!void {
+    if (ui.mode != .render or ui.err != null) return;
+    const core = ui.core;
+    const tape = ui.tapeOfCurrent();
+    // The restyle hands a view what its slot does.
+    const base: style.WritingMode = if (core.styles != null) .horizontal_tb else core.groups.spacingOf(core.groups.get(core.handed.items[ui.current].group).spacing).writing.mode;
+    try flows.noteModes(tape, core.gpa, base);
+    if (tape.layout_scratch) |scratch| {
+        if (scratch.has_modes) if (core.styles) |styles| styles.rules.followModes();
+    }
+}
+
 fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, comptime is_root: bool) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = @typeName(V) });
     defer zone.end();
@@ -1707,6 +1723,7 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
     const ran = ui.tapeOfCurrent();
     ran.nodes.len = ui.nodes.len;
     ran.spacings = core.groups.spacings;
+    if (ran.spacings) |table| if (table.has_modes) try ui.noteModes();
     // A failed body leaves its view and every view above it marked to run,
     // and sweeps nothing: it may have stopped before a mount it would make.
     if (ui.err) |err| return err;

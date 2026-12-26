@@ -317,6 +317,8 @@ pub const Table = struct {
     has_autospaced_punctuation: bool = false,
     /// Whether a value it met hangs a mark.
     has_hanging: bool = false,
+    /// Whether a value has a vertical writing mode.
+    has_modes: bool = false,
 
     pub const empty: Table = .{};
 
@@ -356,6 +358,7 @@ pub const Table = struct {
             if (value.autospaceIn().punctuation) table.has_autospaced_punctuation = true;
         }
         if (value.hanging != Hanging.none) table.has_hanging = true;
+        if (value.writing.mode.isVertical()) table.has_modes = true;
         const index = table.values.getIndex(key) orelse made: {
             if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
             try table.values.put(gpa, key, {});

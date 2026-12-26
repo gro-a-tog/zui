@@ -146,10 +146,13 @@ starting_rules: std.bit_set.Dynamic = .{},
 /// `clip-path`, an outline or `background-attachment`, for which the restyle
 /// marks the view's tape by `Tape.markStepped`.
 has_pictures: bool = false,
-/// Whether a declaration sets a side that follows `direction`, which
-/// `Application.flow` marks, so that the cascade tracks each element's
-/// direction and mirrors the side under `rtl`.
+/// Whether a declaration sets a side or a size that follows the flow of
+/// some element, which `Application.flow` marks, so that the cascade tracks
+/// each element's flow and turns the side to it.
 has_flow_relative: bool = false,
+/// Whether an element may have a vertical writing mode: a rule gives one, or
+/// a body did (`followModes`).
+has_modes: bool = false,
 /// Whether a rule sets the style of a border's side and not its width,
 /// which is then `medium` where no other rule sets it.
 has_widthless_borders: bool = false,
@@ -765,31 +768,34 @@ pub const Application = struct {
     order: u22,
     /// Its value in `values`.
     value: u32,
-    /// How it follows the element's direction (`css.logical`).
-    flow: Flow = .none,
+    /// How it follows the element's flow (`css.logical`).
+    flow: Follows = .none,
 
-    pub const Flow = enum(u2) {
-        /// It names a property whatever the direction.
+    pub const Follows = enum(u2) {
+        /// It names a property whatever the flow.
         none,
-        /// It names the side or the corner a flow-relative property names
-        /// under `ltr`, and the mirrored one (`Style.mirrored`) where the
-        /// element's direction is `rtl`.
-        side,
+        /// It names the side or the corner that a flow-relative property
+        /// names in the initial flow, and another (`Style.flowed`) where
+        /// the element's direction or writing mode is another.
+        direction,
+        /// It names a block side or a size as `direction` does, which the
+        /// writing mode alone says.
+        mode,
         /// It is the `inline-start` or `inline-end` of `float` or `clear`,
         /// whose value names the side under `ltr`, and the value after it
         /// in `values` the side where the direction the element inherits
-        /// is `rtl`.
+        /// is `rtl`. Both are sides of a line in every writing mode
+        /// (css-writing-modes-4 §7.5).
         value,
     };
 
-    /// The property and the value it applies to an element whose own
-    /// direction and whose containing block's are `rtl` where the bits
-    /// say so.
-    pub fn flowing(application: Application, is_rtl: bool, is_outer_rtl: bool) struct { Style.Property, u32 } {
+    /// The property and the value it applies to an element whose flow is
+    /// `own` and whose containing block's is `outer`.
+    pub fn flowing(application: Application, own: logical.Flow, outer: logical.Flow) struct { Style.Property, u32 } {
         return switch (application.flow) {
             .none => .{ application.property, application.value },
-            .side => .{ if (is_rtl) Style.mirrored(application.property) else application.property, application.value },
-            .value => .{ application.property, if (is_outer_rtl) application.value + 1 else application.value },
+            .direction, .mode => .{ Style.flowed(application.property, own), application.value },
+            .value => .{ application.property, if (outer.is_rtl) application.value + 1 else application.value },
         };
     }
 };
@@ -939,6 +945,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     for (rules.applications) |application| rules.sets.insert(application.property);
     rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.clip_path) or rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter) or rules.sets.contains(.background_attachment) or rules.sets.contains(.outline_style) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
+    rules.has_modes = setsVertical(rules);
     rules.has_flow_relative = noteFlow(rules);
     const font_units = fontUnitsOf(rules);
     rules.has_font_metrics = font_units.count() != 0;
@@ -1162,9 +1169,9 @@ pub const Feature = enum {
     pointer_events,
     /// A rule sets `text-align`, which each element hands down.
     text_align,
-    /// A rule sets `direction`, which each element hands down, or a side
-    /// that follows it, which the element's direction mirrors.
-    direction,
+    /// A rule sets `direction` or a vertical `writing-mode`, which each
+    /// element hands down, or a side that follows them.
+    flow,
     /// A rule makes boxes for `::before`, `::after` or `::marker`.
     generated,
     /// A rule styles a first line or a first letter.
@@ -1229,7 +1236,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .cursor => rules.sets.contains(.cursor),
         .pointer_events => rules.sets.contains(.pointer_events),
         .text_align => rules.sets.contains(.text_align),
-        .direction => rules.sets.contains(.text_direction) or rules.has_flow_relative,
+        .flow => rules.sets.contains(.text_direction) or rules.has_modes or rules.has_flow_relative,
         .generated => !rules.index.generated.isEmpty(),
         .firsts => !rules.index.typographic.isEmpty(),
         // Keyframes give shadows to an element that no rule gives any.
@@ -1753,19 +1760,56 @@ fn noteFontUnits(units: *std.EnumSet(FontUnit), tokens: []const Token, source: [
     }
 }
 
-/// Adds to `rules.sets` the property each application that follows the
-/// direction sets under `rtl`, and returns whether there is any.
+/// Whether a rule gives an element a vertical writing mode, or one that only
+/// the element knows.
+fn setsVertical(rules: *const Rules) bool {
+    if (!rules.sets.contains(.writing_mode)) return false;
+    for (rules.applications) |application| {
+        if (application.property != .writing_mode) continue;
+        if (application.value >= rules.values.len) return true;
+        switch (rules.values[application.value]) {
+            .writing_mode => |mode| if (mode != null and mode.?.isVertical()) return true,
+            else => {},
+        }
+    }
+    return false;
+}
+
+/// Adds to `rules.sets` the properties each application that follows the
+/// flow sets in the flows an element may have, and returns whether there is
+/// any.
 fn noteFlow(rules: *Rules) bool {
     var has_any = false;
     for (rules.applications) |application| switch (application.flow) {
         .none => {},
-        .side => {
-            rules.sets.insert(Style.mirrored(application.property));
+        .direction => {
+            rules.sets.insert(Style.flowed(application.property, .{ .is_rtl = true }));
+            if (rules.has_modes) rules.noteModes(application.property);
+            has_any = true;
+        },
+        .mode => if (rules.has_modes) {
+            rules.noteModes(application.property);
             has_any = true;
         },
         .value => has_any = true,
     };
     return has_any;
+}
+
+fn noteModes(rules: *Rules, property: Style.Property) void {
+    for (std.enums.values(style.WritingMode)) |mode| {
+        for ([_]bool{ false, true }) |is_rtl| rules.sets.insert(Style.flowed(property, .{ .mode = mode, .is_rtl = is_rtl }));
+    }
+}
+
+/// Has the cascade turn what follows the writing mode, once a body gave an
+/// element a vertical one that no rule gives.
+pub fn followModes(rules: *Rules) void {
+    if (rules.has_modes) return;
+    rules.has_modes = true;
+    rules.has_flow_relative = noteFlow(rules);
+    rules.noteRareCascade();
+    rules.features.insert(.flow);
 }
 
 /// Whether `values` name a picture by `url()` or hold an image whose filter
@@ -3007,16 +3051,19 @@ const Builder = struct {
     }
 
     /// Marks how the applications from `first` on, all of declaration `d`,
-    /// follow the element's direction (`Application.flow`): those of a
-    /// flow-relative property whose sides swap under `rtl`, and the one of
-    /// a `float` or a `clear` whose value names an inline side, after whose
-    /// value goes the side it names under `rtl`.
+    /// follow the element's flow (`Application.flow`): those of a
+    /// flow-relative property, and the one of a `float` or a `clear` whose
+    /// value names an inline side, after whose value goes the side it names
+    /// under `rtl`.
     fn markFlow(b: *Builder, d: Sheet.Declaration, first: usize) Allocator.Error!void {
         const added = b.applications.items[first..];
         if (added.len == 0) return;
         const name = d.property.text() orelse return;
-        if (logical.isMirrored(name)) {
-            for (added) |*application| application.flow = .side;
+        if (logical.followsOf(name)) |follows| {
+            for (added) |*application| application.flow = switch (follows) {
+                .direction => .direction,
+                .mode => .mode,
+            };
             return;
         }
         if (!logical.isFloatSide(name)) return;

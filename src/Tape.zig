@@ -22,6 +22,7 @@ const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const css_clamp = @import("layout/clamp.zig");
+const css_flows = @import("layout/flows.zig");
 const Paths = @import("path/Declared.zig");
 const contour = @import("scene/contour.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
@@ -337,6 +338,15 @@ pub const RareLayout = struct {
     /// `lengths` of a record that holds none.
     pub const none = std.math.maxInt(u32);
 
+    /// The record of element `node`, which declared none, that lays it out as
+    /// it is without one.
+    pub fn bare(nodes: std.MultiArrayList(Element).Slice, node: u32) RareLayout {
+        const layouts = nodes.items(.layout);
+        // A row shrinks an item without a record that fits its content.
+        const is_shrinking = layouts[nodes.items(.parent)[node]].direction == .row and layouts[node].width == .fit;
+        return .{ .node = node, .flex = .{ .shrink = if (is_shrinking) 1 else 0 } };
+    }
+
     /// Whether layout may have added to the padding of the element.
     pub fn hasAddedPadding(record: *const RareLayout) bool {
         return record.has_padding_share or !std.meta.eql(record.padding_added, .{});
@@ -412,7 +422,11 @@ pub const RareLayout = struct {
         /// the margins at its start and at its end that collapse with its own.
         trims_lines_start: bool = false,
         trims_lines_end: bool = false,
-        _: u4 = 0,
+        /// Which way its lines run and its blocks follow each other: its own
+        /// `writing-mode`, or the one it inherits. An element without a record
+        /// is horizontal.
+        mode: style.WritingMode = .horizontal_tb,
+        _: u1 = 0,
     };
 
     /// The aspect ratio of an element that has none and a `calc-size()`
@@ -2125,6 +2139,9 @@ pub const LayoutScratch = struct {
     /// What layout keeps for the blocks whose lines a `line-clamp` cuts, or
     /// null for a tape that never had one.
     clamp: ?*css_clamp.Scratch = null,
+    /// What layout keeps for the writing modes, or null for a tape that never
+    /// had a vertical one.
+    flows: ?*css_flows.Scratch = null,
     /// Whether an element of the tape ever had a `line-clamp` or a `max-lines`,
     /// which `clamp.Rounds` then settles in each layout.
     has_clamp: bool = false,
@@ -2134,6 +2151,11 @@ pub const LayoutScratch = struct {
     /// Whether what holds the tape's view reads from right to left, which the
     /// view's elements do until one declares a direction.
     is_right_to_left: bool = false,
+    /// The writing mode of what holds the tape's view, in whose flow the view
+    /// has its space and its size.
+    mode: style.WritingMode = .horizontal_tb,
+    /// Whether `mode` or that of an element of the tape is vertical.
+    has_modes: bool = false,
     /// Written by layout: the largest main size of each flex item whose maximum
     /// along its container's direction is a size of content, which only a
     /// measure finds. A container takes away what its items noted, as a stack.
@@ -2339,6 +2361,10 @@ pub const LayoutScratch = struct {
             columns.deinit();
             gpa.destroy(columns);
         }
+        if (scratch.flows) |flows| {
+            flows.deinit(gpa);
+            gpa.destroy(flows);
+        }
         scratch.* = undefined;
     }
 
@@ -2373,6 +2399,18 @@ noinline fn makeLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void 
     const scratch = try gpa.create(LayoutScratch);
     scratch.* = .{ .gpa = gpa };
     tape.layout_scratch = scratch;
+}
+
+/// What layout keeps for the writing modes of the tape, which it makes with
+/// `gpa` when it has none.
+pub fn ensureFlows(tape: *Tape, gpa: Allocator) Allocator.Error!*css_flows.Scratch {
+    try tape.ensureLayoutScratch(gpa);
+    const scratch = tape.layout_scratch.?;
+    if (scratch.flows) |flows| return flows;
+    const made = try scratch.gpa.create(css_flows.Scratch);
+    made.* = .{};
+    scratch.flows = made;
+    return made;
 }
 
 /// Gives the tape a corner for each of its nodes before a layout that
@@ -3127,6 +3165,20 @@ pub fn declareDirection(tape: *Tape, gpa: Allocator, node: u32, direction: text.
 pub inline fn isRightToLeft(tape: *const Tape, node: u32) bool {
     if (tape.inherited.items.len == 0) return tape.isBaseRightToLeft();
     return tape.isHandedRightToLeft(node);
+}
+
+/// The writing mode of element `node`: its own, or the one it inherits.
+pub fn modeOf(tape: *const Tape, node: u32) style.WritingMode {
+    const found = std.sort.binarySearch(RareLayout, tape.rare_layouts.items, node, orderRareLayout) orelse return .horizontal_tb;
+    return tape.rare_layouts.items[found].marks.mode;
+}
+
+/// Whether an element of the tape has a vertical writing mode.
+pub fn hasModes(tape: *const Tape) bool {
+    for (tape.rare_layouts.items) |*record| {
+        if (record.marks.mode.isVertical()) return true;
+    }
+    return false;
 }
 
 fn isBaseRightToLeft(tape: *const Tape) bool {

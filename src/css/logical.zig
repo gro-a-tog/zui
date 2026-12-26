@@ -1,10 +1,57 @@
-//! The flow-relative properties of css-logical-1 in the horizontal writing
-//! mode, the only one zui lays out: the physical property each names. A
-//! block side is always physical, and an inline side is the left under
-//! `ltr` and the right under `rtl`, which classes and the cascade mirror
-//! for an `rtl` element (`Compiled.classIn`, `Style.mirrored`).
+//! The flow-relative properties of css-logical-1: the physical property each
+//! names in the horizontal writing mode under `ltr`, and the side it names
+//! in any other `Flow`, which classes and the cascade turn it to for an
+//! element that has one (`Compiled.classIn`, `Style.flowed`).
 
 const std = @import("std");
+const WritingMode = @import("../style/writing_mode.zig").WritingMode;
+
+/// Which way the lines and the blocks of an element run: its `writing-mode`
+/// and its `direction`.
+pub const Flow = bitpack struct(u8) {
+    mode: WritingMode = .horizontal_tb,
+    is_rtl: bool = false,
+    _: u4 = 0,
+
+    /// The initial flow, in which a flow-relative side is the physical one
+    /// that `physicalOf` gives.
+    pub const initial: Flow = .{};
+
+    /// The side on screen that `side` names in `flow`, where the top is the
+    /// block's start and the left the start of its lines
+    /// (css-writing-modes-4 §6.4).
+    pub fn sideOf(flow: Flow, side: Side) Side {
+        const line_side: Side = if (!flow.is_rtl) side else switch (side) {
+            .left => .right,
+            .right => .left,
+            .top, .bottom => side,
+        };
+        return switch (flow.mode) {
+            .horizontal_tb => line_side,
+            .vertical_rl, .sideways_rl => switch (line_side) {
+                .top => .right,
+                .right => .bottom,
+                .bottom => .left,
+                .left => .top,
+            },
+            .vertical_lr => switch (line_side) {
+                .top => .left,
+                .right => .bottom,
+                .bottom => .right,
+                .left => .top,
+            },
+            .sideways_lr => switch (line_side) {
+                .top => .left,
+                .right => .top,
+                .bottom => .right,
+                .left => .bottom,
+            },
+        };
+    }
+};
+
+/// A side of a box.
+pub const Side = enum(u2) { top, right, bottom, left };
 
 /// The physical property that the flow-relative property `name` names
 /// under `ltr`, for one whose values read as that property's do, or null.
@@ -98,65 +145,167 @@ pub const pair_list = [_]struct { []const u8, Pair }{
 
 const pairs = std.StaticStringMap(Pair).initComptime(pair_list);
 
-/// Whether the sides that the property `name` sets swap under `rtl`: an
-/// inline side, both inline sides, or a corner.
-pub fn isMirrored(name: []const u8) bool {
-    return mirrored.has(name);
+/// What of an element's flow says which side, corner or axis a flow-relative
+/// property names.
+pub const Follows = enum {
+    /// Its direction and its writing mode, for an inline side or a corner.
+    direction,
+    /// Its writing mode alone, for a block side or a size.
+    mode,
+};
+
+/// What the property `name` follows, or null for one that names the same
+/// sides in every flow.
+pub fn followsOf(name: []const u8) ?Follows {
+    return follows.get(name);
 }
 
-const mirrored = std.StaticStringMap(void).initComptime(.{
-    .{"margin-inline"},               .{"margin-inline-start"},               .{"margin-inline-end"},
-    .{"padding-inline"},              .{"padding-inline-start"},              .{"padding-inline-end"},
-    .{"inset-inline"},                .{"inset-inline-start"},                .{"inset-inline-end"},
-    .{"border-inline"},               .{"border-inline-start"},               .{"border-inline-end"},
-    .{"border-inline-width"},         .{"border-inline-start-width"},         .{"border-inline-end-width"},
-    .{"border-inline-style"},         .{"border-inline-start-style"},         .{"border-inline-end-style"},
-    .{"border-inline-color"},         .{"border-inline-start-color"},         .{"border-inline-end-color"},
-    .{"border-start-start-radius"},   .{"border-start-end-radius"},           .{"border-end-start-radius"},
-    .{"border-end-end-radius"},       .{"corner-start-start-shape"},          .{"corner-start-end-shape"},
-    .{"corner-end-start-shape"},      .{"corner-end-end-shape"},              .{"corner-block-start-shape"},
-    .{"corner-block-end-shape"},      .{"corner-inline-start-shape"},         .{"corner-inline-end-shape"},
-    .{"overflow-clip-margin-inline"}, .{"overflow-clip-margin-inline-start"}, .{"overflow-clip-margin-inline-end"},
-    .{"border-block-start-radius"},   .{"border-block-end-radius"},           .{"border-inline-start-radius"},
-    .{"border-inline-end-radius"},    .{"corner-start-start"},                .{"corner-start-end"},
-    .{"corner-end-start"},            .{"corner-end-end"},                    .{"corner-block-start"},
-    .{"corner-block-end"},            .{"corner-inline-start"},               .{"corner-inline-end"},
-});
-
-/// The flow-relative property that names, under `rtl`, the other inline
-/// side or corner half from `name`, or null for a property of both inline
-/// sides and for any other property.
-pub fn otherSide(name: []const u8) ?[]const u8 {
-    return other_sides.get(name);
-}
-
-const other_sides = std.StaticStringMap([]const u8).initComptime(list: {
-    const sides = [_][2][]const u8{
-        .{ "margin-inline-start", "margin-inline-end" },
-        .{ "padding-inline-start", "padding-inline-end" },
-        .{ "inset-inline-start", "inset-inline-end" },
-        .{ "border-inline-start", "border-inline-end" },
-        .{ "border-inline-start-width", "border-inline-end-width" },
-        .{ "border-inline-start-style", "border-inline-end-style" },
-        .{ "border-inline-start-color", "border-inline-end-color" },
-        .{ "border-start-start-radius", "border-start-end-radius" },
-        .{ "border-end-start-radius", "border-end-end-radius" },
-        .{ "border-inline-start-radius", "border-inline-end-radius" },
-        .{ "corner-start-start", "corner-start-end" },
-        .{ "corner-end-start", "corner-end-end" },
-        .{ "corner-inline-start", "corner-inline-end" },
-        .{ "corner-start-start-shape", "corner-start-end-shape" },
-        .{ "corner-end-start-shape", "corner-end-end-shape" },
-        .{ "corner-inline-start-shape", "corner-inline-end-shape" },
-        .{ "overflow-clip-margin-inline-start", "overflow-clip-margin-inline-end" },
+const follows = std.StaticStringMap(Follows).initComptime(list: {
+    @setEvalBranchQuota(100_000);
+    const inline_sides = [_][]const u8{
+        "margin-inline",               "margin-inline-start",               "margin-inline-end",
+        "padding-inline",              "padding-inline-start",              "padding-inline-end",
+        "inset-inline",                "inset-inline-start",                "inset-inline-end",
+        "scroll-margin-inline",        "scroll-margin-inline-start",        "scroll-margin-inline-end",
+        "scroll-padding-inline",       "scroll-padding-inline-start",       "scroll-padding-inline-end",
+        "border-inline",               "border-inline-start",               "border-inline-end",
+        "border-inline-width",         "border-inline-start-width",         "border-inline-end-width",
+        "border-inline-style",         "border-inline-start-style",         "border-inline-end-style",
+        "border-inline-color",         "border-inline-start-color",         "border-inline-end-color",
+        "border-start-start-radius",   "border-start-end-radius",           "border-end-start-radius",
+        "border-end-end-radius",       "corner-start-start-shape",          "corner-start-end-shape",
+        "corner-end-start-shape",      "corner-end-end-shape",              "corner-block-start-shape",
+        "corner-block-end-shape",      "corner-inline-start-shape",         "corner-inline-end-shape",
+        "overflow-clip-margin-inline", "overflow-clip-margin-inline-start", "overflow-clip-margin-inline-end",
+        "border-block-start-radius",   "border-block-end-radius",           "border-inline-start-radius",
+        "border-inline-end-radius",    "corner-start-start",                "corner-start-end",
+        "corner-end-start",            "corner-end-end",                    "corner-block-start",
+        "corner-block-end",            "corner-inline-start",               "corner-inline-end",
     };
-    var entries: [2 * sides.len]struct { []const u8, []const u8 } = undefined;
-    for (sides, 0..) |pair, i| {
-        entries[2 * i] = .{ pair[0], pair[1] };
-        entries[2 * i + 1] = .{ pair[1], pair[0] };
-    }
+    const block_sides = [_][]const u8{
+        "margin-block",                  "margin-block-start",               "margin-block-end",
+        "padding-block",                 "padding-block-start",              "padding-block-end",
+        "inset-block",                   "inset-block-start",                "inset-block-end",
+        "scroll-margin-block",           "scroll-margin-block-start",        "scroll-margin-block-end",
+        "scroll-padding-block",          "scroll-padding-block-start",       "scroll-padding-block-end",
+        "border-block",                  "border-block-start",               "border-block-end",
+        "border-block-width",            "border-block-start-width",         "border-block-end-width",
+        "border-block-style",            "border-block-start-style",         "border-block-end-style",
+        "border-block-color",            "border-block-start-color",         "border-block-end-color",
+        "overflow-clip-margin-block",    "overflow-clip-margin-block-start", "overflow-clip-margin-block-end",
+        "inline-size",                   "min-inline-size",                  "max-inline-size",
+        "block-size",                    "min-block-size",                   "max-block-size",
+        "contain-intrinsic-inline-size", "contain-intrinsic-block-size",     "overscroll-behavior-inline",
+        "overscroll-behavior-block",
+    };
+    var entries: [inline_sides.len + block_sides.len]struct { []const u8, Follows } = undefined;
+    for (inline_sides, 0..) |name, i| entries[i] = .{ name, .direction };
+    for (block_sides, inline_sides.len..) |name, i| entries[i] = .{ name, .mode };
     break :list entries;
 });
+
+/// A flow-relative property as the initial flow names what another names in
+/// its own.
+pub const Turned = struct {
+    property: []const u8,
+    /// Whether the two values it takes go the other way round.
+    is_reversed: bool = false,
+};
+
+/// What the flow-relative property `name` of an element that has `flow`
+/// names, as `physicalOf` and `pairOf` read it. Any other property is itself.
+pub fn turned(name: []const u8, flow: Flow) Turned {
+    const follows_of = followsOf(name) orelse return .{ .property = name };
+    if (flow == Flow.initial or (follows_of == .mode and !flow.mode.isVertical())) return .{ .property = name };
+    const named: Named = .of(name);
+    const block_start = flow.sideOf(.top);
+    const line_start = flow.sideOf(.left);
+    return switch (named.place) {
+        .size => |axis| .{ .property = named.with(.{ .size = axis.other() }) },
+        .both => |axis| {
+            const start = if (axis == .block) block_start else line_start;
+            return .{ .property = named.with(.{ .both = .of(start) }), .is_reversed = !isStart(start) };
+        },
+        .side => |side| .{
+            .property = named.with(.{ .side = flow.sideOf(side) }),
+            // Two corners go along the side, from the start of the other axis.
+            .is_reversed = !isStart(if (Axis.of(side) == .block) line_start else block_start) and
+                (std.mem.findPos(u8, name, 0, "radius") != null or std.mem.startsWith(u8, name, "corner-")),
+        },
+        .corner => |corner| {
+            const block_side = flow.sideOf(corner[0]);
+            const line_side = flow.sideOf(corner[1]);
+            const is_turned = Axis.of(block_side) == .line;
+            return .{ .property = named.with(.{ .corner = if (is_turned) .{ line_side, block_side } else .{ block_side, line_side } }) };
+        },
+    };
+}
+
+/// Whether `side` is where its axis starts in the initial flow.
+fn isStart(side: Side) bool {
+    return side == .top or side == .left;
+}
+
+const Axis = enum {
+    block,
+    line,
+
+    fn of(side: Side) Axis {
+        return if (side == .top or side == .bottom) .block else .line;
+    }
+
+    fn other(axis: Axis) Axis {
+        return if (axis == .block) .line else .block;
+    }
+};
+
+/// A flow-relative property's name, apart from the place it names.
+const Named = struct {
+    before: []const u8,
+    place: Place,
+    after: []const u8,
+
+    const Place = union(enum) {
+        side: Side,
+        /// Both sides of an axis.
+        both: Axis,
+        /// The side of the block and the side of the line that meet there.
+        corner: [2]Side,
+        size: Axis,
+
+        fn eql(a: Place, b: Place) bool {
+            return std.meta.eql(a, b);
+        }
+    };
+
+    fn of(name: []const u8) Named {
+        for ([_]struct { []const u8, [2]Side }{
+            .{ "start-start", .{ .top, .left } },  .{ "start-end", .{ .top, .right } },
+            .{ "end-start", .{ .bottom, .left } }, .{ "end-end", .{ .bottom, .right } },
+        }) |corner| {
+            const at = std.mem.findPos(u8, name, 0, corner[0]) orelse continue;
+            return .{ .before = name[0..at], .place = .{ .corner = corner[1] }, .after = name[at + corner[0].len ..] };
+        }
+        const is_block = std.mem.findPos(u8, name, 0, "block") != null;
+        const word = if (is_block) "block" else "inline";
+        const at = std.mem.findPos(u8, name, 0, word).?;
+        const rest = name[at + word.len ..];
+        const axis: Axis = if (is_block) .block else .line;
+        if (std.mem.startsWith(u8, rest, "-start")) return .{ .before = name[0..at], .place = .{ .side = if (is_block) .top else .left }, .after = rest["-start".len..] };
+        if (std.mem.startsWith(u8, rest, "-end")) return .{ .before = name[0..at], .place = .{ .side = if (is_block) .bottom else .right }, .after = rest["-end".len..] };
+        const is_size = std.mem.startsWith(u8, rest, "-size") or std.mem.startsWith(u8, name, "overscroll-");
+        return .{ .before = name[0..at], .place = if (is_size) .{ .size = axis } else .{ .both = axis }, .after = rest };
+    }
+
+    /// The property that names `place` where `named` names its own.
+    fn with(named: Named, place: Place) []const u8 {
+        for (follows.keys()) |name| {
+            const candidate: Named = .of(name);
+            if (candidate.place.eql(place) and std.mem.eql(u8, candidate.before, named.before) and std.mem.eql(u8, candidate.after, named.after)) return name;
+        }
+        unreachable;
+    }
+};
 
 /// Whether `name` is `float` or `clear`, whose `inline-start` and
 /// `inline-end` name a side of the containing block.
@@ -177,27 +326,59 @@ test physicalOf {
     try std.testing.expectEqual(null, physicalOf("margin-inline-start"));
 }
 
-test otherSide {
-    try std.testing.expectEqualStrings("margin-inline-end", otherSide("margin-inline-start").?);
-    try std.testing.expectEqualStrings("border-end-start-radius", otherSide("border-end-end-radius").?);
-    try std.testing.expectEqual(null, otherSide("margin-inline"));
-    for (mirrored.keys()) |name| {
-        if (otherSide(name)) |other| try std.testing.expectEqualStrings(name, otherSide(other).?);
-    }
+test turned {
+    const rl: Flow = .{ .mode = .vertical_rl };
+    try std.testing.expectEqualStrings("margin-block-start", turned("margin-inline-start", rl).property);
+    try std.testing.expectEqualStrings("margin-inline-end", turned("margin-block-start", rl).property);
+    try std.testing.expectEqualStrings("margin-inline-end", turned("margin-inline-start", .{ .is_rtl = true }).property);
+    try std.testing.expectEqualStrings("margin-block-start", turned("margin-block-start", .{ .is_rtl = true }).property);
+    try std.testing.expectEqualStrings("border-end-end-radius", turned("border-start-start-radius", .{ .mode = .vertical_rl, .is_rtl = true }).property);
+    try std.testing.expectEqualStrings("max-block-size", turned("max-inline-size", rl).property);
+    try std.testing.expectEqualStrings("margin-left", turned("margin-left", rl).property);
+    // The first of the two values goes to the right, the start of the block.
+    try std.testing.expectEqual(Turned{ .property = "padding-inline", .is_reversed = true }, turned("padding-block", rl));
+    try std.testing.expectEqual(Turned{ .property = "padding-block" }, turned("padding-inline", rl));
+    // A property names one side in each flow that no other names.
+    for (std.enums.values(WritingMode)) |mode| for ([_]bool{ false, true }) |is_rtl| {
+        for (follows.keys(), 0..) |name, i| for (follows.keys()[0..i]) |other| {
+            const flow: Flow = .{ .mode = mode, .is_rtl = is_rtl };
+            try std.testing.expect(!std.mem.eql(u8, turned(name, flow).property, turned(other, flow).property));
+        };
+    };
 }
 
-test isMirrored {
-    try std.testing.expect(isMirrored("margin-inline-start"));
-    try std.testing.expect(isMirrored("border-end-start-radius"));
-    try std.testing.expect(!isMirrored("margin-block-start"));
-    try std.testing.expect(!isMirrored("inline-size"));
-    try std.testing.expect(!isMirrored("margin-left"));
+test followsOf {
+    try std.testing.expectEqual(.direction, followsOf("margin-inline-start"));
+    try std.testing.expectEqual(.direction, followsOf("border-end-start-radius"));
+    try std.testing.expectEqual(.mode, followsOf("margin-block-start"));
+    try std.testing.expectEqual(.mode, followsOf("inline-size"));
+    try std.testing.expectEqual(null, followsOf("margin-left"));
+    // Every property that names a flow-relative side, corner or size is one.
+    for (physical.keys()) |name| try std.testing.expect(followsOf(name) != null);
+    for (pairs.keys()) |name| try std.testing.expect(followsOf(name) != null);
 }
 
-test "every mirrored property names a side or a corner that a class maps" {
-    for (mirrored.keys()) |name| {
-        const known = physicalOf(name) != null or pairOf(name) != null or std.mem.startsWith(u8, name, "margin-") or
-            std.mem.startsWith(u8, name, "padding-") or std.mem.startsWith(u8, name, "inset-");
-        try std.testing.expect(known);
+test "a flow puts each side of a box where its lines and blocks start (css-writing-modes-4 §6.4)" {
+    const Sides = struct { WritingMode, [4]Side };
+    // The sides that the start of the block, the end of the line, the end of
+    // the block and the start of the line name under `ltr`.
+    for ([_]Sides{
+        .{ .horizontal_tb, .{ .top, .right, .bottom, .left } },
+        .{ .vertical_rl, .{ .right, .bottom, .left, .top } },
+        .{ .vertical_lr, .{ .left, .bottom, .right, .top } },
+        .{ .sideways_rl, .{ .right, .bottom, .left, .top } },
+        .{ .sideways_lr, .{ .left, .top, .right, .bottom } },
+    }) |expected| {
+        const mode, const sides = expected;
+        for (std.enums.values(Side), sides) |side, named| {
+            try std.testing.expectEqual(named, (Flow{ .mode = mode }).sideOf(side));
+            // Under `rtl` the ends of the line swap.
+            const other: Side = switch (side) {
+                .left => .right,
+                .right => .left,
+                else => side,
+            };
+            try std.testing.expectEqual(named, (Flow{ .mode = mode, .is_rtl = true }).sideOf(other));
+        }
     }
 }
