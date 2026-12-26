@@ -9,7 +9,6 @@ const Allocator = std.mem.Allocator;
 const classes = @import("../classes.zig");
 const Diagnostics = @import("../Diagnostics.zig");
 const imports = @import("../imports.zig");
-const grid = @import("../../layout/grid.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
 const Customs = @import("Customs.zig");
@@ -24,8 +23,11 @@ const namespaces = @import("../match/namespaces.zig");
 const query = @import("../query.zig");
 const css_selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
+const Radii = @import("Radii.zig");
 const Style = @import("Style.zig");
+const Interned = @import("interned.zig").Interned;
 const attributes = @import("attributes.zig");
+const grid = @import("../../layout/grid.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const tokenizer = @import("../tokenizer.zig");
@@ -88,9 +90,9 @@ has_control_colors: bool = false,
 /// custom property, so that a container's new size restyles its element.
 has_container_units: bool = false,
 /// Whether a value measures the element's own font with `ex`, `cap`, `ch`,
-/// `ic` or `lh`, or the root's with `rex`, `rch` or `ric`, so that the
-/// cascade computes the element's font family and weight before its other
-/// values.
+/// `ic` or `lh`, or the root's with `rex`, `rcap`, `rch`, `ric` or `rlh`, so
+/// that the cascade computes the element's font family and weight before its
+/// other values.
 has_font_metrics: bool = false,
 /// Whether one of those is `ic` or `ric`, which measures "水", a character
 /// that may open a face only to be measured.
@@ -183,7 +185,8 @@ trims_margins: bool = false,
 /// only in that state.
 has_stated_containment: bool = false,
 /// Whether a rule may set in a user action state what no look stands for: a
-/// custom property, or a property of `container_applications`.
+/// custom property, a property of `container_applications`, or how its
+/// element moves, for which `Styles` sets it.
 may_state_unlooked: bool = false,
 /// Whether a rule may change `color` in a user action state in a sheet
 /// where a box may draw in the color of an element around it, which no look
@@ -215,17 +218,20 @@ typographic_reach: u64 = 0,
 /// The sheet of one class for each declaration, and its classes, which the
 /// grid's lists and names in `values` point into.
 one_class: ?OneClass = null,
-/// The grid templates that restyles composed, each once.
-templates: std.ArrayList(*const grid.Template) = .empty,
+/// The grid templates that restyles composed.
+templates: Interned(grid.Template) = .{},
+/// The motion paths that restyles composed.
+offsets: Interned(style.Offset) = .{},
 /// The background layers and masks that styles composed from their
-/// longhands, kept while the sheet stands, as `templates` keeps grids.
-painted: std.ArrayList([]const style.Background) = .empty,
+/// longhands, each once, kept until a sweep of `moving` finds that no
+/// element paints them.
+painted: std.ArrayList(MovingLayers.List) = .empty,
 /// The groups of images that styles composed, each once, which point at
-/// lists of `painted` and `moving`.
-images: std.ArrayList(*const style.Images) = .empty,
+/// lists of `painted` and `moving` and are kept as long.
+images: std.ArrayList(Images) = .empty,
 /// The radii of the corners that are more than one length, which a corner
 /// of `Style.radius` names by a number below zero (`internRadius`).
-corner_radii: Radii = .empty,
+corner_radii: Radii = .{},
 /// The layers of elements whose layers change after the first ones they
 /// painted, each element's in a pair of lists of its own.
 moving: MovingLayers = .{},
@@ -614,6 +620,8 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 needs.insert(.font);
             } else if (property == .font_weight and (tokenizer.eqlKeyword(raw, "bolder") or tokenizer.eqlKeyword(raw, "lighter"))) {
                 needs.insert(.font);
+            } else if (property == .font_size_adjust and tokenizer.eqlKeyword(raw, "from-font")) {
+                needs.setUnion(.initMany(&.{ .font, .glyph_metrics }));
             } else if (systemColorOf(property, raw) != null) {
                 needs.insert(.scheme);
             },
@@ -868,7 +876,8 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     if (diagnostics) |d| d.* = rules.sheet.diagnose();
     rules.skipped = try builder.skipped.toOwnedSlice(gpa);
     rules.corner_radii = builder.corner_radii;
-    builder.corner_radii = .empty;
+    builder.corner_radii = .{};
+    rules.corner_radii.keepDeclared();
     for (rules.applications) |application| rules.sets.insert(application.property);
     rules.has_pictures = rules.setsContour() or rules.sets.contains(.blend) or rules.sets.contains(.isolation) or rules.sets.contains(.filter) or rules.sets.contains(.backdrop_filter) or rules.sets.contains(.background_attachment) or rules.sets.contains(.outline_style) or hasPictures(rules.values, rules.contextual);
     if (rules.sets.contains(.line_clamp)) markImportantClamps(rules.applications, values);
@@ -1378,12 +1387,14 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
     for (rules.contextual) |contextual| {
         const d = sheet.declarations[contextual.declaration];
         noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
+        // `from-font`, which a `var()` may hold, takes any metric.
+        if (contextual.property == .font_size_adjust) units.setUnion(.full);
     }
     for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
-    if (rules.keyframe_needs.count() != 0) for (sheet.rules) |rule| {
+    for (sheet.rules) |rule| {
         if (rule.kind != .keyframe) continue;
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
-    };
+    }
     return units;
 }
 
@@ -1613,15 +1624,14 @@ pub fn isInitial(rules: *const Rules, value: u32) bool {
 }
 
 /// Adds to `units` what each font-relative unit of `tokens` measures. `em`
-/// needs only a size, and the root's font is the window's, whose `rcap` and
-/// `rlh` need no measure of their own.
+/// and `rem` need only a size.
 fn noteFontUnits(units: *std.EnumSet(FontUnit), tokens: []const Token, source: []const u8) void {
     for (tokens) |token| {
         if (token.tag != .dimension) continue;
         const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
         switch (unit) {
             .ic, .ric => units.insert(.water),
-            .ex, .rex, .cap, .ch, .rch, .lh => units.insert(.other),
+            .ex, .rex, .cap, .rcap, .ch, .rch, .lh, .rlh => units.insert(.other),
             else => {},
         }
     }
@@ -1683,11 +1693,11 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
 
 /// Frees what the rules built from the sheet, and leaves the sheet.
 inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
-    for (rules.templates.items) |template| gpa.destroy(template);
     rules.templates.deinit(gpa);
-    for (rules.painted.items) |layers| gpa.free(layers);
+    rules.offsets.deinit(gpa);
+    for (rules.painted.items) |*kept| gpa.free(kept.room);
     rules.painted.deinit(gpa);
-    for (rules.images.items) |group| gpa.destroy(group);
+    for (rules.images.items) |kept| gpa.destroy(kept.group);
     rules.images.deinit(gpa);
     rules.corner_radii.deinit(gpa);
     rules.moving.deinit(gpa);
@@ -1725,50 +1735,36 @@ pub fn freeText(gpa: Allocator, kept: Diagnostics) void {
     gpa.free(kept.source);
 }
 
-/// The template `template`, kept while the rules stand: the one kept
-/// before when it is the same, so that a restyle that composes the same
-/// template keeps the element's layout, and else a copy. Its lists are
-/// those of the sheet or of an element's own template, which outlive it.
-pub fn internTemplate(rules: *Rules, gpa: Allocator, template: grid.Template) Allocator.Error!*const grid.Template {
-    for (rules.templates.items) |kept| {
-        if (std.meta.eql(kept.*, template)) return kept;
-    }
-    try rules.templates.ensureUnusedCapacity(gpa, 1);
-    const made = try gpa.create(grid.Template);
-    made.* = template;
-    rules.templates.appendAssumeCapacity(made);
-    return made;
-}
+/// A group of `images`, and whether the sweep under way found an element
+/// that paints it.
+pub const Images = struct { group: *const style.Images, is_named: bool = false };
 
-/// `group` as one that lives while the sheet stands, which the same group
-/// asked for again shares: one whose mask is the same list, at the same
+/// `group` as one that lives while an element paints it, which the same
+/// group asked for again shares: one whose mask is the same list, at the same
 /// place, since a motion writes a mask's next layers in place.
 pub fn internImages(rules: *Rules, gpa: Allocator, group: style.Images) Allocator.Error!*const style.Images {
     for (rules.images.items) |kept| {
         // A motion writes its next layers over the last in one list, so
         // equal lists apart are two.
-        if (kept.mask.ptr == group.mask.ptr and kept.mask.len == group.mask.len and Style.eqlDeep(kept.*, group)) return kept;
+        const held = kept.group;
+        if (held.mask.ptr == group.mask.ptr and held.mask.len == group.mask.len and Style.eqlDeep(held.*, group)) return held;
     }
     try rules.images.ensureUnusedCapacity(gpa, 1);
     const made = try gpa.create(style.Images);
     made.* = group;
-    rules.images.appendAssumeCapacity(made);
+    rules.images.appendAssumeCapacity(.{ .group = made });
     return made;
 }
 
-/// The radii that `internRadius` gave a number, in the order of the numbers.
-pub const Radii = std.ArrayList(style.paint.Contour.Radius);
-
 /// `value`, which `named` gives `property`, with each corner of a radius
-/// that is more than one length as the number of its radii in `radii`: one
-/// below zero, which the same radii asked for again share.
+/// that is more than one length as the number of its radii in `radii`.
 pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, named: classes.Compiled.Named, value: Style.Value) Allocator.Error!Style.Value {
     const given = named.longhands.corner_radii orelse return value;
     const corner: usize = switch (property) {
         .radius => {
             var corners = value.corners;
             inline for (.{ &corners.top_left, &corners.top_right, &corners.bottom_right, &corners.bottom_left }, given) |length, radius| {
-                if (radius) |held| length.* = try numberOf(radii, gpa, held);
+                if (radius) |held| length.* = try radii.numberOf(gpa, held);
             }
             return .{ .corners = corners };
         },
@@ -1778,21 +1774,7 @@ pub fn internRadius(radii: *Radii, gpa: Allocator, property: Style.Property, nam
         .radius_bottom_left => 3,
         else => return value,
     };
-    return if (given[corner]) |held| .{ .length = try numberOf(radii, gpa, held) } else value;
-}
-
-/// The number of `radius` in `radii`, which takes it in when it has none.
-pub fn numberOf(radii: *Radii, gpa: Allocator, radius: style.paint.Contour.Radius) Allocator.Error!f32 {
-    const index = for (radii.items, 0..) |held, i| {
-        if (std.meta.eql(held, radius)) break i;
-    } else radii.items.len;
-    if (index == radii.items.len) try radii.append(gpa, radius);
-    return -@as(f32, @floatFromInt(index + 1));
-}
-
-/// The radii that the corner `corner` of a style's radius names.
-pub fn radiusOf(rules: *const Rules, corner: f32) style.paint.Contour.Radius {
-    return rules.corner_radii.items[@as(usize, @trunc(-corner)) - 1];
+    return if (given[corner]) |held| .{ .length = try radii.numberOf(gpa, held) } else value;
 }
 
 /// Whether a declaration gives an element a `style.paint.Contour`, or may
@@ -1808,24 +1790,12 @@ fn setsContour(rules: *const Rules) bool {
 /// Whether a declaration gives a corner more than one length for a radius,
 /// or may once its value is known.
 fn setsRadii(rules: *const Rules) bool {
-    if (rules.corner_radii.items.len != 0) return true;
+    if (rules.corner_radii.count != 0) return true;
     for (rules.contextual) |contextual| switch (contextual.property) {
         .radius, .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => return true,
         else => {},
     };
     return false;
-}
-
-/// `layers` as a list that lives while the sheet stands, which the same
-/// list asked for again shares.
-pub fn internLayers(rules: *Rules, gpa: Allocator, layers: []const style.Background) Allocator.Error![]const style.Background {
-    for (rules.painted.items) |kept| {
-        if (Style.eqlDeep(kept, layers)) return kept;
-    }
-    try rules.painted.ensureUnusedCapacity(gpa, 1);
-    const made = try gpa.dupe(style.Background, layers);
-    rules.painted.appendAssumeCapacity(made);
-    return made;
 }
 
 /// The applications of the rule that entry `entry` of the index belongs to.
@@ -2115,7 +2085,7 @@ const Builder = struct {
     runs: []Sheet.Range = &.{},
     applications: std.ArrayList(Application) = .empty,
     values: std.ArrayList(Style.Value) = .empty,
-    corner_radii: Radii = .empty,
+    corner_radii: Radii = .{},
     scaled: std.ArrayList(query.Units.Scaled) = .empty,
     scaled_rules: std.bit_set.Dynamic = .{},
     /// The plan of each argument of each `min()` and `max()` of container
@@ -2670,6 +2640,8 @@ const Builder = struct {
             // `smaller` and `larger` are of the parent's font size.
             if (std.mem.eql(u8, mapping.property, "font-weight") and needsOf(value, b.sheet.source, .font_weight).count() != 0) return .contextual;
             if (std.mem.eql(u8, mapping.property, "font-size") and needsOf(value, b.sheet.source, .font_size).count() != 0) return .contextual;
+            // `from-font` is what the element's font measures.
+            if (std.mem.eql(u8, mapping.property, "font-size-adjust") and needsOf(value, b.sheet.source, .font_size_adjust).count() != 0) return .contextual;
         }
         if (css_values.hasVar(value, b.sheet.source)) return .contextual;
         if (query.Units.find(b.sheet, d.value)) |found| {

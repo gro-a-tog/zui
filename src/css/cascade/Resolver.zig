@@ -22,6 +22,7 @@ const Tape = @import("../../Tape.zig");
 const attributes = @import("attributes.zig");
 const Customs = @import("Customs.zig");
 const Holes = @import("Holes.zig");
+const Radii = @import("Radii.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
@@ -221,6 +222,12 @@ pub fn forget(resolver: *Resolver, gpa: Allocator) Allocator.Error!void {
     resolver.substitutions.clearRetainingCapacity();
 }
 
+/// Forgets every value while the lists of those that hold one stay, since
+/// the numbers of `Radii` in them may go to other radii.
+pub fn forgetNumbers(resolver: *Resolver) void {
+    resolver.memo.clearRetainingCapacity();
+}
+
 /// Forgets what the substitutions made, once a test of an `if()` that only
 /// the window decides has flipped. The values they computed to stay.
 pub fn forgetSubstitutions(resolver: *Resolver) void {
@@ -252,7 +259,7 @@ pub fn trim(resolver: *Resolver) void {
 /// which `resolve` copies whole: a byte more there cost seventeen
 /// instructions a copy in the benchmark's gradients scene.
 /// `radii` is the list of `rules` that the number of a corner names.
-pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Rules.Radii, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
+pub fn resolve(resolver: *Resolver, gpa: Allocator, rules: *const Rules, radii: *Radii, customs: *Customs, index: u32, context: Context, weight: Weight) Allocator.Error!Outcome {
     const contextual = rules.contextual[index];
     const sheet = &rules.sheet;
     const declaration = sheet.declarations[contextual.declaration];
@@ -446,7 +453,7 @@ fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
 /// `context` knows put in place, from a sheet of one class.
 /// `has_substituted` says that a `var()` made the tokens, which makes a
 /// value the property does not take invalid at computed-value time.
-fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.Radii, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
+fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, has_substituted: bool, context: Context, weight: Weight) Allocator.Error!Outcome {
     resolver.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &resolver.text);
     defer resolver.text = out.toArrayList();
@@ -463,9 +470,9 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Rules.
     var compiled = try classes.compile(gpa, &parsed);
     defer compiled.deinit(gpa);
     if (has_substituted) switch (contextual.property) {
-        .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates => {
+        .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
             if (resolver.named == null) resolver.named = .init(gpa);
-            try fonts.find(&parsed, &resolver.named.?);
+            try fonts.find(&parsed, &.{}, &resolver.named.?);
             resolver.has_new_names = true;
         },
         else => {},
@@ -516,6 +523,21 @@ fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contex
     return true;
 }
 
+/// The share of the size of `font` that the metric `tokens` name is, the
+/// x-height where they name none, as `from-font` computes to it (css-fonts-5
+/// §3.4).
+fn aspectOf(tokens: []const Token, source: []const u8, font: css_values.Font) f64 {
+    if (font.size == 0) return 0;
+    const metric: ?f64 = for (tokens) |token| {
+        const raw = token.loc.slice(source);
+        if (tokenizer.eqlKeyword(raw, "cap-height")) break font.cap_height;
+        if (tokenizer.eqlKeyword(raw, "ch-width")) break font.zero_advance;
+        if (tokenizer.eqlKeyword(raw, "ic-width")) break font.water_advance;
+        if (tokenizer.eqlKeyword(raw, "ic-height")) break font.size;
+    } else font.x_height;
+    return (metric orelse (font.size / 2)) / font.size;
+}
+
 /// Writes `tokens`, which point into `source`, as `write` does the value
 /// of `property`. The color of `light-dark()` that the element's scheme
 /// picks is written in its place, with what it needs in turn put in place.
@@ -561,6 +583,9 @@ fn writeValue(writer: *std.Io.Writer, source: []const u8, property: Style.Proper
                     try writer.print("{d}", .{weight.lighter().number()});
                     continue;
                 }
+            } else if (property == .font_size_adjust and tokenizer.eqlKeyword(raw, "from-font")) {
+                try writer.print("{d}", .{aspectOf(tokens[0..i], source, context.font)});
+                continue;
             } else if (property == .font_size) {
                 // A ratio of 1.2 between sizes, as css-fonts-4
                 // §relative-size-value suggests and WebKit takes.

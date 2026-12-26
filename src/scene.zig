@@ -1871,6 +1871,11 @@ pub const Scene = struct {
     /// What stands in the items for each 3D context that holds an effect
     /// group.
     plane_groups: PlaneGroups = .empty,
+    /// Moves on with each frame that may have changed more than what records
+    /// hold, their marks of groups left out. A renderer keeps what it worked
+    /// out of the rest while this stands, and never at 0, where a scene made
+    /// by hand leaves it.
+    arrangement: u32 = 0,
 
     pub const empty: Scene = .{};
 
@@ -2283,7 +2288,7 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     if (run.first_record >= run.end_record or run.end_record > records.len) return null;
     const glyph = records[run.first_record];
     if (glyph.kind != .glyph) return null;
-    const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
+    const metrics = try text_element.boxMetrics(system, gpa, tape, run, scene.scale);
     const box = nodes.items(.parent)[n];
     const rect = nodes.items(.rect)[box];
     // An outside marker hangs before its item's border box, and an

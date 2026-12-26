@@ -152,6 +152,26 @@ pub fn drop(readers: *LiveReaders, element: Tape.Key) void {
     if (readers.find(element)) |at| readers.remove(at);
 }
 
+/// Forgets the readers of the elements of view `view`, which the cascade
+/// restyled whole or which went.
+pub fn dropView(readers: *LiveReaders, view: Tape.Key) void {
+    var kept: usize = 0;
+    var end: u32 = 0;
+    for (readers.readers.items) |reader| {
+        if (reader.view == view) continue;
+        const start = end;
+        end += reader.end - reader.start;
+        @memmove(readers.reads.items[start..end], readers.reads.items[reader.start..reader.end]);
+        readers.readers.items[kept] = reader;
+        readers.readers.items[kept].start = start;
+        readers.readers.items[kept].end = end;
+        kept += 1;
+    }
+    readers.readers.shrinkRetainingCapacity(kept);
+    readers.reads.shrinkRetainingCapacity(end);
+    readers.hint = 0;
+}
+
 /// The index of the reader of `element`, or null when it has none.
 pub fn find(readers: *LiveReaders, element: Tape.Key) ?usize {
     const items = readers.readers.items;

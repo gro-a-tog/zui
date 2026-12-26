@@ -316,6 +316,12 @@ pub const Declarations = struct {
         return declarations.items.items[range.start..range.end];
     }
 
+    /// Whether the sheet's rule at index `rule` declares a longhand of a
+    /// timeline.
+    pub fn declares(declarations: *const Declarations, rule: usize) bool {
+        return declarations.runs.len != 0 and declarations.runs[rule].len() != 0;
+    }
+
     /// The timelines that the rules whose index entries are `entries` have
     /// the element `subject`, which they match, name. They live as long as
     /// the sheet.

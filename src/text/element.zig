@@ -1045,28 +1045,29 @@ fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale:
     const in_columns = tape.columnScratch() != null;
     if (!trims_start and !trims_end and !in_columns) return .{};
     return .{
-        .over = if (trims_start) .fromPixels(try overOf(system, gpa, box, firstLineRun(tape, index, run), scale)) else .none,
-        .under = if (trims_end) .fromPixels(try underOf(system, gpa, box, run, scale)) else .none,
-        .column_over = if (in_columns and box.trims_start) .fromPixels(try overOf(system, gpa, box, run, scale)) else .none,
-        .column_under = if (in_columns and box.trims_end) .fromPixels(try underOf(system, gpa, box, run, scale)) else .none,
+        .over = if (trims_start) .fromPixels(try overOf(system, gpa, tape, box, firstLineRun(tape, index, run), scale)) else .none,
+        .under = if (trims_end) .fromPixels(try underOf(system, gpa, tape, box, run, scale)) else .none,
+        .column_over = if (in_columns and box.trims_start) .fromPixels(try overOf(system, gpa, tape, box, run, scale)) else .none,
+        .column_under = if (in_columns and box.trims_end) .fromPixels(try underOf(system, gpa, tape, box, run, scale)) else .none,
     };
 }
 
 /// The distance from the baseline up to the over edge of `box`, that of a
 /// text in the font of `run`.
-fn overOf(system: anytype, gpa: Allocator, box: style_text_spacing.TextBox, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!f32 {
+fn overOf(system: anytype, gpa: Allocator, tape: *const Tape, box: style_text_spacing.TextBox, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!f32 {
     const px = run.size * scale;
+    const face = try faceOf(system, gpa, tape, run);
     return switch (box.over) {
-        .text => @round((try system.fontMetrics(gpa, run.font, px)).ascent),
-        .cap => try system.capHeight(gpa, run.font, px),
-        .ex => try system.xHeight(gpa, run.font, px),
+        .text => @round(system.fontMetrics(face, px).ascent),
+        .cap => system.capHeight(face, px),
+        .ex => system.xHeight(face, px),
     };
 }
 
 /// The distance from the baseline down to the under edge of `box`.
-fn underOf(system: anytype, gpa: Allocator, box: style_text_spacing.TextBox, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!f32 {
+fn underOf(system: anytype, gpa: Allocator, tape: *const Tape, box: style_text_spacing.TextBox, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!f32 {
     return switch (box.under) {
-        .text => @round((try system.fontMetrics(gpa, run.font, run.size * scale)).descent),
+        .text => @round(system.fontMetrics(try faceOf(system, gpa, tape, run), run.size * scale).descent),
         .alphabetic => 0,
     };
 }
@@ -1078,8 +1079,8 @@ fn underOf(system: anytype, gpa: Allocator, box: style_text_spacing.TextBox, run
 noinline fn trimBox(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, n: u32, scale: f32, made: *inline_layout.Box) @TypeOf(system.*).Error!void {
     const box = tape.spacings.?.get(run.spacing).text_box;
     const owner = style_text_spacing.TextBox.ownerOf(n);
-    if (box.trims_start and box.start_owner == owner) made.padding.top -= made.ascent - try overOf(system, gpa, box, run, scale);
-    if (box.trims_end and box.end_owner == owner) made.padding.bottom -= made.descent - try underOf(system, gpa, box, run, scale);
+    if (box.trims_start and box.start_owner == owner) made.padding.top -= made.ascent - try overOf(system, gpa, tape, box, run, scale);
+    if (box.trims_end and box.end_owner == owner) made.padding.bottom -= made.descent - try underOf(system, gpa, tape, box, run, scale);
 }
 
 /// `run`, the anchor of the paragraph that text `index` of `tape` anchors,
@@ -1427,9 +1428,14 @@ fn fixedLength(length: anytype) f32 {
 /// The metrics of the font of `run` at `scale`, as a box of
 /// `layout/inline.zig` holds them: rounded to whole pixels as a line rounds
 /// them, with the line height the run states or the font's own.
-pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!inline_layout.Box {
+pub fn boxMetrics(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!inline_layout.Box {
+    return metricsIn(system, try faceOf(system, gpa, tape, run), run, scale);
+}
+
+/// `boxMetrics` for a run in `face`.
+pub fn metricsIn(system: anytype, face: text.FontId, run: Tape.Text, scale: f32) inline_layout.Box {
     const px = run.size * scale;
-    const metrics = try system.fontMetrics(gpa, run.font, px);
+    const metrics = system.fontMetrics(face, px);
     const ascent = @round(metrics.ascent);
     const descent = @round(metrics.descent);
     return .{
@@ -1440,13 +1446,26 @@ pub fn boxMetrics(system: anytype, gpa: Allocator, run: Tape.Text, scale: f32) @
         // A line height the run states grows with the text scale, as
         // its font does.
         .line_height = lineHeightOf(run, scale * system.text_scale, ascent + descent + @round(metrics.line_gap)),
-        .x_height = try system.xHeight(gpa, run.font, px),
+        .x_height = system.xHeight(face, px),
         .size = px,
         .first = 0,
         .end = 0,
         .start_x = 0,
         .end_x = 0,
     };
+}
+
+/// The face that `run` of `tape` is drawn in, which its metrics are of: that
+/// of its font, or the one a variant of its font chooses.
+pub inline fn faceOf(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text) @TypeOf(system.*).Error!text.FontId {
+    if (run.spacing == .none) return system.matchFont(gpa, run.font);
+    return variantFace(system, gpa, tape, run);
+}
+
+/// `faceOf` for a run that may have a variant. Out of line, as few texts set
+/// a spacing.
+noinline fn variantFace(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text) @TypeOf(system.*).Error!text.FontId {
+    return system.matchVariant(gpa, run.font, &tape.spacings.?.get(run.spacing).variant);
 }
 
 /// The distance from one baseline to the next of `run` in device pixels at
@@ -1514,7 +1533,7 @@ fn buildParagraph(
     const layouts = nodes.items(.layout);
     const first = declared.node;
 
-    var root = try boxMetrics(system, gpa, tape.texts.items[declared.anchor], scale);
+    var root = try boxMetrics(system, gpa, tape, tape.texts.items[declared.anchor], scale);
     root.element = 0;
     try shaped.boxes.append(own_gpa, root);
     try open.append(own_gpa, 0);
@@ -1526,6 +1545,7 @@ fn buildParagraph(
     const is_transforming = firsts != null and typographic.isTransforming(firsts.?);
     const is_trimming = paragraphs.is_trimming;
     kept.lines.rubies.clearRetainingCapacity();
+    kept.lines.gaps.clearRetainingCapacity();
     kept.lines.blocks.clearRetainingCapacity();
     if (is_trimming) {
         try white_space_trim.gather(own_gpa, tape, declared, paragraphs, &paragraphs.cuts);
@@ -1542,7 +1562,7 @@ fn buildParagraph(
         switch (kinds[n]) {
             .text => {
                 const run = tape.texts.items[payloads[n]];
-                const metrics = try boxMetrics(system, gpa, run, scale);
+                const metrics = try boxMetrics(system, gpa, tape, run, scale);
                 try shaped.units.append(own_gpa, .{
                     .element = n - first,
                     .box = box,
@@ -1606,7 +1626,7 @@ fn buildParagraph(
                 const is_out = inline_layout.isOutOfFlow(tape, n);
                 const own: InlineEdges = if (is_out) .{ .padding = .{} } else inlineEdges(tape, n, layouts[n].padding, scale, limit);
                 const shown = if (is_out) null else boxRun(tape, n);
-                var made: inline_layout.Box = if (shown) |run| try boxMetrics(system, gpa, run, scale) else shaped.boxes.items[box];
+                var made: inline_layout.Box = if (shown) |run| try boxMetrics(system, gpa, tape, run, scale) else shaped.boxes.items[box];
                 made.element = n - first;
                 made.parent = box;
                 made.vertical_align = if (is_out) .baseline else paragraphs.alignmentOf(n);
@@ -1727,7 +1747,7 @@ fn buildParagraph(
                 try builder.addItem(own_gpa, unit.text_start, glyphs);
                 const System = @TypeOf(system.*);
                 if (comptime @hasDecl(System, "counts_fallbacks") and System.counts_fallbacks) {
-                    if (system.lines.at(ref).has_fallback) try addFallbacks(system, gpa, own_gpa, tape, declared.node, shaped, base, run, run.size * scale);
+                    if (system.lines.at(ref).has_fallback) try addFallbacks(system, gpa, own_gpa, tape, declared, firsts, shaped, base, run, run.size * scale);
                 }
             }
         }
@@ -1753,7 +1773,6 @@ fn buildParagraph(
             shaped.ends_in_floats = kept.floats.items.len != 0 and phantom.endsInFloats(shaped);
         }
         try shapeMarks(system, gpa, tape, paragraphs, p, scale);
-        kept.lines.gaps.clearRetainingCapacity();
         if (autospace.isOn(tape)) try autospace.openParagraph(system, gpa, tape, paragraphs, p, firsts, scale);
         if (emphasis.isOn(tape)) try emphasis.makeRoom(system, gpa, tape, paragraphs, p, firsts, scale);
         if (std.mem.findScalar(u8, shaped.text.items, '\t') != null) try gatherTabs(system, gpa, tape, paragraphs, p, scale);
@@ -1807,26 +1826,29 @@ pub fn advanceOf(system: anytype, gpa: Allocator, bytes: []const u8, font: text.
     return sum;
 }
 
-/// Keeps in `shaped`, the paragraph of element `node` of `tape`, each stretch
-/// of the glyphs from `base` on, which texts in the font of `run` at `px`
-/// shaped, that the stack drew in a face of other metrics for a text in `line-height: normal`,
-/// so that each line holding one grows to that face's bounds and the others
-/// keep the font's (CSS 2.2 §10.8). `own_gpa` holds `shaped`. Out of line, as
-/// few items draw in another face.
-noinline fn addFallbacks(system: anytype, gpa: Allocator, own_gpa: Allocator, tape: *const Tape, node: u32, shaped: *inline_layout.Shaped, base: usize, run: Tape.Text, px: f32) !void {
+/// Keeps in `shaped`, the paragraph `declared` of `tape`, each stretch of the
+/// glyphs from `base` on, which texts in the font of `run` at `px` shaped,
+/// that the stack drew in a face of other metrics for a text in
+/// `line-height: normal`, so that each line holding one grows to that face's
+/// bounds and the others keep the font's (CSS 2.2 §10.8). `own_gpa` holds
+/// `shaped`. Out of line, as few items draw in another face.
+noinline fn addFallbacks(system: anytype, gpa: Allocator, own_gpa: Allocator, tape: *const Tape, declared: Tape.Paragraph, firsts: ?inline_layout.Firsts, shaped: *inline_layout.Shaped, base: usize, run: Tape.Text, px: f32) !void {
     const payloads = tape.nodes.items(.payload);
     const glyphs = shaped.glyphs.items;
     const owners = shaped.owners.items;
     const units = shaped.units.items;
+    if (base == glyphs.len) return;
+    const shown = units[owners[base]];
+    const face = if (shown.pseudo != .none) try typographic.faceOf(system, gpa, tape, declared, firsts.?, shown) else try faceOf(system, gpa, tape, run);
     var at = base;
     while (at < glyphs.len) {
-        const face = glyphs[at].font;
+        const drawn = glyphs[at].font;
         const box = units[owners[at]].box;
         var end = at + 1;
-        while (end < glyphs.len and glyphs[end].font == face and units[owners[end]].box == box) end += 1;
+        while (end < glyphs.len and glyphs[end].font == drawn and units[owners[end]].box == box) end += 1;
         const unit = units[owners[at]];
-        const line_height = if (unit.pseudo != .none) run.line_height else tape.texts.items[payloads[node + unit.element]].line_height;
-        if (line_height == style_line_height.normal) if (try system.fallbackBounds(gpa, run.font, face, px)) |bounds| {
+        const line_height = if (unit.pseudo != .none) run.line_height else tape.texts.items[payloads[declared.node + unit.element]].line_height;
+        if (line_height == style_line_height.normal) if (system.fallbackBounds(face, drawn, px)) |bounds| {
             try shaped.fallbacks.append(own_gpa, .{ .first = @intCast(at), .end = @intCast(end), .box = box, .bounds = bounds });
         };
         at = end;
