@@ -158,3 +158,59 @@ test "a font size follows a timeline, and every em of its element with it" {
         try testing.expect(!window.hasFrameTimers());
     }
 }
+
+/// A page of 400 by 200 pixels, whose card of 200 by 20 grows from 40 to 80
+/// pixels tall, by its height or by a custom property that its height reads.
+const growing_sheets = [_][]const u8{
+    \\@keyframes grow { from { height: 40px } to { height: 80px } }
+    \\.page { width: 400px; height: 200px }
+    \\.card { width: 200px; height: 20px; animation: grow linear both }
+    \\
+    ,
+    \\@property --h { syntax: "<length>"; inherits: false; initial-value: 20px }
+    \\@keyframes grow { from { --h: 40px } to { --h: 80px } }
+    \\.page { width: 400px; height: 200px }
+    \\.card { width: 200px; height: var(--h); animation: grow linear both }
+    \\
+};
+
+test "a rule for :hover that gives an animation or a transition of a custom property leaves the element alone while it does not match" {
+    for (growing_sheets) |growing| {
+        errdefer std.debug.print("{s}\n", .{growing});
+        var buffer: [1024]u8 = undefined;
+        var window = try examples.open(&paged, try std.mem.print(&buffer, "{s}.card {{ animation: none }} .card:hover {{ animation: grow 10s linear both }}", .{growing}));
+        defer window.deinit();
+        try testing.expectEqual(20, cardSize(&window).h);
+        try testing.expect(!window.hasFrameTimers());
+        try testing.expect(try movePointer(&window, .{ .x = 50, .y = 10 }));
+        try testing.expectEqual(40, cardSize(&window).h);
+        try passTo(&window, 5);
+        try testing.expectEqual(60, cardSize(&window).h);
+        try testing.expect(try movePointer(&window, .{ .x = 500, .y = 300 }));
+        try testing.expectEqual(20, cardSize(&window).h);
+        try testing.expect(!window.hasFrameTimers());
+    }
+    // The rule for the state times the way in, and the other the way out
+    // (css-transitions-1 §3).
+    var window = try examples.open(&paged,
+        \\@property --h { syntax: "<length>"; inherits: false; initial-value: 20px }
+        \\.card { width: 200px; height: var(--h); --h: 20px; transition: --h 10s linear }
+        \\.card:hover { --h: 40px; transition: --h 2s linear }
+    );
+    defer window.deinit();
+    _ = try movePointer(&window, .{ .x = 50, .y = 10 });
+    try passTo(&window, 1);
+    try testing.expectEqual(30, cardSize(&window).h);
+    try passTo(&window, 2);
+    try testing.expectEqual(40, cardSize(&window).h);
+    _ = try movePointer(&window, .{ .x = 500, .y = 300 });
+    try passTo(&window, 7);
+    try testing.expectEqual(30, cardSize(&window).h);
+}
+
+/// Moves the window's clock to `seconds` and takes the frame there.
+fn passTo(window: *TestWindow, seconds: f64) !void {
+    try window.runTimers(.fromNanoseconds(@intFromFloat(seconds * std.time.ns_per_s)));
+    try window.runFrameTimers();
+    try window.frame();
+}

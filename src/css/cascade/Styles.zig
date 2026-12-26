@@ -4086,7 +4086,9 @@ fn handedCustoms(styles: *const Styles, core: *const Core, row: u32) Customs.Map
 fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
     const target = try styles.computeCustoms(core, element, entries, outer);
     if (!styles.moves_customs) return target;
-    return styles.followCustomMotions(core, element, entries, outer, target);
+    // A state's rule says how the element moves only while it matches.
+    const applying = if (styles.motions.has_stated) try styles.statedAmong(entries, &.{ .core = core, .element = element }) else entries;
+    return styles.followCustomMotions(core, element, applying, outer, target);
 }
 
 /// The custom properties that the declarations of `element` make over its
