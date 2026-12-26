@@ -215,6 +215,7 @@ pub fn compose(overlay: *Overlay, core: *Core, system: anytype) @TypeOf(system.*
     const gpa = overlay.gpa;
     const main = &core.scene;
     dropDrawn(overlay, main);
+    main.arrangement +%= 1;
     overlay.is_dirty = false;
     if (!overlay.is_shown) {
         overlay.rect = .{};

@@ -103,6 +103,21 @@ test "a transition of font-size moves the em of an element and of what is inside
     }
 }
 
+test "a frame that moves a font size alone takes in no transition" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { font-size: 10px; width: 10em; padding: 0; transition: font-size 1s linear }
+        \\.on { font-size: 20px }
+        \\.inner { width: 2em; height: 10px }
+    );
+    defer dial.window.deinit();
+    try dial.turn(true);
+    dial.window.core.scene.animations.stats = .{};
+    try dial.step(500);
+    try dial.expect(15, 150, 30);
+    try testing.expectEqual(0, dial.window.core.scene.animations.stats.elements);
+}
+
 test "a length in em that a transition moves goes to what the end size makes it, beside the size" {
     var dial: Dial = .{};
     try dial.init(

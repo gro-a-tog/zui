@@ -7,12 +7,14 @@ const animation = @import("../../animation.zig");
 const geometry = @import("../../geometry.zig");
 const scene = @import("../../scene.zig");
 const space = @import("../../space.zig");
+const style = @import("../../style.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
 const Software = @import("../../software/Renderer.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
+const Look = @import("Look.zig");
 const font_size_examples = @import("font_size_examples.zig");
 const Card = font_size_examples.Card;
 const Dial = font_size_examples.Dial;
@@ -227,6 +229,178 @@ test "a transition under way keeps the points of its linear() when the sheet is 
     try expectInner(&dial, 120, 10);
     try dial.step(750);
     try expectInner(&dial, 160, 10);
+}
+
+/// A page with a bar in a view of its own, and a component that offers its
+/// look once `is_offered`.
+const Offered = struct {
+    const look: Look = .{ .css = ".meter { height: 4px }" };
+
+    pub const Props = struct { is_offered: *const bool };
+
+    pub fn render(_: *Offered, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        _ = ui.mount(Bar, .{ .classes = examples.classes(&.{"bar"}) }, .{ .id = .named("bar") });
+        if (!props.is_offered.*) return;
+        _ = look.offer(ui);
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"meter"}) }));
+    }
+};
+
+/// One box with `classes`.
+const Bar = struct {
+    pub const Props = struct { classes: []const Tape.Class };
+
+    pub fn render(_: *Bar, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .classes = props.classes }));
+    }
+};
+
+// The tests below open their windows on the page allocator, which unmaps what
+// it frees, so that a read of what went with a sheet crashes.
+
+test "an animation goes on when the look of a component has the sheet read again" {
+    var is_offered = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Offered, .{ .is_offered = &is_offered }, .{ .sheet =
+        \\@keyframes grow { from { width: 0px } to { width: 100px } }
+        \\.bar { height: 10px; animation: grow 1s linear }
+    });
+    defer window.deinit();
+    try window.frame();
+    try stepTo(&window, 500);
+    const rects = window.core.views.items(.tape)[1].nodes.items(.rect);
+    try testing.expectEqual(50, rects[0].w);
+    is_offered = true;
+    window.invalidate();
+    try window.frame();
+    try testing.expectEqual(50, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+    try stepTo(&window, 750);
+    try testing.expectEqual(75, window.core.views.items(.tape)[1].nodes.items(.rect)[0].w);
+}
+
+test "an element that a sheet gives nothing but a transition of its transform keeps none of it under the next sheet" {
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\.card { transition: transform 1s linear }
+        \\.card:hover { transform: translateX(100px) }
+    });
+    defer window.deinit();
+    try window.frame();
+    try window.setSheet(".card:hover { transform: translateX(100px) }", null);
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expect(!animation.isRunning(&window.core.scene.animations));
+    for (window.core.views.items(.tape)[Core.root].declaredTransforms()) |record| try testing.expectEqual(null, record.transition);
+}
+
+test "a mask of the next sheet reads nothing of the last sheet's" {
+    const mask = ".card { width: 20px; height: 20px; mask-image: linear-gradient(red, blue 20%, red) }";
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet = mask });
+    defer window.deinit();
+    try window.frame();
+    try window.setSheet(mask ++ " .inner { height: 1px }", null);
+    try window.frame();
+}
+
+/// Two boxes, each in a view of its own.
+const Paths = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Paths, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        _ = ui.mount(Bar, .{ .classes = examples.classes(&.{"a"}) }, .{ .id = .named("a") });
+        _ = ui.mount(Bar, .{ .classes = examples.classes(&.{"b"}) }, .{ .id = .named("b") });
+    }
+};
+
+test "an element keeps its motion path when the view after it is restyled" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paths, .{}, .{ .sheet =
+        \\.a, .b { width: 40px; height: 20px }
+        \\.a { offset-path: path("M 0 100 L 200 100") }
+        \\.b { offset-path: path("M 0 0 L 0 50 L 9 9") }
+    });
+    defer window.deinit();
+    try window.frame();
+    for ([_]usize{ 2, 3 }, 1..) |points, row| {
+        const record = window.core.views.items(.tape)[row].declaredTransforms()[0];
+        try testing.expectEqual(points, record.individual.offset.?.path.points.points.len);
+    }
+}
+
+test "what a transition could move outlives it, once a state takes the transition away" {
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\.card { width: 50px; height: 50px }
+        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); offset-rotate: 45deg; transition: all 1s linear }
+        \\.card:hover .inner { transition: none }
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(4, window.core.scene.animations.stored.count());
+    try window.dispatch(.{ .pointer_move = .{ .x = 45, .y = 45 } });
+    try window.frame();
+    try testing.expectEqual(0, window.core.scene.animations.stored.count());
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const node = examples.find(&window, .named("inner"));
+    const effect = &tape.decors.items[tape.decorOf(node).?].effect;
+    try testing.expectEqualSlices(style.Filter, &.{.{ .blur = 2 }}, effect.filter);
+    try testing.expectEqualSlices(style.Filter, &.{.{ .blur = 1 }}, effect.backdrop_filter);
+    try testing.expectEqual(10, effect.clip_path.?.circle.radius.length.px);
+    try testing.expectEqual(45, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle);
+}
+
+test "a restyle that changes nothing of what a transition could move paints nothing" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\.card { width: 50px; height: 50px }
+        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); transition: filter 1s, backdrop-filter 1s, clip-path 1s, offset-rotate 1s }
+        \\.card:hover .inner { width: 10px }
+    });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 45, .y = 45 } });
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.segments_painted);
+}
+
+test "a transition that the next sheet brings starts from what the last sheet gave" {
+    const size = ".card { width: 50px; height: 50px }\n";
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{
+        .sheet = size ++ ".card { clip-path: circle(10px); transform: translateX(20%) }",
+    });
+    defer window.deinit();
+    try window.frame();
+    try window.setSheet(size ++ ".card { clip-path: circle(20px); transform: translateX(80%); transition: all 1s linear }", null);
+    try window.frame();
+    try stepTo(&window, 500);
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const effect = &tape.decors.items[tape.decorOf(examples.find(&window, .named("card"))).?].effect;
+    try testing.expectApproxEqAbs(15, effect.clip_path.?.circle.radius.length.px, 0.01);
+    const planes = window.core.scene.spatial.items[window.core.views.items(.segment)[Core.root]].planes.items;
+    try testing.expectEqual(space.Mat4.translation(.{ .x = 25, .y = 0, .z = 0 }), planes[0].transform);
+}
+
+test "a window drops its sheet while a transform moves along the points of its linear()" {
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\.card { width: 50px; height: 50px; transition: transform 1s linear(0, 0.2, 1) }
+        \\.card:hover { transform: translateX(10px) }
+    });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+    try window.frame();
+    try stepTo(&window, 500);
+    try testing.expect(animation.isRunning(&window.core.scene.animations));
+    try window.setSheet(null, null);
+    try stepTo(&window, 600);
+    try testing.expect(!animation.isRunning(&window.core.scene.animations));
 }
 
 /// Notes that move nothing over rows of buttons that a sheet gives
@@ -644,6 +818,137 @@ test "an animation that ended or is paused shows over a transition of its elemen
             try testing.expectEqual(space.Mat4.translation(.{ .x = 10, .y = 0, .z = 0 }), innerPlane(&window));
         }
     }
+}
+
+test "the transition of an element's own :hover rule times the way in, and the base rule the way out (css-transitions-1 §3)" {
+    for ([_][]const u8{ "", "transform: perspective(90px) translateZ(0);" }) |plane| {
+        errdefer std.debug.print("plane: {s}\n", .{plane});
+        var buffer: [512]u8 = undefined;
+        var window = try Family.open(try std.mem.print(&buffer,
+            \\.card {{ width: 200px; height: 60px }}
+            \\.inner {{ width: 50px; height: 20px; background-color: #000000; {s} transition: background-color 1s linear }}
+            \\.inner:hover {{ background-color: #ffffff; transition-duration: 100ms }}
+        , .{plane}));
+        defer window.deinit();
+        try Family.hover(&window, 5, 5);
+        for ([_]i96{ 50, 100 }, [_]u8{ 0x80, 0xff }) |ms, level| {
+            try stepTo(&window, ms);
+            try expectGray(&window, level);
+        }
+        try Family.hover(&window, 500, 500);
+        for ([_]i96{ 600, 1100 }, [_]u8{ 0x80, 0 }) |ms, level| {
+            try stepTo(&window, ms);
+            try expectGray(&window, level);
+        }
+    }
+}
+
+test "an animation that a :hover rule names runs while the pointer is over it, where nothing moved before" {
+    for ([_][]const u8{ ".inner:hover", ".card:hover .inner" }) |subject| {
+        errdefer std.debug.print("rule: {s}\n", .{subject});
+        var buffer: [512]u8 = undefined;
+        var window = try Family.open(try std.mem.print(&buffer,
+            \\@keyframes light {{ from {{ background-color: #000000 }} to {{ background-color: #ffffff }} }}
+            \\.card {{ width: 200px; height: 60px }}
+            \\.inner {{ width: 50px; height: 20px; background-color: #202020 }}
+            \\{s} {{ background-color: #404040; animation: light 1s linear }}
+        , .{subject}));
+        defer window.deinit();
+        try expectQuad(&window, 0x20);
+        try Family.hover(&window, 5, 5);
+        try expectQuad(&window, 0);
+        for ([_]i96{ 500, 1500 }, [_]u8{ 0x80, 0x40 }) |ms, level| {
+            try stepTo(&window, ms);
+            try expectQuad(&window, level);
+        }
+        try Family.hover(&window, 500, 500);
+        try expectQuad(&window, 0x20);
+        try testing.expectEqual(0, window.core.scene.animations.entries.count());
+    }
+}
+
+/// Fails unless the first quad 50 pixels wide that the root of `window`
+/// paints is as gray as `level`.
+fn expectQuad(window: *const TestWindow, level: u8) !void {
+    for (window.core.scene.segments.items[window.core.views.items(.segment)[Core.root]].records.items) |record| {
+        if (record.kind != .quad or record.rect.w != 50) continue;
+        return testing.expectEqual([_]u8{ level, level, level }, [_]u8{ record.color.r, record.color.g, record.color.b });
+    }
+    return error.TestExpectedQuad;
+}
+
+test "a property that an animation holds shows over a look, but not over one that is important (css-cascade-5 §6.1)" {
+    for ([_][]const u8{ "", "transform: perspective(90px) translateZ(0);" }) |plane| {
+        errdefer std.debug.print("plane: {s}\n", .{plane});
+        var buffer: [640]u8 = undefined;
+        for ([_][]const u8{ "", "!important" }, [_][3]u8{ .{ 0x40, 0x80, 0x80 }, .{ 0xff, 0xff, 0xff } }) |important, levels| {
+            var window = try Family.open(try std.mem.print(&buffer,
+                \\@keyframes light {{ from {{ background-color: #000000 }} to {{ background-color: #808080 }} }}
+                \\.card {{ width: 200px; height: 60px }}
+                \\.inner {{ width: 50px; height: 20px; {s} animation: light 1s linear forwards }}
+                \\.inner:hover {{ background-color: #ffffff {s} }}
+            , .{ plane, important }));
+            defer window.deinit();
+            try stepTo(&window, 500);
+            try expectGray(&window, 0x40);
+            try Family.hover(&window, 5, 5);
+            try expectGray(&window, levels[0]);
+            for ([_]i96{ 1000, 1500 }, levels[1..]) |ms, level| {
+                try stepTo(&window, ms);
+                try expectGray(&window, level);
+            }
+            try Family.hover(&window, 500, 500);
+            try expectGray(&window, 0x80);
+        }
+    }
+}
+
+test "a look shows once the animation over it ends, unless the animation fills" {
+    var window = try Family.open(
+        \\@keyframes light { from, to { background-color: #808080 } }
+        \\.card { width: 200px; height: 60px }
+        \\.inner { width: 50px; height: 20px; background-color: #202020; animation: light 1s linear 500ms }
+        \\.inner:hover { background-color: #ffffff }
+    );
+    defer window.deinit();
+    // Before it starts, while it runs, as it ends and once it ended.
+    for ([_]i96{ 200, 600, 1600, 1700 }, [_]u8{ 0x20, 0x80, 0x20, 0x20 }, [_]u8{ 0xff, 0x80, 0xff, 0xff }) |ms, rest, over| {
+        try stepTo(&window, ms);
+        try expectQuad(&window, if (ms == 1600) over else rest);
+        try Family.hover(&window, 5, 5);
+        try expectQuad(&window, over);
+        if (ms == 600) continue;
+        try Family.hover(&window, 500, 500);
+        try expectQuad(&window, rest);
+    }
+}
+
+test "a color that an animation holds shows over a look in the texts that take it" {
+    var window = try Linked.open(
+        \\@keyframes tint { from, to { color: #00ff00 } }
+        \\.box { width: 50px; height: 20px }
+        \\.link { width: 30px; height: 20px; color: #ff0000; animation: tint 1s linear forwards }
+        \\.link:hover { color: #0000ff }
+    );
+    defer window.deinit();
+    for ([_]i96{ 0, 500, 1500 }) |ms| {
+        try stepTo(&window, ms);
+        try Family.hover(&window, 5, 25);
+        try expectTextColor(&window, .rgb(0x00ff00));
+        try Family.hover(&window, 500, 500);
+        try expectTextColor(&window, .rgb(0x00ff00));
+    }
+}
+
+/// Fails unless each glyph that the root of `window` paints has `color`.
+fn expectTextColor(window: *const TestWindow, color: Color) !void {
+    var glyphs: usize = 0;
+    for (window.core.scene.segments.items[window.core.views.items(.segment)[Core.root]].records.items) |record| {
+        if (record.kind != .glyph) continue;
+        try testing.expectEqual(color, record.color);
+        glyphs += 1;
+    }
+    try testing.expect(glyphs != 0);
 }
 
 test "an animation that ended shows its other end once it runs the other way" {
