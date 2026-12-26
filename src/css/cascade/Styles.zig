@@ -1127,6 +1127,7 @@ noinline fn noteStepping(styles: *Styles) void {
         rules.features.insert(.float_shape_motions);
         // The shape that it moves is in a record of the element.
         rules.record_rules.set(r);
+        rules.has_records = true;
     }
 }
 
@@ -1998,6 +1999,7 @@ fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query
 /// Whether a rule that matches `element`, its gates open or shut, sets
 /// what a record holds.
 fn setsRecords(styles: *const Styles, element: tree.Element) bool {
+    if (!styles.rules.has_records) return false;
     for (styles.matched.rulesOf(element)) |entry| {
         if (styles.rules.setsRecords(entry)) return true;
     }
@@ -3191,7 +3193,7 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     std.mem.sort(tree.Element, styles.pending.items, {}, orderElement);
     const generates = styles.makesBoxes();
-    styles.matched.marked = &styles.rules.record_rules;
+    styles.matched.marked = if (styles.rules.has_records) &styles.rules.record_rules else null;
     var changed: usize = 0;
     var last: ?tree.Element = null;
     for (styles.pending.items) |element| {
@@ -3428,12 +3430,12 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // Only a rule that sets a margin, a flex field, a containment or
     // another field of a record can change the element's records, or the
     // loss of the last such rule, and a generated box's `content`, which
-    // gives it its `display`.
+    // gives it its `display`. An opacity flattens what a transform holds.
     var is_records_restyled = false;
     var has_new_records = false;
     var has_new_visibility = false;
     const is_unrecorded = styles.unrecorded.items.len != 0 and std.sort.binarySearch(tree.Element, styles.unrecorded.items, element, compareElement) != null;
-    if (generated != null or is_unrecorded or styles.setsRecords(element)) {
+    if (generated != null or is_unrecorded or tape.transforms != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
         const outer_direction: ?bidi.Direction = if (view.directions.items.len <= node) null else if (parent == node) view.handed_direction else view.directions.items[parent];
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current, outer_align);
