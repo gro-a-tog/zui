@@ -13,6 +13,7 @@ const geometry = @import("geometry.zig");
 const fit = @import("image/fit.zig");
 const trace = @import("trace.zig");
 const Orientation = @import("image/orientation.zig").Orientation;
+const Profile = @import("image/Profile.zig");
 
 pub const Store = @import("image/Store.zig");
 pub const Handle = Store.Handle;
@@ -177,7 +178,7 @@ pub fn isDecoded(essence: []const u8) bool {
 /// one with a broken frame.
 ///
 /// The picture is turned upright by the orientation its file's Exif data gives,
-/// as a browser shows it.
+/// and its colors are read by the file's color profile, as a browser shows it.
 ///
 /// The caller owns the result and frees it with `Image.deinit`.
 pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Image {
@@ -218,12 +219,14 @@ pub fn decodeStored(gpa: Allocator, bytes: []const u8) DecodeError!Image {
 
     const width = std.math.cast(u32, decoded.width) orelse return error.Unsupported;
     const height = std.math.cast(u32, decoded.height) orelse return error.Unsupported;
+    const profile: ?Profile = try .of(gpa, bytes);
     const texels = @as(u64, width) * height;
     const sources = decoded.animation.frames.items;
     if (sources.len < 2) {
         const pixels = try takePixels(gpa, &decoded.pixels);
         errdefer gpa.free(pixels);
         if (pixels.len != texels * 4) return error.InvalidData;
+        if (profile) |*known| known.convert(pixels);
         return .{ .width = width, .height = height, .pixels = pixels };
     }
 
@@ -240,6 +243,7 @@ pub fn decodeStored(gpa: Allocator, bytes: []const u8) DecodeError!Image {
         frame.* = .{ .pixels = pixels, .duration = durationOf(source.duration) };
         made += 1;
         if (pixels.len != texels * 4) return error.InvalidData;
+        if (profile) |*known| known.convert(pixels);
     }
     const is_gif = std.mem.startsWith(u8, bytes, "GIF");
     return .{
@@ -792,4 +796,5 @@ test {
     _ = @import("image/keyed_test.zig");
     _ = @import("image/test.zig");
     _ = @import("image/orientation.zig");
+    _ = Profile;
 }
