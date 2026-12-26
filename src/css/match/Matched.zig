@@ -343,19 +343,27 @@ fn matchViewIn(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
     results.stamp = .{ .renders = core.views.items(.renders)[row], .key = core.views.items(.key)[row] };
 }
 
+/// Whether `element` has rules, found since its view's body last ran, that
+/// `rematch` finds again.
+pub fn hasRulesOf(matched: *const Matched, core: *const Core, element: tree.Element) bool {
+    if (element.view >= matched.views.items.len) return false;
+    const stamp = matched.views.items[element.view].stamp orelse return false;
+    const views = core.views.slice();
+    if (stamp.renders != views.items(.renders)[element.view] or stamp.key != views.items(.key)[element.view]) return false;
+    const nodes = views.items(.tape)[element.view].nodes.slice();
+    return element.node < nodes.len and nodes.items(.kind)[element.node] != .text;
+}
+
 /// Finds the rules of `element` again, in a view whose rules are kept, and
 /// returns whether they changed. It reads no ancestor filter, so it checks
 /// every entry of the buckets the element reaches that is not full. An
 /// element of a view whose rules are not kept, or whose body ran since,
 /// is left to `refresh`, and so is a text, which has no rules.
 pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, element: tree.Element) Allocator.Error!bool {
-    if (element.view >= matched.views.items.len) return false;
+    if (!matched.hasRulesOf(core, element)) return false;
     const results = &matched.views.items[element.view];
-    const stamp = results.stamp orelse return false;
     const views = core.views.slice();
-    if (stamp.renders != views.items(.renders)[element.view] or stamp.key != views.items(.key)[element.view]) return false;
     const nodes = views.items(.tape)[element.view].nodes.slice();
-    if (element.node >= nodes.len or nodes.items(.kind)[element.node] == .text) return false;
 
     var context: check.Context = .init(core, index);
     context.records = results.records.items;

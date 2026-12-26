@@ -110,6 +110,9 @@ is_plain_forced: if (builtin.is_test) bool else void = if (builtin.is_test) fals
 /// read a state that changed on them, to restyle again.
 pending: std.ArrayList(tree.Element) = .empty,
 stated: std.ArrayList(tree.Element) = .empty,
+/// Those of `pending` that lost their last rule that sets what a record of
+/// the element holds, in the order of the elements.
+unrecorded: std.ArrayList(tree.Element) = .empty,
 /// The elements whose user action states changed, which `followInput`
 /// finds, and the features that the bodies that ran changed, which
 /// `followBodies` finds, with room to find them by key.
@@ -730,6 +733,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.seen.deinit(gpa);
     styles.pending.deinit(gpa);
     styles.stated.deinit(gpa);
+    styles.unrecorded.deinit(gpa);
     styles.changes.deinit(gpa);
     styles.declared_changes.deinit(gpa);
     styles.keys.deinit(gpa);
@@ -2879,6 +2883,10 @@ fn orderElement(_: void, a: tree.Element, b: tree.Element) bool {
     return a.node < b.node;
 }
 
+fn compareElement(element: tree.Element, other: tree.Element) std.math.Order {
+    return std.math.order(element.view, other.view).differ() orelse std.math.order(element.node, other.node);
+}
+
 /// Follows a change of hover, press or focus, which `zui.looks.refresh`
 /// hears of for each element with a look, so that a frame that changes no
 /// state pays nothing here. Running out of memory leaves the change to a
@@ -2968,9 +2976,11 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
         last = element;
         if (styles.isRestyled(element.view)) continue;
         styles.stats.rematched += 1;
+        const had_records = styles.matched.hasRulesOf(core, element) and styles.setsRecords(element);
         if (try styles.matched.rematch(gpa, core, &styles.rules.index, element)) {
             styles.pending.items[changed] = element;
             changed += 1;
+            if (had_records and !styles.setsRecords(element)) try styles.unrecorded.append(gpa, element);
         }
         // The rules of the boxes generated for the element match from it.
         if (generates) for (styles.generatedBoxes(core, element)) |found| if (found) |box| {
@@ -2985,6 +2995,7 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
     }
     styles.pending.clearRetainingCapacity();
     styles.stated.clearRetainingCapacity();
+    styles.unrecorded.clearRetainingCapacity();
     try styles.restyleQueued(core);
 }
 
@@ -3192,12 +3203,14 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
     // Only a rule that sets a margin, a flex field, a containment or
-    // another field of a record can change the element's records, and a
-    // generated box's `content`, which gives it its `display`.
+    // another field of a record can change the element's records, or the
+    // loss of the last such rule, and a generated box's `content`, which
+    // gives it its `display`.
     var is_records_restyled = false;
     var has_new_records = false;
     var has_new_visibility = false;
-    if (generated != null or styles.setsRecords(element)) {
+    const is_unrecorded = styles.unrecorded.items.len != 0 and std.sort.binarySearch(tree.Element, styles.unrecorded.items, element, compareElement) != null;
+    if (generated != null or is_unrecorded or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
         const outer_direction: ?bidi.Direction = if (view.directions.items.len <= node) null else if (parent == node) view.handed_direction else view.directions.items[parent];
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current, outer_align);
