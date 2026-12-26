@@ -1731,7 +1731,6 @@ pub const Keyframes = struct {
     pub fn properties(keyframes: *const Keyframes) Animatable.Set {
         var set: Animatable.Set = .empty;
         for (keyframes.frames) |*frame| {
-            // Each frame of a running animation asks this.
             inline for (comptime std.enums.values(Animatable)) |property| {
                 if (frame.sets(property)) set.insert(property);
             }
@@ -1819,7 +1818,12 @@ pub const Animation = struct {
     pub fn setsPlane(animation: *const Animation) bool {
         var at: ?*const Animation = animation;
         while (at) |item| : (at = item.next) {
-            if (item.keyframes.properties().intersectWith(Animatable.planes).count() != 0) return true;
+            for (item.keyframes.frames) |*frame| {
+                // Each paint of the element asks this.
+                inline for (comptime std.enums.values(Animatable)) |property| {
+                    if (comptime property.isPlane()) if (frame.sets(property)) return true;
+                }
+            }
         }
         return false;
     }

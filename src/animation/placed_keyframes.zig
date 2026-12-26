@@ -75,8 +75,9 @@ pub const Store = struct {
             std.sort.insertion(style.Keyframe, placed.frames.items, {}, isBefore);
             placed.keyframes = .{ .name = declared.name, .frames = placed.frames.items };
         }
-        keyframed.keyframes = &placed.keyframes;
-        return !is_same or !was_placed;
+        if (is_same and was_placed) return false;
+        keyframed.runThrough(&placed.keyframes);
+        return true;
     }
 
     /// Frees the keyframes of every animation that `place` did not reach since

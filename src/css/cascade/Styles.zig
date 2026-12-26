@@ -70,6 +70,8 @@ const text_wrap = @import("../../text/wrapping.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
+/// The views of a window.
+const Rows = std.MultiArrayList(@import("../../view.zig").Record);
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 const Styles = @This();
@@ -991,8 +993,9 @@ pub fn groupOf(styles: *const Styles, row: u32, node: u32) ?inherit.Group {
 }
 
 /// Forgets what was kept of view `row`, whose view was destroyed. Its tape
-/// is empty, and the next view in its row starts from its own body.
-pub fn forget(styles: *Styles, core: *const Core, row: u32) void {
+/// is empty, and the next view in its row starts from its own body. Out of
+/// line, so that destroying a view with no sheet saves no registers for it.
+pub noinline fn forget(styles: *Styles, core: *const Core, row: u32) void {
     styles.matched.forget(row);
     if (styles.counters.is_active) styles.counters.forget(row);
     if (row >= styles.views.items.len) return;
@@ -1163,27 +1166,8 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
         return styles.walkCounters(core);
     }
     if (isCrowded(&styles.rules)) styles.sweep(core);
-    try styles.followRunning(core);
-    var i: usize = 0;
-    while (i < motions.animated.items.len) {
-        const animated = motions.animated.items[i];
-        // `followRunning` may have moved it with the element's transitions.
-        if (!animated.isMoving() or animated.stamp == styles.pass) {
-            i += 1;
-            continue;
-        }
-        const element = movingElement(core, animated.element, animated.view, animated.node) orelse {
-            motions.dropElement(gpa, &styles.customs, animated.element);
-            i = 0;
-            continue;
-        };
-        i += 1;
-        if (try styles.followLive(core, element, animated.element)) continue;
-        const has_element = for (styles.stated.items) |stated| {
-            if (std.meta.eql(stated, element)) break true;
-        } else false;
-        if (!has_element) try styles.stated.append(gpa, element);
-    }
+    if (motions.running.items.len != 0) try styles.followRunning(core);
+    if (motions.animated.items.len != 0) try styles.followAnimated(core);
     if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
     if (motions.shapes.count() != 0) try float_shape_motions.reach(styles, core);
     // The live values that `followLive` moved wrote no text, which a
@@ -1260,79 +1244,103 @@ pub fn followTimelines(styles: *Styles, core: *Core) Allocator.Error!bool {
 /// else the frame does.
 noinline fn followRunning(styles: *Styles, core: *Core) Allocator.Error!void {
     const motions = &styles.custom_motions;
+    const readers = &styles.live_readers;
     const gpa = core.gpa;
+    const views = core.views.slice();
     var i: usize = 0;
-    var followed: ?Tape.Key = null;
     // The elements of a view follow one another, so its row is found once.
     var view: Tape.Key = undefined;
     var row: ?u32 = null;
     while (i < motions.running.items.len) {
-        const running = motions.running.items[i];
-        if (followed) |key| if (key == running.element) {
-            i += 1;
-            continue;
-        };
+        const running = &motions.running.items[i];
+        const key = running.element;
         if (row == null or view != running.view) {
             view = running.view;
             row = core.by_key.get(view);
         }
-        const hint = styles.live_readers.nextNode(running.element) orelse if (motions.showed.get(running.element)) |showed| showed.node else null;
-        const element = movedIn(core, row, running.element, hint) orelse {
-            motions.dropElement(gpa, &styles.customs, running.element);
+        const reader = readers.find(key);
+        const hint = if (reader) |at| readers.readers.items[at].node else if (motions.showed.get(key)) |showed| showed.node else null;
+        const element = movedIn(&views, row, key, hint) orelse {
+            motions.dropElement(gpa, &styles.customs, key);
             i = 0;
             continue;
         };
-        i += 1;
-        if (try styles.followLive(core, element, running.element)) {
-            followed = running.element;
+        if (reader) |at| if (try styles.followLive(core, &views, element, at, i)) |end| {
+            i = end;
             continue;
-        }
+        };
+        i += 1;
         const last = styles.stated.items.len;
         if (last != 0 and std.meta.eql(styles.stated.items[last - 1], element)) continue;
         try styles.stated.append(gpa, element);
     }
 }
 
-/// Follows the custom properties of `element`, of key `key`, that its
-/// transitions move, with no restyle, when `LiveReaders` holds a reader of
-/// it: moves its live values to the window's clock and writes only the
-/// values that read them, and marks its view for what that changed.
-/// Returns false, having forgotten the reader, when it holds none or the
-/// reader no longer holds, and the cascade restyles the element whole.
-fn followLive(styles: *Styles, core: *Core, element: tree.Element, key: Tape.Key) Allocator.Error!bool {
-    const readers = &styles.live_readers;
-    if (readers.readers.items.len == 0 or element.view >= styles.views.items.len) return false;
-    const at = readers.find(key) orelse return false;
-    const views = core.views.slice();
-    const view = &styles.views.items[element.view];
-    const renders = views.items(.renders)[element.view];
-    if (view.renders != renders or !readers.holds(at, views.items(.key)[element.view], element.node, renders, view.pass) or
-        !styles.custom_motions.stepLive(&styles.customs, key, core.scene.animations.now, styles.pass))
-    {
-        readers.remove(at);
-        return false;
+/// `followRunning` for the elements whose custom properties an animation
+/// moves.
+noinline fn followAnimated(styles: *Styles, core: *Core) Allocator.Error!void {
+    const motions = &styles.custom_motions;
+    const gpa = core.gpa;
+    var i: usize = 0;
+    while (i < motions.animated.items.len) {
+        const animated = &motions.animated.items[i];
+        // `followRunning` may have moved it with the element's transitions.
+        if (!animated.isMoving() or animated.stamp == styles.pass) {
+            i += 1;
+            continue;
+        }
+        const element = movingElement(core, animated.element, animated.view, animated.node) orelse {
+            motions.dropElement(gpa, &styles.customs, animated.element);
+            i = 0;
+            continue;
+        };
+        i += 1;
+        const key = animated.element;
+        if (styles.live_readers.find(key)) |at| {
+            if (try styles.followLive(core, &core.views.slice(), element, at, motions.firstOf(key)) != null) continue;
+        }
+        const has_element = for (styles.stated.items) |stated| {
+            if (std.meta.eql(stated, element)) break true;
+        } else false;
+        if (!has_element) try styles.stated.append(gpa, element);
     }
-    const tape = &views.items(.tape)[element.view];
-    const change = try readers.write(core.gpa, at, tape, element.node, &styles.customs, &styles.resolver, &styles.rules.moving) orelse {
-        readers.remove(at);
-        return false;
+}
+
+/// Steps the custom properties of `element`, whose reader is at `reader` and
+/// whose transitions begin at `first`, with no restyle, and returns where the
+/// next element's begin, or null, having forgotten a reader that is stale.
+inline fn followLive(styles: *Styles, core: *Core, views: *const Rows.Slice, element: tree.Element, reader: usize, first: usize) Allocator.Error!?usize {
+    const readers = &styles.live_readers;
+    const end = end: {
+        if (element.view >= styles.views.items.len) break :end null;
+        const view = &styles.views.items[element.view];
+        const renders = views.items(.renders)[element.view];
+        if (view.renders != renders or !readers.holds(reader, views.items(.key)[element.view], element.node, renders, view.pass)) break :end null;
+        break :end styles.custom_motions.stepLive(&styles.customs, readers.readers.items[reader].element, first, core.scene.animations.now, styles.pass);
+    } orelse {
+        readers.remove(reader);
+        return null;
+    };
+    const change = try readers.write(core.gpa, reader, &views.items(.tape)[element.view], &styles.customs, &styles.resolver, &styles.rules.moving) orelse {
+        readers.remove(reader);
+        return null;
     };
     styles.stats.followed += 1;
     try inherit.mark(core, element.view, change);
-    return true;
+    return end;
 }
 
 /// Where the element `key` of the view `view` is now, or null when it is
 /// gone. `hint` is where it was last, which a body that ran since may have
 /// moved.
 pub fn movingElement(core: *const Core, key: Tape.Key, view: Tape.Key, hint: ?u32) ?tree.Element {
-    return movedIn(core, core.by_key.get(view), key, hint);
+    return movedIn(&core.views.slice(), core.by_key.get(view), key, hint);
 }
 
-/// `movingElement` in the view at row `found`.
-inline fn movedIn(core: *const Core, found: ?u32, key: Tape.Key, hint: ?u32) ?tree.Element {
+/// `movingElement` in the view at row `found` of `views`.
+inline fn movedIn(views: *const Rows.Slice, found: ?u32, key: Tape.Key, hint: ?u32) ?tree.Element {
     const row = found orelse return null;
-    const keys = core.views.items(.tape)[row].nodes.items(.key);
+    const keys = views.items(.tape)[row].nodes.items(.key);
     if (hint) |node| {
         if (node < keys.len and keys[node] == key) return .{ .view = row, .node = node };
     }
@@ -3226,7 +3234,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // blocks around it hand down, which the walk of the view finds.
     if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
     styles.stats.alone += 1;
-    styles.noteLive(core, element);
+    if (styles.custom_motions.hasElements()) styles.noteLive(core, element);
     defer styles.live_readers.is_noting = false;
     try styles.restoreMotions(core, row, node);
     _ = styles.rare.reset(.retain_capacity);
@@ -3424,8 +3432,7 @@ noinline fn noteAnchors(styles: *Styles, core: *Core, element: tree.Element, app
 /// element's reader, which the restyle makes stale, and has the restyle of
 /// an element whose custom properties move note its contextual values for
 /// `recordLive`.
-fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) void {
-    if (styles.custom_motions.running.items.len == 0 and styles.custom_motions.animated.items.len == 0) return;
+noinline fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) void {
     const key = core.views.items(.tape)[element.view].nodes.items(.key)[element.node];
     styles.live_readers.drop(key);
     if (styles.custom_motions.hasElement(key)) styles.live_readers.startNoting(key);
