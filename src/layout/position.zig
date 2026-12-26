@@ -1027,8 +1027,9 @@ pub fn run(
         // Through a leaf type of its own, so that the passes keep the one caller
         // with `context` that LLVM inlines: a second costs the benchmark's text
         // scene about 2,000 instructions a frame, on tapes that position nothing.
-        const Leaf = Whole(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize));
-        size = try layout.runInFlow(Error, tape, space, Leaf{ .context = context }, Leaf.size);
+        const own: Whole(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context };
+        const leaf = leaf_callback.given(&own);
+        size = try layout.runInFlow(Error, tape, space, leaf, @TypeOf(leaf).size);
         try moveRelative(scratch, tape, 0, @intCast(nodes.len), space);
     } else {
         const has_areas = tape.grids.items.len != 0 or hasRareBlock(scratch, tape);
@@ -1433,8 +1434,8 @@ fn layOutPart(
     is_static: [2]bool,
 ) Error!geometry.Size {
     const part = &scratch.part;
-    const Leaf = Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize));
-    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .is_static = is_static };
+    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch, .is_static = is_static };
+    const leaf = leaf_callback.given(&own);
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     // The part's texts keep their payloads, which index the tape's texts,
@@ -1444,7 +1445,7 @@ fn layOutPart(
     defer part.texts = .empty;
     // A root with nothing that layout computes a width for writes none.
     tape.layout_scratch.?.root_width = std.math.nan(f32);
-    const size = try layout.runInFlow(Error, part, space, leaf, Leaf.size);
+    const size = try layout.runInFlow(Error, part, space, leaf, @TypeOf(leaf).size);
     copyBack(scratch, tape, by);
     return size;
 }
@@ -1477,13 +1478,13 @@ fn leastWidthOfPart(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!f32 {
     const part = &scratch.part;
-    const Leaf = Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize));
-    const leaf: Leaf = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch };
+    const own: Part(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = scratch.part_nodes.items, .scratch = scratch };
+    const leaf = leaf_callback.given(&own);
     part.layout_scratch = tape.layout_scratch;
     defer part.layout_scratch = null;
     part.texts = tape.texts;
     defer part.texts = .empty;
-    return layout.leastWidth(Error, part, space, leaf, Leaf.size);
+    return layout.leastWidth(Error, part, space, leaf, @TypeOf(leaf).size);
 }
 
 /// Copies each rectangle of the part back to the element of the tape it
