@@ -20,7 +20,8 @@ lines: std.ArrayList([2]Vec2) = .empty,
 crossings: std.ArrayList(Crossing) = .empty,
 /// The coverage of the pixels of row `at` from column `left` on, by strips.
 row: std.ArrayList(f32) = .empty,
-/// The lines that may pass through a pixel of row `at`.
+/// The lines that may pass through a pixel of row `at`, or cross a row of
+/// points that its coverage asks for.
 near: std.ArrayList([2]Vec2) = .empty,
 left: i32 = 0,
 at: ?i32 = null,
@@ -47,6 +48,8 @@ const strips = 16;
 const tolerance = 0.025;
 /// How near a line comes to the middle of a pixel that it passes through.
 const reach = 0.75;
+/// How far past a line `ofLines` looks for what is on either side of it.
+const beside = 0.01;
 
 pub fn deinit(cut: *ClipCoverage, gpa: Allocator) void {
     cut.lines.deinit(gpa);
@@ -135,8 +138,8 @@ fn ofLines(cut: *const ClipCoverage, center: Vec2, rule: FillRule) ?f32 {
         passing = line;
     }
     if (count == 0) return null;
-    const is_inside = cut.contains(on_line - way * splat(0.01), rule);
-    if (count == 1 and is_inside == cut.contains(on_line + way * splat(0.01), rule)) return if (is_inside) 1 else 0;
+    const is_inside = cut.contains(on_line - way * splat(beside), rule);
+    if (count == 1 and is_inside == cut.contains(on_line + way * splat(beside), rule)) return if (is_inside) 1 else 0;
     return std.math.clamp(if (is_inside) 0.5 + nearest else 0.5 - nearest, 0, 1);
 }
 
@@ -144,9 +147,11 @@ fn splat(length: f32) Vec2 {
     return @splat(length);
 }
 
+/// Whether `point`, which is at most `reach` and `beside` from the middle of
+/// row `at`, is inside the outline.
 fn contains(cut: *const ClipCoverage, point: Vec2, rule: FillRule) bool {
     var winding: Figure.Winding = .{ .point = .{ .x = point[0], .y = point[1] } };
-    for (cut.lines.items) |line| winding.add(.{ .{ .x = line[0][0], .y = line[0][1] }, .{ .x = line[1][0], .y = line[1][1] } });
+    for (cut.near.items) |line| winding.add(.{ .{ .x = line[0][0], .y = line[0][1] }, .{ .x = line[1][0], .y = line[1][1] } });
     return winding.isInside(rule);
 }
 
@@ -155,14 +160,16 @@ fn fill(cut: *ClipCoverage, row: i32, rule: FillRule) void {
     cut.at = row;
     const middle = @as(f32, @floatFromInt(row)) + 0.5;
     cut.near.clearRetainingCapacity();
+    // Twice as far past a line as `ofLines` looks, for the rounding.
+    const around = reach + 2 * beside;
     for (cut.lines.items) |line| {
-        if (@min(line[0][1], line[1][1]) - reach < middle and @max(line[0][1], line[1][1]) + reach > middle) cut.near.appendAssumeCapacity(line);
+        if (@min(line[0][1], line[1][1]) - around < middle and @max(line[0][1], line[1][1]) + around > middle) cut.near.appendAssumeCapacity(line);
     }
     @memset(cut.row.items, 0);
     for (0..strips) |strip| {
         const y = @as(f32, @floatFromInt(row)) + (@as(f32, @floatFromInt(strip)) + 0.5) / strips;
         cut.crossings.clearRetainingCapacity();
-        for (cut.lines.items) |line| {
+        for (cut.near.items) |line| {
             const a, const b = line;
             if ((a[1] <= y) == (b[1] <= y)) continue;
             cut.crossings.appendAssumeCapacity(.{ .x = a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]), .turn = if (a[1] <= y) 1 else -1 });

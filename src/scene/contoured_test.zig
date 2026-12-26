@@ -730,3 +730,13 @@ fn expectTraces(window: *const Window, count: usize) !void {
     for (traces.traced.items) |*traced| lines += traced.outline.len;
     try testing.expectEqual(2 * lines, traces.points.items.len);
 }
+
+test "an inset shadow of a box with a contour ends at its straight sides" {
+    for ([_][]const u8{ "border-radius: 12px; corner-shape: squircle", "border-radius: 50% 10%", "border-shape: inset(0 round 12px)", "border-shape: circle(20px)" }) |shape| {
+        var buffer: [256]u8 = undefined;
+        for ([_][]const u8{ "0 0 4px", "3px 3px 0" }) |cast| {
+            const sheet = try std.mem.print(&buffer, ".box {{ background: lime; box-shadow: inset {s} red; {s} }}", .{ cast, shape });
+            try expectPixels(sheet, &.{ .{ 20, -1, white }, .{ 20, 40, white }, .{ -1, 20, white }, .{ 40, 20, white }, .{ 20, 20, lime } });
+        }
+    }
+}
