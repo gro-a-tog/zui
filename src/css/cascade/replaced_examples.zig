@@ -7,6 +7,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const style = @import("../../style.zig");
 const animation = @import("../../animation.zig");
 const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
@@ -14,6 +15,7 @@ const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
 const Look = @import("Look.zig");
+const stepTo = @import("font_size_examples.zig").stepTo;
 
 const moving =
     \\@property --r { syntax: "<number>"; inherits: true; initial-value: 1 }
@@ -22,8 +24,8 @@ const moving =
     \\  offset-rotate: 10deg; border-radius: 1px; box-shadow: 0 3px red; text-shadow: 0 3px red; width: calc(12px + 10%);
     \\  margin: calc(1px + 1%); opacity: 0.5; background-color: red; color: red; --r: 3 } }
     \\@keyframes slide { from { translate: 0 40px } }
-    \\.page { width: 400px; height: 300px }
-    \\.button { width: 20px; height: 20px }
+    \\.page { width: 400px; height: 300px; background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue) }
+    \\.button { width: 20px; height: 20px; filter: blur(1px) contrast(0.5) }
     \\.card, .runs { width: calc(20px + 10%); height: 40px; display: grid; grid-template-columns: 1fr 2fr; margin: 1px;
     \\  transform: translateX(10%); clip-path: circle(10px); filter: blur(2px) contrast(0.5); backdrop-filter: blur(1px);
     \\  mask-image: linear-gradient(red, blue 20%, red); background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue 30%, red);
@@ -41,12 +43,12 @@ const moving =
     \\
 ;
 
-/// A sheet that gives the same elements other values, and the inner boxes
-/// none.
+/// A sheet that gives the same elements other values, the inner boxes none,
+/// and the page and its button the same lists again.
 const other =
     \\@keyframes all { to { filter: blur(9px); transform: translateX(50%); clip-path: circle(5px); border-radius: 9px; offset-rotate: 7deg; text-shadow: 0 1px blue } }
-    \\.page { width: 400px; height: 300px }
-    \\.button { width: 20px; height: 20px }
+    \\.page { width: 400px; height: 300px; background-image: linear-gradient(red, blue 20%, red), linear-gradient(red, blue) }
+    \\.button { width: 20px; height: 20px; filter: blur(1px) contrast(0.5) }
     \\.card, .runs { width: calc(30px + 10%); height: 40px; transform: translateX(30%); clip-path: circle(15px); filter: blur(1px) contrast(0.7); backdrop-filter: blur(1px);
     \\  offset-path: path("M 0 0 L 100 0 L 9 9"); offset-rotate: 5deg; border-radius: 25%; box-shadow: 0 1px blue, 0 2px red; text-shadow: 0 1px blue; transition: all 1s linear(0, 0.4, 1) }
     \\.runs { animation: all 700ms linear infinite }
@@ -249,4 +251,50 @@ test "a click whose body offers a look starts the transitions of its element fro
     try testing.expectApproxEqAbs(0.6, effect.filter[1].contrast, 0.01);
     try testing.expectApproxEqAbs(18, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle, 0.01);
     try testing.expect(animation.isRunning(&shown.window.core.scene.animations));
+}
+
+/// A card that its body moves, and a button whose click has the body give it a
+/// transition of its own.
+const Taken = struct {
+    const second: style.Transition = .{ .timing = .{ .eased = .{ .duration = .fromSeconds(1), .easing = .linear } } };
+
+    pub const Props = struct { is_on: *const bool };
+
+    is_own: bool = false,
+
+    pub fn render(taken: *Taken, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{});
+        defer ui.close(page);
+        const button = ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .clickable = true });
+        ui.close(button);
+        if (ui.wasClicked(button)) taken.is_own = true;
+        ui.close(ui.open(.{
+            .classes = examples.classes(&.{"card"}),
+            .width = .{ .fixed = 50 },
+            .height = .{ .fixed = 50 },
+            .transform = .translation(.{ .x = if (props.is_on.*) 10 else 0, .y = 0, .z = 0 }),
+            .transition = if (taken.is_own) &second else null,
+        }));
+    }
+};
+
+test "a transform that a body takes over from a sheet that goes ends along the easing it began with" {
+    var is_on = false;
+    var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Taken, .{ .is_on = &is_on }, .{
+        .sheet = ".card { transition: transform 1s linear(0, 0.2, 1) }",
+    });
+    defer window.deinit();
+    try window.frame();
+    is_on = true;
+    window.invalidate();
+    try window.frame();
+    try stepTo(&window, 500);
+    for ([_]bool{ true, false }) |is_pressed| {
+        try window.dispatch(.{ .pointer_button = .{ .position = .{ .x = 5, .y = 5 }, .button = .left, .pressed = is_pressed } });
+    }
+    try window.setSheet(null, null);
+    try window.frame();
+    try stepTo(&window, 750);
+    const planes = window.core.scene.spatial.items[window.core.views.items(.segment)[Core.root]].planes.items;
+    try testing.expectApproxEqAbs(6, planes[0].transform.r0.w, 0.001);
 }
