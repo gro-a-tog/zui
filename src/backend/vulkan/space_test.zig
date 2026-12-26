@@ -589,7 +589,7 @@ test "a steady frame of a turning cube asks the renderer's allocator for nothing
     const steps = 24;
     // A turn to warm up, which meets every shape the turn meets again.
     for (0..2) |round| {
-        const before = failing.allocations;
+        const before = failing.allocated_bytes;
         for (0..steps) |step| {
             turn = std.math.tau * @as(f32, @floatFromInt(step)) / steps;
             window.invalidate();
@@ -598,7 +598,7 @@ test "a steady frame of a turning cube asks the renderer's allocator for nothing
             try renderer.draw(&window.core.scene);
         }
         try renderer.waitIdle();
-        if (round == 1) try testing.expectEqual(before, failing.allocations);
+        if (round == 1) try testing.expectEqual(before, failing.allocated_bytes);
     }
 }
 

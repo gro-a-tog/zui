@@ -27,7 +27,7 @@ pub fn paint(
     tape: *Tape,
     segment: *scene.Segment,
     n: usize,
-    view_box: ?*const style.ClipPath,
+    view_box: ?*const style.Shape,
 ) Allocator.Error!?Rect {
     const store = &target.images;
     const picture = store.at(entry.picture);

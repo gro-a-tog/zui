@@ -30,6 +30,7 @@ const input = @import("input.zig");
 const Keyboard = @import("Keyboard.zig");
 const layout = @import("layout.zig");
 const css_clamp = @import("layout/clamp.zig");
+const float_image = @import("layout/float_image.zig");
 const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
@@ -39,6 +40,7 @@ const Runs = @import("inspect/Runs.zig");
 const Session = @import("inspect/Session.zig");
 const css_values = @import("css/values.zig");
 const fonts = @import("css/fonts.zig");
+const Sheet = @import("css/Sheet.zig");
 const Scene = @import("scene.zig").Scene;
 const layers = @import("scene/layers.zig");
 const stale_views = @import("debug/stale.zig");
@@ -643,6 +645,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         return core.stats.records_patched != 0;
     }
     core.frame +%= 1;
+    core.scene.arrangement +%= 1;
     if (core.views.items(.dirty)[root].render) {
         try core.render();
         markStage(stages, .declare);
@@ -708,14 +711,14 @@ noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     styles.fonts.is_wanting = false;
     for (styles.fonts.list.items) |*entry| {
         if (entry.is_measured) continue;
-        entry.proportions = proportionsOf(system, core.gpa, entry.font, styles.rules.has_water_unit);
+        entry.proportions = proportionsOf(system, core.gpa, entry.font, entry.variant, styles.rules.has_water_unit);
         entry.is_measured = true;
     }
     try styles.restyleAll(core);
 }
 
-/// Tells the text stack each list of families and of features that a
-/// restyle read from custom properties, and lays out again when it learned
+/// Tells the text stack each list of families and of features and each mix of
+/// palettes that a restyle read from custom properties, and lays out again when it learned
 /// one. Out of line, as it happens once for each list.
 noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const resolver = &core.styles.?.resolver;
@@ -726,6 +729,9 @@ noinline fn nameFonts(core: *Self, system: anytype) @TypeOf(system.*).Error!void
     }
     for (resolver.named.?.feature_lists.items) |listed| {
         if (try system.addFeatures(core.gpa, listed.list, listed.entries)) has_learned = true;
+    }
+    for (resolver.named.?.mixes.items) |mix| {
+        if (try system.addPaletteMix(core.gpa, mix)) has_learned = true;
     }
     if (!has_learned) return;
     core.relayoutText();
@@ -832,11 +838,13 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 }
 
 /// Starts the transitions of a size to a keyword that wait for the size
-/// layout found, and lays out again, so that the frame shows where each
-/// starts. Out of line, so that a frame with none pays only the check
-/// before the call.
+/// layout found, moves the animations whose timelines it placed, and lays
+/// out again, so that the frame shows where each is. Out of line, so that a
+/// frame with none pays only the check before the call.
 noinline fn remeasure(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    if (!animation.measure(core)) return;
+    const is_measured = try animation.measure(core);
+    const is_followed = if (core.styles) |styles| try styles.followTimelines(core) else false;
+    if (!is_measured and !is_followed) return;
     _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
 }
 
@@ -1141,6 +1149,15 @@ fn keepUnchanged(core: *Self) void {
     }
 }
 
+/// Empties the tapes that renders kept, which point into a sheet that goes.
+/// The views of the render under way then draw again.
+pub fn forgetKept(core: *Self) void {
+    core.kept.clearRetainingCapacity();
+    for (core.spares.items) |*spare| {
+        if (spare.tape) |tape| tape.clearRetainingCapacity();
+    }
+}
+
 /// Whether view `index`, whose tape `turnKeeping` kept, shows what it
 /// showed before: the render declared the same, no view it mounts lays out
 /// again, and it has no text field and reports no caret.
@@ -1304,10 +1321,8 @@ fn markFractions(dirty: *view.Dirty, first: *const Tape.RareLayout) void {
 }
 
 /// The context `layout.run` hands back with each leaf it sizes: the rows, the
-/// tape being laid out, and the text system that sizes its texts. With
-/// `standing_in`, a slot may have a `display` of `contents`, sized as
-/// `standIn` has it.
-fn Leaf(comptime System: type, comptime standing_in: bool) type {
+/// tape being laid out, and the text system that sizes its texts.
+fn Leaf(comptime System: type) type {
     return struct {
         core: *Self,
         system: *System,
@@ -1324,12 +1339,17 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
             const payload = leaf.payloads[@backingInt(node)];
             return switch (leaf.kinds[@backingInt(node)]) {
                 .box, .icon => unreachable,
-                .slot => if (standing_in and isStandIn(leaf.tape, @backingInt(node)))
-                    core.viewSizeFilling(leaf.system, leaf.views, payload, width)
-                else
-                    core.viewSize(leaf.system, leaf.views, payload, width),
+                .slot => core.viewSize(leaf.system, leaf.views, payload, width),
                 .text => text_element.measure(leaf.system, core.gpa, leaf.tape, payload, core.scene.scale, core.frame, width),
             };
+        }
+
+        /// `size` for a tape that `layoutStandingIn` lays out: a slot whose
+        /// `display` is `contents` has the size that `standIn` gave its view.
+        pub fn sizeStandingIn(leaf: @This(), node: Tape.Node, width: ?f32) System.Error!geometry.Size {
+            const n = @backingInt(node);
+            if (leaf.kinds[n] != .slot or !isStandIn(leaf.tape, n)) return leaf.size(node, width);
+            return leaf.core.viewSizeFilling(leaf.system, leaf.views, leaf.payloads[n], width);
         }
 
         /// Where each node of the tape keeps how far its corner stood from
@@ -1404,7 +1424,14 @@ fn Leaf(comptime System: type, comptime standing_in: bool) type {
         pub fn leastWidth(leaf: @This(), node: Tape.Node) System.Error!?f32 {
             const n = @backingInt(node);
             if (leaf.kinds[n] != .slot) return null;
-            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], standing_in and isStandIn(leaf.tape, n));
+            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], false);
+        }
+
+        /// `leastWidth` for a tape that `layoutStandingIn` lays out.
+        pub fn leastWidthStandingIn(leaf: @This(), node: Tape.Node) System.Error!?f32 {
+            const n = @backingInt(node);
+            if (leaf.kinds[n] != .slot) return null;
+            return try leaf.core.viewLeastWidth(leaf.system, leaf.views, leaf.payloads[n], isStandIn(leaf.tape, n));
         }
 
         /// What a `fixed` element of the view is placed against: the
@@ -1554,10 +1581,10 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
     const tape = &views.items(.tape)[index];
     if (tape.rare_layouts.items.len != 0) {
         @branchHint(.unlikely);
-        if (prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
+        if (try core.prepareRareLayoutView(views, index)) return core.layoutStandingIn(system, views, index, width, height);
     }
     const nodes = tape.nodes.slice();
-    const leaf: Leaf(System, false) = .{
+    const leaf: Leaf(System) = .{
         .core = core,
         .system = system,
         .views = views,
@@ -1567,7 +1594,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
     };
     // In line, so that the passes keep the columns of `leaf` in registers, and
     // not as LLVM weighs the two, which any change to either tips over.
-    const size = try @call(.always_inline, layout.run, .{ System.Error, tape, layout.Space{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System, false).size });
+    const size = try @call(.always_inline, layout.run, .{ System.Error, tape, layout.Space{ .width = width, .height = height, .scale = core.scene.scale }, leaf, Leaf(System).size });
     marks.layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
@@ -1595,7 +1622,7 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 /// takes that size, and returns whether `layoutStandingIn` lays it out: a slot
 /// of its tape has a `display` of `contents`, or an element has a clamp. Out of
 /// line, so a view with no rare layout record pays one test.
-noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
+noinline fn prepareRareLayoutView(core: *Self, views: *const Rows.Slice, index: u32) Allocator.Error!bool {
     const tape = &views.items(.tape)[index];
     const rare_layouts = tape.rare_layouts.items;
     if (rare_layouts[0].node == 0) {
@@ -1606,18 +1633,22 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
+    if (tape.layout_scratch.?.has_shape_image) {
+        @branchHint(.unlikely);
+        try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
+    }
     return stands_in or tape.layout_scratch.?.has_clamp;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
 /// `contents`, or with a clamp, which it lays out until the clamp is settled.
-/// Out of line, through a leaf of its own type, so that the passes `layoutView`
-/// runs keep the one caller LLVM inlines them into.
+/// Out of line, through passes of their own, so that those `layoutView` runs
+/// keep the one caller LLVM inlines them into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     const tape = &views.items(.tape)[index];
     const nodes = tape.nodes.slice();
-    const leaf: Leaf(System, true) = .{
+    const leaf: Leaf(System) = .{
         .core = core,
         .system = system,
         .views = views,
@@ -1633,7 +1664,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         defer if (has_clamp) css_clamp.restore(tape);
         var rounds: css_clamp.Rounds = .{};
         while (true) {
-            const size = try layout.run(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System, true).size);
+            const size = try layout.runStandingIn(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System).size);
             core.stats.layouts += 1;
             core.stats.elements_laid_out += @intCast(nodes.len);
             if (!has_clamp or !try rounds.next(system, core.gpa, tape, scale, core.frame)) break :settled size;
@@ -2049,7 +2080,7 @@ fn destroyView(core: *Self, index: u32) void {
     if (core.timers.count() != 0) timer.drop(core, index);
     if (core.lists.states.count() != 0) measured_list.retire(core, index);
     if (core.scene.animations.entries.count() != 0) animation.drop(&core.scene.animations, views.items(.segment)[index]);
-    if (core.styles) |styles| styles.forget(index);
+    if (core.styles) |styles| styles.forget(core, index);
     // The memory waits in the row for the next view of the same type.
     views.items(.header)[index].retire(core.io);
     views.items(.retired)[index] = views.items(.header)[index];
@@ -2097,30 +2128,29 @@ fn measureOwnFont(core: *Self, system: anytype) void {
     const styles = core.styles orelse return;
     const has_water = styles.rules.has_water_unit;
     if (core.font_proportions) |known| if (known.water_advance != null or !has_water) return;
-    core.font_proportions = proportionsOf(system, core.gpa, .{}, has_water);
+    core.font_proportions = proportionsOf(system, core.gpa, .{}, .none, has_water);
     // What an earlier sheet had measured lacks the "水" too.
     for (styles.fonts.list.items) |*entry| entry.is_measured = false;
     styles.fonts.is_wanting = styles.fonts.list.items.len != 0;
 }
 
-/// What `font` measures on `system`, a pointer to a `text.System`, for
-/// each pixel of its size, read at a size so large that no metric rounds,
-/// with the advance of "水" when `has_water`, or null when the text stack
-/// cannot match the font, which leaves a sheet's `cap` and `lh` to wait and
-/// its `ex` and `ch` at half the size.
-fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, has_water: bool) ?css_values.Proportions {
+/// What `font` with `variant` measures on `system`, a pointer to a
+/// `text.System`, for each pixel of its size, read at a size so large that
+/// no metric rounds, with the advance of "水" when `has_water`, or null when
+/// the text stack cannot match the font, which leaves a sheet's `cap` and
+/// `lh` to wait and its `ex` and `ch` at half the size.
+fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, variant: text.Variant, has_water: bool) ?css_values.Proportions {
     const px = 2048;
-    const metrics = system.fontMetrics(gpa, font, px) catch return null;
-    const x_height = system.xHeight(gpa, font, px) catch return null;
-    const cap_height = system.capHeight(gpa, font, px) catch return null;
-    const zero_advance = system.zeroAdvance(gpa, font, px) catch return null;
+    const face = system.matchVariant(gpa, font, &variant) catch return null;
+    const metrics = system.fontMetrics(face, px);
+    const zero_advance = system.zeroAdvance(gpa, face, px) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
     const size = px * system.text_scale;
     return .{
-        .x_height = x_height / size,
-        .water_advance = if (has_water) (system.waterAdvance(gpa, font, px) catch return null) / size else null,
-        .cap_height = cap_height / size,
+        .x_height = system.xHeight(face, px) / size,
+        .water_advance = if (has_water) (system.waterAdvance(gpa, face, px) catch return null) / size else null,
+        .cap_height = system.capHeight(face, px) / size,
         .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,
         .descent = metrics.descent / size,
@@ -2128,10 +2158,10 @@ fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, has_water: bo
     };
 }
 
-/// Tells `system` each family list, `@font-face`, list of features and name
-/// of `@font-feature-values` that the sheet names, and returns whether it
-/// learned something. A face inside a group rule is offered only while the
-/// rule's condition holds (css-conditional-3 §2). `has_gated_faces` of
+/// Tells `system` each family list, `@font-face`, list of features, name of
+/// `@font-feature-values` and palette that the sheet names, and returns whether
+/// it learned something. A face or a palette inside a group rule is offered
+/// only while the rule's condition holds (css-conditional-3 §2). `has_gated_faces` of
 /// `system` marks one: a flag in the window cost the scroll scenes an instruction.
 fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error!bool {
     const styles = core.styles orelse {
@@ -2142,7 +2172,7 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
     const gates = &styles.rules.gates;
     var found: fonts.Found = .init(gpa);
     defer found.deinit();
-    try fonts.find(sheet, &found);
+    try fonts.find(sheet, styles.rules.layers, &found);
     var has_learned = false;
     var has_gated = false;
     for (found.lists.items) |list| {
@@ -2152,22 +2182,28 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
     // first gated face alone, since the styles evaluate theirs at a frame.
     var media_open: []bool = &.{};
     defer gpa.free(media_open);
-    for (found.rules.items, found.places.items) |rule, place| {
-        var is_offered = try cascade.Rules.isSupported(gpa, sheet, place);
-        var gate = if (gates.of_rule.len == 0) query.Gates.none else gates.of_rule[place];
-        if (is_offered and gate != query.Gates.none) {
+    for ([_][]const u32{ found.places.items, found.palette_places.items }) |places| {
+        for (places) |place| {
+            if (gates.of_rule.len == 0 or gates.of_rule[place] == query.Gates.none) continue;
             has_gated = true;
-            if (media_open.len == 0) {
-                media_open = try gpa.alloc(bool, gates.gates.len);
-                @memset(media_open, false);
-                _ = gates.evaluateMedia(core.environment(), media_open);
-            }
-            // A container gate asks an element, which a face has none of.
-            while (gate != query.Gates.none) : (gate = gates.gates[gate].parent) {
-                if (gates.gates[gate].kind == .media and !media_open[gate]) is_offered = false;
-            }
+            media_open = try gpa.alloc(bool, gates.gates.len);
+            @memset(media_open, false);
+            _ = gates.evaluateMedia(core.environment(), media_open);
+            break;
         }
-        const has_changed = if (is_offered) try system.addFaceRule(gpa, rule) else try system.withdrawFaceRule(gpa, rule);
+        if (has_gated) break;
+    }
+    var palettes: std.ArrayList(text.PaletteValues) = .empty;
+    defer palettes.deinit(gpa);
+    for (found.palettes.items, found.palette_places.items) |values, place| {
+        if (try isOffered(gpa, sheet, gates, media_open, place)) try palettes.append(gpa, values);
+    }
+    if (try system.setPalettes(gpa, palettes.items)) has_learned = true;
+    for (found.mixes.items) |mix| {
+        if (try system.addPaletteMix(gpa, mix)) has_learned = true;
+    }
+    for (found.rules.items, found.places.items) |rule, place| {
+        const has_changed = if (try isOffered(gpa, sheet, gates, media_open, place)) try system.addFaceRule(gpa, rule) else try system.withdrawFaceRule(gpa, rule);
         if (has_changed) has_learned = true;
     }
     for (found.feature_lists.items) |listed| {
@@ -2178,6 +2214,19 @@ fn tellFonts(system: anytype, gpa: Allocator, core: *const Self) Allocator.Error
     }
     system.has_gated_faces = has_gated;
     return has_learned;
+}
+
+/// Whether the conditions around the at-rule at `place` of `sheet` hold, by
+/// `media_open`, which of `gates` are open, empty where none is around any.
+fn isOffered(gpa: Allocator, sheet: *const Sheet, gates: *const query.Gates, media_open: []const bool, place: u32) Allocator.Error!bool {
+    if (!try cascade.Rules.isSupported(gpa, sheet, place)) return false;
+    if (media_open.len == 0) return true;
+    var gate = gates.of_rule[place];
+    // A container gate asks an element, which a face has none of.
+    while (gate != query.Gates.none) : (gate = gates.gates[gate].parent) {
+        if (gates.gates[gate].kind == .media and !media_open[gate]) return false;
+    }
+    return true;
 }
 
 /// The size in device pixels of `size` logical pixels at `scale`.
@@ -2613,11 +2662,13 @@ pub fn Window(comptime Backend: type) type {
         /// platform takes a frame, before `frame`.
         pub fn runFrameTimers(window: *@This()) !void {
             try timer.runFrame(&window.core);
-            try animation.step(&window.core);
+            // An animation that follows a timeline reads where a scroll put
+            // its box.
             if (scroll.isMoving(&window.core)) {
                 @branchHint(.unlikely);
                 scroll.step(&window.core);
             }
+            try animation.step(&window.core);
             if (window.core.styles) |styles| try styles.stepCustomMotions(&window.core);
             if (window.core.scene.images.playing.items.len != 0) {
                 @branchHint(.unlikely);
@@ -2666,7 +2717,7 @@ pub fn Window(comptime Backend: type) type {
         /// under way, a scrollbar fades, a drag may autoscroll or a scroll
         /// container moves by itself, and moves at it.
         pub fn hasFrameTimers(window: *@This()) bool {
-            const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms(window.core.scene.animations.now) else false;
+            const moves_customs = if (window.core.styles) |styles| styles.isMovingCustoms() else false;
             return timer.hasFrame(&window.core) or animation.isRunning(&window.core.scene.animations) or moves_customs or scrollbar.isFading(&window.core) or autoscroll.isPending(&window.core) or scroll.isMoving(&window.core);
         }
 
@@ -2999,7 +3050,7 @@ test "a view that takes the row of a destroyed view of its type reuses its memor
     names = "ef";
     core.invalidate(root);
     try core.render();
-    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     try testing.expectEqual(before.deallocations, failing.deallocations);
     const list = Tape.hashKey(root_key, .none, 0);
     for ("ef") |name| {
@@ -3448,6 +3499,63 @@ test "a slot whose display is contents and whose view grows gives its parent the
     try testing.expectEqual(Rect{ .x = 45, .y = 5, .w = 200, .h = 10 }, records[2].rect);
 }
 
+/// `Contents` whose view's element has a margin and breaks its two boxes into
+/// lines, in a row too narrow for one of them, beside a view that places a box
+/// against the window.
+const FittedContents = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *FittedContents, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .direction = .column });
+        defer ui.close(page);
+        const row = ui.open(.{ .direction = .row, .width = .{ .fixed = 45 }, .background = .rgb(0xa) });
+        const pane = ui.open(.{ .flex = .{ .shrink = 1 }, .background = .rgb(0xb) });
+        _ = ui.mount(Note, .{ .width = 40 }, .{ .display = .contents });
+        ui.close(pane);
+        ui.close(row);
+        _ = ui.mount(Corner, .{}, .{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 30 } });
+    }
+
+    const Note = struct {
+        pub const Props = struct { width: f32 };
+
+        pub fn render(_: *Note, ui: *Ui, props: Note.Props) !void {
+            const page = ui.open(.{ .direction = .row, .wrap = .wrap, .margin = .all(5) });
+            defer ui.close(page);
+            for (0..2) |_| ui.close(ui.open(.{ .width = .{ .fixed = props.width }, .height = .{ .fixed = 10 } }));
+        }
+    };
+
+    const Corner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Corner, ui: *Ui, _: Corner.Props) !void {
+            const page = ui.open(.{});
+            defer ui.close(page);
+            _ = ui.mount(Note, .{ .width = 10 }, .{ .display = .contents });
+            ui.close(ui.open(.{
+                .position = .fixed,
+                .inset = &.{ .right = .{ .fixed = 10 }, .bottom = .{ .fixed = 10 } },
+                .width = .{ .fixed = 20 },
+                .height = .{ .fixed = 20 },
+                .background = .rgb(0xc),
+            }));
+        }
+    };
+};
+
+test "a slot whose display is contents counts the margin of its view's element once, and a fixed element beside it stands against the window (css-display-3 2.5)" {
+    const gpa = testing.allocator;
+    var window: TestWindow = try .init(gpa, testing.io, FittedContents, .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(gpa);
+    defer gpa.free(records);
+    try testing.expectEqual(Rect{ .w = 45, .h = 30 }, records[0].rect);
+    try testing.expectEqual(Rect{ .w = 50, .h = 30 }, records[1].rect);
+    try testing.expectEqual(Rect{ .x = 170, .y = 70, .w = 20, .h = 20 }, records[2].rect);
+}
+
 /// A text system that keeps which faces a sheet's rules offer it, one bit
 /// for each family by its first letter from A, and answers as a stack
 /// does: whether the call changed something.
@@ -3486,6 +3594,14 @@ const OfferedFaces = struct {
     }
 
     pub fn addFeatureValues(_: *OfferedFaces, _: Allocator, _: text.FeatureValues) !bool {
+        return false;
+    }
+
+    pub fn setPalettes(_: *OfferedFaces, _: Allocator, _: []const text.PaletteValues) !bool {
+        return false;
+    }
+
+    pub fn addPaletteMix(_: *OfferedFaces, _: Allocator, _: text.PaletteMix) !bool {
         return false;
     }
 };

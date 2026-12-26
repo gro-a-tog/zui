@@ -13,6 +13,7 @@ const assert = std.safety.assert;
 const zui = @import("zui");
 const geometry = zui.geometry;
 const scene = zui.scene;
+const Outline = scene.Outline;
 const space = zui.space;
 const vk = @import("ffi/vk.zig");
 pub const Context = @import("Context.zig");
@@ -238,6 +239,9 @@ pub const Stats = struct {
     /// changed is copied by the next draw into each frame in flight, so
     /// twice in all.
     records_uploaded: usize = 0,
+    /// Whether the draw kept the plan of its groups, its contexts and its
+    /// curves, since the scene changed in what its records hold alone.
+    is_kept: bool = false,
 };
 
 const frame_count = 2;
@@ -376,6 +380,8 @@ const Frame = struct {
     passes: vk.Buffer,
     /// What the worker records the frame from.
     snapshot: Snapshot = .{},
+    /// What the contexts, the plan and the curves were worked out for.
+    arranged: Arranged = .{},
     /// The videos the frame draws, and the pictures on their way to their
     /// textures.
     video: Video.Frame = .{},
@@ -400,6 +406,10 @@ const Frame = struct {
     /// The atlases the frame copied from, which go once the GPU has
     /// finished it.
     retired: [atlas_count]?vk.Image = @splat(null),
+
+    /// What decides where a frame draws, apart from the records. Two frames
+    /// with one arrangement of a scene differ in what records hold alone.
+    const Arranged = struct { arrangement: u32 = 0, size: [2]u32 = @splat(0), largest: u32 = 0 };
 
     /// The copy of one segment.
     const Slot = struct {
@@ -1080,8 +1090,12 @@ fn fillFrame(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !voi
     // is acquired, since an acquired image has to be presented. A scene
     // with no 3D context, drawn into a frame that kept none, has none to
     // place.
-    if (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0) try renderer.placeContexts(frame, drawn);
     const has_videos = Video.is_enabled and (drawn.videos.entries.items.len != 0 or !frame.video.isIdle());
+    // A video takes a place among the contexts anew each frame.
+    const arranged: Frame.Arranged = .{ .arrangement = drawn.arrangement, .size = renderer.target.size(), .largest = renderer.effects.largest };
+    const is_kept = drawn.arrangement != 0 and !has_videos and !frame.plan.has_faded_run and std.meta.eql(frame.arranged, arranged);
+    frame.arranged = .{};
+    if (!is_kept and (drawn.spatial.items.len != 0 or frame.snapshot.contexts.items.len != 0)) try renderer.placeContexts(frame, drawn);
     if (has_videos) try renderer.placeVideos(frame, drawn);
     errdefer if (has_videos) renderer.video.unplace(&frame.video);
     if (drawn.uploads.items.len != 0) try renderer.growAtlases(frame, drawn);
@@ -1091,8 +1105,13 @@ fn fillFrame(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !voi
     try renderer.ensureCapacity(&frame.staging, staged_size, .transfer_source);
     stageUploads(frame, drawn);
     try frame.snapshot.copy(renderer.gpa, drawn);
-    try renderer.planGroups(frame, drawn);
-    if (drawn.curves.items.len != 0 or frame.snapshot.placement_cuts.items.len != 0) try renderer.placeCurves(frame, drawn);
+    try renderer.planGroups(frame, drawn, is_kept);
+    if (is_kept) {
+        renderer.stats.is_kept = true;
+    } else if (drawn.curves.items.len != 0 or frame.snapshot.placement_cuts.items.len != 0) {
+        try renderer.placeCurves(frame, drawn);
+    }
+    frame.arranged = arranged;
 }
 
 /// Holds `drawn`, which the GPU had no room to draw, and starts the wait
@@ -1320,7 +1339,9 @@ fn noteNoGroup(renderer: *Renderer) void {
 /// `drawn` into the frame's buffer of planes, each followed by the curves
 /// around it, and keeps where each placement's start. A curve is three
 /// vectors: the center and half size of its padding box, then its radii,
-/// or for a traced edge a first radius of -1 and where its lines are.
+/// or for a traced edge a first radius of -1 and where its lines are, and
+/// for an outline one of -2, where its lines are and what `appendOutline`
+/// says of them.
 fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     const snapshot = &frame.snapshot;
     snapshot.placement_cuts.clearRetainingCapacity();
@@ -1337,13 +1358,26 @@ fn placeCurves(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
     for (drawn.curves.items) |curve| {
         // A curve comes after the one around it, whose chain it ends with.
         const around: Snapshot.Cuts = if (curve.parent == scene.Curve.none) .{} else chains.items[curve.parent];
-        const lines: ?u32 = if (curve.traced == scene.Curve.none) null else try appendTraced(vectors, gpa, drawn, curve);
+        const outline: ?Outline = if (curve.traced == scene.Curve.none) null else drawn.contours.items[curve.traced].shapes.items[curve.edge].outline;
+        const lines: ?u32 = if (curve.traced == scene.Curve.none) null else if (outline) |its|
+            try appendOutline(vectors, gpa, drawn, curve, its)
+        else
+            try appendTraced(vectors, gpa, drawn, curve);
         const first: u32 = @intCast(vectors.items.len);
         try vectors.ensureUnusedCapacity(gpa, 3 * (1 + around.len));
         const padding = curve.padding().scaled(drawn.scale);
         const box = padding.box;
         vectors.appendAssumeCapacity(.{ box.x + box.w / 2, box.y + box.h / 2, box.w / 2, box.h / 2 });
-        if (lines) |at| {
+        if (outline) |its| {
+            const by, const flags: u32 = switch (its.form) {
+                .edge => |by| .{ by, 0 },
+                .stroke => |stroke| .{ stroke.half, if (stroke.dash == null) 2 else 6 },
+            };
+            const is_even_odd: u32 = @intFromBool(its.rule == .even_odd);
+            const is_calm_inside: u32 = @intFromBool(its.is_calm_inside);
+            vectors.appendAssumeCapacity(.{ -2, @floatFromInt(lines.?), @floatFromInt(curve.is_outside), @floatFromInt(its.len) });
+            vectors.appendAssumeCapacity(.{ by * drawn.scale, @floatFromInt(its.drawn), its.miter, @floatFromInt(flags | is_even_odd | (is_calm_inside << 3)) });
+        } else if (lines) |at| {
             vectors.appendAssumeCapacity(.{ -1, @floatFromInt(at), @floatFromInt(curve.is_outside), 0 });
             vectors.appendAssumeCapacity(@splat(0));
         } else {
@@ -1399,6 +1433,28 @@ fn appendTraced(vectors: *std.ArrayList([4]f32), gpa: Allocator, drawn: *const s
         for (points[0..points.len -| 1], points[@min(points.len, 1)..]) |from, to| {
             vectors.appendAssumeCapacity(.{ from[0] * drawn.scale, from[1] * drawn.scale, to[0] * drawn.scale, to[1] * drawn.scale });
         }
+    }
+    return at;
+}
+
+/// Appends to `vectors` the lines of `outline`, the traced edge of `curve`,
+/// each as its two ends from the corner of its box in device pixels, and
+/// returns where. Its calm rectangle goes before them, and before that the
+/// dashes of a stroke: how long each is, their period, and whether they are
+/// dots.
+fn appendOutline(vectors: *std.ArrayList([4]f32), gpa: Allocator, drawn: *const scene.Scene, curve: scene.Curve, outline: Outline) Allocator.Error!u32 {
+    const points = drawn.contours.items[curve.traced].points.items[outline.first..][0 .. 2 * @as(usize, outline.len)];
+    try vectors.ensureUnusedCapacity(gpa, 2 + @as(usize, outline.len));
+    if (outline.form == .stroke) if (outline.form.stroke.dash) |dash| {
+        vectors.appendAssumeCapacity(.{ dash.on * drawn.scale, dash.period * drawn.scale, @floatFromInt(@intFromBool(dash.is_dotted)), 0 });
+    };
+    vectors.appendAssumeCapacity(@as(@Vector(4, f32), outline.calm) * @as(@Vector(4, f32), @splat(drawn.scale)));
+    const at: u32 = @intCast(vectors.items.len);
+    var i: usize = 0;
+    while (i < points.len) : (i += 2) {
+        const from = points[i];
+        const to = points[i + 1];
+        vectors.appendAssumeCapacity(.{ from[0] * drawn.scale, from[1] * drawn.scale, to[0] * drawn.scale, to[1] * drawn.scale });
     }
     return at;
 }
@@ -1492,29 +1548,31 @@ fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !v
 /// shapes, and widens the snapshot's damage by what each group draws again:
 /// all of a new group, and of one whose filter, mask, blend mode or picture
 /// spreads a change of its records. A scene with no group only counts the
-/// draw, after enough of which the layers go.
-fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
+/// draw, after enough of which the layers go. With `is_kept` the plan that
+/// `frame` has stands, and only what its groups draw may have changed.
+fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, is_kept: bool) !void {
     if (drawn.effects.items.len == 0 and frame.plan.draws.items.len == 0) return renderer.noteNoGroup();
     const gpa = renderer.gpa;
-    if (drawn.spatial.items.len == 0) renderer.plane_vectors.clearRetainingCapacity();
-    const shapes_base: u32 = @intCast(renderer.plane_vectors.items.len);
-    try Effects.plan(gpa, &frame.plan, drawn, renderer.target.size(), renderer.effects.largest, shapes_base, &renderer.half_planes);
     const plan = &frame.plan;
+    if (is_kept) {
+        try Effects.stamp(gpa, plan, drawn, &renderer.half_planes);
+        if (plan.has_new_pass) {
+            const passes = std.mem.sliceAsBytes(plan.passes.items);
+            @memcpy(frame.passes.bytes[0..passes.len], passes);
+            plan.has_new_pass = false;
+        }
+    } else {
+        if (drawn.spatial.items.len == 0) renderer.plane_vectors.clearRetainingCapacity();
+        const shapes_base: u32 = @intCast(renderer.plane_vectors.items.len);
+        try Effects.plan(gpa, plan, drawn, renderer.target.size(), renderer.effects.largest, shapes_base, &renderer.half_planes);
+    }
     if (plan.draws.items.len == 0) return renderer.noteNoGroup();
     renderer.effects.idle_draws = 0;
     try renderer.makeLayers(frame);
     // A texture of the backdrops that the frame makes holds no picture, so
     // each kept backdrop filters all it reads, which the damage must hold.
     if (frame.fresh_layers[@backingInt(Effects.Layer.kept)]) renderer.backdrops.clearRetainingCapacity();
-    try renderer.plane_vectors.appendSlice(gpa, plan.shapes.items);
-    try renderer.placeGroupContexts(frame);
-    if (Video.is_enabled and drawn.videos.entries.items.len != 0) placeGroupVideos(frame);
-    const vectors = std.mem.sliceAsBytes(renderer.plane_vectors.items);
-    try renderer.ensureCapacity(&frame.planes, vectors.len, .storage);
-    @memcpy(frame.planes.bytes[0..vectors.len], vectors);
-    const passes = std.mem.sliceAsBytes(plan.passes.items);
-    try renderer.ensureCapacity(&frame.passes, passes.len, .vertex);
-    @memcpy(frame.passes.bytes[0..passes.len], passes);
+    if (!is_kept) try renderer.placeGroups(frame, drawn);
 
     const damage = &frame.snapshot.damage;
     for (plan.draws.items) |group| {
@@ -1527,6 +1585,21 @@ fn planGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !vo
     renderer.planned.clearRetainingCapacity();
     for (plan.draws.items) |group| try renderer.planned.append(gpa, .{ .segment = group.segment, .record = group.open_record, .stamp = group.stamp, .look = group.look });
     try renderer.planBackdrops(frame, drawn);
+}
+
+/// Writes the shapes, the contexts and the passes of the plan of `frame`
+/// into its buffers, after the planes that `placeContexts` wrote.
+fn placeGroups(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
+    const plan = &frame.plan;
+    try renderer.plane_vectors.appendSlice(renderer.gpa, plan.shapes.items);
+    try renderer.placeGroupContexts(frame);
+    if (Video.is_enabled and drawn.videos.entries.items.len != 0) placeGroupVideos(frame);
+    const vectors = std.mem.sliceAsBytes(renderer.plane_vectors.items);
+    try renderer.ensureCapacity(&frame.planes, vectors.len, .storage);
+    @memcpy(frame.planes.bytes[0..vectors.len], vectors);
+    const passes = std.mem.sliceAsBytes(plan.passes.items);
+    try renderer.ensureCapacity(&frame.passes, passes.len, .vertex);
+    @memcpy(frame.passes.bytes[0..passes.len], passes);
 }
 
 /// Decides what the frame filters of each backdrop of its plan, and widens
@@ -2646,7 +2719,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
         };
         if (run.part == .context or run.part == .mask_context) {
-            renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity);
+            renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity * run.opacity);
             continue;
         }
         if (run.part == .video) {
@@ -2659,7 +2732,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
                     .y = placement.offset.y + shift[1] / drawn.scale,
                 },
                 .scale = drawn.scale,
-                .opacity = placement.opacity,
+                .opacity = placement.opacity * run.opacity,
                 .records = &renderer.pipeline,
                 .set = frame.set,
                 .first_curve = cuts.first,
@@ -2677,7 +2750,7 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
                 .y = placement.offset.y + shift[1] / drawn.scale,
             },
             .scale = drawn.scale,
-            .opacity = placement.opacity,
+            .opacity = placement.opacity * run.opacity,
             .plane = cuts.first,
             .half_planes = cuts.len,
         };

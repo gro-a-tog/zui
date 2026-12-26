@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* A pause holds each animation half way or, with a delay, in its first
+   quarter. The first tile moves between two lists, the second adds its shadow
+   after those of the tile and the third moves its text's shadows. The fourth goes
+   from an outer to an inset shadow and shows the first before its middle. The
+   fifth goes from the tile's own list, since its first keyframe is left out,
+   and the sixth moves its outline. */
+@keyframes list { from { box-shadow: 0 0 0 4px #dc2626, 0 8px #1d4ed8; } to { box-shadow: 0 0 0 8px #1d4ed8, 16px 16px #1d4ed8; } }
+@keyframes more { from { box-shadow: 0 0 0 0px #16a34a; } to { box-shadow: 0 0 0 16px #16a34a; } }
+@keyframes words { from { text-shadow: 0px 4px #dc2626; } to { text-shadow: 0px 20px #dc2626, 24px 0px #1d4ed8; } }
+@keyframes flip { from { box-shadow: 0 0 0 8px #16a34a; } to { box-shadow: inset 0 0 0 8px #16a34a; } }
+@keyframes end { to { box-shadow: 0 0 0 12px #1d4ed8; } }
+@keyframes line { from { outline: 2px solid #dc2626; outline-offset: 0px; } to { outline: 6px solid #1d4ed8; outline-offset: 8px; } }
+.page { width: 400px; height: 300px; flex-direction: row; flex-wrap: wrap; padding: 30px; gap: 40px; }
+.tile { width: 80px; height: 80px; background-color: #d1d5db; animation: 2s linear -1s paused both; }
+.a { animation-name: list; }
+.b { box-shadow: 8px 8px #dc2626, inset 0 0 0 4px #1d4ed8; animation-name: more; animation-composition: add; }
+.c { font-size: 40px; animation-name: words; }
+.d { animation-name: flip; animation-delay: -500ms; }
+.e { box-shadow: 0 0 0 4px #1d4ed8, 16px 0 #dc2626; animation-name: end; }
+.f { animation-name: line; }
+</style>
+<div class="page">
+  <div class="tile a"></div>
+  <div class="tile b"></div>
+  <div class="tile c"><span>Aa</span></div>
+  <div class="tile d"></div>
+  <div class="tile e"></div>
+  <div class="tile f"></div>
+</div>

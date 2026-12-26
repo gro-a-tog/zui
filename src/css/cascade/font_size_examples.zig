@@ -99,8 +99,23 @@ test "a transition of font-size moves the em of an element and of what is inside
         try dial.expect(12.5, 125, 25);
         try dial.step(1001);
         try dial.expect(10, 100, 20);
-        try testing.expect(!dial.window.core.styles.?.isMovingCustoms(dial.window.core.scene.animations.now));
+        try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
     }
+}
+
+test "a frame that moves a font size alone takes in no transition" {
+    var dial: Dial = .{};
+    try dial.init(
+        \\.card { font-size: 10px; width: 10em; padding: 0; transition: font-size 1s linear }
+        \\.on { font-size: 20px }
+        \\.inner { width: 2em; height: 10px }
+    );
+    defer dial.window.deinit();
+    try dial.turn(true);
+    dial.window.core.scene.animations.stats = .{};
+    try dial.step(500);
+    try dial.expect(15, 150, 30);
+    try testing.expectEqual(0, dial.window.core.scene.animations.stats.elements);
 }
 
 test "a length in em that a transition moves goes to what the end size makes it, beside the size" {
@@ -138,7 +153,7 @@ test "keyframes move the font size through what each needs, over the element's o
     try dial.expect((60 + 2 * around) / 2.0, 5 * (60 + 2 * around), 60 + 2 * around);
     try dial.step(4001);
     try dial.expect(10, 100, 20);
-    try testing.expect(!dial.window.core.styles.?.isMovingCustoms(dial.window.core.scene.animations.now));
+    try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
 }
 
 test "an important font size holds against an animation and not against a transition (css-cascade-5 §cascade-sort)" {
@@ -173,7 +188,7 @@ test "a font size that the transition of an element around it carries starts no 
     }
     try dial.step(1100);
     try dial.expect(20, 200, 40);
-    try testing.expect(!dial.window.core.styles.?.isMovingCustoms(dial.window.core.scene.animations.now));
+    try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
 }
 
 test "a sheet that moves no font size forgets those that the sheet before it moved" {
@@ -314,7 +329,7 @@ test "a font size that reads a custom property in a transition goes along with i
         try testing.expectApproxEqAbs(10 + 10 * at, examples.inherited(&dial.window, .named("card")).size, 0.01);
     }
     try dial.step(1100);
-    try testing.expect(!dial.window.core.styles.?.isMovingCustoms(dial.window.core.scene.animations.now));
+    try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
 }
 
 test "zoom multiplies the size under way, and the root's moves what rem measures" {

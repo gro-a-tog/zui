@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* A box hides while what is between it and its anchor clips the anchor away, or
+   while it overflows, as position-visibility says (css-anchor-position-1 §6.6). */
+.page { display: block; position: relative; width: 400px; height: 300px }
+.list { display: block; overflow: hidden; width: 160px; height: 100px; margin: 60px 0 0 40px; background: #e2e8f0 }
+.row { display: block; height: 40px; width: 100px; background: #93c5fd }
+.row + .row { margin-top: 20px }
+.shown { anchor-name: --shown }
+.partly { anchor-name: --partly }
+.cut { anchor-name: --cut; background: #dc2626 }
+.tip { display: block; position: absolute; position-area: right; width: 60px; height: 20px; background: #16a34a }
+.of-shown { position-anchor: --shown; anchor-name: --tip }
+.of-partly { position-anchor: --partly }
+.of-cut { position-anchor: --cut; anchor-name: --hidden; background: #dc2626 }
+.of-tip { position-anchor: --tip; background: #a855f7 }
+.of-hidden { position-anchor: --hidden; background: #dc2626 }
+.always { position-anchor: --cut; position-area: left; width: 20px; position-visibility: always; background: #f97316 }
+.fits { position-anchor: --shown; position-area: top; position-visibility: no-overflow; background: #1d4ed8 }
+.wide { position-anchor: --shown; position-area: top; width: 420px; position-visibility: no-overflow; background: #dc2626 }
+</style>
+<div class="page">
+  <div class="list">
+    <div class="row shown"></div>
+    <div class="row partly"></div>
+    <div class="row cut"></div>
+  </div>
+  <div class="tip of-shown"></div>
+  <div class="tip of-partly"></div>
+  <div class="tip of-cut"></div>
+  <div class="tip of-tip"></div>
+  <div class="tip of-hidden"></div>
+  <div class="tip always"></div>
+  <div class="tip wide"></div>
+  <div class="tip fits"></div>
+</div>

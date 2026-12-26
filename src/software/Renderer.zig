@@ -58,6 +58,7 @@ const atlas_page_size = @import("../scene.zig").atlas_page_size;
 const intersect = @import("../scene.zig").intersect;
 const style = @import("../style.zig");
 const effects = @import("effects.zig");
+const ClipCoverage = @import("ClipCoverage.zig");
 
 gpa: Allocator,
 /// The width and the height of the image, in device pixels.
@@ -74,6 +75,9 @@ pages: std.EnumArray(AtlasFormat, [atlas_max_pages]std.ArrayList(u8)),
 is_kept: bool = false,
 /// The device pixels the last draw drew.
 pixels_drawn: u64 = 0,
+/// The rectangles the last draw drew: the scene's damage, and around it what
+/// the filters of the effect groups spread it to.
+areas_drawn: Damage = .{},
 /// The half-planes of the pieces of a 3D context while it draws, kept for
 /// their capacity.
 half_planes: std.ArrayList(space.HalfPlane) = .empty,
@@ -95,6 +99,10 @@ cut_stop: u32 = Curve.none,
 /// Room for the filters and for a backdrop's rows, kept for its capacity.
 scratch: std.ArrayList(effects.Color) = .empty,
 kernel: std.ArrayList(f32) = .empty,
+/// The clip path of the group that draws, and the path its backdrop is cut
+/// by.
+clip_cut: ClipCoverage = .{},
+backdrop_cut: ClipCoverage = .{},
 /// How many groups the last draw drew into their textures, and how many it
 /// took from what it kept.
 groups_drawn: u32 = 0,
@@ -141,6 +149,8 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.cuts.deinit(renderer.gpa);
     renderer.scratch.deinit(renderer.gpa);
     renderer.kernel.deinit(renderer.gpa);
+    renderer.clip_cut.deinit(renderer.gpa);
+    renderer.backdrop_cut.deinit(renderer.gpa);
     renderer.gpa.free(renderer.image);
     renderer.* = undefined;
 }
@@ -171,6 +181,7 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
         areas.add(whole);
     }
     try renderer.prepareGroups(scene, &areas);
+    renderer.areas_drawn = areas;
     renderer.pixels_drawn = 0;
     renderer.groups_drawn = 0;
     renderer.groups_kept = 0;
@@ -432,9 +443,10 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                             areas.add(reads);
                         }
                     }
-                    // A picture moves with no record changed, so a group
-                    // around it draws again when it does.
+                    // A picture moves and a group fades with no record
+                    // changed, so a group around either draws again.
                     if (group.picture) |shown| for (hashers[0 .. depth - 1]) |*hasher| effects.hashPicture(hasher, shown);
+                    if (group.alpha != 1) for (hashers[0 .. depth - 1]) |*hasher| hasher.update(std.mem.asBytes(&group.alpha));
                 },
                 .mask => {},
                 .close => {
@@ -539,13 +551,13 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
         const has_mask = open.is_masking;
         if (has_mask and open.mask_look.is_folded) try renderer.foldMask(&open);
         if (group.clip_path != null or has_mask) {
-            const box = effectBox(group.box, open.placement, scene.scale);
+            if (group.clip_path) |figure| try renderer.clip_cut.set(renderer.gpa, figure.placed(open.placement.offset, scene.scale), kept.layer.x, kept.layer.width);
             for (0..kept.layer.height) |row| {
                 for (0..kept.layer.width) |column| {
                     const pixel = &kept.layer.pixels[row * kept.layer.width + column];
                     const center: Vec2 = .{ @as(f32, @floatFromInt(kept.layer.x + @as(i32, @intCast(column)))) + 0.5, @as(f32, @floatFromInt(kept.layer.y + @as(i32, @intCast(row)))) + 0.5 };
                     var factor: f32 = 1;
-                    if (group.clip_path) |shape| factor *= effects.clipCoverage(shape, box, scene.scale, center);
+                    if (group.clip_path != null) factor *= renderer.clip_cut.coverage(center);
                     if (has_mask) factor *= if (open.has_total) kept.total_pixels.items[row * kept.layer.width + column] else kept.mask.pixels[row * kept.layer.width + column][3];
                     pixel.* *= @splat(factor);
                 }
@@ -557,7 +569,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     // cuts its next record by that record's own.
     try renderer.cutBy(scene, open.curve);
     if (group.picture) |shown| return renderer.compositePicture(&kept.layer, shown, open.placement.clip, scene.scale);
-    renderer.compositeLayer(&kept.layer, kept.shown, group.blend, open.placement.clip, scene.scale);
+    renderer.compositeLayer(&kept.layer, kept.shown, group.blend, group.alpha, open.placement.clip, scene.scale);
 }
 
 /// Composites what `layer` holds of a picture's `from` over what the open
@@ -624,9 +636,9 @@ fn effectBox(box: Rect, placement: Placement, scale: f32) effects.Box {
 }
 
 /// Composites `shown`, a part of `layer`, over what the open groups or the
-/// image hold under it, with `mode`, inside `clip`, a rectangle in logical
-/// pixels that cuts as a scissor does.
-fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filter_reach.Extent, mode: style.Blend, clip: Rect, scale: f32) void {
+/// image hold under it, with `mode` and faded by `alpha`, inside `clip`, a
+/// rectangle in logical pixels that cuts as a scissor does.
+fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filter_reach.Extent, mode: style.Blend, alpha: f32, clip: Rect, scale: f32) void {
     const cut: Box = .init(clip, .{}, scale);
     const box: Box = .{
         .min = .{ @floatFromInt(shown.x), @floatFromInt(shown.y) },
@@ -634,7 +646,7 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filte
     };
     var it = renderer.pixelsInside(box, cut);
     while (it.next()) |pixel| {
-        const source = layer.sample(pixel.x, pixel.y);
+        const source = layer.sample(pixel.x, pixel.y) * splat4(alpha);
         if (source[3] <= 0) continue;
         const below = renderer.pixelAtCanvas(pixel);
         renderer.storeAtCanvas(pixel, renderer.cutAt(pixel, below, effects.composite(mode, source, below)));
@@ -647,7 +659,8 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filte
 /// time keeps no plane of what is under the box, as `drawBackdropRows` says.
 /// Any other takes a plane of it.
 fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement, target: ?*effects.Layer) Allocator.Error!void {
-    const alpha = group.backdrop_alpha * placement.opacity;
+    // A texture that holds the backdrop fades with the group.
+    const alpha = group.backdrop_alpha * placement.opacity * (if (target == null) group.alpha else 1);
     if (!(alpha > 0)) return;
     const box = effectBox(group.box, placement, scale);
     const area = filter_reach.Extent.of(.{ .x = box.min[0] / scale, .y = box.min[1] / scale, .w = (box.max[0] - box.min[0]) / scale, .h = (box.max[1] - box.min[1]) / scale }, scale).intersect(renderer.canvasExtent());
@@ -666,11 +679,14 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
     try effects.filter(&layer, group.backdrop_filter, filters, .mirror, scale, renderer.scratch.items[count..], &renderer.kernel, renderer.gpa);
     // A path covers part of a pixel whose center its bounds leave out.
     const margin: f32 = if (group.backdrop_path != null) 0.5 else 0;
+    // A clip path cuts the texture that a target is after its filters.
+    const clip = if (target == null) group.clip_path else null;
+    if (clip) |figure| try renderer.clip_cut.set(renderer.gpa, figure.placed(placement.offset, scale), 0, renderer.size[0]);
+    if (group.backdrop_path) |figure| try renderer.backdrop_cut.set(renderer.gpa, figure.placed(placement.offset, scale), 0, renderer.size[0]);
     var it = renderer.pixelsInside((Box{ .min = box.min, .max = box.max }).grown(margin), cut);
     while (it.next()) |pixel| {
-        const inside = if (group.backdrop_path) |shape| effects.clipCoverage(shape, .{ .min = box.min, .max = box.max }, scale, pixel.center) else quad.coverageAt(pixel.center)[0];
-        // A clip path cuts the texture that a target is after its filters.
-        const clipped = if (target == null and group.clip_path != null) effects.clipCoverage(group.clip_path.?, .{ .min = box.min, .max = box.max }, scale, pixel.center) else 1;
+        const inside = if (group.backdrop_path != null) renderer.backdrop_cut.coverage(pixel.center) else quad.coverageAt(pixel.center)[0];
+        const clipped = if (clip != null) renderer.clip_cut.coverage(pixel.center) else 1;
         renderer.storeBackdrop(target, pixel, layer.sample(pixel.x, pixel.y), inside * clipped * alpha);
     }
 }
@@ -3759,6 +3775,45 @@ test "a partial frame takes the hover off a row that the pointer left for the th
     }
 }
 
+/// A box under a sheet of glass, which blurs what lies under it.
+const UnderGlass = struct {
+    pub const Props = struct { color: *const Color };
+
+    pub fn render(_: *UnderGlass, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(30), .background = .rgb(0xf4f1ea) });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 16 }, .background = props.color.* }));
+        ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = 0 }, .top = .{ .fixed = 0 } }, .width = .{ .fixed = 120 }, .height = .{ .fixed = 80 }, .backdrop_filter = &.{.{ .blur = 4 }} }));
+    }
+};
+
+test "the areas drawn hold every pixel that a change under a backdrop filter changes, past the damage of the scene" {
+    var color: Color = .rgb(0x2563eb);
+    var window: TestWindow = try .init(testing.allocator, testing.io, UnderGlass, .{ .color = &color }, .{ .has_damage = true, .size = .{ .w = 120, .h = 80 } });
+    defer window.deinit();
+    const core = &window.core;
+    var renderer: Renderer = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+    defer renderer.deinit();
+    _ = try core.update(&window.text);
+    try renderer.draw(&core.scene);
+    core.scene.damage.clear();
+    const before = try testing.allocator.dupe(u8, renderer.pixels());
+    defer testing.allocator.free(before);
+
+    color = .rgb(0xdc2626);
+    window.invalidate();
+    try testing.expect(try core.update(&window.text));
+    try renderer.draw(&core.scene);
+    var spread: usize = 0;
+    for (std.mem.bytesAsSlice([4]u8, before), std.mem.bytesAsSlice([4]u8, renderer.pixels()), 0..) |was, is, index| {
+        if (std.mem.eql(u8, &was, &is)) continue;
+        const at: PixelRect = .{ .x = @intCast(index % renderer.size[0]), .y = @intCast(index / renderer.size[0]), .w = 1, .h = 1 };
+        try testing.expect(renderer.areas_drawn.holds(at));
+        spread += @intFromBool(!core.scene.damage.holds(at));
+    }
+    try testing.expect(spread != 0);
+}
+
 test "a scene with no damage draws nothing" {
     var cells: [4]u8 = @splat(0x40);
     var clicks: u32 = 0;
@@ -3891,7 +3946,7 @@ fn listBytes(renderer: *const Renderer) usize {
         renderer.kept.capacity * @sizeOf(Kept) +
         renderer.cuts.capacity * @sizeOf(ClipCurve) +
         renderer.scratch.capacity * @sizeOf(effects.Color) +
-        renderer.kernel.capacity * @sizeOf(f32);
+        renderer.kernel.capacity * @sizeOf(f32) + renderer.clip_cut.capacityBytes() + renderer.backdrop_cut.capacityBytes();
     for (renderer.kept.items) |kept| {
         bytes += (kept.pixels.capacity + kept.mask_pixels.capacity) * @sizeOf(effects.Color) + kept.total_pixels.capacity * @sizeOf(f32);
     }

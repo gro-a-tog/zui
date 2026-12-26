@@ -154,9 +154,11 @@ const Mark = struct {
     marker: []const style.Filter,
     /// The filters the decor had, which `unmark` gives it back.
     original: []const style.Filter,
-    /// Whether the marks are left out of a copy, as they are for an
-    /// element that is no effect group but for them.
-    strips: bool,
+    /// Whether the element is an effect group but for its marker.
+    is_group: bool = false,
+    /// Whether a copy leaves the marks out: the element is no effect group
+    /// but for them, and does not fade.
+    strips: bool = true,
     /// Whether it is an element at the top of the root view that has no
     /// name, marked so that the root's own records hide while a picture
     /// shows them.
@@ -447,7 +449,7 @@ fn putMarks(core: *Core, transition: *Transition, state: State) Allocator.Error!
         const group: u32 = if (state != .again) none else for (groups[1..], 1..) |each, g| {
             if (each.new != null and std.mem.eql(u8, each.name, found.name)) break @intCast(g);
         } else continue;
-        try addMark(core, transition, .{ .element = found.element, .name = found.name, .classes = found.classes, .marker = &.{}, .original = &.{}, .strips = true, .group = group }, state != .old);
+        try addMark(core, transition, .{ .element = found.element, .name = found.name, .classes = found.classes, .marker = &.{}, .original = &.{}, .group = group }, state != .old);
     }
     if (!hides_root) return;
     var node: u32 = 0;
@@ -457,7 +459,7 @@ fn putMarks(core: *Core, transition: *Transition, state: State) Allocator.Error!
             if (std.meta.eql(made.element, element)) break true;
         } else false;
         if (is_named) continue;
-        try addMark(core, transition, .{ .element = element, .name = root_name, .classes = &.{}, .marker = &.{}, .original = &.{}, .strips = true, .is_root = true }, true);
+        try addMark(core, transition, .{ .element = element, .name = root_name, .classes = &.{}, .marker = &.{}, .original = &.{}, .is_root = true }, true);
     }
 }
 
@@ -479,7 +481,7 @@ fn putMark(core: *Core, found: *Mark) Allocator.Error!void {
     const tape = &core.views.items(.tape)[found.element.view];
     try animation.ensureDecor(tape, core.gpa, found.element.node);
     const decor = &tape.decors.items[tape.decorOf(found.element.node).?];
-    found.strips = !decor.isGroup();
+    found.is_group = decor.isGroup();
     found.original = decor.effect.filter;
     found.is_located = false;
     if (found.marker.len == 0) return;
@@ -594,6 +596,8 @@ fn walk(transition: *Transition, scene: *const scenes.Scene, copier: *Copier) Al
             const found = &marks[bound.mark];
             const owner = if (stack.items.len == 0) none else stack.items[stack.items.len - 1];
             if (bound.is_open) {
+                const opened = scene.segments.items[item.segment].records.items[bound.record].groupOf().?;
+                found.strips = !found.is_group and scene.effects.items[item.segment].groups.items[opened.index].alpha == 1;
                 if (bound.record > cursor) try copier.add(owner, .{ .segment = item.segment, .first = cursor, .len = bound.record - cursor, .placement = item.placement });
                 // Each mark opens once, so the stack holds no more than
                 // there are marks.
@@ -667,12 +671,7 @@ const Copier = struct {
                     if (owner != none and group.filter.ptr == marks[owner].marker.ptr) group.filter = marks[owner].original;
                     group.filter = try arena.dupe(style.Filter, group.filter);
                     group.backdrop_filter = try arena.dupe(style.Filter, group.backdrop_filter);
-                    if (group.clip_path) |path| {
-                        const kept = try arena.create(style.ClipPath);
-                        kept.* = path.*;
-                        if (kept.* == .polygon) kept.polygon = try arena.dupe(style.ClipPath.Point, kept.polygon);
-                        group.clip_path = kept;
-                    }
+                    if (group.clip_path) |*figure| figure.* = try figure.dupe(arena);
                     try copier.opened.append(arena, .{ item.segment, part.index, copier.base + @as(u32, @intCast(copier.kept.items.len)) });
                     try copier.kept.append(arena, .{ .group = group });
                 }
@@ -725,6 +724,11 @@ const Copier = struct {
                 const line = traces.points.items[cut.first..][0..cut.len];
                 cut.first = @intCast(points.items.len);
                 try points.appendSlice(arena, line);
+            }
+            if (shape.outline) |*outline| {
+                const lines = traces.points.items[outline.first..][0 .. 2 * @as(usize, outline.len)];
+                outline.first = @intCast(points.items.len);
+                try points.appendSlice(arena, lines);
             }
             try curves.append(arena, .{
                 .record = .contour(curve.rect, 0, curve.stamp, curve.is_outside != 0),
@@ -814,7 +818,6 @@ fn captureOld(core: *Core, transition: *Transition) Allocator.Error!void {
 fn begin(core: *Core, transition: *Transition) Allocator.Error!void {
     const arena = transition.arena.allocator();
     const scene = &core.scene;
-    const whole: Rect = .{ .w = scene.viewport.w, .h = scene.viewport.h };
     const seen = try copyNew(core, transition);
     for (seen) |index| {
         const found = &transition.marks.items[index];
@@ -836,7 +839,19 @@ fn begin(core: *Core, transition: *Transition) Allocator.Error!void {
     transition.groups.items[0].new_slot = 0;
 
     for (transition.groups.items[1..]) |*group| try styleGroup(core, transition, group, false);
+    reachPairs(core, transition);
+    transition.started = scene.animations.now;
+    transition.phase = .playing;
+    for (transition.groups.items) |*group| _ = place(group, .zero);
+    try write(core, transition);
+    transition.stamp = stampOf(scene, transition.segment);
+}
+
+/// Finds how large the box that isolates the pictures of each pair is.
+fn reachPairs(core: *const Core, transition: *Transition) void {
+    const whole: Rect = .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
     for (transition.groups.items) |*group| {
+        group.reach = null;
         if (group.old == null or group.new == null or group.old.?.is_hidden or group.new.?.is_hidden or group.new.?.is_direct) continue;
         // The group that isolates the pair is as large as the pictures
         // reach while they play, which sixteen samples find closely.
@@ -849,11 +864,25 @@ fn begin(core: *Core, transition: *Transition) Allocator.Error!void {
         }
         group.reach = scenes.intersect(grown(hull.?), whole);
     }
-    transition.started = scene.animations.now;
-    transition.phase = .playing;
-    for (transition.groups.items) |*group| _ = place(group, .zero);
-    try write(core, transition);
-    transition.stamp = stampOf(scene, transition.segment);
+}
+
+/// Reads again what the sheet gives the pseudo-elements, once the window
+/// took another one. A transition ends where the root's new state would now
+/// show as a picture that was not taken, or no longer as one.
+pub fn restyle(core: *Core) Allocator.Error!void {
+    const transition = core.transition orelse return;
+    if (transition.phase == .idle) return;
+    transition.rules = try Rules.collect(transition.arena.allocator(), core);
+    if (transition.phase != .held and transition.phase != .playing) return;
+    const groups = transition.groups.items;
+    const was_direct = groups[0].new.?.is_direct;
+    try styleGroup(core, transition, &groups[0], true);
+    if (groups[0].new.?.is_direct != was_direct) return finish(core, transition);
+    if (transition.phase == .held) return;
+    for (groups[1..]) |*group| try styleGroup(core, transition, group, false);
+    reachPairs(core, transition);
+    // The next step then writes the segment again.
+    transition.stamp +%= 1;
 }
 
 /// Copies the records of the new state again, after a paint, a look or a
@@ -928,6 +957,7 @@ fn styleGroup(core: *Core, transition: *Transition, group: *Group, is_root: bool
         side.is_hidden = styled.is_hidden or of_pair.is_hidden or of_group.is_hidden;
         side.blend = styled.blend orelse .over;
         side.has_blend = styled.blend != null;
+        side.is_direct = false;
         side.is_animated = styled.winners[@backingInt(Motions.Longhand.animation_name)] != Motions.none;
     }
     if (!has_both or group.old.?.is_hidden or group.new.?.is_hidden) return;
@@ -1067,6 +1097,7 @@ fn placeCurve(scene: *scenes.Scene, gpa: Allocator, index: u32, curve: *const Cu
     const traces = &scene.contours.items[index];
     var shape = curve.shape;
     for (&shape.cuts) |*cut| cut.first += @intCast(traces.points.items.len);
+    if (shape.outline) |*outline| outline.first += @intCast(traces.points.items.len);
     try traces.points.appendSlice(gpa, curve.points);
     try traces.shapes.append(gpa, shape);
     var record = curve.record;

@@ -12,7 +12,7 @@
 
 @layer zui-user-agent {
 
-*|* {
+*|*, ::before, ::after {
   display: inline;
   border-style: none;
   flex-direction: row;
@@ -22,7 +22,6 @@
 }
 /* The root is never an inline box (css-display-3, section 2.7). */
 *|*:root { display: block; }
-::before, ::after { display: inline; }
 ::marker {
   unicode-bidi: isolate;
   font-variant-numeric: tabular-nums;

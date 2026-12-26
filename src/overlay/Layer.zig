@@ -12,6 +12,7 @@ const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
 const input = @import("../input.zig");
 const position = @import("../layout/position.zig");
+const css_anchor = @import("../layout/anchor.zig");
 const Pointer = @import("../Pointer.zig");
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
@@ -361,9 +362,15 @@ fn place(core: *Core, entry: *Open) Allocator.Error!void {
 }
 
 /// Where the anchored element of `entry`, of `size`, stands in `window`:
-/// on the side of its anchor that keeps it inside, or over the window from
-/// its origin for a modal one, or where the system put its pop-up window.
+/// on the side of its anchor that keeps it inside, or where a sheet places it,
+/// or over the window from its origin for a modal one, or where the system put
+/// its pop-up window.
 fn anchoredAt(core: *const Core, tape: *const Tape, entry: *Open, size: geometry.Size, window: Rect) Point {
+    const asks_popup = entry.wants_popup and core.overlays.has_popups;
+    if (entry.modal == null and !asks_popup) if (css_anchor.cornerOf(tape, entry.node, core.scene.scale)) |corner| {
+        entry.is_popup = false;
+        return .{ .x = entry.origin.x + corner.x, .y = entry.origin.y + corner.y };
+    };
     const anchor_rect = anchorRect(core, tape, entry.*);
     const spacing = position.spacingOf(tape.positionScratch().?, tape, entry.node, window);
     // A modal element covers the window from its origin.
@@ -568,8 +575,8 @@ pub fn compose(core: *Core) Allocator.Error!void {
 }
 
 /// A press of a pointer button at `at`: dismisses each open element that
-/// asks for it and that `at` is outside, from the last opened back to the
-/// first that holds `at`, each in an event pass of its own. Returns whether
+/// asks for it and that the press does not hit, from the last opened back to
+/// the first that it hits, each in an event pass of its own. Returns whether
 /// it dismissed one, and then the press reaches nothing.
 pub fn pressOutside(core: *Core, at: Point) Allocator.Error!bool {
     var dismissed = false;
@@ -578,9 +585,7 @@ pub fn pressOutside(core: *Core, at: Point) Allocator.Error!bool {
         i -= 1;
         const entry = core.overlays.open.items[i];
         if (!entry.isPlaced(core) or entry.isPreview(core)) continue;
-        const rect = core.views.items(.tape)[entry.view].nodes.items(.rect)[entry.node];
-        const local: Point = .{ .x = at.x - entry.origin.x, .y = at.y - entry.origin.y };
-        if (local.x >= rect.x and local.x < rect.x + rect.w and local.y >= rect.y and local.y < rect.y + rect.h) break;
+        if (hit.isInOpen(core, entry, at)) break;
         if (entry.dismiss != .outside_press) continue;
         try dismissEntry(core, entry, entry.view);
         dismissed = true;
@@ -1095,8 +1100,8 @@ test "a warm frame with an open menu allocates nothing" {
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqual(1, driver.lastFrame().frames);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     try driver.moveTo(.{ .x = 30, .y = 44 });
     try driver.moveTo(.{ .x = 30, .y = 64 });
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }

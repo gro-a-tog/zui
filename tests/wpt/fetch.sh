@@ -7,11 +7,11 @@
 # fetches zui never does, since .paths of build.zig.zon names no part of
 # tests/.
 #
-# It takes css/, the tests, and fonts/, images/, common/ and resources/,
-# which the tests name by absolute paths such as /fonts/ahem.css, and the two
-# directories of encoding/ whose indexes encoding.zig reads, by a sparse
-# checkout of one commit with no history and no blob outside those
-# directories.
+# It takes css/ and scroll-animations/css/, the tests, and fonts/, images/,
+# common/ and resources/, which the tests name by absolute paths such as
+# /fonts/ahem.css, and the two directories of encoding/ whose indexes
+# encoding.zig reads, by a sparse checkout of one commit with no history and
+# no blob outside those directories.
 # Run it again after the commit below changes: it moves the checkout to it.
 #
 # Run from anywhere.
@@ -26,7 +26,8 @@ if [ ! -d "$dir/.git" ]; then
     git -C "$dir" init -q
     git -C "$dir" remote add origin "$url"
 fi
-git -C "$dir" sparse-checkout set --cone css fonts images common resources \
+git -C "$dir" sparse-checkout set --cone css scroll-animations/css \
+    fonts images common resources \
     encoding/legacy-mb-japanese/euc-jp encoding/legacy-mb-tchinese/big5
 if [ "$(git -C "$dir" rev-parse -q --verify HEAD 2>/dev/null)" != "$commit" ]; then
     git -C "$dir" fetch -q --depth 1 --filter=blob:none origin "$commit"

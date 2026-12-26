@@ -149,11 +149,11 @@ test "a coasting frame allocates nothing" {
     try pan(driver, 1000, .{ .y = 20 }, 6, true);
     _ = try rest(&harness, driver, 16);
     try pan(driver, 5000, .{ .y = -20 }, 6, true);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     var frames: u32 = 0;
     while (driver.window.hasFrameTimers()) : (frames += 1) {
         try harness.advance(.fromMilliseconds(16));
-        try testing.expectEqual(0, driver.lastFrame().allocations);
+        try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     }
     try testing.expect(frames > 50);
 }
@@ -485,7 +485,7 @@ test "a flick in a container that snaps rests on a card, and fingers that lift a
     try pan(driver, 5000, .{ .x = 13 }, 6, true);
     while (driver.window.hasFrameTimers()) {
         try harness.advance(.fromMilliseconds(16));
-        try testing.expectEqual(0, driver.lastFrame().allocations);
+        try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     }
     try testing.expectEqual(Point{ .x = 600 }, try driver.scrollOffset(cards));
 }

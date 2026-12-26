@@ -47,7 +47,7 @@ pub const Kept = struct {
     fn eqlLists(a: Style.Value, b: Style.Value) bool {
         if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
         switch (a) {
-            inline .clip_path, .offset_path, .image_group, .border_shape => |shape, tag| {
+            inline .clip_path, .offset_path, .image_group, .border_shape, .basic_shape, .shape_outside => |shape, tag| {
                 const other = @field(b, @tagName(tag)) orelse return shape == null;
                 return Style.eqlDeep((shape orelse return false).*, other.*);
             },
@@ -225,8 +225,8 @@ fn scaleRadius(parent: *Styles.Parent, radius: geometry.Corners, factor: f32) Al
         if (corner.* >= 0) {
             corner.* *= factor;
         } else if (parent.styles) |styles| {
-            const held = try scale(style.paint.Contour.Radius, parent.arena, styles.rules.radiusOf(corner.*), factor);
-            corner.* = try Rules.numberOf(&styles.rules.corner_radii, parent.core.gpa, held);
+            const held = try scale(style.paint.Contour.Radius, parent.arena, styles.rules.corner_radii.radiusOf(corner.*), factor);
+            corner.* = try styles.rules.corner_radii.numberOf(parent.core.gpa, held);
         }
     }
     return scaled;
@@ -235,7 +235,9 @@ fn scaleRadius(parent: *Styles.Parent, radius: geometry.Corners, factor: f32) Al
 /// Multiplies each length of `keyframe` by `factor`, as `scaleStyle` does
 /// those of a style.
 pub fn scaleKeyframe(arena: Allocator, keyframe: *style.Keyframe, factor: f32) Allocator.Error!void {
-    if (keyframe.gap) |*gap| gap.* *= factor;
+    inline for (.{ "gap", "outline_width", "outline_offset" }) |name| {
+        if (@field(keyframe, name)) |*length| length.* *= factor;
+    }
     inline for (@typeInfo(style.Keyframe).@"struct".field_names, @typeInfo(style.Keyframe).@"struct".field_types) |name, Field| {
         if (comptime holdsLength(Field)) @field(keyframe, name) = try scale(Field, arena, @field(keyframe, name), factor);
     }
@@ -245,7 +247,7 @@ pub fn scaleKeyframe(arena: Allocator, keyframe: *style.Keyframe, factor: f32) A
 /// `Style.Value.distance` is a length.
 fn isLength(property: Style.Property) bool {
     return switch (property) {
-        .opacity, .flex_grow, .flex_shrink, .aspect_ratio, .zoom, .text_autospace_size => false,
+        .opacity, .flex_grow, .flex_shrink, .aspect_ratio, .zoom, .text_autospace_size, .shape_image_threshold => false,
         .corner_top_left_shape, .corner_top_right_shape, .corner_bottom_right_shape, .corner_bottom_left_shape => false,
         else => true,
     };
@@ -255,7 +257,7 @@ fn isLength(property: Style.Property) bool {
 fn holdsLength(comptime T: type) bool {
     @setEvalBranchQuota(10_000);
     return switch (T) {
-        geometry.Edges, geometry.Corners, geometry.Point, style.Distance, style.Offset.Point, grid.TrackPart, space.Mat4 => true,
+        geometry.Edges, geometry.Corners, geometry.Point, style.Distance, grid.TrackPart, space.Mat4 => true,
         style.Length, style.Sizing, style.Basis, grid.Breadth, grid.Length => true,
         style.text_decoration.Thickness, style.text_decoration.Offset, style.text_spacing.TabSize => true,
         style.BorderSpacing, style.Filter, style.Transforms, grid.Length.Mixed, *const style.Calculation => true,
@@ -276,13 +278,26 @@ fn holdsLength(comptime T: type) bool {
 /// `calculation` with each length in its tree times `factor`.
 fn scaleCalculation(arena: Allocator, calculation: ?*const style.Calculation, factor: f32) Allocator.Error!?*const style.Calculation {
     const found = calculation orelse return null;
-    if (found.* != .nodes) return found;
-    const nodes = try arena.dupe(values.Node, found.nodes);
-    for (nodes) |*node| {
+    const scaled = try arena.create(style.Calculation);
+    scaled.* = switch (found.*) {
+        .nodes => |nodes| .{ .nodes = try scaleNodes(arena, nodes, factor) },
+        // The anchor functions give lengths that are drawn, zoom and all.
+        .anchored => |anchored| .{ .anchored = .{
+            .nodes = try scaleNodes(arena, anchored.nodes, factor),
+            .functions = anchored.functions,
+            .without = if (anchored.without) |without| try scaleNodes(arena, without, factor) else null,
+        } },
+        else => return found,
+    };
+    return scaled;
+}
+
+/// A copy of `nodes` in `arena` with each length of theirs times `factor`.
+fn scaleNodes(arena: Allocator, nodes: []const values.Node, factor: f32) Allocator.Error![]const values.Node {
+    const scaled = try arena.dupe(values.Node, nodes);
+    for (scaled) |*node| {
         if (node.tag == .value and node.value.unit == .px) node.value.value *= factor;
     }
-    const scaled = try arena.create(style.Calculation);
-    scaled.* = .{ .nodes = nodes };
     return scaled;
 }
 
@@ -353,7 +368,7 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             geometry.Edges => @field(scaled, name) = try scale(Field, arena, @field(value, name), factor),
             else => {},
         },
-        geometry.Edges, geometry.Corners, geometry.Point, style.Offset.Point, style.BorderSpacing => {
+        geometry.Edges, geometry.Corners, geometry.Point, style.BorderSpacing => {
             inline for (@typeInfo(T).@"struct".field_names) |name| @field(scaled, name) *= factor;
         },
         style.Filter => switch (scaled) {

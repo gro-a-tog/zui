@@ -327,8 +327,8 @@ pub fn Renderer(comptime Backend: type) type {
                 const window = &shown.window;
                 errdefer window.deinit();
                 window.core.scene.images.dir = renderer.root;
-                try renderer.giveFont(window, "fonts/Ahem.ttf");
-                for (page.fonts) |path| try renderer.giveFont(window, path);
+                try renderer.giveFont(window, .{ .name = "fonts/Ahem.ttf" });
+                for (page.fonts) |font| try renderer.giveFont(window, font);
 
                 // zui reads the page's sheets as they are: an error drops what
                 // CSS drops for it, and the diagnostics say what.
@@ -388,13 +388,13 @@ pub fn Renderer(comptime Backend: type) type {
             };
         }
 
-        /// Gives `window` the font file at `path`, read once.
-        fn giveFont(renderer: *Self, window: *Window, path: []const u8) !void {
+        /// Gives `window` a font file, read once.
+        fn giveFont(renderer: *Self, window: *Window, font: Page.Font) !void {
             const gpa = renderer.gpa;
-            const entry = try renderer.fonts.getOrPut(gpa, path);
+            const entry = try renderer.fonts.getOrPut(gpa, font.name);
             if (!entry.found_existing) {
-                entry.key_ptr.* = try gpa.dupe(u8, path);
-                entry.value_ptr.* = renderer.root.readFileAlloc(renderer.io, path, gpa, .limited(64 << 20)) catch |err| switch (err) {
+                entry.key_ptr.* = try gpa.dupe(u8, font.name);
+                entry.value_ptr.* = if (font.bytes) |bytes| try gpa.dupe(u8, bytes) else renderer.root.readFileAlloc(renderer.io, font.name, gpa, .limited(64 << 20)) catch |err| switch (err) {
                     error.OutOfMemory => return error.OutOfMemory,
                     error.Canceled => return error.Canceled,
                     else => &.{},
@@ -411,14 +411,17 @@ pub fn Renderer(comptime Backend: type) type {
 
 /// The canvas's color: the root's background, or the body's when the
 /// root's is transparent (css-backgrounds-3 §2.11.2), and null when both
-/// are or that element has no box. Images and gradients do not reach the
-/// canvas, which the report lists among the departures.
+/// are, when that element has no box, and when a clip path of the root cuts
+/// the canvas too, which then shows no more than the box of the root. Images
+/// and gradients do not reach the canvas, which the report lists among the
+/// departures.
 fn canvasOf(arena: Allocator, plan: *const declare.Plan, core: anytype) !?zui.geometry.Color {
     const document = &plan.page.document;
     const root_node = plan.tape_nodes[0];
     if (root_node == declare.Plan.no_node) return null;
     const root = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = root_node });
     if (root.display == .none) return null;
+    if (root.layers) |layers| if (layers.clip_path != null) return null;
     if (root.background.a != 0) return root.background;
     if (isContained(core, root_node)) return null;
     if (!document.is_xml or document.namespace(0) == .html) {

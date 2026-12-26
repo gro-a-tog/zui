@@ -626,10 +626,10 @@ test "a window that met more groups than its limit forgets them, and draws as be
         defer window.deinit();
         window.core.groups.limit = 4;
         try window.frame();
-        var allocations: usize = 0;
+        var allocated_bytes: usize = 0;
         for (0..20) |i| {
             // The first rounds grow what the forgetting reuses.
-            if (i == 10) allocations = failing.allocations;
+            if (i == 10) allocated_bytes = failing.allocated_bytes;
             ink.color = .rgb(@intCast(0x010000 * (i + 1)));
             window.invalidate();
             try window.frame();
@@ -638,7 +638,7 @@ test "a window that met more groups than its limit forgets them, and draws as be
             for (try glyphs(&window, &buffer)) |glyph| try testing.expectEqual(ink.color, glyph.color);
         }
         try testing.expectEqual([3]u32{ 21, 1, 1 }, ink.runs);
-        try testing.expectEqual(allocations, failing.allocations);
+        try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
     }
 }
 
@@ -657,7 +657,7 @@ test "a warm frame allocates nothing with deep nesting, a sheet, and a restyle w
             // The views below the deep elements run no body.
             try testing.expectEqual(1, window.core.stats.views_rendered);
             if (round < 3) continue;
-            try testing.expectEqual(before.allocations, failing.allocations);
+            try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
             try testing.expectEqual(before.deallocations, failing.deallocations);
         }
         try testing.expectEqual([3]u32{ 7, 1, 1 }, ink.runs);

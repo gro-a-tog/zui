@@ -228,7 +228,7 @@ test "a sheet's transition of text-shadow moves the shadow, runs no body, and a 
         try harness.advance(.fromMilliseconds(250));
         try harness.advance(.fromMilliseconds(250));
         try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
-        if (turn == 1) try testing.expectEqual(0, driver.lastFrame().allocations);
+        if (turn == 1) try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
         {
             // Half way, as css-color-4 §12 mixes the legacy colors in
             // gamma-encoded sRGB.

@@ -101,7 +101,7 @@ fn isMounted(core: *const Core, views: std.MultiArrayList(view.Record).Slice, in
 /// Where the element whose key is `key` in view `index` stands in the window
 /// after layout and scrolling, or null when the view's tape no longer declares
 /// it. `node` is where to look first, and is set to where it was found.
-fn placedRect(core: *const Core, index: u32, key: Tape.Key, node: *u32) ?geometry.Rect {
+pub fn placedRect(core: *const Core, index: u32, key: Tape.Key, node: *u32) ?geometry.Rect {
     const views = core.views.slice();
     const tape = &views.items(.tape)[index];
     const keys = tape.nodes.items(.key);
@@ -191,7 +191,7 @@ test "a view that read a rectangle runs again only when the rectangle moves" {
     try driver.settle();
     try testing.expectEqual(runs, log.runs);
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 
     try driver.window.resize(.{ .w = 320, .h = 120 }, 1);
     try driver.settle();
@@ -203,7 +203,7 @@ test "a view that read a rectangle runs again only when the rectangle moves" {
     try testing.expectEqual(runs + 1, log.runs);
     try testing.expectEqual(1, driver.lastFrame().frames);
     try testing.expectEqual(55, log.read.?.x);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
 
 test "a read that a render of its view does not make again is forgotten" {

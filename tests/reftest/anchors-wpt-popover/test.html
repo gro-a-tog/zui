@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+  [popover] { inset: auto; margin: 0; border: 0; padding: 0; background: none }
+}
+</style>
+<style id="sheet">
+/* A popover has the element that opened it for its anchor, and the window for its
+   containing block (css-anchor-position-1 §2.4.1). */
+.page { display: block; width: 400px; height: 300px }
+.clip { display: block; overflow: hidden; width: 380px; height: 90px; margin: 10px; background: #e2e8f0 }
+.button { display: block; width: 60px; height: 30px; background: #93c5fd }
+.near { margin: 20px 0 0 30px }
+.far { margin: 0 0 0 320px }
+.popover { display: block; width: 130px; height: 90px }
+.menu { position-area: bottom span-right; margin-top: 4px; background: #16a34a }
+.turned { position-area: bottom span-right; margin-top: 4px; position-try-fallbacks: flip-inline; background: #a855f7 }
+.tip { left: anchor(center); top: anchor(bottom); width: anchor-size(width); height: 6px; background: #f97316 }
+</style>
+<div class="page">
+  <div class="clip">
+    <div class="button near"></div>
+    <div class="button far"></div>
+  </div>
+  <div class="popover menu" popover="manual"></div>
+  <div class="popover turned" popover="manual"></div>
+  <div class="popover tip" popover="manual"></div>
+</div>
+<script>
+const near = document.querySelector(".near"), far = document.querySelector(".far");
+document.querySelector(".menu").showPopover({ source: near });
+document.querySelector(".turned").showPopover({ source: far });
+document.querySelector(".tip").showPopover({ source: near });
+</script>

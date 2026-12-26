@@ -701,7 +701,7 @@ test "a preedit shows in its element and runs that element's view and the views 
     try page.act(&.{.{ .preedit = .{ .text = "日本", .cursor = null } }});
     try testing.expectEqualStrings("日本", log.preedit.items);
     try testing.expectEqual(null, log.preedit_cursor);
-    try testing.expectEqual(0, page.lastFrame().allocations);
+    try testing.expectEqual(0, page.lastFrame().allocated_bytes);
 
     try page.act(&.{.{ .commit = "日本" }});
     try testing.expectEqualStrings("", log.preedit.items);

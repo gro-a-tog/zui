@@ -1,10 +1,11 @@
-//! Paints an element whose corners a `style.paint.Contour` gives, which no
-//! record rounds: every part of it in a run cut by the edge that part
-//! follows (css-borders-4 §corner-shape-rendering). The background goes in
-//! a run cut by the edge of its `background-clip`, and a border in one that
-//! its outer edge cuts from outside and its inner edge from inside. A run
-//! is a run of the segment's `clips`, cut as a rounded clip cuts what it
-//! holds, so the parts are the records that any element paints.
+//! Paints an element whose corners or whose edges a `style.paint.Contour`
+//! gives, which no record rounds: every part of it in a run cut by the edge
+//! that part follows (css-borders-4 §corner-shape-rendering and
+//! §border-shape-prop). The background goes in a run cut by the edge of its
+//! `background-clip`, and a border in one that its outer edge cuts from
+//! outside and its inner edge from inside. A run is a run of the segment's
+//! `clips`, cut as a rounded clip cuts what it holds, so the parts are the
+//! records that any element paints.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -12,17 +13,20 @@ const attached_layers = @import("attached_layers.zig");
 const border_image = @import("border_image.zig");
 const contour = @import("contour.zig");
 const filter_reach = @import("filter_reach.zig");
+const Outline = @import("Outline.zig");
 const geometry = @import("../geometry.zig");
 const layers = @import("layers.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
+const table = @import("../layout/table.zig");
 const Tape = @import("../Tape.zig");
 const Color = geometry.Color;
 const Edges = geometry.Edges;
 const Record = scene.Record;
 const Rect = geometry.Rect;
 const Segment = scene.Segment;
+const Shade = style.paint.Shade;
 
 /// The traced edges of one segment, by the index their curve records name.
 /// `Scene.contours` holds one for each segment that ever drew a contour,
@@ -34,28 +38,14 @@ pub const Traces = struct {
     /// once, and used again by the next paint.
     blurs: std.ArrayList(*[1]style.Filter) = .empty,
     blurs_len: usize = 0,
-    /// The clip path of each rounded clip inside a plane, kept as `blurs` is.
-    paths: std.ArrayList(*Path) = .empty,
-    paths_len: usize = 0,
 
     pub const none = std.math.maxInt(u32);
-
-    /// A clip path and the points of it when it is a polygon.
-    pub const Path = struct {
-        shape: style.ClipPath = .{ .polygon = &.{} },
-        points: std.ArrayList(style.ClipPath.Point) = .empty,
-    };
 
     pub fn deinit(traces: *Traces, gpa: Allocator) void {
         traces.shapes.deinit(gpa);
         traces.points.deinit(gpa);
         for (traces.blurs.items) |filter| gpa.destroy(filter);
         traces.blurs.deinit(gpa);
-        for (traces.paths.items) |kept| {
-            kept.points.deinit(gpa);
-            gpa.destroy(kept);
-        }
-        traces.paths.deinit(gpa);
         traces.* = undefined;
     }
 
@@ -63,19 +53,18 @@ pub const Traces = struct {
         traces.shapes.clearRetainingCapacity();
         traces.points.clearRetainingCapacity();
         traces.blurs_len = 0;
-        traces.paths_len = 0;
     }
 
-    /// The next clip path of the paint, for the caller to write.
-    pub fn path(traces: *Traces, gpa: Allocator) Allocator.Error!*Path {
-        if (traces.paths_len == traces.paths.items.len) {
-            try traces.paths.ensureUnusedCapacity(gpa, 1);
-            const made = try gpa.create(Path);
-            made.* = .{};
-            traces.paths.appendAssumeCapacity(made);
-        }
-        defer traces.paths_len += 1;
-        return traces.paths.items[traces.paths_len];
+    /// Keeps `shape`, whose points are the last in `points`, and returns the
+    /// curve record that cuts a run by it, as `cut` does.
+    pub fn add(traces: *Traces, gpa: Allocator, shape: contour.Shape, is_outside: bool) Allocator.Error!Record {
+        var stamp: std.hash.Wyhash = .init(0);
+        if (shape.outline) |*outline| {
+            stamp.update(std.mem.sliceAsBytes(traces.points.items[outline.first..]));
+            outline.hash(&stamp);
+        } else for (shape.cuts) |line| stamp.update(std.mem.sliceAsBytes(traces.points.items[line.first..][0..line.len]));
+        try traces.shapes.append(gpa, shape);
+        return .contour(shape.rect, @intCast(traces.shapes.items.len - 1), @truncate(stamp.final()), is_outside);
     }
 
     fn blur(traces: *Traces, gpa: Allocator, deviation: f32) Allocator.Error![]const style.Filter {
@@ -90,33 +79,43 @@ pub const Traces = struct {
     }
 };
 
-/// Traces the edge `insets` inside the border box of `corners` for a paint
-/// into segment `index`, moved by `offset`, and returns the curve record
-/// that cuts a run by it: to what is inside the edge, or with `is_outside`
-/// to what is outside it. What the run holds ends at the edge's sides, or at
-/// those of `around`.
-pub fn cut(target: *scene.Scene, gpa: Allocator, index: u32, corners: contour.Corners, insets: Edges, offset: geometry.Point, is_outside: bool, around: ?Rect) Allocator.Error!Record {
+/// Traces `side` for a paint into segment `index`, moved by `offset`, and
+/// returns the curve record that cuts a run by it: to what is inside the
+/// edge, or with `is_outside` to what is outside it. The record's rectangle
+/// holds the edge. The run may hold what lies past a straight side of the
+/// edge only inside `held`.
+pub fn cut(target: *scene.Scene, gpa: Allocator, index: u32, side: *const contour.Side, offset: geometry.Point, is_outside: bool, held: ?Rect) Allocator.Error!Record {
     if (target.contours.items.len <= index) try target.contours.appendNTimes(gpa, .{}, index + 1 - target.contours.items.len);
     const traces = &target.contours.items[index];
-    const first = traces.points.items.len;
-    var shape = if (around) |rect|
-        try corners.traceIn(gpa, &traces.points, insets, target.scale, rect)
-    else
-        try corners.trace(gpa, &traces.points, insets, target.scale);
+    var shape = try side.trace(gpa, &traces.points, target.scale, held);
     shape.rect.x += offset.x;
     shape.rect.y += offset.y;
-    var stamp: std.hash.Wyhash = .init(0);
-    stamp.update(std.mem.sliceAsBytes(traces.points.items[first..]));
-    try traces.shapes.append(gpa, shape);
     target.extras.curves = true;
-    return .contour(shape.rect, @intCast(traces.shapes.items.len - 1), @truncate(stamp.final()), is_outside);
+    return traces.add(gpa, shape, is_outside);
+}
+
+/// The edges of element `n` of `tape`, which declares `declared` and a
+/// border of `widths`.
+pub fn edgeOf(tape: *const Tape, n: u32, declared: style.paint.Contour, widths: Edges) contour.Edge {
+    if (declared.border_shape) |shape| return shapedEdgeOf(tape, n, shape, .{});
+    const nodes = tape.nodes.slice();
+    return .ofBox(nodes.items(.rect)[n], declared, nodes.items(.paint)[n].radius, widths);
+}
+
+/// The edges that the border shape `shape` gives element `n` of `tape` with
+/// its border box `margin` larger at each side.
+pub noinline fn shapedEdgeOf(tape: *const Tape, n: u32, shape: *const style.paint.BorderShape, margin: Edges) contour.Edge {
+    var boxes = position.boxesOf(tape, n);
+    const styles: style.BorderStyles = if (tape.decorOf(n)) |decor| tape.decors.items[decor].effect.border_styles else .{};
+    boxes.widths = scene.borderWidthsOf(boxes.widths, styles);
+    const box = &boxes.border;
+    box.* = .{ .x = box.x - margin.left, .y = box.y - margin.top, .w = box.w + margin.left + margin.right, .h = box.h + margin.top + margin.bottom };
+    return .ofShape(shape, boxes, .relevant(styles, tape.isRightToLeft(n)));
 }
 
 /// What `paint` needs to know of an element.
 pub const Element = struct {
     edge: contour.Edge,
-    /// `contour.Edge.innerOf` its edge.
-    inner: ?contour.Corners,
     /// Its border box.
     rect: Rect,
     look: Tape.Paint,
@@ -127,17 +126,75 @@ pub const Element = struct {
     /// there even when it shows nothing.
     has_look: bool,
 
-    /// How far inside the edge its content box is.
-    fn content(element: Element) Edges {
+    /// Whether the rounded box that a border shape is draws the border as
+    /// the shape does, whose border is one stroke in one color.
+    pub fn drawsAsBox(effect: Tape.Effect, widths: Edges) bool {
+        if (!scene.hasBorder(widths)) return true;
+        if (!effect.border_styles.isSolid()) return false;
+        const sides = effect.border_colors orelse return true;
+        return sides.isUniform();
+    }
+
+    /// `effect` with what a border shape draws as a box can draw it, where a
+    /// box stands in for `shaped`: every side of the border in the style and
+    /// the color of the relevant one. `color` is the border's own, which a
+    /// look changes where `has_look`.
+    pub fn boxed(effect: Tape.Effect, color: Color, shaped: *const contour.Edge.Shaped, has_look: bool) Tape.Effect {
+        var result = effect;
+        const look = shaped.styleIn(effect.border_styles);
+        const own = colorOf(effect, color, shaped.relevant);
+        result.border_styles = .all(look);
+        if (effect.border_colors != null) result.border_colors = .all(own);
+        if (!has_look) if (shadeOf(look)) |shade| {
+            result.border_styles = .solid;
+            result.border_colors = .all(shade.of(own));
+        };
+        if (result.outline) |*outline| if (shadeOf(outline.style)) |shade| {
+            outline.style = .solid;
+            outline.color = shade.of(outline.color);
+        };
+        return result;
+    }
+
+    /// The edge of its content box. That of a border shape is its inner
+    /// edge, which `contentRect` cuts too.
+    fn content(element: *const Element) contour.Side {
+        if (element.edge.shaped != null) return element.edge.inner;
         const widths = element.edge.widths;
         const declared = scene.borderWidthsOf(element.look.border_widths, element.decor.effect.border_styles);
         const insets = element.insets;
-        return .{
+        return element.edge.outer.movedIn(.{
             .top = widths.top + insets.top - declared.top,
             .right = widths.right + insets.right - declared.right,
             .bottom = widths.bottom + insets.bottom - declared.bottom,
             .left = widths.left + insets.left - declared.left,
+        });
+    }
+
+    fn contentRect(element: *const Element) Rect {
+        return if (element.edge.shaped == null) scene.everywhere else inside(element.rect, element.insets);
+    }
+
+    /// The region that a background clipped to `clip` fills. One clipped to
+    /// the border box keeps `bleed` inside it.
+    fn backgroundOf(element: *const Element, clip: style.paint.BoxEdge, bleed: f32) struct { contour.Side, Rect } {
+        return switch (clip) {
+            .padding_box => .{ element.edge.inner, scene.everywhere },
+            .content_box => .{ element.content(), element.contentRect() },
+            .border_box, .text, .border_area, .border_area_text, .no_clip => .{ element.edge.outer.movedIn(.all(bleed)), scene.everywhere },
         };
+    }
+
+    /// `scene.bleedInset` of an element whose corners are round by its
+    /// contour.
+    fn bleedOf(element: *const Element, scale: f32) f32 {
+        var look = element.look;
+        look.radius = .all(1);
+        const shaped = element.edge.shaped orelse return scene.bleedInset(look, element.decor.effect, scale);
+        if (shaped.stroked == null) return 0;
+        look.border_widths = element.edge.widths;
+        look.border_color = colorOf(element.decor.effect, look.border_color, shaped.relevant);
+        return scene.bleedInset(look, .{ .border_styles = .all(shaped.styleIn(element.decor.effect.border_styles)) }, scale);
     }
 };
 
@@ -148,9 +205,36 @@ pub const Painted = struct {
     /// The records of its background and its first shadow, or `none`.
     quad: u32 = Traces.none,
     shadow: u32 = Traces.none,
-    /// The records of its border, when they follow one another.
+    /// The records of its border, when they follow one another, and what
+    /// they were drawn by.
     sides: u32 = Traces.none,
     sides_len: u8 = 0,
+    ring: Ring,
+};
+
+/// What `appendRing` needs to draw the ring between two edges again.
+pub const Ring = struct {
+    /// A rectangle that holds the outer edge.
+    box: Rect,
+    widths: Edges,
+    /// The closest that a rounded box comes to the outer edge.
+    radii: geometry.Corners,
+    /// The side whose color all of a border shape's border has, or null.
+    relevant: ?contour.BoxSide,
+    /// The shade of that color, for a border that sinks or rises.
+    shade: ?Shade = null,
+
+    fn of(edge: *const contour.Edge) Ring {
+        const corners = edge.outer.boxOf();
+        return .{ .box = corners.rect, .widths = edge.widths, .radii = roundOf(corners), .relevant = if (edge.shaped) |shaped| shaped.relevant else null };
+    }
+
+    /// Whether the element draws a border at all: a border shape of two
+    /// shapes is filled between them however wide the border is.
+    fn hasBorder(edge: *const contour.Edge) bool {
+        if (edge.shaped) |shaped| if (shaped.stroked == null) return true;
+        return scene.hasBorder(edge.widths);
+    }
 };
 
 /// The runs of one element of segment `index` as they are painted.
@@ -159,39 +243,47 @@ pub const Painter = struct {
     gpa: Allocator,
     segment: *Segment,
     index: u32,
-    corners: contour.Corners,
-    /// The corners of what is `widths` and more inside the edge, where they
-    /// are its own.
-    inner: ?contour.Corners = null,
-    widths: Edges = .{},
-    /// What the next run holds, where it reaches out of the edge's sides.
-    around: ?Rect = null,
+    edge: *const contour.Edge,
     drawn: ?Rect = null,
 
-    fn init(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, element: Element) Painter {
-        return .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = element.edge.corners, .inner = element.inner, .widths = element.edge.widths };
+    /// Opens a run that `side`, moved by `offset`, and `rect` cut.
+    fn open(painter: *Painter, side: contour.Side, offset: geometry.Point, is_outside: bool, rect: Rect) Allocator.Error!Run {
+        return painter.start(try painter.trace(side, offset, is_outside), rect);
     }
 
-    /// Opens a run that the edge `insets` inside the border box cuts.
-    fn open(painter: Painter, insets: Edges, offset: geometry.Point, is_outside: bool) Allocator.Error!u32 {
-        const run: u32 = @intCast(painter.segment.clips.items.len);
-        const corners, const inside = painter.edgeAt(insets);
-        const record = try cut(painter.target, painter.gpa, painter.index, corners, inside, offset, is_outside, painter.around);
+    fn trace(painter: *Painter, side: contour.Side, offset: geometry.Point, is_outside: bool) Allocator.Error!Record {
+        return cut(painter.target, painter.gpa, painter.index, &side, offset, is_outside, null);
+    }
+
+    /// `open` for what is inside `side` and may fill all of `held`.
+    fn openAround(painter: *Painter, side: contour.Side, held: Rect, rect: Rect) Allocator.Error!Run {
+        return painter.start(try cut(painter.target, painter.gpa, painter.index, &side, .{}, false, held), rect);
+    }
+
+    /// Opens a run that `curve` and `rect` cut. What a plane holds has its
+    /// runs among the plane's.
+    fn start(painter: *Painter, curve: Record, rect: Rect) Allocator.Error!Run {
+        if (painter.segment.planes_of != scene.Plane.none) {
+            const runs = &painter.target.spatial.items[painter.segment.planes_of].runs;
+            try runs.append(painter.gpa, .ofCurve(painter.segment, rect));
+            try painter.segment.records.append(painter.gpa, curve);
+            return .{ .index = @intCast(runs.items.len - 1), .rect = curve.rect };
+        }
+        const index: u32 = @intCast(painter.segment.clips.items.len);
         try painter.segment.clips.ensureUnusedCapacity(painter.gpa, 1);
         try painter.segment.stacking.sources.ensureUnusedCapacity(painter.gpa, 1);
         try painter.segment.records.ensureTotalCapacity(painter.gpa, painter.segment.records.items.len + 1);
-        scene.openRun(painter.segment, .{}, scene.everywhere);
+        scene.openRun(painter.segment, .{}, rect);
         painter.segment.stacking.sources.appendAssumeCapacity(position.none);
-        painter.segment.records.appendAssumeCapacity(record);
-        return run;
+        painter.segment.records.appendAssumeCapacity(curve);
+        return .{ .index = index, .rect = curve.rect };
     }
 
-    fn close(painter: Painter, run: u32) void {
-        const segment = painter.segment;
-        const opened = &segment.clips.items[run];
-        opened.end = @intCast(segment.records.items.len);
-        opened.end_child = @intCast(segment.children.items.len);
-        opened.end_clip = @intCast(segment.clips.items.len);
+    /// A run that is open, and a rectangle that holds the edge that cuts it.
+    const Run = struct { index: u32, rect: Rect };
+
+    fn close(painter: *Painter, run: Run) void {
+        closeRun(painter.target, painter.segment, run.index);
     }
 
     fn append(painter: *Painter, record: Record) Allocator.Error!void {
@@ -200,42 +292,19 @@ pub const Painter = struct {
     }
 
     fn reach(painter: *Painter, rect: Rect) void {
-        painter.drawn = if (painter.drawn) |inside| scene.hull(inside, rect) else rect;
+        painter.drawn = if (painter.drawn) |held| scene.hull(held, rect) else rect;
     }
 
-    /// The corners that what is `insets` inside the edge follows, and how
-    /// far inside those corners it is.
-    fn edgeAt(painter: Painter, insets: Edges) struct { contour.Corners, Edges } {
-        const inner = painter.inner orelse return .{ painter.corners, insets };
-        const widths = painter.widths;
-        if (insets.top < widths.top or insets.right < widths.right or insets.bottom < widths.bottom or insets.left < widths.left) return .{ painter.corners, insets };
-        return .{ inner, .{
-            .top = insets.top - widths.top,
-            .right = insets.right - widths.right,
-            .bottom = insets.bottom - widths.bottom,
-            .left = insets.left - widths.left,
-        } };
-    }
-
-    /// The border box moved in by `insets`.
-    fn boxIn(painter: Painter, insets: Edges) Rect {
-        const rect = painter.corners.rect;
-        return .{
-            .x = rect.x + insets.left,
-            .y = rect.y + insets.top,
-            .w = @max(rect.w - insets.left - insets.right, 0),
-            .h = @max(rect.h - insets.top - insets.bottom, 0),
-        };
-    }
-
-    /// Fills the edge `insets` inside the border box, moved by `offset`,
-    /// or with `is_hole` all of `around` but that, with `color`, blurred by
-    /// `deviation`, and returns the record that fills it.
-    fn shade(painter: *Painter, insets: Edges, offset: geometry.Point, color: Color, deviation: f32, hole: ?Rect) Allocator.Error!u32 {
-        const inside = painter.boxIn(insets);
-        const filled: Rect = hole orelse .{ .x = inside.x + offset.x, .y = inside.y + offset.y, .w = inside.w, .h = inside.h };
+    /// Fills `side`, moved by `offset`, or with a `hole` all of that
+    /// rectangle but `side`, with `color`, blurred by `deviation`, and
+    /// returns the record that fills it.
+    fn shade(painter: *Painter, side: contour.Side, offset: geometry.Point, color: Color, deviation: f32, hole: ?Rect) Allocator.Error!u32 {
+        const curve = try painter.trace(side, offset, hole != null);
+        const filled = hole orelse curve.rect;
         // Three standard deviations, as a filter draws one.
         const reached = grown(filled, 3 * deviation);
+        // `PlaneGroups` finds how far a filter in a plane reaches.
+        const is_held = painter.segment.planes_of != scene.Plane.none;
         var group: u32 = undefined;
         var filtered: u32 = undefined;
         if (deviation > 0) {
@@ -247,70 +316,191 @@ pub const Painter = struct {
             try groups.append(painter.gpa, .{ .box = reached, .radii = .{}, .filter = filter, .reach = 3 * deviation, .source = reached });
             group = @intCast(groups.items.len - 1);
             try painter.append(.group(group, reached, .open));
-            filtered = try filter_reach.open(painter.target, painter.gpa, painter.segment, reached, 3 * deviation);
+            if (!is_held) filtered = try filter_reach.open(painter.target, painter.gpa, painter.segment, reached, 3 * deviation);
         }
-        const run = try painter.open(insets, offset, hole != null);
+        const run = try painter.start(curve, scene.everywhere);
         const record: u32 = @intCast(painter.segment.records.items.len);
         try painter.append(.quad(.{ .rect = filled, .background = color }));
         painter.close(run);
         if (deviation > 0) {
-            filter_reach.close(painter.segment, filtered);
+            if (!is_held) filter_reach.close(painter.segment, filtered);
             try painter.append(.group(group, reached, .close));
         }
         return record;
     }
 
-    /// Draws a border of `widths` whose outer edge is `base` inside the
-    /// border box, one ring for each part of the sides' styles that lies
-    /// between the same two edges. Returns the records of the ring when
-    /// there is one.
-    pub fn border(painter: *Painter, base: Edges, widths: Edges, effect: Tape.Effect, color: Color) Allocator.Error!struct { u32, u8 } {
+    /// Draws a border of `widths` inside the edge `from` of a box, one ring
+    /// for each part of the sides' styles that lies between the same two
+    /// edges. Returns the records of the ring when there is one.
+    fn border(painter: *Painter, from: contour.Side, widths: Edges, effect: Tape.Effect, color: Color) Allocator.Error!struct { u32, u8 } {
         var rings: usize = 0;
         var first: u32 = Traces.none;
         var len: u8 = 0;
-        for ([_]Ring{ .{}, .{ .to = 1.0 / 3.0 }, .{ .from = 2.0 / 3.0 }, .{ .to = 0.5 }, .{ .from = 0.5 } }) |ring| {
-            const styles = ring.stylesOf(effect.border_styles) orelse continue;
+        for (Part.all) |part| {
+            const styles = part.stylesOf(effect.border_styles) orelse continue;
             rings += 1;
-            const outer = try painter.open(between(base, widths, ring.from), .{}, false);
-            const inner = try painter.open(between(base, widths, ring.to), .{}, true);
-            first = @intCast(painter.segment.records.items.len);
+            const outer = try painter.open(from.movedIn(shareOf(widths, part.from)), .{}, false, scene.everywhere);
+            const inner = try painter.open(from.movedIn(shareOf(widths, part.to)), .{}, true, scene.everywhere);
             var sides = effect;
             sides.border_styles = styles;
-            try painter.sidesOf(base, widths, sides, color);
-            len = @intCast(painter.segment.records.items.len - first);
+            const corners = from.boxOf();
+            first, len = try painter.fillRing(.{ .box = inside(corners.rect, from.box.insets), .widths = widths, .radii = roundOf(corners), .relevant = null }, sides, color);
             painter.close(inner);
             painter.close(outer);
         }
         return if (rings == 1) .{ first, len } else .{ Traces.none, 0 };
     }
 
+    /// Draws the border of the element, whose `shaped` its edge holds, in
+    /// the color of its relevant side and a stroke in that side's style
+    /// (css-borders-4 §border-shape-prop).
+    fn shapedBorder(painter: *Painter, shaped: *const contour.Edge.Shaped, effect: Tape.Effect, color: Color) Allocator.Error!struct { u32, u8 } {
+        const edge = painter.edge;
+        const look = shaped.styleIn(effect.border_styles);
+        switch (look) {
+            .none, .hidden, .solid, .inset, .outset => {},
+            .dashed, .dotted, .double, .groove, .ridge => {
+                try painter.drawLine(.{}, .{ .width = edge.widths.top, .style = look, .color = colorOf(effect, color, shaped.relevant) });
+                return .{ Traces.none, 0 };
+            },
+        }
+        const inner: ?Run = if (shaped.stroked != null and edge.outer == .figure) null else try painter.open(edge.inner, .{}, true, scene.everywhere);
+        const outer = try painter.open(if (inner != null) edge.outer else .{ .figure = .{
+            .figure = shaped.stroked.?,
+            .form = .{ .stroke = .{ .half = edge.widths.top / 2 } },
+        } }, .{}, false, scene.everywhere);
+        var ring: Ring = .of(edge);
+        ring.box = outer.rect;
+        ring.shade = shadeOf(look);
+        const first, const len = try painter.fillRing(ring, effect, color);
+        painter.close(outer);
+        if (inner) |run| painter.close(run);
+        return .{ first, len };
+    }
+
+    /// Draws `outline` around the element: css-ui-4 §outline-props has it
+    /// follow the border's edge, out by its offset.
+    fn outlineAround(painter: *Painter, outline: style.Outline) Allocator.Error!void {
+        const from: Edges = switch (painter.edge.outer) {
+            .figure => .all(-outline.offset - outline.width),
+            .box => |box| from: {
+                const out = outline.reach(.{ .w = box.corners.rect.w, .h = box.corners.rect.h });
+                break :from .{ .top = -out.h, .right = -out.w, .bottom = -out.h, .left = -out.w };
+            },
+        };
+        return painter.drawLine(from, outline);
+    }
+
+    /// Draws the line of `outline`, whose offset it does not read, from the
+    /// edge `from` inside the outer one inward.
+    fn drawLine(painter: *Painter, from: Edges, outline: style.Outline) Allocator.Error!void {
+        const edge = painter.edge;
+        if (outline.isDashed() and isOutlineApart(edge, outline)) return painter.drawDashes(from, outline);
+        if (edge.shaped != null) return painter.drawRings(from, outline);
+        _ = try painter.border(edge.outer.movedIn(from), .all(outline.width), .{ .border_styles = .all(outline.style) }, outline.color);
+    }
+
+    /// Draws `outline` around a border shape as one ring for each part of
+    /// its style. A shape has no sides to shade apart, so that each ring has
+    /// the shade of a top side.
+    fn drawRings(painter: *Painter, from: Edges, outline: style.Outline) Allocator.Error!void {
+        const edge = painter.edge;
+        const styles: style.BorderStyles = .{ .top = outline.style, .right = .hidden, .bottom = .hidden, .left = .hidden };
+        for (Part.all) |part| {
+            const drawn = part.stylesOf(styles) orelse continue;
+            const color = if (shadeOf(drawn.top)) |way| way.of(outline.color) else outline.color;
+            const ring: style.Outline = .{
+                .width = outline.width * (part.to - part.from),
+                .offset = -from.top - outline.width * part.to,
+                .color = color,
+                .style = .solid,
+            };
+            if (edge.outer == .box and from.top == from.left and isQuad(&edge.outer.box.corners, ring)) {
+                const corners = &edge.outer.box.corners;
+                try painter.segment.records.ensureUnusedCapacity(painter.gpa, 1);
+                if (scene.appendOutline(&painter.segment.records, corners.rect, corners.plain().?, ring)) |rect| painter.reach(rect);
+                continue;
+            }
+            const outermost = edge.outer.movedIn(from);
+            const outer = try painter.open(outermost.movedIn(.all(outline.width * part.from)), .{}, false, scene.everywhere);
+            const inner = try painter.open(outermost.movedIn(.all(outline.width * part.to)), .{}, true, scene.everywhere);
+            try painter.append(.quad(.{ .rect = outer.rect, .background = color }));
+            painter.close(inner);
+            painter.close(outer);
+        }
+    }
+
+    /// Draws the dashes or the dots of `outline` along the middle of its line.
+    fn drawDashes(painter: *Painter, from: Edges, outline: style.Outline) Allocator.Error!void {
+        const edge = painter.edge;
+        const width = outline.width;
+        const half: Edges = .all(width / 2);
+        const middle = edge.outer.movedIn(from).movedIn(half);
+        const figure: style.shape.Figure, const out: f32 = switch (middle) {
+            .box => |box| .{ .ofCorners(box.corners, box.insets), 0 },
+            .figure => |drawn| .{ drawn.figure, drawn.form.edge },
+        };
+        var stroke: contour.Side = .{ .figure = .{ .figure = figure, .form = .{ .stroke = .{ .half = width / 2, .out = out, .dash = .of(width, outline.style == .dotted) } } } };
+        // Around an oval they start where its own outline does.
+        if (edge.shaped) |shaped| if (shaped.stroked) |stroked| if (stroked == .oval) {
+            const by = (edge.widths.top - width) / 2;
+            stroke.figure.figure = .{ .oval = .{ .center = stroked.oval.center, .radii = .{
+                .w = @max(stroked.oval.radii.w + by - from.left, 0),
+                .h = @max(stroked.oval.radii.h + by - from.top, 0),
+            } } };
+        };
+        // A bend tighter than the line is far folds it over, past the ring
+        // that the dashes are part of.
+        const ring: ?[2]Run = if (edge.outer == .box) null else .{
+            try painter.open(edge.outer.movedIn(from), .{}, false, scene.everywhere),
+            try painter.open(edge.outer.movedIn(from).movedIn(.all(width)), .{}, true, scene.everywhere),
+        };
+        const run = try painter.open(stroke, .{}, false, scene.everywhere);
+        try painter.append(.quad(.{ .rect = run.rect, .background = outline.color }));
+        painter.close(run);
+        if (ring) |runs| {
+            painter.close(runs[1]);
+            painter.close(runs[0]);
+        }
+    }
+
     /// Draws the border of `widths` and `styles` in white, as the mask of
     /// what is clipped to the border's area.
     pub fn maskBorder(painter: *Painter, widths: Edges, styles: style.BorderStyles) Allocator.Error!void {
-        _ = try painter.border(.{}, widths, .{ .border_styles = styles }, .{ .r = 255, .g = 255, .b = 255, .a = 255 });
+        const white: Color = .{ .r = 255, .g = 255, .b = 255, .a = 255 };
+        const shaped = if (painter.edge.shaped) |*shaped| shaped else {
+            _ = try painter.border(painter.edge.outer, widths, .{ .border_styles = styles }, white);
+            return;
+        };
+        // A shade is no part of the area.
+        const look = shaped.styleIn(styles);
+        if (Ring.hasBorder(painter.edge)) _ = try painter.shapedBorder(shaped, .{ .border_styles = .all(if (style.BorderStyles.all(look).isShaded()) .solid else look) }, white);
     }
 
-    fn sidesOf(painter: *Painter, base: Edges, widths: Edges, effect: Tape.Effect, color: Color) Allocator.Error!void {
+    fn fillRing(painter: *Painter, ring: Ring, effect: Tape.Effect, color: Color) Allocator.Error!struct { u32, u8 } {
         const records = &painter.segment.records;
         try records.ensureTotalCapacity(painter.gpa, records.items.len + 4);
-        appendRing(records, painter.boxIn(base), widths, effect, color, painter.corners, shapeOf(effect) != null);
-        painter.reach(painter.boxIn(base));
+        const first: u32 = @intCast(records.items.len);
+        appendRing(records, ring, effect, color);
+        painter.reach(ring.box);
+        return .{ first, @intCast(records.items.len - first) };
     }
 };
 
-/// Appends the records that fill a ring between two edges with a border's
-/// colors, at most four, which the runs around them cut to the ring. The
-/// outer edge is in `box`. With `has_one_side` the ring is that of a border
-/// shape, whose one side sinks or rises in one shade.
-pub fn appendRing(out: *std.ArrayList(Record), box: Rect, widths: Edges, effect: Tape.Effect, color: Color, corners: contour.Corners, has_one_side: bool) void {
-    const colors = effect.border_colors orelse style.BorderColors.all(color);
-    const styles = effect.border_styles;
-    if (has_one_side) if (shadeOf(styles.top)) |shade| {
-        out.appendAssumeCapacity(.quad(.{ .rect = box, .background = shade.of(colors.top) }));
+/// Appends the records that fill `ring` with a border's colors, at most
+/// four, which the runs around them cut to the ring.
+pub fn appendRing(out: *std.ArrayList(Record), ring: Ring, effect: Tape.Effect, color: Color) void {
+    if (ring.relevant) |side| {
+        const own = colorOf(effect, color, side);
+        out.appendAssumeCapacity(.quad(.{ .rect = ring.box, .background = if (ring.shade) |shade| shade.of(own) else own }));
         return;
-    };
-    if (styles.isSolid() and isOneColor(colors)) {
-        out.appendAssumeCapacity(.quad(.{ .rect = box, .background = colors.top }));
+    }
+    const sides = effect.border_colors orelse style.BorderColors.all(color);
+    const styles = effect.border_styles;
+    const box = ring.box;
+    const widths = ring.widths;
+    if (styles.isSolid() and isOneColor(sides)) {
+        out.appendAssumeCapacity(.quad(.{ .rect = box, .background = sides.top }));
         return;
     }
     // Two sides meet along the line through the outer and the inner corner
@@ -318,7 +508,7 @@ pub fn appendRing(out: *std.ArrayList(Record), box: Rect, widths: Edges, effect:
     // the ring turns.
     var look: Tape.Paint = .{ .background = .transparent, .border_color = color, .border_widths = widths, .radius = .{} };
     if (hasGaps(styles)) {
-        look.radius = roundOf(corners);
+        look.radius = ring.radii;
     } else {
         const across = widths.left + widths.right;
         const down = widths.top + widths.bottom;
@@ -330,35 +520,15 @@ pub fn appendRing(out: *std.ArrayList(Record), box: Rect, widths: Edges, effect:
     scene.appendSides(out, box, look, effect, true);
 }
 
-fn shapeOf(effect: Tape.Effect) ?*const style.paint.BorderShape {
-    const images = effect.images orelse return null;
-    return (images.contour orelse return null).border_shape;
+/// The color of `side` in a border whose own color is `color`.
+fn colorOf(effect: Tape.Effect, color: Color, side: contour.BoxSide) Color {
+    const own = effect.border_colors orelse return color;
+    return own.sides()[@backingInt(side)];
 }
 
-/// The effect that has a rounded box draw what `effect` and a border of
-/// `color` draw along a border shape, or null where one side takes two
-/// shades, or with `has_look` one shade of a color that a look changes.
-pub fn roundedOf(effect: Tape.Effect, color: Color, has_look: bool) ?Tape.Effect {
-    if (shapeOf(effect) == null) return effect;
-    var result = borderOf(effect);
-    const colors = result.border_colors orelse style.BorderColors.all(color);
-    if (result.border_styles.isShaded()) {
-        if (has_look) return null;
-        const shade = shadeOf(result.border_styles.top) orelse return null;
-        result.border_styles = .solid;
-        result.border_colors = .all(shade.of(colors.top));
-    }
-    if (result.outline) |*outline| if (style.BorderStyles.all(outline.style).isShaded()) {
-        const shade = shadeOf(outline.style) orelse return null;
-        outline.style = .solid;
-        outline.color = shade.of(outline.color);
-    };
-    return result;
-}
-
-/// The shade of the one side of a border shape in `look`, or null for a
-/// style that has none or two.
-fn shadeOf(look: style.BorderStyle) ?style.paint.Shade {
+/// The shade of a border shape's border, or of a ring around one, that is
+/// drawn in `look`, or null for a style that has none or two.
+fn shadeOf(look: style.BorderStyle) ?Shade {
     return switch (look) {
         .inset => .darken,
         .outset => .lighten,
@@ -366,35 +536,20 @@ fn shadeOf(look: style.BorderStyle) ?style.paint.Shade {
     };
 }
 
-/// `effect` with every side of the border as a border shape draws it: in
-/// the color of the shape's relevant side (css-borders-4
-/// §relevant-side-for-border-shape), and in its style along a single shape.
-pub fn borderOf(effect: Tape.Effect) Tape.Effect {
-    const shape = shapeOf(effect) orelse return effect;
-    var result = effect;
-    inline for (.{ "top", "left", "bottom", "right" }) |side| {
-        const look = @field(effect.border_styles, side);
-        if (!look.isNone()) {
-            result.border_styles = .all(if (shape.inner == null) look else .solid);
-            if (effect.border_colors) |colors| result.border_colors = .all(@field(colors, side));
-            return result;
-        }
-    }
-    return result;
-}
-
 /// The part of a border's width that one ring of it takes.
-const Ring = struct {
+const Part = struct {
     from: f32 = 0,
     to: f32 = 1,
 
+    const all = [_]Part{ .{}, .{ .to = 1.0 / 3.0 }, .{ .from = 2.0 / 3.0 }, .{ .to = 0.5 }, .{ .from = 0.5 } };
+
     /// The style each side draws in the ring, with the sides that draw
     /// nothing there hidden, or null where none draws.
-    fn stylesOf(ring: Ring, styles: style.BorderStyles) ?style.BorderStyles {
+    fn stylesOf(part: Part, styles: style.BorderStyles) ?style.BorderStyles {
         var shown = styles;
         var is_shown = false;
         inline for (.{ "top", "right", "bottom", "left" }) |side| {
-            const drawn = ring.styleOf(@field(styles, side));
+            const drawn = part.styleOf(@field(styles, side));
             @field(shown, side) = drawn orelse .hidden;
             is_shown = is_shown or drawn != null;
         }
@@ -404,14 +559,14 @@ const Ring = struct {
     /// What css-backgrounds-3 §border-style makes of `side` in the ring: a
     /// double line is two solid ones a third as wide, and a groove and a
     /// ridge are an inset and an outset half as wide each.
-    fn styleOf(ring: Ring, side: style.BorderStyle) ?style.BorderStyle {
-        const third = ring.to - ring.from < 0.4;
-        const half = !third and ring.to - ring.from < 1;
+    fn styleOf(part: Part, side: style.BorderStyle) ?style.BorderStyle {
+        const third = part.to - part.from < 0.4;
+        const half = !third and part.to - part.from < 1;
         return switch (side) {
             .none, .hidden => null,
             .double => if (third) .solid else null,
-            .groove => if (half) (if (ring.from == 0) .inset else .outset) else null,
-            .ridge => if (half) (if (ring.from == 0) .outset else .inset) else null,
+            .groove => if (half) (if (part.from == 0) .inset else .outset) else null,
+            .ridge => if (half) (if (part.from == 0) .outset else .inset) else null,
             else => if (third or half) null else side,
         };
     }
@@ -421,13 +576,11 @@ const Ring = struct {
 /// what it holds, into segment `index`, in the order of css-backgrounds-3
 /// §shadow-layers: its outer shadows, its background, its inset shadows,
 /// its border and its outline.
-pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, tape: *Tape, segment: *Segment, index: u32, n: usize, element: Element) @TypeOf(system.*).Error!Painted {
-    const corners = element.edge.corners;
+pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, tape: *Tape, segment: *Segment, index: u32, n: usize, element: *const Element) @TypeOf(system.*).Error!Painted {
+    const edge = &element.edge;
     const effect = element.decor.effect;
-    const widths = element.edge.widths;
-    const content = element.content();
-    var painter: Painter = .init(target, gpa, segment, index, element);
-    var painted: Painted = .{ .drawn = null };
+    var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = edge };
+    var painted: Painted = .{ .drawn = null, .ring = .of(edge) };
 
     const more = effect.moreShadows();
     var at = more.len + 1;
@@ -437,46 +590,55 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
         if (cast.inset or (cast.color.a == 0 and !element.has_look)) continue;
         // css-backgrounds-3 §shadow-shape: a shadow is not drawn under the
         // border box.
-        const run = try painter.open(.{}, .{}, true);
-        const record = try painter.shade(.all(-cast.spread), cast.offset, cast.color, @max(cast.blur, 0) / 2, null);
+        const run = try painter.open(edge.outer, .{}, true, scene.everywhere);
+        const record = try painter.shade(edge.outer.movedIn(.all(-cast.spread)), cast.offset, cast.color, @max(cast.blur, 0) / 2, null);
         if (at == 0) painted.shadow = record;
         painter.close(run);
     }
 
+    const is_collapsed = if (edge.shaped) |shaped| shaped.is_collapsed else false;
     var look = element.look;
     look.radius = .{};
-    look.border_widths = widths;
-    const bleed = bleedOf(element, target.scale);
+    if (edge.shaped == null) look.border_widths = edge.widths;
+    const pictures: layers.Pictures = .{ .target = target, .atlas = &system.atlas, .images = effect.images };
+    const bleed = element.bleedOf(target.scale);
     var boxes = layers.Boxes.of(element.rect, .{}, scene.borderWidthsOf(element.look.border_widths, effect.border_styles), element.insets).shrunk(bleed);
-    // The edge that a border shape draws stands in for the border box.
-    const is_moved = !std.meta.eql(corners.rect, element.rect);
-    if (is_moved) {
-        boxes.border = corners.rect;
+    // The box that a border shape draws stands in for the border box.
+    if (edge.shaped != null) {
+        boxes.border = painted.ring.box;
         boxes = boxes.shrunk(bleed);
     }
-    const quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
-    const pictures: layers.Pictures = .{ .target = target, .atlas = &system.atlas, .images = effect.images };
-    const declared = scene.borderWidthsOf(element.look.border_widths, effect.border_styles);
-    const is_empty = shapeOf(effect) != null and contour.Edge.isCollapsed(element.rect, effect.images.?.contour.?, declared, element.insets);
-    const backgrounds: []const style.paint.Background = if (is_empty) &.{} else effect.backgrounds;
-    if (element.has_look or (!is_empty and (element.look.background.a != 0 or element.decor.gradient != null))) {
+    const backgrounds: []const style.Background = if (is_collapsed) &.{} else effect.backgrounds;
+    if (element.has_look or (!is_collapsed and (element.look.background.a != 0 or element.decor.gradient != null))) {
+        const quad: scene.EffectQuad = .contoured(effect, element.insets, target.scale);
         const clip: style.paint.BoxEdge = if (backgrounds.len != 0) attached_layers.colorBox(tape, @intCast(n), backgrounds[backgrounds.len - 1]) else .border_box;
-        // A gradient fills the element's own box, whose sides the run cuts.
-        if (is_moved and element.decor.gradient != null) painter.around = element.rect;
-        const run = try painter.open(edgeOf(clip, widths, content, bleed), .{}, false);
-        painter.around = null;
+        const side, const rect = element.backgroundOf(clip, bleed);
+        const cutting: Rect = if (is_collapsed) .{} else rect;
+        const run = if (edge.shaped != null and element.decor.gradient != null)
+            try painter.openAround(side, scene.hull(side.bounds(), element.rect), cutting)
+        else
+            try painter.open(side, .{}, false, cutting);
         painted.quad = @intCast(segment.records.items.len);
-        try painter.append(quad.record(filledBox(element.rect, corners, element.decor.gradient), look, element.decor.gradient));
+        const held = if (edge.shaped == null) element.rect else run.rect;
+        try painter.append(backgroundQuad(quad, element.rect, held, edge.shaped != null, look, element.decor.gradient));
         painter.close(run);
     }
     if (backgrounds.len != 0) switch (scene.LayerPaint.of(backgrounds)) {
         .plain, .attached => {
-            const attached: attached_layers.Element = .{ .target = target, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes };
+            var attached: attached_layers.Element = .{ .target = target, .tape = tape, .segment = segment, .index = index, .node = @intCast(n), .pictures = pictures, .boxes = boxes };
             var i = backgrounds.len;
             while (i > 0) {
                 i -= 1;
-                const run = try painter.open(edgeOf(attached_layers.colorBox(tape, @intCast(n), backgrounds[i]), widths, content, bleed), .{}, false);
-                if (try attached_layers.appendLayer(gpa, attached, backgrounds[i])) |rect| painter.reach(rect);
+                var layer = backgrounds[i];
+                const side, const rect = element.backgroundOf(attached_layers.colorBox(tape, @intCast(n), layer), bleed);
+                const run = try painter.open(side, .{}, false, rect);
+                if (edge.shaped != null and layer.attachment != .local and !layer.clip.isShape()) {
+                    // The run cuts the layer, which may reach out of the
+                    // box that it is clipped to.
+                    layer.clip = .border_box;
+                    attached.boxes.border_clip = run.rect;
+                }
+                if (try attached_layers.appendLayer(gpa, attached, layer)) |drawn| painter.reach(drawn);
                 painter.close(run);
             }
         },
@@ -486,12 +648,12 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
             const is_area = for (backgrounds) |layer| {
                 if (layer.clip != .border_area) break false;
             } else true;
-            const run: ?u32 = if (is_area) null else try painter.open(.{}, .{}, false);
-            if (try scene.appendClippedToText(target, gpa, system, frame, tape, segment, index, n, pictures, boxes, backgrounds, element.rect, look, borderOf(effect).border_styles, &painter)) |rect| painter.reach(rect);
+            const run: ?Painter.Run = if (is_area) null else try painter.open(edge.outer, .{}, false, scene.everywhere);
+            if (try scene.appendClippedToText(target, gpa, system, frame, tape, segment, index, n, pictures, boxes, backgrounds, element.rect, look, effect.border_styles, &painter)) |rect| painter.reach(rect);
             if (run) |opened| painter.close(opened);
         },
         .blended => {
-            const run = try painter.open(.all(bleed), .{}, false);
+            const run = try painter.open(edge.outer.movedIn(.all(bleed)), .{}, false, scene.everywhere);
             if (try scene.appendBlended(target, gpa, segment, index, pictures, boxes, backgrounds, look.background)) |rect| painter.reach(rect);
             painter.close(run);
         },
@@ -503,9 +665,8 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
         const cast = if (at > 0) more[at - 1] else element.decor.shadow orelse break;
         if (!cast.inset or (cast.color.a == 0 and !element.has_look)) continue;
         const deviation = @max(cast.blur, 0) / 2;
-        const run = try painter.open(widths, .{}, false);
-        const hole: Edges = .{ .top = widths.top + cast.spread, .right = widths.right + cast.spread, .bottom = widths.bottom + cast.spread, .left = widths.left + cast.spread };
-        const record = try painter.shade(hole, cast.offset, cast.color, deviation, grown(painter.boxIn(widths), 3 * deviation));
+        const run = try painter.open(edge.inner, .{}, false, scene.everywhere);
+        const record = try painter.shade(edge.inner.movedIn(.all(cast.spread)), cast.offset, cast.color, deviation, grown(run.rect, 3 * deviation));
         if (at == 0) painted.shadow = record;
         painter.close(run);
     }
@@ -514,67 +675,151 @@ pub fn paint(target: *scene.Scene, gpa: Allocator, system: anytype, frame: u32, 
     const is_imaged = if (imaged) |image| border_image.isReady(pictures, image) else false;
     if (is_imaged) {
         if (try border_image.append(gpa, &segment.records, pictures, boxes, imaged.?)) |rect| painter.reach(rect);
-    } else if (scene.hasBorder(widths) and (element.has_look or scene.hasColor(look.border_color, effect.border_colors))) {
-        painted.sides, painted.sides_len = try painter.border(.{}, widths, borderOf(effect), look.border_color);
+    } else if (Ring.hasBorder(edge) and (element.has_look or scene.hasColor(look.border_color, effect.border_colors))) {
+        painted.sides, painted.sides_len = if (edge.shaped) |*shaped|
+            try painter.shapedBorder(shaped, effect, look.border_color)
+        else
+            try painter.border(edge.outer, edge.widths, effect, look.border_color);
+        if (edge.shaped) |shaped| if (painted.sides != Traces.none) {
+            painted.ring.box = segment.records.items[painted.sides].rect;
+            painted.ring.shade = shadeOf(shaped.styleIn(effect.border_styles));
+        };
     }
-    if (effect.outline) |outline| if (outline.width > 0 and !outline.style.isNone() and outline.color.a != 0) {
-        // css-ui-4 §outline-props: the outline follows the border's edge,
-        // out by its offset.
-        const reach = outline.reach(.{ .w = corners.rect.w, .h = corners.rect.h });
-        _ = try painter.border(.{ .top = -reach.h, .right = -reach.w, .bottom = -reach.h, .left = -reach.w }, .all(outline.width), .{ .border_styles = .all(outline.style), .images = effect.images }, outline.color);
-    };
+    if (effect.outline) |outline| if (outline.width > 0 and !outline.style.isNone() and outline.color.a != 0) try painter.outlineAround(outline);
     painted.drawn = painter.drawn;
     return painted;
 }
 
-/// Opens a run cut by the edge of the content box of `element`, for the
-/// picture it draws, and returns it for `closeRun`.
-pub fn openContent(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, element: Element) Allocator.Error!u32 {
-    const painter: Painter = .init(target, gpa, segment, index, element);
-    return painter.open(element.content(), .{}, false);
+/// Whether `outline` around `edge` is drawn apart from the box that has its
+/// corners: dashes run along what is not straight, one quad has not every
+/// two edges, and around a border shape, which has no sides, each ring has
+/// one shade.
+pub fn isOutlineApart(edge: *const contour.Edge, outline: style.Outline) bool {
+    return switch (outline.style) {
+        .none, .hidden => false,
+        .dashed, .dotted => edge.shaped != null or !edge.outer.box.corners.isSquare(),
+        .solid, .double => edge.outer == .box and !isQuad(&edge.outer.box.corners, outline),
+        .groove, .ridge, .inset, .outset => edge.shaped != null or !isQuad(&edge.outer.box.corners, outline),
+    };
 }
 
-/// Draws the backdrop filter of the element at `rect` inside its edge
-/// `corners`, faded by `alpha`, in a group that holds nothing else.
-pub fn paintBackdrop(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, corners: contour.Corners, rect: Rect, filters: []const style.Filter, alpha: f32) Allocator.Error!void {
-    var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .corners = corners };
+/// Whether one quad draws `outline` around the box of `corners`. The radii
+/// inside a quad's border are those outside less its width, and a corner
+/// smaller than its distance grows by less than that.
+fn isQuad(corners: *const contour.Corners, outline: style.Outline) bool {
+    const radii = corners.plain() orelse return false;
+    if (std.meta.eql(radii, .{})) return true;
+    const reach = outline.reach(.{ .w = corners.rect.w, .h = corners.rect.h });
+    const out = @max(reach.w, reach.h);
+    const outer = scene.grownCorners(radii, corners.rect, out);
+    const inner = scene.grownCorners(radii, corners.rect, out - outline.width);
+    inline for (@typeInfo(geometry.Corners).@"struct".field_names) |name| {
+        if (@field(inner, name) - @max(@field(outer, name) - outline.width, 0) > max_corner_error) return false;
+    }
+    return true;
+}
+
+/// How far in logical pixels a quad's inner radius may fall short.
+const max_corner_error = 0.125;
+
+/// Draws `outline` around `edge` and returns a rectangle that holds it, or
+/// null when it shows nothing.
+pub fn paintOutline(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, edge: *const contour.Edge, outline: style.Outline) Allocator.Error!?Rect {
+    if (!(outline.width > 0) or outline.color.a == 0) return null;
+    var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = edge };
+    try painter.outlineAround(outline);
+    return painter.drawn;
+}
+
+/// The record that fills the background of the element at `rect` with the
+/// color of `look`, or with `gradient`, in a run whose edge `held` holds. A
+/// border shape may reach out of the element, which a gradient then repeats
+/// in (css-backgrounds-3 §background-repeat).
+pub fn backgroundQuad(quad: scene.EffectQuad, rect: Rect, held: Rect, is_shaped: bool, look: Tape.Paint, gradient: ?style.Gradient) Record {
+    var square = look;
+    square.radius = .{};
+    if (!is_shaped) return quad.record(rect, square, gradient);
+    if (gradient == null) {
+        var record = quad.record(held, square, null);
+        record.rect = held;
+        return record;
+    }
+    const box = scene.hull(held, rect);
+    const tile = inside(rect, scene.borderWidthsOf(look.border_widths, quad.border_styles));
+    square.border_widths = .{
+        .top = tile.y - box.y,
+        .right = box.x + box.w - tile.x - tile.w,
+        .bottom = box.y + box.h - tile.y - tile.h,
+        .left = tile.x - box.x,
+    };
+    return quad.record(box, square, gradient);
+}
+
+/// Opens a run cut by the edge of the content box of `element`, for the
+/// picture it draws, and returns it for `closeRun`.
+pub fn openContent(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, element: *const Element) Allocator.Error!u32 {
+    var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = &element.edge };
+    const run = if (element.edge.shaped == null)
+        try painter.open(element.content(), .{}, false, element.contentRect())
+    else
+        try painter.openAround(element.content(), element.contentRect(), element.contentRect());
+    return run.index;
+}
+
+/// Where a row or a column paints its background under one cell.
+pub const Under = struct {
+    rect: Rect,
+    radii: geometry.Corners,
+    /// The run that cuts what is painted there, where no radii do.
+    run: ?u32 = null,
+
+    /// Finds the corners of the cell of `piece`, and opens a run where a
+    /// contour gives them, which `close` ends.
+    pub fn open(target: *scene.Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, index: u32, piece: table.Piece) Allocator.Error!Under {
+        const cell = piece.contoured;
+        if (cell == table.none) return .{ .rect = piece.rect, .radii = piece.radii };
+        const effect = tape.decors.items[tape.decorOf(cell).?].effect;
+        const widths = scene.borderWidthsOf(tape.nodes.items(.paint)[cell].border_widths, effect.border_styles);
+        const edge = edgeOf(tape, cell, effect.images.?.contour.?, widths);
+        const side = edge.underCell();
+        if (side == .box) if (side.box.corners.plain()) |radii| return .{ .rect = side.box.corners.rect, .radii = radii };
+        var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = &edge };
+        const run = try painter.open(side, .{}, false, scene.everywhere);
+        return .{ .rect = run.rect, .radii = .{}, .run = run.index };
+    }
+
+    pub fn close(under: Under, target: *const scene.Scene, segment: *Segment) void {
+        if (under.run) |run| closeRun(target, segment, run);
+    }
+};
+
+/// Draws the backdrop filter of the element at `rect` inside its outer
+/// edge, faded by `alpha`, in a group that holds nothing else.
+pub fn paintBackdrop(target: *scene.Scene, gpa: Allocator, segment: *Segment, index: u32, edge: *const contour.Edge, rect: Rect, filters: []const style.Filter, alpha: f32) Allocator.Error!void {
+    var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = edge };
     const groups = &target.effects.items[index].groups;
-    try groups.append(gpa, .{ .box = rect, .radii = .{}, .backdrop_filter = filters, .backdrop_alpha = alpha });
+    const box = if (edge.shaped == null) rect else edge.outer.boxOf().rect;
+    try groups.append(gpa, .{ .box = box, .radii = .{}, .backdrop_filter = filters, .alpha = alpha });
     const group: u32 = @intCast(groups.items.len - 1);
-    const run = try painter.open(.{}, .{}, false);
-    try painter.append(.group(group, rect, .open));
-    try painter.append(.group(group, rect, .close));
+    const run = try painter.open(edge.outer, .{}, false, scene.everywhere);
+    try painter.append(.group(group, box, .open));
+    try painter.append(.group(group, box, .close));
     painter.close(run);
 }
 
-/// The box that the color or the gradient of the element at `rect` fills:
-/// its own for a gradient, and that of its edge for a color.
-pub fn filledBox(rect: Rect, corners: contour.Corners, gradient: ?style.Gradient) Rect {
-    return if (gradient != null) rect else corners.rect;
-}
-
-pub fn closeRun(segment: *Segment, run: u32) void {
+/// Ends `run` of `segment`, which a `Painter` or `openContent` opened.
+pub fn closeRun(target: *const scene.Scene, segment: *Segment, run: u32) void {
+    if (segment.planes_of != scene.Plane.none) {
+        const runs = target.spatial.items[segment.planes_of].runs.items;
+        runs[run].end = @intCast(segment.records.items.len);
+        runs[run].end_child = @intCast(segment.children.items.len);
+        runs[run].end_run = @intCast(runs.len);
+        return;
+    }
     const opened = &segment.clips.items[run];
     opened.end = @intCast(segment.records.items.len);
     opened.end_child = @intCast(segment.children.items.len);
     opened.end_clip = @intCast(segment.clips.items.len);
-}
-
-/// How far inside the border box a background clipped to `clip` ends. One
-/// clipped to the border box keeps `bleed` inside it.
-fn edgeOf(clip: style.paint.BoxEdge, widths: Edges, insets: Edges, bleed: f32) Edges {
-    return switch (clip) {
-        .padding_box => widths,
-        .content_box => insets,
-        .border_box, .text, .border_area, .border_area_text, .no_clip => .all(bleed),
-    };
-}
-
-/// `scene.bleedInset` of an element whose corners are round by its contour.
-fn bleedOf(element: Element, scale: f32) f32 {
-    var look = element.look;
-    look.radius = .all(1);
-    return scene.bleedInset(look, element.decor.effect, scale);
 }
 
 /// The corners of an ordinary box closest to `corners`, for what draws
@@ -587,12 +832,17 @@ pub fn roundOf(corners: contour.Corners) geometry.Corners {
     return .{ .top_left = radii[0], .top_right = radii[1], .bottom_right = radii[2], .bottom_left = radii[3] };
 }
 
-fn between(base: Edges, widths: Edges, share: f32) Edges {
+fn shareOf(widths: Edges, share: f32) Edges {
+    return .{ .top = widths.top * share, .right = widths.right * share, .bottom = widths.bottom * share, .left = widths.left * share };
+}
+
+/// `rect` moved in by `insets`.
+pub fn inside(rect: Rect, insets: Edges) Rect {
     return .{
-        .top = base.top + widths.top * share,
-        .right = base.right + widths.right * share,
-        .bottom = base.bottom + widths.bottom * share,
-        .left = base.left + widths.left * share,
+        .x = rect.x + insets.left,
+        .y = rect.y + insets.top,
+        .w = @max(rect.w - insets.left - insets.right, 0),
+        .h = @max(rect.h - insets.top - insets.bottom, 0),
     };
 }
 
@@ -600,8 +850,8 @@ fn grown(rect: Rect, by: f32) Rect {
     return .{ .x = rect.x - by, .y = rect.y - by, .w = rect.w + 2 * by, .h = rect.h + 2 * by };
 }
 
-fn isOneColor(colors: style.BorderColors) bool {
-    const sides = colors.sides();
+fn isOneColor(by_side: style.BorderColors) bool {
+    const sides = by_side.sides();
     for (sides[1..]) |side| if (!std.meta.eql(side, sides[0])) return false;
     return true;
 }

@@ -123,6 +123,36 @@ noinline fn rareContentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32
     return .{ .w = far.x - inner.x, .h = far.y - inner.y };
 }
 
+/// The padding box `inner` of element `n` of `tape`, a scroll container, with
+/// the margin boxes of its children in flow where they stand before positions
+/// and transforms move them, and its padding around those: what a box that it
+/// holds has to stand in where that has a default anchor (css-position-4
+/// §scrollable-containing-block).
+pub noinline fn flowRectOf(tape: *const Tape, n: u32, inner: Rect, scale: f32) Rect {
+    const nodes = tape.nodes.slice();
+    const padding = nodes.items(.layout)[n].padding;
+    const widths = nodes.items(.paint)[n].border_widths;
+    const flow: Flow = .init(tape, scale);
+    const width = flow.contentWidth(n);
+    var far = flow.end(n);
+    if (tape.clipOf(n)) |index| if (tape.clips.items[index].list) |list| {
+        far.y = @max(far.y, rowsBottom(list, inner, padding, widths) - padding.bottom + widths.bottom);
+    };
+    var near: Point = .{ .x = inner.x - widths.left + padding.left, .y = inner.y - widths.top + padding.top };
+    var children: Children = .of(flow, n);
+    while (children.next()) |child| {
+        const rect = flow.restRect(child.node);
+        const margin = position.marginOf(tape, child.record, width);
+        near = .{ .x = @min(near.x, rect.x - margin.left), .y = @min(near.y, rect.y - margin.top) };
+    }
+    return scene.hull(inner, .{
+        .x = near.x - padding.left + widths.left,
+        .y = near.y - padding.top + widths.top,
+        .w = far.x + padding.right - widths.right - near.x + padding.left - widths.left,
+        .h = far.y + padding.bottom - widths.bottom - near.y + padding.top - widths.top,
+    });
+}
+
 /// Where the rows of virtual list `list` end with the padding below them, for
 /// a container whose padding box is `inner`. It holds every row, declared or
 /// not.
@@ -438,7 +468,7 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
         if (rects[at].w > 0 and rects[at].h > 0) reach.add(if (moves) map else null, rects[at]);
         while (next < clips.len and clips[next].node < at) next += 1;
         const is_cut = next < clips.len and clips[next].node == at;
-        if (is_cut and clips[next].edge != Tape.Clip.Edge{}) {
+        if (is_cut and !clips[next].edge.isPlain()) {
             const past = farCornerPast(tape, @intCast(next), if (moves and map != null) nowhere else near);
             reach.add(if (moves) map else null, .{ .x = rects[at].x, .y = rects[at].y, .w = past.x - rects[at].x, .h = past.y - rects[at].y });
         }
@@ -464,8 +494,26 @@ const Reach = struct {
 };
 
 /// The far corner of the box around `rect` as `map` draws it, or null where
-/// that has no area. A corner behind the eye of a perspective adds none.
+/// that has no area.
 fn farDrawn(map: space.Homography, rect: Rect) ?Point {
+    const near, const far = cornersDrawn(map, rect);
+    return if (far.x > near.x and far.y > near.y) far else null;
+}
+
+/// The box around `rect` of element `n` of `tape`, as the transforms of that
+/// and of the elements around it inside `around` draw it in the plane of
+/// `around`.
+pub noinline fn drawnRect(tape: *const Tape, around: u32, n: u32, rect: Rect) Rect {
+    if (tape.declaredTransforms().len == 0) return rect;
+    const moved: Moved = .of(tape, around, n);
+    const near, const far = cornersDrawn(moved.map orelse return rect, rect);
+    if (far.x < near.x or far.y < near.y) return .{ .x = rect.x, .y = rect.y };
+    return .{ .x = near.x, .y = near.y, .w = far.x - near.x, .h = far.y - near.y };
+}
+
+/// The near and the far corner of the box around `rect` as `map` draws it. A
+/// corner behind the eye of a perspective adds none.
+inline fn cornersDrawn(map: space.Homography, rect: Rect) [2]Point {
     var near: Point = .{ .x = std.math.inf(f32), .y = std.math.inf(f32) };
     var far: Point = .{ .x = -std.math.inf(f32), .y = -std.math.inf(f32) };
     for ([4]Point{
@@ -479,7 +527,7 @@ fn farDrawn(map: space.Homography, rect: Rect) ?Point {
         near = .{ .x = @min(near.x, x / w), .y = @min(near.y, y / w) };
         far = .{ .x = @max(far.x, x / w), .y = @max(far.y, y / w) };
     }
-    return if (far.x > near.x and far.y > near.y) far else null;
+    return .{ near, far };
 }
 
 /// What draws an element elsewhere than layout put it, in the plane of an

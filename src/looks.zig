@@ -226,12 +226,20 @@ fn recolorLineFragments(segment: *scene.Segment, fragments: inline_layout.Fragme
 /// record `record` on, and whose background is in `count` records after its
 /// shadow, such as one under each cell it holds.
 pub fn recolorTablePart(segment: *scene.Segment, record: u32, look: Tape.Paint, count: u32, alpha: f32) bool {
+    var left = count;
     const records = segment.records.items;
-    const first = record + @intFromBool(record < records.len and records[record].kind == .shadow);
+    var first = record + @intFromBool(record < records.len and records[record].kind == .shadow);
     // It paints no border of its own.
     var background = look;
     background.border_color = .transparent;
-    return recolorFragments(segment, first, count, background, alpha);
+    var changed = false;
+    while (left != 0 and first < records.len and records[first].kind == .quad) : (first += 1) {
+        // The curve that cuts the background under one cell.
+        if (records[first].isCurve()) continue;
+        changed = recolorFragments(segment, first, 1, background, alpha) or changed;
+        left -= 1;
+    }
+    return changed;
 }
 
 /// Gives the `count` quads from record `first` of `segment`, the fragments
@@ -532,8 +540,9 @@ fn lookColorFrom(core: *const Core, tape: *const Tape, from: u32, source: u32, l
         if (tape.targetOf(at)) |found| {
             const target = &tape.targets.items[found];
             if (target.flags.tints) {
-                const around = if (at == looked) state else stateOf(core, nodes.items(.key)[at]);
-                if (colorOf(target.*, around)) |color| return color;
+                const key = nodes.items(.key)[at];
+                const around = if (at == looked) state else stateOf(core, key);
+                if (colorOf(target.*, around)) |color| return if (animation.isHeld(&core.scene.animations, key, .initOne(.color))) null else color;
             }
         }
         // The root is its own parent.
@@ -805,6 +814,17 @@ fn glyphColors(driver: *const Harness.Driver, out: []Color) ![]const Color {
     return out[0..len];
 }
 
+/// Checks that every glyph `driver`'s window draws shows as far as
+/// `opacity` says.
+fn expectGlyphsShow(driver: *const Harness.Driver, opacity: f32) !void {
+    const placed = try driver.window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    for (placed) |drawn| {
+        if (drawn.record.kind != .glyph) continue;
+        try testing.expectApproxEqAbs(opacity, drawn.opacity * @as(f32, @floatFromInt(drawn.record.color.a)) / 255, 0.002);
+    }
+}
+
 /// A button whose looks color its icon and its label, which take their
 /// color from around it, and leave alone a text of its own color and a
 /// badge inside it that sets a text color of its own.
@@ -981,14 +1001,13 @@ test "a look's color fades with the opacity around the text" {
     defer harness.deinit();
     var runs: u32 = 0;
     const driver = try harness.openWindow(Labelled, .{ .runs = &runs, .opacity = 0.5 }, .{ .size = .{ .w = 200, .h = 60 } });
-    var buffer: [8]Color = undefined;
-    const half = @round(@as(f32, 255) * 0.5);
-    for (try glyphColors(driver, &buffer)) |color| try testing.expectEqual(half, @as(f32, @floatFromInt(color.a)));
+    try expectGlyphsShow(driver, 0.5);
 
     try driver.hover(.{ .id = .named("button") });
+    var buffer: [8]Color = undefined;
     const colors = try glyphColors(driver, &buffer);
     try testing.expectEqual(Labelled.lit.r, colors[0].r);
-    for (colors) |color| try testing.expectEqual(half, @as(f32, @floatFromInt(color.a)));
+    try expectGlyphsShow(driver, 0.5);
 }
 
 /// A card whose hover look colors what is inside it, around a button with a
@@ -1045,13 +1064,13 @@ test "a warm frame after a look colors texts and icons allocates nothing" {
     try driver.settle();
 
     try driver.hover(.{ .id = .named("button") });
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     driver.window.invalidate();
     try driver.settle();
     try testing.expectEqual(1, driver.lastFrame().stats.views_rendered);
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
     try driver.leave();
-    try testing.expectEqual(0, driver.lastFrame().allocations);
+    try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
 
 /// A button that the props may disable, with a label that takes the

@@ -133,7 +133,7 @@ test "a warm frame with the overlay shown allocates nothing" {
         window.invalidate();
         try window.frame();
     }
-    const panel_before = window.hud.?.counter.allocations;
+    const panel_before = window.hud.?.counter.allocated_bytes;
 
     for ([_][3]u32{ .{ 0, 1, 0 }, .{ 1, 2, 1 }, .{ 1, 2, 1 }, .{ 9, 8, 7 } }) |next| {
         revisions = next;
@@ -146,6 +146,6 @@ test "a warm frame with the overlay shown allocates nothing" {
         try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
         try testing.expectEqual(0, window.hud.?.last().?.allocations);
     }
-    try testing.expectEqual(panel_before, window.hud.?.counter.allocations);
+    try testing.expectEqual(panel_before, window.hud.?.counter.allocated_bytes);
     try testing.expectEqual(12 + 4, runs);
 }

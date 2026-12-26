@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Each function of css-shapes-1 that cuts a box: a rectangle by its insets,
+   by its edges and by its corner and size, with round corners whose radii are
+   shares and differ across and down, an oval that reaches a corner, a polygon
+   that overlaps itself by each fill rule, and a path of each command of SVG
+   and of shape(). */
+.page { flex-direction: row; flex-wrap: wrap; gap: 10px; padding: 10px; width: 400px }
+.box { width: 86px; height: 80px; background-color: #2563eb }
+.inset { clip-path: inset(10% 5px 20px 15px round 20% 12px / 10px 30%) }
+.rect { clip-path: rect(5px 80px auto 10% round 8px) }
+.xywh { clip-path: xywh(10px 25% 60% 40px round 0 20px) }
+.far { clip-path: circle(farthest-corner at 10px 10px) }
+.oval { clip-path: ellipse(farthest-side closest-side at 30% 40%) }
+.star { clip-path: polygon(evenodd, 50% 0, 80% 100%, 0 35%, 100% 35%, 20% 100%) }
+.solid { clip-path: polygon(nonzero, 50% 0, 80% 100%, 0 35%, 100% 35%, 20% 100%) }
+.path { clip-path: path("M10 10 h50 a15 15 0 0 1 0 30 q-10 20 10 35 T 20 70 C 0 60 0 40 20 40 s 10 -20 -10 -30 z") }
+.ring { clip-path: path(evenodd, "M5 5 H80 V75 H5 Z M25 25 l0 30 30 0 0 -30 z") }
+.shape { clip-path: shape(from 10% 10%, hline to 90%, vline by 30px, curve to 50% 90% with 90% 80% / 60% 90%, arc to 10% 50% of 40px 30px cw, smooth to 10% 10%, close) }
+.steps { clip-path: shape(evenodd from 0 0, line by 100% 0, line to right bottom, line to left bottom, close, move by 20px 20px, vline by 30px, hline by 40px, vline by -30px) }
+.turned { clip-path: shape(from 10px 40px, arc to 76px 40px of 60px 25px rotate 30deg large, arc by -66px 0 of 50% cw small) }
+</style>
+<div class="page">
+  <div class="box inset"></div><div class="box rect"></div><div class="box xywh"></div><div class="box far"></div>
+  <div class="box oval"></div><div class="box star"></div><div class="box solid"></div><div class="box path"></div>
+  <div class="box ring"></div><div class="box shape"></div><div class="box steps"></div><div class="box turned"></div>
+</div>

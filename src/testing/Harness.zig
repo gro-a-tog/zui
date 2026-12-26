@@ -98,7 +98,7 @@ pub fn openWindow(harness: *Harness, comptime Root: type, props: Root.Props, opt
 pub fn advance(harness: *Harness, duration: Io.Duration) !void {
     harness.now = harness.now.addDuration(duration);
     for (harness.windows.items) |driver| {
-        const start = harness.counter.allocations;
+        const start = harness.counter;
         try driver.window.runTimers(harness.now);
         try driver.window.runFrameTimers();
         try driver.settleFrom(start);
@@ -140,8 +140,13 @@ pub const Frame = struct {
     stats: Core.FrameStats = .{},
     /// How many frames drew something.
     frames: u32 = 0,
-    /// How many allocations the action made, in its events and its frames.
+    /// How many allocations the action made, in its events and its frames. A
+    /// list that grows where it lies makes none, so an action that takes no
+    /// memory is one whose `allocated_bytes` is 0.
     allocations: usize = 0,
+    /// How many bytes the action took from the allocator, in new allocations
+    /// and in those that grew where they lay.
+    allocated_bytes: usize = 0,
     /// How many nodes its frames told the window's accessibility provider
     /// about.
     accessibility_nodes: usize = 0,
@@ -328,7 +333,7 @@ pub const Driver = struct {
     /// `error.NotFocusable` when the element does not take the focus.
     pub fn focus(driver: *Driver, target: Target) !void {
         const found = try driver.find(target);
-        const start = driver.harness.counter.allocations;
+        const start = driver.harness.counter;
         const core = &driver.window.core;
         core.focus_request = .{ .focus = .{ .view = found.view, .element = found.key } };
         try keyboard_focus.settle(core);
@@ -345,7 +350,7 @@ pub const Driver = struct {
     /// Commits `text` as an input method would, in pieces that each fit an
     /// event and never split a character.
     pub fn typeText(driver: *Driver, text: []const u8) !void {
-        const start = driver.harness.counter.allocations;
+        const start = driver.harness.counter;
         var rest = text;
         while (rest.len > 0) {
             var len = @min(rest.len, @typeInfo(@FieldType(input.Event.Text, "bytes")).array.len);
@@ -358,7 +363,7 @@ pub const Driver = struct {
 
     /// Hands the events to the window, then runs frames until it settles.
     pub fn act(driver: *Driver, events: []const input.Event) !void {
-        const start = driver.harness.counter.allocations;
+        const start = driver.harness.counter;
         for (events) |event| {
             switch (event) {
                 .pointer_move => |at| driver.pointer = at,
@@ -376,10 +381,10 @@ pub const Driver = struct {
     /// Fails with `error.FrameLoop` when the window still has something to
     /// draw after `max_frames` frames.
     pub fn settle(driver: *Driver) !void {
-        try driver.settleFrom(driver.harness.counter.allocations);
+        try driver.settleFrom(driver.harness.counter);
     }
 
-    fn settleFrom(driver: *Driver, start: usize) !void {
+    fn settleFrom(driver: *Driver, start: std.testing.FailingAllocator) !void {
         driver.last = .{};
         const told = driver.window.accessibility.nodes;
         defer driver.last.accessibility_nodes = driver.window.accessibility.nodes - told;
@@ -389,7 +394,8 @@ pub const Driver = struct {
             driver.last.frames += 1;
             driver.last.stats = driver.window.core.stats;
         }
-        driver.last.allocations = driver.harness.counter.allocations - start;
+        driver.last.allocations = driver.harness.counter.allocations - start.allocations;
+        driver.last.allocated_bytes = driver.harness.counter.allocated_bytes - start.allocated_bytes;
     }
 
     /// What the frames of the last action did.
@@ -493,7 +499,7 @@ pub const Driver = struct {
     /// then runs frames until the window settles. Fails as `find` does when
     /// no node of the tree, or more than one, has that role and name.
     pub fn invoke(driver: *Driver, target: Accessible, action: accessibility.Action) !void {
-        const start = driver.harness.counter.allocations;
+        const start = driver.harness.counter;
         try driver.window.accessibility.ask(.{ .target = try driver.findAccessible(target), .action = action });
         try driver.settleFrom(start);
     }
@@ -853,14 +859,14 @@ test "a warm action allocates nothing" {
     try w.click(.{ .id = .named("increment"), .in = .index(0) });
 
     try w.hover(.{ .id = .named("increment"), .in = .index(2) });
-    try testing.expectEqual(0, w.lastFrame().allocations);
+    try testing.expectEqual(0, w.lastFrame().allocated_bytes);
     try w.hover(.{ .id = .named("field"), .in = .index(1) });
-    try testing.expectEqual(0, w.lastFrame().allocations);
+    try testing.expectEqual(0, w.lastFrame().allocated_bytes);
     try w.click(.{ .id = .named("increment"), .in = .index(0) });
-    try testing.expectEqual(0, w.lastFrame().allocations);
+    try testing.expectEqual(0, w.lastFrame().allocated_bytes);
     try testing.expectEqual(1, w.lastFrame().frames);
     try w.key("tab");
-    try testing.expectEqual(0, w.lastFrame().allocations);
+    try testing.expectEqual(0, w.lastFrame().allocated_bytes);
     try testing.expectEqual(3, counts.rows[0]);
 }
 

@@ -1015,14 +1015,14 @@ test "a tree reuses the rows of nodes that left, and a warm update allocates not
     const other: Node = .{ .id = window_id, .role = .window, .origin = .{}, .children = &.{testId(8)} };
     try tree.apply(gpa, &.{ .focus = null, .nodes = &.{ other, .{ .id = testId(8), .role = .label, .name = "eight" } } });
 
-    const before = failing.allocations;
+    const before = failing.allocated_bytes;
     for (0..8) |round| {
         const next: Node = if (round % 2 == 0) window else other;
         const label: Node = .{ .id = next.children[0], .role = .label, .name = "five!" };
         try tree.apply(gpa, &.{ .focus = null, .nodes = &.{ next, label } });
         try testing.expectEqual(2, tree.count());
     }
-    try testing.expectEqual(before, failing.allocations);
+    try testing.expectEqual(before, failing.allocated_bytes);
 }
 
 test "a tree that fails to apply an update is left empty" {
@@ -1221,7 +1221,7 @@ test "with no tool listening a window writes no record and builds nothing, and a
     for (0..4) |_| {
         try switcher.click(.{ .id = .named("switch") });
         try testing.expectEqual(1, switcher.lastFrame().stats.views_rendered);
-        try testing.expectEqual(0, switcher.lastFrame().allocations);
+        try testing.expectEqual(0, switcher.lastFrame().allocated_bytes);
         try testing.expectEqual(0, switcher.lastFrame().accessibility_nodes);
         try testing.expectEqual(0, tape.accessibles.items.len);
     }
@@ -1243,10 +1243,10 @@ test "a warm frame with a tool listening allocates nothing" {
     for (0..2) |_| try switcher.invoke(target, .click);
     for (0..4) |_| {
         try switcher.invoke(target, .click);
-        try testing.expectEqual(0, switcher.lastFrame().allocations);
+        try testing.expectEqual(0, switcher.lastFrame().allocated_bytes);
         try testing.expectEqual(3, switcher.lastFrame().accessibility_nodes);
         try switcher.click(.{ .id = .named("switch") });
-        try testing.expectEqual(0, switcher.lastFrame().allocations);
+        try testing.expectEqual(0, switcher.lastFrame().allocated_bytes);
     }
     _ = try switcher.findAccessible(.{ .role = .label, .name = "Off" });
 }

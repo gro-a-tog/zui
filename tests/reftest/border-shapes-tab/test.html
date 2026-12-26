@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #e2e8f0; }
+svg { display: block; }
+</style>
+<style id="sheet">
+/* A folder tab whose feet curve into the top border of its panel, and a tab
+   behind the panel with a thicker border and an open bottom. WebKit has no
+   border-shape, so its side draws the same outlines as SVG paths. */
+.page { position: relative; width: 400px; height: 300px; background-color: #e2e8f0 }
+.tab { position: absolute; top: 40px; height: 42px; border: 2px solid #475569; background-color: #ffffff; border-shape: shape(from 1px 100%, vline by -1px, arc by 10px -10px of 10px ccw, vline to 11px, arc by 10px -10px of 10px cw, hline to calc(100% - 21px), arc by 10px 10px of 10px cw, vline to calc(100% - 11px), arc by 10px 10px of 10px ccw, vline by 1px) border-box }
+.front { left: 30px; width: 150px }
+.back { left: 170px; width: 120px; height: 40px; background-color: #cbd5e1; border: 3px solid #0f766e; border-shape: shape(from 1.5px 100%, arc by 10px -10px of 10px ccw, vline to 11.5px, arc by 10px -10px of 10px cw, hline to calc(100% - 21.5px), arc by 10px 10px of 10px cw, vline to calc(100% - 10px), arc by 10px 10px of 10px ccw) border-box }
+.panel { position: absolute; left: 20px; top: 80px; width: 360px; height: 190px; border: 2px solid #475569; background-color: #ffffff }
+</style>
+<svg width="400" height="300">
+  <path fill="#cbd5e1" stroke="#0f766e" stroke-width="3" d="M171.5 80 a10 10 0 0 0 10 -10 V51.5 a10 10 0 0 1 10 -10 H268.5 a10 10 0 0 1 10 10 V70 a10 10 0 0 0 10 10"/>
+  <rect x="21" y="81" width="358" height="188" fill="#ffffff" stroke="#475569" stroke-width="2"/>
+  <path fill="#ffffff" stroke="#475569" stroke-width="2" d="M31 82 v-1 a10 10 0 0 0 10 -10 V51 a10 10 0 0 1 10 -10 H159 a10 10 0 0 1 10 10 V71 a10 10 0 0 0 10 10 v1"/>
+</svg>

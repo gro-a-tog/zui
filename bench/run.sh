@@ -131,6 +131,10 @@ while [ "$round" -lt "$rounds" ]; do
     for lib in $order; do
         run_one "$lib" gradients 300 30
     done
+    # The light scene, whose card follows the pointer.
+    for lib in $order; do
+        run_one "$lib" light 300 30
+    done
     # The pictures scene, whose animated pictures each move on a frame.
     for lib in $order; do
         run_one "$lib" pictures 300 30

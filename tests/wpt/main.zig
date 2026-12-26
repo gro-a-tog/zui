@@ -5,8 +5,9 @@
 //!     wpt [--fonts <dir>] draw <root> <page> <out.png> [<root of the page>]
 //!     wpt fonts <woff> <dir>
 //!
-//! `run` finds the reference tests and the tests of positions under `css/` of
-//! the checkout at `<root>` (`manifest.zig`), runs them in worker processes, writes `results.tsv`
+//! `run` finds the reference tests and the tests of positions under the
+//! `test_directories` of the checkout at `<root>` (`manifest.zig`), runs them
+//! in worker processes, writes `results.tsv`
 //! and `summary.md` to `<out>`, and fails on each test `<record>` lists
 //! that did not pass and on each crash. `--quick` runs only the recorded
 //! tests and those `<crashes>` lists. `--gains` writes to `<file>` the
@@ -508,17 +509,27 @@ fn countIn(list: []const []const u8, other: []const []const u8) usize {
     return count;
 }
 
+/// Where the checkout holds tests of CSS, each of which `fetch.sh` fetches.
+const test_directories = [_][]const u8{ "css", "scroll-animations/css" };
+
 /// Appends to `tests` each reference test and each test of positions under
-/// `css/` of `root`, and returns how many other tests it passed over.
+/// `test_directories` of `root`, and returns how many other tests it passed
+/// over.
 fn discover(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, tests: *std.ArrayList(Test)) !usize {
-    var css = try root.openDir(io, "css", .{ .iterate = true });
-    defer css.close(io);
-    var walker = try css.walk(gpa);
+    var other: usize = 0;
+    for (test_directories) |directory| other += try discoverIn(arena, gpa, io, root, directory, tests);
+    return other;
+}
+
+fn discoverIn(arena: Allocator, gpa: Allocator, io: Io, root: Io.Dir, directory: []const u8, tests: *std.ArrayList(Test)) !usize {
+    var dir = try root.openDir(io, directory, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(gpa);
     defer walker.deinit(io);
     var other: usize = 0;
     while (try walker.next(io)) |entry| {
         if (entry.kind != .file) continue;
-        const path = try arena.print("css/{s}", .{entry.path});
+        const path = try arena.print("{s}/{s}", .{ directory, entry.path });
         switch (manifest.byName(path)) {
             .none => continue,
             .other => {
@@ -688,9 +699,10 @@ fn columnOf(status: []const u8) usize {
     return columnOf("malformed");
 }
 
-/// The specification a test belongs to: its directory under `css/`.
+/// The specification a test belongs to: its directory under `css/`, or the
+/// one that is beside `css/`.
 fn specOf(path: []const u8) []const u8 {
-    const rest = path["css/".len..];
+    const rest = std.mem.cutPrefix(u8, path, "css/") orelse path;
     return rest[0 .. std.mem.findScalar(u8, rest, '/') orelse rest.len];
 }
 

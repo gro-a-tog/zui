@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* anchor-center centers a box on its anchor and moves it no further than its
+   containing block goes, but for an unsafe one (css-anchor-position-1 §4.2,
+   css-align-3 §4.4). */
+.page { display: block; position: relative; width: 400px; height: 300px }
+.first { display: block; position: absolute; left: 160px; top: 80px; width: 80px; height: 30px; anchor-name: --first; background: #93c5fd }
+.edge { display: block; position: absolute; left: 370px; top: 180px; width: 20px; height: 40px; anchor-name: --edge; background: #93c5fd }
+.tip { display: block; position: absolute; position-anchor: --first; justify-self: anchor-center; bottom: anchor(top); width: 130px; height: 24px; margin-bottom: 6px; background: #f97316 }
+.side { display: block; position: absolute; position-anchor: --first; align-self: anchor-center; left: anchor(right); width: 24px; height: 60px; background: #a855f7 }
+.kept { display: block; position: absolute; position-anchor: --edge; justify-self: anchor-center; bottom: anchor(top); width: 100px; height: 20px; background: #16a34a }
+.unsafe { display: block; position: absolute; position-anchor: --edge; justify-self: unsafe anchor-center; top: anchor(bottom); width: 100px; height: 20px; background: #dc2626 }
+.both { display: block; position: absolute; position-anchor: --first; place-self: anchor-center; width: 20px; height: 10px; background: #1d4ed8 }
+</style>
+<div class="page">
+  <div class="first"></div>
+  <div class="edge"></div>
+  <div class="box tip"></div>
+  <div class="box side"></div>
+  <div class="box kept"></div>
+  <div class="box unsafe"></div>
+  <div class="box both"></div>
+</div>

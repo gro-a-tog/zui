@@ -3,6 +3,7 @@ mod click;
 mod fit;
 mod gradients;
 mod grid;
+mod light;
 mod notes;
 mod paragraph;
 mod pictures;
@@ -16,8 +17,8 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Entity, PlatformInput, ScrollDelta, ScrollEvent, Window,
-    WindowBounds, WindowOptions, font, point, prelude::*, px, size,
+    AnyWindowHandle, App, Bounds, Entity, MouseMoveEvent, PlatformInput, ScrollDelta, ScrollEvent,
+    Window, WindowBounds, WindowOptions, font, point, prelude::*, px, size,
 };
 use grid::{Counters, FONT_FAMILY, Grid, GridView, SCROLL_POINT, Scroller, Style, Variant};
 
@@ -25,6 +26,7 @@ const USAGE: &str = "usage: gpui-bench <small|large> <rebuild|one-cell|text|scro
                      \x20      gpui-bench table <frames> <warmup>\n\
                      \x20      gpui-bench paragraph <cold|warm|unchanged> <frames> <warmup>\n\
                      \x20      gpui-bench gradients <frames> <warmup>\n\
+                     \x20      gpui-bench light <frames> <warmup>\n\
                      \x20      gpui-bench pictures <frames> <warmup> [<pictures> <side> <frames of each>]\n\
                      \x20      gpui-bench seek <glide|step|transform|paused> <depth> <frames> <warmup>\n\
                      \x20      gpui-bench blocks <frames> <warmup>\n\
@@ -572,6 +574,72 @@ fn run_gradients(frames: usize, warmup: usize, cx: &mut App) {
     exit(0)
 }
 
+/// Times the light scene of `scenes.md`: each frame moves the pointer over
+/// the card, whose view hears it and renders again, and draws.
+fn run_light(frames: usize, warmup: usize, cx: &mut App) {
+    let renders = Rc::new(std::cell::Cell::new(0));
+    let (window, _) = open(cx, |cx| cx.new(|_| light::LightView::new(renders.clone())));
+    renders.set(0);
+
+    let mut draw_ns = Vec::with_capacity(frames);
+    let mut clear_ns = Vec::with_capacity(frames);
+    let mut stats = SceneStats::default();
+
+    for frame in 0..warmup + frames {
+        let position = light::pointer_at(frame + 1);
+        let moved = PlatformInput::MouseMove(MouseMoveEvent {
+            position,
+            ..Default::default()
+        });
+        cx.update_window(window, |_, window, cx| {
+            let start = Instant::now();
+            window.dispatch_event(moved, cx);
+            let arena = window.draw(cx);
+            let drawn = Instant::now();
+            arena.clear(cx);
+            let cleared = Instant::now();
+
+            let rendered = renders.replace(0);
+            if rendered != 1 {
+                fail(format!("frame {frame} rendered the view {rendered} times, not once"));
+            }
+            if frame < warmup {
+                return;
+            }
+            draw_ns.push((drawn - start).as_nanos() as u64);
+            clear_ns.push((cleared - drawn).as_nanos() as u64);
+            if frame + 1 == warmup + frames {
+                stats = scene_stats(window, |quads| {
+                    quads.iter().any(|quad| quad.background == light::background(position))
+                });
+            }
+        })
+        .unwrap_or_else(|error| fail(format!("update_window: {error:#}")));
+    }
+
+    draw_ns.sort_unstable();
+    clear_ns.sort_unstable();
+    println!(
+        "{{\"lib\":\"gpui\",\"scene\":\"light\",\"size\":\"-\",\"variant\":\"pointer\",\"style\":\"-\",\"frames\":{},\"warmup\":{},\
+         \"median_ns\":{},\"p10_ns\":{},\"p90_ns\":{},\"min_ns\":{},\"max_ns\":{},\
+         \"elements\":{},\"quads\":{},\"light_matches\":{},\
+         \"arena_clear_median_ns\":{},\"scene_access\":\"{}\"}}",
+        frames,
+        warmup,
+        percentile(&draw_ns, 50),
+        percentile(&draw_ns, 10),
+        percentile(&draw_ns, 90),
+        draw_ns[0],
+        draw_ns[draw_ns.len() - 1],
+        2 + light::BARS,
+        json(stats.quads),
+        json(stats.colors_match),
+        percentile(&clear_ns, 50),
+        SCENE_ACCESS,
+    );
+    exit(0)
+}
+
 /// Times the pictures scene of `scenes.md`: each frame sets the number of
 /// the frame that every picture shows, notifies the view, and draws, so
 /// that the view renders its pictures again, each with its next frame.
@@ -867,7 +935,7 @@ fn parse_paragraph(mut args: impl Iterator<Item = String>) -> Option<(String, pa
 }
 
 /// Reads `<frames> <warmup>`, the arguments of the table scene, of the
-/// gradients scene and of the blocks scene.
+/// gradients scene, of the light scene and of the blocks scene.
 fn parse_table(mut args: impl Iterator<Item = String>) -> Option<(usize, usize)> {
     let frames = args.next()?.parse().ok().filter(|&frames| frames > 0)?;
     let warmup = args.next()?.parse().ok()?;
@@ -909,6 +977,13 @@ fn main() {
             fail(USAGE)
         };
         gpui_platform::headless().run(move |cx| run_gradients(frames, warmup, cx));
+        return;
+    }
+    if args.peek().map(String::as_str) == Some("light") {
+        let Some((frames, warmup)) = parse_table(args.skip(1)) else {
+            fail(USAGE)
+        };
+        gpui_platform::headless().run(move |cx| run_light(frames, warmup, cx));
         return;
     }
     if args.peek().map(String::as_str) == Some("blocks") {

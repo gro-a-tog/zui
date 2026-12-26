@@ -1847,10 +1847,12 @@ pub const Substitute = struct {
     /// `Scratch.segments`.
     first: u32 = 0,
     end: u32 = 0,
-    /// Of kind `cells`, the rectangles of the cells its background goes
-    /// under, as a range of `Scratch.pieces`.
+    /// Of kind `cells`, the cells its background goes under, as a range of
+    /// `Scratch.pieces`.
     first_piece: u32 = 0,
     end_piece: u32 = 0,
+    /// Whether one of those pieces has a `Piece.contoured`.
+    has_contour: bool = false,
 
     /// How many records it paints its background with, which a look
     /// rewrites: one for each cell of kind `cells`, and never none, so
@@ -1861,6 +1863,15 @@ pub const Substitute = struct {
             .cells => @max(substitute.end_piece - substitute.first_piece, 1),
         };
     }
+};
+
+/// Where a part of a table paints its background under one cell, with the
+/// corners of the cell (css-backgrounds-3 §corner-clipping).
+pub const Piece = struct {
+    rect: geometry.Rect,
+    radii: geometry.Corners = .{},
+    /// The cell, where a contour gives its edge and not `radii`, or `none`.
+    contoured: u32 = none,
 };
 
 /// Table `table` of `Scratch.tables`, whose columns and groups of columns
@@ -1954,7 +1965,7 @@ pub const Scratch = struct {
     late: std.ArrayList(LateColumns) = .empty,
     /// Written by `preparePaint`: the cells under which the substitutes of
     /// kind `cells` paint their backgrounds.
-    pieces: std.ArrayList(geometry.Rect) = .empty,
+    pieces: std.ArrayList(Piece) = .empty,
     /// Scratch of `preparePaint`: where each line of a grid lies.
     lines: std.ArrayList(f32) = .empty,
     /// Scratch of `preparePaint`: where each cell of a table lies, or null for
@@ -2456,28 +2467,42 @@ pub const Scratch = struct {
         const has_look = if (tape.targetOf(n)) |found| tape.targets.items[found].flags.hasAny(.looks) else false;
         if (paint.background.a == 0 and !has_look and !has_border and tape.decorOf(n) == null) return;
         const first: u32 = @intCast(scratch.pieces.items.len);
+        var has_contour = false;
         for (table.cells.items, 0..) |cell, i| {
             if (!table.holds(part, cell)) continue;
             if (!table.options.is_collapsed and cell.hides_empty and !cell.has_children) continue;
             // A cell that is broken across columns has a piece in each, and
             // one with no element where its part has.
             if (cell.node == none) if (breaks) |columns| {
-                const rect = scratch.cell_rects.items[i] orelse continue;
-                var parts = columns.parts(rect, table.holderOf(cell));
-                while (parts.next()) |piece| try scratch.pieces.append(gpa, piece);
+                const whole = scratch.cell_rects.items[i] orelse continue;
+                var parts = columns.parts(whole, table.holderOf(cell));
+                while (parts.next()) |rect| try scratch.pieces.append(gpa, .{ .rect = rect });
                 continue;
             };
             const fragments = fragmentsOf(tape, if (cell.node != none) cell.node else n);
+            const radii: geometry.Corners = if (cell.node != none) nodes.items(.paint)[cell.node].radius else .{};
             for (fragments) |fragment| {
-                var piece = fragment.rect;
+                var piece: Piece = .{ .rect = fragment.rect, .radii = radii };
                 if (cell.node == none) {
-                    piece.x += table.cellLeft(i) - table.partLeft(part);
-                    piece.w = table.cellWidth(i);
+                    piece.rect.x += table.cellLeft(i) - table.partLeft(part);
+                    piece.rect.w = table.cellWidth(i);
+                }
+                if (!fragment.is_first) {
+                    piece.radii.top_left = 0;
+                    piece.radii.top_right = 0;
+                }
+                if (!fragment.is_last) {
+                    piece.radii.bottom_left = 0;
+                    piece.radii.bottom_right = 0;
                 }
                 try scratch.pieces.append(gpa, piece);
             }
             if (fragments.len != 0) continue;
-            if (if (cell.node != none) rects[cell.node] else scratch.cell_rects.items[i]) |rect| try scratch.pieces.append(gpa, rect);
+            const rect = (if (cell.node != none) rects[cell.node] else scratch.cell_rects.items[i]) orelse continue;
+            // A cell of a collapsing table paints no contour of its own.
+            const is_contoured = cell.node != none and !table.options.is_collapsed and tape.contourOf(cell.node) != null;
+            has_contour = has_contour or is_contoured;
+            try scratch.pieces.append(gpa, .{ .rect = rect, .radii = radii, .contoured = if (is_contoured) cell.node else none });
         }
         try scratch.substitutes.append(gpa, .{
             .node = n,
@@ -2493,6 +2518,7 @@ pub const Scratch = struct {
             },
             .first_piece = first,
             .end_piece = @intCast(scratch.pieces.items.len),
+            .has_contour = has_contour,
         });
     }
 
@@ -5105,7 +5131,7 @@ test "a collapsed border draws in the style that won its edge (CSS 2.2 §17.6.2.
 }
 
 const RowUnderCells = struct {
-    pub const Props = struct { collapse: style.BorderCollapse = .separate };
+    pub const Props = struct { collapse: style.BorderCollapse = .separate, radius: geometry.Corners = .{} };
 
     pub fn render(_: *RowUnderCells, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill });
@@ -5115,7 +5141,7 @@ const RowUnderCells = struct {
         const row = ui.open(.{ .id = .named("row"), .display = .table_row, .background = .rgb(0xff0000), .hover = .{ .background = .rgb(0x0000ff) } });
         defer ui.close(row);
         inline for (.{ "a", "b" }) |name| {
-            const cell = ui.open(.{ .id = .named(name), .display = .table_cell });
+            const cell = ui.open(.{ .id = .named(name), .display = .table_cell, .radius = props.radius });
             defer ui.close(cell);
             fixedBox(ui, .none, 20, 10);
         }
@@ -5145,6 +5171,80 @@ test "a row paints its background under each of its cells and not in the spacing
     try testing.expectEqual(2, count);
     try testing.expectEqual(a, painted[0]);
     try testing.expectEqual(b, painted[1]);
+}
+
+test "a row paints its background with the round corners of each cell (css-backgrounds-3 §corner-clipping)" {
+    const radius: geometry.Corners = .{ .top_left = 4, .top_right = 1, .bottom_right = 2, .bottom_left = 3 };
+    for ([_]style.BorderCollapse{ .separate, .collapse }) |collapse| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(RowUnderCells, .{ .collapse = collapse, .radius = radius }, .{ .size = .{ .w = 100, .h = 50 } });
+        const records = try driver.records(testing.allocator);
+        defer testing.allocator.free(records);
+        const a = (try driver.find(.{ .id = .named("a") })).rect;
+        const under: @import("../scene.zig").Record = .quad(.{ .rect = a, .background = .rgb(0xff0000), .corner_radii = radius });
+        for (records) |record| {
+            if (std.meta.eql(record, under)) break;
+        } else return error.TestUnexpectedResult;
+    }
+}
+
+test "a row under a cell that a column breaks has the round corners at the ends of the cell alone (css-break-3 §5.4)" {
+    const columns: style.Lengths = .{ .columns = .{ .column_count = 2, .column_fill = .auto } };
+    const red: Color = comptime .rgb(0xff0000);
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Boxes(&.{.{
+        .box = .{ .display = .block, .height = .{ .fixed = 60 }, .lengths = &columns },
+        .inside = &.{.{
+            .box = .{ .display = .table, .width = .{ .fixed = 50 } },
+            .inside = &.{.{
+                .box = .{ .display = .table_row, .background = red },
+                .inside = &.{.{ .box = .{ .display = .table_cell, .radius = .all(8) }, .inside = &.{comptime blockOf("tall", 20, 90)} }},
+            }},
+        }},
+    }}), .{}, .{ .size = .{ .w = 200, .h = 100 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const Record = @import("../scene.zig").Record;
+    try testing.expectEqualSlices(Record, &.{
+        .quad(.{ .rect = .{ .w = 50, .h = 60 }, .background = red, .corner_radii = .{ .top_left = 8, .top_right = 8 } }),
+        .quad(.{ .rect = .{ .x = 100, .w = 50, .h = 30 }, .background = red, .corner_radii = .{ .bottom_left = 8, .bottom_right = 8 } }),
+    }, records);
+}
+
+const RoundingRow = struct {
+    pub const Props = struct { on: *const bool };
+
+    pub fn render(_: *RoundingRow, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row, .background = .rgb(0xff0000) });
+        defer ui.close(row);
+        const cell = ui.open(.{ .display = .table_cell, .classes = &.{.named("cell")}, .states = .init(.{ .open = props.on.* }) });
+        defer ui.close(cell);
+        fixedBox(ui, .none, 40, 40);
+    }
+};
+
+test "the background of a row follows the corners of a cell while a transition rounds them" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var on = false;
+    const driver = try harness.openWindow(RoundingRow, .{ .on = &on }, .{
+        .size = .{ .w = 100, .h = 50 },
+        .sheet = ".cell { border-radius: 2px; transition: border-radius 1s linear } .cell:open { border-radius: 10px }",
+    });
+    on = true;
+    driver.window.invalidate();
+    try harness.advance(.zero);
+    try harness.advance(.fromMilliseconds(500));
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    const under: @import("../scene.zig").Record = .quad(.{ .rect = .{ .w = 40, .h = 40 }, .background = .rgb(0xff0000), .corner_radii = .all(6) });
+    try testing.expectEqual(under, records[0]);
 }
 
 /// The records of `kind` that `driver` painted, in the order they paint. The

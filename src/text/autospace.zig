@@ -238,6 +238,20 @@ pub noinline fn openRow(gaps: []const Gap, first: u32, end: u32, levels: []const
     }
 }
 
+/// Adds `room` to the gap before glyph `glyph`, which stays beside the glyph
+/// after it when `is_after` is set and else beside the one before. The caller
+/// moves the glyphs.
+pub fn widen(gpa: Allocator, gaps: *std.ArrayList(Gap), glyph: u32, room: f32, is_after: bool) Allocator.Error!void {
+    const at = std.sort.partitionPoint(Gap, gaps.items, glyph, startsBefore);
+    if (at < gaps.items.len and gaps.items[at].glyph == glyph) {
+        gaps.items[at].room += room;
+    } else {
+        const before = if (at == 0) 0 else gaps.items[at - 1].before + gaps.items[at - 1].room;
+        try gaps.insert(gpa, at, .{ .glyph = glyph, .room = room, .before = before, .has_space = false, .is_ideograph_after = is_after });
+    }
+    for (gaps.items[at + 1 ..]) |*gap| gap.before += room;
+}
+
 /// How far `gaps` move what stands at glyph `glyph`: after the gap before it,
 /// or before that gap.
 fn shiftAt(gaps: []const Gap, glyph: u32, is_after: bool) f32 {
@@ -408,7 +422,7 @@ fn hasEdgeAt(shaped: *const inline_layout.Shaped, glyph: u32) bool {
 
 /// Whether the gap before glyph `glyph` holds a space, which the box around
 /// that space holds too.
-fn hasSpaceAt(gaps: []const Gap, glyph: u32) bool {
+pub fn hasSpaceAt(gaps: []const Gap, glyph: u32) bool {
     const at = std.sort.partitionPoint(Gap, gaps, glyph, startsBefore);
     return at < gaps.len and gaps[at].glyph == glyph and gaps[at].has_space;
 }
