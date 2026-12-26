@@ -31,6 +31,7 @@ const backend = @import("../backend.zig");
 const trace = @import("../trace.zig");
 const video = @import("video.zig");
 const contour = @import("../scene/contour.zig");
+const Outline = @import("../scene/Outline.zig");
 const geometry = @import("../geometry.zig");
 const Color = geometry.Color;
 const Point = geometry.Point;
@@ -91,6 +92,10 @@ kept: std.ArrayList(Kept) = .empty,
 /// first, in device pixels, kept for their capacity. Empty where no rounded
 /// clip cuts.
 cuts: std.ArrayList(ClipCurve) = .empty,
+/// The rows of the outlines among `cuts`, kept for their capacity. The first
+/// `cut_rows_len` are of the curves that cut now.
+cut_rows: std.ArrayList(Outline.Rows) = .empty,
+cut_rows_len: u32 = 0,
 /// The curve of `Scene.curves` whose chain `cuts` holds, or `Curve.none`.
 cut_curve: u32 = Curve.none,
 /// The curve at which that chain stopped: the one that cuts the innermost
@@ -147,6 +152,8 @@ pub fn deinit(renderer: *Renderer) void {
     renderer.kept.deinit(renderer.gpa);
     renderer.open_groups.deinit(renderer.gpa);
     renderer.cuts.deinit(renderer.gpa);
+    for (renderer.cut_rows.items) |*rows| rows.deinit(renderer.gpa);
+    renderer.cut_rows.deinit(renderer.gpa);
     renderer.scratch.deinit(renderer.gpa);
     renderer.kernel.deinit(renderer.gpa);
     renderer.clip_cut.deinit(renderer.gpa);
@@ -187,6 +194,7 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     renderer.groups_kept = 0;
     // The scene's curves are new each frame.
     renderer.cuts.clearRetainingCapacity();
+    renderer.cut_rows_len = 0;
     renderer.cut_curve = Curve.none;
     renderer.cut_stop = Curve.none;
     const background = toBytes(premultiply(scene.background));
@@ -239,13 +247,19 @@ fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Erro
             continue;
         }
         if (record.contextIndex()) |context| {
+            try renderer.setCutRows();
             try renderer.drawContext(scene, item.segment, context, placement);
             continue;
         }
         if (has_videos) if (record.videoIndex()) |index| {
+            try renderer.setCutRows();
             renderer.drawVideo(scene, record, index, placement);
             continue;
         };
+        if (renderer.cut_rows_len != 0) {
+            try renderer.drawPieces(record, placement, scene.scale);
+            continue;
+        }
         renderer.drawRecord(record, placement, scene.scale);
     }
 }
@@ -568,6 +582,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     // The texture is cut where its open record's placement is, and the walk
     // cuts its next record by that record's own.
     try renderer.cutBy(scene, open.curve);
+    try renderer.setCutRows();
     if (group.picture) |shown| return renderer.compositePicture(&kept.layer, shown, open.placement.clip, scene.scale);
     renderer.compositeLayer(&kept.layer, kept.shown, group.blend, group.alpha, open.placement.clip, scene.scale);
 }
@@ -644,7 +659,20 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filte
         .min = .{ @floatFromInt(shown.x), @floatFromInt(shown.y) },
         .max = .{ @floatFromInt(shown.x + @as(i32, @intCast(shown.w))), @floatFromInt(shown.y + @as(i32, @intCast(shown.h))) },
     };
-    var it = renderer.pixelsInside(box, cut);
+    const area = renderer.pixelsInside(box, cut);
+    if (renderer.cut_rows_len == 0) return renderer.compositeArea(layer, mode, alpha, area);
+    const len = renderer.cuts.items.len;
+    var pieces: Pieces = .init(renderer, area);
+    while (pieces.next()) |piece| {
+        if (piece.share == 1) renderer.cuts.items.len = 0;
+        defer renderer.cuts.items.len = len;
+        renderer.compositeArea(layer, mode, alpha, piece.area);
+    }
+}
+
+/// `compositeLayer` for the pixels of `area`.
+fn compositeArea(renderer: *Renderer, layer: *const effects.Layer, mode: style.Blend, alpha: f32, area: PixelIterator) void {
+    var it = area;
     while (it.next()) |pixel| {
         const source = layer.sample(pixel.x, pixel.y) * splat4(alpha);
         if (source[3] <= 0) continue;
@@ -659,6 +687,7 @@ fn compositeLayer(renderer: *Renderer, layer: *const effects.Layer, shown: filte
 /// time keeps no plane of what is under the box, as `drawBackdropRows` says.
 /// Any other takes a plane of it.
 fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group, placement: Placement, scale: f32, filters: []const style.paint.FilterElement, target: ?*effects.Layer) Allocator.Error!void {
+    try renderer.setCutRows();
     // A texture that holds the backdrop fades with the group.
     const alpha = group.backdrop_alpha * placement.opacity * (if (target == null) group.alpha else 1);
     if (!(alpha > 0)) return;
@@ -696,7 +725,7 @@ fn drawBackdrop(renderer: *Renderer, group: *const @import("../scene.zig").Group
 /// into `target`, which those curves cut when it composites.
 fn storeBackdrop(renderer: *Renderer, target: ?*effects.Layer, pixel: PixelIterator.Pixel, filtered: effects.Color, covered: f32) void {
     if (target) |layer| return storeAt(layer, pixel, filtered * splat4(covered));
-    const shown = covered * renderer.cutCoverage(pixel.center);
+    const shown = covered * renderer.cutCoverage(pixel);
     if (shown <= 0) return;
     renderer.storeAtCanvas(pixel, effects.over(filtered * splat4(shown), renderer.pixelAtCanvas(pixel)));
 }
@@ -1019,6 +1048,98 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
         },
     }
 }
+
+/// `drawRecord` where outlines cut: it draws each piece of the record that
+/// they let through, and asks no pixel of one that has one share.
+fn drawPieces(renderer: *Renderer, record: Record, placement: Placement, scale: f32) Allocator.Error!void {
+    const reached: Box = .init(drawnRect(record), placement.offset, scale);
+    const area = renderer.pixelsInside(reached.grown(1), .init(placement.clip, .{}, scale));
+    if (area.isEmpty()) return;
+    try renderer.setCutRows();
+    const len = renderer.cuts.items.len;
+    var pieces: Pieces = .init(renderer, area);
+    while (pieces.next()) |piece| {
+        if (piece.share != null) renderer.cuts.items.len = 0;
+        defer renderer.cuts.items.len = len;
+        var part = placement;
+        part.opacity *= piece.share orelse 1;
+        part.clip = piece.area.rect(scale);
+        renderer.drawRecord(record, part, scale);
+    }
+}
+
+/// The pieces of an area that the curves of `cuts` let something through,
+/// row by row, with rows that they cut alike taken together. The curves have
+/// their rows from `setCutRows`.
+const Pieces = struct {
+    renderer: *Renderer,
+    /// The area, whose `y` is the first row of those that are taken now.
+    area: PixelIterator,
+    /// The first row past them.
+    until: i32,
+
+    const Piece = struct {
+        area: PixelIterator,
+        /// The share that the curves let through of each of its pixels, or
+        /// null where it is not one for all.
+        share: ?f32,
+    };
+
+    fn init(renderer: *Renderer, area: PixelIterator) Pieces {
+        var pieces: Pieces = .{ .renderer = renderer, .area = area, .until = area.rows.start };
+        pieces.takeRows();
+        return pieces;
+    }
+
+    fn takeRows(pieces: *Pieces) void {
+        const area = &pieces.area;
+        area.x = area.columns.start;
+        area.y = pieces.until;
+        if (area.y >= area.rows.end) return;
+        pieces.until = area.rows.end;
+        for (pieces.renderer.cut_rows.items[0..pieces.renderer.cut_rows_len]) |*rows| pieces.until = @min(pieces.until, rows.untilOf(area.y));
+    }
+
+    fn next(pieces: *Pieces) ?Piece {
+        const area = &pieces.area;
+        while (area.y < area.rows.end) {
+            while (area.x < area.columns.end) {
+                const start = area.x;
+                const share, const end = pieces.stretchAt(start);
+                area.x = @min(end, area.columns.end);
+                if (share == 0) continue;
+                return .{ .area = .init(.{ .start = start, .end = area.x }, .{ .start = area.y, .end = pieces.until }), .share = share };
+            }
+            pieces.takeRows();
+        }
+        return null;
+    }
+
+    /// The share that every curve together lets through of the pixels from
+    /// `column` on, or null where it is not one for all, and where they end.
+    fn stretchAt(pieces: *const Pieces, column: i32) struct { ?f32, i32 } {
+        const renderer = pieces.renderer;
+        var end: i32 = std.math.maxInt(i32);
+        var share: ?f32 = 1;
+        for (renderer.cuts.items) |*shape| {
+            const rows = renderer.rowsOf(shape) orelse {
+                share = null;
+                continue;
+            };
+            const stretch = rows.at(column, pieces.area.y);
+            const covered = stretch.share orelse {
+                end = @min(end, stretch.end);
+                share = null;
+                continue;
+            };
+            const through = if (shape.traced.?.is_outside) 1 - covered else covered;
+            if (through == 0) return .{ 0, stretch.end };
+            end = @min(end, stretch.end);
+            if (share) |before| share = before * through;
+        }
+        return .{ share, end };
+    }
+};
 
 /// Draws 3D context `context` of segment `segment`, whose record the
 /// placement `placement` placed.
@@ -1397,7 +1518,7 @@ fn drawQuad(renderer: *Renderer, quad: *const Quad, opacity: Premultiplied, area
 /// Where a rounded clip cuts, the color is first scaled by the share of the
 /// pixel its curves let through.
 fn blend(renderer: *Renderer, pixel: PixelIterator.Pixel, color: Premultiplied) void {
-    const cut = if (renderer.cuts.items.len != 0) color * splat4(renderer.cutCoverage(pixel.center)) else color;
+    const cut = if (renderer.cuts.items.len != 0) color * splat4(renderer.cutCoverage(pixel)) else color;
     if (renderer.open_groups.items.len != 0) {
         @branchHint(.unlikely);
         renderer.storeAtCanvas(pixel, over(cut, renderer.pixelAtCanvas(pixel)));
@@ -1418,25 +1539,62 @@ fn cutBy(renderer: *Renderer, scene: *const Scene, curve: u32) Allocator.Error!v
     renderer.cut_curve = curve;
     renderer.cut_stop = stop;
     renderer.cuts.clearRetainingCapacity();
+    renderer.cut_rows_len = 0;
     var at = curve;
     while (at != stop and at != Curve.none) : (at = scene.curves.items[at].parent) {
-        try renderer.cuts.append(renderer.gpa, .init(scene, scene.curves.items[at]));
+        var shape: ClipCurve = .init(scene, scene.curves.items[at]);
+        if (shape.traced) |*traced| if (traced.shape.outline != null) {
+            traced.rows = renderer.cut_rows_len;
+            renderer.cut_rows_len += 1;
+        };
+        try renderer.cuts.append(renderer.gpa, shape);
     }
 }
 
-/// The share of the pixel centered on `point` that every curve of `cuts`
-/// lets through, which is all of it where none cuts.
-fn cutCoverage(renderer: *const Renderer, point: Vec2) f32 {
+/// Gives each outline of `cuts` its rows, unless it has them. A pixel asks an
+/// outline by its rows alone.
+fn setCutRows(renderer: *Renderer) Allocator.Error!void {
+    if (renderer.cut_rows_len == 0) return;
+    const missing = renderer.cut_rows_len -| renderer.cut_rows.items.len;
+    try renderer.cut_rows.appendNTimes(renderer.gpa, .{}, missing);
+    for (renderer.cuts.items) |*shape| {
+        const traced = if (shape.traced) |*traced| traced else continue;
+        const index = traced.rows orelse continue;
+        if (traced.has_rows) continue;
+        const edge = &traced.shape;
+        try renderer.cut_rows.items[index].set(renderer.gpa, &edge.outline.?, traced.points, .{ edge.rect.x, edge.rect.y }, traced.scale);
+        traced.has_rows = true;
+    }
+}
+
+/// The share of `pixel` that every curve of `cuts` lets through, which is
+/// all of it where none cuts.
+fn cutCoverage(renderer: *const Renderer, pixel: PixelIterator.Pixel) f32 {
     var share: f32 = 1;
-    for (renderer.cuts.items) |shape| share *= shape.coverage(point);
+    for (renderer.cuts.items) |*shape| share *= renderer.coverageBy(shape, pixel);
     return share;
+}
+
+/// The share of `pixel` that `shape`, one of `cuts`, lets through.
+fn coverageBy(renderer: *const Renderer, shape: *const ClipCurve, pixel: PixelIterator.Pixel) f32 {
+    const rows = renderer.rowsOf(shape) orelse return shape.coverage(pixel.center);
+    const share = rows.coverage(pixel.x, pixel.y);
+    return if (shape.traced.?.is_outside) 1 - share else share;
+}
+
+/// The rows of `shape`, one of `cuts`, or null for one that is no outline.
+fn rowsOf(renderer: *const Renderer, shape: *const ClipCurve) ?*Outline.Rows {
+    const traced = if (shape.traced) |*traced| traced else return null;
+    const index = traced.rows orelse return null;
+    assert(traced.has_rows);
+    return &renderer.cut_rows.items[index];
 }
 
 /// What a pixel that held `below` holds once `color` replaced it, where
 /// the curves of `cuts` let only a share of `color` through.
 fn cutAt(renderer: *const Renderer, pixel: PixelIterator.Pixel, below: effects.Color, color: effects.Color) effects.Color {
     if (renderer.cuts.items.len == 0) return color;
-    return below + (color - below) * splat4(renderer.cutCoverage(pixel.center));
+    return below + (color - below) * splat4(renderer.cutCoverage(pixel));
 }
 
 /// The curve of a rounded clip in device pixels: the padding edge of its
@@ -1455,6 +1613,9 @@ const ClipCurve = struct {
         points: []const [2]f32,
         scale: f32,
         is_outside: bool,
+        /// Which of `cut_rows` are the outline's, and whether they are set.
+        rows: ?u32 = null,
+        has_rows: bool = false,
 
         /// As `ClipCurve.coverage`: what is inside the edge, whose straight
         /// sides the records of the run end at, or all that is outside it.
@@ -1583,6 +1744,20 @@ const PixelIterator = struct {
 
     fn init(columns: PixelRange, rows: PixelRange) PixelIterator {
         return .{ .columns = columns, .rows = rows, .x = columns.start, .y = rows.start };
+    }
+
+    fn isEmpty(it: *const PixelIterator) bool {
+        return it.columns.start == it.columns.end or it.rows.start == it.rows.end;
+    }
+
+    /// The block in logical pixels, whose edges land on the boundaries of its
+    /// pixels again.
+    fn rect(it: *const PixelIterator, scale: f32) Rect {
+        const x: f32 = @floatFromInt(it.columns.start);
+        const y: f32 = @floatFromInt(it.rows.start);
+        const across: f32 = @floatFromInt(it.columns.end - it.columns.start);
+        const down: f32 = @floatFromInt(it.rows.end - it.rows.start);
+        return .{ .x = x / scale, .y = y / scale, .w = across / scale, .h = down / scale };
     }
 
     fn next(it: *PixelIterator) ?Pixel {
@@ -4110,9 +4285,10 @@ fn listBytes(renderer: *const Renderer) usize {
     var bytes = renderer.half_planes.capacity * @sizeOf(space.HalfPlane) +
         renderer.open_groups.capacity * @sizeOf(OpenGroup) +
         renderer.kept.capacity * @sizeOf(Kept) +
-        renderer.cuts.capacity * @sizeOf(ClipCurve) +
+        renderer.cuts.capacity * @sizeOf(ClipCurve) + renderer.cut_rows.capacity * @sizeOf(Outline.Rows) +
         renderer.scratch.capacity * @sizeOf(effects.Color) +
         renderer.kernel.capacity * @sizeOf(f32) + renderer.clip_cut.capacityBytes() + renderer.backdrop_cut.capacityBytes();
+    for (renderer.cut_rows.items) |*rows| bytes += rows.capacityBytes();
     for (renderer.kept.items) |kept| {
         bytes += (kept.pixels.capacity + kept.mask_pixels.capacity) * @sizeOf(effects.Color) + kept.total_pixels.capacity * @sizeOf(f32);
     }
