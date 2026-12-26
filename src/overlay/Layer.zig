@@ -575,8 +575,8 @@ pub fn compose(core: *Core) Allocator.Error!void {
 }
 
 /// A press of a pointer button at `at`: dismisses each open element that
-/// asks for it and that `at` is outside, from the last opened back to the
-/// first that holds `at`, each in an event pass of its own. Returns whether
+/// asks for it and that the press does not hit, from the last opened back to
+/// the first that it hits, each in an event pass of its own. Returns whether
 /// it dismissed one, and then the press reaches nothing.
 pub fn pressOutside(core: *Core, at: Point) Allocator.Error!bool {
     var dismissed = false;
@@ -585,9 +585,7 @@ pub fn pressOutside(core: *Core, at: Point) Allocator.Error!bool {
         i -= 1;
         const entry = core.overlays.open.items[i];
         if (!entry.isPlaced(core) or entry.isPreview(core)) continue;
-        const rect = core.views.items(.tape)[entry.view].nodes.items(.rect)[entry.node];
-        const local: Point = .{ .x = at.x - entry.origin.x, .y = at.y - entry.origin.y };
-        if (local.x >= rect.x and local.x < rect.x + rect.w and local.y >= rect.y and local.y < rect.y + rect.h) break;
+        if (hit.isInOpen(core, entry, at)) break;
         if (entry.dismiss != .outside_press) continue;
         try dismissEntry(core, entry, entry.view);
         dismissed = true;

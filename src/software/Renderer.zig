@@ -74,6 +74,9 @@ pages: std.EnumArray(AtlasFormat, [atlas_max_pages]std.ArrayList(u8)),
 is_kept: bool = false,
 /// The device pixels the last draw drew.
 pixels_drawn: u64 = 0,
+/// The rectangles the last draw drew: the scene's damage, and around it what
+/// the filters of the effect groups spread it to.
+areas_drawn: Damage = .{},
 /// The half-planes of the pieces of a 3D context while it draws, kept for
 /// their capacity.
 half_planes: std.ArrayList(space.HalfPlane) = .empty,
@@ -171,6 +174,7 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
         areas.add(whole);
     }
     try renderer.prepareGroups(scene, &areas);
+    renderer.areas_drawn = areas;
     renderer.pixels_drawn = 0;
     renderer.groups_drawn = 0;
     renderer.groups_kept = 0;
@@ -3757,6 +3761,45 @@ test "a partial frame takes the hover off a row that the pointer left for the th
             try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
         }
     }
+}
+
+/// A box under a sheet of glass, which blurs what lies under it.
+const UnderGlass = struct {
+    pub const Props = struct { color: *const Color };
+
+    pub fn render(_: *UnderGlass, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(30), .background = .rgb(0xf4f1ea) });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 16 }, .background = props.color.* }));
+        ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = 0 }, .top = .{ .fixed = 0 } }, .width = .{ .fixed = 120 }, .height = .{ .fixed = 80 }, .backdrop_filter = &.{.{ .blur = 4 }} }));
+    }
+};
+
+test "the areas drawn hold every pixel that a change under a backdrop filter changes, past the damage of the scene" {
+    var color: Color = .rgb(0x2563eb);
+    var window: TestWindow = try .init(testing.allocator, testing.io, UnderGlass, .{ .color = &color }, .{ .has_damage = true, .size = .{ .w = 120, .h = 80 } });
+    defer window.deinit();
+    const core = &window.core;
+    var renderer: Renderer = try .init(testing.allocator, testing.io, .headless, core.scene.pixelSize());
+    defer renderer.deinit();
+    _ = try core.update(&window.text);
+    try renderer.draw(&core.scene);
+    core.scene.damage.clear();
+    const before = try testing.allocator.dupe(u8, renderer.pixels());
+    defer testing.allocator.free(before);
+
+    color = .rgb(0xdc2626);
+    window.invalidate();
+    try testing.expect(try core.update(&window.text));
+    try renderer.draw(&core.scene);
+    var spread: usize = 0;
+    for (std.mem.bytesAsSlice([4]u8, before), std.mem.bytesAsSlice([4]u8, renderer.pixels()), 0..) |was, is, index| {
+        if (std.mem.eql(u8, &was, &is)) continue;
+        const at: PixelRect = .{ .x = @intCast(index % renderer.size[0]), .y = @intCast(index / renderer.size[0]), .w = 1, .h = 1 };
+        try testing.expect(renderer.areas_drawn.holds(at));
+        spread += @intFromBool(!core.scene.damage.holds(at));
+    }
+    try testing.expect(spread != 0);
 }
 
 test "a scene with no damage draws nothing" {

@@ -948,6 +948,7 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .offset_distance => .offset_distance,
         .offset_rotate => .offset_rotate,
         .visibility => .visibility,
+        .pointer_events => .pointer_events,
         else => null,
     };
 }
@@ -1011,6 +1012,13 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             .allows_discrete = behaviors[i % behaviors.len].allows_discrete,
             .next = if (i + 1 < list.len) &list[i + 1] else null,
         };
+        // `pointer-events` never interpolates, so an item moves it only where
+        // it allows discrete motion, and one that does not takes it from the
+        // items before.
+        for (list, 0..) |item, i| {
+            if (item.allows_discrete or !item.properties.contains(.pointer_events)) continue;
+            for (list[0 .. i + 1]) |*named| named.properties.remove(.pointer_events);
+        }
         const moves_color = key.inked.count() != 0 and for (list) |item| {
             if (item.properties.contains(.color)) break true;
         } else false;
@@ -1333,6 +1341,7 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "offset-distance", &.{.offset_distance} },
         .{ "offset-rotate", &.{.offset_rotate} },
         .{ "visibility", &.{.visibility} },
+        .{ "pointer-events", &.{.pointer_events} },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
@@ -1968,6 +1977,7 @@ const Builder = struct {
                 .offset_distance => frame.offset_distance = longhands.offset_distance orelse frame.offset_distance,
                 .offset_rotate => frame.offset_rotate = longhands.offset_rotate orelse frame.offset_rotate,
                 .visibility => frame.visibility = longhands.visibility orelse frame.visibility,
+                .pointer_events => frame.pointer_events = longhands.pointer_events orelse frame.pointer_events,
             }
         }
     }

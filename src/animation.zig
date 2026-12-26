@@ -1088,7 +1088,10 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     item_at = animated;
     while (item_at) |item| : (item_at = item.next) wanted.setUnion(item.keyframes.properties());
     wanted.remove(.transform);
-    if (wanted.contains(.visibility) and inheritedOf(tape, node) == null) try tape.declareVisibility(gpa, node, null);
+    if (wanted.intersectWith(inherited_properties).count() != 0) {
+        if (inheritedOf(tape, node) == null) try tape.declareVisibility(gpa, node, null);
+        if (wanted.contains(.pointer_events)) try ensurePointerEvents(tape, gpa, node);
+    }
     if (wanted.intersectWith(mixed_properties).count() != 0) {
         try ensureOffsets(tape, gpa, node);
     } else if (showsContentSize(animated, starting)) {
@@ -1162,7 +1165,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
                 .is_hidden = is_hidden,
             } } };
             if (start) |from| {
-                const between = allowsBetween(allows, from, after);
+                const between = allowsBetween(allows, property, from, after);
                 const past = if (between.keywords and isKeyword(from)) spareSize(core, row, key, property) else null;
                 sendOn(table, &found.value_ptr.value.property, after, now, between, past);
             }
@@ -1201,7 +1204,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             moving.timing = item.timing;
             moving.delay = item.delay;
             if (!moving.target.eql(after)) {
-                const between = allowsBetween(allows, moving.target, after);
+                const between = allowsBetween(allows, property, moving.target, after);
                 const past = if (between.keywords and isKeyword(moving.target)) pastSize(core, row, key, node, property, was_renders == renders) else null;
                 sendOn(table, moving, after, now, between, past);
             }
@@ -1319,6 +1322,26 @@ noinline fn pruneStored(table: *Table, gpa: Allocator) void {
 /// beside the rare layout record, which a motion between a length and a
 /// percentage writes, as `calc()` holds both parts.
 const mixed_properties: Property.Set = .initMany(&.{ .margin, .inset, .min_width, .max_width, .min_height, .max_height });
+
+/// The properties that `Tape.Inherited` holds for the elements inside.
+const inherited_properties: Property.Set = .initMany(&.{ .visibility, .pointer_events });
+
+/// Gives element `node` the records through which a motion of its
+/// `pointer-events` reaches a hit test: the one that holds the value, and a
+/// target, which an element that turns to `auto` inside one of `none` needs.
+fn ensurePointerEvents(tape: *Tape, gpa: Allocator, node: u32) Allocator.Error!void {
+    try tape.declarePointerEvents(gpa, node, tape.pointerEventsOf(node));
+    const targets = &tape.targets;
+    const at = std.sort.lowerBound(Tape.Target, targets.items, node, orderTarget);
+    if (at == targets.items.len or targets.items[at].node != node) {
+        try targets.insert(gpa, at, .{ .node = node, .flags = .{}, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none });
+    }
+    targets.items[at].flags.restores = true;
+}
+
+fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
+    return std.math.order(node, target.node);
+}
 
 /// The properties that a calculation may stand in for.
 const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
@@ -2718,9 +2741,14 @@ noinline fn holdOver(core: *Core) void {
 /// `view`, and notes what that asks of the frame.
 fn move(core: *Core, view: u32, node: u32, property: Property, shown: Shown) Allocator.Error!void {
     const reshaped = write(&core.scene.animations, &core.views.items(.tape)[view], node, property, shown);
+    if (reshaped and property == .pointer_events) {
+        // It shows nothing, so the pointer looks again and nothing paints.
+        core.is_stale = true;
+        return;
+    }
     const element = try noteMoved(core, view, node);
     element.layout = element.layout or property.isLayout();
-    element.own = element.own or (!property.isLayout() and property != .color and property != .visibility and !property.isPlane());
+    element.own = element.own or (!property.isLayout() and property != .color and property != .visibility and property != .pointer_events and !property.isPlane());
     element.opacity = element.opacity or property == .opacity;
     element.recolor = element.recolor or property == .color;
     element.reshaped = element.reshaped or reshaped;
@@ -3720,6 +3748,7 @@ fn read(tape: *const Tape, node: u32, property: Property) Shown {
         .text_decoration_color => decorationColorShown(tape, node),
         .text_shadow => textShadowShown(tape, node),
         .visibility => visibilityShown(visibility.visibilityOf(tape, node)),
+        .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, .auto)) .none else .auto, tape.pointerEventsOf(node) == null),
     };
 }
 
@@ -3739,8 +3768,20 @@ fn visibilityOf(vector: Vector) visibility.Visibility {
     return if (vector[1] > 0.5) .collapse else .hidden;
 }
 
-/// The record of element `node` of `tape` that holds the visibility it
-/// declares, or null for none.
+/// A `pointer-events`, of which `none` is 1. A second number says whether the
+/// element inherits it, so that one which moves no more follows the
+/// elements around it again.
+fn pointerEventsShown(shown: style.PointerEvents, is_inherited: bool) Shown {
+    return .{ .vector = numbers(2, .{ @floatFromInt(@intFromBool(shown == .none)), @floatFromInt(@intFromBool(is_inherited)) }).vector, .class = .discrete };
+}
+
+fn pointerEventsOf(vector: Vector) ?style.PointerEvents {
+    if (vector[1] != 0) return null;
+    return if (vector[0] != 0) .none else .auto;
+}
+
+/// The record of element `node` of `tape` that holds the visibility and the
+/// `pointer-events` it declares, or null for none.
 fn inheritedOf(tape: *const Tape, node: u32) ?*Tape.Inherited {
     const records = tape.inherited.items;
     const at = std.sort.binarySearch(Tape.Inherited, records, node, orderInherited) orelse return null;
@@ -4289,6 +4330,12 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             record.visibility = next;
             return was != next;
         },
+        .pointer_events => {
+            const record = inheritedOf(tape, node) orelse return false;
+            const was = hit.isPassedOver(tape, node, .auto);
+            record.pointer_events = .fromOptional(pointerEventsOf(v));
+            return was != hit.isPassedOver(tape, node, .auto);
+        },
     }
     return false;
 }
@@ -4429,14 +4476,16 @@ fn sizeShown(tape: *const Tape, node: u32, sizing: style.Sizing, comptime proper
     return shown;
 }
 
-/// What `allows` lets a size move between `before` and `after`: to and
-/// from a keyword also where either side was written as `calc-size()`,
+/// What `allows` lets `property` move between `before` and `after`: a size to
+/// and from a keyword also where either side was written as `calc-size()`,
 /// which interpolates with a length (css-sizing-4 §7.2), and to and from
-/// what only layout works out by no flip.
-fn allowsBetween(allows: Allows, before: Shown, after: Shown) Allows {
+/// what only layout works out by no flip. A `pointer-events` that is the same
+/// inherited and declared does not flip.
+fn allowsBetween(allows: Allows, property: Property, before: Shown, after: Shown) Allows {
     var both = allows;
     both.keywords = allows.keywords or before.is_calc_size or after.is_calc_size;
     both.discrete = allows.discrete and !before.eql(calculated) and !after.eql(calculated);
+    if (property == .pointer_events and before.vector[0] == after.vector[0]) both.discrete = false;
     return both;
 }
 
@@ -4502,6 +4551,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         // (css-color-4 §currentcolor-color).
         .text_shadow => textShadowVector(keyframe.text_shadow.?, if (keyframe.text_shadow.?.color == null) colorOf(textColorShown(tape, node).vector, 0) else .transparent),
         .visibility => visibilityShown(keyframe.visibility.?),
+        .pointer_events => pointerEventsShown(keyframe.pointer_events.?, false),
     };
 }
 

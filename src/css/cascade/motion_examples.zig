@@ -53,7 +53,7 @@ test "a longhand of motion that inherits takes the parent's, and its initial val
     try testing.expectEqual(std.Io.Duration.fromSeconds(2), c.animation.?.delay);
     // `transition-property` does not inherit, and its initial value is `all`.
     try testing.expectEqual(std.Io.Duration.fromSeconds(3), c.transition.?.timing.eased.duration);
-    try testing.expect(c.transition.?.properties.eql(.full));
+    try testing.expect(c.transition.?.properties.eql(style.Animatable.interpolated));
     try testing.expectEqual(null, declared(&window, .named("a")).?.animation);
 }
 

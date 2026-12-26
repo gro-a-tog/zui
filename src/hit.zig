@@ -7,6 +7,7 @@
 const std = @import("std");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
+const Layer = @import("overlay/Layer.zig");
 const modal = @import("modal.zig");
 const position = @import("layout/position.zig");
 const scene = @import("scene.zig");
@@ -139,10 +140,7 @@ fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Ta
         const entry = open[i];
         if (!entry.isPlaced(core) or views.dirty[entry.view].layout or entry.isPreview(core)) continue;
         if (is_inert and !isBackdrop(&views.tape[entry.view], entry.node)) return .blocked;
-        const local: Point = .{ .x = point.x - entry.origin.x, .y = point.y - entry.origin.y };
-        const inherited: PointerEvents = if (isPassedOverIn(core, entry.view, 0)) .none else .auto;
-        const looked_for: Wanted = .{ .flags = wanted, .inherited = inherited };
-        switch (findAnchored(views, &core.scene, entry.view, entry.node, local, looked_for, core.scene.scale)) {
+        switch (findOpen(core, views, entry, point, wanted)) {
             .through => {},
             .blocked => return .blocked,
             .hit => |found| return takenFrom(core, found, wanted),
@@ -150,6 +148,22 @@ fn findTop(core: *const Core, views: *const Views, point: Point, wanted: Tape.Ta
         is_inert = is_inert or entry.modal != null;
     }
     return if (is_inert) .blocked else .through;
+}
+
+/// Whether the pointer at `point`, in window coordinates, finds the open
+/// anchored element `entry` or something inside it, whatever lies over them.
+pub fn isInOpen(core: *const Core, entry: Layer.Open, point: Point) bool {
+    const views: Views = .of(core);
+    return findOpen(core, &views, entry, point, .pointer) != .through;
+}
+
+/// Where `point`, in window coordinates, falls in the open anchored element
+/// `entry`.
+fn findOpen(core: *const Core, views: *const Views, entry: Layer.Open, point: Point, wanted: Tape.Target.Flags) Topped {
+    const local: Point = .{ .x = point.x - entry.origin.x, .y = point.y - entry.origin.y };
+    const inherited: PointerEvents = if (isPassedOverIn(core, entry.view, 0)) .none else .auto;
+    const looked_for: Wanted = .{ .flags = wanted, .inherited = inherited };
+    return findAnchored(views, &core.scene, entry.view, entry.node, local, looked_for, core.scene.scale);
 }
 
 /// Whether element `node` of `tape` is the `::backdrop` of a modal dialog.
@@ -290,7 +304,7 @@ fn passesAny(tape: *const Tape) bool {
 /// Whether the pointer passes over element `node` of `tape`, whose first
 /// element inherits `inherited`: the nearest element at or above it that
 /// declares `pointer-events` declares `none`.
-fn isPassedOver(tape: *const Tape, node: u32, inherited: PointerEvents) bool {
+pub fn isPassedOver(tape: *const Tape, node: u32, inherited: PointerEvents) bool {
     if (tape.transforms == null or tape.inherited.items.len == 0) return inherited == .none;
     const parents = tape.nodes.items(.parent);
     var at = node;
