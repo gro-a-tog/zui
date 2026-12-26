@@ -512,9 +512,9 @@ pub const Table = struct {
     }
 
     /// Copies the lists of functions that the transforms hold and the points
-    /// of the easings that run, for a sheet that is about to free them. A list
-    /// there is no memory for goes: its transform is known by its matrix
-    /// alone, and its easing is `linear`.
+    /// of the easings they run along, for a sheet that is about to free them.
+    /// A list there is no memory for goes: its transform is known by its
+    /// matrix alone, and its easing is `linear`.
     pub fn keepLists(table: *Table, gpa: Allocator) void {
         var arena: std.heap.ArenaAllocator = .init(gpa);
         for (table.entries.values()) |*entry| switch (entry.value) {
@@ -525,9 +525,8 @@ pub const Table = struct {
                 transform.sized = null;
                 if (transform.running) |*running| keepPoints(arena.allocator(), &running.run.timing);
             },
-            .property => |*moving| if (moving.running) |*running| keepPoints(arena.allocator(), &running.run.timing),
-            // The next take-in finds its easing with its keyframes.
-            .keyframes => {},
+            // The next take-in ends them where their points go with the sheet.
+            .property, .keyframes => {},
         };
         table.lists.promote(gpa).deinit();
         table.lists = arena.state;
