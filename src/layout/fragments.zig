@@ -3641,7 +3641,7 @@ const Walk = struct {
                     column = under.column;
                     by = under.bottom - line[0];
                     first = i;
-                    pinned = by + line[0] <= walk.startOf(column) + tolerance;
+                    pinned = is_pinned or by + line[0] <= walk.startOf(column) + tolerance;
                     is_moved = true;
                 }
             }

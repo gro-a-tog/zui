@@ -1,4 +1,5 @@
-//! Tests of the block-level boxes among a paragraph's runs that columns break.
+//! Tests of a paragraph's runs in columns: the block-level boxes and the
+//! floats among them.
 
 const std = @import("std");
 const testing = std.testing;
@@ -334,4 +335,20 @@ test "columns balance with a block among the runs of a paragraph (css-multicol-1
         .pieces = &.{ .{ .text = "aa" }, block(100, .{}), .close, .{ .text = "bb" } },
         .parts = &.{ &.{at(0, 0, 16, 16)}, &.{ at(0, 16, 40, 17), at(40, 0, 40, 33), at(80, 0, 40, 33), at(120, 0, 40, 17) }, &.{at(120, 17, 16, 16)} },
     }});
+}
+
+test "lines that a float pushes down from the top of a column break there with too few of them, since nothing can move (css-break-3 §3.3)" {
+    const three = "bbbbb bbbbb bbbbb";
+    try expectParts(&.{
+        .{
+            .least = 2,
+            .pieces = &.{ .{ .open = .{ .display = .block, .float = .left, .width = .{ .fixed = 16 }, .height = .{ .fixed = 150 } } }, .close, .{ .text = three } },
+            .parts = &.{ &.{ at(0, 0, 16, 64), at(40, 0, 16, 64), at(80, 0, 16, 22) }, &.{at(80, 0, 88, 54)} },
+        },
+        .{
+            .least = 2,
+            .pieces = &.{ .{ .open = .{ .display = .block, .float = .left, .width = .{ .fixed = 16 }, .height = .{ .fixed = 40 } } }, .close, .{ .text = three } },
+            .parts = &.{ &.{at(0, 0, 16, 40)}, &.{at(0, 0, 88, 56)} },
+        },
+    });
 }
