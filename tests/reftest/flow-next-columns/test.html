@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+@layer zui { div, span { box-sizing: border-box; } }
+</style>
+<style id="sheet">
+.page { display: block; padding: 8px; }
+.columns { display: block; column-count: 3; column-gap: 12px; column-fill: auto; height: 84px; margin-bottom: 14px; background: #f1f5f9; line-height: 20px; orphans: 1; widows: 1; }
+.short { height: 64px; }
+.link { display: inline; position: relative; color: #1e3a8a; }
+.block { display: block; padding: 4px; background: #bfdbfe; }
+.whole { display: block; height: 30px; break-inside: avoid; background: #fde68a; }
+.last { display: block; height: 6px; margin-top: 6px; break-after: column; background: #a7f3d0; }
+.float { display: block; float: left; width: 40px; height: 100px; background: #94a3b8; }
+.beside { display: block; background: #bfdbfe80; }
+.bar { display: block; height: 90px; margin: 6px 0; background: #fecaca; }
+</style>
+<div class="page">
+  <div class="columns"><span class="link">A link <span class="block">with a block of words that go on from one column to the next one</span></span>and what comes after it</div>
+  <div class="columns short">Two lines of words here<span class="whole"></span>and<span class="last"></span>the end</div>
+  <div class="columns"><span class="float"></span>Beside<span class="beside">the float in each column</span>it goes on<span class="bar"></span>Below</div>
+</div>
