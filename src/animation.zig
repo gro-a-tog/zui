@@ -6517,6 +6517,17 @@ const Clipped = struct {
         return .{ first.of(border.outer), if (border.inner) |inner| first.of(inner) else null };
     }
 
+    /// How far across the first point of the swatch's `border-shape` or
+    /// `clip-path` is.
+    fn firstLength(clipped: *Clipped, property: []const u8) !f32 {
+        if (std.mem.eql(u8, property, "border-shape")) return (try clipped.borderLengths())[0];
+        return switch (try clipped.shape()) {
+            .polygon => |polygon| polygon.points[0].x.px,
+            .path => |path| path.commands[0].move.x.px,
+            else => unreachable,
+        };
+    }
+
     /// Expects the first point of the polygon that clips the swatch.
     fn expectPoint(clipped: *Clipped, x: f32, y: f32) !void {
         const point = (try clipped.shape()).polygon.points[0];
@@ -6601,6 +6612,65 @@ test "a border shape moves with its one shape or its two, point by point, and ju
         try clipped.wait(600);
         try testing.expect(!clipped.driver.window.hasFrameTimers());
         if (!is_animation) try testing.expectApproxEqAbs(case.end, (try clipped.borderLengths())[0], 0.01);
+    };
+}
+
+test "a border shape or a clip path on its way outlives the sheet it began with, whatever the next sheet says of it" {
+    const Case = struct { property: []const u8, from: []const u8, to: []const u8 };
+    for ([_]Case{
+        .{ .property = "border-shape", .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(40px 0px, 80px 0px, 0px 40px)" },
+        .{ .property = "border-shape", .from = "path('M 0 0 H 80 L 0 40 z')", .to = "path('M 40 0 H 80 L 0 40 z')" },
+        .{ .property = "border-shape", .from = "polygon(0px 0px, 80px 0px, 0px 40px) polygon(4px 4px, 60px 4px, 4px 30px)", .to = "polygon(40px 0px, 80px 0px, 0px 40px) polygon(44px 4px, 60px 4px, 4px 30px)" },
+        .{ .property = "clip-path", .from = "polygon(0px 0px, 80px 0px, 0px 40px)", .to = "polygon(40px 0px, 80px 0px, 0px 40px)" },
+        .{ .property = "clip-path", .from = "path('M 0 0 H 80 L 0 40 z')", .to = "path('M 40 0 H 80 L 0 40 z')" },
+    }) |case| for ([_][]const u8{ "transition: all 1s linear", "animation: turn 1s linear" }) |motion_of| for ([_]enum { same, back, still, gone }{ .same, .back, .still, .gone }) |next| {
+        errdefer std.debug.print("{s}: {s} to {s}, {s}, then {t}\n", .{ case.property, case.from, case.to, motion_of, next });
+        const sheet =
+            \\.swatch {{ width: 100px; height: 50px; border: 4px solid; background: linear-gradient(#ff0000, #0000ff); {s}: {s}; {s} }}
+            \\@keyframes turn {{ from {{ {s}: {s} }} to {{ {s}: {s} }} }}
+        ;
+        const is_animation = std.mem.startsWith(u8, motion_of, "animation");
+        const gpa = testing.allocator;
+        const first = try gpa.print(sheet, .{ case.property, case.from, motion_of, case.property, case.from, case.property, case.to });
+        defer gpa.free(first);
+        const second = try gpa.print(sheet, .{ case.property, case.to, motion_of, case.property, case.from, case.property, case.to });
+        defer gpa.free(second);
+        const still = try gpa.print(sheet, .{ case.property, case.to, "", case.property, case.from, case.property, case.to });
+        defer gpa.free(still);
+        var clipped: Clipped = undefined;
+        try clipped.open(gpa, first);
+        defer clipped.harness.deinit();
+        const window = &clipped.driver.window;
+        // Each frame draws from a sheet that is the window's no more.
+        try window.setSheet(second, null);
+        try clipped.wait(0);
+        try clipped.wait(500);
+        try testing.expectApproxEqAbs(20, try clipped.firstLength(case.property), 0.01);
+        try window.setSheet(switch (next) {
+            .same => second,
+            .back => first,
+            .still => still,
+            .gone => null,
+        }, null);
+        if (next == .gone) {
+            try clipped.wait(0);
+            try clipped.wait(100);
+            continue;
+        }
+        const at_once: f32, const later: f32, const at_rest: f32 = switch (next) {
+            .same => .{ 20, 30, 40 },
+            .back => .{ 20, if (is_animation) 30 else 10, 0 },
+            .still, .gone => .{ 40, 40, 40 },
+        };
+        try clipped.wait(0);
+        try testing.expectApproxEqAbs(at_once, try clipped.firstLength(case.property), 0.01);
+        try clipped.wait(250);
+        try testing.expectApproxEqAbs(later, try clipped.firstLength(case.property), 0.01);
+        window.invalidate();
+        try clipped.wait(0);
+        try clipped.wait(1000);
+        try testing.expect(!window.hasFrameTimers());
+        try testing.expectApproxEqAbs(at_rest, try clipped.firstLength(case.property), 0.01);
     };
 }
 
