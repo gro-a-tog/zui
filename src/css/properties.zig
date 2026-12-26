@@ -602,6 +602,7 @@ pub const mapped = [_]Mapping{
     .{ .property = "translate", .target = .box, .fields = &.{} },
     .{ .property = "unicode-bidi", .target = .line, .fields = &.{"unicode_bidi"} },
     .{ .property = "vertical-align", .target = .line, .fields = &.{"vertical_align"} },
+    .{ .property = "view-transition-name", .target = .box, .fields = &.{} },
     // Visibility is no field of the box: the cascade writes it into the
     // tape's inherited records, as `Ui.styleVisibility` declares it.
     .{ .property = "visibility", .target = .box, .fields = &.{} },
@@ -622,8 +623,8 @@ pub const mapped = [_]Mapping{
 /// The properties that name an element for a view transition
 /// (css-view-transitions-1 §view-transition-name, and `view-transition-class`
 /// and `view-transition-group` of level 2). A transition reads them from the
-/// matched rules when it starts, so they map to no field and no element pays
-/// for them.
+/// matched rules when it starts, so they map to no field. The cascade takes
+/// from the name alone that its element stacks what is inside it.
 pub const Transition = enum {
     name,
     class,

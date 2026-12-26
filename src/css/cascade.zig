@@ -42,6 +42,7 @@ test {
     _ = @import("cascade/will_change_examples.zig");
     _ = @import("cascade/input_examples.zig");
     _ = @import("cascade/zoom_examples.zig");
+    _ = @import("cascade/line_snap.zig");
     _ = @import("cascade/clip_examples.zig");
     _ = @import("cascade/logical_examples.zig");
     _ = @import("cascade/scheme_examples.zig");

@@ -52,10 +52,12 @@ pub fn count(renderer: *const Renderer) usize {
 }
 
 /// A record as the last scene draws it: its rectangle in window coordinates,
-/// and the clip of its placement, outside of which nothing of it shows.
+/// the clip of its placement, outside of which nothing of it shows, and how
+/// far its placement and the groups around it fade it.
 pub const Placed = struct {
     record: Record,
     clip: Rect,
+    opacity: f32,
 
     /// What of the record shows: its rectangle, cut by its clip.
     pub fn shown(drawn: Placed) Rect {
@@ -64,17 +66,26 @@ pub const Placed = struct {
 };
 
 /// Every record the views of the last scene draw, in the order a renderer
-/// draws them, with its rectangle in window coordinates and its clip. The
-/// caller frees the result.
+/// draws them, with its rectangle in window coordinates, its clip and its
+/// opacity. The caller frees the result.
 pub fn placed(renderer: *const Renderer, gpa: Allocator) Allocator.Error![]Placed {
     const scene = renderer.scene orelse return &.{};
     const result = try gpa.alloc(Placed, renderer.count());
+    errdefer gpa.free(result);
+    // The alpha of each group open, times those around it.
+    var alphas: std.ArrayList(f32) = .empty;
+    defer alphas.deinit(gpa);
     var i: usize = 0;
     for (scene.items.items) |item| {
         if (item.segment == scene.bars.segment) continue;
         const placement = scene.placements.items[item.placement];
         for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |record| {
-            result[i] = .{ .record = record, .clip = placement.clip };
+            if (record.groupOf()) |mark| switch (mark.part) {
+                .open => try alphas.append(gpa, (alphas.getLastOrNull() orelse 1) * scene.effects.items[item.segment].groups.items[mark.index].alpha),
+                .mask => {},
+                .close => _ = alphas.pop(),
+            };
+            result[i] = .{ .record = record, .clip = placement.clip, .opacity = placement.opacity * (alphas.getLastOrNull() orelse 1) };
             result[i].record.rect.x += placement.offset.x;
             result[i].record.rect.y += placement.offset.y;
             i += 1;

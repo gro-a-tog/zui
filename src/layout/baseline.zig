@@ -164,6 +164,46 @@ pub noinline fn edgeItem(tape: *const Tape, rects: []const geometry.Rect, base: 
     return .{ .node = edge orelse return null, .takes_first = is_first };
 }
 
+/// The cells of the first row of a laid-out table, which is the highest and
+/// not always the first declared, in declaration order. `rects` and `base` are
+/// as in `edgeItem`.
+pub const FirstRow = struct {
+    tape: *const Tape,
+    rects: []const geometry.Rect,
+    base: u32,
+    end: u32,
+    index: u32,
+    top: f32,
+
+    pub fn init(tape: *const Tape, rects: []const geometry.Rect, base: u32, table: u32) FirstRow {
+        const end = @min(tape.nodes.items(.end)[table], base + @as(u32, @intCast(rects.len)));
+        var cells: FirstRow = .{ .tape = tape, .rects = rects, .base = base, .end = end, .index = table + 1, .top = std.math.inf(f32) };
+        var top = cells.top;
+        while (cells.nextCell()) |cell| top = @min(top, rects[cell - base].y);
+        cells.index = table + 1;
+        cells.top = top;
+        return cells;
+    }
+
+    /// Returns the next cell, or null after the last.
+    pub fn next(cells: *FirstRow) ?u32 {
+        while (cells.nextCell()) |cell| if (cells.rects[cell - cells.base].y == cells.top) return cell;
+        return null;
+    }
+
+    fn nextCell(cells: *FirstRow) ?u32 {
+        while (cells.index < cells.end) {
+            const c = cells.index;
+            if (css_position.rareLayoutOf(cells.tape, c).display == .table_cell) {
+                cells.index = cells.tape.nodes.items(.end)[c];
+                return c;
+            }
+            cells.index += 1;
+        }
+        return null;
+    }
+};
+
 /// Whether an item at `rect` starts a line after one at `previous`: it does
 /// not lie further along, as an item with no size need not.
 fn isBack(previous: geometry.Rect, rect: geometry.Rect, is_row: bool, is_backward: bool) bool {

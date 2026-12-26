@@ -70,6 +70,67 @@ test "a side of no style has no width, and takes its width back with a style (cs
     try testing.expectEqual(Edges.all(0), computed(&window, .named("shorthand")).border_widths);
 }
 
+test "the width of a border, an outline and a column rule is a whole number of device pixels (css-values-4 §snap-a-length-as-a-border-width)" {
+    const root = comptime boxes(&.{ "thin", "mixed", "computed", "ruled", "none" });
+    var window = try open(&root,
+        \\:root { --thin: 0.3px; --wide: 2.9px }
+        \\.thin { border: 0.3px solid; outline: 2.5px solid }
+        \\.mixed { border-style: solid; border-width: 1px 1.9px 2.1px 3px; padding: 0.5px }
+        \\.computed { border: var(--thin) solid; border-left-width: var(--wide); outline: var(--wide) solid }
+        \\.ruled { columns: 2; column-rule: 1.7px solid }
+        \\.none { border: 0.3px none }
+    );
+    defer window.deinit();
+    const Expected = struct { f32, Edges, Edges, Edges, f32, f32 };
+    for ([_]Expected{
+        .{ 1, .all(1), .{ .top = 1, .right = 1, .bottom = 2, .left = 3 }, .{ .top = 1, .right = 1, .bottom = 1, .left = 2 }, 2, 1 },
+        .{ 2, .all(0.5), .{ .top = 1, .right = 1.5, .bottom = 2, .left = 3 }, .{ .top = 0.5, .right = 0.5, .bottom = 0.5, .left = 2.5 }, 2.5, 1.5 },
+        // A pixel and a half of the screen for each pixel takes a line of one
+        // pixel to one of the screen's.
+        .{ 1.5, .all(2.0 / 3.0), .{ .top = 2.0 / 3.0, .right = 4.0 / 3.0, .bottom = 2, .left = 8.0 / 3.0 }, .{ .top = 2.0 / 3.0, .right = 2.0 / 3.0, .bottom = 2.0 / 3.0, .left = 8.0 / 3.0 }, 2, 4.0 / 3.0 },
+        .{ 1, .all(1), .{ .top = 1, .right = 1, .bottom = 2, .left = 3 }, .{ .top = 1, .right = 1, .bottom = 1, .left = 2 }, 2, 1 },
+    }) |expected| {
+        const scale, const thin, const mixed, const from_customs, const outline, const rule = expected;
+        errdefer std.debug.print("at scale {d}\n", .{scale});
+        try window.dispatch(.{ .resize = .{ .size = window.core.scene.viewport, .scale = scale } });
+        try window.frame();
+        const tape = &window.core.views.items(.tape)[Core.root];
+        try testing.expectEqual(1, tape.rare_layouts.items.len);
+        try expectWidths(thin, computed(&window, .named("thin")).border_widths);
+        try expectWidths(mixed, computed(&window, .named("mixed")).border_widths);
+        try expectWidths(from_customs, computed(&window, .named("computed")).border_widths);
+        try testing.expectApproxEqAbs(outline, computed(&window, .named("thin")).rare(.layers).outline_width, 1e-5);
+        try testing.expectApproxEqAbs(rule, tape.lengthsOf(&tape.rare_layouts.items[0]).?.columns.column_rule_width, 1e-5);
+        try testing.expectEqual(Edges{}, computed(&window, .named("none")).border_widths);
+    }
+}
+
+test "a sheet of whole widths snaps them only at a fractional scale, and those of a custom property at any (css-values-4 §snap-a-length-as-a-border-width)" {
+    const root = comptime boxes(&.{ "whole", "custom" });
+    var window = try open(&root,
+        \\:root { --wide: 1.6px }
+        \\.whole { border: 1px solid }
+        \\.custom { border: var(--wide) solid }
+    );
+    defer window.deinit();
+    for ([_]struct { f32, f32, f32 }{ .{ 1, 1, 1 }, .{ 1.5, 2.0 / 3.0, 4.0 / 3.0 }, .{ 2, 1, 1.5 } }) |expected| {
+        const scale, const whole, const custom = expected;
+        errdefer std.debug.print("at scale {d}\n", .{scale});
+        try window.dispatch(.{ .resize = .{ .size = window.core.scene.viewport, .scale = scale } });
+        try window.frame();
+        try testing.expectEqual(scale == 1.5, window.core.styles.?.rules.snaps_lines);
+        try expectWidths(.all(whole), computed(&window, .named("whole")).border_widths);
+        try expectWidths(.all(custom), computed(&window, .named("custom")).border_widths);
+    }
+}
+
+/// Compares two sets of widths, which a division by the scale rounds.
+fn expectWidths(expected: Edges, actual: Edges) !void {
+    inline for (.{ "top", "right", "bottom", "left" }) |side| {
+        try testing.expectApproxEqAbs(@field(expected, side), @field(actual, side), 1e-5);
+    }
+}
+
 test "a style whose width no rule sets draws medium, and an explicit 0 stays 0 (css-backgrounds-3 §border-width)" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .id = .named("alone"), .classes = classes(&.{"alone"}) } },

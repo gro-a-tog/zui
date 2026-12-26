@@ -675,7 +675,7 @@ void main() {
             if (widths.y < 65535.0) color *= shapeCoverage(uint(widths.y + 0.5), gl_FragCoord.xy);
             pixel = color;
         } else if (record_kind == kind_composite) {
-            vec4 source = sourceAt(at);
+            vec4 source = sourceAt(at) * (1.0 - widths.y / 65535.0);
             uint mode = uint(widths.x + 0.5);
             if (mode == 0u || source.a <= 0.0) {
                 pixel = source;

@@ -154,9 +154,11 @@ const Mark = struct {
     marker: []const style.Filter,
     /// The filters the decor had, which `unmark` gives it back.
     original: []const style.Filter,
-    /// Whether the marks are left out of a copy, as they are for an
-    /// element that is no effect group but for them.
-    strips: bool,
+    /// Whether the element is an effect group but for its marker.
+    is_group: bool = false,
+    /// Whether a copy leaves the marks out: the element is no effect group
+    /// but for them, and does not fade.
+    strips: bool = true,
     /// Whether it is an element at the top of the root view that has no
     /// name, marked so that the root's own records hide while a picture
     /// shows them.
@@ -447,7 +449,7 @@ fn putMarks(core: *Core, transition: *Transition, state: State) Allocator.Error!
         const group: u32 = if (state != .again) none else for (groups[1..], 1..) |each, g| {
             if (each.new != null and std.mem.eql(u8, each.name, found.name)) break @intCast(g);
         } else continue;
-        try addMark(core, transition, .{ .element = found.element, .name = found.name, .classes = found.classes, .marker = &.{}, .original = &.{}, .strips = true, .group = group }, state != .old);
+        try addMark(core, transition, .{ .element = found.element, .name = found.name, .classes = found.classes, .marker = &.{}, .original = &.{}, .group = group }, state != .old);
     }
     if (!hides_root) return;
     var node: u32 = 0;
@@ -457,7 +459,7 @@ fn putMarks(core: *Core, transition: *Transition, state: State) Allocator.Error!
             if (std.meta.eql(made.element, element)) break true;
         } else false;
         if (is_named) continue;
-        try addMark(core, transition, .{ .element = element, .name = root_name, .classes = &.{}, .marker = &.{}, .original = &.{}, .strips = true, .is_root = true }, true);
+        try addMark(core, transition, .{ .element = element, .name = root_name, .classes = &.{}, .marker = &.{}, .original = &.{}, .is_root = true }, true);
     }
 }
 
@@ -479,7 +481,7 @@ fn putMark(core: *Core, found: *Mark) Allocator.Error!void {
     const tape = &core.views.items(.tape)[found.element.view];
     try animation.ensureDecor(tape, core.gpa, found.element.node);
     const decor = &tape.decors.items[tape.decorOf(found.element.node).?];
-    found.strips = !decor.isGroup();
+    found.is_group = decor.isGroup();
     found.original = decor.effect.filter;
     found.is_located = false;
     if (found.marker.len == 0) return;
@@ -594,6 +596,8 @@ fn walk(transition: *Transition, scene: *const scenes.Scene, copier: *Copier) Al
             const found = &marks[bound.mark];
             const owner = if (stack.items.len == 0) none else stack.items[stack.items.len - 1];
             if (bound.is_open) {
+                const opened = scene.segments.items[item.segment].records.items[bound.record].groupOf().?;
+                found.strips = !found.is_group and scene.effects.items[item.segment].groups.items[opened.index].alpha == 1;
                 if (bound.record > cursor) try copier.add(owner, .{ .segment = item.segment, .first = cursor, .len = bound.record - cursor, .placement = item.placement });
                 // Each mark opens once, so the stack holds no more than
                 // there are marks.

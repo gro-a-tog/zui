@@ -799,7 +799,7 @@ pub fn paintBackdrop(target: *scene.Scene, gpa: Allocator, segment: *Segment, in
     var painter: Painter = .{ .target = target, .gpa = gpa, .segment = segment, .index = index, .edge = edge };
     const groups = &target.effects.items[index].groups;
     const box = if (edge.shaped == null) rect else edge.outer.boxOf().rect;
-    try groups.append(gpa, .{ .box = box, .radii = .{}, .backdrop_filter = filters, .backdrop_alpha = alpha });
+    try groups.append(gpa, .{ .box = box, .radii = .{}, .backdrop_filter = filters, .alpha = alpha });
     const group: u32 = @intCast(groups.items.len - 1);
     const run = try painter.open(edge.outer, .{}, false, scene.everywhere);
     try painter.append(.group(group, box, .open));
