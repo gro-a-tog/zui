@@ -15,19 +15,19 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
    second gains two from none, the third takes those of the box around it,
    which move, and the fourth has one in the color of its text. */
 .page { width: 400px; height: 300px; padding: 20px; gap: 16px; font-size: 32px; }
-.t1 { text-shadow: 2px 2px #dc2626, 0px 0px #1d4ed8; transition: text-shadow 2s linear; }
-.on .t1 { text-shadow: 6px 2px #1d4ed8, 8px 12px #1d4ed8; }
-.t2 { transition: text-shadow 2s linear; }
-.on .t2 { text-shadow: 8px 0px #dc2626, 0px 12px #16a34a; }
-.t3 { text-shadow: 0px 4px #dc2626, 4px 0px #1d4ed8; transition: text-shadow 2s linear; }
-.on .t3 { text-shadow: 0px 12px #dc2626, 12px 0px #1d4ed8, 12px 12px #16a34a; }
-.t4 { color: #1d4ed8; text-shadow: 0px 0px; transition: text-shadow 2s linear; }
-.on .t4 { text-shadow: 0px 24px; }
+.a { text-shadow: 2px 2px #dc2626, 0px 0px #1d4ed8; transition: text-shadow 2s linear; }
+.on .a { text-shadow: 6px 2px #1d4ed8, 8px 12px #1d4ed8; }
+.b { transition: text-shadow 2s linear; }
+.on .b { text-shadow: 8px 0px #dc2626, 0px 12px #16a34a; }
+.c { text-shadow: 0px 4px #dc2626, 4px 0px #1d4ed8; transition: text-shadow 2s linear; }
+.on .c { text-shadow: 0px 12px #dc2626, 12px 0px #1d4ed8, 12px 12px #16a34a; }
+.d { color: #1d4ed8; text-shadow: 0px 0px; transition: text-shadow 2s linear; }
+.on .d { text-shadow: 0px 24px; }
 </style>
 <meta name="input" content="click 380 280; wait 1000">
 <div class="page" onclick="this.classList.toggle('on')">
-  <div class="t1"><span>Two shadows</span></div>
-  <div class="t2"><span>From none</span></div>
-  <div class="t3"><div><span>Taken over</span></div></div>
-  <div class="t4"><span>One</span></div>
+  <div class="a"><span>Two shadows</span></div>
+  <div class="b"><span>From none</span></div>
+  <div class="c"><div><span>Taken over</span></div></div>
+  <div class="d"><span>One</span></div>
 </div>
