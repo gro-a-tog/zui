@@ -13,9 +13,10 @@ const TestWindow = @import("../testing.zig").Window;
 const Ui = @import("../Ui.zig");
 
 /// A block container that holds a float and then a paragraph of `count` boxes,
-/// or with `is_inside` the float among the boxes, before all of them.
+/// or with `is_inside` the float among the boxes, before all of them, which
+/// with `in_block` stand in a block after it.
 const Beside = struct {
-    pub const Props = struct { is_inside: bool = false, count: u32 = 30 };
+    pub const Props = struct { is_inside: bool = false, in_block: bool = false, count: u32 = 30 };
 
     pub fn render(_: *Beside, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .classes = classes(&.{"root"}) });
@@ -24,7 +25,14 @@ const Beside = struct {
         const words = ui.openParagraph(.{ .classes = classes(&.{"words"}) }, .{});
         defer ui.closeParagraph(words);
         if (props.is_inside) declareFloat(ui);
-        for (0..props.count) |_| {
+        if (!props.in_block) return declareItems(ui, props.count);
+        const block = ui.openParagraph(.{ .classes = classes(&.{"words"}) }, .{});
+        defer ui.closeParagraph(block);
+        declareItems(ui, props.count);
+    }
+
+    fn declareItems(ui: *Ui, count: u32) void {
+        for (0..count) |_| {
             ui.close(ui.open(.{ .classes = classes(&.{"item"}) }));
             ui.write(" ", .{});
         }
@@ -66,7 +74,7 @@ fn expectStarts(expected: []const [2]f32, window: *const TestWindow) !void {
     defer starts.deinit(testing.allocator);
     var line: f32 = -1;
     for (nodes.items(.kind), nodes.items(.rect), nodes.items(.end), 0..) |kind, rect, end, n| {
-        if (kind != .box or end != n + 1 or rect.w == 100 or rect.y == line) continue;
+        if (kind != .box or end != n + 1 or rect.h != 20 or rect.y == line) continue;
         line = rect.y;
         try starts.append(testing.allocator, .{ rect.x, rect.y });
         if (starts.items.len == expected.len) break;
@@ -221,9 +229,10 @@ test "a shape moves neither a float after it nor a box that starts a formatting 
 }
 
 test "a frame that changes nothing beside a shape allocates nothing, and a sheet that changes the shape moves the lines" {
-    for ([_]bool{ false, true }) |is_inside| {
+    for ([_]Beside.Props{ .{}, .{ .is_inside = true }, .{ .is_inside = true, .in_block = true } }) |props| {
+        errdefer std.debug.print("{}\n", .{props});
         var failing: testing.FailingAllocator = .init(testing.allocator, .{});
-        var window: TestWindow = try .init(failing.allocator(), testing.io, Beside, .{ .is_inside = is_inside }, .{
+        var window: TestWindow = try .init(failing.allocator(), testing.io, Beside, props, .{
             .sheet = rules ++ ".float { shape-outside: circle(); shape-margin: 2px } .float:hover { shape-outside: inset(0 40px 0 0) }",
         });
         defer window.deinit();
@@ -242,6 +251,67 @@ test "a frame that changes nothing beside a shape allocates nothing, and a sheet
         try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = 50 } });
         try window.frame();
         try expectStarts(&.{ .{ 62, 0 }, .{ 62, 20 } }, &window);
+    }
+}
+
+/// Three boxes to point at, a paragraph that holds a float and then boxes, which
+/// with `in_block` stand in a block, and another float.
+const Returning = struct {
+    pub const Props = struct { in_block: bool };
+
+    pub fn render(_: *Returning, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .classes = classes(&.{"root"}) });
+        defer ui.close(root);
+        inline for (.{ "first", "second", "third" }) |name| ui.close(ui.open(.{ .classes = classes(&.{ "point", name }) }));
+        {
+            const words = ui.openParagraph(.{ .classes = classes(&.{ "words", "outer" }) }, .{});
+            defer ui.closeParagraph(words);
+            Beside.declareFloat(ui);
+            if (props.in_block) {
+                const block = ui.openParagraph(.{ .classes = classes(&.{"words"}) }, .{});
+                defer ui.closeParagraph(block);
+                Beside.declareItems(ui, 30);
+            } else Beside.declareItems(ui, 30);
+        }
+        const last = ui.open(.{ .classes = classes(&.{"last"}) });
+        defer ui.close(last);
+        ui.close(ui.open(.{ .classes = classes(&.{"other"}) }));
+    }
+};
+
+const returning = rules ++
+    \\.point { display: block; height: 10px }
+    \\.last { display: flow-root }
+    \\.other { float: left; width: 100px; height: 100px }
+    \\.first:hover ~ .outer, .second:hover ~ .outer { display: none }
+    \\
+;
+
+test "a paragraph that comes back to the layout lays out its floats and inline boxes as before" {
+    try expectReturn(returning, .{ .{ 100, 30 }, .{ 100, 50 } }, .{ .{ 100, 30 }, .{ 100, 50 } });
+}
+
+test "a paragraph that comes back to the layout wraps around the shape its float has now, though that took the room of the one it had" {
+    try expectReturn(returning ++
+        \\.float { shape-outside: circle() }
+        \\.second:hover ~ .last .other, .third:hover ~ .outer .float { shape-outside: inset(0 40px 0 0) }
+    , .{ .{ 90, 30 }, .{ 99, 50 } }, .{ .{ 60, 30 }, .{ 60, 50 } });
+}
+
+/// Checks where the lines of `Returning` start at first, and after it was
+/// out of the layout for two frames.
+fn expectReturn(sheet: []const u8, first: [2][2]f32, last: [2][2]f32) !void {
+    for ([_]bool{ false, true }) |in_block| {
+        errdefer std.debug.print("in a block: {}\n", .{in_block});
+        var window: TestWindow = try .init(testing.allocator, testing.io, Returning, .{ .in_block = in_block }, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        try expectStarts(&first, &window);
+        for ([_]f32{ 5, 15, 25 }) |y| {
+            try window.dispatch(.{ .pointer_move = .{ .x = 50, .y = y } });
+            try window.frame();
+        }
+        try expectStarts(&last, &window);
     }
 }
 

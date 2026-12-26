@@ -6884,7 +6884,12 @@ fn sizeFloats(
     // lost them all.
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
-        if ((kept.floats.items.len != 0 or kept.atomics.items.len != 0) and !kept.is_float_met) kept.is_shaped = false;
+        if ((kept.floats.items.len != 0 or kept.atomics.items.len != 0) and !kept.is_float_met) {
+            kept.is_shaped = false;
+            // Its content is built with no size for them, and again once they
+            // come back with one.
+            @memset(kept.float_extents.items, .{});
+        }
     }
 }
 
