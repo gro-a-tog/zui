@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* `font-size-adjust` draws a font at the size that gives a metric of it
+   the share asked for (css-fonts-5 §3.4), and the descriptor `size-adjust`
+   scales one face (§4.4). A face whose family has no oblique is slanted for
+   an oblique text, though the family has an italic (css-fonts-4 §5.2). */
+@font-face { font-family: Small; font-weight: 100 900; src: url("InterVariable.ttf"); size-adjust: 75%; }
+@font-face { font-family: Slant; font-weight: 100 900; font-style: normal; src: url("InterVariable.ttf"); }
+@font-face { font-family: Slant; font-weight: 100 900; font-style: italic; src: url("InterVariable-Italic.ttf"); }
+.column { padding: 10px; gap: 4px; font-size: 20px }
+.column > * { background: #dddddd }
+.ex { font-size-adjust: 0.6 }
+.cap { font-size-adjust: cap-height 0.8 }
+.ch { font-size-adjust: ch-width 0.65 }
+.own { font-size-adjust: from-font }
+.small { font-family: Small }
+.both { font-family: Small; font-size-adjust: 0.546 }
+.italic { font-family: Slant; font-style: italic }
+.slanted { font-family: Slant; font-style: oblique }
+</style>
+<div class="column">
+<p class="ex">The x-height at 0.6</p>
+<p class="cap">The cap height at 0.8</p>
+<p class="ch">The digits at 0.65</p>
+<p class="own">The font's own aspect</p>
+<p class="small">A face at three quarters</p>
+<p class="both">Its x-height given back</p>
+<p class="italic">An italic of its own</p>
+<p class="slanted">An oblique made up</p>
+</div>

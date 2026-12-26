@@ -137,6 +137,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .inline_align => ".p { white-space-trim: discard-inner; wrap-inside: avoid }",
         .font_sizes => ".a { font-size: 10px; transition: font-size 1s }",
         .float_shape_motions => ".a { float: left; shape-outside: circle(10px); transition: shape-outside 1s }",
+        .timelines => ".a { pointer-timeline: --card }",
     };
 }
 
@@ -177,6 +178,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .inline_align => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming and paragraphs.has_avoids else false,
         .font_sizes => styles.custom_motions.sizes.count() != 0,
         .float_shape_motions => styles.custom_motions.shapes.count() != 0,
+        .timelines => window.core.scene.animations.timelines.named.count() != 0,
     };
 }
 

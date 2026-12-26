@@ -1,0 +1,56 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Two charts whose bars grow in turn as the pointer crosses the chart
+   around them, by the timeline that each chart gives the one name
+   (scroll-animations-1 §4.2). A bar lays out at its new height. The
+   pointer is at (250, 60): over the first chart, and past the right of the
+   second, whose bars are all grown. The strip under them follows a name
+   that only the last box of the page has, beside the first chart, down its
+   block axis. */
+@keyframes grow { from { height: 10px } to { height: 80px } }
+@keyframes fill { from { width: 0px; background-color: #22c55e } to { width: 200px; background-color: #ef4444 } }
+.page { width: 400px; height: 300px; padding: 20px; gap: 20px; }
+.chart { flex-direction: row; align-items: flex-end; gap: 10px; height: 90px; padding: 5px; background-color: #e5e7eb; pointer-timeline: --chart x; }
+.wide { width: 360px; }
+.narrow { width: 200px; }
+.bar { width: 20px; background-color: #2563eb; animation: grow 2s linear both; animation-timeline: --chart; }
+.b1 { animation-delay: 1s; }
+.b2 { animation-delay: 2s; }
+.b3 { animation-delay: -1s; }
+.b4 { animation-timing-function: steps(4); }
+.strip { height: 10px; animation: fill linear both; animation-timeline: --last; }
+.last { width: 6px; height: 60px; background-color: #a855f7; margin-top: -240px; margin-left: -12px; pointer-timeline: --last; }
+</style>
+<meta name="input" content="move 30 30; move 250 60; wait 0">
+<div class="page">
+  <div class="chart wide"><div class="bar b0"></div><div class="bar b1"></div><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div></div>
+  <div class="chart narrow"><div class="bar b0"></div><div class="bar b1"></div><div class="bar b2"></div><div class="bar b3"></div><div class="bar b4"></div></div>
+  <div class="strip"></div>
+  <div class="last"></div>
+</div>
+<script>
+// A browser without `pointer()` holds each animation where the pointer puts
+// it.
+const hold = (element, share) => {
+  for (const animation of element.getAnimations()) {
+    animation.pause();
+    animation.currentTime = share * animation.effect.getComputedTiming().endTime;
+  }
+};
+addEventListener("mousemove", (event) => {
+  for (const chart of document.querySelectorAll(".chart")) {
+    for (const bar of chart.children) hold(bar, (event.clientX - chart.offsetLeft) / chart.clientWidth);
+  }
+  const last = document.querySelector(".last"), strip = document.querySelector(".strip");
+  strip.style.animationDuration = "1s";
+  hold(strip, (event.clientY - last.offsetTop) / last.clientHeight);
+});
+</script>

@@ -2324,7 +2324,7 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     if (run.first_record >= run.end_record or run.end_record > records.len) return null;
     const glyph = records[run.first_record];
     if (glyph.kind != .glyph) return null;
-    const metrics = try text_element.boxMetrics(system, gpa, run, scene.scale);
+    const metrics = try text_element.boxMetrics(system, gpa, tape, run, scene.scale);
     const box = nodes.items(.parent)[n];
     const rect = nodes.items(.rect)[box];
     // An outside marker hangs before its item's border box, and an
@@ -6399,7 +6399,7 @@ pub const ClipShape = struct {
             const edge = contoured.edgeOf(tape, clip.node, declared, shape.widths);
             if (edge.plainOf(shape.rect, shape.widths)) |radii| shape.radii = radii else shape.edge = edge.inner;
         }
-        return if (clip.edge == Tape.Clip.Edge{}) shape else shape.moved(tape, clip);
+        return if (clip.edge.isPlain()) shape else shape.moved(tape, clip);
     }
 
     /// The shape that `clip` cuts along, whose element's own is `shape`.
@@ -6599,7 +6599,7 @@ pub inline fn measureClip(scene: *Scene, tape: *Tape, index: u32) Rect {
     if (clip.scroll != .none) {
         scene.has_scroller = true;
         clip.content = scrollable_overflow.contentOf(tape, index, clip.rect, scene.scale);
-    } else if (clip.edge != Tape.Clip.Edge{} or tape.columnScratch() != null) moveEdge(tape, clip);
+    } else if (!clip.edge.isPlain() or tape.columnScratch() != null) moveEdge(tape, clip);
     clip.offset = clip.clamp(clip.offset);
     return clip.rect;
 }

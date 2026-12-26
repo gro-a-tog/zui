@@ -169,3 +169,13 @@ css/filter-effects/filter-function/filter-function-008.html
 
 # Waits for a vertical writing mode (css-writing-modes-4). The break in this column flexbox starts a third column (css-flexbox-1 §10), and the reference covers that column with a white box below the second, where the columns of a vertical page stand. zui lays the page out as a horizontal one, where the third column stands at the right, in sight. The test passed while zui broke no such flexbox between its items.
 css/css-break/flexbox/multi-line-column-flex-fragmentation-046.html
+
+# The owner parked the eight below on 2026-12-25. They contradict css-fonts-4 §2.1.5 and §5.2 on a system without the fonts of macOS: each wants a family that only macOS has, such as `'ui-serif'` or `'AppleSystemUIRounded'`, to look unlike the page's initial font, which a list with no font here falls back to. They passed while such a list fell back to zui's own font. WebKitGTK, Chrome and Firefox fail all eight on wpt.fyi.
+css/css-fonts/standard-font-family-11.html
+css/css-fonts/standard-font-family-12.html
+css/css-fonts/standard-font-family-13.html
+css/css-fonts/standard-font-family-14.html
+css/css-fonts/standard-font-family-15.html
+css/css-fonts/standard-font-family-16.html
+css/css-fonts/standard-font-family-19.html
+css/css-fonts/standard-font-family-20.html

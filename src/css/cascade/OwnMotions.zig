@@ -58,29 +58,39 @@ pub fn read(gpa: Allocator, core: *const Core, element: tree.Element, waiting: u
     const customs = styles.customsOf(element);
     const by_customs: CustomsKey = .{ .read = waiting, .customs = customs };
     if (kept.by_customs.get(by_customs)) |found| return found;
-    const sheet = &styles.rules.sheet;
     const asked = motions.reads.items[waiting];
-    const declaration = sheet.declarations[asked.declaration];
-    var value: ?[]const Token = sheet.tokens[declaration.value.start..declaration.value.end];
-    if (asked.needs.contains(.customs)) value = try styles.substituteFor(core, element, try untainted(gpa, styles, customs), value.?);
-    kept.text.clearRetainingCapacity();
-    var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &kept.text);
-    defer kept.text = out.toArrayList();
     var counts_siblings = false;
-    if (value) |tokens| {
-        write(&out.writer, core, element, styles.customs.sourceOf(sheet.source), sheet.propertyName(declaration), tokens, &counts_siblings) catch return error.OutOfMemory;
-    }
-    const written = out.written();
-    const by_text: TextKey = .{ .read = waiting, .digest = std.hash.Wyhash.hash(0, written) };
+    const written = try writtenFor(gpa, core, element, asked.declaration, asked.needs, &counts_siblings);
+    const by_text: TextKey = .{ .read = waiting, .digest = std.hash.Wyhash.hash(0, written orelse "") };
     const found = kept.by_text.get(by_text) orelse found: {
         try kept.by_text.ensureUnusedCapacity(gpa, 1);
-        const made = try motions.addOwn(gpa, &styles.rules, waiting, if (value == null) null else written[0 .. written.len - 1 :0]);
+        const made = try motions.addOwn(gpa, &styles.rules, waiting, written);
         kept.by_text.putAssumeCapacity(by_text, made);
         break :found made;
     };
     // The bytes of a live value change while its map stays the same.
     if (!asked.needs.contains(.attributes) and !counts_siblings and !styles.customs.isLive(customs)) try kept.by_customs.put(gpa, by_customs, found);
     return found;
+}
+
+/// The one rule of a sheet, which sets what declaration `declaration` of the
+/// window's sheet computes to for `element`, of which its value needs
+/// `needs`, or null where it is invalid at computed-value time. It holds
+/// until the next call. Notes in `counts_siblings` whether it counts them.
+pub fn writtenFor(gpa: Allocator, core: *const Core, element: tree.Element, declaration: u32, needs: Rules.Needs, counts_siblings: *bool) Allocator.Error!?[:0]const u8 {
+    const styles = core.styles.?;
+    const customs = styles.customsOf(element);
+    const text = &styles.own_motions.text;
+    const sheet = &styles.rules.sheet;
+    const declared_value = sheet.declarations[declaration].value;
+    var value: []const Token = sheet.tokens[declared_value.start..declared_value.end];
+    if (needs.contains(.customs)) value = try styles.substituteFor(core, element, try untainted(gpa, styles, customs), value) orelse return null;
+    text.clearRetainingCapacity();
+    var out: std.Io.Writer.Allocating = .fromArrayList(gpa, text);
+    defer text.* = out.toArrayList();
+    write(&out.writer, core, element, styles.customs.sourceOf(sheet.source), sheet.propertyName(sheet.declarations[declaration]), value, counts_siblings) catch return error.OutOfMemory;
+    const written = out.written();
+    return written[0 .. written.len - 1 :0];
 }
 
 /// `customs` without the properties that a keyframe declares, which hold their

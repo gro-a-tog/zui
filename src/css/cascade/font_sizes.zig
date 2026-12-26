@@ -34,9 +34,10 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     const built = try styles.motions.resolve(gpa, &styles.rules, entries, &subject);
     // `CustomMotions.follow` stepped them in a sheet whose custom properties
     // move.
-    if (!styles.steps_customs or !styles.moves_customs) try motions.stepAnimations(gpa, place, built.custom_animations, now);
+    const animations = try motions.placed(gpa, place, built.custom_animations);
+    if (!styles.steps_customs or !styles.moves_customs) try motions.stepAnimations(gpa, &styles.customs, place, animations, now);
     const end = up.font_size.?;
-    const animated = if (built.custom_animations.len == 0 or isImportant(&styles.rules, entries, .font_size)) null else try animatedSize(styles, up, place.element, built.custom_animations, end, now);
+    const animated = if (animations.len == 0 or isImportant(&styles.rules, entries, .font_size)) null else try animatedSize(styles, up, place.element, animations, end, now);
     const transitions = styles.motions.stepTransitionsOf(built);
     const transition = transitions.get(.font_size) orelse {
         motions.dropSize(place.element);
@@ -193,7 +194,7 @@ fn animatedSize(styles: *Styles, up: *Styles.Parent, key: Tape.Key, animations: 
         var stops: CustomMotions.Stops(f32) = .{ .own = size, .easing = item.easing };
         for (item.steps) |frame| {
             if (frame.property != .font_size) continue;
-            stops.add(frame.offset, frame.easing, try sizeOf(styles, up, frame.value, size) orelse continue);
+            stops.add(&frame, try sizeOf(styles, up, frame.value, size) orelse continue);
         }
         const interval = stops.between(at) orelse continue;
         // An easing may overshoot, and a size is not negative (css-fonts-4

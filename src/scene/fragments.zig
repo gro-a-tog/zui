@@ -213,7 +213,7 @@ fn hasBrokenClip(tape: *const Tape, columns: *const css_columns.Scratch, n: u32)
     while (clippers.next()) |around| {
         if (columns.cut.fragmentsOf(around).len != 0) return true;
         const clip = &tape.clips.items[tape.clipOf(around).?];
-        if (clip.edge != Tape.Clip.Edge{} and columns.cut.places.items[around].flow != css_columns.none) return true;
+        if (!clip.edge.isPlain() and columns.cut.places.items[around].flow != css_columns.none) return true;
     }
     return false;
 }
@@ -229,7 +229,7 @@ fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32
         const whole = wholeOf(tape, columns, around);
         var fragments: []const Fragment = columns.cut.fragmentsOf(around);
         if (fragments.len == 0) {
-            if (clip.edge == Tape.Clip.Edge{} or whole.flow == css_columns.none) continue;
+            if (clip.edge.isPlain() or whole.flow == css_columns.none) continue;
             fragments = (&whole)[0..1];
         }
         while (flow != fragments[0].flow and flow != css_columns.none) {

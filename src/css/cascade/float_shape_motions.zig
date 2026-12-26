@@ -167,13 +167,14 @@ pub noinline fn apply(styles: *Styles, core: *const Core, entries: []const u32, 
     const subject: Rules.Subject = .{ .core = core, .element = up.element };
     const built = try styles.motions.resolve(gpa, &styles.rules, entries, &subject);
     const is_stepped = (styles.steps_customs and styles.moves_customs) or styles.rules.features.contains(.font_sizes);
-    if (!is_stepped) try motions.stepAnimations(gpa, place, built.custom_animations, now);
+    const animations = try motions.placed(gpa, place, built.custom_animations);
+    if (!is_stepped) try motions.stepAnimations(gpa, &styles.customs, place, animations, now);
     const own = styled.computed.rare(.float_shape);
     var shown = own.*;
     var animated: Motions.Stepped.Set = .empty;
-    if (built.custom_animations.len != 0) for (properties) |property| {
+    if (animations.len != 0) for (properties) |property| {
         if (font_sizes.isImportant(&styles.rules, entries, property)) continue;
-        if (try animate(styles, core, up, place.element, built.custom_animations, property, own, now, &shown)) animated.insert(Motions.Stepped.of(property).?);
+        if (try animate(styles, core, up, place.element, animations, property, own, now, &shown)) animated.insert(Motions.Stepped.of(property).?);
     };
     const transitions = styles.motions.stepTransitionsOf(built);
     const has_transition = for (properties) |property| {
@@ -271,7 +272,7 @@ fn animate(styles: *Styles, core: *const Core, up: *Styles.Parent, key: Tape.Key
         var stops: CustomMotions.Stops(*const Style.FloatShape) = .{ .own = own, .easing = item.easing };
         for (item.steps) |frame| {
             if (Motions.Stepped.of(property) != frame.property) continue;
-            stops.add(frame.offset, frame.easing, try keyframeShape(styles, core, up, property, frame.value, own) orelse continue);
+            stops.add(&frame, try keyframeShape(styles, core, up, property, frame.value, own) orelse continue);
         }
         const interval = stops.between(at) orelse continue;
         const from = interval.from;

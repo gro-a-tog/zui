@@ -39,6 +39,7 @@ const color_scheme = @import("../color_scheme.zig");
 const hyphenation = @import("../hyphenation.zig");
 const css_color = @import("../color.zig");
 const logical = @import("../logical.zig");
+const timelines = @import("../timelines.zig");
 const css_values = @import("../values.zig");
 const user_select = @import("../../selection/user_select.zig");
 const Token = tokenizer.Token;
@@ -92,9 +93,9 @@ has_control_colors: bool = false,
 /// custom property, so that a container's new size restyles its element.
 has_container_units: bool = false,
 /// Whether a value measures the element's own font with `ex`, `cap`, `ch`,
-/// `ic` or `lh`, or the root's with `rex`, `rch` or `ric`, so that the
-/// cascade computes the element's font family and weight before its other
-/// values.
+/// `ic` or `lh`, or the root's with `rex`, `rcap`, `rch`, `ric` or `rlh`, so
+/// that the cascade computes the element's font family and weight before its
+/// other values.
 has_font_metrics: bool = false,
 /// Whether one of those is `ic` or `ric`, which measures "水", a character
 /// that may open a face only to be measured.
@@ -642,6 +643,8 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 needs.insert(.font);
             } else if (property == .font_weight and (tokenizer.eqlKeyword(raw, "bolder") or tokenizer.eqlKeyword(raw, "lighter"))) {
                 needs.insert(.font);
+            } else if (property == .font_size_adjust and tokenizer.eqlKeyword(raw, "from-font")) {
+                needs.setUnion(.initMany(&.{ .font, .glyph_metrics }));
             } else if (systemColorOf(property, raw) != null) {
                 needs.insert(.scheme);
             },
@@ -1113,12 +1116,14 @@ fn errorOf(sheet: *const Sheet, skipped: Skipped) ?Diagnostics.Error {
 /// Whether another part of zui reads `property` from the sheet itself,
 /// though the cascade maps no field from it: the transitions and
 /// animations that `Motions` reads, the content and quotes that
-/// `Generated` reads, and the counters and markers that `Counters` reads.
+/// `Generated` reads, the counters and markers that `Counters` reads, and
+/// the timelines that `css/timelines.zig` reads.
 fn isReadElsewhere(property: properties.Name) bool {
     const name = property.text() orelse return false;
     for ([_][]const u8{ "transition", "animation", "counter-", "list-style" }) |prefix| {
         if (std.mem.startsWith(u8, name, prefix)) return true;
     }
+    if (timelines.isRead(property)) return true;
     return std.mem.eql(u8, name, "content") or std.mem.eql(u8, name, "quotes");
 }
 
@@ -1200,6 +1205,9 @@ pub const Feature = enum {
     /// A transition or keyframes may move the shape of a float, as the feature
     /// before says of a font size.
     float_shape_motions,
+    /// A rule gives its elements' timelines names, which the window keeps for
+    /// an animation to follow.
+    timelines,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1236,6 +1244,9 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
         .font_sizes, .float_shape_motions => false,
+        .timelines => for (rules.sheet.declarations) |declaration| {
+            if (timelines.isNaming(declaration.property)) break true;
+        } else false,
     });
     return features;
 }
@@ -1466,6 +1477,8 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
     for (rules.contextual) |contextual| {
         const d = sheet.declarations[contextual.declaration];
         noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
+        // `from-font`, which a `var()` may hold, takes any metric.
+        if (contextual.property == .font_size_adjust) units.setUnion(.full);
     }
     for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
     for (sheet.rules) |rule| {
@@ -1715,15 +1728,14 @@ pub fn isInitial(rules: *const Rules, value: u32) bool {
 }
 
 /// Adds to `units` what each font-relative unit of `tokens` measures. `em`
-/// needs only a size, and the root's font is the window's, whose `rcap` and
-/// `rlh` need no measure of their own.
+/// and `rem` need only a size.
 fn noteFontUnits(units: *std.EnumSet(FontUnit), tokens: []const Token, source: []const u8) void {
     for (tokens) |token| {
         if (token.tag != .dimension) continue;
         const unit = css_values.Unit.parse(tokenizer.unit(token.loc.slice(source))) orelse continue;
         switch (unit) {
             .ic, .ric => units.insert(.water),
-            .ex, .rex, .cap, .ch, .rch, .lh => units.insert(.other),
+            .ex, .rex, .cap, .rcap, .ch, .rch, .lh, .rlh => units.insert(.other),
             else => {},
         }
     }
@@ -2779,6 +2791,8 @@ const Builder = struct {
             // `smaller` and `larger` are of the parent's font size.
             if (std.mem.eql(u8, mapping.property, "font-weight") and needsOf(value, b.sheet.source, .font_weight).count() != 0) return .contextual;
             if (std.mem.eql(u8, mapping.property, "font-size") and needsOf(value, b.sheet.source, .font_size).count() != 0) return .contextual;
+            // `from-font` is what the element's font measures.
+            if (std.mem.eql(u8, mapping.property, "font-size-adjust") and needsOf(value, b.sheet.source, .font_size_adjust).count() != 0) return .contextual;
         }
         if (css_values.hasVar(value, b.sheet.source)) return .contextual;
         if (query.Units.find(b.sheet, d.value)) |found| {
@@ -3338,8 +3352,8 @@ const SupportsDecider = struct {
         }
         const declared: Sheet.Declaration = .{ .property = property, .name = name, .value = value, .important = false };
         if (containerOf(sheet, declared)) |plan| return plan == .container;
-        if (properties.mapping(property) == null) return false;
         const tokens = sheet.tokens[value.start..value.end];
+        if (properties.mapping(property) == null) return timelines.isSupported(property, .{ .tokens = tokens, .source = sheet.source });
         if (tokens.len == 1 and tokens[0].tag == .ident and Style.Value.keyword(tokens[0].loc.slice(sheet.source)) != null) return true;
         // Only an element decides what a `var()` stands for.
         if (css_values.hasVar(tokens, sheet.source)) return decider.parses(raw, sheet.rangeText(value));

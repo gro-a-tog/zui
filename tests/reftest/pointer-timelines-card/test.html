@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Three cards that lean toward the pointer along x and light up along y,
+   each by its own padding box (pointer-animations-1 §2.1). The pointer
+   rests at (190, 100), inside the second. It is past the right of the
+   first and before the left of the third, which their fills hold at their
+   ends. The bars inside follow the card's box, which is the nearest one
+   around them. The second bar waits for the first half of the timeline,
+   the third runs twice, back and forth, and the fourth runs from right to
+   left, as its own box does. */
+@keyframes lean { from { rotate: y -30deg } to { rotate: y 30deg } }
+@keyframes light { from { background-color: #1e293b } to { background-color: #38bdf8 } }
+@keyframes slide { from { translate: 0px } to { translate: 60px } }
+.page { flex-direction: row; width: 400px; height: 300px; padding: 40px 20px; gap: 30px; }
+.card { width: 100px; height: 200px; padding: 10px; gap: 10px; border: 5px solid #64748b; transform: perspective(500px); background-color: #1e293b;
+  animation: lean linear both, light linear both; animation-timeline: pointer(x), pointer(y); }
+.bar { width: 10px; height: 25px; background-color: #facc15; animation: slide linear both; animation-timeline: pointer(nearest); }
+.late { animation: slide 1s linear 1s both; animation-timeline: pointer(nearest x); }
+.twice { animation: slide 2s linear 2 alternate both; animation-timeline: pointer(nearest inline); }
+.back { direction: rtl; animation: slide ease-in both; animation-timeline: pointer(self); }
+</style>
+<meta name="input" content="move 190 100; wait 0">
+<div class="page">
+  <div class="card"><div class="bar"></div><div class="bar late"></div><div class="bar twice"></div><div class="bar back"></div></div>
+  <div class="card"><div class="bar"></div><div class="bar late"></div><div class="bar twice"></div><div class="bar back"></div></div>
+  <div class="card"><div class="bar"></div><div class="bar late"></div><div class="bar twice"></div><div class="bar back"></div></div>
+</div>
+<script>
+// A browser without `pointer()` holds each animation where the pointer puts
+// it.
+const share = (element, axis, event) => {
+  let left = element.clientLeft, top = element.clientTop;
+  for (let at = element; at; at = at.offsetParent) {
+    left += at.offsetLeft + (at == element ? 0 : at.clientLeft);
+    top += at.offsetTop + (at == element ? 0 : at.clientTop);
+  }
+  return axis == "x" ? (event.clientX - left) / element.clientWidth : (event.clientY - top) / element.clientHeight;
+};
+const hold = (element, shares, duration) => {
+  if (duration) element.style.animationDuration = duration;
+  element.getAnimations().forEach((animation, i) => {
+    animation.pause();
+    animation.currentTime = shares[i] * animation.effect.getComputedTiming().endTime;
+  });
+};
+addEventListener("mousemove", (event) => {
+  for (const card of document.querySelectorAll(".card")) {
+    const x = share(card, "x", event);
+    hold(card, [x, share(card, "y", event)], "1s");
+    const [bar, late, twice, back] = card.children;
+    hold(bar, [x], "1s");
+    hold(late, [x]);
+    hold(twice, [x]);
+    hold(back, [1 - share(back, "x", event)], "1s");
+  }
+});
+</script>

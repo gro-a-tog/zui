@@ -1364,10 +1364,24 @@ pub const Clip = struct {
         is_open_across: bool = false,
         /// Whether it leaves whole what reaches past its top and bottom edges.
         is_open_down: bool = false,
-        _: u4 = 0,
+        /// Whether it is no scroll container along x. `overflow: clip` makes
+        /// none, and `overflow: hidden` one that no person can scroll
+        /// (css-overflow-3 §3.1). Both cut the same.
+        is_fixed_across: bool = false,
+        /// Whether it is no scroll container along y.
+        is_fixed_down: bool = false,
+        _: u2 = 0,
 
         pub fn isOpen(edge: Edge) bool {
             return edge.is_open_across or edge.is_open_down;
+        }
+
+        /// Whether it is the whole of its element's padding edge.
+        pub fn isPlain(edge: Edge) bool {
+            var cut = edge;
+            cut.is_fixed_across = false;
+            cut.is_fixed_down = false;
+            return cut == Edge{};
         }
     };
 

@@ -22,6 +22,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
+const text_element = @import("../text/element.zig");
 const autospace = @import("../text/autospace.zig");
 const hanging = @import("../text/hanging.zig");
 const wrap = @import("../text/wrap.zig");
@@ -551,7 +552,7 @@ pub const Tab = struct {
 
     /// The advance of the tab where its pen stands `pen` from the edge. A pen
     /// that rounding left just short of a stop stands on it.
-    fn advanceFrom(tab: Tab, pen: f32) f32 {
+    pub fn advanceFrom(tab: Tab, pen: f32) f32 {
         if (tab.interval <= 0) return 0;
         const stop = (@floor((pen + rounding) / tab.interval) + 1) * tab.interval;
         return if (stop - pen < tab.least) stop + tab.interval - pen else stop - pen;
@@ -804,7 +805,8 @@ pub const Lines = struct {
     isolate_glyphs: std.ArrayList(?u32) = .empty,
     row_ranks: std.ArrayList(u32) = .empty,
     row_gaps: std.ArrayList([2]f32) = .empty,
-    /// The room that `text-autospace` opens between the glyphs, in the order
+    /// The room that `text-autospace` opens between the glyphs, and that ruby
+    /// closes where an annotation hangs over the text beside it, in the order
     /// of the text, which `text/element.zig` finds as it builds the content.
     gaps: std.ArrayList(autospace.Gap) = .empty,
     /// The boxes of the content with their metrics in the look of a first
@@ -5050,7 +5052,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
             .text => {
                 const run = tape.texts.items[nodes.items(.payload)[c]];
                 const px = run.size * scale;
-                const metrics = try system.fontMetrics(gpa, run.font, px);
+                const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, run), px);
                 const ascent = @round(metrics.ascent);
                 const descent = @round(metrics.descent);
                 const distance = style.line_height.of(run.line_height, run.size);

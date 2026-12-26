@@ -1664,7 +1664,7 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     // pixel above its text and rounds its baseline down the line, so the
     // text stays where layout put it.
     const shaped = tape.texts.items[payload];
-    const metrics = try system.fontMetrics(gpa, shaped.font, shaped.size * scale);
+    const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, shaped), shaped.size * scale);
     const font_height = @round(metrics.ascent) + @round(metrics.descent);
     const half = ((line.h * scale) - font_height) / 2;
     var marks = line.*;
@@ -1726,7 +1726,7 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
     state.caret_x = caret_x;
     // A caret as tall as the font's ascent and descent, centred in its
     // row, as `placeOne` centres it in the one line.
-    const metrics = try system.fontMetrics(gpa, shaped.font, shaped.size * scale);
+    const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, shaped), shaped.size * scale);
     const font_height = @round(metrics.ascent) + @round(metrics.descent);
     const half = ((row.height * scale) - font_height) / 2;
     const caret_width = state.caret_width;

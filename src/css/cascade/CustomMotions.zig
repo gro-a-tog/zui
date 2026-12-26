@@ -12,6 +12,7 @@ const registered = @import("../registered.zig");
 const Sheet = @import("../Sheet.zig");
 const tokenizer = @import("../tokenizer.zig");
 const values = @import("../values.zig");
+const animation = @import("../../animation.zig");
 const motion = @import("../../motion.zig");
 const Tape = @import("../../Tape.zig");
 const Customs = @import("Customs.zig");
@@ -33,6 +34,8 @@ under_way: usize = 0,
 /// The animations through keyframes that declare custom properties or a
 /// property of `Motions.Stepped`, of each element that declares one.
 animated: std.ArrayList(Animated) = .empty,
+/// The typed properties that those animations show now.
+animating: std.ArrayList(Animating) = .empty,
 /// What each element whose transition moves custom properties showed the
 /// last time the cascade reached it, by the element's key.
 showed: std.array_hash_map.Auto(Tape.Key, Showed) = .empty,
@@ -45,6 +48,8 @@ shapes: std.array_hash_map.Auto(Tape.Key, float_shape_motions.Moving) = .empty,
 /// Room for `follow`: the values it hands back, and their text.
 shown: std.ArrayList(Shown) = .empty,
 text: std.ArrayList(u8) = .empty,
+/// Room for `placed`.
+placed_items: PlacedItems = .{},
 
 /// A transition of one custom property of one element.
 pub const Running = struct {
@@ -124,21 +129,80 @@ pub const Animated = struct {
     /// Whether its keyframes declare custom properties, and a font size.
     moves_customs: bool = false,
     moves_size: bool = false,
+    /// Whether `animating` holds every custom property it shows, and its
+    /// keyframes declare no property of `Motions.Stepped`.
+    is_live: bool = false,
+    /// Whether it had ended at the last step, after which it moves nothing.
+    is_over: bool = false,
     /// When a step last gave its values or ended them, if one did.
     moved: ?Io.Timestamp = null,
+    /// The timeline it follows in place of the clock, which holds it as a
+    /// pause does.
+    timeline: ?Follower = null,
+
+    /// How an animation follows its timeline: by the one of zui's own
+    /// properties that the same item of the element's list makes, which reads
+    /// the timeline for both.
+    pub const Follower = struct {
+        /// The animation of `animation.Table.progressOn`.
+        index: u8,
+        /// The fill the item declares.
+        fill: motion.css.Fill,
+        progress: ?f64,
+        /// The `Placement.count` of the ranges that its keyframes stood in at
+        /// the last restyle, or 0 for keyframes that name none.
+        placement: u32,
+        /// Whether the timeline moved since the last step.
+        has_moved: bool = false,
+    };
 
     /// How far it has run at `now`, its pauses left out.
     pub fn elapsed(animated: *const Animated, now: Io.Timestamp) Io.Duration {
         return animated.paused orelse animated.start.durationTo(now);
     }
 
-    /// Whether frames move it: it runs and has not ended, or it ended since
-    /// the last step and its element still shows its values.
-    pub fn isMoving(animated: *const Animated, now: Io.Timestamp) bool {
-        if (animated.paused != null) return false;
-        const elapsed_now = animated.elapsed(now);
-        const phase = animated.timing.phaseOf(elapsed_now);
-        return phase != .after or (animated.applied and !animated.timing.applies(phase));
+    /// Whether the next step moves it: it runs and has not ended, or it ended
+    /// since the last step, or its timeline moved.
+    pub fn isMoving(animated: *const Animated) bool {
+        if (animated.timeline) |*timeline| return timeline.has_moved;
+        return animated.paused == null and !animated.is_over;
+    }
+
+    /// How far through its keyframes it is at `now`, or null while it
+    /// applies nothing.
+    fn progressAt(animated: *const Animated, now: Io.Timestamp) ?f32 {
+        return motion.css.sample(animated.timing, animated.elapsed(now));
+    }
+
+    fn isPast(animated: *const Animated, now: Io.Timestamp) bool {
+        return animated.timing.phaseOf(animated.elapsed(now)) == .after;
+    }
+};
+
+/// A typed custom property of one element that an animation shows.
+pub const Animating = struct {
+    element: Tape.Key,
+    /// The place in the element's `animation` list of the item that gives
+    /// the value: the last that sets the property.
+    place: u32,
+    /// The property's name, which the table owns, as a transition's.
+    name: []u8,
+    syntax: registered.Syntax,
+    /// The live value of `Customs` that shows it, once shown.
+    slot: ?Customs.Slot = null,
+    /// The keyframes that set it, as the last restyle of the element read
+    /// them, from one at 0 to one at 1.
+    stops: std.MultiArrayList(Stop) = .empty,
+    /// Whether the step under way reached it.
+    is_seen: bool = true,
+
+    const Stop = struct { at: motion.css.Stop, value: motion.css.Vector };
+
+    /// The value it shows at progress `at`.
+    fn valueAt(animating: *const Animating, at: f32) registered.Typed {
+        const interval = motion.css.between(animating.stops.items(.at), at);
+        const stop_values = animating.stops.items(.value);
+        return .fromVector(animating.syntax, motion.css.lerp(stop_values[interval.first], stop_values[interval.second], interval.fraction));
     }
 };
 
@@ -179,6 +243,8 @@ pub const Place = struct {
     view: Tape.Key,
     node: u32,
     stamp: u32,
+    /// The motions of the window's own properties.
+    table: *const animation.Table,
 };
 
 /// The value a property under way shows, as a run of the tokens that
@@ -195,11 +261,14 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     for (motions.running.items) |running| gpa.free(running.text);
     motions.running.deinit(gpa);
     motions.animated.deinit(gpa);
+    for (motions.animating.items) |*animating| freeAnimating(gpa, animating);
+    motions.animating.deinit(gpa);
     motions.showed.deinit(gpa);
     motions.sizes.deinit(gpa);
     for (motions.shapes.values()) |*shape| shape.deinit(gpa);
     motions.shapes.deinit(gpa);
     motions.shown.deinit(gpa);
+    motions.placed_items.deinit(gpa);
     motions.text.deinit(gpa);
     motions.* = undefined;
 }
@@ -211,6 +280,8 @@ pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
     motions.running.clearRetainingCapacity();
     motions.under_way = 0;
     motions.animated.clearRetainingCapacity();
+    for (motions.animating.items) |*animating| freeAnimating(gpa, animating);
+    motions.animating.clearRetainingCapacity();
     motions.showed.clearRetainingCapacity();
     motions.sizes.clearRetainingCapacity();
     for (motions.shapes.values()) |*shape| shape.deinit(gpa);
@@ -223,12 +294,12 @@ pub fn forgetMaps(motions: *CustomMotions) void {
     motions.showed.clearRetainingCapacity();
 }
 
-/// Whether a transition is under way or an animation moves, at `now`,
-/// which the window moves at each frame.
-pub fn isMoving(motions: *const CustomMotions, now: Io.Timestamp) bool {
+/// Whether a transition is under way or an animation moves, which the
+/// window moves at each frame.
+pub fn isMoving(motions: *const CustomMotions) bool {
     if (motions.under_way != 0) return true;
     for (motions.animated.items) |*animated| {
-        if (animated.isMoving(now)) return true;
+        if (animated.isMoving()) return true;
     }
     return false;
 }
@@ -252,15 +323,164 @@ pub fn transitionsOf(motions: *const CustomMotions, element: Tape.Key) []const R
     return motions.running.items[span.start..span.end];
 }
 
-/// Moves the live value of each transition of element `element` to where it
-/// is at `now`, writing no text, for a frame in which only the clock moved
-/// for the element. Returns false when a transition has ended, moves
-/// discretely, shows no live value, inherits or changed form, or when an
-/// animation moves the element's custom properties. The cascade then
-/// follows the element whole.
+/// Reads the timelines that animations follow from `table`, and returns
+/// whether one moved since the last step of its animation.
+pub fn readTimelines(motions: *CustomMotions, table: *const animation.Table) bool {
+    var has_moved = false;
+    for (motions.animated.items) |*animated| {
+        const timeline = if (animated.timeline) |*found| found else continue;
+        const progress = table.progressOn(animated.element, timeline.index, animated.name);
+        if (placementCount(table, animated.element, timeline.index) != timeline.placement) {
+            // The restyle of the element reads its keyframes again.
+            timeline.has_moved = true;
+            animated.is_live = false;
+        }
+        if (!std.meta.eql(progress, timeline.progress)) {
+            timeline.progress = progress;
+            if (animation.timelines.hold(&animated.timing, &animated.paused, timeline.fill, progress)) timeline.has_moved = true;
+        }
+        has_moved = has_moved or timeline.has_moved;
+    }
+    return has_moved;
+}
+
+/// The `Placement.count` of the keyframes of animation `index` of `element`, or
+/// 0 when none of them names a range.
+fn placementCount(table: *const animation.Table, element: Tape.Key, index: u8) u32 {
+    const placement = table.timelines.placed.placementOf(.{ .element = element, .property = .transform, .animation = index }) orelse return 0;
+    return placement.count;
+}
+
+/// `animations`, those of the element at `place`, or where a keyframe names a
+/// range of its timeline, a copy whose keyframes stand where the last layout
+/// put that, without those of a range that the timeline does not have. Valid
+/// until the next call.
+pub fn placed(motions: *CustomMotions, gpa: Allocator, place: Place, animations: []const Motions.CustomAnimation) Allocator.Error![]const Motions.CustomAnimation {
+    const is_ranged = for (animations) |*item| {
+        if (isRanged(item.frames) or isRanged(item.steps)) break true;
+    } else false;
+    if (!is_ranged) return animations;
+    const room = &motions.placed_items;
+    room.clear();
+    var frame_count: usize = 0;
+    var step_count: usize = 0;
+    for (animations) |*item| {
+        frame_count += item.frames.len;
+        step_count += item.steps.len;
+    }
+    try room.items.ensureTotalCapacity(gpa, animations.len);
+    try room.frames.ensureTotalCapacity(gpa, frame_count);
+    try room.steps.ensureTotalCapacity(gpa, step_count);
+    for (animations) |*item| {
+        const placement = place.table.timelines.placed.placementOf(.{ .element = place.element, .property = .transform, .animation = item.index });
+        const copy = room.items.addOneAssumeCapacity();
+        copy.* = item.*;
+        copy.frames = placeFrames(Motions.CustomFrame, &room.frames, item.frames, placement);
+        copy.steps = placeFrames(Motions.StepFrame, &room.steps, item.steps, placement);
+    }
+    return room.items.items;
+}
+
+/// Room for what `placed` returns.
+const PlacedItems = struct {
+    items: std.ArrayList(Motions.CustomAnimation) = .empty,
+    frames: std.ArrayList(Motions.CustomFrame) = .empty,
+    steps: std.ArrayList(Motions.StepFrame) = .empty,
+
+    fn clear(room: *PlacedItems) void {
+        room.items.clearRetainingCapacity();
+        room.frames.clearRetainingCapacity();
+        room.steps.clearRetainingCapacity();
+    }
+
+    fn deinit(room: *PlacedItems, gpa: Allocator) void {
+        room.items.deinit(gpa);
+        room.frames.deinit(gpa);
+        room.steps.deinit(gpa);
+    }
+};
+
+/// Whether one of `frames` names a range, which stands after those that do
+/// not.
+fn isRanged(frames: anytype) bool {
+    return frames.len != 0 and frames[frames.len - 1].range != null;
+}
+
+/// `frames`, each a `Frame`, where `placement` puts them, appended to `room`,
+/// which has room for them.
+fn placeFrames(comptime Frame: type, room: *std.ArrayList(Frame), frames: []const Frame, placement: ?*const animation.timelines.Placement) []const Frame {
+    if (!isRanged(frames)) return frames;
+    const first = room.items.len;
+    for (frames) |frame| {
+        var copy = frame;
+        if (frame.range != null) copy.offset = (placement orelse continue).offsetOf(frame.range, frame.offset) orelse continue;
+        room.appendAssumeCapacity(copy);
+    }
+    std.sort.insertion(Frame, room.items[first..], {}, struct {
+        fn isBefore(_: void, a: Frame, b: Frame) bool {
+            return a.offset < b.offset;
+        }
+    }.isBefore);
+    return room.items[first..];
+}
+
+/// The live value that shows the custom property `name` of `element`, or
+/// null when no motion shows it in one.
+pub fn slotOf(motions: *const CustomMotions, element: Tape.Key, name: []const u8) ?Customs.Slot {
+    // A transition wins over an animation, as `follow` has it.
+    for (motions.transitionsOf(element)) |*running| {
+        if (Customs.eqlName(running.nameOf(), name)) return running.slot;
+    }
+    for (motions.animating.items) |*animating| {
+        if (animating.element == element and Customs.eqlName(animating.name, name)) return animating.slot;
+    }
+    return null;
+}
+
+/// Whether element `element` has a motion that moves its custom properties,
+/// and every one shows a live value that `stepLive` may move.
+pub fn isLive(motions: *const CustomMotions, customs: *const Customs, element: Tape.Key) bool {
+    const transitions = motions.transitionsOf(element);
+    for (transitions) |*running| {
+        if (running.way != .typed or !hasOneRegion(customs, running.slot)) return false;
+    }
+    var is_any = transitions.len != 0;
+    for (motions.animated.items) |*animated| {
+        if (animated.element != element) continue;
+        if (!animated.is_live) return false;
+        is_any = true;
+    }
+    for (motions.animating.items) |*animating| {
+        if (animating.element == element and !hasOneRegion(customs, animating.slot)) return false;
+    }
+    return is_any;
+}
+
+/// Whether `slot` is a live value of a property that no child inherits.
+fn hasOneRegion(customs: *const Customs, slot: ?Customs.Slot) bool {
+    return customs.live.items[@backingInt(slot orelse return false)].count == 1;
+}
+
+/// Moves the live value of each transition and animation of element
+/// `element` to where it is at `now`, writing no text, for a frame in which
+/// only the clock moved for the element. Returns false when one has ended,
+/// moves discretely, shows no live value, inherits or changed form, or when
+/// an animation begins or stops to give values. The cascade then follows
+/// the element whole.
 pub fn stepLive(motions: *CustomMotions, customs: *Customs, element: Tape.Key, now: Io.Timestamp, stamp: u32) bool {
-    for (motions.animated.items) |animated| {
-        if (animated.element == element) return false;
+    for (motions.animated.items) |*animated| {
+        if (animated.element != element) continue;
+        if (!animated.is_live or animated.applied != (animated.progressAt(now) != null)) return false;
+        animated.stamp = stamp;
+        animated.is_over = animated.isPast(now);
+        if (animated.timeline) |*timeline| timeline.has_moved = false;
+    }
+    for (motions.animating.items) |*animating| {
+        if (animating.element != element) continue;
+        if (!hasOneRegion(customs, animating.slot)) return false;
+        const shown = animating.valueAt(motions.animatedAt(element, animating.place).?.progressAt(now) orelse return false);
+        if (!customs.isLiveFor(animating.slot.?, shown)) return false;
+        customs.moveLive(animating.slot.?, shown, stamp);
     }
     const span = motions.spanOf(element);
     for (motions.running.items[span.start..span.end]) |running| {
@@ -289,7 +509,7 @@ pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, e
     i = motions.animated.items.len;
     while (i > 0) {
         i -= 1;
-        if (motions.animated.items[i].element == element) _ = motions.animated.orderedRemove(i);
+        if (motions.animated.items[i].element == element) motions.removeAnimated(gpa, customs, i);
     }
     _ = motions.showed.swapRemove(element);
     motions.dropSize(element);
@@ -310,6 +530,18 @@ pub fn dropShape(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) voi
     dropped.value.deinit(gpa);
 }
 
+/// Ends every motion of the elements of view `view`, which is gone, and
+/// forgets what they showed.
+pub fn dropView(motions: *CustomMotions, gpa: Allocator, customs: *Customs, view: Tape.Key) void {
+    var i = motions.running.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (motions.running.items[i].view == view) motions.remove(gpa, customs, i);
+    }
+    motions.sweep(gpa, customs, view, null);
+    motions.sweepStepped(gpa, view, null);
+}
+
 /// Keeps `map` as what the element at `place` showed, which a transition
 /// moved at `moved`, or null where none did since the element was last
 /// followed.
@@ -328,8 +560,8 @@ pub fn hasPlaces(motions: *const CustomMotions) bool {
 /// Forgets what each element of view `view` showed that pass `stamp`, which
 /// restyled every element of the view, did not reach, and ends its
 /// animations: the elements that went, and those whose motions no longer
-/// move custom properties.
-pub fn sweep(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
+/// move custom properties. With no `stamp`, every element of the view.
+pub fn sweep(motions: *CustomMotions, gpa: Allocator, customs: *Customs, view: Tape.Key, stamp: ?u32) void {
     const showed = motions.showed.values();
     var i = showed.len;
     while (i > 0) {
@@ -340,13 +572,14 @@ pub fn sweep(motions: *CustomMotions, view: Tape.Key, stamp: u32) void {
     while (i > 0) {
         i -= 1;
         const animated = motions.animated.items[i];
-        if (animated.view == view and animated.stamp != stamp) _ = motions.animated.orderedRemove(i);
+        if (animated.view == view and animated.stamp != stamp) motions.removeAnimated(gpa, customs, i);
     }
 }
 
 /// Forgets the font size and the shape of each element of view `view` that
 /// pass `stamp`, which restyled every element of the view, did not reach.
-pub fn sweepStepped(motions: *CustomMotions, gpa: Allocator, view: Tape.Key, stamp: u32) void {
+/// With no `stamp`, every element of the view.
+pub fn sweepStepped(motions: *CustomMotions, gpa: Allocator, view: Tape.Key, stamp: ?u32) void {
     var i = motions.sizes.count();
     while (i > 0) {
         i -= 1;
@@ -364,7 +597,7 @@ pub fn sweepStepped(motions: *CustomMotions, gpa: Allocator, view: Tape.Key, sta
 /// Follows the custom properties of the element at `place` from what it
 /// showed to `target`, the map its declarations make over its parent's
 /// `outer`, at `now`: starts, changes and ends the transitions of `list`,
-/// steps the animations of `animations`, and returns the value each moving
+/// steps the animations of `declared_animations`, and returns the value each moving
 /// property shows, valid until the next call. The animations' values come
 /// first, so that a transition of the same property wins. `sheet_source` is
 /// the sheet's text.
@@ -375,11 +608,12 @@ pub fn follow(
     sheet_source: []const u8,
     place: Place,
     list: []const CustomTransition,
-    animations: []const Motions.CustomAnimation,
+    declared_animations: []const Motions.CustomAnimation,
     outer: Customs.Map,
     target: Customs.Map,
     now: Io.Timestamp,
 ) Allocator.Error![]const Shown {
+    const animations = try motions.placed(gpa, place, declared_animations);
     motions.shown.clearRetainingCapacity();
     try motions.animate(gpa, customs, sheet_source, place, animations, outer, target, now);
     var span = motions.spanOf(place.element);
@@ -439,6 +673,30 @@ fn remove(motions: *CustomMotions, gpa: Allocator, customs: *Customs, i: usize) 
     if (running.slot) |slot| customs.closeLive(slot);
     _ = motions.running.orderedRemove(i);
     motions.under_way -= 1;
+}
+
+/// Ends the animation at `i` of `animated`, and leaves the live values it
+/// shows.
+fn removeAnimated(motions: *CustomMotions, gpa: Allocator, customs: *Customs, i: usize) void {
+    const animated = motions.animated.orderedRemove(i);
+    var at = motions.animating.items.len;
+    while (at > 0) {
+        at -= 1;
+        const animating = &motions.animating.items[at];
+        if (animating.element == animated.element and animating.place == animated.place) motions.removeAnimating(gpa, customs, at);
+    }
+}
+
+fn removeAnimating(motions: *CustomMotions, gpa: Allocator, customs: *Customs, i: usize) void {
+    const animating = &motions.animating.items[i];
+    if (animating.slot) |slot| customs.closeLive(slot);
+    freeAnimating(gpa, animating);
+    _ = motions.animating.orderedRemove(i);
+}
+
+fn freeAnimating(gpa: Allocator, animating: *Animating) void {
+    gpa.free(animating.name);
+    animating.stops.deinit(gpa);
 }
 
 /// Changes the transition `running` of an element whose declarations now
@@ -572,24 +830,43 @@ fn animate(
     target: Customs.Map,
     now: Io.Timestamp,
 ) Allocator.Error!void {
-    try motions.stepAnimations(gpa, place, animations, now);
-    for (animations) |*item| {
+    try motions.stepAnimations(gpa, customs, place, animations, now);
+    for (motions.animating.items) |*animating| {
+        if (animating.element == place.element) animating.is_seen = false;
+    }
+    for (animations, 0..) |*item, i| {
+        motions.animatedOf(place.element, item).?.is_live = item.steps.len == 0;
         const at = motions.progressOf(place.element, item, now) orelse continue;
         for (item.frames, 0..) |frame, f| {
-            const is_first = for (item.frames[0..f]) |earlier| {
-                if (Customs.eqlName(earlier.name, frame.name)) break false;
+            if (hasFrameOf(item.frames[0..f], frame.name)) continue;
+            // The last item that gives the property a value wins.
+            const is_last = for (animations[i + 1 ..]) |*later| {
+                if (hasFrameOf(later.frames, frame.name) and motions.progressOf(place.element, later, now) != null) break false;
             } else true;
-            if (!is_first) continue;
-            const run = try motions.animatedValue(gpa, customs, sheet_source, item, frame.name, outer, target, at);
+            if (!is_last) continue;
+            const run = try motions.animatedValue(gpa, customs, sheet_source, place, item, frame.name, outer, target, at);
             try motions.shown.append(gpa, .{ .name = frame.name, .run = run, .is_animated = true });
         }
     }
+    var i = motions.animating.items.len;
+    while (i > 0) {
+        i -= 1;
+        const animating = &motions.animating.items[i];
+        if (animating.element == place.element and !animating.is_seen) motions.removeAnimating(gpa, customs, i);
+    }
+}
+
+/// Whether one of `frames` declares the property `name`.
+fn hasFrameOf(frames: []const Motions.CustomFrame, name: []const u8) bool {
+    return for (frames) |frame| {
+        if (Customs.eqlName(frame.name, name)) break true;
+    } else false;
 }
 
 /// Steps each item of `animations`, the animation of the element at `place`,
 /// to `now`. An item the element no longer declares goes, and one it
 /// declares again starts again.
-pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, place: Place, animations: []const Motions.CustomAnimation, now: Io.Timestamp) Allocator.Error!void {
+pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, customs: *Customs, place: Place, animations: []const Motions.CustomAnimation, now: Io.Timestamp) Allocator.Error!void {
     var i = motions.animated.items.len;
     while (i > 0) {
         i -= 1;
@@ -598,7 +875,7 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, place: Place, ani
         const is_declared = for (animations) |item| {
             if (item.place == animated.place and std.hash.Wyhash.hash(0, item.name) == animated.name) break true;
         } else false;
-        if (!is_declared) _ = motions.animated.orderedRemove(i);
+        if (!is_declared) motions.removeAnimated(gpa, customs, i);
     }
     for (animations) |*item| {
         const animated = motions.animatedOf(place.element, item) orelse added: {
@@ -618,24 +895,38 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, place: Place, ani
         animated.view = place.view;
         animated.node = place.node;
         animated.stamp = place.stamp;
-        animated.timing = item.timing;
         animated.moves_customs = item.frames.len != 0;
         animated.moves_size = for (item.steps) |frame| {
             if (frame.property == .font_size) break true;
         } else false;
-        // A pause holds the time it has run, and running again goes on from
-        // there (css-animations-1 §4.8, `animation-play-state`).
-        switch (item.play_state) {
-            .paused => if (animated.paused == null) {
-                animated.paused = animated.start.durationTo(now);
-            },
-            .running => if (animated.paused) |held| {
-                animated.start = now.subDuration(held);
+        if (item.timeline) |attachment| {
+            const progress = place.table.progressOn(place.element, item.index, animated.name);
+            animated.timeline = .{ .index = item.index, .fill = item.timing.fill, .progress = progress, .placement = placementCount(place.table, place.element, item.index) };
+            animated.timing = animation.timelines.timingOf(item.timing, attachment);
+            _ = animation.timelines.hold(&animated.timing, &animated.paused, item.timing.fill, progress);
+        } else {
+            if (animated.timeline != null) {
+                animated.timeline = null;
+                animated.start = now;
                 animated.paused = null;
-            },
+            }
+            animated.timing = item.timing;
+            // A pause holds the time it has run, and running again goes on
+            // from there (css-animations-1 §4.8, `animation-play-state`).
+            switch (item.play_state) {
+                .paused => if (animated.paused == null) {
+                    animated.paused = animated.start.durationTo(now);
+                },
+                .running => if (animated.paused) |held| {
+                    animated.start = now.subDuration(held);
+                    animated.paused = null;
+                },
+            }
         }
         animated.applied_before = animated.applied;
-        animated.applied = item.timing.appliesAt(animated.elapsed(now));
+        const phase = animated.timing.phaseOf(animated.elapsed(now));
+        animated.applied = animated.timing.applies(phase);
+        animated.is_over = phase == .after;
         if (animated.applied or animated.applied_before) animated.moved = now;
     }
 }
@@ -645,7 +936,14 @@ pub fn stepAnimations(motions: *CustomMotions, gpa: Allocator, place: Place, ani
 /// nothing.
 pub fn progressOf(motions: *const CustomMotions, element: Tape.Key, item: *const Motions.CustomAnimation, now: Io.Timestamp) ?f32 {
     const animated = motions.animatedOf(element, item) orelse return null;
-    return motion.css.sample(item.timing, animated.elapsed(now));
+    return animated.progressAt(now);
+}
+
+/// The animation of `animated` at `place` of the list of element `element`.
+fn animatedAt(motions: *const CustomMotions, element: Tape.Key, place: u32) ?*Animated {
+    return for (motions.animated.items) |*animated| {
+        if (animated.element == element and animated.place == place) break animated;
+    } else null;
 }
 
 /// The animation of `animated` that runs `item` for element `element`.
@@ -666,9 +964,7 @@ fn animates(motions: *const CustomMotions, element: Tape.Key, animations: []cons
         if (animated.element != element or !(animated.applied or animated.applied_before)) continue;
         for (animations) |item| {
             if (item.place != animated.place) continue;
-            for (item.frames) |frame| {
-                if (Customs.eqlName(frame.name, name)) return true;
-            }
+            if (hasFrameOf(item.frames, name)) return true;
         }
     }
     return false;
@@ -697,20 +993,27 @@ pub fn Stops(comptime T: type) type {
         /// the first to the second.
         pub const Interval = struct { from: T, to: T, fraction: f32 };
 
-        /// Adds the value of a keyframe at `offset`, which stands before none
-        /// that was added. A later one at the same offset wins.
-        pub fn add(s: *Self, offset: f32, easing: ?motion.Easing, value: T) void {
-            if (s.len == 0 and offset > 0) s.append(0, null, s.own);
-            if (s.len != 0 and s.stops[s.len - 1].offset == offset) s.len -= 1;
+        /// Adds the value that `frame`, a `Motions.CustomFrame` or a
+        /// `Motions.StepFrame`, gives, which stands before none that was
+        /// added. A later one at the same offset wins, except at a point of
+        /// a range, where the property jumps from the one to the other.
+        pub fn add(s: *Self, frame: anytype, value: T) void {
+            if (s.len == 0 and frame.offset > 0) s.append(0, null, s.own);
+            if (s.len != 0 and s.stops[s.len - 1].offset == frame.offset and frame.range == null) s.len -= 1;
             if (s.len == max_stops - 1) return;
-            s.append(offset, easing, value);
+            s.append(frame.offset, frame.easing, value);
+        }
+
+        /// Adds the element's own value at 1 where no keyframe stands there.
+        fn end(s: *Self) void {
+            if (s.stops[s.len - 1].offset < 1) s.append(1, null, s.own);
         }
 
         /// The values on either side of the progress `at`, or null where no
         /// keyframe gave one.
         pub fn between(s: *Self, at: f32) ?Interval {
             if (s.len == 0) return null;
-            if (s.stops[s.len - 1].offset < 1) s.append(1, null, s.own);
+            s.end();
             if (s.len == 1) return .{ .from = s.values[0], .to = s.values[0], .fraction = 0 };
             const interval = motion.css.between(s.stops[0..s.len], at);
             return .{ .from = s.values[interval.first], .to = s.values[interval.second], .fraction = interval.fraction };
@@ -728,12 +1031,14 @@ pub fn Stops(comptime T: type) type {
 /// progress `at`, kept in `customs`, or null for the guaranteed-invalid
 /// value: between the keyframes on either side, along the easing of the
 /// first, with its value in `target` at 0 and 1 where no keyframe declares
-/// it (css-animations-1 §3). A value that is not typed changes half way.
+/// it (css-animations-1 §3). Where every keyframe gives a typed value it is
+/// in a live value. A value that is not typed changes half way.
 fn animatedValue(
     motions: *CustomMotions,
     gpa: Allocator,
     customs: *Customs,
     sheet_source: []const u8,
+    place: Place,
     item: *const Motions.CustomAnimation,
     name: []const u8,
     outer: Customs.Map,
@@ -744,18 +1049,25 @@ fn animatedValue(
     var stops: Stops(?[]const Token) = .{ .own = base, .easing = item.easing };
     for (item.frames) |frame| {
         if (!Customs.eqlName(frame.name, name)) continue;
-        stops.add(frame.offset, frame.easing, keyframeValue(customs, customs.sourceOf(sheet_source), outer, base, name, frame.value));
+        stops.add(&frame, keyframeValue(customs, customs.sourceOf(sheet_source), outer, base, name, frame.value));
     }
-    const interval = stops.between(at) orelse return null;
+    if (stops.len == 0) return null;
+    stops.end();
+    const registration = customs.registrationOf(name);
+    if (registration) |found| if (found.syntax != .universal) {
+        if (try motions.showLive(gpa, customs, sheet_source, place, item.place, found, target, stops.stops[0..stops.len], stops.values[0..stops.len], at)) |run| return run;
+    };
+    motions.animatedOf(place.element, item).?.is_live = false;
+    const interval = stops.between(at).?;
     const from = interval.from;
     const to = interval.to;
     motions.text.clearRetainingCapacity();
-    if (customs.registrationOf(name)) |registration| if (registration.syntax != .universal) moved: {
-        const start_value = try typedOf(customs, gpa, sheet_source, registration.syntax, target, from orelse break :moved) orelse break :moved;
-        const end_value = try typedOf(customs, gpa, sheet_source, registration.syntax, target, to orelse break :moved) orelse break :moved;
+    if (registration) |found| if (found.syntax != .universal) moved: {
+        const start_value = try typedOf(customs, gpa, sheet_source, found.syntax, target, from orelse break :moved) orelse break :moved;
+        const end_value = try typedOf(customs, gpa, sheet_source, found.syntax, target, to orelse break :moved) orelse break :moved;
         var out: Io.Writer.Allocating = .fromArrayList(gpa, &motions.text);
         defer motions.text = out.toArrayList();
-        const shown_value = registered.Typed.fromVector(registration.syntax, motion.css.lerp(start_value, end_value, interval.fraction));
+        const shown_value = registered.Typed.fromVector(found.syntax, motion.css.lerp(start_value, end_value, interval.fraction));
         shown_value.format(&out.writer) catch return error.OutOfMemory;
         return customs.declare(gpa, sheet_source, out.written());
     };
@@ -764,6 +1076,53 @@ fn animatedValue(
     // read from a copy.
     try motions.text.appendSlice(gpa, textOf(shown, customs.sourceOf(sheet_source)));
     return customs.declare(gpa, sheet_source, motions.text.items);
+}
+
+/// Shows at progress `at` the property that `registration` registers, of the
+/// element at `place`, in a live value, between the keyframes `stops`, whose
+/// values are `tokens`. Returns its run, or null when a keyframe gives no
+/// typed value.
+fn showLive(
+    motions: *CustomMotions,
+    gpa: Allocator,
+    customs: *Customs,
+    sheet_source: []const u8,
+    place: Place,
+    item: u32,
+    registration: *const Customs.Registration,
+    target: Customs.Map,
+    stops: []const motion.css.Stop,
+    tokens: []const ?[]const Token,
+    at: f32,
+) Allocator.Error!?Sheet.Range {
+    var vectors: [max_stops]motion.css.Vector = undefined;
+    for (tokens, vectors[0..tokens.len]) |value, *vector| {
+        vector.* = try typedOf(customs, gpa, sheet_source, registration.syntax, target, value orelse return null) orelse return null;
+    }
+    const animating = for (motions.animating.items) |*found| {
+        if (found.element == place.element and Customs.eqlName(found.name, registration.name)) break found;
+    } else added: {
+        try motions.animating.ensureUnusedCapacity(gpa, 1);
+        motions.animating.appendAssumeCapacity(.{ .element = place.element, .place = item, .name = try gpa.dupe(u8, registration.name), .syntax = registration.syntax });
+        break :added &motions.animating.items[motions.animating.items.len - 1];
+    };
+    animating.place = item;
+    animating.is_seen = true;
+    try animating.stops.resize(gpa, stops.len);
+    @memcpy(animating.stops.items(.at), stops);
+    @memcpy(animating.stops.items(.value), vectors[0..stops.len]);
+    const shown = animating.valueAt(at);
+    if (animating.slot) |slot| if (!customs.isLiveFor(slot, shown)) {
+        customs.closeLive(slot);
+        animating.slot = null;
+    };
+    if (animating.slot) |slot| {
+        customs.setLive(slot, shown, place.stamp);
+    } else {
+        // As a transition's, by `show`.
+        animating.slot = try customs.openLive(gpa, sheet_source, shown, registration.inherits, place.stamp);
+    }
+    return customs.liveRun(animating.slot.?);
 }
 
 /// The value that a keyframe's `tokens` give the property `name`, or null for

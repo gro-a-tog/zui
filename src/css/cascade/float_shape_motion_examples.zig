@@ -20,7 +20,7 @@ fn radiusOf(dial: *const Dial) !f32 {
 }
 
 fn isMoving(dial: *const Dial) bool {
-    return dial.window.core.styles.?.isMovingCustoms(dial.window.core.scene.animations.now);
+    return dial.window.core.styles.?.isMovingCustoms();
 }
 
 fn at(x: f32, y: f32) style.paint.Position {
