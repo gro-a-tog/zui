@@ -128,6 +128,8 @@ test "two border shapes of any kind hold the border between them, and the inner 
     try expectPixels(rounded ++ " .child { background: lime }", &.{ .{ 20, 3, red }, .{ 8, 20, red }, .{ 20, 9, red }, .{ 11, 11, red }, .{ 12, 12, lime }, .{ 27, 27, lime }, .{ 31, 31, red }, .{ 3, 3, white } });
     // A sharp square around a rounded one.
     try expectPixels(".box { box-sizing: border-box; border: 4px solid red; border-shape: inset(0) inset(4px round 12px); background: blue }", &.{ .{ 0, 0, red }, .{ 6, 6, red }, .{ 14, 14, blue }, .{ 20, 5, red }, .{ 20, 9, blue } });
+    // One as far in as the border is wide, where a box has a sharp corner.
+    try expectPixels(".box { box-sizing: border-box; border: 4px solid red; border-shape: inset(0) inset(0 round 12px); background: blue }", &.{ .{ 0, 0, red }, .{ 6, 6, red }, .{ 14, 14, blue }, .{ 20, 3, red }, .{ 20, 5, blue } });
 }
 
 test "a border shape draws its border as the first of its sides that has a style" {
