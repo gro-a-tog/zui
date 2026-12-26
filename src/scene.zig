@@ -1354,12 +1354,7 @@ pub const Drawn = struct {
     /// How many paints of the segment ended since `compose` last placed it.
     /// Each moved its generation on by one, as each rewrite of a look does.
     paints: u32 = 0,
-    /// Whether the segment was painted since `compose` last placed it.
-    is_painted: bool = false,
-    /// Whether planes draw the segment, where `compose` places nothing: a
-    /// view in a plane of another, whose `covered` is then all that the
-    /// plane's context covers, or what the planes of a view hold.
-    is_held: bool = false,
+    state: State = .composed,
     /// The records and clips the segment was drawn with, which a paint
     /// leaves here for `compose` to compare with what it wrote. Swapped with
     /// the segment's own lists and never copied, so each keeps its capacity.
@@ -1369,6 +1364,17 @@ pub const Drawn = struct {
     /// placed it, by the run's index, so that it finds a run that a scroll
     /// moved since. A paint gives it the room.
     origins: std.ArrayList(Point) = .empty,
+
+    pub const State = enum(u8) {
+        /// `compose` placed it.
+        composed,
+        /// It was painted since `compose` or a plane last showed it.
+        painted,
+        /// Planes draw it, where `compose` places nothing: a view in a plane
+        /// of another, whose `covered` is then all that the plane's context
+        /// covers, or what the planes of a view hold.
+        held,
+    };
 };
 
 /// A rectangle of whole device pixels, from the window's top-left corner.
@@ -1938,6 +1944,19 @@ pub const Scene = struct {
     /// window coordinates and logical pixels.
     pub fn damageRect(scene: *Scene, rect: Rect) void {
         scene.damage.add(.of(rect, scene.scale, scene.pixelSize()));
+    }
+
+    /// Whether a plane drew segment `index` last, and it was not painted
+    /// since. Never in a scene that keeps no damage.
+    pub fn isMounted(scene: *const Scene, index: u32) bool {
+        return index < scene.drawn.items.len and scene.drawn.items[index].state == .held;
+    }
+
+    /// Adds to the damage what segment `index` covers when a plane draws it,
+    /// where a rewrite of its records shows. `compose` finds the rewrite too,
+    /// but a frame that only rewrites records has none.
+    pub noinline fn damageMounted(scene: *Scene, index: u32) void {
+        if (scene.isMounted(index)) scene.damageRect(scene.drawn.items[index].covered);
     }
 
     /// Says that every pixel of the window changed.
@@ -5423,19 +5442,22 @@ pub fn fadeGroup(scene: *Scene, index: u32, decor: *const Tape.Decor, opacity: f
     if (group.alpha == alpha) return true;
     group.alpha = alpha;
     // `compose` damages all of a segment that it has not drawn yet.
-    if (scene.has_damage and index < scene.drawn.items.len and !scene.drawn.items[index].is_painted) scene.damageRect(shownRecord(scene, index, decor.opened));
+    if (scene.has_damage and index < scene.drawn.items.len and scene.drawn.items[index].state != .painted) scene.damageRect(shownRecord(scene, index, decor.opened));
     return true;
 }
 
 /// Grows the effect groups around element `node` of `tape`, which segment
 /// `index` draws, to hold its shadow `shadow`, which moved since they were
-/// painted. Returns false where only a paint finds what one draws.
+/// painted. Returns false where only a paint finds what one draws, or what a
+/// plane that draws the segment does.
 pub noinline fn holdShadow(scene: *Scene, index: u32, tape: *const Tape, node: u32, shadow: style.Shadow) bool {
     if (shadow.inset) return true;
     const nodes = tape.nodes.slice();
     var buffer: [1]Record = undefined;
     var drawn: std.ArrayList(Record) = .initBuffer(&buffer);
     const cast = appendOuterShadow(&drawn, nodes.items(.rect)[node], nodes.items(.paint)[node], shadow, null);
+    if (scene.isMounted(index) and !std.meta.eql(hull(scene.segments.items[index].bounds, cast), scene.segments.items[index].bounds)) return false;
+    if (index >= scene.effects.items.len) return true;
     const records = scene.segments.items[index].records.items;
     for (scene.effects.items[index].groups.items) |*group| {
         const from = group.node orelse continue;
@@ -7014,7 +7036,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
         try scene.placement_curves.ensureTotalCapacity(gpa, scene.placements.capacity);
     }
     if (has_damage) while (scene.drawn.items.len < scene.segments.items.len) {
-        try scene.drawn.append(gpa, .{ .is_held = scene.segments.items[scene.drawn.items.len].planes_of != Plane.none });
+        try scene.drawn.append(gpa, .{ .state = if (scene.segments.items[scene.drawn.items.len].planes_of != Plane.none) .held else .composed });
     };
     if (scene.extras.plane_groups) try plane_views.measure(scene, gpa);
     const is_damaged = if (has_damage) scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())) else {};
@@ -7339,7 +7361,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     const is_moved = !std.meta.eql(offset, drawn.placement.offset) or !std.meta.eql(covered, drawn.covered) or opacity != drawn.placement.opacity;
     // A painted segment's records are compared with those it was drawn
     // with, which finds a rewrite of a look as well.
-    const is_whole = !is_damaged and (is_moved or if (drawn.is_painted)
+    const is_whole = !is_damaged and (is_moved or if (drawn.state == .painted)
         !damageRecords(scene, index, covered)
     else
         segment.generation != drawn.generation);
@@ -7351,8 +7373,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     drawn.covered = covered;
     drawn.generation = segment.generation;
     drawn.paints = 0;
-    drawn.is_painted = false;
-    drawn.is_held = false;
+    drawn.state = .composed;
     // A scroll moves a run without a paint, and with one, when the
     // segment's records were set aside after the scroll had moved them.
     damageScrolls(scene, index, is_damaged or is_whole);
@@ -7483,6 +7504,11 @@ pub fn shownRecord(scene: *const Scene, index: u32, record: u32) Rect {
     return placeRecord(scene, index, record, drawnRect(scene.segments.items[index].records.items[record]));
 }
 
+/// `shownRecord` for a segment that no plane draws.
+pub fn shownComposed(scene: *const Scene, index: u32, record: u32) Rect {
+    return placeComposed(scene, index, record, drawnRect(scene.segments.items[index].records.items[record]));
+}
+
 /// The rectangle around where the records of segment `index` from `first` up
 /// to `end` showed, each as `shownRecord` places it.
 pub fn shownRecords(scene: *const Scene, index: u32, first: u32, end: u32) Rect {
@@ -7515,7 +7541,7 @@ pub fn drawnRect(record: Record) Rect {
 /// segment `index`, placed as `compose` last placed the segment, or in a
 /// top run, as `composeTop` last placed it.
 pub inline fn placeRecord(scene: *const Scene, index: u32, record: u32, rect: Rect) Rect {
-    if (scene.drawn.items[index].is_held) return placeHeld(scene, index, record);
+    if (scene.drawn.items[index].state == .held) return placeHeld(scene, index, record);
     return placeComposed(scene, index, record, rect);
 }
 
@@ -8068,7 +8094,7 @@ noinline fn paintSpatial(
         scene.spatial.items[index].segment = @intCast(scene.segments.items.len);
         scene.segments.appendAssumeCapacity(.{ .planes_of = index });
         // `drawn` keeps one for each segment, as the window keeps it.
-        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{ .is_held = true });
+        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{ .state = .held });
     }
     const spatial = &scene.spatial.items[index];
     spatial.gpa = gpa;

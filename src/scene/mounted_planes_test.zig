@@ -102,6 +102,8 @@ test "a view in a plane shows what a hover changes, its own planes too, and dama
         .{ .rules = ".outer:hover .inner { width: 20px }", .x = 45, .rest = 0x0000ff, .hovered = 0xff0000 },
         // Past the edge of the view, and of the box whose plane holds it.
         .{ .rules = green ++ ".inner { margin-left: 70px; flex-shrink: 0 }", .over = .{ .x = 104, .y = 34 }, .x = 104 },
+        .{ .rules = ".inner { box-shadow: 0 0 0 0 #00ff00; transition: box-shadow 100ms linear } .inner:hover { box-shadow: 70px 0 0 0 #00ff00 }", .x = 104, .rest = 0xffffff },
+        .{ .rules = ".inner:hover { box-shadow: 70px 0 0 0 #00ff00 }", .x = 104, .rest = 0xffffff },
         .{ .rules = green ++ ".inner { transform: translateZ(1px) }" },
         .{ .rules = green ++ ".inner { transform: translate(20px, 0) }", .over = .{ .x = 54, .y = 34 }, .x = 54 },
         .{ .rules = ".outer:hover .inner { transform: translateX(20px) }", .x = 54, .rest = 0x0000ff, .hovered = 0xff0000 },

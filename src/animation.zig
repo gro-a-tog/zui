@@ -3720,7 +3720,10 @@ noinline fn rewrite(core: *Core, element: Moved) bool {
     if (!core.scene.has_damage or segment.generation == was or index >= core.scene.drawn.items.len) return is_rewritten;
     const drawn = &core.scene.drawn.items[index];
     // `compose` compares a painted segment with what was drawn.
-    if (drawn.is_painted) return is_rewritten;
+    if (drawn.state != .composed) {
+        core.scene.damageMounted(index);
+        return is_rewritten;
+    }
     if (own) |records| {
         damageOwn(&core.scene, index, records);
         if (records.fades) damageInside(core, element.view, element.node + 1, element.node, true);
@@ -3743,7 +3746,10 @@ pub noinline fn recolorInside(core: *Core, view: u32, first: u32, node: u32) boo
     if (!recolored.is_changed or !core.scene.has_damage or index >= core.scene.drawn.items.len) return !recolored.is_held;
     const drawn = &core.scene.drawn.items[index];
     // `compose` compares a painted segment with what was drawn.
-    if (drawn.is_painted) return !recolored.is_held;
+    if (drawn.state != .composed) {
+        core.scene.damageMounted(index);
+        return !recolored.is_held;
+    }
     damageInside(core, view, first, node, false);
     drawn.generation +%= segment.generation -% was;
     return !recolored.is_held;
@@ -3819,7 +3825,7 @@ fn damageOwn(target: *scene.Scene, index: u32, records: Own) void {
     const drawn = &target.drawn.items[index];
     const end = @min(records.first + records.len, segment.records.items.len);
     for (records.first..end) |record| {
-        const rect = scene.shownRecord(target, index, @intCast(record));
+        const rect = scene.shownComposed(target, index, @intCast(record));
         target.damageRect(rect);
         if (records.len == 1 or rect.w == 0 or rect.h == 0) continue;
         segment.bounds = scene.hull(segment.bounds, scene.drawnRect(segment.records.items[record]));
@@ -3878,7 +3884,7 @@ fn rewriteRecords(core: *Core, element: Moved, own: *?Own) bool {
     const key = nodes.items(.key)[element.node];
     const shown = paintOf(core, tape, element.node, target.*, looks.stateOf(core, key));
     if (shown.decor.shadow) |shadow| {
-        if (index < core.scene.effects.items.len and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
+        if ((index < core.scene.effects.items.len or core.scene.isMounted(index)) and !scene.holdShadow(&core.scene, index, tape, element.node, shadow)) return false;
     }
     if (tape.transforms != null and scene_fragments.repaint(tape, segment, element.node, shown.paint, shown.decor.shadow, shown.decor.gradient, target.alpha) != null) return true;
     if (segment.effect_looks.items.len == 0) {

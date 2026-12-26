@@ -51,7 +51,7 @@ const readyHost = @import("scene.zig").readyHost;
 const dropLifts = @import("scene.zig").dropLifts;
 const holdInk = @import("scene.zig").holdInk;
 const moveScenePlane = @import("scene.zig").movePlane;
-const shownRecord = @import("scene.zig").shownRecord;
+const shownComposed = @import("scene.zig").shownComposed;
 const composeScene = @import("scene.zig").compose;
 const event_pass = @import("event_pass.zig");
 const Delivery = event_pass.Delivery;
@@ -966,7 +966,7 @@ fn damageLooks(core: *Self, patched: u32) void {
         // A paint sets aside records that the looks have already rewritten,
         // so `compose` would find no difference in them.
         for (segments, drawn) |segment, *was| {
-            if (was.is_painted or segment.generation == was.generation) continue;
+            if (was.state == .painted or segment.generation == was.generation) continue;
             core.scene.damageRect(was.covered);
             was.generation = segment.generation;
         }
@@ -977,7 +977,7 @@ fn damageLooks(core: *Self, patched: u32) void {
         const target = views.items(.tape)[at.view].targets.items[at.target];
         const index = views.items(.segment)[at.view];
         // `compose` compares a painted segment with what was drawn.
-        if (drawn[index].is_painted or !target.flags.hasAny(.looks)) continue;
+        if (drawn[index].state != .composed or !target.flags.hasAny(.looks)) continue;
         // A look rewrites the element's record, and the shadow under it
         // when it has one, which comes first.
         const records = segments[index].records.items.len;
@@ -986,12 +986,14 @@ fn damageLooks(core: *Self, patched: u32) void {
         // `looks.applyHeld` damaged where such a record shows.
         if (target.record >= records) continue;
         for (target.record..@min(target.record + 2, records)) |record| {
-            core.scene.damageRect(shownRecord(&core.scene, index, @intCast(record)));
+            core.scene.damageRect(shownComposed(&core.scene, index, @intCast(record)));
         }
     };
     // A painted segment keeps a generation it has moved past, so that
-    // `compose` still compares it.
-    for (touched[0..touched_len]) |index| drawn[index].generation = segments[index].generation -% drawn[index].paints;
+    // `compose` still compares it, and so does one that a plane draws.
+    for (touched[0..touched_len]) |index| {
+        if (drawn[index].state == .held) core.scene.damageMounted(index) else drawn[index].generation = segments[index].generation -% drawn[index].paints;
+    }
 }
 
 /// Sets aside the records and clips that segment `index` was drawn with,
@@ -1001,10 +1003,10 @@ fn damageLooks(core: *Self, patched: u32) void {
 fn keepDrawn(core: *Self, index: u32) void {
     const segment = &core.scene.segments.items[index];
     const drawn = &core.scene.drawn.items[index];
-    if (drawn.is_painted) return;
+    if (drawn.state == .painted) return;
     std.mem.swap(@TypeOf(segment.records), &segment.records, &drawn.records);
     std.mem.swap(@TypeOf(segment.clips), &segment.clips, &drawn.clips);
-    drawn.is_painted = true;
+    drawn.state = .painted;
 }
 
 /// Counts a paint of `tape` into segment `index` that ended, and takes the ink

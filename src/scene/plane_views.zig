@@ -59,7 +59,7 @@ fn hasChanged(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!bool {
     var is_changed = !scene.has_damage;
     if (scene.has_damage and index < scene.drawn.items.len) {
         const drawn = &scene.drawn.items[index];
-        is_changed = !drawn.is_held or segment.generation != drawn.generation or hasScrolled(segment, drawn);
+        is_changed = drawn.state != .held or segment.generation != drawn.generation or hasScrolled(segment, drawn);
         if (is_changed) scene.damageRect(drawn.covered);
     }
     for (segment.children.items) |child| {
@@ -145,7 +145,7 @@ pub noinline fn place(scene: *Scene) void {
     for (scene.spatial.items, 0..) |*spatial, index| {
         if (spatial.pass != scene.plane_pass or spatial.gpa == null) continue;
         // The walk of the view around this one places what it holds.
-        if (index >= scene.drawn.items.len or scene.drawn.items[index].is_held) continue;
+        if (index >= scene.drawn.items.len or scene.drawn.items[index].state != .composed) continue;
         const children = scene.segments.items[spatial.segment].children.items;
         if (children.len == 0) continue;
         for (spatial.contexts.items) |*context| {
@@ -154,7 +154,7 @@ pub noinline fn place(scene: *Scene) void {
             const shown = scenes.placeRecord(scene, @intCast(index), context.record, context.box);
             if (context.is_changed) scene.damageRect(shown);
             const first = &scene.drawn.items[children[run.first_child].segment];
-            if (!context.is_changed and first.is_held and std.meta.eql(first.covered, shown)) continue;
+            if (!context.is_changed and first.state == .held and std.meta.eql(first.covered, shown)) continue;
             context.is_changed = false;
             for (children[run.first_child..run.end_child]) |child| hold(scene, child.segment, shown);
         }
@@ -167,8 +167,7 @@ fn hold(scene: *Scene, index: u32, covered: Rect) void {
     const segment = &scene.segments.items[index];
     if (index < scene.drawn.items.len) {
         const drawn = &scene.drawn.items[index];
-        drawn.is_held = true;
-        drawn.is_painted = false;
+        drawn.state = .held;
         drawn.paints = 0;
         drawn.generation = segment.generation;
         drawn.covered = covered;
