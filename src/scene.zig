@@ -9330,6 +9330,7 @@ test "fading a record scales the alpha of each of its colors and nothing else" {
 
 test {
     _ = layers;
+    _ = context_stamp;
     _ = scene_fragments;
     _ = @import("scene/shadows_test.zig");
     _ = @import("scene/fade_test.zig");

@@ -42,6 +42,7 @@ pub fn of(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(space
     const spatial = &scene.spatial.items[segment];
     var is_said = true;
     if (spatial.segment != scenes.Plane.none) {
+        // Each paint counts the context's stamp from the start again.
         hasher.update(std.mem.asBytes(&scene.segments.items[spatial.segment].generation));
         is_said = isSaid(scene, spatial);
     }
@@ -71,3 +72,41 @@ const Visitor = struct {
         }
     }
 };
+
+const testing = std.testing;
+const Color = @import("../geometry.zig").Color;
+const Ui = @import("../Ui.zig");
+
+/// A box that a transform makes a plane.
+const Tile = struct {
+    pub const Props = struct { color: *const Color };
+
+    pub fn render(_: *Tile, ui: *Ui, props: Props) !void {
+        ui.close(ui.open(.{ .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = props.color.*, .transform = .translation(.{ .x = 5, .y = 5, .z = 0 }) }));
+    }
+};
+
+test "a paint that leaves a context where it stood gives what it draws another hash and another version" {
+    const gpa = testing.allocator;
+    var color: Color = .rgb(0xff0000);
+    var window: @import("../testing.zig").Window = try .init(gpa, testing.io, Tile, .{ .color = &color }, .{});
+    defer window.deinit();
+    var half_planes: std.ArrayList(space.HalfPlane) = .empty;
+    defer half_planes.deinit(gpa);
+    const scene = &window.core.scene;
+    var records: [2]Record = undefined;
+    var hashes: [2]u64 = undefined;
+    var versions: [2]Version = undefined;
+    for ([_]Color{ .rgb(0xff0000), .rgb(0x0000ff) }, 0..) |shown, i| {
+        color = shown;
+        window.invalidate();
+        try window.frame();
+        const segment = window.core.views.items(.segment)[0];
+        records[i] = scene.segments.items[segment].records.items[scene.spatial.items[segment].contexts.items[0].record];
+        hashes[i] = try of(scene, gpa, &half_planes, segment, records[i]);
+        versions[i] = versionOf(scene, segment, records[i]).?;
+    }
+    try testing.expectEqual(records[0], records[1]);
+    try testing.expect(hashes[0] != hashes[1]);
+    try testing.expect(!std.meta.eql(versions[0], versions[1]));
+}

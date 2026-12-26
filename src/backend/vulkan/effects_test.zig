@@ -732,6 +732,75 @@ test "a kept group draws again when a look or a view changes in a plane inside i
     for ([_]usize{ 20, 40 }, [_][4]u8{ .{ 0, 51, 0, 255 }, .{ 0, 0, 51, 255 } }) |y, expected| try testing.expectEqual(expected, pixels[(y * size[0] + 30) * 4 ..][0..4].*);
 }
 
+/// A tile that a transform makes a plane, which fades under the pointer, half
+/// under glass with `has_glass`.
+const Tile = struct {
+    pub const Props = struct { has_glass: bool };
+
+    pub fn render(_: *Tile, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 } });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .classes = &.{.named("tile")} }));
+        if (props.has_glass) ui.close(ui.open(.{ .classes = &.{.named("glass")} }));
+    }
+
+    const sheet =
+        \\.tile { width: 40px; height: 40px; background-color: #ff0000; transform: translate(10px, 10px); transition: opacity 1s linear }
+        \\.tile:hover { opacity: 0 }
+        \\.glass { position: absolute; left: 30px; top: 0; width: 30px; height: 60px; backdrop-filter: brightness(0.2) }
+    ;
+};
+
+/// A view of a tile inside a group.
+const Grouped = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Grouped, ui: *Ui, _: Props) !void {
+        const group = ui.open(.{ .filter = &.{.{ .brightness = 0.2 }} });
+        defer ui.close(group);
+        _ = ui.mount(Tile, .{ .has_glass = false }, .{});
+    }
+};
+
+test "a plane that its view alone paints again in its place draws again in the group around the view" {
+    try expectFaded(Grouped, .{});
+}
+
+test "a plane that its view paints again in its place draws again under glass" {
+    try expectFaded(Tile, .{ .has_glass = true });
+}
+
+/// Fades the tile of a window of `View` and checks that each frame, drawn
+/// over the one before, is the frame drawn whole.
+fn expectFaded(comptime View: type, props: View.Props) !void {
+    const io = testing.io;
+    var window: zui.testing.Window = try .init(gpa, io, View, props, .{ .size = .{ .w = 60, .h = 60 }, .background = .rgb(0xffffff), .has_damage = true, .sheet = Tile.sheet });
+    defer window.deinit();
+    try window.frame();
+    const drawn = &window.core.scene;
+    const context = try test_context.get();
+    var kept: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+    defer kept.deinit();
+    try kept.draw(drawn);
+    drawn.damage.clear();
+    try window.dispatch(.{ .pointer_move = .{ .x = 15, .y = 30 } });
+    for (0..6) |step| {
+        try window.runTimers(.fromNanoseconds(@as(i96, step) * 100 * std.time.ns_per_ms));
+        try window.runFrameTimers();
+        try window.frame();
+        try kept.draw(drawn);
+        drawn.damage.clear();
+        const pixels = try kept.readPixels(gpa);
+        defer gpa.free(pixels);
+        var anew: Renderer = try .init(gpa, io, context, .headless, drawn.pixelSize());
+        defer anew.deinit();
+        try anew.draw(drawn);
+        const expected = try anew.readPixels(gpa);
+        defer gpa.free(expected);
+        try testing.expectEqualSlices(u8, expected, pixels);
+    }
+}
+
 /// Two groups that a sheet makes, the first around a box that fades and one
 /// in a plane, the second around another group.
 const Fading = struct {
