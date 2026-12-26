@@ -358,7 +358,7 @@ test "a restyle that changes nothing of what a transition could move paints noth
     var is_on = false;
     var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
         \\.card { width: 50px; height: 50px }
-        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); transition: filter 1s, backdrop-filter 1s, clip-path 1s, offset-rotate 1s }
+        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); transition: all 1s }
         \\.card:hover .inner { width: 10px }
     });
     defer window.deinit();

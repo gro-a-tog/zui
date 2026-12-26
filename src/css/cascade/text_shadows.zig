@@ -60,7 +60,7 @@ pub fn noteAlone(gpa: Allocator, tape: *Tape, node: u32, computed: *const Style)
 pub fn isHandedNew(core: *const Core, tape: *const Tape, slot: u32, child: u32) bool {
     const views = core.views.slice();
     if (child >= views.len) return false;
-    const now: Declared.Entry = if (tape.text_shadows) |declared| declared.around(tape, slot).* else .{ .node = 0, .shadows = &.{} };
+    const now = Declared.handedBy(tape, slot);
     const held: Declared.Entry = if (views.items(.tape)[child].text_shadows) |declared| declared.handed else .{ .node = 0, .shadows = &.{} };
     return !Declared.Entry.eql(now, held);
 }
@@ -81,7 +81,5 @@ fn handedOf(core: *const Core, row: u32) Declared.Entry {
     const views = core.views.slice();
     const up = views.items(.parent)[row];
     if (up >= views.len) return .{ .node = 0, .shadows = &.{} };
-    const tape = &views.items(.tape)[up];
-    const declared = tape.text_shadows orelse return .{ .node = 0, .shadows = &.{} };
-    return declared.around(tape, views.items(.slot)[row]).*;
+    return Declared.handedBy(&views.items(.tape)[up], views.items(.slot)[row]);
 }

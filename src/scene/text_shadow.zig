@@ -40,8 +40,9 @@ pub const Declared = struct {
     pub const Entry = struct {
         node: u32,
         /// What the sheet gives it, which lives as long as the sheet: no
-        /// shadow at all for `none`.
-        shadows: []const Shadow,
+        /// shadow at all for `none`, and null for an element that inherits
+        /// what `moved` moves.
+        shadows: ?[]const Shadow,
         /// The one shadow a transition or an animation shows in place of
         /// `shadows`, or null when none moves them.
         moved: ?Shadow = null,
@@ -49,12 +50,15 @@ pub const Declared = struct {
         /// The shadows the element shows.
         pub fn list(entry: *const Entry) []const Shadow {
             if (entry.moved) |*one| return one[0..1];
-            return entry.shadows;
+            return entry.shadows orelse &.{};
         }
 
         pub fn eql(a: Entry, b: Entry) bool {
-            if (a.node != b.node or !std.meta.eql(a.moved, b.moved) or a.shadows.len != b.shadows.len) return false;
-            for (a.shadows, b.shadows) |x, y| if (!std.meta.eql(x, y)) return false;
+            if (a.node != b.node or !std.meta.eql(a.moved, b.moved)) return false;
+            const some_a = a.shadows orelse return b.shadows == null;
+            const some_b = b.shadows orelse return false;
+            if (some_a.len != some_b.len) return false;
+            for (some_a, some_b) |x, y| if (!std.meta.eql(x, y)) return false;
             return true;
         }
     };
@@ -127,8 +131,7 @@ pub const Declared = struct {
         const is_held = at < items.len and items[at].node == node;
         const list = shadows orelse {
             if (!is_held) return false;
-            _ = declared.entries.orderedRemove(at);
-            return true;
+            return declared.entries.orderedRemove(at).shadows != null;
         };
         const entry: Entry = .{ .node = node, .shadows = list };
         if (is_held) {
@@ -146,6 +149,41 @@ pub const Declared = struct {
         return &declared.entries.items[at];
     }
 
+    /// Gives element `node` an entry for a motion to write in, if it has none.
+    pub fn own(declared: *Declared, gpa: Allocator, node: u32) Allocator.Error!void {
+        const items = declared.entries.items;
+        const at = std.sort.lowerBound(Entry, items, node, orderEntry);
+        if (at < items.len and items[at].node == node) return;
+        try declared.entries.insert(gpa, at, .{ .node = node, .shadows = null });
+    }
+
+    /// Has element `node` show what it declares or inherits again.
+    pub fn stop(declared: *Declared, node: u32) void {
+        const at = std.sort.binarySearch(Entry, declared.entries.items, node, orderEntry) orelse return;
+        declared.entries.items[at].moved = null;
+        if (declared.entries.items[at].shadows == null) _ = declared.entries.orderedRemove(at);
+    }
+
+    /// The shadows that element `n` of `tape` computes to: what a sheet gives
+    /// it or the innermost element around it, whatever a motion shows.
+    pub fn computed(declared: *const Declared, tape: *const Tape, n: u32) []const Shadow {
+        const parents = tape.nodes.items(.parent);
+        const items = declared.entries.items;
+        var at = n;
+        if (items.len != 0) while (true) : (at = parents[at]) {
+            if (std.sort.binarySearch(Entry, items, at, orderEntry)) |found| if (items[found].shadows) |shadows| return shadows;
+            if (parents[at] == at) break;
+        };
+        return declared.handed.shadows orelse &.{};
+    }
+
+    /// What slot `slot` of `tape` hands its view: what it computes to, and
+    /// what a motion shows in its place.
+    pub fn handedBy(tape: *const Tape, slot: u32) Entry {
+        const declared = tape.text_shadows orelse return .{ .node = 0, .shadows = &.{} };
+        return .{ .node = 0, .shadows = declared.computed(tape, slot), .moved = declared.around(tape, slot).moved };
+    }
+
     /// The entry whose shadows element `n` of `tape` casts on the texts
     /// inside it: its own, or that of the innermost element around it that
     /// has one, or what the slot hands the tape. The walk goes up
@@ -155,7 +193,7 @@ pub const Declared = struct {
         const items = declared.entries.items;
         var at = n;
         if (items.len != 0) while (true) {
-            if (std.sort.binarySearch(Entry, items, at, orderEntry)) |found| return &items[found];
+            if (std.sort.binarySearch(Entry, items, at, orderEntry)) |found| if (items[found].shadows != null or items[found].moved != null) return &items[found];
             const parent = parents[at];
             if (parent == at) break;
             at = parent;

@@ -803,9 +803,17 @@ pub const Inherited = struct {
     /// The visibility it declared with `Ui.styleVisibility` or a sheet gave it,
     /// or null for what the elements around it hand down.
     visibility: ?style.Visibility = null,
+    /// The visibility that a transition or an animation shows in its place, or
+    /// null when none moves it.
+    moved_visibility: ?style.Visibility = null,
     /// Whether a sheet hides everything inside it, whatever visibility that
     /// declares, as `content-visibility: hidden` does.
     skips_contents: bool = false,
+
+    /// The visibility the element shows, or null for the one around it.
+    pub fn shownVisibility(record: *const Inherited) ?style.Visibility {
+        return record.moved_visibility orelse record.visibility;
+    }
 };
 
 /// An element that input can reach: what it declared past layout and paint.
@@ -3071,7 +3079,7 @@ noinline fn gatherTableParts(copy: *Tape, gpa: Allocator, tape: *const Tape, sou
     const visibilityOf = @import("visibility.zig").visibilityOf;
     copy.decors.clearRetainingCapacity();
     const has_collapse = for (tape.inherited.items) |record| {
-        if (record.visibility == .collapse) break true;
+        if (record.shownVisibility() == .collapse) break true;
     } else false;
     if (!has_collapse and tape.decors.items.len == 0) return;
     for (copy.rare_layouts.items) |record| {

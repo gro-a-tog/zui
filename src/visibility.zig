@@ -38,7 +38,7 @@ pub fn hasHidden(tape: *const Tape) bool {
     if (tape.transforms == null) return false;
     for (tape.inherited.items) |record| {
         if (record.skips_contents) return true;
-        const visibility = record.visibility orelse continue;
+        const visibility = record.shownVisibility() orelse continue;
         if (!visibility.isShown()) return true;
     }
     return false;
@@ -49,7 +49,7 @@ pub fn hasHidden(tape: *const Tape) bool {
 fn hasVisible(tape: *const Tape) bool {
     if (tape.transforms == null) return false;
     for (tape.inherited.items) |record| {
-        const visibility = record.visibility orelse continue;
+        const visibility = record.shownVisibility() orelse continue;
         if (visibility.isShown()) return true;
     }
     return false;
@@ -86,9 +86,30 @@ pub fn visibilityUnder(tape: *const Tape, node: u32, inherited: Visibility) Visi
     while (true) : (at = parents[at]) {
         if (recordOf(tape, at)) |record| {
             if (record.skips_contents and at != node) return .hidden;
-            declared = declared orelse record.visibility;
+            declared = declared orelse record.shownVisibility();
         }
         if (parents[at] == at) return declared orelse inherited;
+    }
+}
+
+/// The visibility that element `node` of the view at row `index` computes to,
+/// from the nearest element at or above it that declares one, in its view or
+/// in one around it. No motion of theirs changes it (css-transitions-1
+/// §starting).
+pub fn declaredIn(core: *const Core, index: u32, node: u32) Visibility {
+    const views = core.views.slice();
+    var row = index;
+    var at = node;
+    while (true) {
+        const tape = &views.items(.tape)[row];
+        const parents = tape.nodes.items(.parent);
+        if (tape.transforms != null and tape.inherited.items.len != 0) while (true) : (at = parents[at]) {
+            if (recordOf(tape, at)) |record| if (record.visibility) |declared| return declared;
+            if (parents[at] == at) break;
+        };
+        if (row == Core.root) return .visible;
+        at = views.items(.slot)[row];
+        row = views.items(.parent)[row];
     }
 }
 
@@ -439,7 +460,7 @@ fn findHidden(scratch: *Scratch, gpa: Allocator, tape: *const Tape, inherited: V
         while (scratch.stack.items.len != 0 and scratch.stack.items[scratch.stack.items.len - 1].end <= n) scratch.stack.items.len -= 1;
         while (record < records.len and records[record].node < n) record += 1;
         if (record < records.len and records[record].node == n) {
-            if (records[record].visibility) |visibility| try scratch.stack.append(gpa, .{ .end = ends[n], .visibility = visibility });
+            if (records[record].shownVisibility()) |visibility| try scratch.stack.append(gpa, .{ .end = ends[n], .visibility = visibility });
         }
         const visibility: Visibility = if (scratch.stack.items.len != 0) scratch.stack.items[scratch.stack.items.len - 1].visibility else inherited;
         if (!visibility.isShown() or n < skipped) try scratch.hidden.append(gpa, n);

@@ -767,6 +767,13 @@ fn appliedKeyframes(motions: *const Motions, index: u32) ?u32 {
     return found;
 }
 
+/// Whether a rule gives an element a transition, which takes a duration.
+pub fn hasTransitions(motions: *const Motions) bool {
+    return for (motions.reads.items) |read| {
+        if (read.sets.contains(.transition_duration)) break true;
+    } else false;
+}
+
 /// Whether an item of a `transition-property` among `reads`, whose lists
 /// are in `items`, moves `color` and not every property.
 fn movesColorAlone(reads: []const Read, items: []const Item) bool {

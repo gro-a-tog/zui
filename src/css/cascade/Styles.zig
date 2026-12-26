@@ -42,6 +42,7 @@ const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
 const view_transition = @import("../../view_transition.zig");
+const visibilities = @import("../../visibility.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const scene = @import("../../scene.zig");
@@ -271,6 +272,9 @@ pub const View = struct {
     directions: std.ArrayList(bidi.Direction) = .empty,
     handed_align: inline_layout.TextAlign = .start,
     handed_direction: bidi.Direction = .left_to_right,
+    /// The visibility its slot handed it when a restyle last looked, where a
+    /// transition may move one.
+    handed_visibility: visibilities.Visibility = .visible,
     /// The elements whose rules set `interpolate-size`, in the order of the
     /// elements, with what they set, from which an element finds what it
     /// inherits (css-values-5 §interpolate-size). Only an element with a
@@ -1001,6 +1005,7 @@ pub fn forget(styles: *Styles, row: u32) void {
     view.directions.clearRetainingCapacity();
     view.handed_align = .start;
     view.handed_direction = .left_to_right;
+    view.handed_visibility = .visible;
 }
 
 /// Finds the rules of the views whose bodies ran, or of every view after a
@@ -1081,6 +1086,7 @@ fn noteMotions(styles: *Styles) void {
     styles.moves_customs = styles.movesCustoms();
     styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
     if (styles.motions.sizing.len != 0) styles.rules.features.insert(.font_sizes);
+    if (styles.rules.sets.contains(.visibility) and styles.motions.hasTransitions()) styles.rules.features.insert(.moved_visibility);
     if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
 }
 
@@ -2266,6 +2272,23 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // showed in this pass, and those that did not went.
     if (styles.custom_motions.hasPlaces()) styles.custom_motions.sweep(core.views.items(.key)[row], styles.pass);
     if (extended and features.contains(.font_sizes)) styles.custom_motions.sweepSizes(core.views.items(.key)[row], styles.pass);
+    if (extended and features.contains(.moved_visibility)) try styles.handVisibility(core, row);
+}
+
+/// Keeps the visibility that the slot of the view at row `row` hands it and
+/// those that its own slots hand down, and starts the transitions of those
+/// that changed.
+noinline fn handVisibility(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    const views = core.views.slice();
+    if (row != Core.root) styles.views.items[row].handed_visibility = visibilities.declaredIn(core, views.items(.parent)[row], views.items(.slot)[row]);
+    for (views.items(.children)[row].items) |child| {
+        // A view that was not restyled yet finds its own.
+        if (styles.hasRun(core, child)) continue;
+        const handed = visibilities.declaredIn(core, row, views.items(.slot)[child]);
+        if (styles.views.items[child].handed_visibility == handed) continue;
+        try animation.noteInheritors(core, child, 0, std.math.maxInt(u32), .initOne(.visibility));
+        try styles.handVisibility(core, child);
+    }
 }
 
 /// Styles the first line and the first letter of `element`, as
@@ -3261,6 +3284,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (styled.follows.count() != 0) styles.has_followers = true;
     if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
     try inherit.mark(core, row, change);
+    if (has_new_visibility or has_new_shadows) {
+        try animation.noteInheritors(core, row, node + 1, nodes.items(.end)[node], .initMany(&.{ .visibility, .text_shadow }));
+        if (has_new_visibility and styles.rules.features.contains(.moved_visibility)) try styles.handVisibility(core, row);
+    }
 }
 
 /// Prepares the restyle of `element` alone for `LiveReaders`: forgets the
