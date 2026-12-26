@@ -165,6 +165,9 @@ sets_outline_parts: bool = false,
 /// that a sheet with none of them takes a cascade with no test for each
 /// (`Styles.cascade`).
 has_rare_cascade: bool = false,
+/// Whether the cascade of an element ends with one of the steps of
+/// `Styles.settleComputed`.
+settles: bool = false,
 /// Whether a declaration sets a property or a value of
 /// css-anchor-position-1, which `anchors.settle` computes.
 has_anchors: bool = false,
@@ -975,14 +978,16 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
         if (takesOwnColor(application.property)) break true;
     } else false;
     rules.line_widths = .of(rules);
-    rules.has_rare_cascade = rules.needsRareCascade();
+    rules.noteRareCascade();
     rules.features = featuresOf(rules);
     try rules.findTests(gpa);
 }
 
-/// Whether the cascade of an element does what `has_rare_cascade` names.
-fn needsRareCascade(rules: *const Rules) bool {
-    return rules.has_zoom or rules.hands_table or rules.index.scopes.len != 0 or rules.has_flow_relative or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color or rules.has_legacy_box or rules.has_anchors or rules.snaps_lines;
+/// Notes whether the cascade of an element does what `settles` and
+/// `has_rare_cascade` name.
+fn noteRareCascade(rules: *Rules) void {
+    rules.settles = rules.has_zoom or rules.snaps_lines or rules.has_flow_relative or rules.has_legacy_box or rules.has_anchors;
+    rules.has_rare_cascade = rules.settles or rules.hands_table or rules.index.scopes.len != 0 or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
 }
 
 /// Takes `scale` as the one that the widths of lines snap to. Returns whether
@@ -996,7 +1001,7 @@ pub fn followScale(rules: *Rules, scale: f32) bool {
         .whole => rules.has_zoom or scale != @floor(scale),
         .split => true,
     };
-    rules.has_rare_cascade = rules.needsRareCascade();
+    rules.noteRareCascade();
     return was != null and rules.line_widths != .none;
 }
 

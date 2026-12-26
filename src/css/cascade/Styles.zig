@@ -3380,27 +3380,36 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);
     if (has_new_shadows or has_new_visibility) change = change.max(.paint);
     if (change != .none and styles.rules.has_pictures) try loadPictures(core, row, node);
-    const has_new_anchors = styles.rules.has_anchors and has_new: {
-        var fields_own: Own = .init(fields, outer_align);
-        if (view.directions.items.len > node) fields_own.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
-        break :has_new try anchors.noteAlone(&.{
-            .styles = styles,
-            .core = core,
-            .element = element,
-            .applicable = applicable,
-            .declared = &declared_style,
-            .outer = outer,
-            .customs = own_customs,
-            .own = fields_own,
-        }, tape, &styled.computed);
-    };
-    if (has_new_container or has_new_records or has_new_anchors) change = .layout;
+    if (has_new_container or has_new_records) change = .layout;
+    if (styles.rules.has_anchors and try styles.noteAnchors(core, element, applicable, &declared_style, outer, own_customs, fields, &styled.computed)) change = .layout;
     if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, false)) change = .layout;
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
     if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
     try inherit.mark(core, row, change);
+}
+
+/// Notes what the restyle of `element` alone, which computed `computed`, gives
+/// its anchors, and returns whether that is new. Out of line, as few sheets
+/// name an anchor.
+noinline fn noteAnchors(styles: *Styles, core: *Core, element: tree.Element, applicable: []const u32, declared: *const Style, outer: inherit.Group, customs: Customs.Map, fields: style.Box.Attached, computed: *const Style) Allocator.Error!bool {
+    const view = &styles.views.items[element.view];
+    const node = element.node;
+    const tape = &core.views.items(.tape)[element.view];
+    const parent = tape.nodes.items(.parent)[node];
+    var own: Own = .init(fields, view.alignAround(tape, node));
+    if (view.directions.items.len > node) own.direction = if (parent == node) view.handed_direction else view.directions.items[parent];
+    return anchors.noteAlone(&.{
+        .styles = styles,
+        .core = core,
+        .element = element,
+        .applicable = applicable,
+        .declared = declared,
+        .outer = outer,
+        .customs = customs,
+        .own = own,
+    }, tape, computed);
 }
 
 /// Prepares the restyle of `element` alone for `LiveReaders`: forgets the
@@ -3976,21 +3985,25 @@ pub const Parent = struct {
         if (value.needs.contains(.attributes)) styles.resolver.declared = parent.attributed();
         if (value.needs.contains(.container)) styles.resolver.place.container = parent.units();
         if (value.needs.contains(.siblings)) styles.resolver.place.siblings = tree.positionOf(parent.core, parent.element);
-        var own = parent.core.font_proportions;
-        var root = own;
-        if (styles.rules.has_font_metrics) {
-            // `em` and `cap` in `font-size` measure the parent's font, and
-            // elsewhere the element's.
-            const around = parent.around;
-            const groups = &parent.core.groups;
-            own = if (property == .font_size or parent.font == null)
-                parent.proportionsOf(styles, around.font, groups.spacingOf(around.spacing).variant.faceOnly())
-            else
-                parent.proportionsOf(styles, parent.font.?, parent.variant);
-            root = parent.proportionsOf(styles, styles.root_font.font, groups.spacingOf(styles.root_font.spacing).variant.faceOnly());
-        }
+        const window = parent.core.font_proportions;
+        const own, const root = if (styles.rules.has_font_metrics) parent.measuredFonts(styles, property) else .{ window, window };
         if (!value.needs.contains(.scheme)) return parent.contextWith(styles, property, own, root, .light, null);
         return parent.contextWith(styles, property, own, root, parent.schemeOf(styles), parent.core.preferences.accent_color);
+    }
+
+    /// The proportions of the font that `em` and its kin measure in
+    /// `property`, and those of the root's font. Out of line, as few sheets
+    /// measure a font.
+    noinline fn measuredFonts(parent: *Parent, styles: *Styles, property: Style.Property) struct { ?css_values.Proportions, ?css_values.Proportions } {
+        // `em` and `cap` in `font-size` measure the parent's font, and
+        // elsewhere the element's.
+        const around = parent.around;
+        const groups = &parent.core.groups;
+        const own = if (property == .font_size or parent.font == null)
+            parent.proportionsOf(styles, around.font, groups.spacingOf(around.spacing).variant.faceOnly())
+        else
+            parent.proportionsOf(styles, parent.font.?, parent.variant);
+        return .{ own, parent.proportionsOf(styles, styles.root_font.font, groups.spacingOf(styles.root_font.spacing).variant.faceOnly()) };
     }
 
     /// `contextOf` with `proportions`, those of the font that `em` and its
@@ -4228,7 +4241,12 @@ fn handedCustoms(styles: *const Styles, core: *const Core, row: u32) Customs.Map
 /// `followCustomMotions` shows in the place of those.
 fn stepCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
     const target = try styles.computeCustoms(core, element, entries, outer);
-    if (!styles.moves_customs) return target;
+    return if (styles.moves_customs) styles.stepMovingCustoms(core, element, entries, outer, target) else target;
+}
+
+/// `stepCustoms` on a sheet that moves custom properties, whose declarations
+/// make `target`. Out of line, as few sheets move one.
+noinline fn stepMovingCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map, target: Customs.Map) Allocator.Error!Customs.Map {
     // A state's rule says how the element moves only while it matches.
     const applying = if (styles.motions.has_stated) try styles.statedAmong(entries, &.{ .core = core, .element = element }) else entries;
     return styles.followCustomMotions(core, element, applying, outer, target);
@@ -4701,10 +4719,10 @@ noinline fn loadPictures(core: *Core, row: u32, node: u32) Allocator.Error!void 
     const found = tape.decorOf(node) orelse return;
     const effect = tape.decors.items[found].effect;
     if (effect.isFilter()) try tape.markFilter(core.gpa, effect);
-    const outline = if (effect.outline) |outline| (if (outline.style.isNone()) null else outline) else null;
-    if (outline != null) try tape.markOutline(core.gpa);
-    if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal and effect.clip_path == null and outline == null) return;
-    const has_contour = Tape.paintedContourOf(tape.nodes.items(.paint), &tape.decors.items[found]) != null;
+    const has_outline = if (effect.outline) |outline| !outline.style.isNone() else false;
+    if (has_outline) try tape.markOutline(core.gpa);
+    if (effect.backgrounds.len == 0 and effect.images == null and effect.blend == .normal and effect.clip_path == null and !has_outline) return;
+    const has_contour = (effect.images != null or has_outline) and Tape.paintedContourOf(tape.nodes.items(.paint), &tape.decors.items[found]) != null;
     if (has_contour or effect.blend != .normal or effect.clip_path != null or attached_layers.isAttached(effect.backgrounds)) try tape.markStepped(core.gpa);
     try layers.waitForPictures(&core.scene, core.gpa, core.io, core.wake, tape, effect, core.views.items(.key)[row]);
 }
@@ -4868,11 +4886,17 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     }
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
-    if (is_rare and rules.has_zoom) try zooming.apply(rules, parent, computed);
-    if (is_rare and rules.snaps_lines) try line_snap.snap(parent.arena, computed, rules.scale.?);
-    if (is_rare and rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
-    if (is_rare and rules.has_legacy_box) try computed.settleBox(parent.arena);
-    if (is_rare and rules.has_anchors) try anchors.settle(computed, parent.arena);
+    if (is_rare and rules.settles) try settleComputed(rules, entries, declared, parent, computed);
+}
+
+/// The steps of the cascade that read what the element computed, which
+/// `Rules.settles` names. Out of line, as few sheets have one.
+noinline fn settleComputed(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
+    if (rules.has_zoom) try zooming.apply(rules, parent, computed);
+    if (rules.snaps_lines) try line_snap.snap(parent.arena, computed, rules.scale.?);
+    if (rules.has_flow_relative) try mirrorFlow(rules, entries, declared, parent, computed);
+    if (rules.has_legacy_box) try computed.settleBox(parent.arena);
+    if (rules.has_anchors) try anchors.settle(computed, parent.arena);
 }
 
 /// Gives an element that inherits a border whose color is `currentcolor`,
@@ -5003,7 +5027,8 @@ fn flowingOf(application: Rules.Application, parent: *const Parent) struct { Sty
 /// cross as a transition moves it. An outline that names no color takes it
 /// too (css-ui-4 §outline-color). Transparent for an element that draws
 /// neither, which reads nothing more.
-fn currentOf(rules: *const Rules, computed: *const Style, parent: *const Parent) Color {
+/// Inlined, as the restyle asks it of every element.
+inline fn currentOf(rules: *const Rules, computed: *const Style, parent: *const Parent) Color {
     const l = computed.layers orelse return .transparent;
     const is_read = (!l.text_decoration_line.isNone() and l.text_decoration_color == null) or (l.outline_color == null and (!l.outline_style.isNone() or (rules.sets_outline_parts and !l.isOutlineInitial())));
     if (!is_read) return .transparent;
