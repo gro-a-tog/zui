@@ -3451,7 +3451,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     var has_new_records = false;
     var has_new_visibility = false;
     const is_unrecorded = styles.unrecorded.items.len != 0 and std.sort.binarySearch(tree.Element, styles.unrecorded.items, element, compareElement) != null;
-    if (generated != null or is_unrecorded or tape.transforms != null or styles.setsRecords(element)) {
+    if (generated != null or is_unrecorded or tape.transformOf(node) != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
         const outer_direction: ?bidi.Direction = if (view.directions.items.len <= node) null else if (parent == node) view.handed_direction else view.directions.items[parent];
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current, outer_align);
