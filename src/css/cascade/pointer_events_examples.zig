@@ -849,6 +849,22 @@ test "a transition moves pointer-events only where the item that names it last a
     }
 }
 
+test "an element whose transition moves pointer-events flips half way when the one around it takes others, and has its own in between" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try openPage(&harness, &moving_page, &log, moving_sheet ++ ".glass { transition: pointer-events 1s linear allow-discrete }");
+    _ = try log.clickOn(driver, id("switch"));
+    try driver.hover(id("glass"));
+    try harness.advance(.fromMilliseconds(400));
+    try testing.expect(try isOver(driver, "glass"));
+    try harness.advance(.fromMilliseconds(200));
+    try testing.expect(!try isOver(driver, "glass"));
+    try harness.advance(.fromMilliseconds(600));
+    try testing.expect(!try isOver(driver, "glass"));
+    try testing.expect(!driver.window.hasFrameTimers());
+}
+
 test "a transition of pointer-events flips under an animation of the element that is over and holds its value" {
     for ([_]struct { held: []const u8, clicked: []const u8 }{
         .{ .held = "opacity: 0.5", .clicked = "under" },
@@ -881,6 +897,25 @@ test "an element that comes to declare the pointer-events it inherited starts no
     try harness.advance(.zero);
     try testing.expectEqual(.auto, try givenTo(driver, "glass"));
     try testing.expect(!driver.window.hasFrameTimers());
+}
+
+test "an element whose keyframes of visibility are over hides with the one around it" {
+    const visibility = @import("../../visibility.zig");
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try openPage(&harness, &moving_page, &log, moving_sheet ++
+        \\@keyframes hide { from { visibility: hidden } }
+        \\.glass { animation: hide 1s linear }
+        \\.switch:focus + .around { visibility: hidden }
+    );
+    try harness.advance(.fromMilliseconds(500));
+    try harness.advance(.fromMilliseconds(700));
+    const key = (try driver.find(id("glass"))).key;
+    _ = try log.clickOn(driver, id("switch"));
+    const tape = &driver.window.core.views.items(.tape)[Core.root];
+    const node: u32 = @intCast(std.mem.findScalar(Tape.Key, tape.nodes.items(.key), key).?);
+    try testing.expectEqual(.hidden, visibility.visibilityOf(tape, node));
 }
 
 test "an element that keyframes turn to auto hands the pointer to the one of none around it, and an important declaration holds against keyframes" {

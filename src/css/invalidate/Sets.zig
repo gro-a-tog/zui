@@ -777,7 +777,7 @@ test "a change of hover reaches every element whose rules it changes" {
             }
         }
         for (named.items) |each| {
-            if (try matched.rematch(gpa, core, &index, each)) changed += 1;
+            if (try matched.rematch(gpa, core, &index, each) != .same) changed += 1;
         }
         try matchFresh(gpa, &fresh, core, &index, &matched.input);
         for (elements.items) |each| {

@@ -46,6 +46,7 @@ const text_shadows = @import("text_shadows.zig");
 const anchors = @import("anchors.zig");
 const timelines = @import("../../animation/timelines.zig");
 const view_transition = @import("../../view_transition.zig");
+const visibilities = @import("../../visibility.zig");
 const scrollbar = @import("../../scrollbar.zig");
 const scroll = @import("../../scroll.zig");
 const scene = @import("../../scene.zig");
@@ -117,6 +118,9 @@ is_plain_forced: if (builtin.is_test) bool else void = if (builtin.is_test) fals
 /// read a state that changed on them, to restyle again.
 pending: std.ArrayList(tree.Element) = .empty,
 stated: std.ArrayList(tree.Element) = .empty,
+/// Those of `pending` that lost their last rule that sets what a record of
+/// the element holds, in the order of the elements.
+unrecorded: std.ArrayList(tree.Element) = .empty,
 /// The elements whose user action states changed, which `followInput`
 /// finds, and the features that the bodies that ran changed, which
 /// `followBodies` finds, with room to find them by key.
@@ -275,6 +279,10 @@ pub const View = struct {
     directions: std.ArrayList(bidi.Direction) = .empty,
     handed_align: inline_layout.TextAlign = .start,
     handed_direction: bidi.Direction = .left_to_right,
+    /// The visibility and the `pointer-events` its slot handed it when a
+    /// restyle last looked, where a transition may move one.
+    handed_visibility: visibilities.Visibility = .visible,
+    handed_pointer_events: hit.PointerEvents = .auto,
     /// The elements whose rules set `interpolate-size`, in the order of the
     /// elements, with what they set, from which an element finds what it
     /// inherits (css-values-5 §interpolate-size). Only an element with a
@@ -737,6 +745,7 @@ pub fn destroy(styles: *Styles, gpa: Allocator) void {
     styles.seen.deinit(gpa);
     styles.pending.deinit(gpa);
     styles.stated.deinit(gpa);
+    styles.unrecorded.deinit(gpa);
     styles.changes.deinit(gpa);
     styles.declared_changes.deinit(gpa);
     styles.keys.deinit(gpa);
@@ -1017,6 +1026,8 @@ pub noinline fn forget(styles: *Styles, core: *const Core, row: u32) void {
     view.directions.clearRetainingCapacity();
     view.handed_align = .start;
     view.handed_direction = .left_to_right;
+    view.handed_visibility = .visible;
+    view.handed_pointer_events = .auto;
     if (styles.custom_motions.hasPlaces() or styles.custom_motions.sizes.count() != 0) {
         const key = core.views.items(.key)[row];
         styles.custom_motions.dropView(core.gpa, &styles.customs, key);
@@ -1102,6 +1113,7 @@ fn noteMotions(styles: *Styles) void {
     styles.moves_customs = styles.movesCustoms();
     styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
     if (styles.motions.stepping.len != 0) styles.noteStepping();
+    if (styles.motions.mayMove(styles.handedDown())) styles.rules.features.insert(.moved_inherited);
     if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
 }
 
@@ -1115,6 +1127,7 @@ noinline fn noteStepping(styles: *Styles) void {
         rules.features.insert(.float_shape_motions);
         // The shape that it moves is in a record of the element.
         rules.record_rules.set(r);
+        rules.has_records = true;
     }
 }
 
@@ -1986,6 +1999,7 @@ fn containmentAmong(rules: *const Rules, entries: []const u32, container: ?query
 /// Whether a rule that matches `element`, its gates open or shut, sets
 /// what a record holds.
 fn setsRecords(styles: *const Styles, element: tree.Element) bool {
+    if (!styles.rules.has_records) return false;
     for (styles.matched.rulesOf(element)) |entry| {
         if (styles.rules.setsRecords(entry)) return true;
     }
@@ -2439,6 +2453,49 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         styles.live_readers.dropView(key);
     }
     if (extended and stepsProperties(features)) styles.custom_motions.sweepStepped(gpa, core.views.items(.key)[row], styles.pass);
+    if (extended and features.contains(.moved_inherited)) try styles.handInherited(core, row);
+}
+
+/// The properties of `animation.handed_down` that some rule sets.
+fn handedDown(styles: *const Styles) style.Animatable.Set {
+    const sets = &styles.rules.sets;
+    return .init(.{ .visibility = sets.contains(.visibility), .text_shadow = sets.contains(.text_shadow), .pointer_events = sets.contains(.pointer_events) });
+}
+
+/// Whether an element may move what the elements around it hand down.
+fn hasMotions(styles: *const Styles, core: *const Core) bool {
+    return core.scene.animations.entries.count() != 0 or styles.rules.features.contains(.moved_inherited);
+}
+
+/// Starts the transitions of what is inside `element`, restyled alone, once
+/// what it hands down of `animation.handed_down` changed.
+noinline fn noteHanded(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+    const is_moved = styles.rules.features.contains(.moved_inherited);
+    const end = core.views.items(.tape)[element.view].nodes.items(.end)[element.node];
+    try animation.noteInheritors(core, element.view, element.node + 1, end, animation.handed_down, is_moved);
+    if (is_moved) try styles.handInherited(core, element.view);
+}
+
+/// Keeps the visibility and the `pointer-events` that the slot of the view at
+/// row `row` hands it, and starts the transitions of what is inside the views
+/// that it hands others than before.
+noinline fn handInherited(styles: *Styles, core: *Core, row: u32) Allocator.Error!void {
+    const views = core.views.slice();
+    if (row != Core.root) {
+        const view = &styles.views.items[row];
+        const around = views.items(.parent)[row];
+        view.handed_visibility = visibilities.declaredIn(core, around, views.items(.slot)[row]);
+        view.handed_pointer_events = hit.declaredIn(core, around, views.items(.slot)[row]);
+    }
+    for (views.items(.children)[row].items) |child| {
+        // A view that was not restyled yet finds its own.
+        if (styles.hasRun(core, child)) continue;
+        const view = &styles.views.items[child];
+        const slot = views.items(.slot)[child];
+        if (view.handed_visibility == visibilities.declaredIn(core, row, slot) and view.handed_pointer_events == hit.declaredIn(core, row, slot)) continue;
+        try animation.noteInheritors(core, child, 0, std.math.maxInt(u32), .initMany(&.{ .visibility, .pointer_events }), true);
+        try styles.handInherited(core, child);
+    }
 }
 
 /// Styles the first line and the first letter of `element`, as
@@ -3050,6 +3107,10 @@ fn orderElement(_: void, a: tree.Element, b: tree.Element) bool {
     return a.node < b.node;
 }
 
+fn compareElement(element: tree.Element, other: tree.Element) std.math.Order {
+    return std.math.order(element.view, other.view).differ() orelse std.math.order(element.node, other.node);
+}
+
 /// Follows a change of hover, press or focus, which `zui.looks.refresh`
 /// hears of for each element with a look, so that a frame that changes no
 /// state pays nothing here. Running out of memory leaves the change to a
@@ -3132,6 +3193,7 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
     const gpa = core.gpa;
     std.mem.sort(tree.Element, styles.pending.items, {}, orderElement);
     const generates = styles.makesBoxes();
+    styles.matched.marked = if (styles.rules.has_records) &styles.rules.record_rules else null;
     var changed: usize = 0;
     var last: ?tree.Element = null;
     for (styles.pending.items) |element| {
@@ -3139,13 +3201,15 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
         last = element;
         if (styles.isRestyled(element.view)) continue;
         styles.stats.rematched += 1;
-        if (try styles.matched.rematch(gpa, core, &styles.rules.index, element)) {
+        const rematched = try styles.matched.rematch(gpa, core, &styles.rules.index, element);
+        if (rematched != .same) {
             styles.pending.items[changed] = element;
             changed += 1;
+            if (rematched == .unmarked) try styles.unrecorded.append(gpa, element);
         }
         // The rules of the boxes generated for the element match from it.
         if (generates) for (styles.generatedBoxes(core, element)) |found| if (found) |box| {
-            if (try styles.matched.rematch(gpa, core, &styles.rules.index, box)) try styles.stated.append(gpa, box);
+            if (try styles.matched.rematch(gpa, core, &styles.rules.index, box) != .same) try styles.stated.append(gpa, box);
         };
     }
     for (styles.pending.items[0..changed]) |element| {
@@ -3156,6 +3220,7 @@ fn settle(styles: *Styles, core: *Core) Allocator.Error!void {
     }
     styles.pending.clearRetainingCapacity();
     styles.stated.clearRetainingCapacity();
+    styles.unrecorded.clearRetainingCapacity();
     try styles.restyleQueued(core);
 }
 
@@ -3363,12 +3428,14 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
     // Only a rule that sets a margin, a flex field, a containment or
-    // another field of a record can change the element's records, and a
-    // generated box's `content`, which gives it its `display`.
+    // another field of a record can change the element's records, or the
+    // loss of the last such rule, and a generated box's `content`, which
+    // gives it its `display`. An opacity flattens what a transform holds.
     var is_records_restyled = false;
     var has_new_records = false;
     var has_new_visibility = false;
-    if (generated != null or styles.setsRecords(element)) {
+    const is_unrecorded = styles.unrecorded.items.len != 0 and std.sort.binarySearch(tree.Element, styles.unrecorded.items, element, compareElement) != null;
+    if (generated != null or is_unrecorded or tape.transforms != null or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
         const outer_direction: ?bidi.Direction = if (view.directions.items.len <= node) null else if (parent == node) view.handed_direction else view.directions.items[parent];
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current, outer_align);
@@ -3383,7 +3450,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             shown.handed.visibility = next_records.handed.visibility;
             // `pointer-events` changes nothing that a paint shows, and the
             // frame finds again what the pointer is over.
-            if (next_records.handed.pointer_events != current.handed.pointer_events) core.is_stale = true;
+            const has_new_pointer_events = next_records.handed.pointer_events != current.handed.pointer_events;
+            if (has_new_pointer_events) core.is_stale = true;
             shown.handed.pointer_events = next_records.handed.pointer_events;
             has_new_records = !next_records.eql(shown);
             const has_new_direction = next_records.handed.direction != current.handed.direction;
@@ -3398,6 +3466,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
             // A new direction reaches what is inside the element, views
             // mounted there among them.
             if (has_new_direction) return styles.restyleView(core, row);
+            if ((has_new_visibility or has_new_pointer_events) and styles.hasMotions(core)) try styles.noteHanded(core, element);
         }
     }
 
@@ -3406,11 +3475,14 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     const has_new_shadows = text_shadows.isWriting(&styles.rules) and try text_shadows.noteAlone(gpa, tape, node, &styled.computed);
     if (styles.rules.sets.contains(.scrollbar_color)) try scrollbar.noteStyled(core, row, node, styled.computed.rare(.scrollbars).scrollbar_color);
     if (styles.rules.features.intersectWith(comptime .initMany(&.{ .scrolling, .timelines })).count() != 0) try styles.noteScrolling(core, element, applicable, &subject, &styled.computed);
-    // The whole restyle finds them as it left them, so the view is marked
-    // here.
-    if (has_new_shadows and hasViewInside(core, element)) {
-        try inherit.mark(core, row, .paint);
-        return styles.restyleView(core, row);
+    if (has_new_shadows) {
+        // The whole restyle finds them as it left them, so the view is marked
+        // here.
+        if (hasViewInside(core, element)) {
+            try inherit.mark(core, row, .paint);
+            return styles.restyleView(core, row);
+        }
+        try styles.noteHanded(core, element);
     }
 
     var change = try putAlone(gpa, &styles.rules, tape, view, &declared, saved_at, &declared_style, found, &styled.computed, current_color, is_records_restyled);

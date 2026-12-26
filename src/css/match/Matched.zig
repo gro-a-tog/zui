@@ -33,6 +33,8 @@ input: Input = .{},
 /// The rules that `rematch` finds for one element, before they take the
 /// place of those it kept.
 found: std.ArrayList(u32) = .empty,
+/// The rules of the sheet whose loss `rematch` tells, or null for none.
+marked: ?*const std.bit_set.Dynamic = null,
 /// Recent elements of the view being matched. A sibling that declares the
 /// same takes their rules for the entries that read only ancestors and what
 /// an element declares, as Stylo's style sharing cache does. Each sits in
@@ -231,7 +233,8 @@ fn matchBackdrops(matched: *Matched, gpa: Allocator, core: *const Core, index: *
     for (tape.declaredPositions()) |record| {
         if (!isBackdrop(tape, results.records.items, record.node)) continue;
         try matched.matchBackdrop(gpa, core, index, .{ .view = row, .node = record.node }, &matched.found);
-        _ = try replaceRules(gpa, results, record.node, matched.found.items);
+        if (std.mem.eql(u32, matched.rulesOf(.{ .view = row, .node = record.node }), matched.found.items)) continue;
+        try replaceRules(gpa, results, record.node, matched.found.items);
     }
 }
 
@@ -253,16 +256,30 @@ fn matchBackdrop(matched: *Matched, gpa: Allocator, core: *const Core, index: *c
     try matched.matchPseudo(gpa, core, index, dialog, .backdrop, found);
 }
 
+/// What became of the rules of an element that `rematch` found again.
+pub const Rematched = enum {
+    same,
+    changed,
+    /// They changed, and the last of those in `marked` is gone.
+    unmarked,
+};
+
 /// Puts `rules` in place of the rules of the element at `node` of the view
-/// whose rules are `results`, and returns whether they changed.
-fn replaceRules(gpa: Allocator, results: *View, node: u32, rules: []const u32) Allocator.Error!bool {
+/// whose rules are `results`.
+fn replaceRules(gpa: Allocator, results: *View, node: u32, rules: []const u32) Allocator.Error!void {
     const start = results.starts.items[node];
     const end = results.starts.items[node + 1];
-    if (std.mem.eql(u32, results.rules.items[start..end], rules)) return false;
     try results.rules.replaceRange(gpa, start, end - start, rules);
     const grown = @as(i64, @intCast(rules.len)) - (end - start);
     for (results.starts.items[node + 1 ..]) |*after| after.* = @intCast(after.* + grown);
-    return true;
+}
+
+/// Whether one of `rules`, entries of `index`, is of a rule in `marked`.
+fn hasMarked(index: *const Index, rules: []const u32, marked: *const std.bit_set.Dynamic) bool {
+    for (rules) |entry| {
+        if (marked.isSet(index.entries[entry].rule)) return true;
+    }
+    return false;
 }
 
 fn matchViewIn(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, row: u32, comptime generates: bool) Allocator.Error!void {
@@ -344,18 +361,18 @@ fn matchViewIn(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
 }
 
 /// Finds the rules of `element` again, in a view whose rules are kept, and
-/// returns whether they changed. It reads no ancestor filter, so it checks
+/// returns what became of them. It reads no ancestor filter, so it checks
 /// every entry of the buckets the element reaches that is not full. An
-/// element of a view whose rules are not kept, or whose body ran since,
-/// is left to `refresh`, and so is a text, which has no rules.
-pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, element: tree.Element) Allocator.Error!bool {
-    if (element.view >= matched.views.items.len) return false;
+/// element of a view whose rules are not kept, or whose body ran since, is
+/// left to `refresh`, and so is a text, which has no rules.
+pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *const Index, element: tree.Element) Allocator.Error!Rematched {
+    if (element.view >= matched.views.items.len) return .same;
     const results = &matched.views.items[element.view];
-    const stamp = results.stamp orelse return false;
+    const stamp = results.stamp orelse return .same;
     const views = core.views.slice();
-    if (stamp.renders != views.items(.renders)[element.view] or stamp.key != views.items(.key)[element.view]) return false;
+    if (stamp.renders != views.items(.renders)[element.view] or stamp.key != views.items(.key)[element.view]) return .same;
     const nodes = views.items(.tape)[element.view].nodes.slice();
-    if (element.node >= nodes.len or nodes.items(.kind)[element.node] == .text) return false;
+    if (element.node >= nodes.len or nodes.items(.kind)[element.node] == .text) return .same;
 
     var context: check.Context = .init(core, index);
     context.records = results.records.items;
@@ -375,7 +392,12 @@ pub fn rematch(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
         try matched.matchElement(gpa, &context, element, declared, id, &matched.found, null, null);
     }
     // The buckets are walked in one order, so the same rules come back in it.
-    return replaceRules(gpa, results, element.node, matched.found.items);
+    const found = matched.found.items;
+    const before = matched.rulesOf(element);
+    const same = std.mem.findDiff(u32, before, found) orelse return .same;
+    const is_unmarked = if (matched.marked) |marked| hasMarked(index, before[same..], marked) and !hasMarked(index, found, marked) else false;
+    try replaceRules(gpa, results, element.node, found);
+    return if (is_unmarked) .unmarked else .changed;
 }
 
 /// Appends to `rules` the entries that style the pseudo-element `which` of

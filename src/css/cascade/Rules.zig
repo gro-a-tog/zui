@@ -131,8 +131,10 @@ has_environment: bool = false,
 keyframe_needs: Needs = .empty,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
-/// element writes only through a restyle of its view.
+/// element writes only through a restyle of its view, and whether there is
+/// one.
 record_rules: std.bit_set.Dynamic = .{},
+has_records: bool = false,
 /// The rules inside `@starting-style`, and a `@starting-style` rule nested
 /// in a style rule, whose declarations apply only to the style an
 /// element's transitions start from.
@@ -917,6 +919,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.record_rules = builder.record_rules;
     builder.record_rules = .{};
     errdefer rules.record_rules.deinit(gpa);
+    rules.has_records = rules.record_rules.count() != 0;
     rules.starting_rules = builder.starting;
     builder.starting = .{};
     errdefer rules.starting_rules.deinit(gpa);
@@ -1169,6 +1172,10 @@ pub const Feature = enum {
     /// A rule or a keyframe sets `text-shadow`, which the texts take from
     /// their elements.
     text_shadows,
+    /// A rule sets an inherited property that a motion of an element inside
+    /// may move, one of `animation.handed_down`. `Styles` adds it, as it adds
+    /// `font_sizes`.
+    moved_inherited,
     /// A rule sets `-webkit-text-fill-color`, which the texts show in place of
     /// their elements' color.
     text_fill,
@@ -1248,7 +1255,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes, .float_shape_motions => false,
+        .font_sizes, .float_shape_motions, .moved_inherited => false,
         .timelines => for (rules.sheet.declarations) |declaration| {
             if (timelines.isNaming(declaration.property)) break true;
         } else false,
@@ -1962,14 +1969,15 @@ pub fn setsRecords(rules: *const Rules, entry: u32) bool {
 }
 
 /// Whether `property` lives outside the element's columns and decor, in a
-/// record: every property but those of the layout and paint columns that
-/// no record reads, and the inherited ones. A property this list does not
-/// know counts as one, which costs a restyle and errs on the safe side.
+/// record: every property but those of the layout and paint columns and of
+/// the decor that no record reads, the inherited ones, and the opacity, which
+/// only the record of a transform reads. A property this list does not know
+/// counts as one, which costs a restyle and errs on the safe side.
 fn isRecordProperty(property: Style.Property) bool {
     return switch (property) {
         .align_main, .align_cross, .width, .height, .padding => false,
         .padding_top, .padding_right, .padding_bottom, .padding_left => false,
-        .background, .gradient, .border_widths, .border_color, .radius, .shadow => false,
+        .background, .gradient, .border_widths, .border_color, .radius, .shadow, .opacity => false,
         .border_top_width, .border_right_width, .border_bottom_width, .border_left_width => false,
         .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left => false,
         .color, .font_size, .font_weight, .line_height => false,

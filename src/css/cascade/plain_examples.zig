@@ -98,8 +98,8 @@ test "a lang attribute takes its view to the extended copy under a sheet that us
     try testing.expect(styles.stats.extended != 0);
 }
 
-/// A box with a paragraph and two like boxes inside, which each feature's
-/// sheet styles.
+/// A box with a paragraph, two like boxes and a view inside, which each
+/// feature's sheet styles.
 const Note = struct {
     pub const Props = struct {};
 
@@ -111,7 +111,16 @@ const Note = struct {
         ui.write("some words", .{});
         ui.close(ui.open(.{ .classes = &.{.named("b")} }));
         ui.close(ui.open(.{ .classes = &.{.named("b")} }));
+        _ = ui.mount(Inner, .{}, .{ .id = .named("inner") });
     }
+
+    const Inner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Inner, ui: *Ui, _: Inner.Props) !void {
+            ui.close(ui.open(.{}));
+        }
+    };
 };
 
 /// A sheet that uses `feature` on the box of `Note`.
@@ -138,6 +147,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .font_sizes => ".a { font-size: 10px; transition: font-size 1s }",
         .float_shape_motions => ".a { float: left; shape-outside: circle(10px); transition: shape-outside 1s }",
         .timelines => ".a { pointer-timeline: --card }",
+        .moved_inherited => ".a { visibility: hidden; transition: visibility 1s }",
     };
 }
 
@@ -179,6 +189,8 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .font_sizes => styles.custom_motions.sizes.count() != 0,
         .float_shape_motions => styles.custom_motions.shapes.count() != 0,
         .timelines => window.core.scene.animations.timelines.named.count() != 0,
+        // The view inside notes what it inherits, for its transitions.
+        .moved_inherited => styles.views.items[1].handed_visibility == .hidden,
     };
 }
 

@@ -7447,6 +7447,24 @@ pub fn shownRecord(scene: *const Scene, index: u32, record: u32) Rect {
     return placeRecord(scene, index, record, drawnRect(scene.segments.items[index].records.items[record]));
 }
 
+/// The rectangle around where the records of segment `index` from `first` up
+/// to `end` showed, each as `shownRecord` places it.
+pub fn shownRecords(scene: *const Scene, index: u32, first: u32, end: u32) Rect {
+    const segment = &scene.segments.items[index];
+    // A run that holds only some of them cuts and moves those alone.
+    const is_split = for (segment.clips.items) |run| {
+        if (run.first < end and run.end > first and (run.first > first or run.end < end)) break true;
+    } else false;
+    var shown: ?Rect = null;
+    for (segment.records.items[first..end], first..) |record, at| {
+        const rect = if (is_split) shownRecord(scene, index, @intCast(at)) else drawnRect(record);
+        if (rect.w <= 0 or rect.h <= 0) continue;
+        shown = if (shown) |held| hull(held, rect) else rect;
+    }
+    const rect = shown orelse return .{};
+    return if (is_split) rect else placeRecord(scene, index, first, rect);
+}
+
 /// A rectangle that holds every pixel `record` draws, in its segment's
 /// coordinates. An outer shadow draws three standard deviations of its blur
 /// past its rectangle, as `appendDecorated` measures it.

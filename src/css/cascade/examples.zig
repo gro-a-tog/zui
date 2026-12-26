@@ -9,6 +9,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
+const visibility = @import("../../visibility.zig");
 const Ui = @import("../../Ui.zig");
 const Core = @import("../../Window.zig");
 const TestWindow = @import("../../testing.zig").Window;
@@ -769,4 +770,32 @@ test "an element that a body around its view reaches in the frame that forgets t
     try window.frame();
     try testing.expectEqual(1, window.core.stats.views_rendered);
     try testing.expectEqual(style.Sizing{ .fixed = 80 }, window.core.tapeOf(nest).nodes.items(.layout)[last].width);
+}
+
+test "an element whose last rule that sets a margin, a transform or a visibility stops matching as the pointer leaves one around it has them no more" {
+    const outer: Element = .{ .box = .{ .classes = classes(&.{"outer"}) }, .children = &.{.{ .box = .{ .classes = classes(&.{"card"}) } }} };
+    for ([_][]const u8{ "", ".card { width: 50px; height: 20px }" }) |own| {
+        const sheet = try std.mem.concat(testing.allocator, u8, &.{ ".outer { width: 200px; height: 100px } .outer:hover .card { margin-left: 30px; transform: scale(2); visibility: hidden }", own });
+        defer testing.allocator.free(sheet);
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .root = &outer }, .{ .size = .{ .w = 400, .h = 300 }, .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        const tape = &window.core.views.items(.tape)[0];
+        for (0..2) |_| {
+            try testing.expectEqual(0, tape.nodes.items(.rect)[1].x);
+            try testing.expect(!visibility.isHidden(tape, 1));
+            try testing.expectEqual(null, tape.transformOf(1));
+            try window.dispatch(.{ .pointer_move = .{ .x = 150, .y = 50 } });
+            try window.frame();
+            try testing.expectEqual(30, tape.nodes.items(.rect)[1].x);
+            try testing.expect(visibility.isHidden(tape, 1));
+            try testing.expect(tape.transformOf(1) != null);
+            try window.dispatch(.{ .pointer_move = .{ .x = 350, .y = 250 } });
+            try window.frame();
+            try testing.expectEqual(0, window.core.stats.views_rendered);
+        }
+        try window.setSheet(null, null);
+        try window.frame();
+        try testing.expectEqual(0, tape.nodes.items(.rect)[1].x);
+    }
 }
