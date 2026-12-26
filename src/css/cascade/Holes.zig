@@ -616,6 +616,8 @@ pub const Caller = enum {
     moving,
     /// `zoom`, which few sheets set.
     zoom,
+    /// The shape of a float that moves, for each frame of its motion.
+    float_shape,
     /// The copy of what a pointer names: an image made of others or the size
     /// that a math function gives, which few layers have.
     pointed,
@@ -624,7 +626,7 @@ pub const Caller = enum {
     fn isFilling(caller: Caller) bool {
         return switch (caller) {
             .cascade, .pointed => true,
-            .moving, .zoom => false,
+            .moving, .zoom, .float_shape => false,
         };
     }
 };

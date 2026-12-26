@@ -9,6 +9,10 @@ const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
 const flow = @import("flow.zig");
 const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+
+pub const Shape = @import("float_shape.zig").Shape;
+pub const Shapes = @import("float_shape.zig").Shapes;
 
 /// The margin box of a placed float.
 pub const Area = struct {
@@ -18,6 +22,8 @@ pub const Area = struct {
     bottom: f32,
     /// The side it floats to, which is never `none`.
     side: style.Float,
+    /// What lines wrap around where that is not the margin box.
+    shape: Shape.Ref = .none,
 
     /// Whether it stands beside some of the stretch from `top` down to
     /// `bottom`. A stretch of no height is a line through `top`, and a float
@@ -35,7 +41,26 @@ pub const Area = struct {
             .top = (area.top - y) * scale,
             .bottom = (area.bottom - y) * scale,
             .side = area.side,
+            .shape = area.shape,
         };
+    }
+
+    /// The left and the right edge of its shape beside the stretch from `top`
+    /// down to `bottom`, or null where the shape leaves that all of the room.
+    /// Lines ask in device pixels, and the edges are on the nearest ones, so
+    /// that the curve of a shape puts no text between two. Out of line, as few
+    /// floats have a shape.
+    noinline fn shapeEdges(area: Area, top: f32, bottom: f32) ?[2]f32 {
+        const shape = area.shape.at.?;
+        const scale = area.shapeScale();
+        const left, const right = shape.reach((top - area.top) / scale, (@max(bottom, top + tolerance) - area.top) / scale) orelse return null;
+        const is_beside = if (area.side == .left) right > 0 else left < shape.size.w;
+        return if (is_beside) .{ @round(area.left + left * scale), @round(area.left + right * scale) } else null;
+    }
+
+    /// How large a pixel of its shape is in it.
+    fn shapeScale(area: Area) f32 {
+        return (area.bottom - area.top) / area.shape.at.?.size.h;
     }
 };
 
@@ -59,15 +84,32 @@ pub const Room = struct {
 /// The band from `left` to `right` that the floats of `areas` beside the
 /// stretch from `top` down to `bottom` leave: from the right edge of the
 /// rightmost left float to the left edge of the leftmost right float, as
-/// CSS 2.2 section 9.5 shortens a line box beside them. O(n).
+/// CSS 2.2 section 9.5 shortens a line box beside them, where each has the
+/// edges of its shape (css-shapes-1 §shape-outside-property). O(n).
 pub fn room(areas: []const Area, top: f32, bottom: f32, left: f32, right: f32) Room {
+    return roomBeside(.shapes, areas, top, bottom, left, right);
+}
+
+/// `room` for a float and for a box that starts a formatting context, which
+/// stand clear of the margin boxes of the floats whatever their shapes
+/// (css-shapes-1 §relation-to-box-model-and-float-behavior). O(n).
+pub fn roomForBox(areas: []const Area, top: f32, bottom: f32, left: f32, right: f32) Room {
+    return roomBeside(.margin_boxes, areas, top, bottom, left, right);
+}
+
+/// What of the floats something stands clear of.
+const Edges = enum { shapes, margin_boxes };
+
+inline fn roomBeside(comptime edges: Edges, areas: []const Area, top: f32, bottom: f32, left: f32, right: f32) Room {
     var result: Room = .{ .left = left, .right = right, .has_beside = false };
     for (areas) |area| {
         if (!area.isBeside(top, bottom)) continue;
+        var across: [2]f32 = .{ area.left, area.right };
+        if (edges == .shapes and area.shape.at != null) across = area.shapeEdges(top, bottom) orelse continue;
         result.has_beside = true;
         switch (area.side) {
-            .left => result.left = @max(result.left, area.right),
-            .right => result.right = @min(result.right, area.left),
+            .left => result.left = @max(result.left, across[1]),
+            .right => result.right = @min(result.right, across[0]),
             .none => unreachable,
         }
     }
@@ -87,12 +129,27 @@ pub fn isHeld(areas: []const Area, side: style.Float, top: f32, bottom: f32, edg
 
 /// Where the first of the floats of `areas` beside the stretch from `top`
 /// down to `bottom` ends, which is below `top`, or null when none stands
-/// beside it. O(n).
+/// beside it. A shape may leave more room anywhere down it, so beside one it
+/// is a pixel of layout further down, as browsers have it. O(n).
 pub fn below(areas: []const Area, top: f32, bottom: f32) ?f32 {
+    return belowBeside(.shapes, areas, top, bottom);
+}
+
+/// `below` for what `roomForBox` gives its room.
+pub fn belowForBox(areas: []const Area, top: f32, bottom: f32) ?f32 {
+    return belowBeside(.margin_boxes, areas, top, bottom);
+}
+
+inline fn belowBeside(comptime edges: Edges, areas: []const Area, top: f32, bottom: f32) ?f32 {
     var result: ?f32 = null;
     for (areas) |area| {
         if (!area.isBeside(top, bottom)) continue;
-        result = if (result) |found| @min(found, area.bottom) else area.bottom;
+        var end = area.bottom;
+        if (edges == .shapes and area.shape.at != null) {
+            if (area.shapeEdges(top, bottom) == null) continue;
+            end = @min(end, top + area.shapeScale());
+        }
+        result = if (result) |found| @min(found, end) else end;
     }
     return result;
 }
@@ -147,8 +204,8 @@ pub fn place(areas: []const Area, float: Float, left: f32, right: f32) Area {
     assert(float.side != .none);
     var top = @max(float.top, clearance(areas, float.clear));
     for (areas) |area| top = @max(top, area.top);
-    while (true) : (top = below(areas, top, top + float.height).?) {
-        const band = room(areas, top, top + float.height, -std.math.inf(f32), std.math.inf(f32));
+    while (true) : (top = belowForBox(areas, top, top + float.height).?) {
+        const band = roomForBox(areas, top, top + float.height, -std.math.inf(f32), std.math.inf(f32));
         const x = switch (float.side) {
             .left => left: {
                 const x = @max(band.left, left);
@@ -233,6 +290,10 @@ pub const Scratch = struct {
     /// in `text_areas`, so that paint cuts each again as layout did.
     texts: std.ArrayList(Text) = .empty,
     text_areas: std.ArrayList(Area) = .empty,
+    /// The shapes that the last layout of the tape gave its floats, and the
+    /// border widths of its elements, which place the boxes of a float.
+    shapes: Shapes = .empty,
+    paints: []const Tape.Paint = &.{},
 
     /// The content box of a block container across, before the edges of the
     /// container moved to device pixels: how far it starts from the device
@@ -277,10 +338,20 @@ pub const Scratch = struct {
         return null;
     }
 
-    /// Forgets the texts cut around floats, as a layout of the tape starts.
+    /// Forgets the texts from `first` up to `end` cut around floats, as a layout
+    /// of those elements alone starts.
+    pub noinline fn forgetTextsIn(scratch: *Scratch, first: u32, end: u32) void {
+        for (scratch.texts.items) |*text| {
+            if (text.node >= first and text.node < end) text.node = std.math.maxInt(u32);
+        }
+    }
+
+    /// Forgets the texts cut around floats, and the shapes that the layout
+    /// before the last one left, as a layout of the tape starts.
     pub fn forgetTexts(scratch: *Scratch) void {
         scratch.texts.clearRetainingCapacity();
         scratch.text_areas.clearRetainingCapacity();
+        scratch.shapes.start();
     }
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
@@ -295,9 +366,20 @@ pub const Scratch = struct {
         scratch.asked.deinit(gpa);
         scratch.texts.deinit(gpa);
         scratch.text_areas.deinit(gpa);
+        scratch.shapes.deinit(gpa);
         scratch.* = undefined;
     }
 };
+
+/// The scratch for the floats of the tape that `layout` is of, made where the
+/// tape had none.
+pub fn scratchOf(layout: *Tape.LayoutScratch) Allocator.Error!*Scratch {
+    if (layout.floats) |scratch| return scratch;
+    const scratch = try layout.gpa.create(Scratch);
+    scratch.* = .{};
+    layout.floats = scratch;
+    return scratch;
+}
 
 const testing = std.testing;
 
@@ -309,6 +391,57 @@ fn testPlace(areas: *std.ArrayList(Area), float: Float, left: f32, right: f32) !
 
 fn expectArea(expected: [4]f32, area: Area) !void {
     try testing.expectEqual(expected, [4]f32{ area.left, area.top, area.right - area.left, area.bottom - area.top });
+}
+
+test {
+    _ = @import("float_shape.zig");
+    _ = @import("float_image.zig");
+}
+
+test "lines wrap around the shape of a float, and floats and boxes that start a context stand clear of its margin box (css-shapes-1 §relation-to-box-model-and-float-behavior)" {
+    var shapes: Shapes = .empty;
+    defer shapes.deinit(testing.allocator);
+    const points = [_]style.paint.Position{ .top_left, .{ .x = .share(1), .y = .share(1) }, .{ .x = .{}, .y = .share(1) } };
+    const declared: style.FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .polygon = .{ .points = &points } } } } };
+    // The left half of a float of 100 by 100 under its falling diagonal, at
+    // half its size in the areas of a paragraph.
+    const shape = try shapes.of(testing.allocator, &declared, .{ .border = .{ .w = 100, .h = 100 } }, 500);
+    var areas = [_]Area{.{ .left = 10, .right = 60, .top = 20, .bottom = 70, .side = .left, .shape = shape }};
+    try testing.expectApproxEqAbs(35, room(&areas, 35, 45, 0, 200).left, 0.02);
+    try testing.expectEqual(60, roomForBox(&areas, 35, 45, 0, 200).left);
+    try expectArea(.{ 60, 20, 30, 10 }, place(&areas, .{ .side = .left, .width = 30, .height = 10, .top = 20 }, 0, 200));
+    // It gets no wider past a pixel of layout, and it ends where the box does.
+    try testing.expectEqual(35.5, below(&areas, 35, 45).?);
+    try testing.expectEqual(70, below(&areas, 69.75, 80).?);
+    try testing.expectEqual(70, belowForBox(&areas, 35, 45).?);
+    areas[0].side = .right;
+    try testing.expectEqual(10, room(&areas, 35, 45, 0, 200).right);
+    // The shape of a right float at its left edge leaves lines no less room.
+    try testing.expect(room(&areas, 20, 30, 0, 200).has_beside);
+}
+
+test "the edge of a curve is on a device pixel beside each line" {
+    var shapes: Shapes = .empty;
+    defer shapes.deinit(testing.allocator);
+    const declared: style.FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .circle = .{} } } } };
+    const shape = try shapes.of(testing.allocator, &declared, .{ .border = .{ .w = 100, .h = 100 } }, 500);
+    var areas = [_]Area{.{ .left = 0, .right = 100, .top = 0, .bottom = 100, .side = .left, .shape = shape }};
+    // 50 and the root of 2100, and of 2400.
+    try testing.expectEqual(96, room(&areas, 10, 30, 0, 200).left);
+    try testing.expectEqual(99, room(&areas, 20, 40, 0, 200).left);
+    areas[0].side = .right;
+    try testing.expectEqual(4, room(&areas, 10, 30, 0, 200).right);
+}
+
+test "a float stands beside no line where its shape does not reach, on the side that lines are (css-shapes-1 §shape-outside-property)" {
+    var shapes: Shapes = .empty;
+    defer shapes.deinit(testing.allocator);
+    const declared: style.FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .inset = .{ .top = .share(0.5), .right = .share(1) } } } } };
+    const shape = try shapes.of(testing.allocator, &declared, .{ .border = .{ .w = 100, .h = 100 } }, 500);
+    var areas = [_]Area{.{ .left = 100, .right = 200, .top = 0, .bottom = 100, .side = .right, .shape = shape }};
+    try testing.expectEqual(Room{ .left = 0, .right = 200, .has_beside = false }, room(&areas, 10, 30, 0, 200));
+    try testing.expectEqual(null, below(&areas, 10, 30));
+    try testing.expectEqual(Room{ .left = 0, .right = 100, .has_beside = true }, room(&areas, 60, 80, 0, 200));
 }
 
 test "a float goes to its side of the containing block, at the place the flow gives it (CSS 2.2 9.5.1 rules 1, 4 and 9)" {

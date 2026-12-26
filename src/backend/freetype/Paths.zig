@@ -262,5 +262,5 @@ test "a raster after the first allocates nothing on the Zig side" {
     var failing: std.testing.FailingAllocator = .init(gpa, .{ .fail_index = 0 });
     try paths.rasterize(library, failing.allocator(), gpa, drawn, lines, 100, 100, &out);
     try testing.expectEqualSlices(u8, first, out.items);
-    try testing.expectEqual(0, failing.allocations);
+    try testing.expectEqual(0, failing.allocated_bytes);
 }

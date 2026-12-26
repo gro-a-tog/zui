@@ -1,8 +1,9 @@
 //! A compositor that a test serves on a socket of its own, offering what no
 //! compositor on the machine need offer, and logging each request of a
-//! window's backdrop, inhibitor, bell and icon. It speaks the Wayland wire
-//! format itself and serves one client. It reads no ancillary data, so it
-//! sees the size of a buffer and none of its pixels.
+//! window's backdrop, inhibitor, bell and icon, and the damage of its
+//! buffers. It speaks the Wayland wire format itself and serves one client.
+//! It reads no ancillary data, so it sees the size of a buffer and none of
+//! its pixels.
 
 const FakeCompositor = @This();
 
@@ -28,6 +29,8 @@ icon_buffers: std.ArrayList([2]u32) = .empty,
 /// while `Offers.answers_frames` holds.
 frames: std.ArrayList(Frame) = .empty,
 serial: u32 = 0,
+/// The `wl_output` the client bound.
+output: ?u32 = null,
 /// Guards `log`, which a test reads while `serve` writes it.
 lock: Io.Mutex = .init,
 /// A line for each request of a backdrop.
@@ -53,6 +56,9 @@ pub const Offers = struct {
     /// Whether it answers each request for a frame at the next commit of
     /// its surface, as a compositor that shows the surface does.
     answers_frames: bool = false,
+    /// Whether it offers a `wl_output`, whose mode is another each time the
+    /// client asks for a `wl_display.sync`, and says so before it answers.
+    changes_display: bool = false,
 
     pub const Capability = struct { blur: bool = false };
 };
@@ -81,6 +87,7 @@ const Kind = enum {
     shm,
     shm_pool,
     buffer,
+    output,
 };
 
 const Role = struct {
@@ -100,6 +107,7 @@ const globals = [_]struct { kind: Kind, interface: []const u8, version: u32 }{
     .{ .kind = .system_bell, .interface = "xdg_system_bell_v1", .version = 1 },
     .{ .kind = .icon_manager, .interface = "xdg_toplevel_icon_manager_v1", .version = 1 },
     .{ .kind = .shm, .interface = "wl_shm", .version = 1 },
+    .{ .kind = .output, .interface = "wl_output", .version = 2 },
 };
 
 const endian = builtin.cpu.arch.endian();
@@ -197,6 +205,12 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
             0 => {
                 const callback = try args.uint();
                 fake.serial += 1;
+                if (fake.output) |output| {
+                    // mode, the current one, with a refresh of its own, then
+                    // done.
+                    try send(out, output, 1, &.{ 1, 640, 480, 60_000 + fake.serial });
+                    try send(out, output, 2, &.{});
+                }
                 try send(out, callback, 0, &.{fake.serial});
                 try fake.deleteId(out, callback);
             },
@@ -220,6 +234,7 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
             const global = globals[name - 1];
             try fake.objects.put(fake.gpa, new, global.kind);
             try fake.print("wl_registry.bind {s} {d}", .{ interface, version });
+            if (global.kind == .output) fake.output = new;
             if (global.kind == .background_effect_manager) {
                 const capability = fake.offers.background_effect orelse return error.BadMessage;
                 try send(out, new, 0, &.{@intFromBool(capability.blur)});
@@ -256,6 +271,13 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
             },
             4 => try fake.print("wl_surface.set_opaque_region {s}", .{fake.objectName(try args.uint())}),
             6 => try fake.commit(out, id),
+            9 => {
+                const x = try args.int();
+                const y = try args.int();
+                const w = try args.int();
+                const h = try args.int();
+                try fake.print("wl_surface.damage_buffer {d} {d} {d} {d}", .{ x, y, w, h });
+            },
             else => {},
         },
         .wm_base => switch (opcode) {
@@ -383,7 +405,7 @@ fn answer(fake: *FakeCompositor, out: *Io.Writer, id: u32, opcode: u16, args_giv
             _ = fake.buffers.remove(id);
             try fake.destroy(out, id, "wl_buffer.destroy");
         },
-        .callback => return error.BadMessage,
+        .callback, .output => return error.BadMessage,
     }
 }
 
@@ -394,6 +416,7 @@ fn isOffered(fake: *const FakeCompositor, kind: Kind) bool {
         .idle_inhibit_manager => fake.offers.idle_inhibit,
         .system_bell => fake.offers.system_bell,
         .icon_manager, .shm => fake.offers.icon_sizes != null,
+        .output => fake.offers.changes_display,
         else => true,
     };
 }

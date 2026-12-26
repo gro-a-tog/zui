@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* A box that overflows its containing block tries each fallback in turn: a flip,
+   another area, or the declarations of an @position-try rule
+   (css-anchor-position-1 §6.1, §6.4, §6.5). */
+@position-try --beside { position-area: left; margin: 0 5px 0 0; width: 50px; height: 24px }
+.page { display: block; position: relative; width: 400px; height: 300px }
+.button { display: block; position: absolute; width: 50px; height: 24px; background: #93c5fd }
+.free { left: 20px; top: 20px; anchor-name: --free }
+.right { left: 340px; top: 20px; anchor-name: --right }
+.low { left: 20px; top: 266px; anchor-name: --low }
+.corner { left: 340px; top: 266px; anchor-name: --corner }
+.middle { left: 180px; top: 140px; anchor-name: --middle }
+.menu { display: block; position: absolute; position-area: bottom span-right; width: 90px; height: 60px; margin-top: 4px; background: #16a34a }
+.of-free { position-anchor: --free; position-try-fallbacks: flip-inline, flip-block }
+.of-right { position-anchor: --right; position-try-fallbacks: flip-block, flip-inline }
+.of-low { position-anchor: --low; position-try-fallbacks: flip-block }
+.of-corner { position-anchor: --corner; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline }
+.of-middle { position-anchor: --middle; height: 150px; position-try-fallbacks: --beside, top }
+.tallest { position-anchor: --middle; position-area: top; width: 30px; height: 30px; margin: 0; background: #f97316; position-try: most-height bottom right }
+</style>
+<div class="page">
+  <div class="button free"></div>
+  <div class="button right"></div>
+  <div class="button low"></div>
+  <div class="button corner"></div>
+  <div class="button middle"></div>
+  <div class="menu of-free"></div>
+  <div class="menu of-right"></div>
+  <div class="menu of-low"></div>
+  <div class="menu of-corner"></div>
+  <div class="menu of-middle"></div>
+  <div class="menu tallest"></div>
+</div>

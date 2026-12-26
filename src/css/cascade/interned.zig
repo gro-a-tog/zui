@@ -4,6 +4,8 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Holes = @import("Holes.zig");
+const Style = @import("Style.zig");
 
 /// Values of type `T`, which a sweep frees once no element has them.
 pub fn Interned(comptime T: type) type {
@@ -20,10 +22,24 @@ pub fn Interned(comptime T: type) type {
             value: *const T,
             /// Whether the sweep under way found an element that has it.
             is_named: bool = false,
+            /// Whether `value` is that of a `Copy`.
+            is_copy: bool = false,
+
+            fn deinit(held: Held, gpa: Allocator) void {
+                if (!held.is_copy) return gpa.destroy(held.value);
+                const copy: *const Copy = @fieldParentPtr("value", held.value);
+                copy.arena.promote(gpa).deinit();
+            }
+        };
+
+        /// A value with lists of its own, all of it in `arena`.
+        const Copy = struct {
+            value: T,
+            arena: std.heap.ArenaAllocator.State,
         };
 
         pub fn deinit(interned: *Self, gpa: Allocator) void {
-            for (interned.held.items) |held| gpa.destroy(held.value);
+            for (interned.held.items) |held| held.deinit(gpa);
             interned.held.deinit(gpa);
             interned.* = undefined;
         }
@@ -41,6 +57,23 @@ pub fn Interned(comptime T: type) type {
             made.* = value;
             interned.held.appendAssumeCapacity(.{ .value = made });
             return made;
+        }
+
+        /// As `intern`, for a value whose lists may end with the restyle or
+        /// with another that is held. They are copied where no value held
+        /// equals it.
+        pub fn internCopy(interned: *Self, gpa: Allocator, value: T) Allocator.Error!*const T {
+            for (interned.held.items) |held| {
+                if (Style.eqlDeep(held.value.*, value)) return held.value;
+            }
+            try interned.held.ensureUnusedCapacity(gpa, 1);
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            errdefer arena.deinit();
+            const made = try arena.allocator().create(Copy);
+            made.value = try Holes.copy(.float_shape, arena.allocator(), value);
+            made.arena = arena.state;
+            interned.held.appendAssumeCapacity(.{ .value = &made.value, .is_copy = true });
+            return &made.value;
         }
 
         /// Whether so many values are held that a sweep may find some that
@@ -72,7 +105,7 @@ pub fn Interned(comptime T: type) type {
                 if (interned.held.items[i].is_named) {
                     i += 1;
                 } else {
-                    gpa.destroy(interned.held.swapRemove(i).value);
+                    interned.held.swapRemove(i).deinit(gpa);
                 }
             }
             interned.limit = @max(least_limit, 2 * interned.held.items.len);

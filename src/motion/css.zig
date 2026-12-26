@@ -81,7 +81,7 @@ pub const Run = struct {
 
     /// The output of its timing function at `now`: 0 during its delay, and
     /// 1 once it ends.
-    pub fn output(run: Run, now: Timestamp) f32 {
+    pub fn output(run: *const Run, now: Timestamp) f32 {
         const elapsed = run.start.durationTo(now);
         if (elapsed.nanoseconds < 0) return 0;
         if (elapsed.nanoseconds >= run.duration.nanoseconds) return 1;
@@ -90,7 +90,7 @@ pub const Run = struct {
 
     /// Whether it has ended by `now`, after which its transition shows its
     /// end value and needs no frame.
-    pub fn isDone(run: Run, now: Timestamp) bool {
+    pub fn isDone(run: *const Run, now: Timestamp) bool {
         return run.start.durationTo(now).nanoseconds >= run.duration.nanoseconds;
     }
 
@@ -139,8 +139,9 @@ pub const Transition = struct {
 
     /// A transition from `from` to `to` that a change at `now` starts, or
     /// null when its combined duration is not positive, so that no
-    /// transition starts and the value jumps.
-    pub fn init(from: Vector, to: Vector, now: Timestamp, timing: Timing, delay: Duration) ?Transition {
+    /// transition starts and the value jumps. In line, as a change of many
+    /// elements at once starts one for each.
+    pub inline fn init(from: Vector, to: Vector, now: Timestamp, timing: Timing, delay: Duration) ?Transition {
         return .{ .from = from, .to = to, .reversing_from = from, .run = Run.init(now, timing, delay) orelse return null };
     }
 
@@ -311,7 +312,7 @@ pub const Interval = struct {
 };
 
 /// The stops that `at`, a progress through an iteration, lies between, of
-/// `stops` in the order of their offsets, which run from 0 to 1. A progress
+/// `stops` in the order of their offsets, which cover 0 to 1. A progress
 /// outside them takes the stops at that end, and where several stops share
 /// an offset at either end, the first at 0 or the last at 1 stands alone.
 pub fn between(stops: []const Stop, at: f32) Interval {
@@ -322,6 +323,8 @@ pub fn between(stops: []const Stop, at: f32) Interval {
     var first: usize = 0;
     if (at >= 1) {
         first = last - 1;
+        // A keyframe may stand past the end, at a point of a timeline.
+        while (first > 0 and stops[first].offset > at) first -= 1;
     } else if (at >= 0) {
         for (stops[0..last], 0..) |stop, i| {
             if (stop.offset <= at and stop.offset < 1) first = i;

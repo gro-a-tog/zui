@@ -10,7 +10,7 @@ const Document = @import("Document.zig");
 
 /// The scripts from files that a test of positions may load, by the end of
 /// their address.
-const known_files = [_][]const u8{ "/resources/testharness.js", "/resources/testharnessreport.js", "/resources/check-layout-th.js" };
+const known_files = [_][]const u8{ "/resources/testharness.js", "/resources/testharnessreport.js", "/resources/check-layout-th.js", "support/test-common.js" };
 
 /// What the scripts of a page ask for.
 pub const Calls = struct {
@@ -83,6 +83,8 @@ pub const Calls = struct {
 /// A reader of the little JavaScript such a page holds: calls of
 /// `checkLayout` and `done`, a `setup` that only asks for an explicit end, and
 /// each of them in a function that runs once the page or its fonts are loaded.
+/// `checkLayoutForAnchorPos` of css-anchor-position's tests is `checkLayout`
+/// where no polyfill asks for a delay.
 const Script = struct {
     arena: Allocator,
     source: []const u8,
@@ -129,10 +131,17 @@ const Script = struct {
         if (token.isSymbol(";")) return;
         if (token.tag == .string) return if (std.mem.eql(u8, token.text, "use strict")) {} else error.Unread;
         if (token.tag != .word) return error.Unread;
-        if (token.isWord("checkLayout")) return script.checkLayout();
+        if (token.isWord("checkLayout") or token.isWord("checkLayoutForAnchorPos")) return script.checkLayout();
         if (token.isWord("done")) return script.expect("()");
         if (token.isWord("setup")) return script.expect("({explicit_done:true})");
-        if (token.isWord("onload")) return script.handler("=", "");
+        // A function of this name is the handler of the window, and a call of
+        // it by the body asks for nothing more.
+        if (token.isWord("onload")) return if (script.peek().isSymbol("(")) script.expect("()") else script.handler("=", "");
+        if (token.isWord("function")) {
+            if (!script.next().isWord("onload")) return error.Unread;
+            return script.body("()", "");
+        }
+        if (token.isWord("addEventListener")) return script.listener("(");
         if (token.isWord("document")) return script.handler(".fonts.ready.then(", ")");
         if (!token.isWord("window")) return error.Unread;
         const start = script.at;
@@ -140,12 +149,18 @@ const Script = struct {
             error.OutOfMemory => return error.OutOfMemory,
             error.Unread => {
                 script.at = start;
-                try script.expect(".addEventListener(");
-                const event = script.next();
-                if (event.tag != .string or !std.mem.eql(u8, event.text, "load")) return error.Unread;
-                try script.handler(",", ")");
+                try script.listener(".addEventListener(");
             },
         };
+    }
+
+    /// Reads `before` and the rest of a call that listens for the end of
+    /// loading.
+    fn listener(script: *Script, before: []const u8) Error!void {
+        try script.expect(before);
+        const event = script.next();
+        if (event.tag != .string or !std.mem.eql(u8, event.text, "load")) return error.Unread;
+        try script.handler(",", ")");
     }
 
     fn checkLayout(script: *Script) Error!void {
@@ -167,20 +182,27 @@ const Script = struct {
     /// loaded, and `after`.
     fn handler(script: *Script, before: []const u8, after: []const u8) Error!void {
         try script.expect(before);
-        const was_loaded = script.is_loaded;
-        defer script.is_loaded = was_loaded;
-        script.is_loaded = true;
         if (script.peek().isWord("function")) {
             _ = script.next();
             if (script.peek().tag == .word) _ = script.next();
-            try script.expect("()");
-        } else {
-            try script.expect("()=>");
-            if (!script.peek().isSymbol("{")) {
-                try script.statement();
-                return script.expect(after);
-            }
+            return script.body("()", after);
         }
+        try script.expect("()=>");
+        if (script.peek().isSymbol("{")) return script.body("", after);
+        const was_loaded = script.is_loaded;
+        defer script.is_loaded = was_loaded;
+        script.is_loaded = true;
+        try script.statement();
+        try script.expect(after);
+    }
+
+    /// Reads `before`, the statements between braces of a function that runs
+    /// once the page is loaded, and `after`.
+    fn body(script: *Script, before: []const u8, after: []const u8) Error!void {
+        const was_loaded = script.is_loaded;
+        defer script.is_loaded = was_loaded;
+        script.is_loaded = true;
+        try script.expect(before);
         try script.expect("{");
         while (!script.peek().isSymbol("}")) try script.statement();
         try script.expect("}");

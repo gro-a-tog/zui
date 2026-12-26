@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* An opacity fades an element with all it holds as one picture
+   (css-color-4 3.3): boxes over each other, a border over a background, a
+   shadow under it, text on it, and another opacity inside it. The parts of
+   the last two lie beside each other. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 20px; gap: 24px 20px; width: 400px; height: 300px; background: linear-gradient(90deg, #ffffff, #cbd5e1) }
+.card { width: 74px; height: 70px; opacity: 0.5 }
+.part { width: 40px; height: 40px; background: #2563eb }
+.after { margin: -20px 0 0 20px; background: #f59e0b }
+.over { background: #dc2626; padding: 10px }
+.edge { background: #dc2626; border: 8px solid #16a34a; border-radius: 16px }
+.cast { background: #ffffff; box-shadow: 6px 6px 0 #1d4ed8 }
+.label { background: #111827; color: #fbbf24; font-size: 20px; padding: 8px; opacity: 0.7 }
+.inner { opacity: 0.4 }
+.clip { background: #dc2626; overflow: hidden; border-radius: 20px }
+.ring { border: 8px solid #dc2626; padding: 6px }
+.row { flex-direction: row; gap: 4px }
+.half { width: 35px; height: 70px; background: #16a34a }
+</style>
+<div class="page">
+  <div class="card"><div class="part"></div><div class="part after"></div></div>
+  <div class="card over"><div class="part"></div></div>
+  <div class="card edge"></div>
+  <div class="card cast"></div>
+  <div class="card label">Fade</div>
+  <div class="card over"><div class="part inner"><div class="part after"></div></div></div>
+  <div class="card clip"><div class="part"></div></div>
+  <div class="card ring"><div class="part"></div></div>
+  <div class="card row"><div class="half"></div><div class="half"></div></div>
+</div>

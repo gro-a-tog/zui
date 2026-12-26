@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; outline: none; }
+  span { white-space: nowrap; flex-shrink: 0; }
+}
+</style>
+<style id="sheet">
+/* A card of `none` lies over a red-rimmed box, and holds a button that is
+   `auto` again and one that is not. The first is pressed: it and the card
+   around it match `:active` and `:hover`, and the box under them neither. */
+.page { position: relative; padding: 20px; width: 400px; height: 300px; }
+.under { width: 360px; height: 200px; border: 4px solid #9ca3af; background-color: #f3f4f6; }
+.under:hover { background-color: #fecaca; }
+.under:active { border-color: #dc2626; }
+.card { position: absolute; left: 60px; top: 50px; width: 280px; height: 120px; padding: 20px; gap: 12px; flex-direction: row; border: 4px solid #6b7280; background-color: #e5e7eb; pointer-events: none; }
+.card:hover { background-color: #dbeafe; }
+.card:active { border-color: #1e3a8a; }
+.button { width: 100px; height: 60px; padding: 8px; background-color: #ffffff; color: #111827; }
+.button:hover { background-color: #2563eb; }
+.button:active { color: #fde047; }
+.on { pointer-events: auto; }
+</style>
+<meta name="input" content="press 120 110">
+<div class="page">
+  <div class="under"></div>
+  <div class="card">
+    <div class="button on"><span>Inside</span></div>
+    <div class="button"><span>Beside</span></div>
+  </div>
+</div>

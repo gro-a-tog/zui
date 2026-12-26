@@ -17,6 +17,7 @@ const damage = @import("damage.zig");
 const gradients = @import("gradients.zig");
 const grid = @import("grid.zig");
 const hovers = @import("hovers.zig");
+const light = @import("light.zig");
 const messages = @import("messages.zig");
 const paragraph = @import("paragraph.zig");
 const pictures = @import("pictures.zig");
@@ -35,6 +36,7 @@ const usage = "usage: zui-bench <small|large> <rebuild|one-cell|text|scroll> <fr
     "       zui-bench sizes <width|font> <frames> <warmup>\n" ++
     "       zui-bench hovers <rest|fade> <frames> <warmup>\n" ++
     "       zui-bench gradients <frames> <warmup>\n" ++
+    "       zui-bench light <frames> <warmup>\n" ++
     "       zui-bench boxes <frames> <warmup>\n" ++
     "       zui-bench blocks <frames> <warmup>\n" ++
     "       zui-bench pictures <frames> <warmup> [<pictures> <side> <frames of each>]\n" ++
@@ -151,6 +153,13 @@ pub fn main(init: std.process.Init) !void {
         const warmup = std.fmt.parseInt(usize, argv[4], 10) catch fail("{s}", .{usage});
         if (frames == 0) fail("{s}", .{usage});
         return hovers.run(gpa, io, variant, frames, warmup, counter);
+    }
+    if (argv.len > 1 and std.mem.eql(u8, argv[1], "light")) {
+        if (argv.len != 4) fail("{s}", .{usage});
+        const frames = std.fmt.parseInt(usize, argv[2], 10) catch fail("{s}", .{usage});
+        const warmup = std.fmt.parseInt(usize, argv[3], 10) catch fail("{s}", .{usage});
+        if (frames == 0) fail("{s}", .{usage});
+        return light.run(gpa, io, frames, warmup, counter);
     }
     if (argv.len > 1 and std.mem.eql(u8, argv[1], "gradients")) {
         if (argv.len != 4) fail("{s}", .{usage});
@@ -339,7 +348,7 @@ fn measureGrid(gpa: std.mem.Allocator, io: Io, args: Args, meter: Samples.Meter)
 
 /// The frames `check` times of each scene, after a tenth as many to warm
 /// up. The grid's are the ones `bench/run.sh` gives it.
-const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "seek", 300 }, .{ "blocks", 100 }, .{ "damage", 300 }, .{ "messages", 300 }, .{ "variables", 100 }, .{ "sizes", 100 }, .{ "hovers", 100 } });
+const check_frames: std.StaticStringMap(usize) = .initComptime(.{ .{ "small", 300 }, .{ "large", 100 }, .{ "table", 300 }, .{ "paragraph", 50 }, .{ "gradients", 300 }, .{ "boxes", 100 }, .{ "pictures", 300 }, .{ "seek", 300 }, .{ "blocks", 100 }, .{ "damage", 300 }, .{ "messages", 300 }, .{ "variables", 100 }, .{ "sizes", 100 }, .{ "hovers", 100 }, .{ "light", 300 } });
 
 /// What `check` writes as the new baseline: every count it measured, for a
 /// cost a commit means, or each scene's lower count, for a gain, so that a
@@ -374,6 +383,7 @@ const check_units: []const []const []const u8 = units: {
     for (.{ "hover", "accent", "typing" }) |variant| units = units ++ .{&.{ "variables", variant }};
     for (.{ "width", "font" }) |variant| units = units ++ .{&.{ "sizes", variant }};
     for (.{ "rest", "fade" }) |variant| units = units ++ .{&.{ "hovers", variant }};
+    units = units ++ .{&.{"light"}};
     break :units units;
 };
 
@@ -472,6 +482,10 @@ fn count(gpa: std.mem.Allocator, io: Io, words: []const []const u8) !void {
         const frames = check_frames.get("hovers").?;
         const measured = try hovers.measure(gpa, io, variant, frames, frames / 10, meter);
         try out.print("{d} hovers {t}\n", .{ measured.instructions.?.median, variant });
+    } else if (std.mem.eql(u8, kind, "light") and words.len == 1) {
+        const frames = check_frames.get("light").?;
+        const measured = try light.measure(gpa, io, frames, frames / 10, meter);
+        try out.print("{d} light pointer\n", .{measured.instructions.?.median});
     } else fail("{s}", .{usage});
     try out.flush();
 }
@@ -616,6 +630,7 @@ test {
     _ = gradients;
     _ = grid;
     _ = hovers;
+    _ = light;
     _ = messages;
     _ = paragraph;
     _ = pictures;

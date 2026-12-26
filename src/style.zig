@@ -4,6 +4,7 @@
 
 const std = @import("std");
 const geometry = @import("geometry.zig");
+const timelines = @import("animation/timelines.zig");
 const motion = @import("motion.zig");
 const space = @import("space.zig");
 const Tape = @import("Tape.zig");
@@ -24,7 +25,10 @@ pub const Conic = paint.Conic;
 pub const Background = paint.Background;
 pub const Images = paint.Images;
 pub const BorderImage = paint.BorderImage;
-pub const ClipPath = paint.ClipPath;
+/// The basic shapes that `clip-path`, `offset-path` and `border-shape` name.
+pub const shape = @import("style/shape.zig");
+pub const Shape = shape.Shape;
+pub const ClipPath = shape.ClipPath;
 pub const Filter = paint.Filter;
 pub const DropShadow = paint.DropShadow;
 pub const Blend = paint.Blend;
@@ -37,8 +41,11 @@ pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 /// How the content of a box breaks into columns, and how the box breaks.
 pub const columns = @import("style/columns.zig");
+pub const anchor = @import("style/anchor.zig");
 /// Whether an element shows, as CSS's `visibility` says.
 pub const Visibility = @import("visibility.zig").Visibility;
+/// Whether the pointer finds an element, as CSS's `pointer-events` says.
+pub const PointerEvents = @import("hit.zig").PointerEvents;
 /// What a scroll container asks of the bars over it, as CSS's
 /// `scrollbar-width` and `scrollbar-color` say.
 pub const Scrollbar = @import("scrollbar.zig").Look;
@@ -678,6 +685,9 @@ pub const Lengths = struct {
     columns: columns.Columns = .{},
     /// Where a clip of the element that does not scroll cuts.
     clip_margin: ClipMargin = .{},
+    /// What the lines beside the box wrap around where it floats, or null for
+    /// its margin box. What it points at outlives the element.
+    float_shape: ?*const FloatShape = null,
 
     /// Whether any side of the padding has a share. Not inline, since
     /// `Tape.RareLayout.init` calls it from `Ui.open`, and each inline call
@@ -859,10 +869,11 @@ pub const Position = union(enum) {
 
 /// What an anchored element is placed against, and how: on `side` of the
 /// element `to` names, `gap` away from it, lined up with it by `alignment`.
-/// When it would leave the window there, it takes the first of these that
-/// keeps it inside: the other side, the other alignment, then both, as the
-/// fallbacks `flip-block`, `flip-inline` and both together do in
-/// css-anchor-position-1. When none does, it keeps the side it names.
+/// When it would leave the window there, it takes the first of its `fallbacks`
+/// that keeps it inside, and when none does, it keeps the side it names. A sheet
+/// that gives it an area, `anchor()` in an inset or another property of
+/// css-anchor-position-1 places it instead, with `to` for its implicit anchor
+/// and the window for its containing block.
 pub const Anchor = struct {
     /// The element it is placed against, which the same body declared
     /// before it. Any other node places it against its parent.
@@ -879,6 +890,44 @@ pub const Anchor = struct {
     /// takes the user agent's look of a modal dialog (HTML §15.3.4), as
     /// `layout.position.topInset` and its kin give it.
     is_fixed: bool = false,
+
+    /// What it tries in turn where it does not fit: the other side, the other
+    /// alignment, then both.
+    pub fn fallbacks(anchored: Anchor) [3]anchor.Flips {
+        const over: anchor.Flip, const along: anchor.Flip = switch (anchored.side) {
+            .top, .bottom => .{ .block, .@"inline" },
+            .left, .right => .{ .@"inline", .block },
+        };
+        return .{ .of(&.{over}), .of(&.{along}), .of(&.{ over, along }) };
+    }
+
+    /// The part of the grid around the anchor that it stands in.
+    pub fn area(anchored: Anchor) anchor.Area {
+        const along: anchor.Area.Tracks = .{ .by = .physical, .span = switch (anchored.alignment) {
+            .start => .to_end,
+            .center => .all,
+            .end => .to_start,
+        } };
+        const over: anchor.Area.Tracks = .{ .by = .physical, .span = switch (anchored.side) {
+            .top, .left => .start,
+            .bottom, .right => .end,
+        } };
+        return switch (anchored.side) {
+            .top, .bottom => .{ .across = along, .down = over },
+            .left, .right => .{ .across = over, .down = along },
+        };
+    }
+
+    /// It turned by `flips`, each of `block` or `inline`.
+    pub fn flipped(anchored: Anchor, flips: anchor.Flips) Anchor {
+        var made = anchored;
+        for (flips.items) |flip| {
+            const is_down = (flip orelse break) == .block;
+            const is_vertical = anchored.side == .top or anchored.side == .bottom;
+            if (is_down == is_vertical) made.side = made.side.opposite() else made.alignment = made.alignment.opposite();
+        }
+        return made;
+    }
 
     /// Which edge of the anchor it stands against.
     pub const Side = enum(u2) {
@@ -921,8 +970,9 @@ pub const Anchor = struct {
 pub const Dismiss = enum(u1) {
     /// Nothing else.
     none,
-    /// A press of any pointer button outside it, which then reaches
-    /// nothing under it, as a popover's light dismiss does in HTML.
+    /// A press of any pointer button that hits neither it nor anything
+    /// inside it, as HTML's light dismiss asks of a popover. The press then
+    /// reaches nothing under it.
     outside_press,
 };
 
@@ -1191,10 +1241,12 @@ pub const Animatable = enum(u6) {
     max_height,
     /// `Box.filter` and `Box.backdrop_filter`, function by function, and
     /// `Box.clip_path`, an `inset()` or a `circle()` of a length, which move
-    /// a repaint of the element's view.
+    /// a repaint of the element's view, as a `border-shape` does whose
+    /// shapes are of the same kinds at both ends.
     filter,
     backdrop_filter,
     clip_path,
+    border_shape,
     /// `Individual.distance`, how far along its motion path the element
     /// stands, which moves its plane.
     offset_distance,
@@ -1205,14 +1257,28 @@ pub const Animatable = enum(u6) {
     /// The color of the lines the element draws across its text, which
     /// paints its view again.
     text_decoration_color,
-    /// The one shadow that the texts inside the element cast, which paints
-    /// its view again. A list of more than one moves at once.
+    /// The shadows that the texts inside the element cast, which paint its
+    /// view again.
     text_shadow,
     /// `Visibility`, which shows through the whole of a motion that has
     /// `visible` at either end, and paints the view again when it flips.
     visibility,
+    /// The parts of `Box.outline`, which paint the element's view again. Its
+    /// style does not interpolate.
+    outline_color,
+    outline_width,
+    outline_offset,
+    outline_style,
+    /// `PointerEvents`, which has no value between two others: it flips half
+    /// way through keyframes, and through a transition that allows discrete
+    /// motion, and paints nothing.
+    pointer_events,
 
     pub const Set = std.EnumSet(Animatable);
+
+    /// The properties that a transition moves with no leave to move
+    /// discretely.
+    pub const interpolated: Set = Set.initOne(.pointer_events).complement();
 
     /// Whether layout reads it, so that a frame that moves it lays the
     /// element's view out again. Paint alone reads every other.
@@ -1257,9 +1323,9 @@ pub const Animatable = enum(u6) {
 /// it came from, it takes the time it has run so far, and to anywhere else
 /// it starts again from where the element shows, a `transform` too.
 pub const Transition = struct {
-    /// The properties it moves, as CSS's `transition-property`: every one,
-    /// as `all` names them, unless it says.
-    properties: Animatable.Set = .full,
+    /// The properties it moves, as CSS's `transition-property`: every one
+    /// that interpolates, as `all` names them, unless it says.
+    properties: Animatable.Set = Animatable.interpolated,
     /// For how long and along which easing, or as a spring: CSS's
     /// `transition-duration` and `transition-timing-function`.
     timing: motion.Timing,
@@ -1501,7 +1567,10 @@ pub const WillChange = bitpack struct(u8) {
     contains_absolute: bool = false,
     /// The containing block of the `absolute` and `fixed` elements inside it.
     contains_fixed: bool = false,
-    _: u3 = 0,
+    /// The root of what a `backdrop-filter` inside it sees
+    /// (filter-effects-2 §BackdropRoot).
+    roots_backdrop: bool = false,
+    _: u2 = 0,
 
     pub const none: WillChange = .{};
 
@@ -1510,14 +1579,20 @@ pub const WillChange = bitpack struct(u8) {
         return names.get(property) orelse .none;
     }
 
-    const effect: WillChange = .{ .makes_context = true };
-    const filter: WillChange = .{ .makes_context = true, .contains_fixed = true };
+    /// What `will` and `other` make an element together.
+    pub fn with(will: WillChange, other: WillChange) WillChange {
+        return @bitCast(@as(u8, @bitCast(will)) | @as(u8, @bitCast(other)));
+    }
+
+    const context: WillChange = .{ .makes_context = true };
+    const effect: WillChange = .{ .makes_context = true, .roots_backdrop = true };
+    const filter: WillChange = .{ .makes_context = true, .contains_fixed = true, .roots_backdrop = true };
     const transform: WillChange = .{ .transforms = true };
 
     const names = std.StaticStringMapWithEql(WillChange, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
         .{ "opacity", effect },
         .{ "mix-blend-mode", effect },
-        .{ "isolation", effect },
+        .{ "isolation", context },
         .{ "clip-path", effect },
         .{ "mask", effect },
         .{ "mask-image", effect },
@@ -1550,49 +1625,8 @@ pub const WillChange = bitpack struct(u8) {
     });
 };
 
-/// A path that an element follows, as css-motion-1's `offset-path`,
-/// `offset-rotate`, `offset-anchor` and `offset-position` give it, which
-/// `offset-distance` places the element along. The path is in the
-/// coordinates of the border box of the element's parent.
-pub const Offset = struct {
-    path: Path,
-    rotate: Rotation = .{},
-    /// The point of the element's border box that goes on the path, or
-    /// null for `auto`, its transform origin.
-    anchor: ?paint.Position = null,
-    /// Where a ray or a shape with no center of its own starts, or null for
-    /// `normal`, the middle of the parent (css-motion-1 §offset-position).
-    position: ?paint.Position = null,
-
-    /// CSS's `offset-path`.
-    pub const Path = union(enum) {
-        /// `ray()`: a line from the start at `angle` degrees clockwise from
-        /// up, as long as `size` says, a share of which `distance` is.
-        ray: struct { angle: f32, size: RaySize = .closest_side, at: ?paint.Position = null },
-        /// `path()`: the points of its lines, its curves made lines, in
-        /// pixels, and whether it closes.
-        points: struct { points: []const Point, is_closed: bool },
-        /// `circle()`, from its rightmost point clockwise, around `at` or
-        /// else the start.
-        circle: struct { radius: paint.ShapeRadius = .closest_side, at: ?paint.Position = null },
-    };
-
-    pub const Point = struct { x: f32, y: f32 };
-
-    /// How long a ray is: to the nearest or the farthest side or corner of
-    /// the parent's box (css-motion-1 §ray-function).
-    pub const RaySize = enum(u3) { closest_side, closest_corner, farthest_side, farthest_corner, sides };
-
-    /// CSS's `offset-rotate`: along the path's direction, `auto`, or the
-    /// other way, `reverse`, turned on by `angle` degrees, or by `angle`
-    /// alone.
-    pub const Rotation = struct {
-        follows: Follows = .auto,
-        angle: f32 = 0,
-
-        pub const Follows = enum(u2) { fixed, auto, reverse };
-    };
-};
+pub const Offset = @import("style/Offset.zig");
+pub const FloatShape = @import("style/FloatShape.zig");
 
 /// One keyframe of `Keyframes`: where it stands in an iteration, the easing
 /// that leads from it to the next keyframe, and the values it sets, null
@@ -1601,6 +1635,12 @@ pub const Offset = struct {
 pub const Keyframe = struct {
     /// From 0 to 1, as the selector `50%` places a keyframe at 0.5.
     offset: f32,
+    /// The range of its animation's timeline that `offset` is a share of, as
+    /// in the selector `entry 50%`, or null for the animation itself. One
+    /// that names a range comes after those that do not, and only an
+    /// animation that has a `timeline` may have one (scroll-animations-1,
+    /// appendix A).
+    range: ?timelines.RangeName = null,
     /// The easing from here to the next keyframe that sets a property, as
     /// `animation-timing-function` inside a keyframe, or null for the
     /// animation's own.
@@ -1613,7 +1653,9 @@ pub const Keyframe = struct {
     background: ?Color = null,
     border_color: ?Color = null,
     radius: ?geometry.Corners = null,
-    shadow: ?Shadow = null,
+    /// The shadows as `box-shadow` lists them, the first on top. An empty list
+    /// is `none`.
+    shadow: ?[]const Shadow = null,
     opacity: ?f32 = null,
     width: ?Sizing = null,
     height: ?Sizing = null,
@@ -1633,11 +1675,19 @@ pub const Keyframe = struct {
     filter: ?[]const Filter = null,
     backdrop_filter: ?[]const Filter = null,
     clip_path: ?ClipPath = null,
+    /// A null inside is `none`, which jumps.
+    border_shape: ??*const paint.BorderShape = null,
     offset_distance: ?paint.Distance = null,
     offset_rotate: ?Offset.Rotation = null,
     text_decoration_color: ?Color = null,
-    text_shadow: ?TextShadow = null,
+    /// The shadows as `text-shadow` lists them, as `shadow` holds a box's.
+    text_shadow: ?[]const TextShadow = null,
     visibility: ?Visibility = null,
+    outline_color: ?Color = null,
+    outline_width: ?f32 = null,
+    outline_offset: ?f32 = null,
+    outline_style: ?paint.BorderStyle = null,
+    pointer_events: ?PointerEvents = null,
     /// What its sizes and sides hold past their fields, or null for nothing.
     lengths: ?*const Keyframe.Lengths = null,
 
@@ -1681,12 +1731,20 @@ pub const Keyframes = struct {
     pub fn properties(keyframes: *const Keyframes) Animatable.Set {
         var set: Animatable.Set = .empty;
         for (keyframes.frames) |*frame| {
-            // Each frame of a running animation asks this.
             inline for (comptime std.enums.values(Animatable)) |property| {
                 if (frame.sets(property)) set.insert(property);
             }
         }
         return set;
+    }
+
+    /// Whether some keyframe sets `property`, which costs less than looking
+    /// for it in `properties`.
+    pub fn sets(keyframes: *const Keyframes, property: Animatable) bool {
+        for (keyframes.frames) |*frame| {
+            if (frame.sets(property)) return true;
+        }
+        return false;
     }
 };
 
@@ -1728,6 +1786,9 @@ pub const Animation = struct {
     /// How its value goes with what is under it: CSS's
     /// `animation-composition`.
     composition: Composition = .replace,
+    /// The timeline it follows in place of the clock, or null for the clock:
+    /// CSS's `animation-timeline`.
+    timeline: ?*const timelines.Attachment = null,
     /// The next item of an `animation` list. Where two set a property, the
     /// later one wins.
     next: ?*const Animation = null,
@@ -1747,7 +1808,7 @@ pub const Animation = struct {
     pub fn sets(animation: *const Animation, property: Animatable) bool {
         var at: ?*const Animation = animation;
         while (at) |item| : (at = item.next) {
-            if (item.keyframes.properties().contains(property)) return true;
+            if (item.keyframes.sets(property)) return true;
         }
         return false;
     }
@@ -1757,7 +1818,12 @@ pub const Animation = struct {
     pub fn setsPlane(animation: *const Animation) bool {
         var at: ?*const Animation = animation;
         while (at) |item| : (at = item.next) {
-            if (item.keyframes.properties().intersectWith(Animatable.planes).count() != 0) return true;
+            for (item.keyframes.frames) |*frame| {
+                // Each paint of the element asks this.
+                inline for (comptime std.enums.values(Animatable)) |property| {
+                    if (comptime property.isPlane()) if (frame.sets(property)) return true;
+                }
+            }
         }
         return false;
     }
@@ -2766,8 +2832,11 @@ test "resolved text properties take what a text sets over what it inherits" {
 }
 
 test {
+    _ = FloatShape;
+    _ = Offset;
     _ = paint;
     _ = line_height;
+    _ = shape;
     _ = text_spacing;
     _ = transform_function;
 }

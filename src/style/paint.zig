@@ -8,6 +8,7 @@ const geometry = @import("../geometry.zig");
 const luminanceOf = @import("../color.zig").luminance;
 const space = @import("../space.zig");
 const images = @import("../image.zig");
+const shape = @import("shape.zig");
 const Calculation = @import("calculation.zig").Calculation;
 const Color = geometry.Color;
 
@@ -157,6 +158,12 @@ pub const Outline = struct {
     /// How far outside the border box the line starts, in logical pixels.
     /// A negative offset draws it inside.
     offset: f32 = 0,
+
+    /// Whether dashes or dots draw it, which run along corners that are
+    /// round in runs of their own.
+    pub fn isDashed(outline: Outline) bool {
+        return outline.style == .dashed or outline.style == .dotted;
+    }
 
     /// How far the line's outer edge stands from the edges of a box of
     /// `size`, across and down: out by its offset and its width, and no
@@ -736,16 +743,33 @@ pub const Contour = struct {
 };
 
 /// The edges of an element's border as `border-shape` of css-borders-4
-/// §border-shape-prop gives them: the border fills what is between `outer`
+/// §border-shape-func gives them: the border fills what is between `outer`
 /// and `inner`, or with no `inner` is a stroke along `outer`.
 pub const BorderShape = struct {
-    outer: Edge,
-    inner: ?Edge = null,
+    outer: shape.ClipPath,
+    inner: ?shape.ClipPath = null,
 
-    /// A shape that is no polygon, and the box it is of.
-    pub const Edge = struct { shape: ClipPath, box: Box };
+    /// `border` with the lists of its shapes copied into `arena`.
+    pub fn dupe(border: *const BorderShape, arena: std.mem.Allocator) std.mem.Allocator.Error!BorderShape {
+        return .{ .outer = try border.outer.dupe(arena), .inner = if (border.inner) |*inner| try inner.dupe(arena) else null };
+    }
 
-    pub const Box = enum { border_box, padding_box, content_box, half_border_box };
+    pub fn eql(a: *const BorderShape, b: *const BorderShape) bool {
+        if (!a.outer.eql(&b.outer)) return false;
+        const inner = if (a.inner) |*inner| inner else return b.inner == null;
+        return inner.eql(if (b.inner) |*other| other else return false);
+    }
+
+    /// Whether a motion between `a` and `b` goes through shapes of their
+    /// kind. One shape moves to two as the same shape twice.
+    pub fn isMovable(a: *const BorderShape, b: *const BorderShape) bool {
+        if (!a.outer.isMovable(&b.outer)) return false;
+        return (a.inner == null and b.inner == null) or a.innerOrOuter().isMovable(b.innerOrOuter());
+    }
+
+    pub fn innerOrOuter(border: *const BorderShape) *const shape.ClipPath {
+        return if (border.inner) |*inner| inner else &border.outer;
+    }
 };
 
 /// The images an element paints past its background layers, and the corners
@@ -768,7 +792,7 @@ pub const Images = struct {
     turn: images.Store.Turn = .from_image,
     contour: ?Contour = null,
     /// `object-view-box`, of the picture that the element draws.
-    view_box: ?*const ClipPath = null,
+    view_box: ?*const shape.Shape = null,
 
     /// Whether it says nothing that an element without one does not do.
     pub fn isEmpty(group: Images) bool {
@@ -794,150 +818,6 @@ pub const Images = struct {
     /// first.
     pub fn hasMask(group: Images) bool {
         return group.mask.len != 0 or group.mask_border != null;
-    }
-};
-
-/// A radius of a circle or an ellipse of a clip path, as css-shapes-1
-/// §typedef-shape-radius gives one.
-pub const ShapeRadius = union(enum) {
-    closest_side,
-    farthest_side,
-    closest_corner,
-    farthest_corner,
-    length: Distance,
-
-    /// The radius of a circle whose center is at `center` of a box of
-    /// `size`.
-    pub fn ofCircle(radius: ShapeRadius, center: geometry.Point, size: geometry.Size) f32 {
-        return switch (radius) {
-            .closest_side => @min(near(center.x, size.w), near(center.y, size.h)),
-            .farthest_side => @max(far(center.x, size.w), far(center.y, size.h)),
-            // A share is of the diagonal over the square root of two,
-            // css-shapes-1 §funcdef-basic-shape-circle.
-            .length => |length| length.resolve(@sqrt(size.w * size.w + size.h * size.h) / std.math.sqrt2),
-            .closest_corner, .farthest_corner => radius.toCorner(center, size),
-        };
-    }
-
-    /// The radius across, or down when `is_down`, of an ellipse whose center
-    /// is at `center` of a box of `size`.
-    pub fn ofEllipse(radius: ShapeRadius, is_down: bool, center: geometry.Point, size: geometry.Size) f32 {
-        const at = if (is_down) center.y else center.x;
-        const length = if (is_down) size.h else size.w;
-        return switch (radius) {
-            .closest_side => near(at, length),
-            .farthest_side => far(at, length),
-            .length => |given| given.resolve(length),
-            .closest_corner, .farthest_corner => radius.toCorner(center, size),
-        };
-    }
-
-    fn toCorner(radius: ShapeRadius, center: geometry.Point, size: geometry.Size) f32 {
-        if (radius == .closest_corner) return std.math.hypot(near(center.x, size.w), near(center.y, size.h));
-        return std.math.hypot(far(center.x, size.w), far(center.y, size.h));
-    }
-
-    fn near(at: f32, length: f32) f32 {
-        return @min(@abs(at), @abs(length - at));
-    }
-
-    fn far(at: f32, length: f32) f32 {
-        return @max(@abs(at), @abs(length - at));
-    }
-};
-
-/// The shape that cuts an element and everything it paints, as `clip-path`
-/// of css-masking-1, with shapes of css-shapes-1 §basic-shape-functions.
-/// The reference box is the border box, and a share is of that box.
-pub const ClipPath = union(enum) {
-    /// The box moved in by each side's distance, with rounded corners.
-    inset: Inset,
-    circle: struct { radius: ShapeRadius = .closest_side, center: Position = .center },
-    ellipse: struct { x: ShapeRadius = .closest_side, y: ShapeRadius = .closest_side, center: Position = .center },
-    /// The points, in order, filled by the nonzero rule.
-    polygon: []const Point,
-
-    pub const Inset = struct {
-        top: Distance = .{},
-        right: Distance = .{},
-        bottom: Distance = .{},
-        left: Distance = .{},
-        radius: geometry.Corners = .{},
-        /// Whether `clip` gave it, which cuts an element and makes no
-        /// stacking context of it (css-masking-1 §clip-property).
-        is_clip: bool = false,
-
-        /// The box it leaves of `box`, whose corners it may round.
-        pub fn within(inset: Inset, box: geometry.Rect) geometry.Rect {
-            const x = inset.left.resolve(box.w);
-            const y = inset.top.resolve(box.h);
-            return .{
-                .x = box.x + x,
-                .y = box.y + y,
-                .w = @max(box.w - inset.right.resolve(box.w) - x, 0),
-                .h = @max(box.h - inset.bottom.resolve(box.h) - y, 0),
-            };
-        }
-    };
-    pub const Point = struct { x: Distance, y: Distance };
-
-    /// A rectangle that holds the shape cut from `box`, which may reach past
-    /// the box.
-    pub fn extent(shape: ClipPath, box: geometry.Rect) geometry.Rect {
-        const size: geometry.Size = .{ .w = box.w, .h = box.h };
-        switch (shape) {
-            .inset => |inset| return inset.within(box),
-            .circle => |circle| {
-                const center: geometry.Point = .{ .x = circle.center.x.resolve(box.w), .y = circle.center.y.resolve(box.h) };
-                const radius = circle.radius.ofCircle(center, size);
-                return around(box, center, .{ radius, radius });
-            },
-            .ellipse => |ellipse| {
-                const center: geometry.Point = .{ .x = ellipse.center.x.resolve(box.w), .y = ellipse.center.y.resolve(box.h) };
-                return around(box, center, .{ ellipse.x.ofEllipse(false, center, size), ellipse.y.ofEllipse(true, center, size) });
-            },
-            .polygon => |points| {
-                if (points.len == 0) return .{ .x = box.x, .y = box.y, .w = 0, .h = 0 };
-                var least: @Vector(2, f32) = @splat(std.math.inf(f32));
-                var most: @Vector(2, f32) = @splat(-std.math.inf(f32));
-                for (points) |point| {
-                    const at: @Vector(2, f32) = .{ point.x.resolve(box.w), point.y.resolve(box.h) };
-                    least = @min(least, at);
-                    most = @max(most, at);
-                }
-                return .{ .x = box.x + least[0], .y = box.y + least[1], .w = most[0] - least[0], .h = most[1] - least[1] };
-            },
-        }
-    }
-
-    /// The part of a picture of `size` that the shape shows as an
-    /// `object-view-box`, in the picture's own pixels, which is all of it
-    /// where the shape has no area (css-images-5 §object-view-box).
-    pub fn viewOf(shape: ClipPath, size: geometry.Size) geometry.Rect {
-        const whole: geometry.Rect = .{ .w = size.w, .h = size.h };
-        const view = shape.extent(whole);
-        return if (view.w > 0 and view.h > 0) view else whole;
-    }
-
-    fn around(box: geometry.Rect, center: geometry.Point, radii: [2]f32) geometry.Rect {
-        return .{ .x = box.x + center.x - radii[0], .y = box.y + center.y - radii[1], .w = 2 * radii[0], .h = 2 * radii[1] };
-    }
-
-    test extent {
-        const box: geometry.Rect = .{ .x = 10, .y = 20, .w = 40, .h = 20 };
-        const inset: ClipPath = .{ .inset = .{ .top = .pixels(5), .left = .pixels(-20), .right = .share(0.25) } };
-        try std.testing.expectEqual(geometry.Rect{ .x = -10, .y = 25, .w = 50, .h = 15 }, inset.extent(box));
-        const circle: ClipPath = .{ .circle = .{ .radius = .{ .length = .pixels(30) } } };
-        try std.testing.expectEqual(geometry.Rect{ .x = 0, .y = 0, .w = 60, .h = 60 }, circle.extent(box));
-        const ellipse: ClipPath = .{ .ellipse = .{ .center = .top_left } };
-        try std.testing.expectEqual(geometry.Rect{ .x = 10, .y = 20, .w = 0, .h = 0 }, ellipse.extent(box));
-        const polygon: ClipPath = .{ .polygon = &.{ .{ .x = .pixels(-5), .y = .{} }, .{ .x = .share(1), .y = .{} }, .{ .x = .{}, .y = .share(2) } } };
-        try std.testing.expectEqual(geometry.Rect{ .x = 5, .y = 20, .w = 45, .h = 40 }, polygon.extent(box));
-    }
-
-    /// Whether `clip` gave the shape, as `Inset.is_clip` says.
-    pub fn isClip(path: *const ClipPath) bool {
-        return path.* == .inset and path.inset.is_clip;
     }
 };
 
@@ -1124,6 +1004,16 @@ pub const Blend = enum(u8) {
     }
 };
 
+test "a border's shades keep the proportion of its channels, and black is lightened where it sinks" {
+    // WebKit scales #808080 by (0.502 - 0.33) / 0.502 and (0.502 + 0.33) / 0.502.
+    try std.testing.expectEqual(Color.rgb(0x2c2c2c), Shade.darken.of(.rgb(0x808080)));
+    try std.testing.expectEqual(Color.rgb(0xd4d4d4), Shade.lighten.of(.rgb(0x808080)));
+    try std.testing.expectEqual(Color.rgb(0x002c00), Shade.darken.of(.rgb(0x008000)));
+    try std.testing.expectEqual(Color.rgb(0x545454), Shade.darken.of(.rgb(0x000000)));
+    try std.testing.expectEqual(Color.rgb(0xa8a8a8), Shade.lighten.of(.rgb(0x000000)));
+    try std.testing.expectEqual(Color.rgb(0xffffff), Shade.lighten.of(.rgb(0xffffff)));
+}
+
 test "a line to a corner points into its quarter at right angles to the diagonal through the corners beside it" {
     const stops = [_]Stop{ .{ .color = .rgb(0) }, .{ .color = .rgb(0) } };
     // In a square, the corners are at 45 degrees from the sides.
@@ -1150,25 +1040,6 @@ test "a set takes its lowest resolution that is no less than the window's, and e
     }
     try std.testing.expectEqual(3, set.resolved(4).resolution);
     try std.testing.expectEqual(.none, (Image{ .set = &.{} }).resolved(1).image);
-}
-
-test "a shape's radius reaches a side or a corner of its box, in a circle and in an ellipse (css-shapes-1 §typedef-shape-radius)" {
-    const size: geometry.Size = .{ .w = 300, .h = 400 };
-    const center: geometry.Point = .{ .x = 60, .y = 80 };
-    const cases = [_]struct { ShapeRadius, f32, f32, f32 }{
-        .{ .closest_side, 60, 60, 80 },
-        .{ .farthest_side, 320, 240, 320 },
-        .{ .closest_corner, 100, 100, 100 },
-        .{ .farthest_corner, 400, 400, 400 },
-        .{ .{ .length = .pixels(7) }, 7, 7, 7 },
-    };
-    for (cases) |case| {
-        const radius, const circle, const across, const down = case;
-        try std.testing.expectEqual(circle, radius.ofCircle(center, size));
-        try std.testing.expectEqual(across, radius.ofEllipse(false, center, size));
-        try std.testing.expectEqual(down, radius.ofEllipse(true, center, size));
-    }
-    try std.testing.expectApproxEqAbs(25 * @sqrt(2.0), (ShapeRadius{ .length = .share(0.1) }).ofCircle(center, size), 0.001);
 }
 
 test "a distance adds its pixels to its share of the basis" {

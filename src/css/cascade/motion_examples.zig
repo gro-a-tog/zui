@@ -53,7 +53,7 @@ test "a longhand of motion that inherits takes the parent's, and its initial val
     try testing.expectEqual(std.Io.Duration.fromSeconds(2), c.animation.?.delay);
     // `transition-property` does not inherit, and its initial value is `all`.
     try testing.expectEqual(std.Io.Duration.fromSeconds(3), c.transition.?.timing.eased.duration);
-    try testing.expect(c.transition.?.properties.eql(.full));
+    try testing.expect(c.transition.?.properties.eql(style.Animatable.interpolated));
     try testing.expectEqual(null, declared(&window, .named("a")).?.animation);
 }
 
@@ -126,7 +126,7 @@ test "a frame of a size with a share or a calculation runs no body and allocates
     window.invalidate();
     try window.frame();
     try stepTo(&window, 100);
-    const allocations = failing.allocations;
+    const allocated_bytes = failing.allocated_bytes;
     for (2..6) |frame| {
         try stepTo(&window, @intCast(frame * 100));
         try testing.expectEqual(0, window.core.stats.views_rendered);
@@ -134,7 +134,7 @@ test "a frame of a size with a share or a calculation runs no body and allocates
         try testing.expectEqual(@as(f32, @floatFromInt(100 + (frame * 10))), inner.w);
         try testing.expectEqual(@as(f32, @floatFromInt(80 - (frame * 2))), inner.h);
     }
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
 
 test "a calculation on its way turns around, jumps to a third, and outlives the sheet it came from" {
@@ -328,7 +328,7 @@ test "an element keeps its motion path when the view after it is restyled" {
     try window.frame();
     for ([_]usize{ 2, 3 }, 1..) |points, row| {
         const record = window.core.views.items(.tape)[row].declaredTransforms()[0];
-        try testing.expectEqual(points, record.individual.offset.?.path.points.points.len);
+        try testing.expectEqual(points, record.individual.offset.?.path.line.path.commands.len);
     }
 }
 
@@ -336,12 +336,12 @@ test "what a transition could move outlives it, once a state takes the transitio
     var is_on = false;
     var window: TestWindow = try .init(std.heap.page_allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
         \\.card { width: 50px; height: 50px }
-        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); offset-rotate: 45deg; transition: all 1s linear }
+        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); border-shape: polygon(0 0, 9px 0, 0 9px); offset-path: ray(90deg); offset-rotate: 45deg; transition: all 1s linear }
         \\.card:hover .inner { transition: none }
     });
     defer window.deinit();
     try window.frame();
-    try testing.expectEqual(4, window.core.scene.animations.stored.count());
+    try testing.expectEqual(5, window.core.scene.animations.stored.count());
     try window.dispatch(.{ .pointer_move = .{ .x = 45, .y = 45 } });
     try window.frame();
     try testing.expectEqual(0, window.core.scene.animations.stored.count());
@@ -350,15 +350,31 @@ test "what a transition could move outlives it, once a state takes the transitio
     const effect = &tape.decors.items[tape.decorOf(node).?].effect;
     try testing.expectEqualSlices(style.Filter, &.{.{ .blur = 2 }}, effect.filter);
     try testing.expectEqualSlices(style.Filter, &.{.{ .blur = 1 }}, effect.backdrop_filter);
-    try testing.expectEqual(10, effect.clip_path.?.circle.radius.length.px);
+    try testing.expectEqual(10, effect.clip_path.?.shape.?.circle.radius.length.px);
+    try testing.expectEqual(9, effect.images.?.contour.?.border_shape.?.outer.shape.?.polygon.points[1].x.px);
     try testing.expectEqual(45, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle);
+}
+
+test "keyframes that turn an element on its path fade it too" {
+    var is_on = false;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
+        \\@keyframes enter { from { offset-rotate: 0deg; opacity: 0 } }
+        \\.card { width: 50px; height: 50px; offset-path: ray(90deg); offset-rotate: 90deg; animation: enter 1s linear }
+    });
+    defer window.deinit();
+    try window.frame();
+    try stepTo(&window, 500);
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const node = examples.find(&window, .named("card"));
+    try testing.expectApproxEqAbs(0.5, tape.decors.items[tape.decorOf(node).?].opacity, 0.01);
+    try testing.expectApproxEqAbs(45, tape.declaredTransforms()[tape.transformOf(node).?].individual.offset.?.rotate.angle, 0.1);
 }
 
 test "a restyle that changes nothing of what a transition could move paints nothing" {
     var is_on = false;
     var window: TestWindow = try .init(testing.allocator, testing.io, Card, .{ .is_on = &is_on }, .{ .sheet =
         \\.card { width: 50px; height: 50px }
-        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); offset-path: ray(90deg); transition: filter 1s, backdrop-filter 1s, clip-path 1s, offset-rotate 1s }
+        \\.inner { width: 10px; height: 10px; filter: blur(2px); backdrop-filter: blur(1px); clip-path: circle(10px); border-shape: polygon(0 0, 9px 0, 0 9px); offset-path: ray(90deg); transition: filter 1s, backdrop-filter 1s, clip-path 1s, border-shape 1s, offset-rotate 1s }
         \\.card:hover .inner { width: 10px }
     });
     defer window.deinit();
@@ -381,7 +397,7 @@ test "a transition that the next sheet brings starts from what the last sheet ga
     try stepTo(&window, 500);
     const tape = &window.core.views.items(.tape)[Core.root];
     const effect = &tape.decors.items[tape.decorOf(examples.find(&window, .named("card"))).?].effect;
-    try testing.expectApproxEqAbs(15, effect.clip_path.?.circle.radius.length.px, 0.01);
+    try testing.expectApproxEqAbs(15, effect.clip_path.?.shape.?.circle.radius.length.px, 0.01);
     const planes = window.core.scene.spatial.items[window.core.views.items(.segment)[Core.root]].planes.items;
     try testing.expectEqual(space.Mat4.translation(.{ .x = 25, .y = 0, .z = 0 }), planes[0].transform);
 }
@@ -507,10 +523,10 @@ test "a warm hover and the frames of its fade allocate nothing" {
     var window: TestWindow = try .init(failing.allocator(), testing.io, Board, .{}, .{ .sheet = Board.sheet });
     defer window.deinit();
     try window.frame();
-    var allocations: usize = 0;
+    var allocated_bytes: usize = 0;
     var time: i96 = 0;
-    for (0..4) |round| {
-        if (round == 2) allocations = failing.allocations;
+    for (0..8) |round| {
+        if (round == 2) allocated_bytes = failing.allocated_bytes;
         for ([_]geometry.Point{ Board.overNote(0), Board.overButton(3, 0), Board.overButton(4, 0), Board.overNote(1) }) |point| {
             _ = try Board.hover(&window, point);
             for (0..3) |_| {
@@ -519,7 +535,7 @@ test "a warm hover and the frames of its fade allocate nothing" {
             }
         }
     }
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
 
 /// A card with a box inside it and a view that shows two more.
@@ -1131,7 +1147,7 @@ const Chat = struct {
 /// Draws the frame of `window` that waits, if any, with `partial` from its
 /// damage and with `whole` from nothing, the textures of its effect groups
 /// too, and fails unless both give the same picture.
-fn expectSamePicture(window: *TestWindow, partial: *Software, whole: *Software) !void {
+pub fn expectSamePicture(window: *TestWindow, partial: *Software, whole: *Software) !void {
     const core = &window.core;
     if (!try core.update(&window.text)) return;
     defer core.scene.damage.clear();

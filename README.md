@@ -126,7 +126,8 @@ notes app, a video player and menus. `zig build example-<name>` builds one.
 ## Features
 
 - **Layout.** Block and inline flow, flexbox with wrapping, grid, tables,
-  positioning, floats, and stacking contexts.
+  positioning, floats whose lines follow a shape (`shape-outside`,
+  `shape-margin` and `shape-image-threshold`), and stacking contexts.
 - **CSS.** Syntax Level 3 and Selectors Level 4, the cascade with layers,
   inheritance, custom properties and `calc()`, media and container queries,
   pseudo-elements, `@font-face`, transitions and `@keyframes` animations.

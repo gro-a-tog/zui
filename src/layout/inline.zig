@@ -22,6 +22,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
+const text_element = @import("../text/element.zig");
 const autospace = @import("../text/autospace.zig");
 const hanging = @import("../text/hanging.zig");
 const wrap = @import("../text/wrap.zig");
@@ -551,7 +552,7 @@ pub const Tab = struct {
 
     /// The advance of the tab where its pen stands `pen` from the edge. A pen
     /// that rounding left just short of a stop stands on it.
-    fn advanceFrom(tab: Tab, pen: f32) f32 {
+    pub fn advanceFrom(tab: Tab, pen: f32) f32 {
         if (tab.interval <= 0) return 0;
         const stop = (@floor((pen + rounding) / tab.interval) + 1) * tab.interval;
         return if (stop - pen < tab.least) stop + tab.interval - pen else stop - pen;
@@ -804,7 +805,8 @@ pub const Lines = struct {
     isolate_glyphs: std.ArrayList(?u32) = .empty,
     row_ranks: std.ArrayList(u32) = .empty,
     row_gaps: std.ArrayList([2]f32) = .empty,
-    /// The room that `text-autospace` opens between the glyphs, in the order
+    /// The room that `text-autospace` opens between the glyphs, and that ruby
+    /// closes where an annotation hangs over the text beside it, in the order
     /// of the text, which `text/element.zig` finds as it builds the content.
     gaps: std.ArrayList(autospace.Gap) = .empty,
     /// The boxes of the content with their metrics in the look of a first
@@ -904,8 +906,9 @@ pub const Lines = struct {
     /// The bases of the paragraph with their annotations, and what the last two
     /// lines that `ruby.makeRoom` grew have below them.
     rubies: std.ArrayList(ruby.Column) = .empty,
-    /// The block-level boxes among the runs, in order.
+    /// The block-level boxes among the runs, in order, and their margins.
     blocks: std.ArrayList(block_item.Item) = .empty,
+    block_flow: block_item.Flow = .{},
     ruby_below: [2]ruby.Below = @splat(.{}),
     /// How many lines the paragraph had before a clamp cut them, which the
     /// texts after it inside a clamped block count against the clamp.
@@ -998,7 +1001,7 @@ pub const Lines = struct {
         for (lines.lines.items, 0..) |*line, index| {
             line.top = top;
             on.advance(content.units, line.*);
-            @call(.always_inline, stack, .{ lines, content, line, &.{}, index == last, on, false });
+            @call(.always_inline, stack, .{ lines, content, line, lines.lines.items[0..index], index == last, on, false });
             @call(.always_inline, alignLine, .{ content, line, limit, side, index == last });
             try @call(.always_inline, place, .{ lines, gpa, content, line.*, index == last, on });
             top += line.height;
@@ -1016,7 +1019,10 @@ pub const Lines = struct {
             try lines.layOutWrapped(gpa, content, limit, text_align);
         }
         if (lines.rubies.items.len != 0) ruby.growLast(lines, content.boxes);
-        if (lines.blocks.items.len != 0) block_item.coverBoxes(lines, content);
+        if (lines.blocks.items.len != 0) {
+            block_item.finish(lines);
+            block_item.coverBoxes(lines, content);
+        }
         // A line clamp can leave a paragraph no line.
         if (lines.first_boxes.items.len != 0 and lines.lines.items.len != 0) lines.fitFirst(content.boxes);
         if (@abs(lines.indent.length.px) > farthest) lines.holdRects();
@@ -1484,7 +1490,7 @@ pub const Lines = struct {
         for (lines.lines.items, 0..) |*line, index| {
             line.top = top;
             on.advance(content.units, line.*);
-            lines.stack(content, line, &.{}, index == last, on, false);
+            lines.stack(content, line, lines.lines.items[0..index], index == last, on, false);
             alignLine(content, line, limit, side, index == last);
             try lines.placeReordered(gpa, content, line.*, index == last, on);
             top += line.height;
@@ -1538,12 +1544,17 @@ pub const Lines = struct {
         var widest: f32 = 0;
         var on: OnLine = .start;
         var height = strut;
+        // Where the line may start, and whether it was cut again as short as it
+        // came out.
+        var from = top;
+        var is_shortened = false;
         while (lines.lines.items.len < wraps.most) {
             const before = cutter;
             const on_before = on;
             const is_block = lines.isBlockAt(content, cutter.first);
             const indent: LineIndent = if (is_block) .{ .by = 0, .is_right_to_left = false } else lines.nextIndent(limit, content.isRightToLeft(cutter.first));
-            var band = indent.of(float.room(around, top, top + height, 0, limit));
+            // A block stands under the floats, and what is in it beside them.
+            var band: float.Room = if (is_block) .{ .left = 0, .right = limit, .has_beside = false } else indent.of(float.room(around, top, top + height, 0, limit));
             var made = wraps.next(&cutter, band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside and wraps.moves) {
                 top = float.below(around, top, top + height) orelse break;
@@ -1563,7 +1574,12 @@ pub const Lines = struct {
             lines.stack(content, line, above, is_last, on, true);
             if (line.mark == .overflow) lines.stackHidden(content, line, above, end, is_last, on);
             const tall = if (lines.rubies.items.len == 0) line.height else ruby.heightBeside(lines, above.len, line.height);
-            if (isNarrowerBelow(around, band, top, height, tall, limit)) {
+            const is_longer = !is_block and isNarrowerBelow(around, band, top, height, tall, limit);
+            if (is_longer or (!is_block and height > strut and !is_shortened and isWiderAbove(around, band, indent, from, height, tall, limit))) {
+                if (!is_longer) {
+                    is_shortened = true;
+                    top = from;
+                }
                 lines.lines.items.len -= 1;
                 cutter = before;
                 on = on_before;
@@ -1571,8 +1587,10 @@ pub const Lines = struct {
                 continue;
             }
             height = strut;
+            is_shortened = false;
             try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
             top += line.height;
+            from = top;
             widest = @max(widest, line.offset + line.width);
         }
         lines.natural_count = @intCast(lines.lines.items.len + @intFromBool(!cutter.isDone()));
@@ -1613,12 +1631,16 @@ pub const Lines = struct {
         var widest: f32 = 0;
         var on: OnLine = .start;
         var height = strut;
+        // Where the line may start, and whether it was cut again as short as it
+        // came out.
+        var from = top;
+        var is_shortened = false;
         while (lines.lines.items.len < wraps.most) {
             const before = cutter;
             const on_before = on;
             const is_block = lines.isBlockAt(content, cutter.first);
             const indent: LineIndent = if (is_block) .{ .by = 0, .is_right_to_left = false } else lines.nextIndent(limit, content.isRightToLeft(cutter.first));
-            var band = indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
+            var band: float.Room = if (is_block) .{ .left = 0, .right = limit, .has_beside = false } else indent.of(float.room(lines.areas.items, top, top + height, 0, limit));
             var made = wraps.next(&cutter, band.width()) orelse break;
             while (made.width > band.width() + wrap.tolerance and band.has_beside and wraps.moves) {
                 top = float.below(lines.areas.items, top, top + height) orelse break;
@@ -1657,7 +1679,12 @@ pub const Lines = struct {
             @call(.always_inline, stack, .{ lines, content, line, above, is_last, on, true });
             if (line.mark == .overflow) lines.stackHidden(content, line, above, end, is_last, on);
             const tall = if (lines.rubies.items.len == 0) line.height else ruby.heightBeside(lines, above.len, line.height);
-            if (isNarrowerBelow(lines.areas.items, band, top, height, tall, limit)) {
+            const is_longer = !is_block and isNarrowerBelow(lines.areas.items, band, top, height, tall, limit);
+            if (is_longer or (!is_block and height > strut and !is_shortened and isWiderAbove(lines.areas.items, band, indent, from, height, tall, limit))) {
+                if (!is_longer) {
+                    is_shortened = true;
+                    top = from;
+                }
                 lines.lines.items.len -= 1;
                 cutter = before;
                 on = on_before;
@@ -1665,10 +1692,12 @@ pub const Lines = struct {
                 continue;
             }
             height = strut;
+            is_shortened = false;
             try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
             const beside = if (std.math.isInf(limit)) lines.rightFloats(top, top + line.height) else 0;
             widest = @max(widest, line.offset + line.width + beside);
             top += line.height;
+            from = top;
             // The floats left on the line go to the top of the next one.
             while (floats.peek()) |unit| {
                 if (unit.first >= end) break;
@@ -1738,16 +1767,17 @@ pub const Lines = struct {
     /// `float.place` does, and has the lines after it go around it.
     fn placeFloat(lines: *Lines, side: style.Float, size: PartSize, top: f32, limit: f32) void {
         const drop = if (lines.own.items.len < lines.float_drops.items.len) lines.float_drops.items[lines.own.items.len] else 0;
-        const area = float.placeLower(lines.areas.items, .{ .side = side, .width = size.w, .height = size.h, .top = top, .clear = size.clear }, 0, limit, drop);
+        var area = float.placeLower(lines.areas.items, .{ .side = side, .width = size.w, .height = size.h, .top = top, .clear = size.clear }, 0, limit, drop);
+        area.shape = size.shape;
         lines.own.appendAssumeCapacity(area);
         lines.areas.appendAssumeCapacity(area);
     }
 
     /// Sets the height and the baseline of `line` from the boxes on it, as
-    /// CSS 2.2 §10.8.1 stacks them. `on` holds every unit on the line. A
-    /// line that `is_rare` grows to the `fallbacks` of `content`, for which
-    /// it reads the lines `above` it, and the first one takes `first_boxes`,
-    /// which only the paths a paragraph with either takes look at.
+    /// CSS 2.2 §10.8.1 stacks them. It comes after the lines `above`, and `on`
+    /// holds every unit on it. A line that `is_rare` grows to the `fallbacks` of
+    /// `content`, and the first one takes `first_boxes`, which only the paths a
+    /// paragraph with either takes look at.
     fn stack(lines: *Lines, content: Content, line: *Line, above: []const Line, is_last: bool, on: OnLine, comptime is_rare: bool) void {
         if (is_rare and lines.blocks.items.len != 0 and block_item.stack(lines, content, line, above, on)) return;
         const boxes = if (is_rare and above.len == 0 and lines.first_boxes.items.len != 0) lines.first_boxes.items else content.boxes;
@@ -1769,7 +1799,7 @@ pub const Lines = struct {
             while (!is_present[b]) : (b = boxes[b].parent) is_present[b] = true;
         };
         for (boxes, 0..) |box, b| {
-            if (box.first == box.end and box.first >= line.first and (box.first < line.end or (is_last and box.first == line.end))) {
+            if (box.first == box.end and box.first >= line.first and box.first <= line.end and holdsEmpty(boxes, b, line.*, above, is_last)) {
                 if (is_rare and content.isAroundBreak(@intCast(b))) continue;
                 var at: u32 = @intCast(b);
                 while (!is_present[at]) : (at = boxes[at].parent) is_present[at] = true;
@@ -1855,6 +1885,23 @@ pub const Lines = struct {
             var b = fallback.box;
             while (b != 0) : (b = boxes[b].parent) is_present[b] = is_present[b] and (boxes[b].first < line.end or boxes[b].first == boxes[b].end);
         };
+    }
+
+    /// Whether box `b`, which holds no glyph and stands on `line` or at its end,
+    /// is on it and not on the one before or after. Where a line wraps at its
+    /// place the box stays on that line, as browsers have it, unless a box
+    /// around it starts there and goes on.
+    noinline fn holdsEmpty(boxes: []const Box, b: usize, line: Line, above: []const Line, is_last: bool) bool {
+        const glyph = boxes[b].first;
+        const is_at_end = glyph == line.end;
+        if (is_at_end and is_last) return true;
+        const is_at_wrap = if (is_at_end) line.is_soft else glyph == line.first and above.len != 0 and above[above.len - 1].is_soft;
+        if (!is_at_wrap) return !is_at_end;
+        var at = boxes[b].parent;
+        while (at != 0 and boxes[at].first == glyph) : (at = boxes[at].parent) {
+            if (boxes[at].end != glyph) return !is_at_end;
+        }
+        return is_at_end;
     }
 
     /// Whether `fallback` is the forced break that ends `line`, which comes
@@ -2022,6 +2069,24 @@ pub const Lines = struct {
             };
             try lines.fragments.append(gpa, .{ .box = @intCast(b), .rect = rect, .has_left = starts, .has_right = ends });
             if (lines.box_rects.items[b].w < 0) lines.box_rects.items[b] = rect;
+            if (box.first == line.end and box.start_x != box.end_x) lines.reachPast(content.boxes, b, rect.x + rect.w + box.margin_right);
+        }
+    }
+
+    /// Has the fragments of the boxes around box `b` that go on after the line
+    /// reach `right`, where `b`, which stands after the line's last glyph, ends.
+    noinline fn reachPast(lines: *Lines, boxes: []const Box, b: usize, right: f32) void {
+        var around = boxes[b].parent;
+        var fragments = std.mem.reverseIterator(lines.fragments.items);
+        while (around != 0) {
+            const fragment = fragments.nextPtr() orelse return;
+            if (fragment.box != around) continue;
+            if (!fragment.has_right) {
+                const is_first = std.meta.eql(lines.box_rects.items[around], fragment.rect);
+                fragment.rect.w = @max(fragment.rect.w, right - fragment.rect.x);
+                if (is_first) lines.box_rects.items[around] = fragment.rect;
+            }
+            around = boxes[around].parent;
         }
     }
 
@@ -2309,7 +2374,7 @@ pub const Lines = struct {
         };
         if (line.first == line.end) return part;
         const first = @max(box.first, line.first);
-        const end = if (shown < line.end and box.end > shown) startsEnd(boxes, b, line, shown) else @min(box.end, shown);
+        const end = if (shown < line.end and box.end > shown) lines.edgesEnd(boxes, @intCast(b), line, shown) else @min(box.end, shown);
         if (first < end) {
             const ranks = lines.row_ranks.items[first - line.first .. end - line.first];
             const least, const most = std.mem.minMax(u32, ranks);
@@ -2332,13 +2397,15 @@ pub const Lines = struct {
 
     /// One past the last glyph of `line` that box `b` covers, where those from
     /// `shown` on take no room and count only up to the last one that the start
-    /// edge of a box inside it stands beside.
-    noinline fn startsEnd(boxes: []const Box, b: usize, line: Line, shown: u32) u32 {
+    /// edge of a box inside it, or a box inside it with no glyph, stands beside.
+    noinline fn edgesEnd(lines: *const Lines, boxes: []const Box, b: u32, line: Line, shown: u32) u32 {
         const end = @min(boxes[b].end, line.end);
         var result = shown;
-        for (boxes[b + 1 ..]) |inner| {
-            if (inner.first >= end) break;
-            if (inner.first >= shown and startEdgeOf(inner) != 0) result = inner.first + 1;
+        for (boxes[b + 1 ..], b + 1..) |inner, n| {
+            if (inner.first > end) break;
+            if (inner.first < end) {
+                if (inner.first >= shown and startEdgeOf(inner) != 0) result = inner.first + 1;
+            } else if (inner.end == end and inner.start_x != inner.end_x and lines.is_present.items[n] and isAround(boxes, b, @intCast(n))) return end;
         }
         return result;
     }
@@ -2419,6 +2486,16 @@ fn isNarrowerBelow(areas: []const float.Area, band: float.Room, top: f32, height
     if (line_height <= height + wrap.tolerance) return false;
     const tall = float.room(areas, top, top + line_height, 0, limit);
     return tall.left > band.left + wrap.tolerance or tall.right < band.right - wrap.tolerance;
+}
+
+/// Whether a line `line_height` tall, cut in `band` for a taller one of
+/// `height`, has more room where it may start, at `from`: a box that made it
+/// tall went to the next line, and the floats that the box reached no longer
+/// stand beside it.
+noinline fn isWiderAbove(areas: []const float.Area, band: float.Room, indent: LineIndent, from: f32, height: f32, line_height: f32, limit: f32) bool {
+    if (line_height >= height - wrap.tolerance) return false;
+    const own = indent.of(float.room(areas, from, from + line_height, 0, limit));
+    return own.left < band.left - wrap.tolerance or own.right > band.right + wrap.tolerance;
 }
 
 /// The leftmost and the rightmost edge of the glyphs from `first` up to
@@ -3128,6 +3205,8 @@ pub const PartSize = struct {
     h: f32 = 0,
     float: style.Float = .none,
     clear: style.Clear = .none,
+    /// What lines wrap around where that is not the margin box.
+    shape: float.Shape.Ref = .none,
 
     pub fn of(extent: geometry.Size) PartSize {
         return .{ .w = extent.w, .h = extent.h };
@@ -3138,7 +3217,7 @@ pub const PartSize = struct {
     }
 
     pub fn scaled(part: PartSize, scale: f32) PartSize {
-        return .{ .w = part.w * scale, .h = part.h * scale, .float = part.float, .clear = part.clear };
+        return .{ .w = part.w * scale, .h = part.h * scale, .float = part.float, .clear = part.clear, .shape = part.shape };
     }
 };
 
@@ -3390,6 +3469,9 @@ pub const Builder = struct {
     /// What `line_break.opportunities` gave for the text.
     opportunities: []const line_break.Break,
     next_edge: usize = 0,
+    /// The edges up to this one come before the next opportunity, though they
+    /// stand at it: see `closedEnd`.
+    closed_end: usize = 0,
     next_opportunity: usize = 0,
     next_unit: u32 = 0,
     pen: f32 = 0,
@@ -3581,17 +3663,37 @@ pub const Builder = struct {
         return pen;
     }
 
+    /// One past the last edge at the offset of the next one, a start edge, up to
+    /// which each box that starts there also ends there. A line that wraps
+    /// there keeps those boxes, as browsers do, and the next line takes the
+    /// first box that holds what comes after.
+    noinline fn closedEnd(builder: *const Builder) usize {
+        const first = builder.next_edge;
+        var result = first;
+        var open: usize = 0;
+        for (builder.edges[first..], first + 1..) |edge, end| {
+            if (edge.offset != builder.edges[first].offset or (open == 0 and !edge.is_start)) break;
+            if (edge.is_start) open += 1 else open -= 1;
+            if (open == 0) result = end;
+        }
+        return result;
+    }
+
     /// Takes every edge and opportunity before byte `offset`, and those at
-    /// it: the end edges, then the opportunity, then the start edges, at
-    /// glyph `glyph`, the one that starts there.
+    /// it: the end edges, then the boxes that hold nothing before a soft wrap,
+    /// then the opportunity, then the start edges, at glyph `glyph`, the one
+    /// that starts there.
     fn reach(builder: *Builder, gpa: Allocator, offset: u32, glyph: u32) Allocator.Error!void {
         const shaped = builder.shaped;
         while (true) {
             const edge_offset = if (builder.next_edge < builder.edges.len) builder.edges[builder.next_edge].offset else std.math.maxInt(u32);
             const opportunity_offset = if (builder.next_opportunity < builder.opportunities.len) builder.opportunities[builder.next_opportunity].offset else std.math.maxInt(u32);
             if (@min(edge_offset, opportunity_offset) > offset) return;
-            const is_opportunity_first = opportunity_offset < edge_offset or
-                (opportunity_offset == edge_offset and builder.edges[builder.next_edge].is_start);
+            var is_opportunity_first = opportunity_offset < edge_offset;
+            if (opportunity_offset == edge_offset and builder.edges[builder.next_edge].is_start) {
+                if (builder.next_edge >= builder.closed_end and !builder.opportunities[builder.next_opportunity].mandatory) builder.closed_end = builder.closedEnd();
+                is_opportunity_first = builder.next_edge >= builder.closed_end;
+            }
             if (is_opportunity_first) {
                 const opportunity = builder.opportunities[builder.next_opportunity];
                 builder.next_opportunity += 1;
@@ -3626,7 +3728,7 @@ pub const Builder = struct {
                 .right_to_left => [2]f32{ box.margin_right + box.padding.right, box.padding.left + box.margin_left },
             };
             if (edge.is_start) {
-                if (builder.open_pen == null) builder.open_pen = builder.pen;
+                if (builder.open_pen == null and builder.next_edge > builder.closed_end) builder.open_pen = builder.pen;
                 box.start_x = builder.pen;
                 box.first = glyph;
                 box.end = glyph;
@@ -3881,6 +3983,10 @@ pub const Kept = struct {
     /// box, the size of its margin box. Zero elsewhere.
     float_rects: std.ArrayList(geometry.Rect) = .empty,
     float_extents: std.ArrayList(PartSize) = .empty,
+    /// The floats that each block-level box among the runs was laid out around,
+    /// and by the box's offset less one, where it stands in its part.
+    beside: block_item.Beside = .{},
+    block_places: std.ArrayList(block_item.Place) = .empty,
     /// For each element inside the paragraph, by its offset less one: how far
     /// the lines put a float or an atomic inline from the device pixel it
     /// stands on. Zero elsewhere.
@@ -4109,6 +4215,8 @@ pub const Kept = struct {
         kept.fragment_records.deinit(gpa);
         kept.float_rects.deinit(gpa);
         kept.float_extents.deinit(gpa);
+        kept.beside.deinit(gpa);
+        kept.block_places.deinit(gpa);
         kept.shifts.deinit(gpa);
         kept.records.deinit(gpa);
         kept.unit_records.deinit(gpa);
@@ -4852,7 +4960,24 @@ pub fn atomicBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratc
     // §containment-paint).
     const is_contained = rare_layouts[found].contain.paint and rare_layouts[found].context != .scroll_container;
     if (takes_last and !is_contained and tape.clipOf(n) != null) return null;
+    if (rare_layouts[found].display == .inline_table and !rare_layouts[found].contain.layout) return tableBaseline(system, gpa, tape, scratch, kept, paragraph, n, scale);
     return baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, takes_last, scale);
+}
+
+/// The baseline of table `n`, as `atomicBaseline` measures it: that of a line
+/// in its first row, or the bottom of the row where it holds none (CSS 2.2
+/// §17.5.1, css-align-3 §9.1).
+noinline fn tableBaseline(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, scale: f32) @TypeOf(system.*).Error!?f32 {
+    const rects = kept.float_rects.items;
+    var cells: css_baseline.FirstRow = .init(tape, rects, paragraph + 1, n);
+    var edge: ?f32 = null;
+    while (cells.next()) |cell| {
+        if (try baselineWithin(system, gpa, tape, scratch, kept, paragraph, cell, false, scale)) |line| return line;
+        const rect = rects[cell - paragraph - 1];
+        edge = @min(edge orelse std.math.inf(f32), (rect.y + rect.h) * scale);
+    }
+    // What stands in a table without a cell is in none of its rows.
+    return edge orelse baselineWithin(system, gpa, tape, scratch, kept, paragraph, n, false, scale);
 }
 
 /// The first baseline inside element `n` of an atomic inline, or the last
@@ -4927,7 +5052,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
             .text => {
                 const run = tape.texts.items[nodes.items(.payload)[c]];
                 const px = run.size * scale;
-                const metrics = try system.fontMetrics(gpa, run.font, px);
+                const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, run), px);
                 const ascent = @round(metrics.ascent);
                 const descent = @round(metrics.descent);
                 const distance = style.line_height.of(run.line_height, run.size);
@@ -5852,6 +5977,39 @@ test "an inline-flex stands on the baseline of its first item in order, whose bo
     // "cd" at the top of its item.
     try testing.expectEqual(28, glyphs[0].y);
     try testing.expectEqual(0, glyphs[2].y);
+}
+
+/// Declares a table of two rows on a line of text, whose first row is 20 high
+/// and holds nothing, and whose second holds what `held` says.
+fn declareEmptyRow(comptime held: []const u8) fn (ui: *Ui, _: TestProps) void {
+    return struct {
+        fn declare(ui: *Ui, _: TestProps) void {
+            const table = ui.open(.{ .display = .inline_table, .padding = .{ .top = 3 } });
+            for ([_]f32{ 20, 50 }, 0..) |height, r| {
+                const row = ui.open(.{ .display = .table_row });
+                const cell = ui.open(.{ .display = .table_cell, .width = .{ .fixed = 20 }, .height = .{ .fixed = height } });
+                if (r == 1 and held.len != 0) ui.write(held, .{});
+                ui.close(cell);
+                if (r == 0) ui.close(ui.open(.{ .display = .table_cell, .row_span = 2 }));
+                ui.close(row);
+            }
+            ui.close(table);
+            ui.write("ab", .{});
+        }
+    }.declare;
+}
+
+test "an inline table stands on the bottom of its first row where that holds no line (css-align-3 §9.1)" {
+    inline for (.{ "", "c" }) |held| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareEmptyRow(held)), .{ .width = 200 }, .{});
+        defer window.deinit();
+        try window.frame();
+        const glyphs = try glyphRects(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(held.len + 2, glyphs.len);
+        // The row ends 3 + 20 down, and the text starts 12 above its baseline.
+        for (glyphs[held.len..]) |glyph| try testing.expectEqual(23 - 12, glyph.y);
+    }
 }
 
 fn declareMargins(ui: *Ui, _: TestProps) void {

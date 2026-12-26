@@ -360,12 +360,11 @@ pub fn System(comptime Stack: type) type {
         }
 
         /// The top and the bottom, from its baseline in device pixels, of a
-        /// line of `line-height: normal` in `font` at `px` that `other` draws
+        /// line of `line-height: normal` in `face` at `px` that `other` draws
         /// part of, as `fallbackMetrics` grows one. Null where `other` has the
-        /// metrics of the font's face, as the first face of a list has the
+        /// metrics of `face`, as the first face of a list has the
         /// list's.
-        pub fn fallbackBounds(system: *Self, gpa: Allocator, font: text.Font, other: text.FontId, px: f32) Error!?[2]f32 {
-            const face = try system.matchFont(gpa, font);
+        pub fn fallbackBounds(system: *Self, face: text.FontId, other: text.FontId, px: f32) ?[2]f32 {
             if (face == other) return null;
             const shaped_px = @as(f32, @floatFromInt(system.keySize(px))) / 64;
             const own = system.stack.metrics(face, shaped_px);
@@ -708,39 +707,35 @@ pub fn System(comptime Stack: type) type {
             return if (line_height) |distance| system.keySize(distance) else LineCache.font_line_height;
         }
 
-        /// The vertical metrics of `font` at `px` device pixels, as the
-        /// stack reports them.
-        pub fn fontMetrics(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!text.Metrics {
-            const face = try system.matchFont(gpa, font);
+        /// The vertical metrics of `face`, which `matchFont` or `matchVariant`
+        /// found, at `px` device pixels, as the stack reports them.
+        pub fn fontMetrics(system: *Self, face: text.FontId, px: f32) text.Metrics {
             return system.stack.metrics(face, px * system.text_scale);
         }
 
-        /// The x-height of `font` at `px` device pixels: what a stack that
+        /// The x-height of `face` at `px` device pixels: what a stack that
         /// declares `xHeight` reports, or half the size, as css-values-4
         /// takes `1ex` to be when a font gives no x-height.
-        pub fn xHeight(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
+        pub fn xHeight(system: *Self, face: text.FontId, px: f32) f32 {
             if (comptime !@hasDecl(Stack, "xHeight")) return px * system.text_scale / 2;
-            const face = try system.matchFont(gpa, font);
             return system.stack.xHeight(face, px * system.text_scale);
         }
 
-        /// The advance of "0" in `font` at `px` device pixels: what a stack
+        /// The advance of "0" in `face` at `px` device pixels: what a stack
         /// that declares `zeroAdvance` reports, or what the face that draws
-        /// it in the place of `font` gives, or half the size, as css-values-4
+        /// it in the place of `face` gives, or half the size, as css-values-4
         /// takes `1ch` to be when no face has the character.
-        pub fn zeroAdvance(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
+        pub fn zeroAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!f32 {
             const scaled = px * system.text_scale;
             if (comptime !@hasDecl(Stack, "zeroAdvance")) return scaled / 2;
-            const face = try system.matchFont(gpa, font);
             if (system.stack.zeroAdvance(face, scaled)) |advance| return advance;
             return try system.drawnAdvance(gpa, "0", face, scaled) orelse (scaled / 2);
         }
 
-        /// The advance of "水" in `font` at `px` device pixels, from the
+        /// The advance of "水" in `face` at `px` device pixels, from the
         /// face that draws it, or the size, as css-values-4 takes `1ic` to
         /// be when no face has the character.
-        pub fn waterAdvance(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
-            const face = try system.matchFont(gpa, font);
+        pub fn waterAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!f32 {
             const scaled = px * system.text_scale;
             return try system.drawnAdvance(gpa, "水", face, scaled) orelse scaled;
         }
@@ -754,11 +749,10 @@ pub fn System(comptime Stack: type) type {
             return system.glyphs.items[0].advance;
         }
 
-        /// The height of the capitals of `font` at `px` device pixels: what
+        /// The height of the capitals of `face` at `px` device pixels: what
         /// a stack that declares `capHeight` reports, or the ascent, as
         /// css-values-4 takes `1cap` to be when a font gives none.
-        pub fn capHeight(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!f32 {
-            const face = try system.matchFont(gpa, font);
+        pub fn capHeight(system: *Self, face: text.FontId, px: f32) f32 {
             const scaled = px * system.text_scale;
             if (comptime @hasDecl(Stack, "capHeight")) {
                 if (system.stack.capHeight(face, scaled)) |height| return height;
@@ -766,17 +760,17 @@ pub fn System(comptime Stack: type) type {
             return system.stack.metrics(face, scaled).ascent;
         }
 
-        /// Where the underline and the strikeout of `font` go at `px` device
+        /// Where the underline and the strikeout of `face` go at `px` device
         /// pixels, as a stack that declares `decorationMetrics` reports
         /// them, or none, which leaves the lines where the font size puts
         /// them.
-        pub fn decorationMetrics(system: *Self, gpa: Allocator, font: text.Font, px: f32) Error!text.DecorationMetrics {
+        pub fn decorationMetrics(system: *Self, face: text.FontId, px: f32) text.DecorationMetrics {
             if (comptime !@hasDecl(Stack, "decorationMetrics")) return .{};
-            const face = try system.matchFont(gpa, font);
             return system.stack.decorationMetrics(face, px * system.text_scale);
         }
 
-        fn matchFont(system: *Self, gpa: Allocator, font: text.Font) !text.FontId {
+        /// The face for `font`, which the system keeps once the stack found it.
+        pub fn matchFont(system: *Self, gpa: Allocator, font: text.Font) Error!text.FontId {
             if (system.fonts.get(font)) |face| return face;
             try system.fonts.ensureUnusedCapacity(gpa, 1);
             const face = try system.stack.matchFont(font);
@@ -787,7 +781,7 @@ pub fn System(comptime Stack: type) type {
         /// The face for `font` and a variant, which a stack that declares
         /// `matchVariant` chooses and caches. A variant that chooses no face
         /// of its own, and a stack without it, take the font's face.
-        fn matchVariant(system: *Self, gpa: Allocator, font: text.Font, variant: *const text.Variant) !text.FontId {
+        pub fn matchVariant(system: *Self, gpa: Allocator, font: text.Font, variant: *const text.Variant) Error!text.FontId {
             if (comptime @hasDecl(Stack, "matchVariant")) {
                 if (variant.choosesFace()) return system.stack.matchVariant(font, variant);
             }
@@ -870,6 +864,27 @@ pub fn System(comptime Stack: type) type {
         pub fn addFeatureValues(system: *Self, gpa: Allocator, values: text.FeatureValues) !bool {
             if (comptime !@hasDecl(Stack, "addFeatureValues")) return false;
             if (!try system.stack.addFeatureValues(values)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
+        /// Gives the stack the palettes of a sheet's `@font-palette-values`, in
+        /// order, in place of those before, where it declares `setPalettes`.
+        /// Returns whether they differ, after which the window forgets the lines
+        /// it shaped.
+        pub fn setPalettes(system: *Self, gpa: Allocator, palettes: []const text.PaletteValues) !bool {
+            if (comptime !@hasDecl(Stack, "setPalettes")) return false;
+            if (!try system.stack.setPalettes(palettes)) return false;
+            system.forgetFonts(gpa);
+            return true;
+        }
+
+        /// Tells the stack the parts of a `palette-mix()`, where it declares
+        /// `addPaletteMix`. Returns whether it learned something, after which
+        /// the window forgets the lines it shaped.
+        pub fn addPaletteMix(system: *Self, gpa: Allocator, mix: text.PaletteMix) !bool {
+            if (comptime !@hasDecl(Stack, "addPaletteMix")) return false;
+            if (!try system.stack.addPaletteMix(mix)) return false;
             system.forgetFonts(gpa);
             return true;
         }

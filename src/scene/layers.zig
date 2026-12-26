@@ -872,7 +872,7 @@ const RampOf = struct {
 /// How long a linear gradient's line is across `tile` when it points along
 /// `direction`, a unit vector: as long as the corners farthest along it
 /// need, as css-images-3 §linear-gradient-syntax measures it.
-fn lineLength(direction: geometry.Point, tile: Rect) f32 {
+pub fn lineLength(direction: geometry.Point, tile: Rect) f32 {
     return @max(@abs(tile.w * direction.x) + @abs(tile.h * direction.y), 1e-3);
 }
 
@@ -1117,7 +1117,7 @@ fn clampRange(t: f32) f32 {
 /// The center `center` of a gradient in a tile of `w` by `h`. One that
 /// `calc()` puts at infinity stays near enough for `f32` to square its
 /// distance.
-fn centerOf(center: style.paint.Position, w: f32, h: f32) geometry.Point {
+pub fn centerOf(center: style.paint.Position, w: f32, h: f32) geometry.Point {
     const far = 1 << 40;
     const at: geometry.Point = .{ .x = center.x.resolve(w), .y = center.y.resolve(h) };
     // Compared first, as a clamp costs each gradient more.
@@ -1127,7 +1127,7 @@ fn centerOf(center: style.paint.Position, w: f32, h: f32) geometry.Point {
 
 /// The radii of a radial gradient's ending shape, across and down, as
 /// css-images-3 §radial-size sizes it, centered at `c` in `tile`.
-fn radiiOf(gradient: style.Radial, c: geometry.Point, tile: Rect) [2]f32 {
+pub fn radiiOf(gradient: style.Radial, c: geometry.Point, tile: Rect) [2]f32 {
     const left = @abs(c.x - tile.x);
     const right = @abs(tile.x + tile.w - c.x);
     const top = @abs(c.y - tile.y);

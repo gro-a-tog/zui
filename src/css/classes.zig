@@ -22,7 +22,8 @@ const query = @import("query.zig");
 const selector = @import("selector.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
-const svg2tvg = @import("svg2tvg");
+const css_anchor = @import("anchor.zig");
+const path_data = @import("path_data.zig");
 const css_values = @import("values.zig");
 const pictures = @import("../image.zig");
 const scrollbar = @import("../scrollbar.zig");
@@ -604,7 +605,7 @@ pub const Longhands = struct {
     /// look apart from its box, so the cascade composes them.
     object_fit: ?pictures.Fit = null,
     object_position: ?pictures.Position = null,
-    object_view_box: ??*const style.ClipPath = null,
+    object_view_box: ??*const style.Shape = null,
     image_rendering: ?style.paint.Rendering = null,
     /// `clip`, null within for `auto`, which applies to an absolutely
     /// positioned element. No field of the box holds it, so only the
@@ -654,6 +655,7 @@ pub const Longhands = struct {
     hanging_punctuation: ?style.text_spacing.Hanging = null,
     ruby_position: ?style.text_spacing.Ruby.Position = null,
     ruby_align: ?style.text_spacing.Ruby.Align = null,
+    ruby_overhang: ?style.text_spacing.Ruby.Overhang = null,
     text_indent: ?style.text_spacing.Indent = null,
     tab_size: ?style.text_spacing.TabSize = null,
     text_transform: ?style.text_spacing.Transform = null,
@@ -663,13 +665,17 @@ pub const Longhands = struct {
     font_family: ?text.Family = null,
     /// The rest of a font that no field of the box holds, as `fonts.zig`
     /// reads them: css-fonts-4's `font-style` (§2.3), `font-width` (§2.4),
+    /// css-fonts-5's `font-size-adjust` (§3.4),
     /// `font-feature-settings` (§7.1), `font-variation-settings` (§8.2), the
     /// `font-variant-*` properties (§6), `font-kerning` (§6.5) and
     /// `font-synthesis` (§2.8), among the variant properties
-    /// `font-variant-alternates` (§6.8) and `font-variant-emoji` (§9.3), and
+    /// `font-variant-alternates` (§6.8) and `font-variant-emoji` (§9.3),
+    /// `font-palette` (§9.1), and
     /// `font-language-override`.
     font_style: ?fonts.Slant = null,
     font_stretch: ?text.Stretch = null,
+    font_size_adjust: ?text.SizeAdjust = null,
+    font_palette: ?text.Palette = null,
     font_feature_settings: ?fonts.Settings = null,
     font_variation_settings: ?fonts.Variations = null,
     font_variant_ligatures: ?fonts.Ligatures = null,
@@ -731,17 +737,34 @@ pub const Longhands = struct {
     scale: ??style.Scale = null,
     transform_box: ?style.TransformBox = null,
     will_change: ?style.WillChange = null,
+    view_transition_name: ?style.WillChange = null,
     zoom: ?f32 = null,
     offset_path: ??*const style.Offset.Path = null,
     offset_distance: ?style.Distance = null,
     offset_rotate: ?style.Offset.Rotation = null,
     offset_anchor: ??style.paint.Position = null,
-    offset_position: ??style.paint.Position = null,
+    offset_position: ?style.Offset.Start = null,
+    /// The properties of css-anchor-position-1, and what `align-self` and
+    /// `justify-self` say word for word, which `align_self` and
+    /// `justify_self` of the box round. No field of the box holds them, so
+    /// the cascade gives them to layout.
+    anchor_name: ?[]const []const u8 = null,
+    anchor_scope: ?style.anchor.Scope = null,
+    position_anchor: ?style.anchor.Default = null,
+    position_area: ??style.anchor.Area = null,
+    align_anchored: ?style.anchor.Alignment = null,
+    justify_anchored: ?style.anchor.Alignment = null,
+    position_try_fallbacks: ?[]const style.anchor.Fallback = null,
+    position_try_order: ?style.anchor.Order = null,
+    position_visibility: ?style.anchor.Visibility = null,
     /// css-display-3's `visibility` (§4), which CSS inherits. No field of
     /// the box holds it, since most elements never set it: the cascade
     /// writes it into the tape's inherited records, as `Ui.styleVisibility`
     /// declares it.
     visibility: ?style.Visibility = null,
+    /// css-ui-4's `pointer-events` (§6.2), which CSS inherits, and which the
+    /// cascade writes beside the visibility.
+    pointer_events: ?style.PointerEvents = null,
     /// css-scrollbars-1's `scrollbar-width` (§2) and `scrollbar-color`
     /// (§3), whose `auto` is the colors with neither set, and
     /// css-overflow-4's `scrollbar-gutter` (§3.1). No field of the box holds
@@ -803,6 +826,12 @@ pub const Longhands = struct {
     orphans: ??i32 = null,
     widows: ??i32 = null,
     box_decoration_break: ?style.columns.Decoration = null,
+    /// What the lines beside a float wrap around, as css-shapes-1 has it,
+    /// null for `none`. No field of the box holds them alone: the cascade
+    /// writes them beside the element's lengths.
+    shape_outside: ??*const style.FloatShape.Outside = null,
+    shape_margin: ?style.Distance = null,
+    shape_image_threshold: ?f32 = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -822,17 +851,21 @@ pub const Longhands = struct {
         .white_space_trim,      .text_overflow_strings, .text_emphasis_style,       .text_emphasis_color,     .text_emphasis_position,
         .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
-        .wrap_inside,           .box_orient,
+        .wrap_inside,           .box_orient,            .font_size_adjust,          .font_palette,            .ruby_overhang,
     };
 
     /// The longhands of the individual transforms and the motion path,
     /// which no class composes.
-    pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .will_change, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    pub const of_motion = [_]Name{ .sized_transform, .translate, .rotate, .scale, .transform_box, .will_change, .view_transition_name, .zoom, .offset_path, .offset_distance, .offset_rotate, .offset_anchor, .offset_position };
+    /// The longhands of anchors, which no class composes.
+    pub const of_anchors = [_]Name{ .anchor_name, .anchor_scope, .position_anchor, .position_area, .position_try_fallbacks, .position_try_order, .position_visibility };
     /// The longhands that the cascade writes as records of the tape, which
     /// no class composes.
-    pub const of_records = [_]Name{ .visibility, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin;
+    pub const of_records = [_]Name{ .visibility, .pointer_events, .scrollbar_width, .scrollbar_color, .scrollbar_gutter, .contain_intrinsic_width, .contain_intrinsic_height } ++ of_clip_margin ++ of_float_shape;
     /// The sides of `overflow-clip-margin`.
     pub const of_clip_margin = [_]Name{ .overflow_clip_margin_top, .overflow_clip_margin_right, .overflow_clip_margin_bottom, .overflow_clip_margin_left };
+    /// The longhands of the shape that the lines beside a float wrap around.
+    pub const of_float_shape = [_]Name{ .shape_outside, .shape_margin, .shape_image_threshold };
     /// The longhands of scrolling, which the cascade gives the window and
     /// no class composes.
     pub const of_scrolling = [_]Name{
@@ -2234,10 +2267,20 @@ const Builder = struct {
             return done;
         } else if (applyMotion(entry, property, values)) |done| {
             return done;
+        } else if (applyAnchor(b, entry, property, values)) |done| {
+            return done;
         } else if (eql(u8, property, "visibility")) {
             // css-display-3 §4.
             setLonghand(entry, .visibility, values.keyword(style.Visibility, &.{
                 .{ "visible", .visible }, .{ "hidden", .hidden }, .{ "collapse", .collapse },
+            }) orelse return false, values.declaration);
+        } else if (eql(u8, property, "pointer-events")) {
+            // css-ui-4 §6.2: outside SVG each of SVG's values is `auto`.
+            setLonghand(entry, .pointer_events, values.keyword(style.PointerEvents, &.{
+                .{ "auto", .auto },           .{ "none", .none },        .{ "bounding-box", .auto },
+                .{ "visiblepainted", .auto }, .{ "visiblefill", .auto }, .{ "visiblestroke", .auto },
+                .{ "visible", .auto },        .{ "painted", .auto },     .{ "fill", .auto },
+                .{ "stroke", .auto },         .{ "all", .auto },
             }) orelse return false, values.declaration);
         } else if (eql(u8, property, "scrollbar-width")) {
             setLonghand(entry, .scrollbar_width, values.keyword(scrollbar.Width, &.{
@@ -2252,6 +2295,8 @@ const Builder = struct {
             inline for (Longhands.of_clip_margin) |name| {
                 if (std.mem.findScalar(Longhands.Name, longhandsOf(property), name) != null) setLonghand(entry, name, side, values.declaration);
             }
+        } else if (applyFloatShape(entry, property, values)) |done| {
+            return done;
         } else if (applyScrolling(entry, property, values)) |done| {
             return done;
         } else if (applyColumns(entry, property, values)) |done| {
@@ -2789,8 +2834,17 @@ const Builder = struct {
             }) orelse return false, at);
         } else if (eql(u8, property, "will-change")) {
             setLonghand(entry, .will_change, values.willChange() orelse return false, at);
+        } else if (eql(u8, property, "view-transition-name")) {
+            setLonghand(entry, .view_transition_name, values.transitionName() orelse return false, at);
         } else if (eql(u8, property, "zoom")) {
             setLonghand(entry, .zoom, values.zoom() orelse return false, at);
+        } else if (eql(u8, property, "offset")) {
+            const motion = values.motion() orelse return false;
+            setLonghand(entry, .offset_position, motion.position, at);
+            setLonghand(entry, .offset_path, motion.path, at);
+            setLonghand(entry, .offset_distance, motion.distance, at);
+            setLonghand(entry, .offset_rotate, motion.rotate, at);
+            setLonghand(entry, .offset_anchor, motion.anchor, at);
         } else if (eql(u8, property, "offset-path")) {
             setLonghand(entry, .offset_path, if (values.isKeyword("none")) null else values.offsetPath() orelse return false, at);
         } else if (eql(u8, property, "offset-distance")) {
@@ -2800,8 +2854,64 @@ const Builder = struct {
         } else if (eql(u8, property, "offset-anchor")) {
             setLonghand(entry, .offset_anchor, if (values.isKeyword("auto")) null else values.position() orelse return false, at);
         } else if (eql(u8, property, "offset-position")) {
-            // `auto`, the element's own place, reads as `normal`.
-            setLonghand(entry, .offset_position, if (values.isKeyword("normal") or values.isKeyword("auto")) null else values.position() orelse return false, at);
+            setLonghand(entry, .offset_position, values.offsetPosition() orelse return false, at);
+        } else return null;
+        return values.isEnd();
+    }
+
+    /// Reads a property of css-shapes-1 into the longhands. Returns null when
+    /// `property` is none of them, and false when zui cannot read the value.
+    fn applyFloatShape(entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "shape-outside")) {
+            setLonghand(entry, .shape_outside, values.shapeOutside() orelse return false, at);
+        } else if (eql(u8, property, "shape-margin")) {
+            setLonghand(entry, .shape_margin, values.padding() orelse return false, at);
+        } else if (eql(u8, property, "shape-image-threshold")) {
+            setLonghand(entry, .shape_image_threshold, values.fraction() orelse return false, at);
+        } else return null;
+        return values.isEnd();
+    }
+
+    /// Reads a property of css-anchor-position-1 into the longhands. Returns
+    /// null when `property` is none of them, and false when zui cannot read
+    /// the value.
+    fn applyAnchor(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const eql = std.mem.eql;
+        const at = values.declaration;
+        if (eql(u8, property, "anchor-name")) {
+            setLonghand(entry, .anchor_name, if (values.isKeyword("none")) &.{} else values.anchorNames(b) orelse return false, at);
+        } else if (eql(u8, property, "anchor-scope")) {
+            setLonghand(entry, .anchor_scope, if (values.isKeyword("none")) .none else if (values.isKeyword("all")) .all else .{ .names = values.anchorNames(b) orelse return false }, at);
+        } else if (eql(u8, property, "position-anchor")) {
+            var reader = values.readerAt(values.index);
+            setLonghand(entry, .position_anchor, css_anchor.readDefault(&reader) orelse return false, at);
+            values.index = @intCast(reader.index);
+        } else if (eql(u8, property, "position-area")) {
+            if (values.isKeyword("none")) {
+                setLonghand(entry, .position_area, @as(?style.anchor.Area, null), at);
+            } else {
+                var reader = values.readerAt(values.index);
+                setLonghand(entry, .position_area, css_anchor.readArea(&reader) orelse return false, at);
+                values.index = @intCast(reader.index);
+            }
+        } else if (eql(u8, property, "position-try-fallbacks")) {
+            setLonghand(entry, .position_try_fallbacks, values.fallbacks(b) orelse return false, at);
+        } else if (eql(u8, property, "position-try-order")) {
+            var reader = values.readerAt(values.index);
+            setLonghand(entry, .position_try_order, css_anchor.readOrder(&reader) orelse return false, at);
+            values.index = @intCast(reader.index);
+        } else if (eql(u8, property, "position-try")) {
+            var reader = values.readerAt(values.index);
+            const order = css_anchor.readOrder(&reader) orelse .normal;
+            values.index = @intCast(reader.index);
+            setLonghand(entry, .position_try_order, order, at);
+            setLonghand(entry, .position_try_fallbacks, values.fallbacks(b) orelse return false, at);
+        } else if (eql(u8, property, "position-visibility")) {
+            var reader = values.readerAt(values.index);
+            setLonghand(entry, .position_visibility, css_anchor.readVisibility(&reader) orelse return false, at);
+            values.index = @intCast(reader.index);
         } else return null;
         return values.isEnd();
     }
@@ -2908,6 +3018,8 @@ const Builder = struct {
             setLonghand(entry, .ruby_position, values.keyword(style.text_spacing.Ruby.Position, &.{ .{ "over", .over }, .{ "under", .under } }) orelse return false, at);
         } else if (eql(u8, property, "ruby-align")) {
             setLonghand(entry, .ruby_align, values.keyword(style.text_spacing.Ruby.Align, &.{ .{ "start", .start }, .{ "center", .center }, .{ "space-between", .space_between }, .{ "space-around", .space_around } }) orelse return false, at);
+        } else if (eql(u8, property, "ruby-overhang")) {
+            setLonghand(entry, .ruby_overhang, values.keyword(style.text_spacing.Ruby.Overhang, &.{ .{ "auto", .auto }, .{ "spaces", .spaces }, .{ "none", .spaces } }) orelse return false, at);
         } else if (eql(u8, property, "text-indent")) {
             setLonghand(entry, .text_indent, values.textIndent() orelse return false, at);
         } else if (eql(u8, property, "tab-size")) {
@@ -3035,6 +3147,8 @@ const Builder = struct {
             }) orelse return false, at);
         } else if (eql(u8, property, "max-lines")) {
             setLonghand(entry, .line_clamp, values.maxLines() orelse return false, at);
+        } else if (eql(u8, property, "font-size-adjust")) {
+            setLonghand(entry, .font_size_adjust, values.sizeAdjust() orelse return false, at);
         } else return null;
         return values.isEnd();
     }
@@ -3063,6 +3177,8 @@ const Builder = struct {
             setLonghand(entry, .font_stretch, fonts.readStretch(&r) orelse return false, at);
         } else if (eql(u8, property, "font-feature-settings")) {
             setLonghand(entry, .font_feature_settings, fonts.readSettings(&r) orelse return false, at);
+        } else if (eql(u8, property, "font-palette")) {
+            setLonghand(entry, .font_palette, fonts.readPalette(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variation-settings")) {
             setLonghand(entry, .font_variation_settings, fonts.readVariations(&r) orelse return false, at);
         } else if (eql(u8, property, "font-variant")) {
@@ -3089,13 +3205,13 @@ const Builder = struct {
         } else if (eql(u8, property, "font-synthesis")) {
             const synthesis = fonts.readSynthesis(&r) orelse return false;
             setLonghand(entry, .font_synthesis_weight, .of(synthesis.no_weight), at);
-            setLonghand(entry, .font_synthesis_style, .of(synthesis.no_style), at);
+            setLonghand(entry, .font_synthesis_style, .ofStyle(synthesis), at);
             setLonghand(entry, .font_synthesis_small_caps, .of(synthesis.no_small_caps), at);
             setLonghand(entry, .font_synthesis_position, .of(synthesis.no_position), at);
         } else if (eql(u8, property, "font-synthesis-weight")) {
             setLonghand(entry, .font_synthesis_weight, fonts.Synthesis.read(&r) orelse return false, at);
         } else if (eql(u8, property, "font-synthesis-style")) {
-            setLonghand(entry, .font_synthesis_style, fonts.Synthesis.read(&r) orelse return false, at);
+            setLonghand(entry, .font_synthesis_style, fonts.Synthesis.readStyle(&r) orelse return false, at);
         } else if (eql(u8, property, "font-synthesis-small-caps")) {
             setLonghand(entry, .font_synthesis_small_caps, fonts.Synthesis.read(&r) orelse return false, at);
         } else if (eql(u8, property, "font-synthesis-position")) {
@@ -3200,6 +3316,7 @@ const Builder = struct {
         setLonghand(entry, .font_style, set.style, at);
         setLonghand(entry, .font_stretch, set.stretch, at);
         setLonghand(entry, .font_variant_caps, set.caps, at);
+        setLonghand(entry, .font_size_adjust, .none, at);
         setLonghand(entry, .font_feature_settings, .none, at);
         setLonghand(entry, .font_variation_settings, .normal, at);
         setLonghand(entry, .font_kerning, .auto, at);
@@ -3281,14 +3398,24 @@ const Builder = struct {
                 setLonghand(entry, .grid_align_items, items.grid, at);
                 setLonghand(entry, .justify_items, justify, at);
             },
-            .@"align-self" => box.align_self = alignSelf(values.alignment() orelse return false) orelse return false,
-            .@"justify-self" => box.justify_self = justifySelf(values.alignment() orelse return false) orelse return false,
+            .@"align-self" => {
+                const own = values.selfAlignment() orelse return false;
+                box.align_self = alignSelf(own) orelse return false;
+                setLonghand(entry, .align_anchored, own.anchored(), at);
+            },
+            .@"justify-self" => {
+                const own = values.selfAlignment() orelse return false;
+                box.justify_self = justifySelf(own) orelse return false;
+                setLonghand(entry, .justify_anchored, own.anchored(), at);
+            },
             .@"place-self" => {
-                const first = values.alignment() orelse return false;
-                const second = if (values.isEnd()) first else values.alignment() orelse return false;
+                const first = values.selfAlignment() orelse return false;
+                const second = if (values.isEnd()) first else values.selfAlignment() orelse return false;
                 const self = alignSelf(first) orelse return false;
                 box.justify_self = justifySelf(second) orelse return false;
                 box.align_self = self;
+                setLonghand(entry, .align_anchored, first.anchored(), at);
+                setLonghand(entry, .justify_anchored, second.anchored(), at);
             },
             .@"justify-content" => {
                 const content = justifyContent(values.alignment() orelse return false) orelse return false;
@@ -3501,7 +3628,7 @@ const Builder = struct {
     fn compose(b: *Builder, entry: *Entry) void {
         b.composePaint(entry);
         const box = &entry.class.box;
-        const l = entry.longhands;
+        const l = &entry.longhands;
         if (l.flex_grow != null or l.flex_shrink != null or l.flex_basis != null) {
             const basis: style.Mixed(style.Basis) = l.flex_basis orelse .{ .length = .auto };
             box.flex = .{ .grow = l.flex_grow orelse 0, .shrink = l.flex_shrink orelse 0, .basis = basis.length };
@@ -3597,7 +3724,7 @@ const Builder = struct {
     /// their images when the class gives no image.
     fn composePaint(b: *Builder, entry: *Entry) void {
         const box = &entry.class.box;
-        const l = entry.longhands;
+        const l = &entry.longhands;
         entry.border_widths = box.border.widths;
         const styles = [_]?style.BorderStyle{ l.border_top_style, l.border_right_style, l.border_bottom_style, l.border_left_style };
         if (styles[0] != null or styles[1] != null or styles[2] != null or styles[3] != null) {
@@ -3639,7 +3766,7 @@ const Builder = struct {
         const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null or l.background_attachment != null) blank_images else null;
         if (background_images) |images| {
             var layers: [16]style.Background = undefined;
-            const made = layersOf(&layers, backgroundLists(images, l));
+            const made = layersOf(&layers, backgroundLists(images, l.*));
             if (simpleGradient(made)) |gradient| {
                 box.gradient = gradient;
                 box.backgrounds = &.{};
@@ -3647,15 +3774,11 @@ const Builder = struct {
                 box.gradient = @as(?style.Gradient, null);
                 box.backgrounds = b.keep(style.Background, made) orelse return;
             }
-        } else for (Longhands.of_background) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
+        } else b.skipLonghands(entry, &Longhands.of_background);
         b.composeImages(entry);
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        for (Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
+        b.skipLonghands(entry, &(Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns ++ Longhands.of_anchors));
         // Nor a text's shadows.
         if (l.text_shadow != null) b.skipLonghand(entry, .text_shadow);
     }
@@ -3666,32 +3789,24 @@ const Builder = struct {
     /// unset. A picture's look is the cascade's to compose.
     fn composeImages(b: *Builder, entry: *Entry) void {
         const box = &entry.class.box;
-        const l = entry.longhands;
+        const l = &entry.longhands;
         var group: style.Images = .{};
         var is_set = false;
         if (l.mask_image) |images| {
             var layers: [16]style.Background = undefined;
-            group.mask = b.keep(style.Background, layersOf(&layers, maskLists(images, l))) orelse return;
+            group.mask = b.keep(style.Background, layersOf(&layers, maskLists(images, l.*))) orelse return;
             is_set = true;
-        } else for (Longhands.of_mask) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
+        } else b.skipLonghands(entry, &Longhands.of_mask);
         if (l.border_image_source) |source| {
             if (source != .none) group.border = borderImageOf(source, l.border_image_slice, l.border_image_width, l.border_image_outset, l.border_image_repeat, null, false);
             is_set = true;
-        } else for (Longhands.of_border_image) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
+        } else b.skipLonghands(entry, &Longhands.of_border_image);
         if (l.mask_border_source) |source| {
             if (source != .none) group.mask_border = borderImageOf(source, l.mask_border_slice, l.mask_border_width, l.mask_border_outset, l.mask_border_repeat, l.mask_border_mode, true);
             is_set = true;
-        } else for (Longhands.of_mask_border) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
-        for (Longhands.of_picture) |name| switch (name) {
-            inline else => |tag| if (@field(l, @tagName(tag)) != null) b.skipLonghand(entry, tag),
-        };
-        if (contourOf(l)) |contour| {
+        } else b.skipLonghands(entry, &Longhands.of_mask_border);
+        b.skipLonghands(entry, &Longhands.of_picture);
+        if (contourOf(l.*)) |contour| {
             group.contour = contour;
             is_set = true;
         }
@@ -3807,9 +3922,17 @@ const Builder = struct {
         return std.mem.eql(u8, name, "place-items");
     }
 
+    /// `skipLonghand` for each of `names` that `entry` sets. A test of its own
+    /// for each name, which a run-time class goes through in two instructions.
+    inline fn skipLonghands(b: *Builder, entry: *const Entry, comptime names: []const Longhands.Name) void {
+        inline for (names) |name| {
+            if (@field(entry.longhands, @tagName(name)) != null) b.skipLonghand(entry, name);
+        }
+    }
+
     /// Lists the declaration that set longhand `name` of `entry` last as
-    /// waiting for context, once.
-    fn skipLonghand(b: *Builder, entry: *const Entry, name: Longhands.Name) void {
+    /// waiting for context, once. Out of line, as few classes set one.
+    noinline fn skipLonghand(b: *Builder, entry: *const Entry, name: Longhands.Name) void {
         const source = entry.sources[@backingInt(name)];
         for (b.unmapped[0..b.unmapped_len]) |listed| {
             if (listed.declaration == source) return;
@@ -3901,7 +4024,7 @@ const Builder = struct {
         "font-stretch",            "font-width",           "font-variant",            "font-variant-caps",
         "font-variant-ligatures",  "font-variant-numeric", "font-variant-east-asian", "font-variant-position",
         "font-variant-alternates", "font-variant-emoji",   "font-feature-settings",   "font-variation-settings",
-        "font-language-override",  "font-kerning",
+        "font-language-override",  "font-kerning",         "font-size-adjust",
     };
 };
 
@@ -4023,10 +4146,14 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (spacing_longhands.get(property)) |names| return names;
     if (motion_longhands.get(property)) |names| return names;
     if (std.mem.eql(u8, property, "visibility")) return &.{.visibility};
+    if (std.mem.eql(u8, property, "pointer-events")) return &.{.pointer_events};
     if (std.mem.eql(u8, property, "scrollbar-width")) return &.{.scrollbar_width};
     if (std.mem.eql(u8, property, "scrollbar-color")) return &.{.scrollbar_color};
     if (std.mem.eql(u8, property, "scrollbar-gutter")) return &.{.scrollbar_gutter};
     if (clip_margin_longhands.get(property)) |names| return names;
+    if (std.mem.eql(u8, property, "shape-outside")) return &.{.shape_outside};
+    if (std.mem.eql(u8, property, "shape-margin")) return &.{.shape_margin};
+    if (std.mem.eql(u8, property, "shape-image-threshold")) return &.{.shape_image_threshold};
     if (std.meta.stringToEnum(Scrolling, property)) |name| return name.longhands();
     if (std.meta.stringToEnum(Columnar, property)) |name| return name.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
@@ -4318,20 +4445,30 @@ const Columnar = enum {
     }
 };
 
-/// The longhands that the individual transforms and the motion path set,
-/// as `longhandsOf` reads them.
+/// The longhands that the individual transforms, the motion path and the
+/// anchors set, as `longhandsOf` reads them.
 const motion_longhands = std.StaticStringMap([]const Longhands.Name).initComptime(.{
     .{ "translate", &[_]Longhands.Name{.translate} },
     .{ "rotate", &[_]Longhands.Name{.rotate} },
     .{ "scale", &[_]Longhands.Name{.scale} },
     .{ "transform-box", &[_]Longhands.Name{.transform_box} },
     .{ "will-change", &[_]Longhands.Name{.will_change} },
+    .{ "view-transition-name", &[_]Longhands.Name{.view_transition_name} },
     .{ "zoom", &[_]Longhands.Name{.zoom} },
+    .{ "offset", &[_]Longhands.Name{ .offset_position, .offset_path, .offset_distance, .offset_rotate, .offset_anchor } },
     .{ "offset-path", &[_]Longhands.Name{.offset_path} },
     .{ "offset-distance", &[_]Longhands.Name{.offset_distance} },
     .{ "offset-rotate", &[_]Longhands.Name{.offset_rotate} },
     .{ "offset-anchor", &[_]Longhands.Name{.offset_anchor} },
     .{ "offset-position", &[_]Longhands.Name{.offset_position} },
+    .{ "anchor-name", &[_]Longhands.Name{.anchor_name} },
+    .{ "anchor-scope", &[_]Longhands.Name{.anchor_scope} },
+    .{ "position-anchor", &[_]Longhands.Name{.position_anchor} },
+    .{ "position-area", &[_]Longhands.Name{.position_area} },
+    .{ "position-try", &[_]Longhands.Name{ .position_try_fallbacks, .position_try_order } },
+    .{ "position-try-fallbacks", &[_]Longhands.Name{.position_try_fallbacks} },
+    .{ "position-try-order", &[_]Longhands.Name{.position_try_order} },
+    .{ "position-visibility", &[_]Longhands.Name{.position_visibility} },
 });
 
 /// The longhands that the properties of the spacing and the case of text
@@ -4344,14 +4481,17 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "hanging-punctuation", &[_]Longhands.Name{.hanging_punctuation} },
     .{ "ruby-position", &[_]Longhands.Name{.ruby_position} },
     .{ "ruby-align", &[_]Longhands.Name{.ruby_align} },
+    .{ "ruby-overhang", &[_]Longhands.Name{.ruby_overhang} },
     .{ "text-indent", &[_]Longhands.Name{.text_indent} },
     .{ "tab-size", &[_]Longhands.Name{.tab_size} },
     .{ "text-transform", &[_]Longhands.Name{.text_transform} },
-    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_variation_settings, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position, .font_language_override } },
+    .{ "font", &[_]Longhands.Name{ .font_family, .font_style, .font_stretch, .font_variant_caps, .font_feature_settings, .font_variation_settings, .font_size_adjust, .font_kerning, .font_variant_alternates, .font_variant_east_asian, .font_variant_emoji, .font_variant_ligatures, .font_variant_numeric, .font_variant_position, .font_language_override } },
     .{ "font-family", &[_]Longhands.Name{.font_family} },
     .{ "font-style", &[_]Longhands.Name{.font_style} },
     .{ "font-stretch", &[_]Longhands.Name{.font_stretch} },
     .{ "font-width", &[_]Longhands.Name{.font_stretch} },
+    .{ "font-palette", &[_]Longhands.Name{.font_palette} },
+    .{ "font-size-adjust", &[_]Longhands.Name{.font_size_adjust} },
     .{ "font-feature-settings", &[_]Longhands.Name{.font_feature_settings} },
     .{ "font-variation-settings", &[_]Longhands.Name{.font_variation_settings} },
     .{ "font-variant", &[_]Longhands.Name{ .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_variant_alternates, .font_variant_emoji } },
@@ -4584,6 +4724,22 @@ const Alignment = struct {
         return if (alignment.overflow == .safe) safe else unsafe;
     }
 
+    /// The alignment as a box against an anchor takes it. A baseline takes
+    /// its fallback (css-align-3 §4.2).
+    fn anchored(alignment: Alignment) style.anchor.Alignment {
+        return .{
+            .keyword = switch (alignment.keyword) {
+                .flex_start, .baseline => .start,
+                .flex_end, .last_baseline => .end,
+                .space_between, .space_around, .space_evenly => .normal,
+                inline else => |tag| @field(style.anchor.Alignment.Keyword, @tagName(tag)),
+            },
+            .overflow = switch (alignment.overflow) {
+                inline else => |tag| @field(style.anchor.Alignment.Overflow, @tagName(tag)),
+            },
+        };
+    }
+
     /// The `align-content` of lines and of blocks by the overflow keyword.
     fn pickContent(alignment: Alignment, safe: style.AlignContent, unsafe: style.AlignContent, auto: style.AlignContent) style.AlignContent {
         return switch (alignment.overflow) {
@@ -4633,8 +4789,7 @@ fn alignSelf(alignment: Alignment) ?style.AlignSelf {
         .end => alignment.pick(style.AlignSelf, .flow_end, .flow_end_unsafe),
         .flex_start => alignment.pick(style.AlignSelf, .start_safe, .start),
         .flex_end => alignment.pick(style.AlignSelf, .end, .end_unsafe),
-        // zui has no anchor for CSS to name, and without one it is `center`
-        // (css-anchor-position-1 §anchor-center).
+        // Without an anchor it is `center` (css-anchor-position-1 §4.2).
         .center, .anchor_center => alignment.pick(style.AlignSelf, .center, .center_unsafe),
         .self_start => alignment.pick(style.AlignSelf, .self_start, .self_start_unsafe),
         .self_end => alignment.pick(style.AlignSelf, .self_end, .self_end_unsafe),
@@ -5087,6 +5242,23 @@ const Values = struct {
         return null;
     }
 
+    /// A `font-size-adjust` (css-fonts-5 §3.4): `none`, or the aspect of the
+    /// metric that the value names, the x-height where it names none.
+    /// `from-font` waits for what the element's font measures.
+    fn sizeAdjust(v: *Values) ?text.SizeAdjust {
+        if (v.isKeyword("none")) return .none;
+        const metric = v.maybeKeyword(text.SizeAdjust.Metric, &.{
+            .{ "ex-height", .ex_height }, .{ "cap-height", .cap_height }, .{ "ch-width", .ch_width },
+            .{ "ic-width", .ic_width },   .{ "ic-height", .ic_height },
+        }) orelse .ex_height;
+        if (v.isKeyword("from-font")) {
+            v.context = v.isEnd();
+            return null;
+        }
+        const aspect = v.number() orelse return null;
+        return if (v.isEnd()) .of(metric, aspect) else null;
+    }
+
     /// The size of each `<absolute-size>` keyword under a `medium` of 16px,
     /// zui's initial `font-size`. css-fonts-4 §2.5 suggests the ratios 3/5,
     /// 3/4, 8/9, 1, 6/5, 3/2, 2 and 3, and these are the whole pixels WebKitGTK
@@ -5190,7 +5362,7 @@ const Values = struct {
     fn cornerLengths(v: *Values, count: usize) ?[4]style.Distance {
         var found: [4]style.Distance = undefined;
         var len: usize = 0;
-        while (len < count and !v.isEnd() and !v.isAtDelim('/') and !v.isAtCornerShape()) : (len += 1) found[len] = v.padding() orelse return null;
+        while (len < count and !v.isEnd() and !v.isAtDelim('/') and !v.isAt(.r_paren) and !v.isAtCornerShape()) : (len += 1) found[len] = v.padding() orelse return null;
         return switch (len) {
             0 => null,
             1 => @splat(found[0]),
@@ -5310,6 +5482,7 @@ const Values = struct {
     fn resolvedSize(v: *Values, comptime T: type) ?style.Mixed(T) {
         if (v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available")) return .calculated(&.stretch);
         if (v.calculation()) |found| return .calculated(found);
+        if (v.anchored(.size)) |found| return .calculated(found orelse return null);
         return v.mixed(T, .non_negative);
     }
 
@@ -5330,6 +5503,65 @@ const Values = struct {
         const found = v.builder.keepOne(style.Calculation, .{ .nodes = lasting }) orelse return null;
         v.index = @intCast(reader.index);
         return found;
+    }
+
+    /// The calculation that the next token starts, where a function in it takes
+    /// a length from an anchor for a property of the kind `property`, or null,
+    /// with nothing read, for any other value. The inner null is one that does
+    /// not read, or that waits for what only the element knows.
+    fn anchored(v: *Values, property: css_anchor.Functions.Property) ??*const style.Calculation {
+        const token = v.peek() orelse return null;
+        if (token.tag != .function or !css_anchor.holdsFunction(v.all()[v.index..v.end], v.sheet.source)) return null;
+        var functions: css_anchor.Functions = .{ .property = property };
+        var reader = v.readerAt(v.index);
+        reader.anchors = &functions;
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const is_bare = css_anchor.holdsFunction((&token)[0..1], v.sheet.source);
+        const none: ?*const style.Calculation = null;
+        const value = (if (is_bare) css_values.parseAnchor(&reader, .length_percentage, &table) else css_values.parse(&reader, .length_percentage, &table)) orelse return if (is_bare) none else null;
+        if (functions.len == 0) return null;
+        // A class finds no anchor, so that one of a program's waits for the
+        // cascade.
+        if (@inComptime()) {
+            v.context = true;
+            return none;
+        }
+        const lasting = v.keepTree(value, nodes[0..@min(table.len, nodes.len)]) orelse {
+            v.context = true;
+            return none;
+        };
+        const missing: [css_anchor.Functions.max]?f32 = @splat(null);
+        var buffer: [css_values.max_nodes]css_values.Node = undefined;
+        const without = css_values.withAnchors(lasting, missing[0..functions.len], &buffer);
+        const b = v.builder;
+        const found = b.keepOne(style.Calculation, .{ .anchored = .{
+            .nodes = lasting,
+            .functions = b.keep(style.anchor.Function, functions.items()) orelse return none,
+            .without = if (without) |tree| b.keep(css_values.Node, tree) orelse return none else null,
+        } }) orelse return none;
+        v.index = @intCast(reader.index);
+        return found;
+    }
+
+    /// The names of `anchor-name` or `anchor-scope`, kept past the build by
+    /// `b`.
+    fn anchorNames(v: *Values, b: *Builder) ?[]const []const u8 {
+        var reader = v.readerAt(v.index);
+        var names: [32][]const u8 = undefined;
+        const found = css_anchor.readNames(&reader, &names) orelse return null;
+        v.index = @intCast(reader.index);
+        return b.keep([]const u8, found);
+    }
+
+    /// The value of `position-try-fallbacks`, kept past the build by `b`.
+    fn fallbacks(v: *Values, b: *Builder) ?[]const style.anchor.Fallback {
+        if (v.isKeyword("none")) return &.{};
+        var reader = v.readerAt(v.index);
+        var read: [style.anchor.max_fallbacks]style.anchor.Fallback = undefined;
+        const found = css_anchor.readFallbacks(&reader, &read) orelse return null;
+        v.index = @intCast(reader.index);
+        return b.keep(style.anchor.Fallback, found);
     }
 
     /// A distance as `lengthPercentage` reads one, whose sign is `sign`.
@@ -7166,266 +7398,489 @@ const Values = struct {
             edge.* = if (v.isKeyword("auto")) null else v.signedLength() orelse return null;
         }
         if (!v.isClose()) return null;
-        return v.builder.keepOne(style.ClipPath, .{ .inset = .{
+        return v.builder.keepOne(style.ClipPath, .{ .shape = .{ .inset = .{
             .top = .pixels(edges[0] orelse 0),
             .right = if (edges[1]) |right| .{ .px = -right, .percent = 1 } else .{},
             .bottom = if (edges[2]) |bottom| .{ .px = -bottom, .percent = 1 } else .{},
             .left = .pixels(edges[3] orelse 0),
-            .is_clip = true,
-        } }) orelse null;
+        } }, .is_clip = true }) orelse null;
     }
 
-    /// A value of `clip-path`, kept: `none`, or one basic shape of
-    /// css-shapes-1, with the border box as its reference box, which may
-    /// follow it. Another reference box, a path, a shape of `evenodd` and
-    /// a `url()` read as null.
+    /// A value of `clip-path`, kept: `none`, or one basic shape, one box or
+    /// both in either order (css-masking-1 §the-clip-path). A `url()` reads
+    /// as null.
     fn clipPath(v: *Values) ??*const style.ClipPath {
         if (v.isKeyword("none")) return @as(?*const style.ClipPath, null);
-        _ = v.isKeyword("border-box");
-        const shape = v.basicShape() orelse return null;
-        _ = v.isKeyword("border-box");
-        if (!v.isEnd()) return null;
-        return v.builder.keepOne(style.ClipPath, shape) orelse null;
+        const before = v.shapeBox();
+        const shape: ?style.Shape = if (v.isEnd()) null else v.basicShape(.all) orelse return null;
+        const after: ?style.shape.Box = if (before == null) v.shapeBox() else null;
+        if (!v.isEnd() or (shape == null and before == null)) return null;
+        const box: ?style.shape.Box = before orelse after;
+        return v.builder.keepOne(style.ClipPath, .{ .shape = shape, .box = box orelse .border_box }) orelse null;
     }
 
-    /// A value of `border-shape`, kept (css-borders-4 §border-shape-prop).
-    /// A shape that is no `circle()`, `ellipse()` or `inset()` reads as null.
-    fn borderShape(v: *Values) ??*const style.paint.BorderShape {
-        if (v.isKeyword("none")) return @as(?*const style.paint.BorderShape, null);
-        const first = v.basicShape() orelse return null;
-        const first_box = v.shapeBox();
-        if (first == .polygon) return null;
-        var shape: style.paint.BorderShape = .{ .outer = .{ .shape = first, .box = first_box orelse .half_border_box } };
-        if (!v.isEnd()) {
-            const second = v.basicShape() orelse return null;
-            if (second == .polygon) return null;
-            shape.outer.box = first_box orelse .border_box;
-            shape.inner = .{ .shape = second, .box = v.shapeBox() orelse .padding_box };
-        }
-        if (!v.isEnd()) return null;
-        return v.builder.keepOne(style.paint.BorderShape, shape) orelse null;
-    }
-
-    fn shapeBox(v: *Values) ?style.paint.BorderShape.Box {
-        return v.maybeKeyword(style.paint.BorderShape.Box, &.{
-            .{ "border-box", .border_box }, .{ "padding-box", .padding_box }, .{ "content-box", .content_box }, .{ "half-border-box", .half_border_box },
-        });
-    }
-
-    /// One basic shape of css-shapes-1, but a path and one of `evenodd`,
-    /// whose points `Builder` keeps.
-    fn basicShape(v: *Values) ?style.ClipPath {
-        const token = v.next() orelse return null;
-        if (token.tag != .function) return null;
-        const name = v.textOf(token);
-        var shape: style.ClipPath = undefined;
-        if (tokenizer.eqlKeyword(name, "inset(") or tokenizer.eqlKeyword(name, "rect(") or tokenizer.eqlKeyword(name, "xywh(")) {
-            const sides = v.rectangleSides(name) orelse return null;
-            var radius: geometry.Corners = .{};
-            if (v.isKeyword("round")) {
-                var radii: [4]f32 = undefined;
-                var count: usize = 0;
-                while (count < 4 and v.isAtDistance()) : (count += 1) radii[count] = v.length() orelse return null;
-                if (count == 0) return null;
-                const top_right = if (count > 1) radii[1] else radii[0];
-                radius = .{ .top_left = radii[0], .top_right = top_right, .bottom_right = if (count > 2) radii[2] else radii[0], .bottom_left = if (count > 3) radii[3] else top_right };
-            }
-            shape = .{ .inset = .{ .top = sides[0], .right = sides[1], .bottom = sides[2], .left = sides[3], .radius = radius } };
-        } else if (tokenizer.eqlKeyword(name, "circle(")) {
-            var circle: @FieldType(style.ClipPath, "circle") = .{};
-            if (!v.isAtKeyword("at")) if (v.shapeRadius()) |radius| {
-                circle.radius = radius;
-            };
-            if (v.isKeyword("at")) circle.center = v.position() orelse return null;
-            shape = .{ .circle = circle };
-        } else if (tokenizer.eqlKeyword(name, "ellipse(")) {
-            var ellipse: @FieldType(style.ClipPath, "ellipse") = .{};
-            if (!v.isAtKeyword("at")) if (v.shapeRadius()) |x| {
-                ellipse.x = x;
-                ellipse.y = v.shapeRadius() orelse return null;
-            };
-            if (v.isKeyword("at")) ellipse.center = v.position() orelse return null;
-            shape = .{ .ellipse = ellipse };
-        } else if (tokenizer.eqlKeyword(name, "polygon(")) {
-            if (v.isKeyword("nonzero")) {
-                if (!v.isDelim(',')) return null;
-            }
-            var points: [256]style.ClipPath.Point = undefined;
-            var len: usize = 0;
-            while (true) {
-                if (len == points.len) return null;
-                const x = v.lengthPercentage() orelse return null;
-                const y = v.lengthPercentage() orelse return null;
-                points[len] = .{ .x = x, .y = y };
-                len += 1;
-                if (v.isAtDelimOrClose() and !v.isDelim(',')) break;
-            }
-            if (len < 3) return null;
-            shape = .{ .polygon = v.builder.keep(style.ClipPath.Point, points[0..len]) orelse return null };
-        } else return null;
-        if (!v.isClose()) return null;
-        return shape;
-    }
-
-    /// How far inside the box each side of a rectangle is, from the top on:
-    /// the arguments of `inset(`, `rect(` or `xywh(`, whichever `name` is, up
-    /// to its radii (css-shapes-1 §basic-shape-functions).
-    fn rectangleSides(v: *Values, name: []const u8) ?[4]style.Distance {
-        var read: [4]style.Distance = undefined;
-        if (tokenizer.eqlKeyword(name, "inset(")) {
-            var len: usize = 0;
-            while (len < 4 and v.isAtDistance()) : (len += 1) read[len] = v.lengthPercentage() orelse return null;
-            return if (len == 0) null else fourSides(style.Distance, read[0..len]);
-        }
-        if (tokenizer.eqlKeyword(name, "rect(")) {
-            // Each edge from the top or the left of the box, where `auto` is
-            // the box's own.
-            for (&read, 0..) |*side, i| {
-                side.* = .{};
-                if (v.isKeyword("auto")) continue;
-                const edge = v.lengthPercentage() orelse return null;
-                side.* = if (i == 1 or i == 2) fromFarEdge(edge) else edge;
-            }
-            return read;
-        }
-        for (&read) |*measure| measure.* = v.lengthPercentage() orelse return null;
-        const left, const top, const width, const height = read;
-        for ([_]style.Distance{ width, height }) |side| if (side.px < 0 or side.percent < 0) return null;
-        return .{
-            top,
-            fromFarEdge(.{ .px = left.px + width.px, .percent = left.percent + width.percent }),
-            fromFarEdge(.{ .px = top.px + height.px, .percent = top.percent + height.percent }),
-            left,
+    /// A value of `shape-outside`, kept: `none`, one image alone, or one basic
+    /// shape, one box or both in either order (css-shapes-1
+    /// §shape-outside-property).
+    fn shapeOutside(v: *Values) ??*const style.FloatShape.Outside {
+        const Outside = style.FloatShape.Outside;
+        if (v.isKeyword("none")) return @as(?*const Outside, null);
+        const start = v.index;
+        const before = v.floatBox();
+        const shape: ?style.Shape = if (v.isEnd()) null else v.basicShape(.all) orelse {
+            if (before != null) return null;
+            v.index = start;
+            const drawn = v.image() orelse return null;
+            if (!v.isEnd()) return null;
+            return v.builder.keepOne(Outside, .{ .image = drawn }) orelse null;
         };
+        const after = if (before == null) v.floatBox() else null;
+        if (!v.isEnd() or (shape == null and before == null)) return null;
+        return v.builder.keepOne(Outside, .{ .shape = .{ .shape = shape, .box = before orelse after orelse .margin_box } }) orelse null;
+    }
+
+    /// The box that a shape of a float is measured in, which has a margin and
+    /// is none of SVG's.
+    fn floatBox(v: *Values) ?style.shape.Box {
+        return v.maybeKeyword(style.shape.Box, &.{
+            .{ "margin-box", .margin_box },   .{ "border-box", .border_box },           .{ "padding-box", .padding_box },
+            .{ "content-box", .content_box }, .{ "half-border-box", .half_border_box },
+        });
     }
 
     /// A value of `object-view-box`, kept: `none`, or a rectangle, whose radii
     /// nothing reads (css-images-5 §object-view-box).
-    fn viewBox(v: *Values) ??*const style.ClipPath {
-        if (v.isKeyword("none")) return @as(?*const style.ClipPath, null);
-        const shape = v.basicShape() orelse return null;
+    fn viewBox(v: *Values) ??*const style.Shape {
+        if (v.isKeyword("none")) return @as(?*const style.Shape, null);
+        const shape = v.basicShape(.all) orelse return null;
         if (shape != .inset or !v.isEnd()) return null;
-        return v.builder.keepOne(style.ClipPath, shape) orelse null;
+        return v.builder.keepOne(style.Shape, shape) orelse null;
     }
 
-    /// A value of `offset-path` but `none`: `ray()`, `path()` or `circle()`
-    /// (css-motion-1 §offset-path-property). A path's curves are made
-    /// lines, and its arcs read as null.
-    fn offsetPath(v: *Values) ?*const style.Offset.Path {
+    /// A value of `border-shape`, kept: `none`, or one basic shape or two,
+    /// each before the box it is measured in (css-borders-4
+    /// §border-shape-func).
+    fn borderShape(v: *Values) ??*const style.paint.BorderShape {
+        if (v.isKeyword("none")) return @as(?*const style.paint.BorderShape, null);
+        const outer = v.basicShape(.all) orelse return null;
+        const outer_box = v.shapeBox();
+        if (v.isEnd()) return v.builder.keepOne(style.paint.BorderShape, .{ .outer = .{ .shape = outer, .box = outer_box orelse .half_border_box } }) orelse null;
+        const inner = v.basicShape(.all) orelse return null;
+        const inner_box = v.shapeBox();
+        if (!v.isEnd()) return null;
+        return v.builder.keepOne(style.paint.BorderShape, .{
+            .outer = .{ .shape = outer, .box = outer_box orelse .border_box },
+            .inner = .{ .shape = inner, .box = inner_box orelse .padding_box },
+        }) orelse null;
+    }
+
+    /// The box that a shape is measured in. The three boxes of SVG stand for
+    /// boxes of CSS on an element that has some (css-masking-1
+    /// §typedef-geometry-box).
+    fn shapeBox(v: *Values) ?style.shape.Box {
+        return v.maybeKeyword(style.shape.Box, &.{
+            .{ "border-box", .border_box }, .{ "padding-box", .padding_box },         .{ "content-box", .content_box },
+            .{ "margin-box", .margin_box }, .{ "half-border-box", .half_border_box }, .{ "fill-box", .content_box },
+            .{ "stroke-box", .border_box }, .{ "view-box", .border_box },
+        });
+    }
+
+    /// One basic shape of css-shapes-1, whose lists `Builder` keeps. A path
+    /// that takes no fill rule is that of `offset-path`.
+    fn basicShape(v: *Values, takes: enum { all, no_path_rule }) ?style.Shape {
         const token = v.next() orelse return null;
         if (token.tag != .function) return null;
         const name = v.textOf(token);
-        var path: style.Offset.Path = undefined;
-        if (tokenizer.eqlKeyword(name, "ray(")) {
-            var degrees: ?f32 = null;
-            var size: style.Offset.RaySize = .closest_side;
-            var at: ?style.paint.Position = null;
-            while (!v.isClose()) {
-                if (degrees == null) if (v.angle()) |found| {
-                    degrees = found;
-                    continue;
-                };
-                if (v.isKeyword("contain")) continue;
-                if (v.isKeyword("at")) {
-                    at = v.position() orelse return null;
-                    continue;
-                }
-                size = v.keyword(style.Offset.RaySize, &.{
-                    .{ "closest-side", .closest_side },       .{ "closest-corner", .closest_corner }, .{ "farthest-side", .farthest_side },
-                    .{ "farthest-corner", .farthest_corner }, .{ "sides", .sides },
-                }) orelse return null;
+        const shape: style.Shape = if (tokenizer.eqlKeyword(name, "inset("))
+            .{ .inset = v.insetShape() orelse return null }
+        else if (tokenizer.eqlKeyword(name, "rect("))
+            .{ .inset = v.rectangle() orelse return null }
+        else if (tokenizer.eqlKeyword(name, "xywh("))
+            .{ .inset = v.placedRectangle() orelse return null }
+        else if (tokenizer.eqlKeyword(name, "circle(")) circle: {
+            const radius = if (v.isAtKeyword("at") or v.isAt(.r_paren)) .closest_side else v.shapeRadius() orelse return null;
+            break :circle .{ .circle = .{ .radius = radius, .center = if (v.isKeyword("at")) v.position() orelse return null else null } };
+        } else if (tokenizer.eqlKeyword(name, "ellipse(")) ellipse: {
+            const has_radii = !v.isAtKeyword("at") and !v.isAt(.r_paren);
+            const x: style.shape.Radius = if (has_radii) v.shapeRadius() orelse return null else .closest_side;
+            const y = if (has_radii and !v.isAtKeyword("at") and !v.isAt(.r_paren)) v.shapeRadius() orelse return null else x;
+            break :ellipse .{ .ellipse = .{ .x = x, .y = y, .center = if (v.isKeyword("at")) v.position() orelse return null else null } };
+        } else if (tokenizer.eqlKeyword(name, "polygon("))
+            .{ .polygon = v.polygon() orelse return null }
+        else if (tokenizer.eqlKeyword(name, "path("))
+            .{ .path = v.pathString(takes == .all) orelse return null }
+        else if (tokenizer.eqlKeyword(name, "shape("))
+            .{ .path = v.shapeCommands() orelse return null }
+        else
+            return null;
+        return if (v.isClose()) shape else null;
+    }
+
+    fn insetShape(v: *Values) ?style.Shape.Inset {
+        var sides: [4]style.Distance = undefined;
+        var len: usize = 0;
+        while (len < 4 and v.isAtDistance()) : (len += 1) sides[len] = v.lengthPercentage() orelse return null;
+        if (len == 0) return null;
+        const right = if (len > 1) sides[1] else sides[0];
+        return .{
+            .top = sides[0],
+            .right = right,
+            .bottom = if (len > 2) sides[2] else sides[0],
+            .left = if (len > 3) sides[3] else right,
+            .radii = v.roundedCorners() orelse return null,
+        };
+    }
+
+    /// The four edges of `rect()`, from the top edge of the box and from its
+    /// left one.
+    fn rectangle(v: *Values) ?style.Shape.Inset {
+        var edges: [4]?style.Distance = undefined;
+        for (&edges) |*edge| edge.* = if (v.isKeyword("auto")) null else v.lengthPercentage() orelse return null;
+        return .{
+            .top = edges[0] orelse .{},
+            .right = if (edges[1]) |right| fromFarEdge(right) else .{},
+            .bottom = if (edges[2]) |bottom| fromFarEdge(bottom) else .{},
+            .left = edges[3] orelse .{},
+            .radii = v.roundedCorners() orelse return null,
+        };
+    }
+
+    /// The corner and the size of `xywh()`.
+    fn placedRectangle(v: *Values) ?style.Shape.Inset {
+        const left = v.lengthPercentage() orelse return null;
+        const top = v.lengthPercentage() orelse return null;
+        const width = v.padding() orelse return null;
+        const height = v.padding() orelse return null;
+        return .{
+            .top = top,
+            .right = fromFarEdge(sumOf(left, width)),
+            .bottom = fromFarEdge(sumOf(top, height)),
+            .left = left,
+            .radii = v.roundedCorners() orelse return null,
+        };
+    }
+
+    fn sumOf(a: style.Distance, b: style.Distance) style.Distance {
+        return .{ .px = a.px + b.px, .percent = a.percent + b.percent };
+    }
+
+    /// `round` and the radii after it as `border-radius` gives them, or square
+    /// corners where a rectangle names none.
+    fn roundedCorners(v: *Values) ?[4]style.Shape.CornerRadius {
+        return if (v.isKeyword("round")) v.cornerRadii() else @splat(.{});
+    }
+
+    /// The fill rule that a polygon or a path starts with, or null with
+    /// nothing read.
+    fn fillRule(v: *Values) ?style.shape.FillRule {
+        return v.maybeKeyword(style.shape.FillRule, &.{ .{ "nonzero", .nonzero }, .{ "evenodd", .even_odd } });
+    }
+
+    fn polygon(v: *Values) ?style.Shape.Polygon {
+        const rule = v.fillRule();
+        const is_round = v.isKeyword("round");
+        const round = if (is_round) v.length() orelse return null else 0;
+        if ((rule != null or is_round) and !v.isComma()) return null;
+        var buffer: [most_parts]style.paint.Position = undefined;
+        var points = v.listOf(style.paint.Position, &buffer) orelse return null;
+        while (true) {
+            points.appendBounded(v.twoDistances() orelse return null) catch return null;
+            if (!v.isComma()) break;
+        }
+        return .{ .points = v.finished(style.paint.Position, points) orelse return null, .rule = rule orelse .nonzero, .round = .pixels(round) };
+    }
+
+    /// Two distances, across and down.
+    fn twoDistances(v: *Values) ?style.paint.Position {
+        const x = v.lengthPercentage() orelse return null;
+        return .{ .x = x, .y = v.lengthPercentage() orelse return null };
+    }
+
+    /// How many points or commands a shape that the compiler reads has room
+    /// for. One read at run time has room for all.
+    const most_parts = 256;
+
+    /// A list with room for the parts from here to the end of the value,
+    /// which commas part, in `buffer` in the compiler.
+    fn listOf(v: *Values, comptime T: type, buffer: *[most_parts]T) ?std.ArrayList(T) {
+        if (@inComptime()) return .initBuffer(buffer);
+        var count: usize = 1;
+        for (v.all()[v.index..v.end]) |token| count += @intFromBool(token.tag == .comma);
+        return std.ArrayList(T).initCapacity(v.builder.data, count) catch {
+            v.builder.is_out_of_memory = true;
+            return null;
+        };
+    }
+
+    /// The items of a list of `listOf`, which outlive the build.
+    fn finished(v: *Values, comptime T: type, found: std.ArrayList(T)) ?[]const T {
+        return if (@inComptime()) v.builder.keep(T, found.items) else found.items;
+    }
+
+    /// What `path()` holds: a fill rule, where it `takes_rule`, and SVG's path
+    /// data. The compiler reads none.
+    fn pathString(v: *Values, takes_rule: bool) ?style.Shape.Path {
+        if (@inComptime()) return null;
+        const rule = if (takes_rule) v.fillRule() else null;
+        if (rule != null and !v.isComma()) return null;
+        const token = v.next() orelse return null;
+        const quoted = v.textOf(token);
+        if (token.tag != .string or quoted.len < 2) return null;
+        var arena: std.heap.ArenaAllocator = .init(v.builder.data);
+        defer arena.deinit();
+        const read = path_data.read(arena.allocator(), quoted[1 .. quoted.len - 1]) catch {
+            v.builder.is_out_of_memory = true;
+            return null;
+        };
+        const commands = read orelse return null;
+        return .{ .commands = v.builder.keep(style.Shape.Command, commands) orelse return null, .rule = rule orelse .nonzero };
+    }
+
+    /// What `shape()` holds: a fill rule, where it starts, and its commands
+    /// (css-shapes-1 §shape-function).
+    fn shapeCommands(v: *Values) ?style.Shape.Path {
+        const rule = v.fillRule() orelse .nonzero;
+        if (!v.isKeyword("from")) return null;
+        const start = v.position() orelse return null;
+        var buffer: [most_parts]style.Shape.Command = undefined;
+        var pen: path_data.Pen = .{ .commands = v.listOf(style.Shape.Command, &buffer) orelse return null };
+        pen.move(start);
+        if (!v.isComma()) return null;
+        while (true) {
+            if (pen.commands.items.len == pen.commands.capacity) return null;
+            v.shapeCommand(&pen) orelse return null;
+            if (!v.isComma()) break;
+        }
+        return .{ .commands = v.finished(style.Shape.Command, pen.commands) orelse return null, .rule = rule };
+    }
+
+    /// Reads one command of `shape()` and puts it down with `pen`.
+    fn shapeCommand(v: *Values, pen: *path_data.Pen) ?void {
+        const Name = enum { move, line, hline, vline, curve, smooth, arc, close };
+        const name = v.keyword(Name, &.{
+            .{ "move", .move },   .{ "line", .line },     .{ "hline", .hline }, .{ "vline", .vline },
+            .{ "curve", .curve }, .{ "smooth", .smooth }, .{ "arc", .arc },     .{ "close", .close },
+        }) orelse return null;
+        if (name == .close) return pen.close();
+        const is_by = v.isKeyword("by");
+        if (!is_by and !v.isKeyword("to")) return null;
+        const from = pen.at;
+        if (name == .hline or name == .vline) {
+            const distance = v.lineEnd(name == .hline, is_by) orelse return null;
+            var to = from;
+            const along = if (name == .hline) &to.x else &to.y;
+            along.* = if (is_by) sumOf(along.*, distance) else distance;
+            return pen.line(to);
+        }
+        const to = if (is_by) movedBy(from, v.twoDistances() orelse return null) else v.position() orelse return null;
+        switch (name) {
+            .move => pen.move(to),
+            .line => pen.line(to),
+            .curve => {
+                if (!v.isKeyword("with")) return null;
+                const first = v.controlPoint(is_by, from, to) orelse return null;
+                if (!v.isDelim('/')) return pen.quad(first, to);
+                pen.cubic(first, v.controlPoint(is_by, from, to) orelse return null, to);
+            },
+            .smooth => {
+                if (!v.isKeyword("with")) return pen.quad(pen.reflected(.quad), to);
+                const second = v.controlPoint(is_by, from, to) orelse return null;
+                pen.cubic(pen.reflected(.cubic), second, to);
+            },
+            .arc => pen.arc(v.shapeArc(to) orelse return null),
+            .hline, .vline, .close => unreachable,
+        }
+    }
+
+    fn movedBy(from: style.paint.Position, by: style.paint.Position) style.paint.Position {
+        return .{ .x = sumOf(from.x, by.x), .y = sumOf(from.y, by.y) };
+    }
+
+    /// Where `hline` or `vline` goes: a distance, or the name of a place on
+    /// its axis.
+    fn lineEnd(v: *Values, is_across: bool, is_by: bool) ?style.Distance {
+        if (v.isAtDistance()) return v.lengthPercentage();
+        if (is_by) return null;
+        return if (is_across) v.keyword(style.Distance, &.{
+            .{ "left", .share(0) },    .{ "center", .share(0.5) }, .{ "right", .share(1) },
+            .{ "x-start", .share(0) }, .{ "x-end", .share(1) },
+        }) else v.keyword(style.Distance, &.{
+            .{ "top", .share(0) },     .{ "center", .share(0.5) }, .{ "bottom", .share(1) },
+            .{ "y-start", .share(0) }, .{ "y-end", .share(1) },
+        });
+    }
+
+    /// A control point of a curve between `start` and `end`: a place of the
+    /// box, or two distances from an end or from the corner of the box, which
+    /// a curve `is_by` counts from its start where they say no other.
+    fn controlPoint(v: *Values, is_by: bool, start: style.paint.Position, end: style.paint.Position) ?style.paint.Position {
+        const is_pair = v.isAtDistance();
+        const given = if (is_by) v.twoDistances() orelse return null else v.position() orelse return null;
+        if (!v.isKeyword("from")) return if (is_by) movedBy(start, given) else given;
+        if (!is_pair) return null;
+        const Origin = enum { start, end, origin };
+        return movedBy(switch (v.keyword(Origin, &.{ .{ "start", .start }, .{ "end", .end }, .{ "origin", .origin } }) orelse return null) {
+            .start => start,
+            .end => end,
+            .origin => .top_left,
+        }, given);
+    }
+
+    /// What follows the end of an arc: `of` and its radii, and its sweep, its
+    /// size and its turn, in any order.
+    fn shapeArc(v: *Values, to: style.paint.Position) ?style.Shape.Command.Arc {
+        var radii: ?style.Shape.CornerRadius = null;
+        var is_shared = false;
+        var is_clockwise: ?bool = null;
+        var is_large: ?bool = null;
+        var degrees: ?f32 = null;
+        while (!v.isAtDelimOrClose()) {
+            if (radii == null and v.isKeyword("of")) {
+                const x = v.lengthPercentage() orelse return null;
+                is_shared = !v.isAtDistance();
+                radii = .{ .x = x, .y = if (is_shared) x else v.lengthPercentage() orelse return null };
+            } else if (degrees == null and v.isKeyword("rotate")) {
+                degrees = v.angle() orelse return null;
+            } else if (is_clockwise == null and (v.isAtKeyword("cw") or v.isAtKeyword("ccw"))) {
+                is_clockwise = v.keyword(bool, &.{ .{ "cw", true }, .{ "ccw", false } });
+            } else if (is_large == null) {
+                is_large = v.keyword(bool, &.{ .{ "large", true }, .{ "small", false } }) orelse return null;
+            } else return null;
+        }
+        return .{
+            .to = to,
+            .radii = radii orelse return null,
+            .is_shared = is_shared,
+            .degrees = degrees orelse 0,
+            .is_large = is_large orelse false,
+            .is_clockwise = is_clockwise orelse false,
+        };
+    }
+
+    const Motion = struct {
+        position: style.Offset.Start = .normal,
+        path: ?*const style.Offset.Path = null,
+        distance: style.Distance = .{},
+        rotate: style.Offset.Rotation = .{},
+        anchor: ?style.paint.Position = null,
+    };
+
+    /// A value of `offset`: a position, a path with a distance and a
+    /// rotation, or both, and an anchor after a slash (motion-1
+    /// §offset-shorthand).
+    fn motion(v: *Values) ?Motion {
+        var read: Motion = .{};
+        const has_path_first = v.isAtOffsetPath();
+        if (!has_path_first) read.position = v.offsetPosition() orelse return null;
+        if (has_path_first or v.isAtOffsetPath()) {
+            if (!v.isKeyword("none")) read.path = v.offsetPath() orelse return null;
+            var has_distance = false;
+            var has_rotation = false;
+            while (!v.isEnd() and !v.isAtDelim('/')) {
+                if (!has_rotation and v.isAtRotation()) {
+                    read.rotate = v.offsetRotate() orelse return null;
+                    has_rotation = true;
+                } else if (!has_distance) {
+                    read.distance = v.lengthPercentage() orelse return null;
+                    has_distance = true;
+                } else return null;
             }
-            path = .{ .ray = .{ .angle = degrees orelse return null, .size = size, .at = at } };
-        } else if (tokenizer.eqlKeyword(name, "path(")) {
-            const data = v.next() orelse return null;
-            if (data.tag != .string or !v.isClose()) return null;
-            const quoted = v.textOf(data);
-            if (quoted.len < 2) return null;
-            path = v.pathPoints(quoted[1 .. quoted.len - 1]) orelse return null;
-        } else if (tokenizer.eqlKeyword(name, "circle(")) {
-            var circle: @FieldType(style.Offset.Path, "circle") = .{};
-            if (!v.isAtKeyword("at")) if (v.shapeRadius()) |radius| {
-                circle.radius = radius;
-            };
-            if (v.isKeyword("at")) circle.at = v.position() orelse return null;
-            if (!v.isClose()) return null;
-            path = .{ .circle = circle };
-        } else return null;
+        }
+        if (v.isDelim('/') and !v.isKeyword("auto")) read.anchor = v.position() orelse return null;
+        return if (v.isEnd()) read else null;
+    }
+
+    fn offsetPosition(v: *Values) ?style.Offset.Start {
+        if (v.isKeyword("normal")) return .normal;
+        if (v.isKeyword("auto")) return .auto;
+        return .{ .at = v.position() orelse return null };
+    }
+
+    /// Whether a value of `offset-path` comes next.
+    fn isAtOffsetPath(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        const names: []const []const u8 = switch (token.tag) {
+            .url => return true,
+            .ident => &.{ "none", "border-box", "padding-box", "content-box", "fill-box", "stroke-box", "view-box" },
+            else => &offset_lines,
+        };
+        for (names) |name| if (tokenizer.eqlKeyword(v.textOf(token), name)) return true;
+        return false;
+    }
+
+    /// The functions that name an offset path.
+    const offset_lines = [_][]const u8{ "ray(", "url(", "inset(", "xywh(", "rect(", "circle(", "ellipse(", "polygon(", "path(", "shape(" };
+
+    /// Whether an angle or a keyword of `offset-rotate` comes next.
+    fn isAtRotation(v: *Values) bool {
+        const start = v.index;
+        defer v.index = start;
+        return v.isKeyword("auto") or v.isKeyword("reverse") or v.turn() != null;
+    }
+
+    /// An angle with a unit. A bare 0 is a distance.
+    fn turn(v: *Values) ?f32 {
+        const token = v.peek() orelse return null;
+        return if (token.tag == .number) null else v.angle();
+    }
+
+    /// A value of `offset-path` but `none`: `ray()`, a basic shape or a
+    /// `url()`, or a box, or one of the first and a box in either order
+    /// (motion-1 §offset-path-property).
+    fn offsetPath(v: *Values) ?*const style.Offset.Path {
+        const before = v.shapeBox();
+        var path: style.Offset.Path = .{ .line = .edge };
+        if (before == null or v.isAtOffsetPath()) path.line = v.offsetLine() orelse return null;
+        const after: ?style.shape.Box = if (before == null) v.shapeBox() else null;
+        const box: ?style.shape.Box = before orelse after;
+        path.box = box orelse .border_box;
+        // These two are no `<coord-box>`.
+        if (path.box == .margin_box or path.box == .half_border_box) return null;
         return v.builder.keepOne(style.Offset.Path, path);
     }
 
-    /// The points of the SVG path data `data`, as `path()` gives them, its
-    /// curves split into lines, read with svg2tvg's reader of path data.
-    fn pathPoints(v: *Values, data: []const u8) ?style.Offset.Path {
-        if (@inComptime()) return null;
-        // The reader takes no data without a command first.
-        const first = std.mem.trimStart(u8, data, " \t\n\r");
-        if (first.len == 0 or (first[0] != 'M' and first[0] != 'm')) return null;
-        var arena: std.heap.ArenaAllocator = .init(v.builder.data);
-        defer arena.deinit();
-        const commands = svg2tvg.svg_ut.parse_path_data(arena.allocator(), first) catch return null;
-        var points: std.ArrayList(style.Offset.Point) = .empty;
-        const scratch = arena.allocator();
-        var pen: style.Offset.Point = .{ .x = 0, .y = 0 };
-        var start = pen;
-        var is_closed = false;
-        for (commands) |command| {
-            const values = command.values;
-            switch (command.node_type) {
-                .move_to, .line_to => {
-                    if (values.len % 2 != 0) return null;
-                    var i: usize = 0;
-                    while (i < values.len) : (i += 2) {
-                        const anchor: style.Offset.Point = if (command.rel) pen else .{ .x = 0, .y = 0 };
-                        pen = .{ .x = anchor.x + values[i], .y = anchor.y + values[i + 1] };
-                        // A path that moves again starts a new part, which
-                        // zui joins to the last with a line.
-                        if (command.node_type == .move_to and i == 0 and points.items.len == 0) start = pen;
-                        points.append(scratch, pen) catch return null;
-                    }
-                },
-                .horizontal_line_to, .vertical_line_to => for (values) |value| {
-                    if (command.node_type == .horizontal_line_to) {
-                        pen.x = (if (command.rel) pen.x else 0) + value;
-                    } else {
-                        pen.y = (if (command.rel) pen.y else 0) + value;
-                    }
-                    points.append(scratch, pen) catch return null;
-                },
-                .curve_to, .quadratic_bezier_curve_to => {
-                    const each: usize = if (command.node_type == .curve_to) 6 else 4;
-                    if (values.len % each != 0) return null;
-                    var i: usize = 0;
-                    while (i < values.len) : (i += each) {
-                        const from = pen;
-                        const from_pen: style.Offset.Point = if (command.rel) pen else .{ .x = 0, .y = 0 };
-                        var controls: [3]style.Offset.Point = undefined;
-                        for (0..each / 2) |c| controls[c] = .{ .x = from_pen.x + values[i + c * 2], .y = from_pen.y + values[i + c * 2 + 1] };
-                        const steps = 16;
-                        for (1..steps + 1) |step| {
-                            const t: f32 = @as(f32, @floatFromInt(step)) / steps;
-                            const u = 1 - t;
-                            const point: style.Offset.Point = if (each == 6) .{
-                                .x = u * u * u * from.x + 3 * u * u * t * controls[0].x + 3 * u * t * t * controls[1].x + t * t * t * controls[2].x,
-                                .y = u * u * u * from.y + 3 * u * u * t * controls[0].y + 3 * u * t * t * controls[1].y + t * t * t * controls[2].y,
-                            } else .{
-                                .x = u * u * from.x + 2 * u * t * controls[0].x + t * t * controls[1].x,
-                                .y = u * u * from.y + 2 * u * t * controls[0].y + t * t * controls[1].y,
-                            };
-                            points.append(scratch, point) catch return null;
-                        }
-                        pen = controls[each / 2 - 1];
-                    }
-                },
-                .close_path => {
-                    is_closed = true;
-                    pen = start;
-                },
-                else => return null,
-            }
+    fn offsetLine(v: *Values) ?style.Offset.Path.Line {
+        const token = v.peek() orelse return null;
+        const name = v.textOf(token);
+        if (token.tag == .function and tokenizer.eqlKeyword(name, "ray(")) {
+            v.index += 1;
+            return .{ .ray = v.ray() orelse return null };
         }
-        if (points.items.len < 2) return null;
-        return .{ .points = .{ .points = v.builder.keep(style.Offset.Point, points.items) orelse return null, .is_closed = is_closed } };
+        if (token.tag == .url or (token.tag == .function and tokenizer.eqlKeyword(name, "url("))) {
+            _ = v.image() orelse return null;
+            // No element that a view holds is a shape of SVG, and one that is
+            // none stands for this path (motion-1 §offset-path-property).
+            return .{ .path = .{ .commands = &.{.{ .move = .top_left }} } };
+        }
+        const shape = v.basicShape(.no_path_rule) orelse return null;
+        const is_path = token.tag == .function and tokenizer.eqlKeyword(name, "path(");
+        return if (is_path) .{ .path = shape.path } else .{ .shape = shape };
+    }
+
+    /// What `ray()` holds: an angle, a size, `contain` and a place, each at
+    /// most once, in any order.
+    fn ray(v: *Values) ?style.Offset.Ray {
+        var angle_read: ?f32 = null;
+        var size: ?style.Offset.Ray.Size = null;
+        var is_contained = false;
+        var at: ?style.paint.Position = null;
+        while (!v.isClose()) {
+            if (angle_read == null) if (v.angle()) |found| {
+                angle_read = found;
+                continue;
+            };
+            if (!is_contained and v.isKeyword("contain")) {
+                is_contained = true;
+            } else if (at == null and v.isKeyword("at")) {
+                at = v.position() orelse return null;
+            } else if (size == null) {
+                size = v.keyword(style.Offset.Ray.Size, &.{
+                    .{ "closest-side", .closest_side },       .{ "closest-corner", .closest_corner }, .{ "farthest-side", .farthest_side },
+                    .{ "farthest-corner", .farthest_corner }, .{ "sides", .sides },
+                }) orelse return null;
+            } else return null;
+        }
+        return .{ .angle = angle_read orelse return null, .size = size orelse .closest_side, .is_contained = is_contained, .at = at };
     }
 
     /// A value of `offset-rotate`: `auto` or `reverse`, with an angle or
@@ -7434,29 +7889,27 @@ const Values = struct {
         var result: style.Offset.Rotation = .{ .follows = .fixed };
         var has_follows = false;
         var has_angle = false;
-        while (!v.isEnd()) {
-            if (!has_angle) if (v.angle()) |degrees| {
+        while (true) {
+            if (!has_angle) if (v.turn()) |degrees| {
                 result.angle = degrees;
                 has_angle = true;
                 continue;
             };
-            if (has_follows) return null;
+            if (has_follows) break;
+            result.follows = v.maybeKeyword(style.Offset.Rotation.Follows, &.{ .{ "auto", .auto }, .{ "reverse", .reverse } }) orelse break;
             has_follows = true;
-            result.follows = v.keyword(style.Offset.Rotation.Follows, &.{ .{ "auto", .auto }, .{ "reverse", .reverse } }) orelse return null;
         }
         if (!has_angle and !has_follows) return null;
         return result;
     }
 
-    /// A radius of a circle or an ellipse of a shape, or null with nothing
-    /// read when the next token is none.
-    fn shapeRadius(v: *Values) ?style.paint.ShapeRadius {
+    /// A radius of a circle or an ellipse of a shape.
+    fn shapeRadius(v: *Values) ?style.shape.Radius {
         if (v.isKeyword("closest-side")) return .closest_side;
         if (v.isKeyword("farthest-side")) return .farthest_side;
         if (v.isKeyword("closest-corner")) return .closest_corner;
         if (v.isKeyword("farthest-corner")) return .farthest_corner;
-        if (!v.isAtDistance()) return null;
-        return .{ .length = v.lengthPercentage() orelse return null };
+        return .{ .length = v.padding() orelse return null };
     }
 
     const BackgroundParts = struct {
@@ -7990,14 +8443,30 @@ const Values = struct {
         if (token.tag != .ident) return null;
         const found = keywordEnum(AlignKeyword, v.textOf(token)) orelse return null;
         return switch (found) {
-            .start, .end, .center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
-            .auto, .normal, .stretch, .anchor_center, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
+            .start, .end, .center, .anchor_center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
+            .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
         };
+    }
+
+    /// The alignment of one box, whose `normal` takes an overflow position too
+    /// (css-align-3 §6.1).
+    fn selfAlignment(v: *Values) ?Alignment {
+        const start = v.index;
+        const is_safe = v.isKeyword("safe");
+        if ((is_safe or v.isKeyword("unsafe")) and v.isKeyword("normal")) return .{ .keyword = .normal, .overflow = if (is_safe) .safe else .unsafe };
+        v.index = start;
+        return v.alignment();
     }
 
     /// A margin: `auto`, or a length or a percentage of either sign, or a
     /// calculation of both.
     fn margin(v: *Values) ?style.Mixed(style.Length) {
+        if (v.anchored(.size)) |found| return .calculatedSide(found orelse return null);
+        return v.sideLength();
+    }
+
+    /// A side of a margin or an inset that takes nothing from an anchor.
+    fn sideLength(v: *Values) ?style.Mixed(style.Length) {
         if (v.isKeyword("auto")) return .{ .length = .auto };
         if (v.calculation()) |found| return .calculatedSide(found);
         return v.mixed(style.Length, .any);
@@ -8006,7 +8475,8 @@ const Values = struct {
     /// An inset: `auto`, or a length or a percentage of either sign, or a
     /// calculation of both.
     fn insetLength(v: *Values) ?style.Mixed(style.Length) {
-        return v.margin();
+        if (v.anchored(.inset)) |found| return .calculatedSide(found orelse return null);
+        return v.sideLength();
     }
 
     /// 1 to 4 margins, spread over the four sides as `lengths` spreads them.
@@ -8484,7 +8954,7 @@ const Values = struct {
     /// element (css-will-change-1 §will-change).
     fn willChange(v: *Values) ?style.WillChange {
         if (v.isKeyword("auto")) return .none;
-        var result: u8 = 0;
+        var result: style.WillChange = .none;
         while (true) {
             const token = v.next() orelse return null;
             if (token.tag != .ident) return null;
@@ -8492,11 +8962,20 @@ const Values = struct {
             for ([_][]const u8{ "auto", "none", "all", "will-change", "initial", "inherit", "unset", "revert", "revert-layer", "default" }) |reserved| {
                 if (tokenizer.eqlKeyword(raw, reserved)) return null;
             }
-            result |= @bitCast(style.WillChange.of(raw));
-            if (v.isEnd()) return @bitCast(result);
+            result = result.with(.of(raw));
+            if (v.isEnd()) return result;
             const comma = v.next() orelse return null;
             if (comma.tag != .comma) return null;
         }
+    }
+
+    /// What a value of `view-transition-name` makes its element: nothing for
+    /// `none`, and what `will-change` with that property makes one for a name
+    /// (css-view-transitions-1 §view-transition-name).
+    fn transitionName(v: *Values) ?style.WillChange {
+        if (v.isKeyword("none")) return .none;
+        const token = v.next() orelse return null;
+        return if (token.tag == .ident and v.isEnd()) .of("view-transition-name") else null;
     }
 
     /// A value of `zoom`: `normal`, a number or a percentage, none negative,
@@ -9455,15 +9934,17 @@ test "corner-shape reads its keywords and superellipse(), for all corners, a sid
     try std.testing.expectEqual([4]f32{ Contour.scoop, Contour.bevel, Contour.round, Contour.round }, shapesOf(comptime app.classIn("start", .right_to_left)));
 }
 
-test "border-shape reads one shape or two (css-borders-4 §border-shape-prop)" {
+test "border-shape reads one basic shape or two, each with its box (css-borders-4 §border-shape-func)" {
     const app = comptime sheet(
         \\.stroke { border-shape: inset(4px round 10px) }
         \\.ring { border-shape: circle(50%) circle(closest-side) }
         \\.boxes { border-shape: ellipse(50% 40%) padding-box ellipse(40% 30%) content-box }
         \\.none { border-shape: none }
-        \\.bad { border-shape: polygon(0 0, 100% 0, 0 100%); border-shape: circle(50%) polygon(0 0, 100% 0, 0 100%); border-shape: circle(50%) circle(40%) circle(30%) }
+        \\.tab { border-shape: polygon(evenodd, 0 100%, 10px 0, calc(100% - 10px) 0, 100% 100%) margin-box }
+        \\.nub { border-shape: shape(from 0 0, hline to 100%, vline to 100%, curve to 0 100% with 50% 80%, close) xywh(0 0 100% 100%) border-box }
+        \\.bad { border-shape: padding-box circle(50%); border-shape: circle(50%) circle(40%) circle(30%); border-shape: circle(50%) none; border-shape: padding-box }
     );
-    try expectReasons(app, &.{ .value, .value, .value });
+    try expectReasons(app, &.{ .value, .value, .value, .value });
     const shapeOf = struct {
         fn shapeOf(class: Class) style.paint.BorderShape {
             return class.box.images.?.?.contour.?.border_shape.?.*;
@@ -9471,7 +9952,7 @@ test "border-shape reads one shape or two (css-borders-4 §border-shape-prop)" {
     }.shapeOf;
     const stroke = shapeOf(app.class("stroke"));
     try std.testing.expectEqual(.half_border_box, stroke.outer.box);
-    try std.testing.expectEqual(10, stroke.outer.shape.inset.radius.top_left);
+    try std.testing.expectEqual(10, stroke.outer.shape.?.inset.radii[0].x.px);
     try std.testing.expectEqual(null, stroke.inner);
     const ring = shapeOf(app.class("ring"));
     try std.testing.expectEqual(.border_box, ring.outer.box);
@@ -9479,6 +9960,15 @@ test "border-shape reads one shape or two (css-borders-4 §border-shape-prop)" {
     const boxes = shapeOf(app.class("boxes"));
     try std.testing.expectEqual(.padding_box, boxes.outer.box);
     try std.testing.expectEqual(.content_box, boxes.inner.?.box);
+    const tab = shapeOf(app.class("tab"));
+    try std.testing.expectEqual(.margin_box, tab.outer.box);
+    try std.testing.expectEqual(4, tab.outer.shape.?.polygon.points.len);
+    try std.testing.expectEqual(.even_odd, tab.outer.shape.?.polygon.rule);
+    const nub = shapeOf(app.class("nub"));
+    try std.testing.expectEqual(.border_box, nub.outer.box);
+    try std.testing.expectEqual(.close, std.meta.activeTag(nub.outer.shape.?.path.commands[4]));
+    try std.testing.expectEqual(.border_box, nub.inner.?.box);
+    try std.testing.expect(nub.inner.?.shape.? == .inset);
     try std.testing.expectEqual(null, app.class("none").box.images);
 }
 
@@ -10249,23 +10739,23 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     try std.testing.expectEqual(style.paint.Repeat.round, sized.repeat_y);
     try std.testing.expectEqual(style.paint.BoxEdge.content_box, sized.clip);
     try std.testing.expectEqual(style.paint.BoxEdge.border_box, sized.origin);
-    try std.testing.expectEqual(3, compiled.class("triangle").box.clip_path.?.?.polygon.len);
-    const inset = compiled.class("inset").box.clip_path.?.?.inset;
+    try std.testing.expectEqual(3, compiled.class("triangle").box.clip_path.?.?.shape.?.polygon.points.len);
+    const inset = compiled.class("inset").box.clip_path.?.?.shape.?.inset;
     try std.testing.expectEqual(style.Distance.pixels(2), inset.left);
-    try std.testing.expectEqual(geometry.Corners.all(3), inset.radius);
-    const rect = compiled.class("rect").box.clip_path.?.?.inset;
+    for (inset.radii) |radius| try std.testing.expectEqual(style.shape.Shape.CornerRadius{ .x = .pixels(3), .y = .pixels(3) }, radius);
+    const rect = compiled.class("rect").box.clip_path.?.?.shape.?.inset;
     try std.testing.expectEqual([4]style.Distance{ .pixels(1), .share(0.25), .{}, .share(0.1) }, .{ rect.top, rect.right, rect.bottom, rect.left });
-    const placed = compiled.class("placed").box.clip_path.?.?.inset;
+    const placed = compiled.class("placed").box.clip_path.?.?.shape.?.inset;
     try std.testing.expectEqual([4]style.Distance{ .share(0.2), .{ .px = -1, .percent = 0.7 }, .{ .px = -4, .percent = 0.8 }, .pixels(1) }, .{ placed.top, placed.right, placed.bottom, placed.left });
-    try std.testing.expectEqual(geometry.Corners.all(2), placed.radius);
+    for (placed.radii) |radius| try std.testing.expectEqual(style.shape.Shape.CornerRadius{ .x = .pixels(2), .y = .pixels(2) }, radius);
     const later = compiled.class("later").box.backgrounds.?[0];
     try std.testing.expectEqual(style.paint.Repeat.repeat, later.repeat_x);
     try std.testing.expectEqual(style.paint.Repeat.no_repeat, later.repeat_y);
     try std.testing.expectEqual(style.paint.BoxEdge.content_box, later.clip);
-    const oval = compiled.class("oval").box.clip_path.?.?.ellipse;
-    try std.testing.expectEqual(style.paint.ShapeRadius{ .length = .share(0.4) }, oval.x);
-    try std.testing.expectEqual(style.paint.Position.top_left, oval.center);
-    try std.testing.expectEqual(style.paint.ShapeRadius.farthest_side, compiled.class("round").box.clip_path.?.?.circle.radius);
+    const oval = compiled.class("oval").box.clip_path.?.?.shape.?.ellipse;
+    try std.testing.expectEqual(style.shape.Radius{ .length = .share(0.4) }, oval.x);
+    try std.testing.expectEqual(style.paint.Position.top_left, oval.center.?);
+    try std.testing.expectEqual(style.shape.Radius.farthest_side, compiled.class("round").box.clip_path.?.?.shape.?.circle.radius);
     const mask = compiled.class("masked").box.images.?.?.mask[0];
     try std.testing.expectEqual(style.paint.Repeat.no_repeat, mask.repeat_y);
     try std.testing.expectEqual(style.paint.Position{ .x = .share(0), .y = .share(1) }, mask.position);
@@ -10468,6 +10958,96 @@ test "translate, rotate, scale and transform-box read into their longhands, each
     try std.testing.expectEqual(null, bad.rotate);
     try std.testing.expectEqual(null, bad.scale);
     try std.testing.expectEqual(null, bad.transform_box);
+}
+
+test "clip-path reads each basic shape with a box on either side of it, and a box alone (css-masking-1 §the-clip-path)" {
+    const app = comptime sheet(
+        \\.box { clip-path: content-box }
+        \\.after { clip-path: xywh(1px 2px 50% 10px round 4px) margin-box }
+        \\.before { clip-path: stroke-box rect(auto 90% 40px 10%) }
+        \\.even { clip-path: polygon(evenodd round 2px, 0 0, 100% 0, 0 100%) }
+        \\.shape { clip-path: shape(from 0 0, line to 100% 0, arc by -10px 5px of 20px cw, close) }
+        \\.none { clip-path: none }
+        \\.bad { clip-path: content-box padding-box; clip-path: circle(-1px); clip-path: path("10 10"); clip-path: rect(0 0 0); clip-path: xywh(0 0 -1px 0); clip-path: ray(0deg) }
+    );
+    try expectReasons(app, &.{ .value, .value, .value, .value, .value, .value });
+    const clipOf = struct {
+        fn clipOf(class: Class) style.ClipPath {
+            return class.box.clip_path.?.?.*;
+        }
+    }.clipOf;
+    const box = clipOf(app.class("box"));
+    try std.testing.expectEqual(null, box.shape);
+    try std.testing.expectEqual(.content_box, box.box);
+    const after = clipOf(app.class("after"));
+    try std.testing.expectEqual(.margin_box, after.box);
+    try std.testing.expectEqual(style.Distance.pixels(1), after.shape.?.inset.left);
+    try std.testing.expectEqual(style.Distance{ .px = -1, .percent = 0.5 }, after.shape.?.inset.right);
+    try std.testing.expectEqual(4, after.shape.?.inset.radii[2].x.px);
+    const before = clipOf(app.class("before"));
+    try std.testing.expectEqual(.border_box, before.box);
+    try std.testing.expectApproxEqAbs(0.1, before.shape.?.inset.right.percent, 1e-6);
+    try std.testing.expectEqual(style.Distance.share(0.1), before.shape.?.inset.left);
+    const even = clipOf(app.class("even")).shape.?.polygon;
+    try std.testing.expectEqual(.even_odd, even.rule);
+    try std.testing.expectEqual(style.Distance.pixels(2), even.round);
+    const shape = clipOf(app.class("shape")).shape.?.path.commands;
+    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = -10, .percent = 1 }, .y = .pixels(5) }, shape[2].arc.to);
+    try std.testing.expect(shape[2].arc.is_clockwise);
+    try std.testing.expectEqual(null, app.class("none").box.clip_path.?);
+
+    // The compiler reads no path data.
+    var parsed = try Sheet.parse(std.testing.allocator,
+        \\.path { clip-path: path(evenodd, "m 10 10 h 5 v 5 z") }
+    , null);
+    defer parsed.deinit(std.testing.allocator);
+    var compiled = try compile(std.testing.allocator, &parsed);
+    defer compiled.deinit(std.testing.allocator);
+    const path = clipOf(compiled.classes[0].class).shape.?.path;
+    try std.testing.expectEqual(.even_odd, path.rule);
+    try std.testing.expectEqual(style.paint.Position{ .x = .pixels(15), .y = .pixels(15) }, path.commands[2].line);
+    try std.testing.expect(path.commands[path.commands.len - 1] == .close);
+}
+
+test "offset gives each longhand of a motion path its value or its initial one (motion-1 §offset-shorthand)" {
+    const source =
+        \\.all { offset: 10px 20% ray(45deg sides contain at left top) content-box 30px reverse 10deg / 0 100% }
+        \\.place { offset: auto }
+        \\.path { offset: path("m 0 0 h 100") 90deg 50% }
+        \\.box { offset: padding-box }
+        \\.none { offset: none 0 }
+        \\.long { offset-path: circle(10px) border-box; offset-rotate: 20deg auto; offset-position: normal; offset-anchor: auto }
+        \\.bad { offset: 10px 10px 10px path("m 0 0"); offset: ray(sides); offset: none / none; offset: auto 10px; offset-path: ray(0deg) margin-box; offset-rotate: 0 }
+    ;
+    var parsed = try Sheet.parse(std.testing.allocator, source, null);
+    defer parsed.deinit(std.testing.allocator);
+    var compiled = try compile(std.testing.allocator, &parsed);
+    defer compiled.deinit(std.testing.allocator);
+    const all = compiled.classes[0].longhands;
+    try std.testing.expectEqual(style.Offset.Start{ .at = .{ .x = .pixels(10), .y = .share(0.2) } }, all.offset_position.?);
+    try std.testing.expectEqual(.content_box, all.offset_path.?.?.box);
+    try std.testing.expectEqual(style.Offset.Ray{ .angle = 45, .size = .sides, .is_contained = true, .at = .top_left }, all.offset_path.?.?.line.ray);
+    try std.testing.expectEqual(style.Distance.pixels(30), all.offset_distance.?);
+    try std.testing.expectEqual(style.Offset.Rotation{ .follows = .reverse, .angle = 10 }, all.offset_rotate.?);
+    try std.testing.expectEqual(style.paint.Position{ .x = .{}, .y = .share(1) }, all.offset_anchor.?.?);
+    const place = compiled.classes[1].longhands;
+    try std.testing.expectEqual(.auto, place.offset_position.?);
+    try std.testing.expectEqual(null, place.offset_path.?);
+    try std.testing.expectEqual(style.Distance{}, place.offset_distance.?);
+    try std.testing.expectEqual(null, place.offset_anchor.?);
+    const path = compiled.classes[2].longhands;
+    try std.testing.expectEqual(2, path.offset_path.?.?.line.path.commands.len);
+    try std.testing.expectEqual(style.Offset.Rotation{ .follows = .fixed, .angle = 90 }, path.offset_rotate.?);
+    try std.testing.expectEqual(style.Distance.share(0.5), path.offset_distance.?);
+    const box = compiled.classes[3].longhands.offset_path.?.?;
+    try std.testing.expect(box.line == .edge and box.box == .padding_box);
+    try std.testing.expectEqual(null, compiled.classes[4].longhands.offset_path.?);
+    const long = compiled.classes[5].longhands;
+    try std.testing.expectEqual(style.Offset.Rotation{ .angle = 20 }, long.offset_rotate.?);
+    try std.testing.expect(long.offset_path.?.?.line.shape == .circle);
+    const bad = compiled.classes[6].longhands;
+    try std.testing.expectEqual(null, bad.offset_path);
+    try std.testing.expectEqual(null, bad.offset_rotate);
 }
 
 test "a class merged at run time with withIn keeps each length the later class leaves unset, as a merge in the compiler does" {

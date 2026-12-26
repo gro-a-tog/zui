@@ -213,7 +213,7 @@ fn hasBrokenClip(tape: *const Tape, columns: *const css_columns.Scratch, n: u32)
     while (clippers.next()) |around| {
         if (columns.cut.fragmentsOf(around).len != 0) return true;
         const clip = &tape.clips.items[tape.clipOf(around).?];
-        if (clip.edge != Tape.Clip.Edge{} and columns.cut.places.items[around].flow != css_columns.none) return true;
+        if (!clip.edge.isPlain() and columns.cut.places.items[around].flow != css_columns.none) return true;
     }
     return false;
 }
@@ -229,7 +229,7 @@ fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32
         const whole = wholeOf(tape, columns, around);
         var fragments: []const Fragment = columns.cut.fragmentsOf(around);
         if (fragments.len == 0) {
-            if (clip.edge == Tape.Clip.Edge{} or whole.flow == css_columns.none) continue;
+            if (clip.edge.isPlain() or whole.flow == css_columns.none) continue;
             fragments = (&whole)[0..1];
         }
         while (flow != fragments[0].flow and flow != css_columns.none) {
@@ -1425,8 +1425,8 @@ test "a column and a row place their images as if no column broke them, css-brea
     try testing.expectEqual(2, tables.substitutes.items.len);
     for (tables.substitutes.items) |*substitute| {
         const pieces = tables.pieces.items[substitute.first_piece..substitute.end_piece];
-        try testing.expectEqualSlices(Rect, &.{ .{ .w = 90, .h = 60 }, .{ .x = 110, .w = 90, .h = 40 } }, pieces);
-        try testing.expectEqual(Rect{ .w = 90, .h = 100 }, areaAround(tape, substitute, pieces[0], 1));
-        try testing.expectEqual(Rect{ .x = 110, .y = -60, .w = 90, .h = 100 }, areaAround(tape, substitute, pieces[1], 1));
+        try testing.expectEqualSlices(css_table.Piece, &.{ .{ .rect = .{ .w = 90, .h = 60 } }, .{ .rect = .{ .x = 110, .w = 90, .h = 40 } } }, pieces);
+        try testing.expectEqual(Rect{ .w = 90, .h = 100 }, areaAround(tape, substitute, pieces[0].rect, 1));
+        try testing.expectEqual(Rect{ .x = 110, .y = -60, .w = 90, .h = 100 }, areaAround(tape, substitute, pieces[1].rect, 1));
     }
 }

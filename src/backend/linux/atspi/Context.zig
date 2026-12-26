@@ -397,8 +397,8 @@ fn serve(shared: *Shared) !void {
     };
 
     while (true) {
-        if (serving.is_enabled and serving.bus == null) {
-            serving.connectBus() catch |err| switch (err) {
+        if (serving.is_enabled != (serving.bus != null)) {
+            if (serving.is_enabled) serving.connectBus() catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
                 else => {
                     log.warn("cannot register on the accessibility bus: {t}", .{err});
@@ -406,11 +406,14 @@ fn serve(shared: *Shared) !void {
                     // Until the desktop says again that a tool listens.
                     serving.is_enabled = false;
                 },
-            };
-        } else if (!serving.is_enabled and serving.bus != null) {
-            serving.disconnectBus();
+            } else serving.disconnectBus();
+            // Connecting hears the session bus, which may have said since
+            // that no tool listens.
+            continue;
         }
-        try serving.waitOnce();
+        // A wait for a reply may read messages past the reply, and no later
+        // read tells of those.
+        if (!try serving.handleRead()) try serving.waitOnce();
     }
 }
 
@@ -699,8 +702,19 @@ const Serving = struct {
         serving.listeners.clear(serving.shared.gpa);
     }
 
+    /// Handles the messages that have been read from the buses, and returns
+    /// whether there were any.
+    fn handleRead(serving: *Serving) !bool {
+        var has_handled = false;
+        while (try serving.session.next()) |message| : (has_handled = true) try serving.onSession(&message);
+        if (serving.bus) |*bus| {
+            while (try bus.next()) |message| : (has_handled = true) try serving.onBus(bus, &message);
+        }
+        return has_handled;
+    }
+
     /// Waits until a bus has a message or a window an update, and handles
-    /// what arrived.
+    /// what arrived. The caller has handled what was read before.
     fn waitOnce(serving: *Serving) !void {
         const io = serving.shared.io;
         const session_index = 0;
@@ -731,7 +745,7 @@ const Serving = struct {
                 const count = (try completion.result.net_read).data_len;
                 if (count == 0) return error.SessionBusClosed;
                 serving.session.advance(count);
-                while (try serving.session.next()) |message| try serving.onSession(&message);
+                _ = try serving.handleRead();
             },
             bus_index => {
                 const bus = &serving.bus.?;
@@ -743,7 +757,7 @@ const Serving = struct {
                     continue;
                 }
                 bus.advance(count);
-                while (try bus.next()) |message| try serving.onBus(bus, &message);
+                _ = try serving.handleRead();
             },
             signal_index => {
                 _ = try completion.result.file_read_streaming;
@@ -835,6 +849,7 @@ const BusMessages = struct {
 };
 
 const testing = std.testing;
+const atspi_testing = @import("testing.zig");
 
 test "a context whose session bus does not answer says that nobody listens, and stops" {
     var context: Context = try .initWith(testing.allocator, testing.io, .{ .session_bus_address = "unix:abstract=zui-nobody-listens-here", .name = "test" });
@@ -875,9 +890,9 @@ test "an update no larger than one before it allocates nothing" {
     }, .focus = null };
     try pending.append(gpa, 1, &changes);
     pending.clear();
-    const before = failing.allocations;
+    const before = failing.allocated_bytes;
     try pending.append(gpa, 2, &changes);
-    try testing.expectEqual(before, failing.allocations);
+    try testing.expectEqual(before, failing.allocated_bytes);
     pending.resolve();
     try testing.expectEqual(2, pending.windowOf(0));
     try testing.expectEqualStrings("Clicked 9 times", pending.get(0).nodes[1].name);
@@ -907,4 +922,154 @@ test "an update is copied whole, whatever the window does with its own afterward
     try testing.expectEqual(window.number, shared.pending.windowOf(0));
     try testing.expectEqualStrings("Clicked 0 times", copied.nodes[1].name);
     try testing.expectEqual(@as(accessibility.Id, @fromBackingInt(2)), copied.nodes[0].children[0]);
+}
+
+/// A context whose session bus and accessibility bus the test plays, with
+/// one window.
+const Desk = struct {
+    session_bus: atspi_testing.FakeBus,
+    accessibility_bus: atspi_testing.FakeBus,
+    context: Context,
+    window: *Window,
+    session: atspi_testing.Client,
+
+    /// The numbers the task gives its first calls on the session bus.
+    const get_all_serial = 3;
+    const get_address_serial = 4;
+
+    fn init() !Desk {
+        const gpa = testing.allocator;
+        const io = testing.io;
+        var session_bus: atspi_testing.FakeBus = try .listen(io);
+        errdefer session_bus.deinit(io);
+        var accessibility_bus: atspi_testing.FakeBus = try .listen(io);
+        errdefer accessibility_bus.deinit(io);
+        var context: Context = try .initWith(gpa, io, .{ .session_bus_address = session_bus.address(), .name = "test" });
+        errdefer context.deinit();
+        const window = try context.open(null);
+        errdefer window.close();
+        var session = try session_bus.accept(gpa, io);
+        errdefer session.deinit();
+        try (try session.beginReply(1, "s")).writeString(":1.1");
+        try session.hold();
+        _ = try session.beginReply(2, "");
+        try session.hold();
+        return .{ .session_bus = session_bus, .accessibility_bus = accessibility_bus, .context = context, .window = window, .session = session };
+    }
+
+    fn deinit(desk: *Desk) void {
+        desk.window.close();
+        desk.context.deinit();
+        desk.session.deinit();
+        desk.accessibility_bus.deinit(testing.io);
+        desk.session_bus.deinit(testing.io);
+    }
+
+    /// Holds the launcher's answer to `GetAll`, that a tool listens or not.
+    fn holdStatus(desk: *Desk, is_enabled: bool) !void {
+        try writeStatus(try desk.session.beginReply(get_all_serial, "a{sv}"), is_enabled);
+        try desk.session.hold();
+    }
+
+    /// Holds the launcher's signal that a tool listens now, or no longer.
+    fn holdChange(desk: *Desk, is_enabled: bool) !void {
+        const out = &desk.session.connection.out;
+        try desk.session.connection.beginSignal(launcher_path, "org.freedesktop.DBus.Properties", "PropertiesChanged", "sa{sv}as");
+        try out.writeString(status_interface);
+        try writeStatus(out, is_enabled);
+        out.endArray(try out.beginArray(.string));
+        try desk.session.hold();
+    }
+
+    fn writeStatus(out: *dbus.Encoder, is_enabled: bool) !void {
+        const status = try out.beginArray(.dict_entry_begin);
+        try out.beginStruct();
+        try out.writeString("IsEnabled");
+        try out.beginVariant("b");
+        try out.writeBoolean(is_enabled);
+        out.endArray(status);
+    }
+
+    /// Answers `GetAddress` once it has come, takes the task on the
+    /// accessibility bus, and holds the bus's and the registry's answers to
+    /// all that the task asks there while it registers.
+    fn takeOnAccessibilityBus(desk: *Desk) !atspi_testing.Client {
+        _ = try atspi_testing.receiveCall(&desk.session.connection, "GetAddress");
+        try (try desk.session.beginReply(get_address_serial, "s")).writeString(desk.accessibility_bus.address());
+        try desk.session.hold();
+        try desk.session.sendHeld();
+        var bus = try desk.accessibility_bus.accept(testing.allocator, testing.io);
+        errdefer bus.deinit();
+        // `Hello`, `Embed`, two of `AddMatch` and `GetRegisteredEvents`.
+        try (try bus.beginReply(1, "s")).writeString(":1.7");
+        try bus.hold();
+        const desktop = try bus.beginReply(2, "(so)");
+        try desktop.beginStruct();
+        try desktop.writeString(":1.0");
+        try desktop.writeObjectPath(Application.root_path);
+        try bus.hold();
+        for (3..5) |serial| {
+            _ = try bus.beginReply(@intCast(serial), "");
+            try bus.hold();
+        }
+        const listeners = try bus.beginReply(5, "a(ss)");
+        listeners.endArray(try listeners.beginArray(.struct_begin));
+        try bus.hold();
+        return bus;
+    }
+
+    /// Hands over the window's tree once the task says that a tool listens,
+    /// which it waits for before it registers.
+    fn showWindow(desk: *Desk) !void {
+        var waited: u32 = 0;
+        while (!desk.window.isActive()) : (waited += 1) {
+            if (waited == 5000) return error.TimedOut;
+            try testing.io.sleep(.fromMilliseconds(1), .awake);
+        }
+        try desk.window.update(&.{ .nodes = &.{.{ .id = accessibility.window_id, .role = .window, .origin = .{} }}, .focus = null });
+    }
+};
+
+test "a change of the status that is read with the reply before it is heard" {
+    var desk: Desk = try .init();
+    defer desk.deinit();
+    try desk.holdStatus(false);
+    try desk.holdChange(true);
+    try desk.session.sendHeld();
+    _ = try atspi_testing.receiveCall(&desk.session.connection, "GetAddress");
+}
+
+test "a tool's call that is read with the registry's last reply is answered" {
+    var desk: Desk = try .init();
+    defer desk.deinit();
+    try desk.holdStatus(true);
+    try desk.session.sendHeld();
+    var bus = try desk.takeOnAccessibilityBus();
+    defer bus.deinit();
+    const ask = try bus.connection.begin(.{
+        .kind = .method_call,
+        .serial = undefined,
+        .path = Application.root_path,
+        .interface = "org.freedesktop.DBus.Peer",
+        .member = "Ping",
+    });
+    try bus.hold();
+    try bus.sendHeld();
+    try desk.showWindow();
+    try testing.expectEqual(.method_return, (try atspi_testing.receiveReply(&bus.connection, ask)).kind);
+}
+
+test "a tool that stops listening while the application registers has it leave the bus" {
+    var desk: Desk = try .init();
+    defer desk.deinit();
+    try desk.holdStatus(true);
+    try desk.session.sendHeld();
+    try desk.holdChange(false);
+    var bus = try desk.takeOnAccessibilityBus();
+    defer bus.deinit();
+    try bus.sendHeld();
+    try desk.showWindow();
+    _ = try atspi_testing.receiveCall(&bus.connection, "GetRegisteredEvents");
+    try testing.expectError(error.EndOfStream, atspi_testing.receive(&bus.connection));
+    try testing.expect(!desk.window.isActive());
 }

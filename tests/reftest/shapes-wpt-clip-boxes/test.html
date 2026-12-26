@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Each box that clip-path names, alone, where its edge has the corners that
+   the element gives it, and with a shape measured in it. The shadow and the
+   child reach past every one of the boxes. */
+.page { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px; padding: 8px; width: 400px }
+.box { width: 80px; height: 76px; border: 8px solid #f59e0b; padding: 6px 10px; border-radius: 30px 10px 20px 0; background-color: #93c5fd; box-shadow: 0 0 0 20px #dc2626 }
+.child { width: 120px; height: 100px; margin: -20px; background-color: #2563eb80 }
+.border { clip-path: border-box }
+.padding { clip-path: padding-box }
+.content { clip-path: content-box }
+.margin { margin: 5px 3px 5px 7px; clip-path: margin-box }
+.stroke { clip-path: stroke-box }
+.fill { clip-path: fill-box }
+.oval { clip-path: ellipse() content-box }
+.first { clip-path: padding-box circle(farthest-side) }
+.inset { margin: 4px; clip-path: inset(0 round 24px) margin-box }
+.half { clip-path: polygon(0 0, 100% 0, 0 100%) padding-box }
+</style>
+<div class="page">
+  <div class="box border"><div class="child"></div></div>
+  <div class="box padding"><div class="child"></div></div>
+  <div class="box content"><div class="child"></div></div>
+  <div class="box margin"><div class="child"></div></div>
+  <div class="box stroke"><div class="child"></div></div>
+  <div class="box fill"><div class="child"></div></div>
+  <div class="box oval"><div class="child"></div></div>
+  <div class="box first"><div class="child"></div></div>
+  <div class="box inset"><div class="child"></div></div>
+  <div class="box half"><div class="child"></div></div>
+</div>

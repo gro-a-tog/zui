@@ -6,7 +6,8 @@
 
 const std = @import("std");
 const style = @import("../style.zig");
-const Strut = @import("block.zig").Strut;
+const block = @import("block.zig");
+const Strut = block.Strut;
 
 /// A float whose container has no place yet.
 pub const Waiting = struct {
@@ -213,6 +214,14 @@ pub const Walk = struct {
         if (above == 0 and !has_line) return;
         _ = walk.settle();
         walk.edge += above;
+    }
+
+    /// Adds the margins `inside` of the first blocks among the lines of the
+    /// innermost box, and gives the box its place unless they collapse through
+    /// it.
+    pub fn beginLines(walk: *Walk, inside: block.Margins) void {
+        walk.margins.join(inside.top);
+        if (!inside.is_through) _ = walk.settle();
     }
 
     /// The height of what the innermost box holds, whose bottom border and

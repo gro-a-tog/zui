@@ -99,7 +99,7 @@ test "a transition of font-size moves the em of an element and of what is inside
         try dial.expect(12.5, 125, 25);
         try dial.step(1001);
         try dial.expect(10, 100, 20);
-        try testing.expect(!dial.window.core.styles.?.isMovingCustoms(dial.window.core.scene.animations.now));
+        try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
     }
 }
 
@@ -153,7 +153,7 @@ test "keyframes move the font size through what each needs, over the element's o
     try dial.expect((60 + 2 * around) / 2.0, 5 * (60 + 2 * around), 60 + 2 * around);
     try dial.step(4001);
     try dial.expect(10, 100, 20);
-    try testing.expect(!dial.window.core.styles.?.isMovingCustoms(dial.window.core.scene.animations.now));
+    try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
 }
 
 test "an important font size holds against an animation and not against a transition (css-cascade-5 §cascade-sort)" {
@@ -188,7 +188,7 @@ test "a font size that the transition of an element around it carries starts no 
     }
     try dial.step(1100);
     try dial.expect(20, 200, 40);
-    try testing.expect(!dial.window.core.styles.?.isMovingCustoms(dial.window.core.scene.animations.now));
+    try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
 }
 
 test "a sheet that moves no font size forgets those that the sheet before it moved" {
@@ -295,6 +295,35 @@ test "a state moves the font size with no body run, and a look goes over the siz
     try testing.expectEqual(Color.rgb(0x0000ff), left[0].color);
 }
 
+test "a motion that the rule of a state declares ends with the state" {
+    for ([_][]const u8{ "font-size: 30px", "shape-outside: circle(50px)" }) |moved| {
+        for ([_][]const u8{ "transition: all 1s linear", "animation: move 1s linear infinite" }) |motion| {
+            errdefer std.debug.print("{s}; {s}\n", .{ moved, motion });
+            const is_transition = std.mem.startsWith(u8, motion, "transition");
+            var buffer: [512]u8 = undefined;
+            var dial: Dial = .{};
+            try dial.init(try std.mem.print(&buffer,
+                \\@keyframes move {{ to {{ {s} }} }}
+                \\.card {{ float: left; font-size: 10px; width: 100px; height: 10px; shape-outside: circle(10px) }}
+                \\.card:hover {{ {s}; {s} }}
+            , .{ moved, if (is_transition) moved else "", motion }));
+            defer dial.window.deinit();
+            const styles = dial.window.core.styles.?;
+            try dial.window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 5 } });
+            try dial.window.frame();
+            try dial.step(500);
+            try testing.expect(styles.isMovingCustoms());
+            try dial.window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 400 } });
+            try dial.window.frame();
+            try testing.expectEqual(0, dial.window.core.stats.views_rendered);
+            try testing.expect(!styles.isMovingCustoms());
+            try testing.expectEqual(10, examples.inherited(&dial.window, .named("card")).size);
+            const motions = &styles.custom_motions;
+            try testing.expectEqual(0, motions.sizes.count() + motions.shapes.count() + motions.animated.items.len);
+        }
+    }
+}
+
 test "keyframes that declare a custom property and a font size step both once a frame" {
     var dial: Dial = .{};
     try dial.init(
@@ -329,7 +358,7 @@ test "a font size that reads a custom property in a transition goes along with i
         try testing.expectApproxEqAbs(10 + 10 * at, examples.inherited(&dial.window, .named("card")).size, 0.01);
     }
     try dial.step(1100);
-    try testing.expect(!dial.window.core.styles.?.isMovingCustoms(dial.window.core.scene.animations.now));
+    try testing.expect(!dial.window.core.styles.?.isMovingCustoms());
 }
 
 test "zoom multiplies the size under way, and the root's moves what rem measures" {

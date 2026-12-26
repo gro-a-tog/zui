@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+svg { display: block; }
+</style>
+<style id="sheet">
+/* The border as the area between two paths, once with a background under it
+   and once with a hole of its own in each path by the even-odd rule. WebKit
+   has no border-shape, so its side fills the same area as one SVG path. */
+.page { position: relative; width: 400px; height: 300px; background-color: #ffffff }
+.ring { position: absolute; top: 60px; width: 160px; height: 160px; border: 8px solid #7c3aed }
+.leaf { left: 20px; background-color: #ddd6fe; border-shape: path("M80 0 C130 0 160 40 160 80 S120 160 80 160 S0 130 0 80 S30 0 80 0 z") border-box path("M80 30 Q130 40 120 80 T80 130 Q30 120 40 80 T80 30 z") border-box }
+.link { left: 210px; border-color: #be123c; border-shape: path(evenodd, "M0 20 A20 20 0 0 1 20 0 H140 A20 20 0 0 1 160 20 V140 A20 20 0 0 1 140 160 H20 A20 20 0 0 1 0 140 z M20 20 H45 V45 H20 z") border-box path("M80 25 L135 80 L80 135 L25 80 z") border-box }
+</style>
+<svg width="400" height="300">
+  <g transform="translate(20 60)">
+    <path fill="#ddd6fe" d="M80 0 C130 0 160 40 160 80 S120 160 80 160 S0 130 0 80 S30 0 80 0 z"/>
+    <path fill="#7c3aed" fill-rule="evenodd" d="M80 0 C130 0 160 40 160 80 S120 160 80 160 S0 130 0 80 S30 0 80 0 z M80 30 Q130 40 120 80 T80 130 Q30 120 40 80 T80 30 z"/>
+  </g>
+  <g transform="translate(210 60)">
+    <path fill="#be123c" fill-rule="evenodd" d="M0 20 A20 20 0 0 1 20 0 H140 A20 20 0 0 1 160 20 V140 A20 20 0 0 1 140 160 H20 A20 20 0 0 1 0 140 z M20 20 H45 V45 H20 z M80 25 L135 80 L80 135 L25 80 z"/>
+  </g>
+</svg>

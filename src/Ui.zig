@@ -923,10 +923,10 @@ test "a warm frame with inherited text styles allocates nothing" {
     window.invalidate();
     try window.frame();
 
-    const allocations = failing.allocations;
+    const allocated_bytes = failing.allocated_bytes;
     window.invalidate();
     try window.frame();
-    try testing.expectEqual(allocations, failing.allocations);
+    try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
 
 /// An icon twice as wide as it is tall. The testing text stack draws any
@@ -1007,7 +1007,7 @@ test "a warm frame with icons allocates nothing" {
         try window.frame();
         try testing.expectEqual(1, window.core.stats.views_rendered);
     }
-    try testing.expectEqual(before.allocations, failing.allocations);
+    try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
     try testing.expectEqual(before.deallocations, failing.deallocations);
     try testing.expectEqual(3, window.core.tapeOf(Core.root).icons.items.len);
 }
@@ -2902,9 +2902,9 @@ noinline fn appendDecor(ui: *Ui, decor: Tape.Decor) Allocator.Error!void {
     try ui.tape.decors.append(ui.core.gpa, decor);
     if (decor.effect.isFilter()) try ui.tape.markFilter(ui.core.gpa, decor.effect);
     if (decor.effect.outline != null) try ui.tape.markOutline(ui.core.gpa);
-    if (decor.effect.backgrounds.len != 0 or decor.effect.images != null or decor.effect.blend != .normal) {
-        const has_contour = if (decor.effect.images) |group| group.contour != null else false;
-        if (has_contour or decor.effect.blend != .normal or attached_layers.isAttached(decor.effect.backgrounds)) try ui.tape.markStepped(ui.core.gpa);
+    if (decor.effect.backgrounds.len != 0 or decor.effect.images != null or decor.effect.blend != .normal or decor.effect.clip_path != null or decor.effect.outline != null) {
+        const has_contour = Tape.paintedContourOf(ui.nodes.items(.paint), &decor) != null;
+        if (has_contour or decor.effect.blend != .normal or decor.effect.clip_path != null or attached_layers.isAttached(decor.effect.backgrounds)) try ui.tape.markStepped(ui.core.gpa);
         try layers.waitForPictures(&ui.core.scene, ui.core.gpa, ui.core.io, ui.core.wake, ui.tape, decor.effect, ui.core.views.items(.key)[ui.current]);
     }
 }
@@ -3323,7 +3323,7 @@ test "a warm frame allocates nothing, whether the scroll stays inside the margin
         const runs = state.runs;
         try sheet.scroll(rows_target, .{ .y = 40 });
         try testing.expectEqual(1, sheet.lastFrame().frames);
-        try testing.expectEqual(0, sheet.lastFrame().allocations);
+        try testing.expectEqual(0, sheet.lastFrame().allocated_bytes);
         if (state.runs == runs) inside += 1 else past += 1;
     }
     try testing.expectEqual(20, inside);

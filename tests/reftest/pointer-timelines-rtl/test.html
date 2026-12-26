@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Rows of six cards in ports of 200, nothing scrolled. The cards run from
+   the right, so that the first is partly out at the right and the last is
+   past the left. Each is as high and as bright as its view across the port
+   has gone, which starts at the right for inline and for x
+   (scroll-animations-1 §2.1), between a port's scroll padding, by the name a
+   box around each card gives it, over a part of a range, and for cards that
+   run left to right themselves. The last row is one that runs left to right.
+   WebKit counts the insets of view() from the left even here, so none stands
+   in this page. */
+@keyframes light { from { background-color: #1e3a8a; height: 4px } 50% { background-color: #facc15; height: 32px } to { background-color: #7f1d1d; height: 12px } }
+.page { width: 400px; height: 300px; padding: 12px 20px; gap: 8px; }
+.port { flex-direction: row; direction: rtl; width: 200px; height: 40px; overflow: hidden; background-color: #e5e7eb; }
+.slot { width: 40px; height: 40px; margin-left: 4px; }
+.first { margin-right: -16px; }
+.card { width: 40px; height: 20px; animation: light linear both; animation-timeline: view(inline); }
+.across .card { animation-timeline: view(x); }
+.padded { scroll-padding-right: 20px; scroll-padding-left: 25%; }
+.named .slot { view-timeline: --card inline; }
+.named .card { animation-timeline: --card; animation-range: contain 10% exit 50%; }
+.turned .slot { direction: ltr; }
+.ltr { direction: ltr; }
+</style>
+<div class="page">
+  <div class="port inline"><div class="slot first"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div></div>
+  <div class="port across"><div class="slot first"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div></div>
+  <div class="port padded"><div class="slot first"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div></div>
+  <div class="port named"><div class="slot first"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div></div>
+  <div class="port turned"><div class="slot first"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div></div>
+  <div class="port ltr"><div class="slot first"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div><div class="slot"><div class="card"></div></div></div>
+</div>

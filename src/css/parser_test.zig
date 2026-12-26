@@ -187,6 +187,10 @@ test "each kind of block holds what its grammar names (§7.1)" {
     try expectFailure(.not_allowed_here, 1, 14, "@font-face { @media print { } }");
     // <qualified-rule-list>
     try expectOutline("@keyframes 0 { keyframe 1 keyframe 1 }", "@keyframes spin { from { opacity: 0 } TO { opacity: 1 } }");
+    try expectOutline("@keyframes 0 { keyframe 1 keyframe 0 }", "@keyframes spin { entry 0%, Exit-Crossing 120% { opacity: 0 } cover -5% { } }");
+    try expectFailure(.invalid_prelude, 1, 24, "@keyframes spin { entry { } }");
+    try expectFailure(.invalid_prelude, 1, 19, "@keyframes spin { enter 0% { } }");
+    try expectFailure(.invalid_prelude, 1, 25, "@keyframes spin { entry from { } }");
     try expectFailure(.invalid_block_item, 1, 19, "@keyframes spin { gap: 0; }");
     // <declaration-rule-list>
     try expectOutline("@page 1 { @top_left 1 }", "@page { margin: 1in; @top-left { content: 'x' } }");

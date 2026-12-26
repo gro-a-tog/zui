@@ -197,6 +197,23 @@ test "a picture keeps the shape of a corner and the rounded clip around what an 
     try testing.expect(shown.isPlaying());
 }
 
+test "a picture of an element that an opacity fades as one picture shows it as faded" {
+    var state: State = .{};
+    const sheet = named ++
+        \\.card { opacity: 0.5 }
+        \\.card::before { content: ""; width: 20px; height: 20px; background: #00ff00 }
+    ;
+    var shown: Shown = try .init(testing.allocator, &state, sheet);
+    defer shown.deinit();
+    for (0..2) |_| {
+        try shown.expect(30, 10, mix(white, .rgb(0x00ff00), 0.5), 2);
+        try shown.expect(50, 30, mix(white, red, 0.5), 2);
+        if (shown.isPlaying()) break;
+        try shown.click();
+    }
+    try testing.expect(shown.isPlaying());
+}
+
 test "an element only in the old state fades out where it was, and one only in the new state fades in" {
     var state: State = .{ .change = .hide };
     var shown: Shown = try .init(testing.allocator, &state, named);
@@ -378,10 +395,10 @@ test "a frame of a transition allocates nothing once it is warm, and a window th
     try shown.click();
     try shown.advance(16);
     try shown.advance(16);
-    const allocations = counter.allocations;
+    const allocated_bytes = counter.allocated_bytes;
     const runs = state.runs;
     for (0..8) |_| try shown.advance(16);
     try testing.expect(shown.isPlaying());
-    try testing.expectEqual(allocations, counter.allocations);
+    try testing.expectEqual(allocated_bytes, counter.allocated_bytes);
     try testing.expectEqual(runs, state.runs);
 }
