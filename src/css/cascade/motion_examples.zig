@@ -328,7 +328,7 @@ test "an element keeps its motion path when the view after it is restyled" {
     try window.frame();
     for ([_]usize{ 2, 3 }, 1..) |points, row| {
         const record = window.core.views.items(.tape)[row].declaredTransforms()[0];
-        try testing.expectEqual(points, record.individual.offset.?.path.points.points.len);
+        try testing.expectEqual(points, record.individual.offset.?.path.line.path.commands.len);
     }
 }
 
