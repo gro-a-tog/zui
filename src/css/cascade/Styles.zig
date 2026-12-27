@@ -2565,8 +2565,12 @@ fn hintSize(declared: *Style) void {
 
 /// Readies `computed`, the style of a picture's element, for layout to size it
 /// (CSS 2.2 §10.3.2): a side the sheet left unset is the body's, and one that is
-/// `contained` has neither a size nor a ratio of the picture's own.
-noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
+/// `contained` has neither a size nor a ratio of the picture's own. `up` is what
+/// the element's parent computed.
+noinline fn sizePicture(up: *const Parent, computed: *Style, declared: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
+    const zoom = if (up.zoom) |around| around * computed.rare(.transforms).zoom else 1;
+    var layout = declared;
+    if (zoom != 1) try zooming.scaleHint(up.arena, &layout, zoom);
     // A line holds a picture whole (css-display-3 §inner-model).
     if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
@@ -2603,7 +2607,7 @@ noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout,
         const view = shape.viewOf(size);
         size = .{ .w = view.w, .h = view.h };
     } else if (computed.rare(.layers).images) |images_declared| size = images_declared.viewSize(size);
-    const sized = Ui.replacedBox(box, size.w, size.h, try arena.create(style.Lengths));
+    const sized = Ui.replacedBox(box, size.w * zoom, size.h * zoom, try up.arena.create(style.Lengths));
     computed.width = sized.width;
     computed.height = sized.height;
     computed.min_width = sized.min_width;
@@ -2677,7 +2681,7 @@ fn shareOrCascade(
     if (extended and stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     if (picture) |shown| {
-        try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contained.contain.size);
+        try sizePicture(&up, &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contained.contain.size);
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
@@ -3424,7 +3428,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
-        if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
+        if (picture) |shown| try sizePicture(&up, &styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets, those in the views mounted inside among them.
