@@ -190,6 +190,19 @@ pub fn appendCombined(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8
     return count;
 }
 
+/// Which characters of a text stand upright.
+pub const Upright = enum {
+    none,
+    /// Those that Unicode has stand upright, "水" but not "0".
+    by_character,
+    all,
+
+    pub fn of(writing: Writing) Upright {
+        if (isUpright(writing)) return .all;
+        return if (writing.mode.turnOf(writing.orientation, true) == .upright) .by_character else .none;
+    }
+};
+
 /// Whether every glyph of a text of `writing` stands upright, whose
 /// characters are then all strong left-to-right (css-writing-modes-4 §5.1).
 pub fn isUpright(writing: Writing) bool {
