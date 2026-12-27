@@ -177,12 +177,11 @@ pub inline fn isKeepingRects(context: anytype) bool {
     return (comptime keepsRects(@TypeOf(context))) orelse context.isKeepingRects();
 }
 
-/// Asks `context` for its column of corners, where it keeps one and `tape`
-/// has texts, before a layout whose passes run on copies of the tape and
-/// ask a context that wraps this one for a corner at a time.
-fn prepareCorners(comptime Error: type, tape: *const Tape, context: anytype) Error!void {
-    if (comptime Corners.of(@TypeOf(context)) != .column) return;
-    if (tape.texts.items.len != 0) _ = try context.corners();
+/// Asks `context` for its column of corners, where it keeps one, before a
+/// layout whose passes run on copies of the tape and ask a context that wraps
+/// this one for the corner of a text or a slot at a time.
+fn prepareCorners(comptime Error: type, context: anytype) Error!void {
+    if (comptime Corners.of(@TypeOf(context)) == .column) _ = try context.corners();
 }
 
 /// How the passes of a tape keep the corners of its texts.
@@ -321,11 +320,7 @@ pub fn runStandingIn(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
-    try prepareCorners(Error, tape, context);
-    // The passes over a tape with writing modes give each slot a corner too.
-    if (comptime Corners.of(@TypeOf(context)) == .column) if (tape.layout_scratch) |scratch| if (scratch.has_modes) {
-        _ = try context.corners();
-    };
+    try prepareCorners(Error, context);
     const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
     const own: leaf_callback.StandIn(Error, Outer) = .{ .context = context };
     return run(Error, tape, space, Outer.Around.hold(&own), Outer.Around.size);
@@ -420,7 +415,7 @@ fn runRegions(
     if (scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return runColumns(Error, tape, space, context, leafSize);
     if (tape.declaredPositions().len != 0) return runPositioned(Error, tape, space, context, leafSize);
     try forgetLast(tape);
-    try prepareCorners(Error, tape, context);
+    try prepareCorners(Error, context);
     var size = try css_regions.run(Error, tape, frames, tape.declaredParagraphs().len != 0, space, context, leafSize);
     if (tape.declaredParagraphs().len != 0) size.w = @ceil(size.w * space.scale - wrap.tolerance) / space.scale;
     const hidden = &scratch.block.hidden;
@@ -532,7 +527,7 @@ fn runPositioned(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     try forgetLast(tape);
-    try prepareCorners(Error, tape, context);
+    try prepareCorners(Error, context);
     return css_position.run(Error, tape, space, context, leafSize);
 }
 
@@ -569,7 +564,7 @@ noinline fn runScratch(
 ) Error!geometry.Size {
     if (is_whole) try forgetLast(tape);
     if (try needsCopy(tape)) {
-        try prepareCorners(Error, tape, context);
+        try prepareCorners(Error, context);
         return runBoxes(Error, tape, space, context, leafSize);
     }
     tape.layout_scratch.?.block.hidden.clearRetainingCapacity();
@@ -6732,7 +6727,7 @@ fn runParagraphs(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     if (positioned) try forgetLast(tape);
-    try prepareCorners(Error, tape, context);
+    try prepareCorners(Error, context);
     if (positioned and tape.declaredPositions().len != 0) return css_position.run(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);
