@@ -543,7 +543,7 @@ fn layRegions(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!Size,
 ) Error!void {
-    const has_clamp = tape.layout_scratch.?.has_clamp;
+    const has_clamp = tape.layout_scratch.?.apart.has_clamp;
     for (level.regions.items) |*region| {
         if (!region.is_orthogonal) continue;
         bound(&level.copy, region, space.height);

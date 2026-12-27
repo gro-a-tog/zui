@@ -2262,7 +2262,7 @@ pub const Scratch = struct {
         scratch.cut.clearRetainingCapacity();
         scratch.late.clearRetainingCapacity();
         scratch.is_reversed = @splat(false);
-        if (tape.layout_scratch.?.has_modes) try scratch.preparePaintOfModes(tape, scale) else try scratch.preparePaintIn(tape, scale, null);
+        if (tape.layout_scratch.?.apart.has_modes) try scratch.preparePaintOfModes(tape, scale) else try scratch.preparePaintIn(tape, scale, null);
         std.mem.sort(Substitute, scratch.substitutes.items, {}, struct {
             fn lessThan(_: void, a: Substitute, b: Substitute) bool {
                 return a.node < b.node;

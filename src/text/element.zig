@@ -146,7 +146,7 @@ noinline fn cutMeasure(
 /// its element for `turnContent` to turn them back.
 inline fn turnParagraph(tape: *Tape, index: u32) ?u32 {
     const scratch = tape.layout_scratch orelse return null;
-    if (!scratch.has_modes) return null;
+    if (!scratch.apart.has_modes) return null;
     const paragraphs = tape.paragraphScratch() orelse return null;
     const node = paragraphs.declared.items[paragraphs.paragraphOfAnchor(index) orelse return null].node;
     css_flows.turnContent(tape, node, false);

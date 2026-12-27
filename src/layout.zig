@@ -323,7 +323,7 @@ pub fn runStandingIn(
 ) Error!geometry.Size {
     try prepareCorners(Error, tape, context);
     // The passes over a tape with writing modes give each slot a corner too.
-    if (comptime Corners.of(@TypeOf(context)) == .column) if (tape.layout_scratch) |scratch| if (scratch.has_modes) {
+    if (comptime Corners.of(@TypeOf(context)) == .column) if (tape.layout_scratch) |scratch| if (scratch.apart.has_modes) {
         _ = try context.corners();
     };
     const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
@@ -396,7 +396,7 @@ inline fn runWith(
 /// mode than the one around it.
 fn hasRegions(scratch: *const Tape.LayoutScratch) bool {
     const flows = scratch.flows orelse return false;
-    return scratch.has_modes and flows.has_regions;
+    return scratch.apart.has_modes and flows.has_regions;
 }
 
 /// The writing mode by which the tape that keeps `scratch` lays out.
@@ -4439,7 +4439,7 @@ fn Pass(
             var root = pass.columns.rect[0];
             if (isKeepingWidths(pass.context)) root.w = pass.scratch.root_width;
             // A table leaves room for its captions out of its box.
-            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.has_modes and @abs(pass.scratch.root_height - root.h) * pass.scale < 1) root.h = pass.scratch.root_height;
+            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes and @abs(pass.scratch.root_height - root.h) * pass.scale < 1) root.h = pass.scratch.root_height;
             if (!flexible or pass.columns.flexbox[0] == Tape.RareLayout.none) return .{ .w = root.w, .h = root.h };
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
             return .{
@@ -8189,7 +8189,7 @@ noinline fn shiftTexts(paragraphs: *const inline_layout.Scratch, tape: *const Ta
 /// `frame`, but for the texts of a paragraph inside it, which the paragraph
 /// places.
 pub fn moveCorners(paragraphs: ?*const inline_layout.Scratch, tape: *const Tape, n: u32, frame: style.WritingMode, shift: LineCache.Corner, context: anytype) void {
-    const has_modes = if (tape.layout_scratch) |scratch| scratch.has_modes else false;
+    const has_modes = if (tape.layout_scratch) |scratch| scratch.apart.has_modes else false;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
