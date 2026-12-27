@@ -682,6 +682,43 @@ test "an outside marker stays on the line of a word that is wider than its item,
     }
 }
 
+/// An item beside a float, and one under it.
+const Pushed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pushed, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .classes = &.{.named("list")}, .width = .fill });
+        defer ui.close(list);
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"float"}) }));
+        for ([_]Tape.Id{ .named("beside"), .named("under") }) |id| {
+            const p = ui.openParagraph(.{ .id = id, .classes = examples.classes(&.{"li"}) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("x", .{});
+        }
+    }
+};
+
+test "the bullet of an outside marker that a float pushes into its item is as far before the text as any other (css-lists-3 §3.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Pushed, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.list { display: block; padding-left: 40px }
+        \\.li { display: list-item; list-style-type: disc; font-size: 16px; line-height: 20px }
+        \\.float { float: left; width: 60px; height: 20px }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var bullets: [2]f32 = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .quad or record.rect.w == 0 or record.rect.w != record.rect.h) continue;
+        bullets[count] = record.rect.x;
+        count += 1;
+    }
+    try testing.expectEqual(2, count);
+    try testing.expectApproxEqAbs(60, bullets[0] - bullets[1], 0.01);
+}
+
 test "an outside marker starts between two device pixels, as far before an item that is a paragraph as before one that is a box (css-lists-3 §3.4)" {
     // The marker "1. " is 22.5 wide, so its pens stand at 17.5 and 25. From a
     // whole pixel they would stand at 17 and 24.5 or at 18 and 25.5.
