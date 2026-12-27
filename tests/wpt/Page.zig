@@ -732,6 +732,7 @@ const Loader = struct {
                 } else null,
                 else => null,
             };
+            const is_argument = pending_function;
             switch (token.tag) {
                 .function => {
                     const name = token.loc.slice(source);
@@ -750,7 +751,18 @@ const Loader = struct {
             const resolved = try loader.resolve(dir, found.value);
             switch (resolved) {
                 .path => |path| {
-                    if (isFont(path)) try loader.fonts.append(arena, .{ .name = path });
+                    const is_font = isFont(path);
+                    if (is_font) try loader.fonts.append(arena, .{ .name = path });
+                    // zui reads the modifiers of a font's url itself.
+                    if (!is_font and token.tag == .string and is_argument) {
+                        if (try loader.passesModifiers(&tokens, source, path)) |passes| {
+                            copied = tokens.index;
+                            if (!passes) {
+                                try out.appendSlice(arena, "\"\"");
+                                continue;
+                            }
+                        }
+                    }
                     if (token.tag == .url) try out.print(arena, "url(\"{s}\")", .{path}) else try out.print(arena, "\"{s}\"", .{path});
                 },
                 .kept => if (try loader.keepFont(found.value)) |name| {
@@ -772,6 +784,47 @@ const Loader = struct {
             }
         }
         try out.appendSlice(arena, source[copied..]);
+    }
+
+    /// Whether the file at `path` passes the `integrity()` among the modifiers
+    /// between the string of a `url()` and its closing parenthesis, which
+    /// `tokens` then stands before (css-values-5 §request-url-modifiers), or null
+    /// where there are none.
+    fn passesModifiers(loader: *Loader, tokens: *zui.css.tokenizer.Tokenizer, source: [:0]const u8, path: []const u8) InitError!?bool {
+        var url: zui.text.FaceRule.Url = .{ .name = path };
+        var ahead = tokens.*;
+        var has_modifier = false;
+        var is_integrity = false;
+        var depth: usize = 0;
+        const end = while (true) {
+            const before = ahead;
+            const token = ahead.next();
+            const text = token.loc.slice(source);
+            switch (token.tag) {
+                .function => {
+                    has_modifier = true;
+                    is_integrity = depth == 0 and eqlKeyword(text, "integrity(");
+                    depth += 1;
+                },
+                .string => if (is_integrity) {
+                    url.integrity = between(text, 1, text[0]);
+                },
+                .r_paren => {
+                    if (depth == 0) break before;
+                    depth -= 1;
+                },
+                .eof => return null,
+                else => {},
+            }
+        };
+        if (!has_modifier) return null;
+        tokens.* = end;
+        const bytes = loader.root.readFileAlloc(loader.io, path, loader.arena, .unlimited) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Canceled => return error.Canceled,
+            else => return false,
+        };
+        return url.matches(bytes);
     }
 
     const Resolved = union(enum) {

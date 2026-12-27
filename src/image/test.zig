@@ -1244,6 +1244,23 @@ test "a sheet holds a picture to a share of its containing block's height in pro
     ));
 }
 
+test "zoom multiplies the size of a picture, its own, its body's and its sheet's (css-viewport-1 §zoom-property)" {
+    const picture: style.Box = .{ .classes = &.{.named("c")} };
+    const cases = [_]struct { [:0]const u8, style.Box, [2]f32 }{
+        .{ ".c { zoom: 0.5 }", picture, .{ 60, 30 } },
+        .{ ".o { zoom: 2 } .c { zoom: 0.25 }", picture, .{ 60, 30 } },
+        .{ ".o { zoom: 0.5 } .c { opacity: 0.5 }", picture, .{ 60, 30 } },
+        .{ ".c { zoom: 2; width: 20px }", picture, .{ 40, 20 } },
+        .{ ".c { zoom: 2; max-width: 25px }", picture, .{ 50, 25 } },
+        .{ ".c { zoom: 2 }", .{ .classes = picture.classes, .height = .{ .fixed = 10 } }, .{ 40, 20 } },
+    };
+    for (cases) |case| {
+        const text, const box, const size = case;
+        errdefer std.debug.print("{s}\n", .{text});
+        try testing.expectEqual(size, try drawnSize(.{ .classes = &.{.named("o")} }, box, text));
+    }
+}
+
 test "a sheet's percent width or maximum lets a picture be as narrow as what holds it (css-sizing-3 §5.2.2)" {
     const containers = [_][]const u8{
         ".r { display: flex; flex-direction: row; width: 50px !important } .o { display: block; flex: 0 1 auto }",

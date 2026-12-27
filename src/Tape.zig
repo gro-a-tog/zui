@@ -1300,8 +1300,10 @@ pub const Selectable = struct {
         /// and `:user-invalid` match only an element in this state.
         interacted,
         /// It is a hyperlink, which `:link` and `:any-link` match.
-        /// `:visited` matches no element, as browsers keep it for privacy.
         link,
+        /// It is a hyperlink to a place the user has been, which `:visited`
+        /// and `:any-link` match: the body declares it in place of `link`.
+        visited,
         /// It is the target of the link the app last followed.
         target,
         modal,

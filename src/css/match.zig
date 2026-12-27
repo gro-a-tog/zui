@@ -2,7 +2,7 @@
 //! a window. Names and values compare exactly, as in XML, since zui has no
 //! HTML. A negative state such as `:enabled` matches every element that does
 //! not declare its positive, and a pseudo-class whose input zui does not
-//! keep, such as `:visited`, matches nothing.
+//! keep, such as `:local-link`, matches nothing.
 
 const tree = @import("tree.zig");
 
