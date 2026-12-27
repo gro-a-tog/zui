@@ -3,9 +3,6 @@
 # Waits for `text-fit: grow consistent` (css-text-5 §1.1).
 css/css-text/text-fit/writing-mode.html
 
-# Waits for the marker of a list item that has no line to stand on the item's strut, as the marker of `<li><span></span></li>` does.
-css/selectors/has-style-sharing-pseudo-008.html
-
 # Contradicts CSS 2.2 §4.3.2: the test spaces letters by 6em at a font size of 20px, which is 120px, and its reference moves them by 96px. Passing it would mean an em of 16px. None of the six browser builds on wpt.fyi passes it.
 css/CSS2/text/letter-spacing-080.xht
 
@@ -176,3 +173,6 @@ css/css-fonts/standard-font-family-15.html
 css/css-fonts/standard-font-family-16.html
 css/css-fonts/standard-font-family-19.html
 css/css-fonts/standard-font-family-20.html
+
+# Contradicts css-lists-3 §3.4 as every browser reads it: its list holds an item with nothing inside, whose outside marker makes a line, and its reference has no line for it. WebKitGTK, Chrome and Firefox all fail it.
+css/css-display/run-in/run-in-listitem-between-001.xht
