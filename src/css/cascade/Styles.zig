@@ -1707,8 +1707,8 @@ fn queryHash(core: *const Core, element: tree.Element, opened: Opened) u64 {
 fn unitsOf(core: *const Core, element: tree.Element) query.Units {
     const styles = core.styles.?;
     const window = core.scene.viewport;
-    var inline_size: ?f32 = null;
-    var block_size: ?f32 = null;
+    var width: ?f32 = null;
+    var height: ?f32 = null;
     var ancestors: tree.Ancestors = .init(core, element);
     while (ancestors.next()) |up| {
         if (up.view >= styles.views.items.len) continue;
@@ -1718,11 +1718,18 @@ fn unitsOf(core: *const Core, element: tree.Element) query.Units {
         // A container not laid out yet is queried again after its layout.
         var size = record.size orelse geometry.Size{};
         if (styles.rules.has_zoom) size = zooming.unzoomed(core, up, size);
-        if (inline_size == null and record.container.kind != .normal) inline_size = size.w;
-        if (block_size == null and record.container.kind == .size) block_size = size.h;
-        if (inline_size != null and block_size != null) break;
+        const kind = record.container.kind;
+        const is_vertical = kind == .inline_size and isVertical(styles, core, up);
+        if (width == null and kind != .normal and !is_vertical) width = size.w;
+        if (height == null and (kind == .size or is_vertical)) height = size.h;
+        if (width != null and height != null) break;
     }
-    return .init(inline_size orelse window.w, block_size orelse window.h);
+    return .init(width orelse window.w, height orelse window.h);
+}
+
+/// Whether the lines of query container `element` run down.
+fn isVertical(styles: *const Styles, core: *const Core, element: tree.Element) bool {
+    return styles.rules.has_modes and core.views.items(.tape)[element.view].modeOf(element.node).isVertical();
 }
 
 /// What the relative lengths of `element` measure in its own pixels, which
@@ -1836,9 +1843,11 @@ const Finder = struct {
             if (up.view >= views.len) continue;
             const list = views[up.view].containers.items;
             const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
-            if (!list[at].container.answers(wanted)) continue;
+            const is_vertical = isVertical(finder.styles, finder.core, up);
+            if (!list[at].container.answers(wanted, is_vertical)) continue;
             const size = list[at].size;
             return .{
+                .is_vertical = is_vertical,
                 .size = if (size != null and finder.styles.rules.has_zoom) zooming.unzoomed(finder.core, up, size.?) else size,
                 .element = pack(up),
                 .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},
@@ -4821,26 +4830,27 @@ fn put(
     const decor: ?*const Tape.Decor = if (found) |index| &tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
     // what the element declared, and what changes it restyles it.
-    const current: Style.Records = if (is_fresh) declared.records else .of(tape, node);
+    const held: Style.Records = if (is_fresh) undefined else .of(tape, node);
+    const current: *const Style.Records = if (is_fresh) &declared.records else &held;
     // An element that declared no record and holds none gets one only from
     // what the style says, which is the same for each element that shares
     // it.
-    const is_bare = declared.isBare() and current.isEmpty();
+    const is_bare = declared.isBare() and (is_fresh or current.isEmpty());
     // Building and comparing the records cost each cell of the benchmark's
     // sheet about 450 instructions, the same for every cell of one style.
-    var next_records = if (is_bare and shared.bare_records != null) reused: {
-        var reused = shared.bare_records.?;
-        if (reused.flexbox) |*record| record.node = node;
-        break :reused reused;
-    } else next: {
-        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current, view.alignAround(tape, node));
-        if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
-        break :next next;
-    };
-    if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
+    // They are written in place, since a copy costs every element.
+    var next_records: Style.Records = undefined;
+    if (is_bare and shared.bare_records != null) {
+        next_records = shared.bare_records.?;
+        if (next_records.flexbox) |*record| record.node = node;
+    } else {
+        next_records = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current.*, view.alignAround(tape, node));
+        if (is_bare) shared.bare_records = if (isNodeFree(next_records)) next_records else null;
+    }
+    if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current.*);
     if (extended and rules.features.contains(.inline_align)) try computed.alignRecords(&next_records, arena, node);
     if (extended and view.flows.items.len != 0) noteFlow(&next_records, tape, view, node, computed);
-    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current);
+    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current.*);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
@@ -4859,8 +4869,8 @@ fn put(
     } else if (found) |index| {
         _ = tape.decors.orderedRemove(index);
     }
-    try Style.writeRecords(tape, gpa, node, next_records, current);
     if (next_records.handed.direction != current.handed.direction) has_new_direction.* = true;
+    try Style.writeRecords(tape, gpa, node, next_records, current.*);
     return true;
 }
 

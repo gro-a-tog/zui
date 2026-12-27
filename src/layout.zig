@@ -632,16 +632,17 @@ fn runAs(
     var has_share = false;
     var asked: u32 = 0;
     if (flexible) {
-        const index = &scratch.flexbox_index;
-        try index.resize(scratch.gpa, nodes.len);
-        @memset(index.items, Tape.RareLayout.none);
+        try scratch.flexbox_index.resize(scratch.gpa, nodes.len);
+        // The loop would read a pointer in the scratch again for each record.
+        const index = scratch.flexbox_index.items;
+        @memset(index, Tape.RareLayout.none);
         var alignments: std.EnumSet(style.AlignSelf) = .empty;
         // Each keeps the bits that any record sets, which takes no branch.
         var orders: i32 = 0;
         var shares: u1 = 0;
         var contained: u16 = 0;
         for (tape.rare_layouts.items, 0..) |*flexbox, i| {
-            index.items[flexbox.node] = @intCast(i);
+            index[flexbox.node] = @intCast(i);
             displays.insert(flexbox.display);
             alignments.insert(flexbox.align_self);
             orders |= flexbox.order;
@@ -3995,9 +3996,8 @@ fn Pass(
         /// its first baseline or its last. Inline, for the loop over the items
         /// of a line.
         inline fn shareOf(pass: *const Self, comptime axis: Axis, c: usize, is_first: bool, size: f32, mirror: bool) LineShare {
-            if (!can_turn) {
-                // Down a column its left border edge gives it (css-align-3 §9.1).
-                const own = if (axis == .horizontal) (if (is_first) 0 else size) else if (is_first) pass.ascentOf(c) else pass.descentOf(c);
+            if (!can_turn and axis == .vertical) {
+                const own = if (is_first) pass.ascentOf(c) else pass.descentOf(c);
                 return .{ .is_at_start = is_first, .reach = if (mirror) size - own else own };
             }
             const edge = pass.sharedEdge(axis, c, size, is_first);
@@ -4564,8 +4564,7 @@ fn Pass(
         fn rootSize(pass: Self, width: f32) geometry.Size {
             var root = pass.columns.rect[0];
             if (isKeepingWidths(pass.context)) root.w = pass.scratch.root_width;
-            // A table leaves room for its captions out of its box.
-            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes and @abs(pass.scratch.root_height - root.h) * pass.scale < 1) root.h = pass.scratch.root_height;
+            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes) root.h = pass.scratch.root_height;
             if (!flexible or pass.columns.flexbox[0] == Tape.RareLayout.none) return .{ .w = root.w, .h = root.h };
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
             return .{
@@ -11696,17 +11695,53 @@ test "items that align by baseline across a column share their left edges (css-f
         const box: style.Box = .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .wrap = case.wrap, .align_cross = .center };
         const root = try append(&tape, .box, null, box);
         if (tape.rare_layouts.items.len == 0) try tape.appendRareLayout(std.testing.allocator, .init(0, box), null);
-        tape.rare_layouts.items[0].is_rtl = case.is_rtl;
         var items: [3]Tape.Node = undefined;
         for (&items, case.items, 0..) |*item, declared, i| {
             item.* = try append(&tape, .box, root, boxOf(declared[1], 10, .{ .margin = .{ .left = .{ .fixed = declared[0] } }, .align_self = if (i == 1) .auto else case.align_self }));
         }
+        for (tape.rare_layouts.items) |*record| record.is_rtl = case.is_rtl;
 
         _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
 
         try std.testing.expectEqual(case.first, tape.nodes.items(.rect)[@backingInt(items[0])].x);
         try std.testing.expectEqual(case.last, tape.nodes.items(.rect)[@backingInt(items[2])].x);
     }
+}
+
+test "a line that runs right to left or stacks from the far end aligns by baseline alike in a pass that can turn" {
+    const gpa = std.testing.allocator;
+    const texts = [_]Lined.Text{
+        .{ .width = 10, .height = 10, .ascent = 8 },
+        .{ .width = 30, .height = 24, .ascent = 12 },
+        .{ .width = 20, .height = 40, .ascent = 31 },
+        .{ .width = 25, .height = 8, .ascent = 6 },
+    };
+    for ([_]style.Direction{ .row, .column }) |direction| for ([_]bool{ false, true }) |is_rtl| for ([_]bool{ false, true }) |has_rtl_items| for (std.enums.values(style.FlexWrap)) |flex_wrap| for ([_]style.AlignSelf{ .baseline, .last_baseline }) |align_self| {
+        errdefer std.debug.print("{t}, rtl {}, items rtl {}, {t}, {t}\n", .{ direction, is_rtl, has_rtl_items, flex_wrap, align_self });
+        var rects: [2][texts.len]geometry.Rect = undefined;
+        for (&rects, [_]bool{ false, true }) |*laid, is_standing_in| {
+            var tape: Tape = .empty;
+            defer tape.deinit(gpa);
+            // Two items fit each line of a row, and all fit one of a column.
+            const box: style.Box = .{ .direction = direction, .width = .{ .fixed = 60 }, .height = .{ .fixed = 150 }, .wrap = flex_wrap, .align_cross = .center };
+            const root = try append(&tape, .box, null, box);
+            if (tape.rare_layouts.items.len == 0) try tape.appendRareLayout(gpa, .init(0, box), null);
+            var nodes: [texts.len]u32 = undefined;
+            for (&nodes, 0..) |*node, i| {
+                const left: f32 = @floatFromInt(2 * i);
+                node.* = @backingInt(try append(&tape, .text, root, .{ .align_self = align_self, .margin = .{ .left = .{ .fixed = left }, .top = .{ .fixed = 1 } } }));
+            }
+            for (tape.rare_layouts.items) |*record| record.is_rtl = if (record.node == 0) is_rtl else has_rtl_items;
+            const lined: Lined = .{ .texts = &texts, .nodes = &nodes };
+            const space: Space = .{ .width = 800, .height = 600 };
+            _ = if (is_standing_in)
+                try runStandingIn(Allocator.Error, &tape, space, lined, Lined.size)
+            else
+                try run(Allocator.Error, &tape, space, lined, Lined.size);
+            for (laid, nodes) |*rect, node| rect.* = tape.nodes.items(.rect)[node];
+        }
+        try std.testing.expectEqualDeep(rects[0], rects[1]);
+    };
 }
 
 /// Texts, one for each leaf in declaration order, that each wrap to as
@@ -11732,6 +11767,13 @@ const Lined = struct {
     fn size(lined: Lined, node: Tape.Node, width: ?f32) Allocator.Error!geometry.Size {
         const text = lined.textOf(node);
         return .{ .w = @min(text.width, width orelse text.width), .h = rows(text, width) * text.height };
+    }
+
+    /// `size`, for a tape that `runStandingIn` lays out.
+    pub const sizeStandingIn = size;
+
+    pub fn leastWidthStandingIn(_: Lined, _: Tape.Node) Allocator.Error!?f32 {
+        return null;
     }
 
     pub fn baseline(lined: Lined, node: Tape.Node, width: f32) ?Baselines {

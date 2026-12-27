@@ -106,17 +106,26 @@ pub const Container = struct {
     /// is then the nearest ancestor of all.
     pub fn isStyleOnly(container: Container) bool {
         return container.name == 0 and container.reads_style and !container.reads_scroll_state and
-            !container.axes.inline_axis and !container.axes.block_axis;
+            container.axes == Axes{};
     }
 };
 
-/// The axes a container query reads.
-pub const Axes = struct {
+/// The axes a container query reads, on the screen and in the flow of the
+/// container.
+pub const Axes = bitpack struct(u4) {
+    horizontal: bool = false,
+    vertical: bool = false,
     inline_axis: bool = false,
     block_axis: bool = false,
 
     pub fn with(axes: Axes, other: Axes) Axes {
-        return .{ .inline_axis = axes.inline_axis or other.inline_axis, .block_axis = axes.block_axis or other.block_axis };
+        return @bitCast(@as(u4, @bitCast(axes)) | @as(u4, @bitCast(other)));
+    }
+
+    /// Whether they read the size across the lines of a container, which
+    /// `is_vertical` says run down.
+    pub fn readsAcross(axes: Axes, is_vertical: bool) bool {
+        return axes.block_axis or if (is_vertical) axes.horizontal else axes.vertical;
     }
 };
 
@@ -265,8 +274,10 @@ pub const Name = enum(u8) {
     /// this feature, by css-conditional-5 §size-container.
     pub fn axes(name: Name) Axes {
         return switch (name) {
-            .width, .inline_size => .{ .inline_axis = true },
-            .height, .block_size => .{ .block_axis = true },
+            .width => .{ .horizontal = true },
+            .height => .{ .vertical = true },
+            .inline_size => .{ .inline_axis = true },
+            .block_size => .{ .block_axis = true },
             else => .{ .inline_axis = true, .block_axis = true },
         };
     }

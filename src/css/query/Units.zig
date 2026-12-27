@@ -33,10 +33,10 @@ pub const Basis = enum(u2) {
     }
 };
 
-/// The four sizes from the content box of the container along each axis,
-/// zui's inline axis being the horizontal one.
-pub fn init(inline_size: f32, block_size: f32) Units {
-    return .{ .sizes = .{ inline_size, block_size, @min(inline_size, block_size), @max(inline_size, block_size) } };
+/// The four sizes from the width and the height of the nearest containers
+/// along each axis. `cqi` and `cqb` read those of a horizontal element.
+pub fn init(width: f32, height: f32) Units {
+    return .{ .sizes = .{ width, height, @min(width, height), @max(width, height) } };
 }
 
 /// The sizes a value of the tokens in `value` has units of.

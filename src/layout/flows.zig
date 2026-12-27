@@ -15,6 +15,7 @@ const layout = @import("../layout.zig");
 const logical = @import("../css/logical.zig");
 const position = @import("position.zig");
 const regions = @import("regions.zig");
+const scroll_origin = @import("scroll_origin.zig");
 const style = @import("../style.zig");
 const LineCache = @import("../text/LineCache.zig");
 const Tape = @import("../Tape.zig");
@@ -52,6 +53,8 @@ pub const Scratch = struct {
     /// Where the baselines of the tape lay in its last layout, which its
     /// rectangles on screen no longer say, or null where nothing asked.
     baselines: ?layout.Baselines = null,
+    /// What the scroll containers of the whole tape hold.
+    scrolls: scroll_origin.Scratch = .{},
     /// What `regions.zig` lays out in, one for each region around the one
     /// being laid out, the outermost first, and those a deeper layout left.
     levels: std.ArrayList(*regions.Level) = .empty,
@@ -65,6 +68,7 @@ pub const Scratch = struct {
         scratch.modes.deinit(gpa);
         scratch.sideways.deinit(gpa);
         scratch.ratios.deinit(gpa);
+        scratch.scrolls.deinit(gpa);
         for (scratch.levels.items) |level| {
             level.deinit(gpa);
             gpa.destroy(level);
@@ -205,14 +209,19 @@ fn takesAnchors(tape: *const Tape) bool {
 }
 
 /// Puts the rectangles of `tape`, laid out in a space `box` large in the flow,
-/// where they stand on screen, and turns back what `enter` turned.
-pub fn leave(tape: *Tape, box: geometry.Size) Allocator.Error!void {
-    const frame = tape.layout_scratch.?.flows.?.frame;
+/// where they stand on screen, and turns back what `enter` turned. `scale` is
+/// how many device pixels make one pixel of layout.
+pub fn leave(tape: *Tape, box: geometry.Size, scale: f32) Allocator.Error!void {
+    const flows = tape.layout_scratch.?.flows.?;
+    const frame = flows.frame;
+    flows.screen = frame.sizeOf(box);
+    if (tape.clips.items.len != 0) try scroll_origin.measure(tape, scale);
     if (frame.isVertical()) for (tape.nodes.items(.rect)) |*rect| {
         rect.* = frame.rectOf(rect.*, box);
     };
     fragments.show(tape, frame, box);
     restore(tape);
+    if (tape.clips.items.len != 0) scroll_origin.settle(tape, scale);
     const positions = tape.positionScratch() orelse return;
     if (positions.stickies.items.len == 0) return;
     if (positions.anchors) |anchors| return anchors.refreshStickies(positions, tape);
