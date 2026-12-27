@@ -56,6 +56,23 @@ test "an element's ch measures the 0 of its own font, and rch the root's" {
     try testing.expectEqual(window.core.font_proportions.?.zero_advance, styles.fonts.list.items[0].proportions.?.zero_advance);
 }
 
+test "an element's ch is the advance of an upright 0 down a vertical line where its text stands upright (css-values-4 6.1.4)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("upright"), .classes = classes(&.{ "text", "upright" }) } },
+        .{ .box = .{ .id = .named("mixed"), .classes = classes(&.{"text"}) } },
+        .{ .box = .{ .id = .named("sideways"), .classes = classes(&.{ "text", "upright", "sideways" }) } },
+    } };
+    var window = try open(&root,
+        \\.text { font-size: 20px; writing-mode: vertical-rl; height: 2ch }
+        \\.upright { text-orientation: upright }
+        \\.sideways { writing-mode: sideways-rl }
+    );
+    defer window.deinit();
+    try testing.expectEqual(40, examples.rect(&window, .named("upright")).h);
+    try testing.expectEqual(20, examples.rect(&window, .named("mixed")).h);
+    try testing.expectEqual(20, examples.rect(&window, .named("sideways")).h);
+}
+
 test "rcap and rlh measure the font that the root's rule gives it" {
     const root: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"plain"}) } }} };
     for ([_][:0]const u8{
