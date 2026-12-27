@@ -1019,6 +1019,7 @@ css/CSS2/box-display/inline-text-after-block-in-inline-margin.html
 css/CSS2/box-display/inline-text-after-block-in-inline-with-intervening-float.html
 css/CSS2/box-display/multiple-block-in-inlines-margins-collapse.html
 css/CSS2/box-display/nested-spans-with-block-in-inline-margin.html
+css/CSS2/box-display/root-box-002.xht
 css/CSS2/box-display/three-block-in-inlines-cascading-margins.html
 css/CSS2/box-display/two-block-in-inlines-with-text-between.html
 css/CSS2/box/ltr-basic.xht
@@ -1309,12 +1310,22 @@ css/CSS2/floats-clear/clearance-006.xht
 css/CSS2/floats-clear/float-003.xht
 css/CSS2/floats-clear/float-005.xht
 css/CSS2/floats-clear/float-006.xht
+css/CSS2/floats-clear/float-applies-to-001.xht
+css/CSS2/floats-clear/float-applies-to-001a.xht
+css/CSS2/floats-clear/float-applies-to-002.xht
+css/CSS2/floats-clear/float-applies-to-003.xht
+css/CSS2/floats-clear/float-applies-to-004.xht
+css/CSS2/floats-clear/float-applies-to-004a.xht
+css/CSS2/floats-clear/float-applies-to-005.xht
+css/CSS2/floats-clear/float-applies-to-006.xht
+css/CSS2/floats-clear/float-applies-to-007.xht
 css/CSS2/floats-clear/float-applies-to-008.xht
 css/CSS2/floats-clear/float-applies-to-008a.xht
 css/CSS2/floats-clear/float-applies-to-009.xht
 css/CSS2/floats-clear/float-applies-to-012.xht
 css/CSS2/floats-clear/float-applies-to-013.xht
 css/CSS2/floats-clear/float-applies-to-014.xht
+css/CSS2/floats-clear/float-applies-to-015.xht
 css/CSS2/floats-clear/float-non-replaced-height-001.xht
 css/CSS2/floats-clear/float-non-replaced-width-001.xht
 css/CSS2/floats-clear/float-non-replaced-width-002.xht
@@ -1726,6 +1737,7 @@ css/CSS2/fonts/shand-font-002.xht
 css/CSS2/fonts/shand-font-003.xht
 css/CSS2/generated-content/after-content-display-001.xht
 css/CSS2/generated-content/after-content-display-002.xht
+css/CSS2/generated-content/after-content-display-003.xht
 css/CSS2/generated-content/after-content-display-005.xht
 css/CSS2/generated-content/after-content-display-006.xht
 css/CSS2/generated-content/after-content-display-007.xht
@@ -1746,11 +1758,15 @@ css/CSS2/generated-content/after-location-001.xht
 css/CSS2/generated-content/before-after-001.xht
 css/CSS2/generated-content/before-after-002.xht
 css/CSS2/generated-content/before-after-011.xht
+css/CSS2/generated-content/before-after-display-types-001.xht
+css/CSS2/generated-content/before-after-floated-001.xht
+css/CSS2/generated-content/before-after-positioned-001.xht
 css/CSS2/generated-content/before-after-positioned-002.html
 css/CSS2/generated-content/before-after-positioned-003.html
 css/CSS2/generated-content/before-after-positioned-004.html
 css/CSS2/generated-content/before-content-display-001.xht
 css/CSS2/generated-content/before-content-display-002.xht
+css/CSS2/generated-content/before-content-display-003.xht
 css/CSS2/generated-content/before-content-display-005.xht
 css/CSS2/generated-content/before-content-display-006.xht
 css/CSS2/generated-content/before-content-display-007.xht
@@ -1773,6 +1789,7 @@ css/CSS2/generated-content/bidi-generated-content-002.xht
 css/CSS2/generated-content/content-001.xht
 css/CSS2/generated-content/content-002.xht
 css/CSS2/generated-content/content-003.xht
+css/CSS2/generated-content/content-004.xht
 css/CSS2/generated-content/content-005.xht
 css/CSS2/generated-content/content-006.xht
 css/CSS2/generated-content/content-007.xht
@@ -1821,6 +1838,7 @@ css/CSS2/generated-content/content-056.xht
 css/CSS2/generated-content/content-057.xht
 css/CSS2/generated-content/content-063.xht
 css/CSS2/generated-content/content-065.xht
+css/CSS2/generated-content/content-067.xht
 css/CSS2/generated-content/content-068.xht
 css/CSS2/generated-content/content-070.xht
 css/CSS2/generated-content/content-073.xht
@@ -1831,9 +1849,11 @@ css/CSS2/generated-content/content-080.xht
 css/CSS2/generated-content/content-081.xht
 css/CSS2/generated-content/content-082.xht
 css/CSS2/generated-content/content-083.xht
+css/CSS2/generated-content/content-085.xht
 css/CSS2/generated-content/content-086.xht
 css/CSS2/generated-content/content-089.xht
 css/CSS2/generated-content/content-091.xht
+css/CSS2/generated-content/content-096.xht
 css/CSS2/generated-content/content-097.xht
 css/CSS2/generated-content/content-099.xht
 css/CSS2/generated-content/content-100.xht
@@ -1842,6 +1862,7 @@ css/CSS2/generated-content/content-123.xht
 css/CSS2/generated-content/content-126.xht
 css/CSS2/generated-content/content-127.xht
 css/CSS2/generated-content/content-129.xht
+css/CSS2/generated-content/content-131.xht
 css/CSS2/generated-content/content-132.xht
 css/CSS2/generated-content/content-135.xht
 css/CSS2/generated-content/content-136.xht
@@ -1884,6 +1905,7 @@ css/CSS2/generated-content/content-counter-013.xht
 css/CSS2/generated-content/content-counter-014.xht
 css/CSS2/generated-content/content-counter-015.xht
 css/CSS2/generated-content/content-counter-016.xht
+css/CSS2/generated-content/content-inherit-002.xht
 css/CSS2/generated-content/content-newline-001.xht
 css/CSS2/generated-content/content-white-space-001.xht
 css/CSS2/generated-content/content-white-space-002.xht
@@ -2115,6 +2137,7 @@ css/CSS2/lists/counter-increment-046.xht
 css/CSS2/lists/counter-increment-047.xht
 css/CSS2/lists/counter-increment-048.xht
 css/CSS2/lists/counter-increment-053.xht
+css/CSS2/lists/counter-increment-054.xht
 css/CSS2/lists/counter-increment-055.xht
 css/CSS2/lists/counter-increment-applies-to-001.xht
 css/CSS2/lists/counter-increment-applies-to-002.xht
@@ -2177,6 +2200,7 @@ css/CSS2/lists/counter-reset-visibility-001.xht
 css/CSS2/lists/increment-counter-001.xht
 css/CSS2/lists/list-style-019.xht
 css/CSS2/lists/list-style-020.xht
+css/CSS2/lists/list-style-021.xht
 css/CSS2/lists/list-style-applies-to-001.xht
 css/CSS2/lists/list-style-applies-to-002.xht
 css/CSS2/lists/list-style-applies-to-003.xht
@@ -2185,6 +2209,7 @@ css/CSS2/lists/list-style-applies-to-007.xht
 css/CSS2/lists/list-style-applies-to-008.xht
 css/CSS2/lists/list-style-applies-to-009.xht
 css/CSS2/lists/list-style-applies-to-010.xht
+css/CSS2/lists/list-style-applies-to-012.xht
 css/CSS2/lists/list-style-applies-to-013.xht
 css/CSS2/lists/list-style-applies-to-014.xht
 css/CSS2/lists/list-style-applies-to-015.xht
@@ -2200,6 +2225,7 @@ css/CSS2/lists/list-style-image-applies-to-007.xht
 css/CSS2/lists/list-style-image-applies-to-008.xht
 css/CSS2/lists/list-style-image-applies-to-009.xht
 css/CSS2/lists/list-style-image-applies-to-010.xht
+css/CSS2/lists/list-style-image-applies-to-012.xht
 css/CSS2/lists/list-style-image-applies-to-013.xht
 css/CSS2/lists/list-style-image-applies-to-014.xht
 css/CSS2/lists/list-style-image-applies-to-015.xht
@@ -2231,6 +2257,7 @@ css/CSS2/lists/list-style-type-applies-to-007.xht
 css/CSS2/lists/list-style-type-applies-to-008.xht
 css/CSS2/lists/list-style-type-applies-to-009.xht
 css/CSS2/lists/list-style-type-applies-to-010.xht
+css/CSS2/lists/list-style-type-applies-to-012.xht
 css/CSS2/lists/list-style-type-applies-to-013.xht
 css/CSS2/lists/list-style-type-applies-to-014.xht
 css/CSS2/lists/list-style-type-applies-to-015.xht
@@ -4573,6 +4600,7 @@ css/CSS2/selectors/lang-selector-006.xht
 css/CSS2/selectors/pseudo-001.xht
 css/CSS2/selectors/pseudo-002.xht
 css/CSS2/selectors/pseudo-006.xht
+css/CSS2/selectors/pseudo-008.xht
 css/CSS2/selectors/pseudo-014.xht
 css/CSS2/selectors/pseudo-015.xht
 css/CSS2/selectors/pseudo-016.xht
@@ -5337,6 +5365,9 @@ css/CSS2/text/white-space-normal-001.xht
 css/CSS2/text/white-space-normal-002.xht
 css/CSS2/text/white-space-normal-005.xht
 css/CSS2/text/white-space-normal-006.xht
+css/CSS2/text/white-space-normal-007.xht
+css/CSS2/text/white-space-normal-008.xht
+css/CSS2/text/white-space-normal-009.xht
 css/CSS2/text/white-space-nowrap-001.xht
 css/CSS2/text/white-space-nowrap-005.xht
 css/CSS2/text/white-space-nowrap-006.xht
@@ -6128,6 +6159,7 @@ css/css-anchor-position/anchor-position-inline-001.html # positions
 css/css-anchor-position/anchor-position-inline-002.html # positions
 css/css-anchor-position/anchor-position-inline-003.html # positions
 css/css-anchor-position/anchor-position-inline-004.html
+css/css-anchor-position/anchor-position-inline-005.html
 css/css-anchor-position/anchor-position-inline-006.html
 css/css-anchor-position/anchor-position-multicol-001.html # positions
 css/css-anchor-position/anchor-position-multicol-002.html
@@ -6152,6 +6184,7 @@ css/css-anchor-position/anchor-size-css-zoom.html
 css/css-anchor-position/anchor-size-function-chain-pseudo-elements.html
 css/css-anchor-position/anchor-size-function-chain.html # positions
 css/css-anchor-position/anchor-size-minmax-001.html # positions
+css/css-anchor-position/anchor-size-replaced-001.html # positions
 css/css-anchor-position/anchored-c-v-hidden.html
 css/css-anchor-position/auto-margins-position-area.html
 css/css-anchor-position/grid-position-area-basic.html
@@ -6504,6 +6537,7 @@ css/css-backgrounds/inset-box-shadow-scroll.html
 css/css-backgrounds/inset-box-shadow-stacking-context-scroll.html
 css/css-backgrounds/order-of-images.htm
 css/css-backgrounds/subpixel-repeat-no-repeat-mix.html
+css/css-backgrounds/table-cell-background-local-003.html
 css/css-borders/border-bottom-left-radius-001.xht
 css/css-borders/border-bottom-left-radius-004.xht
 css/css-borders/border-bottom-left-radius-005.xht
@@ -8223,6 +8257,7 @@ css/css-contain/contain-layout-baseline-003.html
 css/css-contain/contain-layout-baseline-004.html
 css/css-contain/contain-layout-baseline-006.html
 css/css-contain/contain-layout-breaks-001.html
+css/css-contain/contain-layout-breaks-002.html
 css/css-contain/contain-layout-cell-001.html
 css/css-contain/contain-layout-cell-002.html
 css/css-contain/contain-layout-containing-block-absolute-001.html
@@ -8283,6 +8318,7 @@ css/css-contain/contain-paint-clip-001.html
 css/css-contain/contain-paint-clip-002.html
 css/css-contain/contain-paint-clip-003.html
 css/css-contain/contain-paint-clip-004.html
+css/css-contain/contain-paint-clip-005.html
 css/css-contain/contain-paint-clip-006.html
 css/css-contain/contain-paint-clip-011.html
 css/css-contain/contain-paint-clip-012.html
@@ -8416,11 +8452,17 @@ css/css-contain/quote-scoping-empty-style-boundaries.html
 css/css-content/attr-case-sensitivity-001.html
 css/css-content/element-replacement-display-contents.html
 css/css-content/element-replacement-display-none.html
+css/css-content/element-replacement-gradient.html
+css/css-content/element-replacement-image-no-src.tentative.html
+css/css-content/element-replacement-image-src.tentative.html
 css/css-content/element-replacement-on-replaced-element.tentative.html
+css/css-content/pseudo-element-gradient.html
+css/css-content/pseudo-element-image-set.html
 css/css-content/quotes-001.html
 css/css-content/quotes-002.html
 css/css-content/quotes-003.html
 css/css-content/quotes-004.html
+css/css-content/quotes-005.html
 css/css-content/quotes-006.html
 css/css-content/quotes-007.html
 css/css-content/quotes-008.html
@@ -8428,6 +8470,7 @@ css/css-content/quotes-009.html
 css/css-content/quotes-010.html
 css/css-content/quotes-011.html
 css/css-content/quotes-012.html
+css/css-content/quotes-013.html
 css/css-content/quotes-014.html
 css/css-content/quotes-015.html
 css/css-content/quotes-016.html
@@ -8464,15 +8507,21 @@ css/css-counter-styles/bengali/css3-counter-styles-118.html
 css/css-counter-styles/cambodian/css3-counter-styles-158.html
 css/css-counter-styles/cambodian/css3-counter-styles-159.html
 css/css-counter-styles/cambodian/css3-counter-styles-160.html
+css/css-counter-styles/cjk-decimal/counter-cjk-decimal-range.html
+css/css-counter-styles/cjk-decimal/counter-cjk-decimal.html
 css/css-counter-styles/cjk-decimal/css3-counter-styles-001.html
 css/css-counter-styles/cjk-decimal/css3-counter-styles-004.html
 css/css-counter-styles/cjk-decimal/css3-counter-styles-005.html
 css/css-counter-styles/cjk-earthly-branch/css3-counter-styles-201.html
+css/css-counter-styles/cjk-earthly-branch/css3-counter-styles-202.html
 css/css-counter-styles/cjk-earthly-branch/css3-counter-styles-203.html
 css/css-counter-styles/cjk-heavenly-stem/css3-counter-styles-204.html
+css/css-counter-styles/cjk-heavenly-stem/css3-counter-styles-205.html
 css/css-counter-styles/cjk-heavenly-stem/css3-counter-styles-206.html
+css/css-counter-styles/cjk-ideographic/counter-cjk-ideographic-extended-range.optional.html
 css/css-counter-styles/cjk-ideographic/counter-cjk-ideographic.html
 css/css-counter-styles/counter-name-case-sensitive.html
+css/css-counter-styles/counter-style-at-rule/broken-symbols.html
 css/css-counter-styles/counter-style-at-rule/cascade-atomic.html
 css/css-counter-styles/counter-style-at-rule/dependent-builtin.html
 css/css-counter-styles/counter-style-at-rule/descriptor-duplicate-and-unknown.html
@@ -8481,6 +8530,7 @@ css/css-counter-styles/counter-style-at-rule/descriptor-fallback.html
 css/css-counter-styles/counter-style-at-rule/descriptor-negative-invalid.html
 css/css-counter-styles/counter-style-at-rule/descriptor-negative.html
 css/css-counter-styles/counter-style-at-rule/descriptor-pad-invalid.html
+css/css-counter-styles/counter-style-at-rule/descriptor-pad.html
 css/css-counter-styles/counter-style-at-rule/descriptor-prefix-invalid.html
 css/css-counter-styles/counter-style-at-rule/descriptor-prefix.html
 css/css-counter-styles/counter-style-at-rule/descriptor-range-invalid.html
@@ -8495,6 +8545,7 @@ css/css-counter-styles/counter-style-at-rule/disclosure-open-vs-closed-002.html
 css/css-counter-styles/counter-style-at-rule/empty-string-symbol.html
 css/css-counter-styles/counter-style-at-rule/fallback-prefix-suffix.html
 css/css-counter-styles/counter-style-at-rule/name-case-sensitivity.html
+css/css-counter-styles/counter-style-at-rule/redefine-attr-mapping.html
 css/css-counter-styles/counter-style-at-rule/redefine-builtin.html
 css/css-counter-styles/counter-style-at-rule/system-additive-invalid.html
 css/css-counter-styles/counter-style-at-rule/system-alphabetic-invalid.html
@@ -8503,6 +8554,7 @@ css/css-counter-styles/counter-style-at-rule/system-cyclic-invalid.html
 css/css-counter-styles/counter-style-at-rule/system-cyclic-negative.html
 css/css-counter-styles/counter-style-at-rule/system-cyclic.html
 css/css-counter-styles/counter-style-at-rule/system-extends-fixed.html
+css/css-counter-styles/counter-style-at-rule/system-extends-invalid.html
 css/css-counter-styles/counter-style-at-rule/system-extends-symbolic-glyph.html
 css/css-counter-styles/counter-style-at-rule/system-extends.html
 css/css-counter-styles/counter-style-at-rule/system-fixed-invalid.html
@@ -8541,12 +8593,14 @@ css/css-counter-styles/hiragana-iroha/css3-counter-styles-035.html
 css/css-counter-styles/hiragana/css3-counter-styles-030.html
 css/css-counter-styles/hiragana/css3-counter-styles-031.html
 css/css-counter-styles/hiragana/css3-counter-styles-032.html
+css/css-counter-styles/japanese-formal/counter-japanese-formal-extended-range.optional.html
 css/css-counter-styles/japanese-formal/counter-japanese-formal.html
 css/css-counter-styles/japanese-formal/css3-counter-styles-047.html
 css/css-counter-styles/japanese-formal/css3-counter-styles-048.html
 css/css-counter-styles/japanese-formal/css3-counter-styles-049.html
 css/css-counter-styles/japanese-formal/css3-counter-styles-050.html
 css/css-counter-styles/japanese-formal/css3-counter-styles-051.html
+css/css-counter-styles/japanese-informal/counter-japanese-informal-extended-range.optional.html
 css/css-counter-styles/japanese-informal/counter-japanese-informal.html
 css/css-counter-styles/japanese-informal/css3-counter-styles-042.html
 css/css-counter-styles/japanese-informal/css3-counter-styles-043.html
@@ -8565,18 +8619,21 @@ css/css-counter-styles/katakana/css3-counter-styles-038.html
 css/css-counter-styles/khmer/css3-counter-styles-161.html
 css/css-counter-styles/khmer/css3-counter-styles-162.html
 css/css-counter-styles/khmer/css3-counter-styles-163.html
+css/css-counter-styles/korean-hangul-formal/counter-korean-hangul-formal-extended-range.optional.html
 css/css-counter-styles/korean-hangul-formal/counter-korean-hangul-formal.html
 css/css-counter-styles/korean-hangul-formal/css3-counter-styles-052.html
 css/css-counter-styles/korean-hangul-formal/css3-counter-styles-053.html
 css/css-counter-styles/korean-hangul-formal/css3-counter-styles-054.html
 css/css-counter-styles/korean-hangul-formal/css3-counter-styles-055.html
 css/css-counter-styles/korean-hangul-formal/css3-counter-styles-056.html
+css/css-counter-styles/korean-hanja-formal/counter-korean-hanja-formal-extended-range.optional.html
 css/css-counter-styles/korean-hanja-formal/counter-korean-hanja-formal.html
 css/css-counter-styles/korean-hanja-formal/css3-counter-styles-062.html
 css/css-counter-styles/korean-hanja-formal/css3-counter-styles-063.html
 css/css-counter-styles/korean-hanja-formal/css3-counter-styles-064.html
 css/css-counter-styles/korean-hanja-formal/css3-counter-styles-065.html
 css/css-counter-styles/korean-hanja-formal/css3-counter-styles-066.html
+css/css-counter-styles/korean-hanja-informal/counter-korean-hanja-informal-extended-range.optional.html
 css/css-counter-styles/korean-hanja-informal/counter-korean-hanja-informal.html
 css/css-counter-styles/korean-hanja-informal/css3-counter-styles-057.html
 css/css-counter-styles/korean-hanja-informal/css3-counter-styles-058.html
@@ -8618,11 +8675,19 @@ css/css-counter-styles/oriya/css3-counter-styles-145.html
 css/css-counter-styles/persian/css3-counter-styles-104.html
 css/css-counter-styles/persian/css3-counter-styles-105.html
 css/css-counter-styles/persian/css3-counter-styles-106.html
+css/css-counter-styles/ready-made/counter-ethiopic-halehame-ti-er.html
+css/css-counter-styles/ready-made/counter-ethiopic-halehame-ti-et.html
+css/css-counter-styles/ready-made/counter-hangul-consonant.html
+css/css-counter-styles/ready-made/counter-hangul.html
+css/css-counter-styles/simp-chinese-formal/counter-simp-chinese-formal-extended-range.optional.html
+css/css-counter-styles/simp-chinese-formal/counter-simp-chinese-formal.html
 css/css-counter-styles/simp-chinese-formal/css3-counter-styles-076.html
 css/css-counter-styles/simp-chinese-formal/css3-counter-styles-077.html
 css/css-counter-styles/simp-chinese-formal/css3-counter-styles-078.html
 css/css-counter-styles/simp-chinese-formal/css3-counter-styles-079.html
 css/css-counter-styles/simp-chinese-formal/css3-counter-styles-080.html
+css/css-counter-styles/simp-chinese-informal/counter-simp-chinese-informal-extended-range.optional.html
+css/css-counter-styles/simp-chinese-informal/counter-simp-chinese-informal.html
 css/css-counter-styles/simp-chinese-informal/css3-counter-styles-071.html
 css/css-counter-styles/simp-chinese-informal/css3-counter-styles-072.html
 css/css-counter-styles/simp-chinese-informal/css3-counter-styles-073.html
@@ -8649,11 +8714,15 @@ css/css-counter-styles/thai/css3-counter-styles-154.html
 css/css-counter-styles/tibetan/css3-counter-styles-155.html
 css/css-counter-styles/tibetan/css3-counter-styles-156.html
 css/css-counter-styles/tibetan/css3-counter-styles-157.html
+css/css-counter-styles/trad-chinese-formal/counter-trad-chinese-formal-extended-range.optional.html
+css/css-counter-styles/trad-chinese-formal/counter-trad-chinese-formal.html
 css/css-counter-styles/trad-chinese-formal/css3-counter-styles-086.html
 css/css-counter-styles/trad-chinese-formal/css3-counter-styles-087.html
 css/css-counter-styles/trad-chinese-formal/css3-counter-styles-088.html
 css/css-counter-styles/trad-chinese-formal/css3-counter-styles-089.html
 css/css-counter-styles/trad-chinese-formal/css3-counter-styles-090.html
+css/css-counter-styles/trad-chinese-informal/counter-trad-chinese-informal-extended-range.optional.html
+css/css-counter-styles/trad-chinese-informal/counter-trad-chinese-informal.html
 css/css-counter-styles/trad-chinese-informal/css3-counter-styles-081.html
 css/css-counter-styles/trad-chinese-informal/css3-counter-styles-082.html
 css/css-counter-styles/trad-chinese-informal/css3-counter-styles-083.html
@@ -8708,6 +8777,7 @@ css/css-display/display-contents-tr-001.html
 css/css-display/display-contents-whitespace-inside-inline.html
 css/css-display/display-flow-root-001.html
 css/css-display/display-flow-root-002.html
+css/css-display/display-flow-root-list-item-001.html
 css/css-display/display-math-on-pseudo-elements-002.html
 css/css-display/run-in/counter-increment-applies-to-011.xht
 css/css-display/run-in/counter-reset-applies-to-011.xht
@@ -9197,6 +9267,7 @@ css/css-flexbox/flexbox-min-width-auto-002c.html
 css/css-flexbox/flexbox-min-width-auto-003.html
 css/css-flexbox/flexbox-min-width-auto-004.html
 css/css-flexbox/flexbox-min-width-auto-005.html
+css/css-flexbox/flexbox-order-only-flexitems.html
 css/css-flexbox/flexbox-overflow-horiz-001.html
 css/css-flexbox/flexbox-overflow-horiz-002.html
 css/css-flexbox/flexbox-overflow-horiz-003.html
@@ -10459,6 +10530,10 @@ css/css-grid/grid-items/grid-item-percentage-size-in-positioned-grid-001.html
 css/css-grid/grid-items/grid-item-percentage-sizes-001.html
 css/css-grid/grid-items/grid-item-percentage-sizes-002.html
 css/css-grid/grid-items/grid-item-percentage-sizes-003.html
+css/css-grid/grid-items/grid-item-replaced-content-url-001.html
+css/css-grid/grid-items/grid-item-replaced-content-url-002.html
+css/css-grid/grid-items/grid-item-replaced-content-url-003.html
+css/css-grid/grid-items/grid-item-replaced-content-url-004.html
 css/css-grid/grid-items/grid-item-text-background-not-interleaved-001.html
 css/css-grid/grid-items/grid-items-001.html
 css/css-grid/grid-items/grid-items-002.html
@@ -11054,6 +11129,7 @@ css/css-images/image-set/image-set-all-options-invalid.html
 css/css-images/image-set/image-set-calc-x-rendering-2.html
 css/css-images/image-set/image-set-calc-x-rendering.html
 css/css-images/image-set/image-set-conic-gradient-rendering.html
+css/css-images/image-set/image-set-content-rendering.html
 css/css-images/image-set/image-set-dpcm-rendering.html
 css/css-images/image-set/image-set-dpi-rendering-2.html
 css/css-images/image-set/image-set-dpi-rendering.html
@@ -11320,6 +11396,8 @@ css/css-lists/counters-004.html
 css/css-lists/counters-005.html
 css/css-lists/counters-006.html
 css/css-lists/counters-scope-001.html
+css/css-lists/counters-scope-002.html
+css/css-lists/counters-scope-003.html
 css/css-lists/counters-scope-004.html
 css/css-lists/foo-counter-reversed-006a.html
 css/css-lists/foo-counter-reversed-006b.html
@@ -11328,6 +11406,7 @@ css/css-lists/foo-counter-reversed-006d.html
 css/css-lists/foo-counter-reversed-006e.html
 css/css-lists/foo-counter-reversed-008a.html
 css/css-lists/foo-counter-reversed-008b.html
+css/css-lists/inline-list-with-table-child.html
 css/css-lists/inside-marker-with-block-in-inline.html
 css/css-lists/li-list-item-counter-001.html
 css/css-lists/li-list-item-counter-002.html
@@ -11388,10 +11467,12 @@ css/css-lists/list-style-type-string-003.html
 css/css-lists/list-style-type-string-005a.html
 css/css-lists/list-style-type-string-006.html
 css/css-lists/list-style-type-string-007.html
+css/css-lists/list-type-none-style-image.html
 css/css-lists/marker-counter.html
 css/css-lists/marker-direction-does-not-move-box.html
 css/css-lists/marker-quotes.html
 css/css-lists/marker-webkit-text-fill-color.html
+css/css-lists/nested-marker.html
 css/css-lists/outside-marker-after-empty-writing-mode-root.html
 css/css-lists/outside-marker-alignment-with-block-content.html
 css/css-lists/outside-marker-covered-by-relpos-block-link.html
@@ -12447,6 +12528,7 @@ css/css-position/position-absolute-in-inline-010.html
 css/css-position/position-absolute-in-inline-011.html
 css/css-position/position-absolute-in-inline-012.html
 css/css-position/position-absolute-in-inline-margin-top.html
+css/css-position/position-absolute-large-negative-inset.html
 css/css-position/position-absolute-multicol-001.html
 css/css-position/position-absolute-replaced-with-display-table.html
 css/css-position/position-absolute-root-element-flex.html
@@ -12502,14 +12584,25 @@ css/css-position/static-position/inline-level-absolute-in-block-level-context-01
 css/css-position/static-position/inline-level-absolute-in-block-level-context-012.html
 css/css-position/static-position/inline-level-absolute-in-block-level-context-013.html
 css/css-position/static-position/inline-level-absolute-in-block-level-context-014.html
+css/css-position/sticky/position-sticky-bottom-002.html
+css/css-position/sticky/position-sticky-bottom-003.html
 css/css-position/sticky/position-sticky-bottom-004.html
 css/css-position/sticky/position-sticky-bottom-005.html
 css/css-position/sticky/position-sticky-bottom-006.html
 css/css-position/sticky/position-sticky-fixed-ancestor-003.html
 css/css-position/sticky/position-sticky-in-fixed-container.html
+css/css-position/sticky/position-sticky-left-002.html
+css/css-position/sticky/position-sticky-left-003.html
+css/css-position/sticky/position-sticky-margins-002.html
+css/css-position/sticky/position-sticky-margins-003.html
+css/css-position/sticky/position-sticky-right-002.html
+css/css-position/sticky/position-sticky-right-003.html
 css/css-position/sticky/position-sticky-rtl.html
 css/css-position/sticky/position-sticky-stacking-context-002.html
 css/css-position/sticky/position-sticky-table-td-subpixel-zoom.html
+css/css-position/sticky/position-sticky-top-002.html
+css/css-position/sticky/position-sticky-top-003.html
+css/css-position/sticky/position-sticky-top-and-bottom-003.html
 css/css-properties-values-api/registered-property-computation-color-001.html
 css/css-properties-values-api/registered-property-computation-color-002.html
 css/css-properties-values-api/registered-property-computation-color-003.html
@@ -12525,6 +12618,8 @@ css/css-pseudo/first-letter-c0.tentative.html
 css/css-pseudo/first-letter-capitalize-supplementary-char.html
 css/css-pseudo/first-letter-digraph.html
 css/css-pseudo/first-letter-exclude-block-child-marker.html
+css/css-pseudo/first-letter-exclude-inline-child-marker.html
+css/css-pseudo/first-letter-exclude-inline-marker.html
 css/css-pseudo/first-letter-hi-001.html
 css/css-pseudo/first-letter-hi-002.html
 css/css-pseudo/first-letter-opacity-001-ref.html
@@ -12569,6 +12664,7 @@ css/css-pseudo/marker-content-004.html
 css/css-pseudo/marker-content-005.html
 css/css-pseudo/marker-content-006.html
 css/css-pseudo/marker-content-010.html
+css/css-pseudo/marker-content-012.html
 css/css-pseudo/marker-content-015.html
 css/css-pseudo/marker-content-016.html
 css/css-pseudo/marker-content-018.html
@@ -12646,6 +12742,7 @@ css/css-ruby/ruby-inlinize-blocks-002.html
 css/css-ruby/ruby-inlinize-blocks-003.html
 css/css-ruby/ruby-inlinize-blocks-004.html
 css/css-ruby/ruby-inlinize-blocks-005.html
+css/css-ruby/ruby-inlinize-recursive-simple.html
 css/css-ruby/ruby-intra-level-whitespace-001.html
 css/css-ruby/ruby-intra-level-whitespace-003.html
 css/css-ruby/ruby-intrinsic-isize-001.html
@@ -15525,6 +15622,7 @@ css/css-ui/outline-024.html
 css/css-ui/outline-025.html
 css/css-ui/outline-026.html
 css/css-ui/outline-027.html
+css/css-ui/outline-028.html
 css/css-ui/outline-auto-width-001.html
 css/css-ui/outline-color-001.html
 css/css-ui/outline-negative-offset-composited-scroll.html
@@ -15951,6 +16049,7 @@ css/css-viewport/zoom/translate-zoom-anim.html
 css/css-viewport/zoom/translate.html
 css/css-viewport/zoom/word-spacing.html
 css/css-viewport/zoom/zoom-precision.html
+css/css-viewport/zoom/zoom-pseudo-image.html
 css/css-will-change/will-change-abspos-cb-001.html
 css/css-will-change/will-change-abspos-cb-002.html
 css/css-will-change/will-change-abspos-cb-003.html
@@ -16393,9 +16492,11 @@ css/filter-effects/filter-contrast-002.html
 css/filter-effects/filter-contrast-003.html
 css/filter-effects/filter-degenerate-layer-plane-backdrop.html
 css/filter-effects/filter-degenerate-layer-plane.html
+css/filter-effects/filter-function/filter-function-001.html
 css/filter-effects/filter-function/filter-function-002.html
 css/filter-effects/filter-function/filter-function-003.html
 css/filter-effects/filter-function/filter-function-004.html
+css/filter-effects/filter-function/filter-function-005.html
 css/filter-effects/filter-function/filter-function-006.html
 css/filter-effects/filter-function/filter-function-007.html
 css/filter-effects/filter-function/filter-function-conic-gradient.html
