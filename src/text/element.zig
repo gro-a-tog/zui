@@ -1534,6 +1534,12 @@ noinline fn writtenMetrics(system: anytype, tape: *const Tape, face: text.FontId
     return made;
 }
 
+/// `boxMetrics` from the alphabetic baseline, whatever baseline the line of
+/// `run` has.
+pub fn alphabeticMetrics(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!inline_layout.Box {
+    return facedMetrics(system, try faceOf(system, gpa, tape, run), run, scale);
+}
+
 inline fn facedMetrics(system: anytype, face: text.FontId, run: Tape.Text, scale: f32) inline_layout.Box {
     const px = run.size * scale;
     const metrics = system.fontMetrics(face, px);
