@@ -18,6 +18,7 @@ const css_grid = @import("grid.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
 const layout = @import("../layout.zig");
+const logical = @import("../css/logical.zig");
 const position = @import("position.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -306,7 +307,10 @@ pub const Breaks = struct {
     /// How far down a relative position moved the element after the cut.
     moved: f32,
     scale: f32,
+    /// The mode of the columns.
+    mode: style.WritingMode,
 
+    /// `tape` is in the flow of the columns where `rectInFlow` is to be read.
     /// Null for an element that no column breaks.
     pub fn of(tape: *const Tape, node: u32, scale: f32) ?Breaks {
         const columns = tape.columnScratch() orelse return null;
@@ -314,14 +318,16 @@ pub const Breaks = struct {
         if (fragments.len == 0) return null;
         const place = columns.cut.places.items[node];
         const by = columns.all()[place.flow].columns.items[place.first].by;
+        const mode = flowMode(columns, place.flow);
         return .{
             .columns = columns,
             .rects = tape.nodes.items(.rect),
             .flow = place.flow,
             .first = place.first,
             .last = place.last,
-            .moved = fragments[0].rect.y - snapped(place.top + by.y, scale),
+            .moved = mode.flowRect(fragments[0].rect, .{}).y - snapped(place.top + by.y, scale),
             .scale = scale,
+            .mode = mode,
         };
     }
 
@@ -329,7 +335,7 @@ pub const Breaks = struct {
     pub fn rectInFlow(breaks: *const Breaks, n: u32) Rect {
         const place = breaks.columns.cut.places.items[n];
         const fragments = breaks.columns.cut.fragmentsOf(n);
-        const rect = if (fragments.len != 0) fragments[0].rect else breaks.rects[n];
+        const rect = if (fragments.len != 0) breaks.mode.flowRect(fragments[0].rect, .{}) else breaks.rects[n];
         if (!place.isSet() or place.flow != breaks.flow) return rect;
         return .{ .x = rect.x - breaks.all()[place.first].by.x, .y = place.top, .w = rect.w, .h = place.bottom - place.top };
     }
@@ -407,6 +413,23 @@ pub const Breaks = struct {
         return breaks.columns.all()[breaks.flow].columns.items;
     }
 };
+
+/// The corners at `side` of a box.
+pub fn cornersAt(side: logical.Side) [2]std.meta.FieldEnum(geometry.Corners) {
+    return switch (side) {
+        .top => .{ .top_left, .top_right },
+        .right => .{ .top_right, .bottom_right },
+        .bottom => .{ .bottom_left, .bottom_right },
+        .left => .{ .top_left, .bottom_left },
+    };
+}
+
+/// Takes the round corners at `side` of a box away.
+pub fn squareOff(radii: *geometry.Corners, side: logical.Side) void {
+    for (cornersAt(side)) |corner| switch (corner) {
+        inline else => |name| @field(radii, @tagName(name)) = 0,
+    };
+}
 
 fn orderFragment(n: u32, fragment: Fragment) std.math.Order {
     return std.math.order(n, fragment.node);

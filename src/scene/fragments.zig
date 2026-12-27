@@ -365,7 +365,12 @@ fn paintBroken(
             continue;
         }
         rect.* = paintedRect(fragment.*, mode, is_clone);
-        if (substitute) |own| own.rect = .{ .x = rect.x + background.x - whole.x, .y = rect.y, .w = rect.w + background.w - whole.w, .h = rect.h };
+        if (substitute) |own| {
+            const box = mode.flowRect(rect.*, .{});
+            const natural = mode.flowRect(whole, .{});
+            const shown = mode.flowRect(background, .{});
+            own.rect = mode.rectOf(.{ .x = box.x + shown.x - natural.x, .y = box.y, .w = box.w + shown.w - natural.w, .h = box.h }, .{});
+        }
         const run = if (is_clone) undefined else try into.openCut(gpa, tape, bandOf(fragment.*, mode));
         if (try scene.paintOwn(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha)) |part| {
             const shown = if (is_clone) part else cutTo(part, bandOf(fragment.*, mode));
@@ -399,7 +404,7 @@ pub fn areaAround(tape: *const Tape, substitute: *const css_table.Substitute, pi
     var table = parents[n];
     while (table != 0 and !position.rareLayoutOf(tape, table).display.isTable()) table = parents[table];
     const breaks = css_fragments.Breaks.of(tape, table, scale) orelse return substitute.rect;
-    return breaks.around(substitute.rect, piece);
+    return breaks.mode.rectOf(breaks.around(breaks.mode.flowRect(substitute.rect, .{}), breaks.mode.flowRect(piece, .{})), .{});
 }
 
 /// The box that paint draws for `fragment`: itself where the box is cloned,
@@ -648,20 +653,10 @@ pub fn sideOf(mode: style.WritingMode, side: logical.Side) logical.Side {
     return flow.sideOf(side);
 }
 
-/// The corners at `side` of a box.
-fn cornersAt(side: logical.Side) [2]std.meta.FieldEnum(geometry.Corners) {
-    return switch (side) {
-        .top => .{ .top_left, .top_right },
-        .right => .{ .top_right, .bottom_right },
-        .bottom => .{ .bottom_left, .bottom_right },
-        .left => .{ .top_left, .bottom_left },
-    };
-}
-
 /// The larger radius of the two corners at `side`.
 pub fn radiusAt(radii: geometry.Corners, side: logical.Side) f32 {
     var largest: f32 = 0;
-    for (cornersAt(side)) |corner| switch (corner) {
+    for (css_fragments.cornersAt(side)) |corner| switch (corner) {
         inline else => |name| largest = @max(largest, @field(radii, @tagName(name))),
     };
     return largest;
@@ -672,9 +667,7 @@ pub fn squareOff(widths: *geometry.Edges, radii: *geometry.Corners, side: logica
     switch (side) {
         inline else => |name| @field(widths, @tagName(name)) = 0,
     }
-    for (cornersAt(side)) |corner| switch (corner) {
-        inline else => |name| @field(radii, @tagName(name)) = 0,
-    };
+    css_fragments.squareOff(radii, side);
 }
 
 /// Appends the quad of `fragment`, with the edges of the box where it has
