@@ -164,7 +164,7 @@ pub const Cause = struct {
 
 /// A view that declares other than the window shows.
 pub const Finding = struct {
-    /// The view's row, and the key of the slot that mounts it.
+    /// The view's row and its key.
     view: u32,
     key: Tape.Key,
     /// The view's type, as `@typeName` writes it.

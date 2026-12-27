@@ -102,6 +102,12 @@ pub fn accentOf(frame: usize) u24 {
     return @intCast((0x357bd4 + (frame * 0x101)) % (1 << 24));
 }
 
+/// The letter that `typing` types in frame `frame`, not that of the frame
+/// before.
+fn letterOf(frame: usize) []const u8 {
+    return if (frame % 2 == 0) "a" else "b";
+}
+
 /// The accent the sheet declares.
 const sheet_accent: Color = .rgb(0x357bd4);
 
@@ -252,7 +258,9 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, 
         }
         const mark = try meter.start();
         if (variant == .hover) try window.dispatch(.{ .pointer_move = points[hoveredMessage(frame)] });
-        if (variant == .typing) try window.dispatch(.{ .text = .init("a") });
+        // The field still shows the letter of the frame before, as its own
+        // body did not run since, and another letter changes what it shows.
+        if (variant == .typing) try window.dispatch(.{ .text = .init(letterOf(frame)) });
         try window.frame();
         const sample = try meter.stop(mark);
 
@@ -278,7 +286,7 @@ pub fn measure(gpa: std.mem.Allocator, io: Io, variant: Variant, frames: usize, 
         .looks_match = switch (variant) {
             .hover => showsTools(records, points[hoveredMessage(last)].y),
             .accent => std.meta.eql(records[2].color, Color.rgb(accentOf(last))) and records.len == quads,
-            .typing => std.mem.eql(u8, draft.items, "a") and showsLetter(records),
+            .typing => std.mem.eql(u8, draft.items, letterOf(last)) and showsLetter(records),
         },
     };
 }
@@ -344,6 +352,8 @@ test "a hover shows the tools of one message and runs no body, an accent colors 
             .typing => 2,
         };
         try testing.expectEqual(bodies, measurement.stats.views_rendered);
+        // The letter lays out the field again, and the page around it.
+        if (variant == .typing) try testing.expectEqual(2, measurement.stats.layouts);
     }
 }
 
