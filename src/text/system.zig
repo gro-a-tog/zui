@@ -597,7 +597,7 @@ pub fn System(comptime Stack: type) type {
 
         /// The ellipsis that `shapeEllipsis` gave `cached`, or the string that
         /// `shapeOverflow` did, or a mark of no glyph for a line it gave none.
-        fn ellipsisOf(system: *const Self, cached: *const LineCache.Line) wrap.Ellipsis {
+        inline fn ellipsisOf(system: *const Self, cached: *const LineCache.Line) wrap.Ellipsis {
             if (cached.string_mark != 0) return system.strings.values()[cached.string_mark - 1];
             return system.ellipses.get(.{ .font = cached.key.font, .size = cached.key.size }) orelse .empty;
         }
@@ -1362,7 +1362,7 @@ pub fn System(comptime Stack: type) type {
             scale: f32,
             target: *scene.Scene,
         ) !?scene.Record {
-            const at = vertical.penOf(mode, x, baseline, shaped.y);
+            const at = vertical.penOf(mode, x + shaped.drop, baseline, shaped.y);
             const is_turned = shaped.font.turn() != .none;
             const quarters = quartersOf(if (is_turned) at.y else at.x);
             const glyph = try system.atlas.get(gpa, &system.stack, .{

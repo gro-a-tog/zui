@@ -6223,7 +6223,9 @@ noinline fn paintInlineText(
     const box = nodes.items(.rect)[paragraph];
     const inset = tape.paragraphScratch().?.kept.items[p].inset;
     const origin: Point = .{ .x = box.x + inset.x, .y = box.y + inset.y };
-    try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
+    // In line: the paint of vertical text calls it too, and with a second caller
+    // LLVM kept it out of line here.
+    try @call(.always_inline, text_element.paintRun, .{ system, gpa, tape, p, @as(u32, @intCast(n)), origin, scene, &segment.records });
     try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return rect;
 }

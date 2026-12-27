@@ -6,9 +6,14 @@ const testing = std.testing;
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const Ui = @import("../Ui.zig");
-const Rect = @import("../geometry.zig").Rect;
+const geometry = @import("../geometry.zig");
+const Rect = geometry.Rect;
+const Size = geometry.Size;
 const Writing = @import("../style/writing_mode.zig").Writing;
 const TestWindow = @import("../testing.zig").Window;
+
+/// The window of a page, whose right edge is that of the box.
+const page_size: Size = .{ .w = 55, .h = 65 };
 
 /// `words` of 14 pixels, whose lines are 15 high, in a box 45 pixels square at
 /// (10, 20), as one text or as the runs of a paragraph.
@@ -59,7 +64,7 @@ fn expectRecords(window: *const TestWindow, kind: scene.Record.Kind, expected: [
 fn expectPage(comptime words: []const []const u8, comptime writing: Writing, expected: []const Rect) !void {
     inline for (.{ false, true }) |is_paragraph| {
         if (is_paragraph or words.len == 1) {
-            var window: TestWindow = try .init(testing.allocator, testing.io, Page(words, .{ .writing = writing }, is_paragraph), .{}, .{});
+            var window: TestWindow = try .init(testing.allocator, testing.io, Page(words, .{ .writing = writing }, is_paragraph), .{}, .{ .size = page_size });
             defer window.deinit();
             try window.frame();
             try expectGlyphs(&window, expected);
@@ -148,7 +153,7 @@ test "a character of the orientation Tr lies on its side without a glyph for a v
 }
 
 fn expectLines(comptime word: []const u8, comptime spacing: style.TextSpacing, comptime decoration: style.TextDecoration, expected: []const Rect) !void {
-    var window: TestWindow = try .init(testing.allocator, testing.io, DecoratedPage(&.{word}, spacing, true, decoration), .{}, .{});
+    var window: TestWindow = try .init(testing.allocator, testing.io, DecoratedPage(&.{word}, spacing, true, decoration), .{}, .{ .size = page_size });
     defer window.deinit();
     try window.frame();
     try expectRecords(&window, .quad, expected);
@@ -166,9 +171,9 @@ test "an underline of a vertical line goes on the side that its position or its 
     try expectLines(word, .{ .writing = vertical_rl, .variant = .{ .language = .of("ja") } }, .underline, &.{right});
     try expectLines(word, .{ .writing = vertical_rl, .variant = .{ .language = .of("ja") } }, .{ .line = .{ .underline = true }, .underline_position = .{ .side = .left } }, &.{left});
     try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .underline = true }, .underline_position = .{ .side = .right }, .underline_offset = .{ .length = 4 } }, &.{.{ .x = 59, .y = 20, .w = 1, .h = 28 }});
-    // The overline touches the text from inside, and moves over when the
+    // The overline crosses the text from inside, and moves over when the
     // underline takes its side.
-    try expectLines(word, .{ .writing = vertical_rl }, .overline, &.{.{ .x = 54, .y = 20, .w = 1, .h = 28 }});
+    try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .overline = true }, .skip_ink = .none }, &.{.{ .x = 54, .y = 20, .w = 1, .h = 28 }});
     try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .overline = true }, .underline_position = .{ .side = .right } }, &.{left});
 }
 
@@ -189,7 +194,7 @@ test "an underline of a vertical line skips the ink of the turned glyphs it cros
 test "a warm frame of vertical text allocates nothing" {
     inline for (.{ false, true }) |is_paragraph| {
         var failing: testing.FailingAllocator = .init(testing.allocator, .{});
-        var window: TestWindow = try .init(failing.allocator(), testing.io, Page(&.{three_lines}, .{ .writing = .{ .mode = .vertical_lr } }, is_paragraph), .{}, .{});
+        var window: TestWindow = try .init(failing.allocator(), testing.io, Page(&.{three_lines}, .{ .writing = .{ .mode = .vertical_lr } }, is_paragraph), .{}, .{ .size = page_size });
         defer window.deinit();
         for (0..2) |_| {
             window.invalidate();

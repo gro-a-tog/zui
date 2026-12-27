@@ -1094,6 +1094,9 @@ pub const ShapedGlyph = struct {
     advance: f32,
     /// The byte offset in the line of the text this glyph came from.
     cluster: u32,
+    /// How far past `x` the origin of a glyph that stands upright in a vertical
+    /// line lies, along the line. Its room starts at `x`, as any glyph's does.
+    drop: f16 = 0,
 };
 
 /// One rasterized glyph: a face, a glyph, a size in sixty-fourths of a device

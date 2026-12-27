@@ -3617,7 +3617,8 @@ const Pen = struct {
             out.appendAssumeCapacity(.{
                 .glyph = glyph.codepoint,
                 .font = font,
-                .x = shapedPixels(pen.x - position.y_offset),
+                .x = shapedPixels(pen.x),
+                .drop = @floatCast(shapedPixels(-@as(i64, position.y_offset))),
                 .y = -shapedPixels(pen.y + position.x_offset),
                 .advance = shapedPixels(-@as(i64, position.y_advance)),
                 .cluster = glyph.cluster,
@@ -6209,9 +6210,9 @@ test "an upright run stands by the font's vertical metrics and forms, as hb-shap
     const han = try stack.matchFont(.{ .family = family });
     try stack.shapeWith(gpa, "直骨。", han, 1000, .left_to_right, .{ .is_upright = true }, &glyphs);
     try testing.expectEqualSlices(text.ShapedGlyph, &.{
-        .{ .glyph = 24, .font = han, .x = 880, .y = 500, .advance = 1000, .cluster = 0 },
-        .{ .glyph = 29, .font = han, .x = 1880, .y = 500, .advance = 1000, .cluster = 3 },
-        .{ .glyph = 35, .font = han, .x = 2880, .y = 500, .advance = 1000, .cluster = 6 },
+        .{ .glyph = 24, .font = han, .x = 0, .drop = 880, .y = 500, .advance = 1000, .cluster = 0 },
+        .{ .glyph = 29, .font = han, .x = 1000, .drop = 880, .y = 500, .advance = 1000, .cluster = 3 },
+        .{ .glyph = 35, .font = han, .x = 2000, .drop = 880, .y = 500, .advance = 1000, .cluster = 6 },
     }, glyphs.items);
 }
 

@@ -125,8 +125,9 @@ pub fn shapeWith(
         glyph.* = .{
             .glyph = glyph.glyph,
             .font = font,
+            .x = px * @as(f32, @floatFromInt(index)),
             // Its baseline is as far under the top of its room as the ascent.
-            .x = px * (@as(f32, @floatFromInt(index)) + 0.75),
+            .drop = @floatCast(px * 0.75),
             .y = glyph.advance / 2,
             .advance = px,
             .cluster = glyph.cluster,
