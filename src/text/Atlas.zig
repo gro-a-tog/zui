@@ -481,11 +481,7 @@ fn add(atlas: *Atlas, gpa: Allocator, image: text.GlyphImage, bitmap: []const u8
     const row_bytes = @as(usize, width) * texel_bytes;
     const texels = target.upload_bytes.addManyAsSliceAssumeCapacity(row_bytes * height);
     @memset(texels, 0);
-    const bitmap_row_bytes = @as(usize, image.width) * texel_bytes;
-    for (0..image.height) |row| {
-        const from = bitmap[row * bitmap_row_bytes ..][0..bitmap_row_bytes];
-        @memcpy(texels[(row + border) * row_bytes + border * texel_bytes ..][0..bitmap_row_bytes], from);
-    }
+    copyRows(texels[border * (row_bytes + texel_bytes) ..], row_bytes, bitmap, @as(usize, image.width) * texel_bytes);
     target.uploads.appendAssumeCapacity(.{
         .format = image.format,
         .page = cell.page,
@@ -499,6 +495,39 @@ fn add(atlas: *Atlas, gpa: Allocator, image: text.GlyphImage, bitmap: []const u8
         .bearing_x = image.bearing_x,
         .bearing_y = image.bearing_y,
     };
+}
+
+/// Copies the rows of `from`, `len` bytes each with nothing between them, to
+/// `to`, where each starts `stride` bytes after the one above. Most glyphs are
+/// a few bytes wide, for which a call of `memcpy` costs more than the copy.
+fn copyRows(to: []u8, stride: usize, from: []const u8, len: usize) void {
+    switch (len) {
+        4...8 => copyNarrowRows(4, to, stride, from, len),
+        9...16 => copyNarrowRows(8, to, stride, from, len),
+        17...32 => copyNarrowRows(16, to, stride, from, len),
+        else => {
+            var start: usize = 0;
+            var at: usize = 0;
+            while (at < from.len) : (at += len) {
+                @memcpy(to[start..][0..len], from[at..][0..len]);
+                start += stride;
+            }
+        },
+    }
+}
+
+/// `copyRows` for rows of `half` bytes to twice as many, each in two copies of
+/// `half` bytes that may overlap.
+inline fn copyNarrowRows(comptime half: usize, to: []u8, stride: usize, from: []const u8, len: usize) void {
+    var start: usize = 0;
+    var at: usize = 0;
+    while (at < from.len) : (at += len) {
+        const row = to[start..][0..len];
+        const source = from[at..][0..len];
+        row[0..half].* = source[0..half].*;
+        row[len - half ..][0..half].* = source[len - half ..][0..half].*;
+        start += stride;
+    }
 }
 
 /// Where the texels of one cell of a picture sit in the `rgba8` atlas.
@@ -630,6 +659,21 @@ const Boxes = struct {
 
 fn overlaps(a: scene.AtlasRect, b: scene.AtlasRect) bool {
     return a.x < b.x + b.w and b.x < a.x + a.w and a.y < b.y + b.h and b.y < a.y + a.h;
+}
+
+test copyRows {
+    var from: [3 * 40]u8 = undefined;
+    for (&from, 0..) |*byte, index| byte.* = @intCast(index + 1);
+    for (1..41) |len| {
+        const stride = len + 2;
+        var to: [3 * 42]u8 = @splat(0);
+        copyRows(to[1..], stride, from[0 .. 3 * len], len);
+        for (0..3) |row| {
+            try std.testing.expectEqual(0, to[row * stride]);
+            try std.testing.expectEqualSlices(u8, from[row * len ..][0..len], to[row * stride + 1 ..][0..len]);
+            try std.testing.expectEqual(0, to[row * stride + 1 + len]);
+        }
+    }
 }
 
 test "a glyph is rasterized once and uploaded inside a clear border" {
