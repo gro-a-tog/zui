@@ -158,3 +158,32 @@ test "a warm frame of a view in a plane allocates nothing" {
     }
     try testing.expectEqual(allocated_bytes, failing.allocated_bytes);
 }
+
+test "a view that is gone takes its planes with it, and what they showed" {
+    const Room = struct {
+        pub const Props = struct { is_open: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const room = ui.open(.{ .width = .{ .grow = 1 }, .height = .{ .grow = 1 }, .background = .rgb(0xffffff) });
+            defer ui.close(room);
+            if (props.is_open.*) _ = ui.mount(Page, .{}, .{});
+        }
+    };
+    var is_open = true;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Room, .{ .is_open = &is_open }, .{
+        .sheet = Page.sheet ++ ".holder { overflow: hidden }",
+        .has_damage = true,
+        .size = .{ .w = 120, .h = 100 },
+    });
+    defer window.deinit();
+    var pictures: Pictures = try .init(&window);
+    defer pictures.deinit();
+    try pictures.expectColor(34, 34, 0xff0000);
+    for ([_]bool{ false, true, false }) |opens| {
+        is_open = opens;
+        window.invalidate();
+        try pictures.drawAt(&window, 0);
+        try pictures.expectColor(34, 34, if (opens) 0xff0000 else 0xffffff);
+        for (window.core.scene.spatial.items) |spatial| if (!opens) try testing.expectEqual(0, spatial.planes.items.len);
+    }
+}

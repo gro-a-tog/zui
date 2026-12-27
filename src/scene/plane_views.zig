@@ -211,16 +211,13 @@ pub fn shownRecord(scene: *const Scene, index: u32, record: u32) Rect {
 
 /// Where the planes around view segment `index` show.
 noinline fn shownView(scene: *const Scene, index: u32) Rect {
-    var shown: ?Rect = null;
-    // The planes of a view that is gone stay until another takes its row, and
-    // may name a segment that is in use again, so the first is not enough.
     for (scene.spatial.items, 0..) |*spatial, view| {
         if (spatial.gpa == null) continue;
         for (scene.segments.items[spatial.segment].children.items, 0..) |child, at| {
-            if (isAround(scene, child.segment, index)) shown = add(shown orelse .{}, shownHeld(scene, @intCast(view), .{ .child = @intCast(at) }));
+            if (isAround(scene, child.segment, index)) return shownHeld(scene, @intCast(view), .{ .child = @intCast(at) });
         }
     }
-    return shown orelse scene.drawn.items[index].covered;
+    return scene.drawn.items[index].covered;
 }
 
 /// Whether view segment `index` is `around` or draws inside it, outside any
