@@ -6,9 +6,11 @@
 
 const css_columns = @import("columns.zig");
 const fragments = @import("fragments.zig");
+const flows = @import("flows.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
 const position = @import("position.zig");
+const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
@@ -40,19 +42,21 @@ pub noinline fn rectIn(tape: *const Tape, n: u32, container: ?u32, scale: f32) R
     const scratch = tape.columnScratch().?;
     const rect = tape.nodes.items(.rect)[n];
     const place = placeOf(tape, n) orelse return position.rectOverLines(tape, n, scale) orelse rect;
-    var hull: Hull = .{ .scratch = scratch, .target = if (container) |around| (if (placeOf(tape, around)) |outer| outer.flow else none) else none };
+    var hull: Hull = .{ .tape = tape, .scratch = scratch, .target = if (container) |holder| (if (placeOf(tape, holder)) |outer| outer.flow else none) else none };
     if (place.flow == hull.target or place.flow == none) return position.rectOverLines(tape, n, scale) orelse rect;
     if (addLines(&hull, tape, n, place, scale)) return hull.rect.?;
+    const around: Turned = .of(tape, scratch.all()[place.flow].mode);
+    const box = around.fromTape(rect);
     const columns = scratch.all()[place.flow].columns.items;
     // A relative position moved it since the cut.
     const own = scratch.cut.places.items[n];
-    const moved = if (own.isSet()) rect.y - own.top else if (own.is_line) rect.y - own.over else 0;
-    var top = rect.y - moved;
-    const bottom = top + rect.h;
+    const moved = if (own.isSet()) box.y - own.top else if (own.is_line) box.y - own.over else 0;
+    var top = box.y - moved;
+    const bottom = top + box.h;
     for (columns[place.first .. place.last + 1], place.first..) |column, k| {
         const is_last = k == place.last;
         const end = if (is_last) bottom else @max(@min(column.start + column.height, bottom), top);
-        hull.add(place.flow, @intCast(k), .{ .x = rect.x, .y = top + moved, .w = rect.w, .h = end - top });
+        hull.add(place.flow, @intCast(k), around.toTape(.{ .x = box.x, .y = top + moved, .w = box.w, .h = end - top }));
         if (!is_last) top = @max(columns[k + 1].start, top);
     }
     return hull.rect.?;
@@ -79,12 +83,13 @@ fn pieceOf(tape: *const Tape, lines: inline_layout.Fragments, fragment: inline_l
 /// Where `fragment` of element `n` among the `lines` of a paragraph of `tape`
 /// stands, wherever a column took its line.
 pub fn lineRect(tape: *const Tape, n: u32, lines: inline_layout.Fragments, fragment: inline_layout.Fragment, scale: f32) Rect {
+    const flow: flows.Lines = .of(tape, lines.paragraph);
     var origin = position.lineOrigin(tape, lines.paragraph, lines.inset, n);
     if (tape.columnScratch() != null) {
-        const by = movedLine(tape, lines, fragment, scale);
+        const by = flow.vectorToTape(movedLine(tape, lines, fragment, scale));
         origin = .{ .x = origin.x + by.x, .y = origin.y + by.y };
     }
-    return inline_layout.Fragments.rectOf(fragment, origin, lines.at, scale);
+    return inline_layout.Fragments.rectIn(flow, fragment, origin, lines.at, scale);
 }
 
 /// How far the line of `fragment` stands from where the corner of its paragraph
@@ -94,8 +99,9 @@ noinline fn movedLine(tape: *const Tape, lines: inline_layout.Fragments, fragmen
     if (!isInFlow(tape)) return piece.by;
     const scratch = tape.columnScratch().?;
     const n = lines.paragraph;
-    const top = tape.nodes.items(.rect)[n].y;
-    const corner = top + tape.nodes.items(.layout)[n].padding.top;
+    const around: Turned = .of(tape, flows.Lines.of(tape, n).mode);
+    const top = around.fromTape(tape.nodes.items(.rect)[n]).y;
+    const corner = top + around.edgesOf(tape.nodes.items(.layout)[n].padding).top;
     const place = scratch.cut.places.items[n];
     const flow = &scratch.all()[piece.flow];
     const start = if (flow.node == n) flow.columns.items[0].start else if (place.isSet()) piece.top + top - place.top else corner - scratch.cut.piecesOf(n)[0].by.y;
@@ -112,7 +118,33 @@ fn placeOf(tape: *const Tape, n: u32) ?fragments.Place {
     return places[at];
 }
 
+/// The flow of `mode` and the one that a tape is in, both from the corner of
+/// the space of the tape.
+const Turned = struct {
+    mode: style.WritingMode = .horizontal_tb,
+    frame: style.WritingMode = .horizontal_tb,
+    screen: geometry.Size = .{},
+
+    fn of(tape: *const Tape, mode: style.WritingMode) Turned {
+        const turned = position.turnedFlows(tape) orelse return .{};
+        return .{ .mode = mode, .frame = turned.frame, .screen = turned.screen };
+    }
+
+    fn fromTape(turned: *const Turned, rect: Rect) Rect {
+        return flows.rectBetween(rect, turned.frame, turned.mode, turned.screen);
+    }
+
+    fn toTape(turned: *const Turned, rect: Rect) Rect {
+        return flows.rectBetween(rect, turned.mode, turned.frame, turned.screen);
+    }
+
+    fn edgesOf(turned: *const Turned, edges: geometry.Edges) geometry.Edges {
+        return flows.turned(geometry.Edges, edges, turned.frame, turned.mode);
+    }
+};
+
 const Hull = struct {
+    tape: *const Tape,
     scratch: *const css_columns.Scratch,
     /// The flow that the rectangle is in, or `none` for the view.
     target: u32,
@@ -127,8 +159,13 @@ const Hull = struct {
             const container = &hull.scratch.all()[at];
             const column = container.columns.items[column_index];
             const row = container.rows.items[column.row];
-            moved.x += @as(f32, @floatFromInt(column_index - row.first)) * (container.width + container.gap);
-            moved.y += row.y - column.start;
+            const turned: Turned = .of(hull.tape, container.mode);
+            const by = flows.vectorBetween(.{
+                .x = @as(f32, @floatFromInt(column_index - row.first)) * (container.width + container.gap),
+                .y = row.y - column.start,
+            }, turned.mode, turned.frame);
+            moved.x += by.x;
+            moved.y += by.y;
             column_index = row.outer;
             at = hull.scratch.cut.places.items[container.node].flow;
         }

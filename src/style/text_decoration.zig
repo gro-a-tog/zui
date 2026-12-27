@@ -79,16 +79,35 @@ pub const Offset = union(enum) {
     sum: Distance,
 };
 
-/// Where an underline goes: CSS's `text-underline-position` in a
-/// horizontal writing mode, where `left` and `right` read as `auto`.
-pub const UnderlinePosition = enum(u2) {
-    /// Below the baseline, by a gap that follows the font size, as WebKit
-    /// puts it.
-    auto,
-    /// Where the font's underline metrics put it.
-    from_font,
-    /// Below the lowest descent of the text, clear of every descender.
-    under,
+/// Where an underline goes: CSS's `text-underline-position`
+/// (css-text-decor-4 §2.7).
+pub const UnderlinePosition = bitpack struct(u8) {
+    line: Line = .auto,
+    side: Side = .auto,
+    _: u4 = 0,
+
+    pub const auto: UnderlinePosition = .{};
+    pub const from_font: UnderlinePosition = .{ .line = .from_font };
+    pub const under: UnderlinePosition = .{ .line = .under };
+
+    /// Beside the alphabetic baseline.
+    pub const Line = enum(u2) {
+        /// Below the baseline, by a gap that follows the font size, as WebKit
+        /// puts it.
+        auto,
+        /// Where the font's underline metrics put it.
+        from_font,
+        /// Below the lowest descent of the text, clear of every descender.
+        under,
+    };
+
+    /// Beside a vertical line, which text that reads horizontally ignores.
+    pub const Side = enum(u2) {
+        /// The one that the language of the text has.
+        auto,
+        left,
+        right,
+    };
 };
 
 /// Whether an underline or an overline leaves gaps where it crosses the

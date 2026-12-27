@@ -165,6 +165,15 @@ const Word = struct {
             };
         }
 
+        /// Whose lines the axis of the keyword runs along or across.
+        fn along(kind: Kind) Area.By {
+            return switch (kind) {
+                .x, .y, .any => .physical,
+                .@"inline", .block, .plain => .container,
+                .self_inline, .self_block, .self_plain => .self,
+            };
+        }
+
         /// Whether `other` may stand beside it (§3.1.2).
         fn goesWith(kind: Kind, other: Kind) bool {
             if (kind == .any or other == .any) return true;
@@ -226,12 +235,14 @@ fn readWord(reader: *Reader) ?Word {
 pub fn readArea(reader: *Reader) ?Area {
     const first = readWord(reader) orelse return null;
     const second = readWord(reader) orelse {
-        const is_across = first.kind.isAcross() orelse return .{ .across = first.tracks, .down = first.tracks };
-        return if (is_across) .{ .across = first.tracks, .down = .all } else .{ .across = .all, .down = first.tracks };
+        const is_across = first.kind.isAcross() orelse return .{ .across = first.tracks, .down = first.tracks, .along = first.kind.along() };
+        return if (is_across) .{ .across = first.tracks, .down = .all, .along = first.kind.along() } else .{ .across = .all, .down = first.tracks, .along = first.kind.along() };
     };
     if (!first.kind.goesWith(second.kind)) return null;
     const is_across = first.kind.isAcross() orelse if (second.kind.isAcross()) |other| !other else false;
-    return if (is_across) .{ .across = first.tracks, .down = second.tracks } else .{ .across = second.tracks, .down = first.tracks };
+    // `center span-all` is of the blocks and then of the lines.
+    const along: Area.By = if (first.kind != .any) first.kind.along() else if (second.kind != .any) second.kind.along() else .container;
+    return if (is_across) .{ .across = first.tracks, .down = second.tracks, .along = along } else .{ .across = second.tracks, .down = first.tracks, .along = along };
 }
 
 /// `position-try-fallbacks` past `none` (§6.1), written into `buffer`, which
@@ -332,10 +343,12 @@ test readArea {
         .{ "center", .{ .across = .{ .span = .center }, .down = .{ .span = .center } } },
         .{ "span-right top", .{ .across = .{ .span = .to_end, .by = .physical }, .down = .{ .span = .start, .by = .physical } } },
         .{ "center left", .{ .across = .{ .span = .start, .by = .physical }, .down = .{ .span = .center } } },
-        .{ "start end", .{ .across = .{ .span = .end }, .down = .{ .span = .start } } },
-        .{ "SPAN-ALL inline-start", .{ .across = .{ .span = .start }, .down = .all } },
+        .{ "start end", .{ .across = .{ .span = .end }, .down = .{ .span = .start }, .along = .container } },
+        .{ "center span-all", .{ .across = .all, .down = .{ .span = .center }, .along = .container } },
+        .{ "self-block-end center", .{ .across = .{ .span = .center }, .down = .{ .span = .end, .by = .self }, .along = .self } },
+        .{ "SPAN-ALL inline-start", .{ .across = .{ .span = .start }, .down = .all, .along = .container } },
         .{ "self-x-end y-start", .{ .across = .{ .span = .end, .by = .self }, .down = .{ .span = .start } } },
-        .{ "span-self-end", .{ .across = .{ .span = .to_end, .by = .self }, .down = .{ .span = .to_end, .by = .self } } },
+        .{ "span-self-end", .{ .across = .{ .span = .to_end, .by = .self }, .down = .{ .span = .to_end, .by = .self }, .along = .self } },
         .{ "top bottom", null },
         .{ "left block-start", null },
         .{ "start self-start", null },

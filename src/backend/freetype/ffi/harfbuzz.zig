@@ -295,10 +295,28 @@ pub const Language = struct {
     }
 };
 
-/// The way a line runs.
+/// The way a line runs. The two that run along the height take the font's
+/// vertical metrics and its forms for vertical text.
 pub const Direction = enum {
     left_to_right,
     right_to_left,
+    top_to_bottom,
+    bottom_to_top,
+
+    pub fn isVertical(direction: Direction) bool {
+        return switch (direction) {
+            .left_to_right, .right_to_left => false,
+            .top_to_bottom, .bottom_to_top => true,
+        };
+    }
+
+    /// Whether the glyphs come in the opposite order of the text.
+    pub fn isBackward(direction: Direction) bool {
+        return switch (direction) {
+            .left_to_right, .top_to_bottom => false,
+            .right_to_left, .bottom_to_top => true,
+        };
+    }
 };
 
 /// A script of Unicode (UAX #24), by its ISO 15924 tag.
@@ -398,13 +416,42 @@ pub const Buffer = struct {
         if (forced) |way| c.hb_buffer_set_direction(buffer.handle, switch (way) {
             .left_to_right => c.HB_DIRECTION_LTR,
             .right_to_left => c.HB_DIRECTION_RTL,
+            .top_to_bottom => c.HB_DIRECTION_TTB,
+            .bottom_to_top => c.HB_DIRECTION_BTT,
         });
         // Set before the guess, which takes a language only where none is.
         if (language.handle != null) c.hb_buffer_set_language(buffer.handle, language.handle);
         c.hb_buffer_guess_segment_properties(buffer.handle);
         const settings: [*c]const c.hb_feature_t = if (features.len == 0) null else @ptrCast(features.ptr);
-        c.hb_shape(font.handle, buffer.handle, settings, @intCast(features.len));
+        const is_down = if (forced) |way| way == .top_to_bottom or way == .bottom_to_top else false;
+        if (is_down) {
+            buffer.shapeDown(font, settings, @intCast(features.len));
+        } else {
+            c.hb_shape(font.handle, buffer.handle, settings, @intCast(features.len));
+        }
         if (c.hb_buffer_allocation_successful(buffer.handle) == 0) return error.OutOfMemory;
+    }
+
+    /// `hb_shape` for text that runs down. HarfBuzz 12 keeps the vertical origin
+    /// of a glyph as it was at the size first asked for, so every such text is
+    /// shaped at one size and its positions brought to the font's.
+    noinline fn shapeDown(buffer: Buffer, font: Font, settings: [*c]const c.hb_feature_t, len: c_uint) void {
+        var size: c_int = 0;
+        c.hb_font_get_scale(font.handle, &size, null);
+        const units: c_int = @intCast(c.hb_face_get_upem(c.hb_font_get_face(font.handle)));
+        const held = units * 4096;
+        c.hb_font_set_scale(font.handle, held, held);
+        c.hb_shape(font.handle, buffer.handle, settings, len);
+        c.hb_font_set_scale(font.handle, size, size);
+
+        var count: c_uint = 0;
+        const all: ?[*]c.hb_glyph_position_t = c.hb_buffer_get_glyph_positions(buffer.handle, &count);
+        for ((all orelse return)[0..count]) |*position| {
+            inline for (.{ "x_advance", "y_advance", "x_offset", "y_offset" }) |field| {
+                const value = &@field(position, field);
+                value.* = @intCast(@divFloor(@as(i64, value.*) * size + @divTrunc(held, 2), held));
+            }
+        }
     }
 
     /// Gives each no-break space of the text added the glyph of a space, which
@@ -429,9 +476,14 @@ pub const Buffer = struct {
     }
 
     /// The way the shaped text runs. Glyphs are in visual order, so their
-    /// clusters fall when it runs right to left.
+    /// clusters fall when it runs right to left or bottom to top.
     pub fn direction(buffer: Buffer) Direction {
-        return if (c.hb_buffer_get_direction(buffer.handle) == c.HB_DIRECTION_RTL) .right_to_left else .left_to_right;
+        return switch (c.hb_buffer_get_direction(buffer.handle)) {
+            c.HB_DIRECTION_RTL => .right_to_left,
+            c.HB_DIRECTION_TTB => .top_to_bottom,
+            c.HB_DIRECTION_BTT => .bottom_to_top,
+            else => .left_to_right,
+        };
     }
 
     /// The shaped glyphs, in visual order. They are the buffer's, and the

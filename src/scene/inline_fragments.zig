@@ -6,9 +6,11 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
-const bidi = @import("../text/bidi.zig");
+const flows = @import("../layout/flows.zig");
+const scene_fragments = @import("fragments.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("../layout/inline.zig");
+const logical = @import("../css/logical.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
@@ -25,24 +27,17 @@ pub const Piece = struct {
     band: Rect,
     /// The fragment's own rectangle.
     rect: Rect,
-    /// Whether it has the left and the right edge of the box.
+    /// Whether it has the line-left and the line-right edge of the box.
     has_left: bool,
     has_right: bool,
+    lines: flows.Lines,
 
     /// `look`, the box's, with no border and no round corners at an edge
     /// where a line cut the fragment.
     pub fn slice(piece: Piece, look: Tape.Paint) Tape.Paint {
         var cut = look;
-        if (!piece.has_left) {
-            cut.border_widths.left = 0;
-            cut.radius.top_left = 0;
-            cut.radius.bottom_left = 0;
-        }
-        if (!piece.has_right) {
-            cut.border_widths.right = 0;
-            cut.radius.top_right = 0;
-            cut.radius.bottom_right = 0;
-        }
+        if (!piece.has_left) scene_fragments.squareOff(&cut.border_widths, &cut.radius, scene_fragments.sideOf(piece.lines.mode, .left));
+        if (!piece.has_right) scene_fragments.squareOff(&cut.border_widths, &cut.radius, scene_fragments.sideOf(piece.lines.mode, .right));
         return cut;
     }
 };
@@ -58,6 +53,7 @@ pub const Iterator = struct {
     fragments: inline_layout.Fragments,
     /// Where the lines of the paragraph start for the box.
     origin: geometry.Point,
+    lines: flows.Lines,
     scale: f32,
     /// The length of the whole box, and how much of it is passed.
     length: f32,
@@ -74,7 +70,8 @@ pub const Iterator = struct {
         while (it.index < all.len and all[it.index].box != fragments.box) it.index += 1;
         if (it.index == all.len) return null;
         const fragment = &all[it.index];
-        const rect = it.rectOf(it.index);
+        const shown = it.rectOf(it.index);
+        const rect = it.lines.fromTape(shown);
         it.index += 1;
         defer it.passed += rect.w;
         const is_reversed = fragments.direction == .right_to_left;
@@ -90,16 +87,17 @@ pub const Iterator = struct {
         const before: f32 = if (fragment.has_left) far else 0;
         const after: f32 = if (fragment.has_right) far else 0;
         return .{
-            .whole = .{ .x = rect.x - past, .y = rect.y, .w = length, .h = rect.h },
-            .band = .{ .x = rect.x - before, .y = rect.y - far, .w = before + rect.w + after, .h = far + rect.h + far },
-            .rect = rect,
+            .whole = it.lines.toTape(.{ .x = rect.x - past, .y = rect.y, .w = length, .h = rect.h }),
+            .band = it.lines.toTape(.{ .x = rect.x - before, .y = rect.y - far, .w = before + rect.w + after, .h = far + rect.h + far }),
+            .rect = shown,
             .has_left = fragment.has_left,
             .has_right = fragment.has_right,
+            .lines = it.lines,
         };
     }
 
     fn rectOf(it: *const Iterator, index: usize) Rect {
-        return inline_layout.Fragments.rectOf(it.fragments.all[index], it.origin, it.fragments.at, it.scale);
+        return inline_layout.Fragments.rectIn(it.lines, it.fragments.all[index], it.origin, it.fragments.at, it.scale);
     }
 };
 
@@ -113,23 +111,26 @@ pub noinline fn iterate(tape: *const Tape, n: u32, scale: f32) ?Iterator {
     var it: Iterator = .{
         .fragments = fragments,
         .origin = position.lineOrigin(tape, fragments.paragraph, fragments.inset, n),
+        .lines = .of(tape, fragments.paragraph),
         .scale = scale,
         .length = 0,
-        .hidden = endRoomOf(tape.nodes.items(.paint)[n], fragments.direction),
+        .hidden = 0,
         .is_cloned = fragments.lines.isCloned(fragments.box),
     };
     for (fragments.all, 0..) |fragment, i| {
-        if (fragment.box == fragments.box) it.length += it.rectOf(i).w;
+        if (fragment.box == fragments.box) it.length += it.lines.fromTape(it.rectOf(i)).w;
     }
+    it.hidden = endRoomOf(tape.nodes.items(.paint)[n], scene_fragments.sideOf(it.lines.mode, if (fragments.direction == .left_to_right) .right else .left));
     return it;
 }
 
-/// The room that the end edge of a box takes with its border and its corners.
-fn endRoomOf(look: Tape.Paint, direction: bidi.Direction) f32 {
-    return switch (direction) {
-        .left_to_right => look.border_widths.right + @max(look.radius.top_right, look.radius.bottom_right),
-        .right_to_left => look.border_widths.left + @max(look.radius.top_left, look.radius.bottom_left),
+/// The room that the edge of a box at `side` takes with its border and its
+/// corners.
+fn endRoomOf(look: Tape.Paint, side: logical.Side) f32 {
+    const width = switch (side) {
+        inline else => |name| @field(look.border_widths, @tagName(name)),
     };
+    return width + scene_fragments.radiusAt(look.radius, side);
 }
 
 /// Whether an element of `tape` with a decor is an inline box that lines
@@ -170,8 +171,9 @@ pub fn paint(gpa: Allocator, tape: *Tape, segment: *Segment, n: u32, given: Iter
         rect.* = if (has_runs) piece.whole else piece.rect;
         if (!has_runs) {
             look.* = piece.slice(whole_look);
-            if (!piece.has_left) padding.left = 0;
-            padding.right = if (piece.has_right) insets.right else 0;
+            padding.* = insets;
+            if (!piece.has_left) clearSide(padding, scene_fragments.sideOf(piece.lines.mode, .left));
+            if (!piece.has_right) clearSide(padding, scene_fragments.sideOf(piece.lines.mode, .right));
         }
         try segment.records.ensureUnusedCapacity(gpa, room);
         const looks = segment.effect_looks.items.len;
@@ -188,6 +190,12 @@ pub fn paint(gpa: Allocator, tape: *Tape, segment: *Segment, n: u32, given: Iter
         drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
     }
     return drawn;
+}
+
+fn clearSide(edges: *geometry.Edges, side: logical.Side) void {
+    switch (side) {
+        inline else => |name| @field(edges, @tagName(name)) = 0,
+    }
 }
 
 /// Opens a run of `segment` that shows what it holds inside `band`.

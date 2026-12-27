@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style>
+/* A cell of a vertical line, whose glyph a horizontal line draws. */
+i { display: inline-block; position: relative; width: 24px; height: 16px; font-style: normal }
+/* Inter has no vertical metrics, so a letter takes the height of the font. */
+i.letter { height: 19.36px }
+b { position: absolute; left: 0; top: 0; width: 24px; height: 16px; line-height: 16px; text-align: center; writing-mode: horizontal-tb; font-weight: 400; font-feature-settings: "vert" }
+i.letter b { top: 1.5px }
+</style>
+<style id="sheet">
+.page { flex-direction: row; padding: 8px; gap: 8px; font-family: Inter; font-size: 16px }
+.line { height: 260px; line-height: 24px; background: #e2e8f0 }
+.rl { writing-mode: vertical-rl }
+.upright { writing-mode: vertical-rl; text-orientation: upright }
+.sideways { writing-mode: vertical-rl; text-orientation: sideways }
+.lr { writing-mode: vertical-lr }
+.sideways-rl { writing-mode: sideways-rl }
+.lying { text-orientation: sideways; color: #c00000 }
+.small { font-size: 10px }
+.raised { vertical-align: 4px }
+.standing { text-orientation: mixed; color: #c00000 }
+.sideways-lr { writing-mode: sideways-lr }
+</style>
+<div class="page">
+<p class="line rl"><i><b>日</b></i><i><b>本</b></i><i><b>語</b></i>abc<i><b>、</b></i><i><b>「</b></i><i><b>縦</b></i><i><b>書</b></i><i><b>」</b></i><i><b>。</b></i>x<i><b>ー</b></i></p>
+<p class="line rl"><i><b>日</b></i><i class="letter"><b>A</b></i><i class="letter"><b>B</b></i><i class="letter"><b>C</b></i><i><b>本</b></i></p>
+<p class="line sideways">日本語のabcと文字</p>
+<p class="line lr"><i><b>日</b></i><i><b>本</b></i><i><b>語</b></i>abc<i><b>、</b></i><i><b>「</b></i><i><b>縦</b></i><i><b>書</b></i><i><b>」</b></i><i><b>。</b></i>x<i><b>ー</b></i></p>
+<p class="line sideways-rl">日本 sideways</p>
+<p class="line sideways-lr">日本 sideways</p>
+<p class="line rl">ab<span class="lying">日本語cd</span>ef<span class="lying small">日本gh</span>ij</p>
+<p class="line rl">ab<span class="lying raised">日本語cd</span>ef</p>
+<p class="line sideways">日本<span class="standing">abcd</span>文字</p>
+<p class="line lr">ab<span class="lying">日本語cd</span>ef<span class="lying small">日本gh</span>ij</p>
+</div>

@@ -95,7 +95,7 @@ pub fn inherited(window: *const TestWindow, id: Tape.Id) style.Inherited.Resolve
 }
 
 /// Where layout put the element named `id`, in the window's root view.
-pub fn rect(window: *const TestWindow, id: Tape.Id) geometry.Rect {
+pub fn rect(window: anytype, id: Tape.Id) geometry.Rect {
     return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[find(window, id)];
 }
 

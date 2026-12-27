@@ -71,6 +71,11 @@ pub fn Page(comptime items: []const Item) type {
     };
 }
 
+fn sizeOf(window: *const Window, n: u32) geometry.Size {
+    const rect = rectOf(window, n);
+    return .{ .w = rect.w, .h = rect.h };
+}
+
 /// A window of `items` under `sheet`, with a font of 16 pixels that keeps the
 /// line breaks of its text.
 pub fn open(comptime items: []const Item, comptime sheet: []const u8) !Window {
@@ -184,7 +189,22 @@ test "a float before the clamp point makes the block no taller and shows no fart
     defer window.deinit();
     try testing.expectEqual(22, rectOf(&window, 0).h);
     try testing.expectEqual(100, rectOf(&window, 1).h);
-    try testing.expectEqual(19, css_clamp.floorOf(tapeOf(&window), 1).?);
+    const shown = css_clamp.shownOf(tapeOf(&window), 1).?;
+    try testing.expectEqual(19, shown.y + shown.h);
+}
+
+test "a block whose lines are vertical on a horizontal page clamps them as a horizontal one does" {
+    const items: []const Item = &.{ .{ .block = "c" }, .{ .paragraph = "p" }, .{ .text = "aa" }, .close, .{ .paragraph = "p" }, .{ .text = "bb\ncc\ndd" }, .close, .{ .block = "last" }, .close, .close };
+    inline for (.{ "line-clamp: 2", "line-clamp: auto; max-block-size: 40px" }) |clamp| {
+        inline for (.{ "vertical-rl", "vertical-lr", "sideways-lr" }) |mode| {
+            errdefer std.log.err("{s} {s}", .{ clamp, mode });
+            var window = try open(items, ".last { block-size: 5px } .c { width: auto; writing-mode: " ++ mode ++ "; inline-size: 100px; " ++ clamp ++ " }");
+            defer window.deinit();
+            try testing.expectEqual(geometry.Size{ .w = 32, .h = 100 }, sizeOf(&window, 0));
+            try expectLines(&window, 0, &.{"aa"}, .none);
+            try expectLines(&window, 1, &.{"bb"}, .ellipsis);
+        }
+    }
 }
 
 test "the content that a clamp hides and its ellipsis leave the width that the content gives alone (css-overflow-4 §4.2, §5.3)" {
@@ -432,7 +452,7 @@ test "a clamp lays out the view it is in and no other, and only when that view c
         const views = window.core.views.slice();
         const quote, const field = views.items(.children)[Core.root].items[0..2].*;
         try testing.expectEqual(48, views.items(.size)[quote].h);
-        try testing.expect(!views.items(.tape)[field].layout_scratch.?.has_clamp);
+        try testing.expect(!views.items(.tape)[field].layout_scratch.?.apart.has_clamp);
 
         typed = "ab";
         window.core.invalidate(field);

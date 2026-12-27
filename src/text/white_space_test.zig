@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
+const Rect = geometry.Rect;
 const inline_layout = @import("../layout/inline.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -189,6 +190,45 @@ test "under plaintext each forced break starts a bidi paragraph with a direction
     defer window.deinit();
     try testing.expectEqual(0, penOf(&window, 0).x);
     try testing.expectEqual(80 - 16, penOf(&window, 5).x);
+}
+
+test "under plaintext a block among the runs starts a bidi paragraph with a direction of its own (css-writing-modes-4 §2.4.2)" {
+    const runs: []const Item = &.{ .{ .text = "ab" }, .{ .open = "b" }, .{ .open = "block" }, .close, .close, .{ .text = "\u{5d0}\u{5d1}" } };
+    var window = try open(runs, ".p { width: 80px; unicode-bidi: plaintext; text-align: start } .block { display: block; height: 4px }");
+    defer window.deinit();
+    try testing.expectEqual(0, penOf(&window, 0).x);
+    try testing.expectEqual(80 - 16, penOf(&window, 9).x);
+}
+
+/// Text on both sides of a block in one of class `outer`, each side the lines
+/// of an anonymous block.
+const Around = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+        const outer = ui.open(.{ .classes = comptime &.{.fromName("outer")}, .display = .block });
+        defer ui.close(outer);
+        for (0..2) |index| {
+            const lines = ui.openParagraph(.{ .display = .block, .id = .index(index) }, .{ .is_anonymous = true });
+            defer ui.closeParagraph(lines);
+            ui.write("\u{5d0} a", .{});
+        }
+    }
+};
+
+test "the lines of an anonymous block take the unicode-bidi of the block container around it, and take it again when it changes" {
+    var window: Window = try .init(testing.allocator, testing.io, Around, .{}, .{
+        .sheet = ".outer { font-size: 16px; width: 80px; unicode-bidi: plaintext } @media (width < 400px) { .outer { unicode-bidi: normal } }",
+        .size = .{ .w = 800, .h = 600 },
+    });
+    defer window.deinit();
+    try window.frame();
+    const paragraphs = &window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items;
+    for (paragraphs.*) |*kept| try testing.expectEqual(1, kept.shaped.base_level);
+    try window.resize(.{ .w = 300, .h = 600 }, 1);
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    for (paragraphs.*) |*kept| try testing.expectEqual(0, kept.shaped.base_level);
 }
 
 test "the place between two inline boxes takes the white-space of the box around both, and breaks where either side allows it" {
@@ -794,6 +834,43 @@ test "a bullet stands as far from the right edge of an item that reads right to 
         for (records) |record| {
             if (record.kind != .quad or record.rect.w != 4.5) continue;
             try testing.expectEqual(case[1], record.rect.x);
+            break;
+        } else return error.TestExpectedBullet;
+    }
+}
+
+test "a bullet stands before the start of a vertical line, and a triangle points along it or to the block's end (css-counter-styles-3 6.1)" {
+    // The item is 16 square at (40, 40). Its square hangs 15 before it, and the
+    // box of a triangle reaches past its point as far again.
+    inline for (.{
+        .{ "square", "horizontal-tb", Rect{ .x = 25, .y = 46, .w = 4.5, .h = 4.5 }, null },
+        .{ "square", "vertical-rl", Rect{ .x = 45.5, .y = 25, .w = 4.5, .h = 4.5 }, null },
+        .{ "square", "vertical-lr", Rect{ .x = 45.5, .y = 25, .w = 4.5, .h = 4.5 }, null },
+        .{ "square", "sideways-lr", Rect{ .x = 46, .y = 66.5, .w = 4.5, .h = 4.5 }, null },
+        .{ "disclosure-closed", "horizontal-tb", Rect{ .x = 23.05, .y = 41.72, .w = 24.42, .h = 12.25 }, "left" },
+        .{ "disclosure-closed", "vertical-rl", Rect{ .x = 42.03, .y = 23.05, .w = 12.25, .h = 24.42 }, "top" },
+        .{ "disclosure-closed", "vertical-lr", Rect{ .x = 42.03, .y = 23.05, .w = 12.25, .h = 24.42 }, "top" },
+        .{ "disclosure-closed", "sideways-lr", Rect{ .x = 41.72, .y = 48.53, .w = 12.25, .h = 24.42 }, "bottom" },
+        .{ "disclosure-open", "horizontal-tb", Rect{ .x = 23.23, .y = 42.85, .w = 9.36, .h = 18.72 }, "top" },
+        .{ "disclosure-open", "vertical-rl", Rect{ .x = 34.43, .y = 23.23, .w = 18.72, .h = 9.36 }, "right" },
+        .{ "disclosure-open", "vertical-lr", Rect{ .x = 43.79, .y = 23.23, .w = 18.72, .h = 9.36 }, "left" },
+        .{ "disclosure-open", "sideways-lr", Rect{ .x = 42.85, .y = 63.41, .w = 18.72, .h = 9.36 }, "left" },
+    }) |case| {
+        errdefer std.log.err("{s} {s}", .{ case[0], case[1] });
+        var window: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = ".outer { margin: 40px; width: 100px; height: 100px } .item { display: list-item; list-style-type: " ++ case[0] ++ "; writing-mode: " ++ case[1] ++ "; font-size: 16px }" });
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        for (records) |record| {
+            if (record.kind != .quad or record.rect.w == 0) continue;
+            inline for (.{ "x", "y", "w", "h" }) |field| try testing.expectApproxEqAbs(@field(case[2], field), @field(record.rect, field), 0.01);
+            // The flat side of a triangle is the one border that shows.
+            const flat: ?[]const u8 = case[3];
+            const styles = record.stylesOf();
+            inline for (.{ "top", "right", "bottom", "left" }) |side| {
+                try testing.expectEqual(flat == null or std.mem.eql(u8, flat.?, side), !@field(styles, side).isNone());
+            }
             break;
         } else return error.TestExpectedBullet;
     }

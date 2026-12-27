@@ -220,7 +220,7 @@ test "text-emphasis-style takes a shape, a fill or both, or the first character 
     defer window.deinit();
     const Mark = @FieldType(style.Emphasis, "mark");
     for ([_]struct { []const u8, Mark }{
-        .{ ".p { text-emphasis-style: filled }", .ofShape(.circle, .filled) },
+        .{ ".p { text-emphasis-style: filled }", .filled },
         .{ ".p { text-emphasis-style: sesame }", .ofShape(.sesame, .filled) },
         .{ ".p { text-emphasis-style: double-circle open }", .ofShape(.double_circle, .open) },
         .{ ".p { text-emphasis-style: 'xy' }", .of("x") },

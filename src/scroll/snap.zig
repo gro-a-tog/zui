@@ -22,6 +22,15 @@ pub const Align = enum(u2) {
     start,
     end,
     center,
+
+    /// The alignment along an axis that runs the other way.
+    pub fn reversed(alignment: Align) Align {
+        return switch (alignment) {
+            .none, .center => alignment,
+            .start => .end,
+            .end => .start,
+        };
+    }
 };
 
 /// Whether a scroll may pass an area, `scroll-snap-stop` (§5.3).

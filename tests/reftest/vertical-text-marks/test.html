@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.page { flex-direction: row; padding: 8px; gap: 4px; font-family: Inter; font-size: 16px; line-height: 24px }
+.line { height: 120px; background: #e2e8f0; writing-mode: vertical-rl }
+.under { text-decoration: underline #2563eb 2px }
+.left { text-decoration: underline #2563eb 2px; text-underline-position: left }
+.right { text-decoration: underline #2563eb 2px; text-underline-position: right }
+.over { text-decoration: overline #2563eb 3px }
+.through { text-decoration: line-through #2563eb 2px }
+.shadow { text-shadow: 3px 1px 0 #f59e0b }
+.lr { writing-mode: vertical-lr }
+.rl { writing-mode: sideways-rl }
+.up { writing-mode: sideways-lr }
+</style>
+<div class="page">
+<p class="line under">underlined</p>
+<p class="line left">under left</p>
+<p class="line right">under right</p>
+<p class="line over">overlined</p>
+<p class="line through">through</p>
+<p class="line shadow">shadowed</p>
+<p class="line right over">over moved</p>
+<p class="line lr right">under right</p>
+<p class="line rl under">underlined</p>
+<p class="line rl over">overlined</p>
+<p class="line rl through">through</p>
+<p class="line up under">underlined</p>
+<p class="line up over">overlined</p>
+<p class="line up through">through</p>
+</div>

@@ -1,0 +1,27 @@
+/* The sheet of examples/vertical-page.zig: a page of Japanese whose lines run
+   down and whose blocks go from right to left (css-writing-modes-4). Every
+   side is a flow-relative one, so the page turns with its writing mode. */
+
+.page { display: block; box-sizing: border-box; width: 100%; height: 100%; padding: 32px; writing-mode: vertical-rl; overflow-x: auto; overflow-y: hidden; background-color: #fafaf9; color: #1c1917; font-family: "Noto Sans CJK JP", sans-serif; font-size: 16px; line-height: 28px }
+.title { display: block; font-size: 28px; line-height: 40px; font-weight: 700; padding-inline-start: 8px; border-block-start: 6px solid #b91c1c; margin-block-end: 20px; padding-block-start: 10px }
+.text { display: block; margin-block-end: 20px; text-indent: 16px }
+
+/* A figure: a picture of no text, and its caption after it. */
+.figure { display: block; margin-block-end: 20px; margin-inline-start: 24px; inline-size: 260px }
+.picture { display: block; block-size: 120px; inline-size: 100%; border-radius: 12px; background-image: linear-gradient(to bottom, #7dd3fc, #fef3c7 60%, #65a30d 60%, #3f6212) }
+.caption { display: block; font-size: 13px; line-height: 22px; color: #57534e; text-align: center }
+
+/* A table: its rows go from right to left, and its cells down each. */
+.table { display: table; border-collapse: collapse; margin-block-end: 20px }
+.row { display: table-row }
+.head, .cell { display: table-cell; border: 1px solid #a8a29e; padding-block: 4px; padding-inline: 10px; font-size: 14px; line-height: 24px }
+.head { font-weight: 700; background-color: #e7e5e4 }
+
+/* A quote of another writing mode, whose lines run across. */
+.quote { display: block; box-sizing: border-box; writing-mode: horizontal-tb; inline-size: 220px; margin-block: 24px 0; margin-inline: 0 20px; padding: 12px 16px; border-inline-start: 4px solid #0369a1; background-color: #e0f2fe; font-family: "Noto Sans", sans-serif; font-size: 15px; line-height: 22px }
+
+/* A list that scrolls on its own, from its first line at the right. */
+.list { display: block; box-sizing: border-box; block-size: 150px; inline-size: 260px; margin-block-end: 20px; overflow-x: auto; overflow-y: hidden; border: 1px solid #a8a29e; border-radius: 8px; background-color: #ffffff }
+.item { display: block; padding-inline: 12px; padding-block: 6px; border-block-end: 1px solid #e7e5e4 }
+.item:hover { background-color: #fef9c3 }
+.item:focus-visible { outline: 2px solid #0369a1; outline-offset: -3px }

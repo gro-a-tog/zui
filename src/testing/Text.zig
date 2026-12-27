@@ -45,7 +45,7 @@ pub fn matchFont(stack: *Text, font: text.Font) error{}!text.FontId {
     const family: u16 = @truncate(@backingInt(font.family));
     // The regular weight is 0, so that the default font is face 0.
     const weight: u16 = @backingInt(font.weight);
-    return @fromBackingInt((family << 9) | (weight << 1) | @intFromBool(font.italic));
+    return text.FontId.face(@fromBackingInt((family << 9) | (weight << 1) | @intFromBool(font.italic)));
 }
 
 /// The ascent is three quarters of the size and the descent is the rest, so
@@ -97,11 +97,43 @@ pub fn shape(
             .y = 0,
             .advance = advance,
             .cluster = @intCast(offset),
+            .drop = undefined,
         });
         x += advance;
         offset += decoded.len;
     }
     if (direction == .right_to_left) reverseRun(out.items[first..]);
+}
+
+/// `shape`, whatever the variant and the letter spacing. An upright glyph is
+/// as high as the font size and stands in the middle of its line, and a full
+/// stop has another glyph there, U+FE12.
+pub fn shapeWith(
+    stack: *Text,
+    gpa: Allocator,
+    line: []const u8,
+    font: text.FontId,
+    px: f32,
+    direction: text.Direction,
+    options: text.ShapeOptions,
+    out: *std.ArrayList(text.ShapedGlyph),
+) Allocator.Error!void {
+    const first = out.items.len;
+    try stack.shape(gpa, line, font, px, direction, out);
+    if (!options.is_upright) return;
+    for (out.items[first..], 0..) |*glyph, index| {
+        if (glyph.glyph == 0x3002) glyph.glyph = 0xfe12;
+        glyph.* = .{
+            .glyph = glyph.glyph,
+            .font = font,
+            .x = px * @as(f32, @floatFromInt(index)),
+            // Its baseline is as far under the top of its room as the ascent.
+            .drop = @floatCast(px * 0.75),
+            .y = glyph.advance / 2,
+            .advance = px,
+            .cluster = glyph.cluster,
+        };
+    }
 }
 
 /// Puts the glyphs of a run that reads right to left in visual order, with
@@ -115,20 +147,50 @@ fn reverseRun(glyphs: []text.ShapedGlyph) void {
 }
 
 /// A solid box as wide as the advance and as tall as the ascent, standing on
-/// the baseline. White space is empty. A code point from
-/// `first_color_code_point` up is `rgba8`, and every other is `a8`.
-pub fn rasterize(
+/// the baseline, and turned or narrowed as the face says. White space is empty.
+/// A code point from `first_color_code_point` up is `rgba8`, and every other is
+/// `a8`.
+pub inline fn rasterize(
     stack: *Text,
     gpa: Allocator,
     key: text.GlyphKey,
     out: *std.ArrayList(u8),
 ) Allocator.Error!text.GlyphImage {
     stack.rasterize_calls += 1;
-    const format: scene.AtlasFormat = if (key.glyph >= first_color_code_point) .rgba8 else .a8;
-    if (isSpace(key.glyph)) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
+    if (key.font.turn() != .none) return rasterizeTurned(gpa, key, out);
+    return rasterizeLevel(gpa, key.glyph, key.size, out);
+}
 
-    const px = @as(f32, @floatFromInt(key.size)) / 64;
-    const width = @max(1, @as(u16, @round(px / 2)));
+/// `rasterize` for a glyph of a horizontal line. It takes the two fields of
+/// the key apart, which reach it in registers.
+noinline fn rasterizeLevel(gpa: Allocator, glyph: u32, size: u32, out: *std.ArrayList(u8)) Allocator.Error!text.GlyphImage {
+    return appendBox(gpa, glyph, size, 1, out);
+}
+
+/// `rasterize` for a glyph of a vertical line.
+noinline fn rasterizeTurned(gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) Allocator.Error!text.GlyphImage {
+    if (key.font.turn() == .upright) {
+        const narrow: text.NarrowGlyph = @bitCast(key.glyph);
+        return appendBox(gpa, narrow.glyph, key.size, narrow.width(), out);
+    }
+    const upright = try appendBox(gpa, key.glyph, key.size, 1, out);
+    const is_clockwise = key.font.turn() == .clockwise;
+    return .{
+        .width = upright.height,
+        .height = upright.width,
+        .bearing_x = if (is_clockwise) 0 else upright.bearing_y,
+        .bearing_y = if (is_clockwise) 0 else -@as(i16, @intCast(upright.width)),
+        .format = upright.format,
+    };
+}
+
+/// Appends the texels of `glyph`, a box at `share` of its width.
+inline fn appendBox(gpa: Allocator, glyph: u32, size: u32, share: f32, out: *std.ArrayList(u8)) Allocator.Error!text.GlyphImage {
+    const format: scene.AtlasFormat = if (glyph >= first_color_code_point) .rgba8 else .a8;
+    if (isSpace(glyph)) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
+
+    const px = @as(f32, @floatFromInt(size)) / 64;
+    const width = @max(1, @as(u16, @round(px / 2 * share)));
     const height = @max(1, @as(u16, @round(px * 0.75)));
     const texel_bytes: usize = switch (format) {
         .a8 => 1,

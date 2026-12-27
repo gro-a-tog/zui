@@ -39,6 +39,9 @@ pub const Calculations = @import("style/calculation.zig").Calculations;
 pub const CalculatedSides = @import("style/calculation.zig").Sides;
 pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
+pub const writing_mode = @import("style/writing_mode.zig");
+pub const WritingMode = writing_mode.WritingMode;
+pub const Writing = writing_mode.Writing;
 /// How the content of a box breaks into columns, and how the box breaks.
 pub const columns = @import("style/columns.zig");
 pub const anchor = @import("style/anchor.zig");
@@ -501,6 +504,12 @@ pub const AlignSelf = enum(u5) {
             std.safety.assert(@backingInt(@field(AlignSelf, name)) == @backingInt(@field(AlignCross, name)) + 1);
         };
         return if (alignment == .auto) outer else @fromBackingInt(@backingInt(alignment) - 1);
+    }
+
+    /// The `align-self` that a child of a container whose own is `outer` says
+    /// the same with, and none leaves to it.
+    pub fn within(alignment: AlignSelf, outer: AlignCross) AlignSelf {
+        return @fromBackingInt(@backingInt(alignment.over(outer)) + 1);
     }
 };
 
@@ -2846,6 +2855,7 @@ test {
     _ = shape;
     _ = text_spacing;
     _ = transform_function;
+    _ = writing_mode;
 }
 
 /// Whether `a` holds what `b` holds, as `std.meta.eql` of std/meta.zig says,

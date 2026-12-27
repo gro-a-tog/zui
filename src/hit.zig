@@ -562,7 +562,7 @@ noinline fn isInBorderShape(tape: *const Tape, n: u32, point: Point) bool {
 fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
     const paragraphs = tape.paragraphScratch() orelse return false;
     const fragments = paragraphs.fragmentsOf(tape, n) orelse return false;
-    return fragments.holds(position.lineOrigin(tape, fragments.paragraph, fragments.inset, n), scale, point);
+    return fragments.holds(tape, position.lineOrigin(tape, fragments.paragraph, fragments.inset, n), scale, point);
 }
 
 /// `findIn` for a view that hides elements, or whose slot hands it a hidden

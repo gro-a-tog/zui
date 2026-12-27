@@ -8,11 +8,12 @@ const std = @import("std");
 /// script writes for a list of fields. `src/edit/grapheme.zig` reads the
 /// first three fields of table "0" and `src/edit/word.zig` the last,
 /// `src/text/bidi.zig` table "1", `src/text/transform.zig` table "2",
-/// `src/text.zig` table "3", `src/text/segment_break.zig` table "4" and
-/// `src/text/cursive.zig` table "5". Table "0" has three stages, since two keep four
-/// bytes for each code point of every distinct block, which made a small
-/// release program about 156 KB larger. Each other table serves one feature,
-/// so a text that uses none of them leaves those tables alone.
+/// `src/text.zig` table "3", `src/text/segment_break.zig` table "4",
+/// `src/text/cursive.zig` table "5" and `src/text/vertical.zig` table "6".
+/// Table "0" has three stages, since two keep four bytes for each code point of
+/// every distinct block, which made a small release program about 156 KB larger.
+/// Each other table serves one feature, so a text that uses none of them leaves
+/// those tables alone.
 const build_config =
     \\const config = @import("config.zig");
     \\
@@ -64,6 +65,11 @@ const build_config =
     \\    .stages = .three,
     \\    .fields = &.{
     \\        "joining_type",
+    \\    },
+    \\}, .{
+    \\    .stages = .three,
+    \\    .fields = &.{
+    \\        "vertical_orientation",
     \\    },
     \\} };
     \\

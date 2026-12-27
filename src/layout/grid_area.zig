@@ -92,10 +92,13 @@ pub fn markEmpty(positions: *const position.Scratch, tape: *Tape, n: u32) Alloca
     const record = find(tape, around).?;
     const rect = tape.nodes.items(.rect)[around];
     const padding = tape.nodes.items(.layout)[around].padding;
-    const sizes: [2]f32 = .{ @max(rect.w - padding.left - padding.right, 0), @max(rect.h - padding.top - padding.bottom, 0) };
+    var sizes: [2]f32 = .{ @max(rect.w - padding.left - padding.right, 0), @max(rect.h - padding.top - padding.bottom, 0) };
+    if (position.turnedFlows(tape)) |turned| {
+        if (turned.modes.items[around].isOrthogonal(turned.frame)) std.mem.swap(f32, &sizes[0], &sizes[1]);
+    }
     const gpa = tape.layout_scratch.?.gpa;
     const layout = &scratch.empty_grid;
-    layout.is_rtl = position.rareLayoutOf(tape, around).is_rtl;
+    layout.is_reversed = .{ position.rareLayoutOf(tape, around).is_rtl, false };
     _ = try layout.place(gpa, record.template.?, &.{}, .{ .definite(sizes[0]), .definite(sizes[1]) });
     for ([2]grid.Axis{ .horizontal, .vertical }, sizes) |axis, size| {
         _ = try layout.sizeTracks(gpa, axis, record.template.?, &.{}, .definite(size));
@@ -134,21 +137,17 @@ fn order(n: u32, area: Area) std.math.Order {
 pub fn staticPosition(tape: *const Tape, n: u32, parent: u32, template: *const grid.Template, content_box: Rect, outer: geometry.Size) Point {
     const own = position.rareLayoutOf(tape, n);
     const justify = justifySelf(tape, n);
-    const across = alignment.ofItem(if (justify == .auto) template.justify_items else justify, .{
-        .is_reversed = position.rareLayoutOf(tape, parent).is_rtl,
-        .is_leftward = false,
-        .is_self_reversed = own.is_rtl,
-    });
-    const down = alignment.ofItem(if (own.align_self == .auto) template.align_items else alignment.inGrid(own.align_self), .{});
+    const across = alignment.ofItem(if (justify == .auto) alignment.alone(template.justify_items) else justify, position.wayIn(tape, parent, n));
+    const down = alignment.ofItem(alignment.alone(if (own.align_self == .auto) template.align_items else alignment.inGrid(own.align_self)), position.wayDown(tape, parent, n));
     return .{
         .x = content_box.x + across.offset(content_box.w - outer.w),
         .y = content_box.y + down.offset(content_box.h - outer.h),
     };
 }
 
-/// The `justify-self` of element `n`.
+/// The `justify-self` of element `n`, which is out of flow.
 pub fn justifySelf(tape: *const Tape, n: u32) grid.SelfAlignment {
-    return (find(tape, n) orelse return .auto).justify_self;
+    return alignment.alone((find(tape, n) orelse return .auto).justify_self);
 }
 
 /// The alignment across that element `n`, out of flow, has at its static
@@ -157,7 +156,7 @@ pub fn justifySelf(tape: *const Tape, n: u32) grid.SelfAlignment {
 pub fn staticJustify(tape: *const Tape, n: u32, parent: u32) grid.SelfAlignment {
     const own = justifySelf(tape, n);
     if (own != .auto) return own;
-    return (find(tape, parent) orelse return .auto).justify_items;
+    return alignment.alone((find(tape, parent) orelse return .auto).justify_items);
 }
 
 /// The template of element `n` when it is a grid container.

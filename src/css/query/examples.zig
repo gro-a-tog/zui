@@ -220,9 +220,10 @@ test "a query that does not parse is not all, and the rest of its list stands, m
 const OneContainer = struct {
     container: Container,
     size: geometry.Size,
+    is_vertical: bool = false,
 
     pub fn find(one: OneContainer, wanted: Node.Container) ?evaluate.Found {
-        return if (one.container.answers(wanted)) .{ .size = one.size } else null;
+        return if (one.container.answers(wanted, one.is_vertical)) .{ .size = one.size, .is_vertical = one.is_vertical } else null;
     }
 
     /// It declares no custom property.
@@ -261,6 +262,12 @@ test "size queries against a container, css-conditional-5 Â§container-rule and Â
     try testing.expect(!try containerHolds("sidebar (width > 400px)", card));
     try testing.expect(try containerHolds("card", card));
     try testing.expect(!try containerHolds("sidebar", card));
+    // Down its lines a vertical one has its height.
+    const tall: OneContainer = .{ .container = named(.inline_size, &.{"card"}), .size = .{ .w = 200, .h = 500 }, .is_vertical = true };
+    try testing.expect(try containerHolds("(inline-size: 500px)", tall));
+    try testing.expect(try containerHolds("(height: 500px)", tall));
+    try testing.expect(!try containerHolds("(width: 200px)", tall));
+    try testing.expect(!try containerHolds("(block-size: 200px)", tall));
     // An inline-size container answers no query of its height.
     try testing.expect(!try containerHolds("(height < 1000px)", card));
     try testing.expect(!try containerHolds("(width > 400px) and (height > 100px)", card));
@@ -302,7 +309,7 @@ const Styled = struct {
     container: Container = named(.size, &.{"card"}),
 
     pub fn find(styled: Styled, wanted: Node.Container) ?evaluate.Found {
-        if (!wanted.isStyleOnly() and !styled.container.answers(wanted)) return null;
+        if (!wanted.isStyleOnly() and !styled.container.answers(wanted, false)) return null;
         return .{ .size = .{ .w = 500, .h = 200 }, .scrollable = .{ .bottom = true } };
     }
 

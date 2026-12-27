@@ -9,6 +9,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const lists = @import("../lists.zig");
+const logical = @import("../logical.zig");
 const Index = @import("../match/Index.zig");
 const Input = @import("../match/Input.zig");
 const properties = @import("../properties.zig");
@@ -812,23 +813,36 @@ pub fn hasAttr(generated: *const Generated, range: Sheet.Range) bool {
     return false;
 }
 
+/// Whether a counter in `range` is written as the element's flow says.
+pub fn followsFlow(generated: *const Generated, range: Sheet.Range) bool {
+    for (generated.parts.items[range.start..range.end]) |part| {
+        const counter_style = switch (part) {
+            .counter => |counter| counter.style,
+            .counters => |counter| counter.style,
+            .text, .attr, .quote, .picture => continue,
+        };
+        if (generated.counter_styles.followsFlow(counter_style)) return true;
+    }
+    return false;
+}
+
 /// Writes the text of the parts in `range` for an element that declares
 /// `declared`: each string, each attribute's value or its fallback, and
 /// each counter and quote as `values` gives it. `values.counter(name)`
 /// gives the value of the innermost counter of that name,
 /// `values.counters(name)` the values of all of them in scope, outermost
 /// first, and `values.quote(quote)` the text of a quote, which moves the
-/// depth of quotes.
-pub fn writeParts(generated: *const Generated, range: Sheet.Range, declared: Tape.Declared, values: anytype, w: *Writer) Writer.Error!void {
+/// depth of quotes. A counter is written for an element of `flow`.
+pub fn writeParts(generated: *const Generated, range: Sheet.Range, declared: Tape.Declared, values: anytype, flow: logical.Flow, w: *Writer) Writer.Error!void {
     const counter_styles = &generated.counter_styles;
     for (generated.parts.items[range.start..range.end]) |part| {
         switch (part) {
             .text => |text| try w.writeAll(generated.bytes.items[text.start..text.end]),
             .attr => |attr| try w.writeAll(declared.attribute(attr.name) orelse generated.bytes.items[attr.fallback.start..attr.fallback.end]),
-            .counter => |counter| try counter_styles.write(counter.style, values.counter(counter.name), w),
+            .counter => |counter| try counter_styles.write(counter.style, values.counter(counter.name), flow, w),
             .counters => |counter| for (values.counters(counter.name), 0..) |value, i| {
                 if (i != 0) try w.writeAll(generated.bytes.items[counter.separator.start..counter.separator.end]);
-                try counter_styles.write(counter.style, value, w);
+                try counter_styles.write(counter.style, value, flow, w);
             },
             .quote => |quote| try w.writeAll(values.quote(quote)),
             .picture => {},
@@ -998,7 +1012,7 @@ pub fn writeText(gpa: Allocator, tape: *Tape, rooms: *Rooms, node: u32, text: []
 /// the generated box at `node` of `tape`, as `writeParts` and `writeText` do,
 /// each run of parts between two pictures into a text of its own. Returns
 /// whether a text changed.
-pub noinline fn writeRuns(generated: *const Generated, gpa: Allocator, tape: *Tape, rooms: *Rooms, node: u32, range: Sheet.Range, declared: Tape.Declared, values: anytype) Allocator.Error!bool {
+pub noinline fn writeRuns(generated: *const Generated, gpa: Allocator, tape: *Tape, rooms: *Rooms, node: u32, range: Sheet.Range, declared: Tape.Declared, values: anytype, flow: logical.Flow) Allocator.Error!bool {
     const end = tape.nodes.items(.end)[node];
     var is_changed = try writeInto(gpa, tape, rooms, node + 1, "");
     // Past the text child, the box of the line and its anchor.
@@ -1012,7 +1026,7 @@ pub noinline fn writeRuns(generated: *const Generated, gpa: Allocator, tape: *Ta
         var buffer: [max_room]u8 = undefined;
         var w: Writer = .fixed(&buffer);
         // A text longer than its room is cut, so a full buffer is no failure.
-        generated.writeParts(.{ .start = start, .end = at }, declared, values, &w) catch {};
+        generated.writeParts(.{ .start = start, .end = at }, declared, values, flow, &w) catch {};
         if (try writeInto(gpa, tape, rooms, child, w.buffered())) is_changed = true;
         start = @min(at + 1, range.end);
     }

@@ -78,7 +78,7 @@ pub fn heightLimits(flexbox: *const Tape.RareLayout, lengths: *const style.Lengt
 /// where it left them `auto`, whose insets and margins leave it `room` in a
 /// containing block `block_height` high (css-position-3 §4.2). Its height is
 /// the one its ratio makes of its width, and fills `room` only where
-/// `align-self` says `stretch`. Its width is the one its ratio makes of a
+/// `align-self` says `stretch` or nothing gives the box a width. Its width is the one its ratio makes of a
 /// definite height, and otherwise what `auto` gives any box, between the
 /// limits its height sends it. `is_between` says of each axis whether both
 /// of its insets are lengths.
@@ -87,7 +87,8 @@ pub noinline fn holdOut(root: *Tape.Layout, flexbox: *const Tape.RareLayout, len
     // Two insets stretch no picture (css-position-3 §4.2).
     const is_replaced = flexbox.isReplaced();
     if (std.meta.eql(root.height, style.Sizing.auto)) {
-        const is_stretched = is_between[1] and flexbox.align_self.isStretch();
+        const lacks_width = !is_replaced and !is_between[0] and std.meta.eql(root.width, style.Sizing.auto);
+        const is_stretched = is_between[1] and (lacks_width or flexbox.align_self.isStretch());
         root.height = if (is_stretched) .{ .fixed = @max(room.h - layout.boxExtra(flexbox, padding.top + padding.bottom), 0) } else .max_content;
     }
     if (!std.meta.eql(root.width, style.Sizing.auto)) return;
