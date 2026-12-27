@@ -1068,6 +1068,9 @@ pub noinline fn setsColor(styles: *const Styles, core: *const Core, element: tre
 pub noinline fn forget(styles: *Styles, core: *const Core, row: u32) void {
     styles.matched.forget(row);
     if (styles.counters.is_active) styles.counters.forget(row);
+    // Without a sheet, a mount writes the group of its slot only where what
+    // Zig declared around it changed.
+    core.handed.items[row] = .{};
     if (row >= styles.views.items.len) return;
     const view = &styles.views.items[row];
     view.renders = null;

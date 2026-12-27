@@ -837,3 +837,22 @@ test "a view that declares the same again still follows the size of its slot" {
         },
     });
 }
+
+test "a view reads as its slot does where a sheet turned the one that went" {
+    try checkCase(testing.allocator, testing.io, .{
+        .nodes = &.{
+            .{},
+            .{ .kind = .text },
+            .{ .kind = .slot },
+            .{ .parent = 2, .kind = .slot, .classes = 1 },
+            .{ .parent = 3, .kind = .text },
+            .{ .parent = 3, .kind = .slot, .width = 3 },
+        },
+        .rules = &.{.{ .selector = 7, .declaration = 13 }},
+        .edits = &.{
+            .{ .set = .{ .node = 4, .field = .is_gone, .value = 1 } },
+            .{ .toggle = 0 },
+            .{ .set = .{ .node = 1, .field = .is_gone, .value = 1 } },
+        },
+    });
+}
