@@ -2166,9 +2166,8 @@ pub const LayoutScratch = struct {
     /// What layout keeps for the writing modes, or null for a tape that never
     /// had a vertical one.
     flows: ?*css_flows.Scratch = null,
-    /// Whether an element of the tape ever had a `line-clamp` or a `max-lines`,
-    /// which `clamp.Rounds` then settles in each layout.
-    has_clamp: bool = false,
+    /// What has `Window.layoutStandingIn` lay the tape out.
+    apart: Apart = .none,
     /// What layout and paint keep for the containers of columns, or null for a
     /// tape that never laid one out.
     columns: ?*css_columns.Scratch = null,
@@ -2178,8 +2177,6 @@ pub const LayoutScratch = struct {
     /// The writing mode of what holds the tape's view, in whose flow the view
     /// has its space and its size.
     mode: style.WritingMode = .horizontal_tb,
-    /// Whether `mode` or that of an element of the tape is vertical.
-    has_modes: bool = false,
     /// Written by layout: the largest main size of each flex item whose maximum
     /// along its container's direction is a size of content, which only a
     /// measure finds. A container takes away what its items noted, as a stack.
@@ -2212,9 +2209,6 @@ pub const LayoutScratch = struct {
     /// `is_width_natural` or `is_height_share`, for which `runHeld` of
     /// layout.zig looks only on a tape that has one.
     has_natural_width: bool = false,
-    /// Whether an image gives a float of the tape its shape, whose pictures the
-    /// window finds before it lays the tape out.
-    has_shape_image: bool = false,
     /// Whether an element of the tape ever had a size that is a calculation,
     /// which layout resolves only on a tape that has had one.
     has_calculation: bool = false,
@@ -2310,6 +2304,21 @@ pub const LayoutScratch = struct {
 
     /// A flex item and its largest main size.
     pub const ContentMaximum = struct { node: u32, size: f32 };
+
+    /// What a view lays out by passes of its own, for which it asks in one test.
+    pub const Apart = bitpack struct(u8) {
+        /// Whether an element of the tape ever had a `line-clamp` or a
+        /// `max-lines`, which `clamp.Rounds` then settles in each layout.
+        has_clamp: bool = false,
+        /// Whether an image gives a float of the tape its shape, whose pictures
+        /// the window finds before it lays the tape out.
+        has_shape_image: bool = false,
+        /// Whether `mode` or that of an element of the tape is vertical.
+        has_modes: bool = false,
+        _: u5 = 0,
+
+        pub const none: Apart = .{};
+    };
 
     /// Which element of a tape something holds for: none, one, or several,
     /// which it does not tell apart from all of them.
@@ -2470,7 +2479,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     if (tape.rare_layouts.items.len == 0) {
         scratch.lengths.clearRetainingCapacity();
         scratch.has_natural_width = false;
-        scratch.has_shape_image = false;
+        scratch.apart.has_shape_image = false;
         scratch.columns_use = .none;
     }
     // Room first, so that the record is written once, into the list.
@@ -2484,7 +2493,9 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
         index = @intCast(scratch.lengths.items.len);
         try scratch.lengths.append(gpa, value);
         if (value.is_width_natural or value.is_replaced) tape.notePicture(flexbox.node, &scratch.lengths.items[index]);
-        if (value.float_shape) |shape| scratch.has_shape_image = scratch.has_shape_image or shape.outside == .image;
+        if (value.float_shape) |shape| if (shape.outside == .image) {
+            scratch.apart.has_shape_image = true;
+        };
         if (value.calculations.isAny()) {
             scratch.has_calculation = true;
             if (value.calculations.margin.isAny()) scratch.may_overlap = true;
@@ -2535,7 +2546,7 @@ pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.
     if (lengths) |found| {
         if (found.is_width_natural or found.is_replaced) tape.notePicture(record.node, found);
         if (found.float_shape) |shape| if (shape.outside == .image) {
-            tape.layout_scratch.?.has_shape_image = true;
+            tape.layout_scratch.?.apart.has_shape_image = true;
         };
         if (found.calculations.isAny()) tape.layout_scratch.?.has_calculation = true;
     }
@@ -2575,7 +2586,7 @@ pub noinline fn noteTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 /// of line, as only a sheet that sets one asks.
 pub noinline fn noteClamp(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
-    tape.layout_scratch.?.has_clamp = true;
+    tape.layout_scratch.?.apart.has_clamp = true;
 }
 
 /// Gives a tape that declares a table or a part of one a list of transforms, as

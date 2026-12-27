@@ -340,7 +340,7 @@ pub fn shiftAround(tape: *const Tape, paragraph: u32, n: u32) Point {
 /// other tape.
 fn frameOf(tape: *const Tape) ?style.WritingMode {
     const scratch = tape.layout_scratch orelse return null;
-    return if (scratch.has_modes) scratch.flows.?.frame else null;
+    return if (scratch.apart.has_modes) scratch.flows.?.frame else null;
 }
 
 /// A positioned element or a stacking context of a view mounted in a slot,
@@ -740,7 +740,7 @@ noinline fn turnedArea(turned: *const flows.Scratch, tape: *const Tape, n: u32, 
 /// than one, and null for any other.
 pub inline fn turnedFlows(tape: *const Tape) ?*flows.Scratch {
     const scratch = tape.layout_scratch.?;
-    if (!scratch.has_modes) return null;
+    if (!scratch.apart.has_modes) return null;
     const found = scratch.flows.?;
     return if (found.has_regions) found else null;
 }

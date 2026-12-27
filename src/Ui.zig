@@ -1678,7 +1678,7 @@ noinline fn noteModes(ui: *Ui) Allocator.Error!void {
     const base: style.WritingMode = if (core.styles != null) .horizontal_tb else core.groups.spacingOf(core.groups.get(core.handed.items[ui.current].group).spacing).writing.mode;
     try flows.noteModes(tape, core.gpa, base);
     if (tape.layout_scratch) |scratch| {
-        if (scratch.has_modes) if (core.styles) |styles| styles.rules.followModes();
+        if (scratch.apart.has_modes) if (core.styles) |styles| styles.rules.followModes();
     }
 }
 

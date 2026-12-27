@@ -452,7 +452,7 @@ test "a clamp lays out the view it is in and no other, and only when that view c
         const views = window.core.views.slice();
         const quote, const field = views.items(.children)[Core.root].items[0..2].*;
         try testing.expectEqual(48, views.items(.size)[quote].h);
-        try testing.expect(!views.items(.tape)[field].layout_scratch.?.has_clamp);
+        try testing.expect(!views.items(.tape)[field].layout_scratch.?.apart.has_clamp);
 
         typed = "ab";
         window.core.invalidate(field);

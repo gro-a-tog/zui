@@ -2045,14 +2045,15 @@ const Builder = struct {
             if (reason == .value) takeBack(&b.entries[class], values.declaration);
             return b.skip(index, reason);
         }
-        const turned = logical.turned(mapping.property, b.outcome.flow);
-        b.entries[class].class.parts.setUnion(partsOf(turned.property));
+        const property = if (b.outcome.flow == logical.Flow.initial) mapping.property else logical.turned(mapping.property, b.outcome.flow).property;
+        b.entries[class].class.parts.setUnion(partsOf(property));
     }
 
     /// Applies `property` as the flow of the element the class is for reads
     /// it: one that names a side, a corner or a size of the flow sets the one
     /// on screen (css-logical-1 §box).
     fn applyFlowed(b: *Builder, class: usize, property: []const u8, values: *Values) bool {
+        if (b.outcome.flow == logical.Flow.initial) return b.apply(class, property, values);
         const turned = logical.turned(property, b.outcome.flow);
         if (!b.apply(class, turned.property, values)) return false;
         if (turned.is_reversed) swapSides(&b.entries[class], turned.property);

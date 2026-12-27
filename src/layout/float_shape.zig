@@ -123,6 +123,9 @@ pub const Shapes = struct {
     layout: u32 = 0,
     /// The pictures that shapes are made of.
     pictures: float_image.Pictures = .empty,
+    /// The flow that the boxes of the floats are in, and so their shapes, whose
+    /// lengths are those of the screen (css-shapes-1 §basic-shapes).
+    mode: style.WritingMode = .horizontal_tb,
 
     pub const empty: Shapes = .{};
 
@@ -149,12 +152,14 @@ pub const Shapes = struct {
     /// each layout asks for it, at one address. Out of line, as few floats
     /// have a shape.
     pub noinline fn of(shapes: *Shapes, gpa: Allocator, declared: *const style.FloatShape, edges: style.shape.Boxes, width: f32) Allocator.Error!Shape.Ref {
-        var boxes = edges;
+        const box = edges.rectOf(.margin_box);
+        const size: Size = .{ .w = box.w, .h = box.h };
+        if (!(size.w > 0 and size.h > 0)) return .none;
+        const mode = shapes.mode;
+        var boxes = if (mode.isVertical()) onScreen(edges, mode, size) else edges;
         boxes.radius = declared.corners.radius;
         boxes.contour = declared.corners.contour;
         const whole = boxes.rectOf(.margin_box);
-        const size: Size = .{ .w = whole.w, .h = whole.h };
-        if (!(size.w > 0 and size.h > 0)) return .none;
         var hasher: std.hash.Wyhash = .init(0);
         const figure: ?Figure = switch (declared.outside) {
             .shape => |clip| figure: {
@@ -177,6 +182,7 @@ pub const Shapes = struct {
         };
         const margin = @max(declared.margin.resolve(width), 0);
         hashValue(&hasher, .{ size, margin });
+        if (mode.isVertical()) hashValue(&hasher, mode);
         const found = try shapes.getOrPut(gpa, hasher.final());
         const shape = found.shape;
         if (found.found_existing) return .{ .at = shape, .hash = shape.hash };
@@ -188,8 +194,21 @@ pub const Shapes = struct {
             while (walk.next()) |line| try shape.lines.append(gpa, line);
             // A circle of no radius draws no line, and its margin still grows it.
             if (shape.lines.items.len == 0) try shape.lines.append(gpa, @splat(placed.start()));
-        } else try float_image.appendEdges(gpa, &shape.lines, &shapes.pictures, declared.outside.image, boxes.rectOf(.content_box), declared.threshold);
+        } else try float_image.appendEdges(gpa, &shape.lines, &shapes.pictures, declared.outside.image, boxes.rectOf(.content_box), declared.threshold, if (mode.isVertical()) .down else .across);
+        if (mode.isVertical()) for (shape.lines.items) |*line| for (line) |*point| {
+            point.* = mode.flowPoint(point.*, size);
+        };
         return .{ .at = shape, .hash = shape.hash };
+    }
+
+    /// `boxes`, whose margin box is `size` in the flow of `mode`, on screen.
+    fn onScreen(boxes: style.shape.Boxes, mode: style.WritingMode, size: Size) style.shape.Boxes {
+        return .{
+            .border = mode.rectOf(boxes.border, size),
+            .widths = mode.edgesOf(boxes.widths),
+            .insets = mode.edgesOf(boxes.insets),
+            .margin = mode.edgesOf(boxes.margin),
+        };
     }
 
     const GetOrPutResult = struct { shape: *Shape, found_existing: bool };
@@ -348,4 +367,36 @@ test "a float whose image has no pixel past the threshold leaves lines all of th
     try expectReach(null, (try shapes.of(testing.allocator, &drawn, boxes, 500)).at.?, 0, 40);
     drawn.outside.image = .{ .url = "gone.png" };
     try testing.expectEqual(null, (try shapes.of(testing.allocator, &drawn, boxes, 500)).at);
+}
+
+test "a shape on screen turns into the flow of its float (css-shapes-1 §basic-shapes)" {
+    var shapes: Shapes = .empty;
+    defer shapes.deinit(testing.allocator);
+    // The box is 60 across and 80 down on screen, with a margin of 10 at its
+    // left, and the triangle fills its top left corner.
+    const points = [_]style.paint.Position{ .top_left, .{ .x = .share(1), .y = .{} }, .{ .x = .{}, .y = .share(1) } };
+    const triangle: FloatShape = .{ .outside = .{ .shape = .{ .shape = .{ .polygon = .{ .points = &points } }, .box = .border_box } } };
+    const stops = [_]style.Stop{ .{ .color = .rgb(0), .at = .share(0.25) }, .{ .color = .transparent, .at = .share(0.25) } };
+    const drawn: FloatShape = .{ .outside = .{ .image = .{ .linear = .{ .angle = 180, .stops = &stops } } } };
+    const size: Size = .{ .w = 80, .h = 70 };
+    const cases = [_]struct { style.WritingMode, [2]f32, [2]f32, [2]f32 }{
+        .{ .vertical_lr, .{ 10, 40 }, .{ 0, 80 }, .{ 0, 20 } },
+        .{ .vertical_rl, .{ 30, 60 }, .{ 0, 80 }, .{ 0, 20 } },
+        .{ .sideways_lr, .{ 10, 40 }, .{ 0, 80 }, .{ 60, 80 } },
+    };
+    for (cases) |case| {
+        const mode, const near, const reach, const top = case;
+        errdefer std.debug.print("{t}\n", .{mode});
+        shapes.mode = mode;
+        const boxes: style.shape.Boxes = .{
+            .border = mode.flowRect(.{ .x = 10, .w = 60, .h = 80 }, size),
+            .margin = mode.flowEdges(.{ .left = 10 }),
+        };
+        const shape = (try shapes.of(testing.allocator, &triangle, boxes, 500)).at.?;
+        try testing.expectEqual(size, shape.size);
+        try expectReach(reach, shape, near[0], near[1]);
+        const pixels = (try shapes.of(testing.allocator, &drawn, boxes, 500)).at.?;
+        try expectReach(top, pixels, near[0], near[1]);
+        try expectReach(null, pixels, if (mode == .vertical_rl) 60 else 0, if (mode == .vertical_rl) 70 else 10);
+    }
 }

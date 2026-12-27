@@ -219,8 +219,12 @@ pub fn restore(tape: *Tape) void {
 /// The flow that `tape` is in, which is the screen for a tape with no vertical
 /// element.
 pub fn frameOf(tape: *const Tape) WritingMode {
-    const scratch = tape.layout_scratch orelse return .horizontal_tb;
-    return if (scratch.has_modes) scratch.flows.?.frame else .horizontal_tb;
+    return frameIn(tape.layout_scratch orelse return .horizontal_tb);
+}
+
+/// `frameOf` for the tape that `scratch` is of.
+pub fn frameIn(scratch: *const Tape.LayoutScratch) WritingMode {
+    return if (scratch.apart.has_modes) scratch.flows.?.frame else .horizontal_tb;
 }
 
 /// Turns `tape` and its rectangles, whose space is `screen` large there, into
@@ -255,7 +259,7 @@ pub const Lines = struct {
     /// The lines of element `paragraph` of `tape`.
     pub fn of(tape: *const Tape, paragraph: u32) Lines {
         const scratch = tape.layout_scratch orelse return .{};
-        if (!scratch.has_modes) return .{};
+        if (!scratch.apart.has_modes) return .{};
         const flows = scratch.flows.?;
         return .{ .mode = flows.modes.items[paragraph], .frame = flows.frame };
     }
@@ -264,7 +268,7 @@ pub const Lines = struct {
     /// `around`, an element around it.
     pub fn between(tape: *const Tape, paragraph: u32, around: u32) Lines {
         const scratch = tape.layout_scratch orelse return .{};
-        if (!scratch.has_modes) return .{};
+        if (!scratch.apart.has_modes) return .{};
         const modes = scratch.flows.?.modes.items;
         return .{ .mode = modes[paragraph], .frame = modes[around] };
     }
@@ -519,7 +523,7 @@ pub noinline fn noteModes(tape: *Tape, gpa: Allocator, base: WritingMode) Alloca
     } else false;
     if (tape.layout_scratch) |scratch| {
         scratch.mode = base;
-        scratch.has_modes = has_modes;
+        scratch.apart.has_modes = has_modes;
     }
     if (!has_modes) {
         for (tape.rare_layouts.items) |*record| record.setMode(.horizontal_tb, .horizontal_tb);
@@ -527,7 +531,7 @@ pub noinline fn noteModes(tape: *Tape, gpa: Allocator, base: WritingMode) Alloca
     }
     const flows = try tape.ensureFlows(gpa);
     tape.layout_scratch.?.mode = base;
-    tape.layout_scratch.?.has_modes = true;
+    tape.layout_scratch.?.apart.has_modes = true;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const parents = nodes.items(.parent);

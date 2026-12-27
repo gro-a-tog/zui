@@ -391,7 +391,7 @@ inline fn runWith(
 /// mode than the one around it.
 fn hasRegions(scratch: *const Tape.LayoutScratch) bool {
     const flows = scratch.flows orelse return false;
-    return scratch.has_modes and flows.has_regions;
+    return scratch.apart.has_modes and flows.has_regions;
 }
 
 /// The writing mode by which the tape that keeps `scratch` lays out.
@@ -4434,7 +4434,7 @@ fn Pass(
             var root = pass.columns.rect[0];
             if (isKeepingWidths(pass.context)) root.w = pass.scratch.root_width;
             // A table leaves room for its captions out of its box.
-            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.has_modes and @abs(pass.scratch.root_height - root.h) * pass.scale < 1) root.h = pass.scratch.root_height;
+            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes and @abs(pass.scratch.root_height - root.h) * pass.scale < 1) root.h = pass.scratch.root_height;
             if (!flexible or pass.columns.flexbox[0] == Tape.RareLayout.none) return .{ .w = root.w, .h = root.h };
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
             return .{
@@ -7442,7 +7442,9 @@ noinline fn partShape(scratch: *Tape.LayoutScratch, part: *const Tape, size: geo
     const nodes = part.nodes.slice();
     const root = nodes.items(.rect)[0];
     const left = leadingMargin(part, scratch, width);
-    return (try css_float.scratchOf(scratch)).shapes.of(scratch.gpa, declared, .{
+    const shapes = &(try css_float.scratchOf(scratch)).shapes;
+    shapes.mode = css_flows.frameIn(scratch);
+    return shapes.of(scratch.gpa, declared, .{
         .border = .{ .x = left, .y = root.y, .w = root.w, .h = root.h },
         .widths = nodes.items(.paint)[0].border_widths,
         .insets = nodes.items(.layout)[0].padding,
@@ -8187,7 +8189,7 @@ noinline fn shiftTexts(paragraphs: *const inline_layout.Scratch, tape: *const Ta
 /// `frame`, but for the texts of a paragraph inside it, which the paragraph
 /// places.
 pub fn moveCorners(paragraphs: ?*const inline_layout.Scratch, tape: *const Tape, n: u32, frame: style.WritingMode, shift: LineCache.Corner, context: anytype) void {
-    const has_modes = if (tape.layout_scratch) |scratch| scratch.has_modes else false;
+    const has_modes = if (tape.layout_scratch) |scratch| scratch.apart.has_modes else false;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
@@ -8288,6 +8290,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
 noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32, keys: []const Tape.Key) Allocator.Error!void {
     const gpa = scratch.gpa;
     const floats = try css_float.scratchOf(scratch);
+    floats.shapes.mode = css_flows.frameIn(scratch);
     const count = columns.end.len;
     try floats.roots.resize(gpa, count);
     @memset(floats.roots.items, false);

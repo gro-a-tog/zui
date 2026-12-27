@@ -143,7 +143,7 @@ noinline fn cutMeasure(
 /// Whether `tape` has elements of more than one writing mode.
 inline fn hasModes(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
-    return scratch.has_modes;
+    return scratch.apart.has_modes;
 }
 
 /// `measureParagraph` in a tape that has more than one writing mode.

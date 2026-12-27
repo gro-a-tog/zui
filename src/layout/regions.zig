@@ -37,6 +37,8 @@ const Region = struct {
     /// How long its lines may be where nothing else says, and the size on
     /// screen that bounds those of a region inside it.
     limit: f32 = 0,
+    /// `limit` with its margins.
+    reach: f32 = 0,
     room: Size = .{},
     /// What a share of its containing block along its lines is of, or null
     /// where only layout tells.
@@ -244,7 +246,14 @@ pub const Level = struct {
             if (lengths) |held| css_flows.notePicture(tape.layout_scratch.?, &copy.nodes.items(.layout)[record.node], &record, held);
             if (is_turned) {
                 record.marks.mode = outer;
-                if (!level.regions.items[next_region].is_cell) {
+                if (level.regions.items[next_region].is_cell) {
+                    // It aligns its content along its own lines and blocks.
+                    record.vertical_align = .top;
+                    record.align_content = .stretch;
+                    const held = &copy.nodes.items(.layout)[record.node];
+                    held.padding = record.declaredPadding(held.padding);
+                    record.padding_added = .{};
+                } else {
                     record.display = if (record.display == .table_caption) .table_caption else .flow_root;
                     record.contain.size = .none;
                     // The content of one in blocks or lines has the ratio.
@@ -401,13 +410,18 @@ fn standAlone(held: *Tape.Layout, record: *Tape.RareLayout, lengths: ?*style.Len
         else => |display| display,
     };
     if (region.is_cell) {
-        held.padding = .{};
+        held.padding = region.padding orelse record.declaredPadding(held.padding);
         held.width = .auto;
         held.height = .auto;
         held.scroll = .none;
-        record.has_padding_share = false;
         record.padding_added = .{};
-        record.align_content = .stretch;
+        // It is as large as the cell, which aligns what is in it.
+        if (record.align_content == .stretch) record.align_content = switch (record.vertical_align) {
+            .baseline, .top => .stretch,
+            .middle => .center_auto,
+            .bottom => .end_auto,
+        };
+        record.has_padding_share = Tape.RareLayout.alignsLines(record.align_content, record.display, record.wrap);
         inline for (.{ "min_width", "min_height", "max_width", "max_height" }) |name| @field(record, name) = .auto;
     } else if (record.has_padding_share) {
         held.padding = region.padding orelse record.declaredPadding(held.padding);
@@ -543,7 +557,7 @@ fn layRegions(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!Size,
 ) Error!void {
-    const has_clamp = tape.layout_scratch.?.has_clamp;
+    const has_clamp = tape.layout_scratch.?.apart.has_clamp;
     for (level.regions.items) |*region| {
         if (!region.is_orthogonal) continue;
         bound(&level.copy, region, space.height);
@@ -673,11 +687,12 @@ fn lay(
 /// boxes around it have it, and returns whether it has another than it laid
 /// out with.
 fn adopt(copy: *const Tape, region: *Region, scale: f32) bool {
-    const rect = copy.nodes.items(.rect)[region.leaf];
+    const box = boxOf(copy, region);
+    const rect = copy.nodes.items(.rect)[box];
     const wanted = region.mode.sizeOf(region.around.sizeOf(.{ .w = rect.w, .h = rect.h }));
     var is_changed = false;
-    if (!region.is_cell) if (recordOf(copy, region.leaf)) |record| if (record.has_padding_share) {
-        const padding = css_flows.turned(geometry.Edges, copy.nodes.items(.layout)[region.leaf].padding, region.around, region.mode);
+    if (recordOf(copy, box)) |record| if (region.is_cell or record.has_padding_share) {
+        const padding = css_flows.turned(geometry.Edges, copy.nodes.items(.layout)[box].padding, region.around, region.mode);
         if (region.padding == null or !std.meta.eql(region.padding.?, padding)) {
             region.padding = padding;
             is_changed = true;
@@ -685,6 +700,16 @@ fn adopt(copy: *const Tape, region: *Region, scale: f32) bool {
     };
     // A device pixel more or less may come of where its edges are.
     const slack = 1.01 / scale;
+    const parent = copy.nodes.items(.parent)[region.leaf];
+    if (region.leaf != 0 and !isGrid(copy, parent)) {
+        const held = copy.nodes.items(.layout)[parent].padding;
+        const width = copy.nodes.items(.rect)[parent].w - held.left - held.right;
+        const limit = @max(region.reach - marginsOf(copy, region.leaf, width), 0);
+        if (@abs(limit - region.limit) > slack) {
+            region.limit = limit;
+            is_changed = true;
+        }
+    }
     if (@abs(wanted.w - region.size.w) > slack) {
         region.inline_size = wanted.w;
         // Its content says anew how large it is across them.
@@ -698,11 +723,17 @@ fn adopt(copy: *const Tape, region: *Region, scale: f32) bool {
     return is_changed;
 }
 
+/// The element of `copy` that `region` is as large as: its leaf, or the table
+/// cell that its leaf measures the content of.
+fn boxOf(copy: *const Tape, region: *const Region) u32 {
+    return if (region.is_cell) copy.nodes.items(.parent)[region.leaf] else region.leaf;
+}
+
 /// How far, in logical pixels, the corner that the flow of `region`
 /// starts from stands from the one that its leaf in `copy` has on the device
 /// pixels, for the text in it to start there.
 fn startOf(copy: *const Tape, region: *const Region, scale: f32) geometry.Point {
-    const rect = copy.nodes.items(.rect)[region.leaf];
+    const rect = copy.nodes.items(.rect)[boxOf(copy, region)];
     const low = region.corner.offset();
     const exact = region.around.sizeOf(region.mode.sizeOf(region.exact));
     const is_reversed = css_flows.isReversed(region.mode, false, region.around);
@@ -749,14 +780,29 @@ fn bound(copy: *const Tape, region: *Region, height: f32) void {
         // The area of a grid item comes of the tracks.
         region.basis = if (isGrid(copy, parent)) null else limit;
     }
-    region.limit = limit;
-    const held = nodes.items(.layout)[region.leaf];
-    if (held.height == .percent) return;
-    const record = recordOf(copy, region.leaf) orelse return;
-    inline for (.{ record.margin.top, record.margin.bottom }) |margin| {
-        if (margin == .fixed) region.limit -= margin.fixed;
+    if (region.is_cell) {
+        const padding = nodes.items(.layout)[parents[region.leaf]].padding;
+        limit += padding.top + padding.bottom;
     }
-    region.limit = @max(region.limit, 0);
+    region.reach = limit;
+    region.limit = @max(limit - marginsOf(copy, region.leaf, null), 0);
+}
+
+/// What the margins of leaf `n` of `copy` take from the length of its lines,
+/// where a share is of `width`, that of its containing block, once it is known.
+fn marginsOf(copy: *const Tape, n: u32, width: ?f32) f32 {
+    if (copy.nodes.items(.layout)[n].height == .percent) return 0;
+    const record = recordOf(copy, n) orelse return 0;
+    const lengths = copy.lengthsOf(record) orelse &no_lengths;
+    var sum: f32 = 0;
+    inline for (.{ "top", "bottom" }) |side| switch (@field(record.margin, side)) {
+        .fixed => |margin| sum += margin,
+        .percent => |fraction| if (width) |basis| {
+            sum += fraction * basis + @field(lengths.margin, side);
+        },
+        .auto, .min_content, .max_content, .fit_content => {},
+    };
+    return sum;
 }
 
 /// The height of the content box of element `n` of `copy` where it does not
@@ -814,7 +860,7 @@ fn place(level: *Level, tape: *Tape, frames: Frames) void {
         const region = &level.regions.items[i];
         // Its content was laid out from the corner of its box where it is
         // orthogonal, and from where the box stood in the copy elsewhere.
-        const box = laid[region.leaf];
+        const box = laid[boxOf(copy, region)];
         const from: geometry.Point = if (region.is_orthogonal) .{} else .{ .x = box.x, .y = box.y };
         const shown = region.around.sizeOf(.{ .w = box.w, .h = box.h });
         for (rects[region.node + 1 .. ends[region.node]]) |*rect| {

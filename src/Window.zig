@@ -1399,7 +1399,7 @@ fn Leaf(comptime System: type) type {
             const views = leaf.views;
             if (views.items(.dirty)[index].layout or (views.items(.space)[index].width != width and !leaf.core.keepsLayout(views, index, width))) return null;
             const tape = &views.items(.tape)[index];
-            if (tape.layout_scratch) |scratch| if (scratch.has_modes) return scratch.flows.?.baselines;
+            if (tape.layout_scratch) |scratch| if (scratch.apart.has_modes) return scratch.flows.?.baselines;
             if (tape.grids.items.len != 0 and !tape.layout_scratch.?.grid_edges.is_asked) {
                 @branchHint(.unlikely);
                 leaf.askGrids(index) catch return null;
@@ -1644,14 +1644,7 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
-    const scratch = tape.layout_scratch.?;
-    if (scratch.has_modes) {
-        // Its blocks may start at the far edge of its slot.
-        const dirty = &views.items(.dirty)[index];
-        dirty.takes_width = true;
-        dirty.takes_height = true;
-    }
-    return stands_in or scratch.has_clamp or scratch.has_shape_image or scratch.has_modes;
+    return stands_in or tape.layout_scratch.?.apart != Tape.LayoutScratch.Apart.none;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
@@ -1673,13 +1666,20 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    if (tape.layout_scratch.?.has_shape_image) try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
+    const apart = tape.layout_scratch.?.apart;
+    if (apart.has_shape_image) try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
     const scale = core.scene.scale;
-    const has_clamp = tape.layout_scratch.?.has_clamp;
-    const has_modes = tape.layout_scratch.?.has_modes;
+    const has_clamp = apart.has_clamp;
+    const has_modes = apart.has_modes;
     const frame: style.WritingMode = if (!has_modes) .horizontal_tb else if (index == root) flows.principalMode(tape) else tape.layout_scratch.?.mode;
     const space = if (index == root) frame.sizeOf(.{ .w = width, .h = height }) else geometry.Size{ .w = width, .h = height };
-    if (has_modes) try flows.enter(tape, core.gpa, frame, index == root, core.scene.viewport);
+    if (has_modes) {
+        // Its blocks may start at the far edge of its slot.
+        const dirty = &views.items(.dirty)[index];
+        dirty.takes_width = true;
+        dirty.takes_height = true;
+        try flows.enter(tape, core.gpa, frame, index == root, core.scene.viewport);
+    }
     const settled_size = settled: {
         errdefer if (has_modes) flows.restore(tape);
         // The views around this one ask only for its settled size, so that a

@@ -373,7 +373,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         container.declared = of.columns;
         container.outer = none;
         container.out = none;
-        container.mode = if (turned) |flows| flows.modes.items[record.node] else if (layout_scratch.has_modes) layout_scratch.flows.?.frame else .horizontal_tb;
+        container.mode = if (turned) |flows| flows.modes.items[record.node] else if (layout_scratch.apart.has_modes) layout_scratch.flows.?.frame else .horizontal_tb;
         container.is_apart = false;
         container.floor = 0;
         container.is_aligned = false;
