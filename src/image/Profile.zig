@@ -214,7 +214,7 @@ fn profileOf(comptime primaries: [3][3]f32, comptime curve: []const u8) []const 
 }
 
 fn bigOf(comptime T: type, comptime value: T) *const [@sizeOf(T)]u8 {
-    return &std.mem.toBytes(std.mem.nativeToBig(T, value));
+    return comptime &std.mem.toBytes(std.mem.nativeToBig(T, value));
 }
 
 /// The curve of sRGB, whose two parts meet at a number of ICC's own.

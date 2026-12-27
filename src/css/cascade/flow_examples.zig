@@ -479,3 +479,56 @@ test "an element of `display: contents` paints no shadow and no outline, and its
     }
     try testing.expectEqual(1, shadows);
 }
+
+test "a float around inline blocks takes the width that their content comes to, whatever width it had (CSS 2.2 §10.3.5)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const outer = ui.open(.{ .id = .named("outer"), .classes = examples.classes(&.{"outer"}) });
+            defer ui.close(outer);
+            const p = ui.openParagraph(.{ .id = .named("lines"), .classes = examples.classes(&.{"lines"}) }, .{});
+            defer ui.closeParagraph(p);
+            inline for (.{ "first", "second" }) |name| {
+                const part = ui.open(.{ .id = .named(name), .classes = examples.classes(&.{ "part", name }) });
+                defer ui.close(part);
+                const inner = ui.openParagraph(.{ .classes = examples.classes(&.{"inner"}) }, .{});
+                defer ui.closeParagraph(inner);
+                ui.write("a", .{});
+                inline for (0..2) |_| {
+                    const chip = ui.open(.{ .classes = examples.classes(&.{"chip"}) });
+                    ui.close(chip);
+                    ui.write("b", .{});
+                }
+            }
+        }
+    };
+    const plain =
+        \\.outer { display: block; float: left }
+        \\.lines, .inner { display: block; font-size: 10px; line-height: 10px }
+        \\.part { display: inline-block }
+        \\.chip { display: inline-block; width: 10px; height: 10px }
+        \\
+    ;
+    const alone = plain ++ ".second { display: none } ";
+    const floating = plain ++ ".first { display: none } .second { float: left } ";
+    for ([_]struct { [:0]const u8, [:0]const u8, f32 }{
+        .{ plain, plain ++ ".chip { width: 30px }", 150 },
+        .{ alone, alone ++ ".chip { width: 30px }", 75 },
+        .{ alone ++ ".outer { max-width: 20px }", alone, 35 },
+        .{ floating, floating ++ ".chip { width: 30px }", 75 },
+        .{ floating ++ ".outer { max-width: 20px }", floating, 35 },
+    }) |case| {
+        const before, const sheet, const width = case;
+        errdefer std.debug.print("{s}\n-> {s}\n", .{ before[plain.len..], sheet[plain.len..] });
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{}, .{ .sheet = before });
+        defer window.deinit();
+        try window.frame();
+        try testing.expect(examples.rect(&window, .named("outer")).w < width);
+        try window.setSheet(sheet, null);
+        try window.frame();
+        try testing.expectEqual(width, examples.rect(&window, .named("outer")).w);
+        // Each part is as high as one line.
+        try testing.expectEqual(13, examples.rect(&window, .named("outer")).h);
+    }
+}

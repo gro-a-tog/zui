@@ -1,0 +1,89 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.page { display: flex; flex-flow: row wrap; align-content: flex-start; gap: 8px; padding: 8px; width: 400px; height: 300px }
+.table { display: table; border-collapse: collapse; border: 4px solid #0f172a }
+.columns { display: block; column-count: 2; column-gap: 8px; column-rule: 2px solid #b91c1c; column-fill: auto; width: 70px; height: 134px; padding: 3px; border: 1px solid #64748b }
+.htb { writing-mode: horizontal-tb }
+.vrl { writing-mode: vertical-rl }
+.vlr { writing-mode: vertical-lr }
+.srl { writing-mode: sideways-rl }
+.slr { writing-mode: sideways-lr }
+.caption { display: table-caption; block-size: 8px; background: #fbbf24 }
+.row { display: table-row }
+.td { display: table-cell; border: 2px solid #64748b; border-block-end: 4px solid #0369a1; padding-block: 2px; padding-inline: 4px 1px; vertical-align: middle }
+.two { background: #e0f2fe }
+.ink { display: block; block-size: 12px; inline-size: 14px; background: #4ade80 }
+.tall { block-size: 22px; inline-size: 20px }
+.block { display: block; block-size: 24px; margin-block-end: 5px; background: #38bdf8 }
+.b { inline-size: 60%; background: #a78bfa }
+</style>
+<div class="page">
+<div class="table htb">
+<div class="caption"></div>
+<div class="row">
+<div class="td"><div class="ink"></div></div>
+<div class="td two"><div class="ink tall"></div></div>
+</div>
+<div class="row">
+<div class="td"><div class="ink tall"></div></div>
+<div class="td"><div class="ink"></div></div>
+</div>
+</div>
+<div class="table vrl">
+<div class="caption"></div>
+<div class="row">
+<div class="td"><div class="ink"></div></div>
+<div class="td two"><div class="ink tall"></div></div>
+</div>
+<div class="row">
+<div class="td"><div class="ink tall"></div></div>
+<div class="td"><div class="ink"></div></div>
+</div>
+</div>
+<div class="table vlr">
+<div class="caption"></div>
+<div class="row">
+<div class="td"><div class="ink"></div></div>
+<div class="td two"><div class="ink tall"></div></div>
+</div>
+<div class="row">
+<div class="td"><div class="ink tall"></div></div>
+<div class="td"><div class="ink"></div></div>
+</div>
+</div>
+<div class="table srl">
+<div class="caption"></div>
+<div class="row">
+<div class="td"><div class="ink"></div></div>
+<div class="td two"><div class="ink tall"></div></div>
+</div>
+<div class="row">
+<div class="td"><div class="ink tall"></div></div>
+<div class="td"><div class="ink"></div></div>
+</div>
+</div>
+<div class="table slr">
+<div class="caption"></div>
+<div class="row">
+<div class="td"><div class="ink"></div></div>
+<div class="td two"><div class="ink tall"></div></div>
+</div>
+<div class="row">
+<div class="td"><div class="ink tall"></div></div>
+<div class="td"><div class="ink"></div></div>
+</div>
+</div>
+<div class="columns htb"><div class="block"></div><div class="block b"></div><div class="block"></div><div class="block b"></div><div class="block"></div></div>
+<div class="columns vrl"><div class="block"></div><div class="block b"></div><div class="block"></div><div class="block b"></div><div class="block"></div></div>
+<div class="columns vlr"><div class="block"></div><div class="block b"></div><div class="block"></div><div class="block b"></div><div class="block"></div></div>
+<div class="columns srl"><div class="block"></div><div class="block b"></div><div class="block"></div><div class="block b"></div><div class="block"></div></div>
+<div class="columns slr"><div class="block"></div><div class="block b"></div><div class="block"></div><div class="block b"></div><div class="block"></div></div>
+</div>

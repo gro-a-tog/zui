@@ -47,6 +47,7 @@ const Record = @import("../scene.zig").Record;
 const Scene = @import("../scene.zig").Scene;
 const Stops = @import("../scene/Stops.zig");
 const context_stamp = @import("../scene/context_stamp.zig");
+const group_stamp = @import("../scene/group_stamp.zig");
 const drawnRect = @import("../scene.zig").drawnRect;
 const grownRadius = @import("../scene.zig").grownRadius;
 const filter_reach = @import("../scene/filter_reach.zig");
@@ -58,6 +59,7 @@ const atlas_max_pages = @import("../scene.zig").atlas_max_pages;
 const atlas_page_size = @import("../scene.zig").atlas_page_size;
 const intersect = @import("../scene.zig").intersect;
 const style = @import("../style.zig");
+const Player = @import("../video/Player.zig");
 const effects = @import("effects.zig");
 const ClipCoverage = @import("ClipCoverage.zig");
 
@@ -76,6 +78,11 @@ pages: std.EnumArray(AtlasFormat, [atlas_max_pages]std.ArrayList(u8)),
 is_kept: bool = false,
 /// The device pixels the last draw drew.
 pixels_drawn: u64 = 0,
+/// How many of them an opaque record hid all before it from.
+pixels_covered: u64 = 0,
+/// Whether a draw leaves out nothing that an opaque record hides, for a test
+/// that compares the two.
+is_exhaustive: bool = false,
 /// The rectangles the last draw drew: the scene's damage, and around it what
 /// the filters of the effect groups spread it to.
 areas_drawn: Damage = .{},
@@ -112,6 +119,10 @@ backdrop_cut: ClipCoverage = .{},
 /// took from what it kept.
 groups_drawn: u32 = 0,
 groups_kept: u32 = 0,
+/// The picture of a video that the draw under way asked last whether it is
+/// opaque, and the answer.
+asked_picture: ?*const Player.Picture = null,
+is_asked_opaque: bool = false,
 
 /// The renderer draws only the scene's damage, so the core works it out.
 pub const draws_damage = true;
@@ -172,9 +183,11 @@ pub fn resize(renderer: *Renderer, size: [2]u32) Allocator.Error!void {
 }
 
 /// Copies the scene's atlas uploads, then clears each rectangle of the scene's
-/// damage to the background and draws every item inside it. An image with
-/// nothing kept is drawn whole. Asserts that every upload lies inside an atlas
-/// page, and that every glyph and image names a page an atlas can hold.
+/// damage to the background and draws the items inside it, but for those under
+/// an opaque record or behind a backdrop filter with nothing new behind it. An
+/// image with nothing kept is drawn whole, as the draw after an error is.
+/// Asserts that every upload lies inside an atlas page, and that every glyph
+/// and image names a page an atlas can hold.
 pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "software draw" });
     defer zone.end();
@@ -182,6 +195,8 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
 
     const whole: PixelRect = .{ .w = renderer.size[0], .h = renderer.size[1] };
     var areas: Damage = .{};
+    errdefer renderer.is_kept = false;
+    renderer.open_groups.clearRetainingCapacity();
     if (renderer.is_kept) {
         for (scene.damage.rects()) |rect| areas.add(rect.intersect(whole));
     } else {
@@ -190,6 +205,7 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     try renderer.prepareGroups(scene, &areas);
     renderer.areas_drawn = areas;
     renderer.pixels_drawn = 0;
+    renderer.pixels_covered = 0;
     renderer.groups_drawn = 0;
     renderer.groups_kept = 0;
     // The scene's curves are new each frame.
@@ -197,33 +213,248 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     renderer.cut_rows_len = 0;
     renderer.cut_curve = Curve.none;
     renderer.cut_stop = Curve.none;
-    const background = toBytes(premultiply(scene.background));
+    renderer.asked_picture = null;
     for (areas.rects()) |area| {
         renderer.pixels_drawn += area.pixels();
-        renderer.fill(area, background);
-        // The area as a clip in logical pixels, whose edges land on the
-        // area's pixel boundaries again.
-        const cut: Rect = .{
-            .x = @as(f32, @floatFromInt(area.x)) / scene.scale,
-            .y = @as(f32, @floatFromInt(area.y)) / scene.scale,
-            .w = @as(f32, @floatFromInt(area.w)) / scene.scale,
-            .h = @as(f32, @floatFromInt(area.h)) / scene.scale,
-        };
-        try renderer.drawItems(scene, cut);
-        // The records blended into premultiplied colors. The image leaves
-        // here with straight alpha.
-        renderer.unpremultiplyArea(area);
+        try renderer.drawArea(scene, area);
+    }
+    for (renderer.kept.items) |*kept| {
+        defer kept.is_patched = false;
+        if (kept.is_drawn) continue;
+        var reached: u64 = 0;
+        for (areas.rects()) |area| reached += area.intersect(kept.held.inWindow(renderer.size)).pixels();
+        if (kept.patched == reached) {
+            if (kept.is_patched) kept.is_drawn = true;
+        } else {
+            kept.is_whole = false;
+            kept.is_behind = true;
+        }
     }
     renderer.is_kept = true;
 }
 
-/// Draws every item in order, cut to `cut`. An effect group's records draw
-/// uncut into its texture, since a filter reads past what shows, and the
-/// texture is composited, cut, at its close. A kept texture is composited as is.
-fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Error!void {
+/// Draws `area` of the image in parts, those that an opaque record covers and
+/// what is left around them, so that a part starts at the record that covers it.
+fn drawArea(renderer: *Renderer, scene: *const Scene, area: PixelRect) Allocator.Error!void {
+    const background = toBytes(premultiply(scene.background));
+    var parts: [16]PixelRect = undefined;
+    parts[0] = area;
+    var len: usize = 1;
+    while (len != 0) {
+        len -= 1;
+        var part = parts[len];
+        // What is left of a part is four more at most.
+        if (len + 4 <= parts.len) if (renderer.coveredPart(scene, part)) |covered| {
+            const below = covered.y + covered.h;
+            const past = covered.x + covered.w;
+            for ([4]PixelRect{
+                .{ .x = part.x, .y = part.y, .w = part.w, .h = covered.y - part.y },
+                .{ .x = part.x, .y = below, .w = part.w, .h = part.y + part.h - below },
+                .{ .x = part.x, .y = covered.y, .w = covered.x - part.x, .h = covered.h },
+                .{ .x = past, .y = covered.y, .w = part.x + part.w - past, .h = covered.h },
+            }) |rest| {
+                if (rest.isEmpty()) continue;
+                parts[len] = rest;
+                len += 1;
+            }
+            part = covered;
+            renderer.pixels_covered += part.pixels();
+        };
+        renderer.fill(part, background);
+        // The part as a clip in logical pixels, whose edges land on the
+        // part's pixel boundaries again.
+        const cut: Rect = .{
+            .x = @as(f32, @floatFromInt(part.x)) / scene.scale,
+            .y = @as(f32, @floatFromInt(part.y)) / scene.scale,
+            .w = @as(f32, @floatFromInt(part.w)) / scene.scale,
+            .h = @as(f32, @floatFromInt(part.h)) / scene.scale,
+        };
+        try renderer.drawItems(scene, cut, renderer.findStarts(scene, part) orelse .{});
+        // The records blended into premultiplied colors. The image leaves
+        // here with straight alpha.
+        renderer.unpremultiplyArea(part);
+    }
+}
+
+/// The fewest pixels that are worth a part of their own.
+const least_part = 256;
+
+/// The pixels of `part` that the last record covers which is opaque over half
+/// of it or more, or null where none is or a backdrop filter reads across
+/// their edge.
+fn coveredPart(renderer: *Renderer, scene: *const Scene, part: PixelRect) ?PixelRect {
+    if (part.pixels() < least_part or renderer.is_exhaustive) return null;
+    var found: ?PixelRect = null;
+    for (scene.items.items) |item| {
+        const placement = scene.placements.items[item.placement];
+        const curve = scene.curveOf(item.placement);
+        for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |*record| {
+            const covered = renderer.opaquePart(scene, record, placement, curve, part, part.pixels() / 2) orelse continue;
+            found = covered;
+        }
+    }
+    const covered = found orelse return null;
+    if (std.meta.eql(covered, part)) return covered;
+    for (renderer.kept.items) |*kept| {
+        const backdrop = &kept.backdrop;
+        if (!backdrop.is_there or backdrop.isKept()) continue;
+        for ([2]PixelRect{ backdrop.reads.inWindow(renderer.size), if (backdrop.is_held) kept.bounds else .{} }) |read| {
+            const inside = read.intersect(part);
+            if (!inside.isEmpty() and !covered.contains(inside)) return null;
+        }
+    }
+    return covered;
+}
+
+/// The pixels of `part` that `record` covers whole with an opaque color, as
+/// one rectangle, or null when they are fewer than `least` or none: a plain
+/// quad, or a video. `curve` cuts it, an index into the scene's curves.
+fn opaquePart(renderer: *Renderer, scene: *const Scene, record: *const Record, placement: Placement, curve: u32, part: PixelRect, least: u64) ?PixelRect {
+    if (record.kind != .quad or placement.opacity != 1) return null;
+    const scale = scene.scale;
+    // With room for the rounding of a scale.
+    if (record.rect.w * record.rect.h * scale * scale * 1.001 < @as(f32, @floatFromInt(least))) return null;
+    const box: Box = .init(record.rect, placement.offset, scale);
+    var shape = record.*;
+    if (record.videoIndex()) |index| {
+        if (!renderer.isOpaque(scene, record.*, index)) return null;
+        shape.rect = record.videoCut().box;
+        shape.b = @splat(0);
+        shape.padding = 0;
+    } else {
+        if (record.color.a != 255 or record.page != 0) return null;
+        if (record.groupOf() != null or record.contextIndex() != null) return null;
+    }
+    const quad: Quad = .init(shape, .init(shape.rect, placement.offset, scale), scale);
+    // Inside the straight sides of every edge that cuts it. Between the
+    // corners, either all of its rows or all of its columns.
+    var min = @max(box.min, quad.inner.center - quad.inner.half_size);
+    var max = @min(box.max, quad.inner.center + quad.inner.half_size);
+    var corner = quad.inner_corners.longest;
+    var at = curve;
+    while (at != Curve.none) : (at = scene.curves.items[at].parent) {
+        const edge: ClipCurve = .init(scene, scene.curves.items[at]);
+        if (edge.traced != null) return null;
+        min = @max(min, edge.inner.center - edge.inner.half_size);
+        max = @min(max, edge.inner.center + edge.inner.half_size);
+        corner = @max(corner, edge.corners[0], edge.corners[1], edge.corners[2], edge.corners[3]);
+    }
+    const clip: Box = .init(placement.clip, .{}, scale);
+    const across: PixelRange = PixelRange.of(@intCast(part.x), part.w).intersect(.scissored(clip.min[0], clip.max[0], .of(@intCast(part.x), part.w)));
+    const down: PixelRange = PixelRange.of(@intCast(part.y), part.h).intersect(.scissored(clip.min[1], clip.max[1], .of(@intCast(part.y), part.h)));
+    var best: ?PixelRect = null;
+    for ([2]Vec2{ .{ 0, corner[1] }, .{ corner[0], 0 } }) |inset| {
+        const covered = wholeInside(scene, &quad, curve, min + inset, max - inset, across, down) orelse continue;
+        if (covered.pixels() < @max(least, 1)) continue;
+        if (best) |other| if (other.pixels() >= covered.pixels()) continue;
+        best = covered;
+    }
+    return best;
+}
+
+/// The pixels of `across` and `down` between `min` and `max`, less the
+/// outermost where `quad` or a curve covers only a share of a corner.
+fn wholeInside(scene: *const Scene, quad: *const Quad, curve: u32, min: Vec2, max: Vec2, across: PixelRange, down: PixelRange) ?PixelRect {
+    var columns: PixelRange = .between(@ceil(min[0]), @floor(max[0]), across);
+    var rows: PixelRange = .between(@ceil(min[1]), @floor(max[1]), down);
+    for (0..2) |_| {
+        if (columns.start >= columns.end or rows.start >= rows.end) return null;
+        const is_whole = for ([2]i32{ rows.start, rows.end - 1 }) |y| {
+            const is_covered = for ([2]i32{ columns.start, columns.end - 1 }) |x| {
+                const center: Vec2 = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+                if (quad.coverageAt(center)[1] != 1) break false;
+                var at = curve;
+                while (at != Curve.none) : (at = scene.curves.items[at].parent) {
+                    if (ClipCurve.init(scene, scene.curves.items[at]).coverage(center) != 1) break;
+                }
+                if (at != Curve.none) break false;
+            } else true;
+            if (!is_covered) break false;
+        } else true;
+        if (is_whole) return .{
+            .x = @intCast(columns.start),
+            .y = @intCast(rows.start),
+            .w = @intCast(columns.end - columns.start),
+            .h = @intCast(rows.end - rows.start),
+        };
+        columns = .{ .start = columns.start + 1, .end = columns.end - 1 };
+        rows = .{ .start = rows.start + 1, .end = rows.end - 1 };
+    }
+    return null;
+}
+
+/// Whether every texel of the video that `record` draws, entry `index` of the
+/// scene's videos, is opaque.
+fn isOpaque(renderer: *Renderer, scene: *const Scene, record: Record, index: u32) bool {
+    const sampler = video.Sampler.init(scene, record, index) orelse return false;
+    if (sampler.alpha != 1) return false;
+    if (renderer.asked_picture == sampler.picture) return renderer.is_asked_opaque;
+    renderer.asked_picture = sampler.picture;
+    renderer.is_asked_opaque = sampler.isOpaque();
+    return renderer.is_asked_opaque;
+}
+
+/// Works out for each group where what it draws in `part` starts, and returns
+/// where what lies in no group does, or null for the first record: at the last
+/// opaque record that covers all of the part, or the last group that keeps all
+/// of what is behind it. Nothing before it shows there.
+fn findStarts(renderer: *Renderer, scene: *const Scene, part: PixelRect) ?Cursor {
+    for (renderer.kept.items) |*kept| kept.start = null;
+    if (renderer.is_exhaustive) return null;
+    const Level = struct {
+        /// The group, or null outside them all.
+        kept: ?*Kept,
+        /// What of the part it holds.
+        part: PixelRect,
+        start: ?Cursor = null,
+    };
+    var levels: [32]Level = undefined;
+    levels[0] = .{ .kept = null, .part = part };
+    var depth: usize = 0;
+    for (scene.items.items, 0..) |item, item_index| {
+        const placement = scene.placements.items[item.placement];
+        const curve = scene.curveOf(item.placement);
+        for (scene.segments.items[item.segment].records.items[item.first..][0..item.len], 0..) |*record, record_index| {
+            const level = &levels[depth];
+            const at: Cursor = .{ .item = item_index, .record = @intCast(record_index) };
+            if (record.groupOf()) |mark| switch (mark.part) {
+                .open => {
+                    const found = Kept.find(renderer.kept.items, item.segment, item.first + at.record) orelse return null;
+                    const kept = &renderer.kept.items[found];
+                    if (kept.backdrop.isKept() and holdsAll(kept.backdrop.reads.inWindow(renderer.size), level.part)) level.start = at;
+                    if (depth + 1 == levels.len) return null;
+                    depth += 1;
+                    levels[depth] = .{ .kept = kept, .part = level.part.intersect(kept.held.inWindow(renderer.size)) };
+                },
+                .mask => {},
+                .close => {
+                    if (depth == 0) continue;
+                    depth -= 1;
+                    level.kept.?.start = level.start;
+                },
+            } else if (!level.part.isEmpty()) {
+                const covered = renderer.opaquePart(scene, record, placement, curve, level.part, level.part.pixels()) orelse continue;
+                if (std.meta.eql(covered, level.part)) level.start = at;
+            }
+        }
+    }
+    return levels[0].start;
+}
+
+/// Whether `rect` holds every pixel of `part`, which has some.
+fn holdsAll(rect: PixelRect, part: PixelRect) bool {
+    return !part.isEmpty() and rect.contains(part);
+}
+
+/// Draws every item in order from `start`, cut to `cut`. An effect group's
+/// records draw uncut into its texture, since a filter reads past what shows,
+/// and the texture is composited, cut, at its close. A texture that holds what
+/// they drew before takes them cut, and one whose records did not change is
+/// composited as is.
+fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect, start: Cursor) Allocator.Error!void {
     const items = scene.items.items;
     const has_videos = scene.videos.entries.items.len != 0;
-    var at: Cursor = .{};
+    var at = start;
     while (at.item < items.len) : (at.record +%= 1) {
         const item = items[at.item];
         if (at.record >= item.len) {
@@ -232,14 +463,16 @@ fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Erro
         }
         const record = scene.segments.items[item.segment].records.items[item.first + at.record];
         var placement = scene.placements.items[item.placement];
-        if (renderer.open_groups.items.len == 0) placement.clip = intersect(placement.clip, cut);
+        if (renderer.isCut()) placement.clip = intersect(placement.clip, cut);
         try renderer.cutBy(scene, scene.curveOf(item.placement));
         if (record.groupOf()) |mark| {
             switch (mark.part) {
-                .open => if (try renderer.openGroup(scene, item, placement, cut, record, mark.index, item.first + at.record, at)) |close| {
-                    // Kept: what the group draws is in its texture already.
-                    at = close;
-                    try renderer.closeGroup(scene);
+                .open => switch (try renderer.openGroup(scene, item, placement, cut, mark.index, at)) {
+                    .next => |next| at = next,
+                    .close => |close| {
+                        at = close;
+                        try renderer.closeGroup(scene);
+                    },
                 },
                 .mask => try renderer.beginMaskLayer(mark.mask),
                 .close => try renderer.closeGroup(scene),
@@ -335,7 +568,7 @@ const OpenGroup = struct {
     /// Whether a layer of the mask folded into `Kept.total` yet.
     has_total: bool = false,
     /// What its texture is composited through: its open record's
-    /// placement, cut to the draw's area when no group is around it.
+    /// placement, cut to the draw's area as `isCut` says.
     placement: Placement,
     /// The curve of the rounded clip that cuts that placement, as an index
     /// into `Scene.curves`, or `Curve.none`.
@@ -354,10 +587,34 @@ const Kept = struct {
     /// A hash of everything that draws the group: the generation of each
     /// segment of its items, their placements, and the scale.
     stamp: u64,
+    /// `group_stamp.look` of the group. A paint may change it and no record,
+    /// which the scene's damage does not hold then.
+    look: u64 = 0,
     /// Whether `layer` holds what the records with `stamp` draw.
     is_drawn: bool = false,
+    /// Whether it holds what they drew before, so that a draw has to draw
+    /// only its areas of a group that `patches`.
+    is_whole: bool = false,
+    /// Whether the draw under way does, and how many pixels it drew so.
+    is_patched: bool = false,
+    patched: u64 = 0,
+    /// Whether `layer` misses some of what they draw, since a draw found it
+    /// under an opaque record, so that the next that reaches it draws it whole.
+    is_behind: bool = false,
+    /// Where what it draws in the part under way starts, or null for its open
+    /// record.
+    start: ?Cursor = null,
     /// Whether the draw under way reached it.
     is_seen: bool = false,
+    /// Whether some of its records draw a mask, an element's or the one that
+    /// clips a background to its text.
+    is_masked: bool = false,
+    /// The item of its open record, and the segment and the open record of
+    /// the group around it.
+    item: u32 = 0,
+    around: ?[2]u32 = null,
+    /// What its backdrop filter drew.
+    backdrop: Backdrop = .{},
     /// Where it shows in the window, in device pixels, and what its texture
     /// composites and holds.
     bounds: PixelRect,
@@ -375,7 +632,14 @@ const Kept = struct {
         kept.pixels.deinit(gpa);
         kept.mask_pixels.deinit(gpa);
         kept.total_pixels.deinit(gpa);
+        kept.backdrop.deinit(gpa);
         kept.* = undefined;
+    }
+
+    /// Whether what `group` draws in a pixel of its texture is up to its
+    /// records there alone, so that its texture can be drawn in part.
+    fn patches(kept: *const Kept, group: *const @import("../scene.zig").Group) bool {
+        return !kept.is_masked and group.filter.len == 0 and group.clip_path == null and group.picture == null and !group.holdsBackdrop();
     }
 
     fn find(list: []Kept, segment: u32, record: u32) ?u32 {
@@ -386,19 +650,58 @@ const Kept = struct {
     }
 };
 
+/// The backdrop filter of a group, and a copy of what it left inside the
+/// group's border box: the pixels of the image, or of the texture of the group
+/// around it, from before the group's own. While nothing behind the group
+/// changes, a draw takes them from here and filters nothing.
+const Backdrop = struct {
+    /// Whether the group has a backdrop filter, and whether its picture goes
+    /// into the group's own texture, which is drawn whole and keeps none.
+    is_there: bool = false,
+    is_held: bool = false,
+    /// The pixels its filter reads and covers.
+    reads: filter_reach.Extent = .{},
+    /// A hash of what was behind the group and of how the filter drew it when
+    /// the copy was made, or null for no copy.
+    stamp: ?u64 = null,
+    /// The same hash of the draw under way, once something asked for it.
+    now: ?u64 = null,
+    /// The copy, in the one that `reads` is of: the image or a texture.
+    bytes: std.ArrayList([4]u8) = .empty,
+    colors: std.ArrayList(effects.Color) = .empty,
+
+    fn deinit(backdrop: *Backdrop, gpa: Allocator) void {
+        backdrop.bytes.deinit(gpa);
+        backdrop.colors.deinit(gpa);
+        backdrop.* = undefined;
+    }
+
+    /// Whether the copy is what the draw under way would make again.
+    fn isKept(backdrop: *const Backdrop) bool {
+        return backdrop.stamp != null and backdrop.now != null and backdrop.stamp.? == backdrop.now.?;
+    }
+};
+
 /// Works out the stamp of every effect group, keeps a texture for each, drops
 /// those of groups that are gone, and adds to `areas` the whole of each group
-/// whose records changed or whose backdrop filter the areas reach, since a
-/// filter spreads a change past the records that changed.
+/// whose records changed, unless a part of it is enough, and of each whose
+/// backdrop filter reads something new, since a filter spreads a change past
+/// the records that changed.
 fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Allocator.Error!void {
-    for (renderer.kept.items) |*kept| kept.is_seen = false;
+    for (renderer.kept.items) |*kept| {
+        kept.is_seen = false;
+        kept.backdrop.now = null;
+        if (renderer.is_kept) continue;
+        kept.is_whole = false;
+        kept.backdrop.stamp = null;
+    }
     const items = scene.items.items;
     // The groups open at each step of the walk, as indices into `kept`.
     var stack: [32]u32 = undefined;
     var hashers: [32]std.hash.Wyhash = undefined;
     var depth: usize = 0;
     const has_videos = scene.videos.entries.items.len != 0;
-    for (items) |item| {
+    for (items, 0..) |item, item_index| {
         const records = scene.segments.items[item.segment].records.items[item.first..][0..item.len];
         const generation = scene.segments.items[item.segment].generation;
         const placement = scene.placements.items[item.placement];
@@ -413,7 +716,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                 continue;
             }
             if (has_videos and depth != 0) if (record.videoIndex()) |video_index| {
-                for (hashers[0..depth]) |*hasher| hashVideo(hasher, scene, video_index);
+                for (hashers[0..depth]) |*hasher| group_stamp.hashVideo(hasher, scene, video_index);
                 continue;
             };
             const mark = record.groupOf() orelse continue;
@@ -433,8 +736,15 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     };
                     const kept = &renderer.kept.items[found];
                     kept.is_seen = true;
+                    kept.is_masked = false;
+                    kept.patched = 0;
                     const group = &scene.effects.items[item.segment].groups.items[mark.index];
-                    const around: filter_reach.Extent = if (depth == 0) .ofWindow(renderer.size) else renderer.kept.items[stack[depth - 1]].held;
+                    const outer: ?*const Kept = if (depth == 0) null else &renderer.kept.items[stack[depth - 1]];
+                    const around: filter_reach.Extent = if (outer) |held| held.held else .ofWindow(renderer.size);
+                    kept.item = @intCast(item_index);
+                    const outer_open: ?[2]u32 = if (outer) |held| .{ held.segment, held.record } else null;
+                    if (!std.meta.eql(kept.around, outer_open)) kept.backdrop.stamp = null;
+                    kept.around = outer_open;
                     const texture: filter_reach.Texture = .of(group, record.rect, placement, scene.scale, around);
                     const bounds = texture.shown.inWindow(renderer.size);
                     stack[depth] = found;
@@ -447,23 +757,35 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     if (!std.meta.eql(kept.bounds, bounds) or !std.meta.eql(kept.held, texture.held)) {
                         if (renderer.is_kept) areas.add(kept.bounds);
                         kept.is_drawn = false;
+                        kept.is_whole = false;
                         kept.bounds = bounds;
                         kept.held = texture.held;
                     }
-                    if (group.backdrop_filter.len != 0) {
+                    const look = group_stamp.look(group);
+                    if (kept.look != look and renderer.is_kept) areas.add(bounds);
+                    kept.look = look;
+                    const backdrop = &kept.backdrop;
+                    backdrop.is_there = group.backdrop_filter.len != 0;
+                    if (backdrop.is_there) {
                         const box: Rect = .{ .x = group.box.x + placement.offset.x, .y = group.box.y + placement.offset.y, .w = group.box.w, .h = group.box.h };
-                        const reads = PixelRect.of(box, scene.scale, renderer.size);
-                        if (renderer.is_kept and (touches(areas, bounds) or touches(areas, reads))) {
-                            areas.add(bounds);
-                            areas.add(reads);
-                        }
+                        const reads = filter_reach.Extent.of(box, scene.scale).intersect(around);
+                        if (!std.meta.eql(backdrop.reads, reads)) backdrop.stamp = null;
+                        backdrop.reads = reads;
+                        backdrop.is_held = group.holdsBackdrop();
+                    }
+                    if (!backdrop.is_there or backdrop.is_held) {
+                        backdrop.stamp = null;
+                        backdrop.bytes.clearAndFree(renderer.gpa);
+                        backdrop.colors.clearAndFree(renderer.gpa);
                     }
                     // A picture moves and a group fades with no record
                     // changed, so a group around either draws again.
-                    if (group.picture) |shown| for (hashers[0 .. depth - 1]) |*hasher| effects.hashPicture(hasher, shown);
+                    if (group.picture) |shown| for (hashers[0 .. depth - 1]) |*hasher| group_stamp.hashPicture(hasher, shown);
                     if (group.alpha != 1) for (hashers[0 .. depth - 1]) |*hasher| hasher.update(std.mem.asBytes(&group.alpha));
                 },
-                .mask => {},
+                .mask => if (depth != 0) {
+                    renderer.kept.items[stack[depth - 1]].is_masked = true;
+                },
                 .close => {
                     if (depth == 0) continue;
                     depth -= 1;
@@ -473,7 +795,8 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                         kept.stamp = stamp;
                         kept.is_drawn = false;
                     }
-                    if (!kept.is_drawn and renderer.is_kept) areas.add(kept.bounds);
+                    const group = &scene.effects.items[item.segment].groups.items[mark.index];
+                    if (!kept.is_drawn and renderer.is_kept and !((kept.is_whole or kept.is_behind) and kept.patches(group))) areas.add(kept.bounds);
                 },
             }
         }
@@ -487,6 +810,45 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
         var gone = renderer.kept.swapRemove(i);
         gone.deinit(renderer.gpa);
     }
+    if (renderer.is_kept) try renderer.widenToBackdrops(scene, areas);
+}
+
+/// Adds to `areas` all that each backdrop filter reads which they reach and
+/// which has something new behind it. One of those may reach another, so this
+/// goes on until none adds to them.
+fn widenToBackdrops(renderer: *Renderer, scene: *const Scene, areas: *Damage) Allocator.Error!void {
+    var is_widened = true;
+    while (is_widened) {
+        is_widened = false;
+        for (renderer.kept.items) |*kept| {
+            const backdrop = &kept.backdrop;
+            if (!backdrop.is_there) continue;
+            const reads = backdrop.reads.inWindow(renderer.size);
+            // A texture that holds the picture is drawn whole.
+            const bounds: PixelRect = if (backdrop.is_held) kept.bounds else .{};
+            if (!touches(areas, reads) and !touches(areas, bounds)) continue;
+            if (backdrop.stamp != null) {
+                try renderer.stampBackdrop(scene, kept);
+                if (backdrop.isKept()) continue;
+            }
+            if (areas.holds(reads) and areas.holds(bounds)) continue;
+            areas.add(reads);
+            areas.add(bounds);
+            is_widened = true;
+        }
+    }
+}
+
+/// Gives the backdrop of `kept` the hash of the draw under way.
+fn stampBackdrop(renderer: *Renderer, scene: *const Scene, kept: *Kept) Allocator.Error!void {
+    if (kept.backdrop.now != null) return;
+    const item = scene.items.items[kept.item];
+    var hasher: std.hash.Wyhash = .init(try group_stamp.behind(scene, renderer.gpa, &renderer.half_planes, .{ .item = kept.item, .segment = kept.segment, .record = kept.record }, kept.backdrop.reads.inWindow(renderer.size), renderer.size));
+    hasher.update(std.mem.asBytes(&kept.look));
+    hasher.update(std.mem.asBytes(&scene.placements.items[item.placement]));
+    hasher.update(std.mem.asBytes(&scene.scale));
+    group_stamp.hashCurves(&hasher, scene, scene.curveOf(item.placement));
+    kept.backdrop.now = hasher.final();
 }
 
 fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, generation: u32, placement: Placement) void {
@@ -497,15 +859,6 @@ fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, ge
     hasher.update(std.mem.asBytes(&placement));
 }
 
-/// Adds to `hasher` the picture that entry `index` of the scene's videos
-/// shows. A new picture changes no record, so the texture of a group
-/// around a video is kept only while the video shows the same picture.
-fn hashVideo(hasher: *std.hash.Wyhash, scene: *const Scene, index: u32) void {
-    const player = scene.videos.playerAt(index) orelse return;
-    const shown = player.showing() orelse return;
-    hasher.update(std.mem.asBytes(&shown.stamp));
-}
-
 /// Whether any rectangle of `areas` overlaps `rect`.
 fn touches(areas: *const Damage, rect: PixelRect) bool {
     for (areas.rects()) |area| {
@@ -514,43 +867,113 @@ fn touches(areas: *const Damage, rect: PixelRect) bool {
     return false;
 }
 
-/// Starts effect group `index` of the item's segment at its open record,
-/// `record`, which is record `record_index` of the segment and at `at` in
-/// the walk: draws its backdrop filter, and opens its texture, or, when
-/// the texture was kept, returns where its close record is.
+/// Whether what draws now is cut to the area under way: outside every group,
+/// and in a texture that is drawn in part.
+fn isCut(renderer: *const Renderer) bool {
+    const open = renderer.open_groups.getLastOrNull() orelse return true;
+    return renderer.kept.items[open.kept].is_patched;
+}
+
+/// Where the walk goes on after a group's open record.
+const Opened = union(enum) {
+    /// After this place, with what the group draws.
+    next: Cursor,
+    /// At its close record, since its texture holds what it draws.
+    close: Cursor,
+};
+
+/// Starts effect group `index` of the segment of `item` at its open record,
+/// which is at `at` in the walk: draws its backdrop filter, or what it drew
+/// before, and opens its texture, empty where the group draws into it.
 fn openGroup(
     renderer: *Renderer,
     scene: *const Scene,
     item: @import("../scene.zig").DrawItem,
     placement: Placement,
     cut: Rect,
-    record: Record,
     index: u32,
-    record_index: u32,
     at: Cursor,
-) Allocator.Error!?Cursor {
-    _ = record;
+) Allocator.Error!Opened {
     const group = &scene.effects.items[item.segment].groups.items[index];
-    const kept_index = Kept.find(renderer.kept.items, item.segment, record_index) orelse return closeOf(scene, at);
-    var through = scene.placements.items[item.placement];
-    if (renderer.open_groups.items.len == 0) through.clip = intersect(through.clip, cut);
-    _ = placement;
-    const holds_backdrop = group.holdsBackdrop();
-    if (group.backdrop_filter.len != 0 and !holds_backdrop) try renderer.drawBackdrop(group, through, scene.scale, scene.filters, null);
+    const kept_index = Kept.find(renderer.kept.items, item.segment, item.first + at.record) orelse return .{ .next = closeOf(scene, at) };
     const kept = &renderer.kept.items[kept_index];
-    const held = kept.held;
+    const is_cut = renderer.isCut();
+    const inside: filter_reach.Extent = if (is_cut) .scissored(cut, scene.scale) else renderer.canvasExtent();
+    const holds_backdrop = group.holdsBackdrop();
+    if (group.backdrop_filter.len != 0 and !holds_backdrop) try renderer.drawUnder(scene, kept, group, placement, inside);
     const was_kept = kept.is_drawn and !holds_backdrop;
+    var next = at;
     if (!was_kept) {
-        renderer.groups_drawn += 1;
-        try resizeExact(effects.Color, &kept.pixels, renderer.gpa, @as(usize, held.w) * held.h);
-        @memset(kept.pixels.items, @splat(0));
-        kept.layer = .{ .x = held.x, .y = held.y, .width = held.w, .height = held.h, .pixels = kept.pixels.items };
-        if (holds_backdrop) try renderer.drawBackdrop(group, through, scene.scale, scene.filters, &kept.layer);
+        if (!kept.is_patched) renderer.groups_drawn += 1;
+        if (is_cut and kept.is_whole and kept.patches(group)) {
+            kept.is_patched = true;
+            const area = inside.intersect(kept.held);
+            for (0..area.h) |row| @memset(rowOf(&kept.layer, area, row), @splat(0));
+            kept.patched += area.inWindow(renderer.size).pixels();
+            if (kept.start) |start| {
+                next = start;
+                next.record -%= 1;
+            }
+        } else {
+            const held = kept.held;
+            try resizeExact(effects.Color, &kept.pixels, renderer.gpa, @as(usize, held.w) * held.h);
+            @memset(kept.pixels.items, @splat(0));
+            kept.layer = .{ .x = held.x, .y = held.y, .width = held.w, .height = held.h, .pixels = kept.pixels.items };
+            if (holds_backdrop) try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, &kept.layer);
+        }
     }
-    try renderer.open_groups.append(renderer.gpa, .{ .kept = kept_index, .placement = through, .curve = scene.curveOf(item.placement), .group = group, .was_kept = was_kept });
-    if (!was_kept) return null;
+    try renderer.open_groups.append(renderer.gpa, .{ .kept = kept_index, .placement = placement, .curve = scene.curveOf(item.placement), .group = group, .was_kept = was_kept });
+    if (!was_kept) return .{ .next = next };
     renderer.groups_kept += 1;
-    return closeOf(scene, at);
+    return .{ .close = closeOf(scene, at) };
+}
+
+/// Draws the backdrop filter of `group` over what is behind it `inside` a part
+/// of what draws now, or puts the pixels there that it left before.
+fn drawUnder(renderer: *Renderer, scene: *const Scene, kept: *Kept, group: *const @import("../scene.zig").Group, placement: Placement, inside: filter_reach.Extent) Allocator.Error!void {
+    const backdrop = &kept.backdrop;
+    const reads = backdrop.reads;
+    const area = reads.intersect(inside);
+    if (area.isEmpty()) return;
+    if (backdrop.isKept()) return renderer.copyUnder(backdrop, area, .back);
+    try renderer.drawBackdrop(group, placement, scene.scale, scene.filters, null);
+    // Only a stamp of all it read says when to read it again, and only what
+    // is in the window has one.
+    if (!std.meta.eql(area, reads) or !std.meta.eql(reads, reads.intersect(.ofWindow(renderer.size)))) return;
+    try renderer.stampBackdrop(scene, kept);
+    const is_image = renderer.canvas() == null;
+    const count = @as(usize, reads.w) * reads.h;
+    backdrop.stamp = null;
+    try resizeExact([4]u8, &backdrop.bytes, renderer.gpa, if (is_image) count else 0);
+    try resizeExact(effects.Color, &backdrop.colors, renderer.gpa, if (is_image) 0 else count);
+    renderer.copyUnder(backdrop, reads, .out);
+    backdrop.stamp = backdrop.now;
+}
+
+/// Copies the pixels of `area`, a part of what `backdrop` reads, out of what
+/// draws now into its copy, or back.
+fn copyUnder(renderer: *Renderer, backdrop: *Backdrop, area: filter_reach.Extent, direction: enum { out, back }) void {
+    const reads = backdrop.reads;
+    const layer = renderer.canvas();
+    for (0..area.h) |row| {
+        const at = (@as(usize, @intCast(area.y - reads.y)) + row) * reads.w + @as(usize, @intCast(area.x - reads.x));
+        if (layer) |texture| {
+            const copy = backdrop.colors.items[at..][0..area.w];
+            const drawn = rowOf(texture, area, row);
+            if (direction == .out) @memcpy(copy, drawn) else @memcpy(drawn, copy);
+        } else {
+            const start = (@as(usize, @intCast(area.y)) + row) * renderer.size[0] + @as(usize, @intCast(area.x));
+            const copy = std.mem.sliceAsBytes(backdrop.bytes.items[at..][0..area.w]);
+            const drawn = renderer.image[start * 4 ..][0..copy.len];
+            if (direction == .out) @memcpy(copy, drawn) else @memcpy(drawn, copy);
+        }
+    }
+}
+
+/// Row `row` of `area`, a part of `layer`.
+fn rowOf(layer: *const effects.Layer, area: filter_reach.Extent, row: usize) []effects.Color {
+    const start = (@as(usize, @intCast(area.y - layer.y)) + row) * layer.width + @as(usize, @intCast(area.x - layer.x));
+    return layer.pixels[start..][0..area.w];
 }
 
 /// Ends the innermost open group: filters its texture, cuts it to its clip
@@ -560,7 +983,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     var open = renderer.open_groups.pop() orelse return;
     const kept = &renderer.kept.items[open.kept];
     const group = open.group;
-    if (!open.was_kept) {
+    if (!open.was_kept and !kept.is_patched) {
         try resizeExact(effects.Color, &renderer.scratch, renderer.gpa, effects.scratchLength(group.filter, scene.filters, scene.scale, kept.layer.width, kept.layer.height));
         try effects.filter(&kept.layer, group.filter, scene.filters, .transparent, scene.scale, renderer.scratch.items, &renderer.kernel, renderer.gpa);
         const has_mask = open.is_masking;
@@ -579,6 +1002,8 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
             }
         }
         kept.is_drawn = true;
+        kept.is_whole = true;
+        kept.is_behind = false;
     }
     // The texture is cut where its open record's placement is, and the walk
     // cuts its next record by that record's own.
@@ -985,7 +1410,7 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
         .shadow => {
             if (record.isInset()) {
                 const inset: InsetShadow = .init(record, placement.offset, scale);
-                var it = renderer.pixelsInside(box.grown(0.5), clip);
+                var it: Ring = .init(renderer.pixelsInside(box.grown(0.5), clip), inset.empty());
                 while (it.next()) |pixel| {
                     renderer.blend(pixel, inset.colorAt(pixel.center) * opacity);
                 }
@@ -993,7 +1418,7 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
             }
             if (record.casterOf()) |caster| {
                 const cast: CutShadow = .init(record, caster, placement.offset, scale);
-                var it = renderer.pixelsInside(box.grown(cast.reach() + 0.5), clip);
+                var it: Ring = .init(renderer.pixelsInside(box.grown(cast.reach() + 0.5), clip), cast.caster.hole());
                 while (it.next()) |pixel| {
                     renderer.blend(pixel, cast.colorAt(pixel.center) * opacity);
                 }
@@ -1806,6 +2231,31 @@ const PixelIterator = struct {
     }
 };
 
+/// Walks the pixels of a block but for those whose centers are in a hole in
+/// it: the rows above the hole and under it, then what is beside it.
+const Ring = struct {
+    sides: [4]PixelIterator,
+    side: usize = 0,
+
+    fn init(area: PixelIterator, hole: Box) Ring {
+        const columns: PixelRange = .covered(hole.min[0], hole.max[0], area.columns);
+        const rows: PixelRange = .covered(hole.min[1], hole.max[1], area.rows);
+        return .{ .sides = .{
+            .init(area.columns, .{ .start = area.rows.start, .end = rows.start }),
+            .init(area.columns, .{ .start = rows.end, .end = area.rows.end }),
+            .init(.{ .start = area.columns.start, .end = columns.start }, rows),
+            .init(.{ .start = columns.end, .end = area.columns.end }, rows),
+        } };
+    }
+
+    fn next(ring: *Ring) ?PixelIterator.Pixel {
+        while (ring.side < ring.sides.len) : (ring.side += 1) {
+            if (ring.sides[ring.side].next()) |pixel| return pixel;
+        }
+        return null;
+    }
+};
+
 /// What the coverage of a glyph becomes by the luminance of its color: Skia's
 /// correcting table (`SkTMaskGamma_build_correcting_lut`) with its defaults,
 /// the sRGB curve and a contrast of one half. Blended in sRGB over the ground
@@ -2061,6 +2511,13 @@ const Quad = struct {
         const outer, const inner = quad.coverageAt(point);
         const band = over(quad.edge, background);
         return background * splat4(inner) + band * splat4(outer - inner);
+    }
+
+    /// A box whose pixels the quad covers whole, clear of its edges and of its
+    /// corners' curves.
+    fn hole(quad: *const Quad) Box {
+        const inset: Vec2 = quad.outer_corners.longest + @as(Vec2, @splat(1));
+        return .{ .min = quad.outer.center - quad.outer.half_size + inset, .max = quad.outer.center + quad.outer.half_size - inset };
     }
 
     /// The share of the pixel centered on `point` that the quad covers, and
@@ -2784,6 +3241,15 @@ const InsetShadow = struct {
         };
     }
 
+    /// A box inside the hole where the shadow draws nothing: with a blur, all
+    /// but one part in ten thousand of it lies nearer to the hole's edges.
+    fn empty(inset: *const InsetShadow) Box {
+        if (inset.is_closed) return .{ .min = zero2, .max = zero2 };
+        const blurred = if (inset.blurred) |*blurred| blurred else return inset.sharp.hole();
+        const past: Vec2 = @splat(@max(blurred.reach * 4 / 3, @reduce(.Max, @as(@Vector(4, f32), blurred.radii))));
+        return .{ .min = blurred.center - blurred.half_size + past, .max = blurred.center + blurred.half_size - past };
+    }
+
     fn colorAt(inset: InsetShadow, point: Vec2) Premultiplied {
         _, const inside = inset.box.coverageAt(point);
         if (inside <= 0) return @splat(0);
@@ -3408,6 +3874,41 @@ test "a shadow cut by the box that casts it shows only outside the box, for any 
         }
     }
     try testing.expectEqual(null, cast.casterOf());
+}
+
+test "the pixels around a hole and those in it are all of a block's, once each" {
+    // Placed for each side of the block, past it, across it and with no area.
+    for ([_][4]f32{ .{ 3, 2, 7, 5 }, .{ -4, -4, 30, 30 }, .{ 0, 2, 5, 4 }, .{ 6, -3, 40, 4 }, .{ 5, 5, 5, 5 }, .{ 7, 5, 3, 2 }, .{ 20, 20, 30, 30 } }) |edges| {
+        var seen: [8][10]u8 = @splat(@splat(0));
+        var ring: Ring = .init(.init(.of(0, 10), .of(0, 8)), .{ .min = edges[0..2].*, .max = edges[2..4].* });
+        while (ring.next()) |pixel| seen[@intCast(pixel.y)][@intCast(pixel.x)] += 1;
+        for (seen, 0..) |row, y| for (row, 0..) |count, x| {
+            const at: [2]f32 = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+            const is_in = at[0] >= edges[0] and at[0] < edges[2] and at[1] >= edges[1] and at[1] < edges[3];
+            try testing.expectEqual(@intFromBool(!is_in), count);
+        };
+    }
+}
+
+test "a shadow draws nothing that shows where a draw leaves its middle out" {
+    const boxes = [_]Rect{ .{ .x = 0, .y = 0, .w = 200, .h = 120 }, .{ .x = 3.5, .y = 2.25, .w = 60, .h = 170 }, .{ .x = 0, .y = 0, .w = 30, .h = 24 } };
+    var left_out: u32 = 0;
+    for (boxes) |rect| for ([_]f32{ 0, 6, 24, 60 }) |blur| for ([_]f32{ 0, 8, 40 }) |radius| for ([_]f32{ -6, 0, 9 }) |spread| for ([_]f32{ 1, 1.5 }) |scale| {
+        const inset: InsetShadow = .init(.insetShadow(.{ .rect = rect, .corner_radii = .all(radius), .blur = blur, .spread = spread, .offset = .{ .x = 4, .y = -7 }, .color = .rgb(0x000000) }), .{}, scale);
+        const cast_record: Record = .shadow(.{ .rect = rect, .corner_radii = .all(radius), .blur = blur, .color = .rgb(0x000000) });
+        const cast: CutShadow = .init(cast_record, .{ .rect = rect, .corner_radii = .all(radius) }, .{}, scale);
+        const block: PixelIterator = .init(.of(-20, 360), .of(-20, 320));
+        for ([2]Box{ inset.empty(), cast.caster.hole() }, 0..) |hole, index| {
+            var it: PixelIterator = .init(.covered(hole.min[0], hole.max[0], block.columns), .covered(hole.min[1], hole.max[1], block.rows));
+            while (it.next()) |pixel| {
+                left_out += 1;
+                const color = if (index == 0) inset.colorAt(pixel.center) else cast.colorAt(pixel.center);
+                // Less than half a step of eight bits.
+                try testing.expect(color[3] < 0.5 / 255.0);
+            }
+        }
+    };
+    try testing.expect(left_out > 100_000);
 }
 
 test "a shadow with no blur is a quad with no border" {
@@ -4192,6 +4693,171 @@ test "the areas drawn hold every pixel that a change under a backdrop filter cha
     try testing.expect(spread != 0);
 }
 
+/// A window under one sheet of glass, as a program with a translucent window
+/// has: a badge behind it, and over it a picture that a panel of glass of its
+/// own covers in part, a card in that panel, and a faded row.
+const GlassWindow = struct {
+    pub const Props = struct { look: *const Look };
+
+    /// The colors of each, and how much of the row shows.
+    const Look = struct {
+        behind: Color = .rgb(0x2563eb),
+        picture: Color = .rgb(0xdc2626),
+        card: Color = .rgb(0x16a34a),
+        row: Color = .rgb(0x111827),
+        fade: f32 = 0.5,
+        radius: f32 = 6,
+    };
+
+    pub fn render(_: *GlassWindow, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(4), .background = .rgb(0xf4f1ea) });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .width = .{ .fixed = 30 }, .height = .{ .fixed = 16 }, .background = props.look.behind }));
+        const sheet = ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = 0 }, .top = .{ .fixed = 0 } }, .width = .fill, .height = .fill, .radius = .all(8), .padding = .all(10), .gap = 6, .background = .rgba(0xffffff60), .backdrop_filter = &.{ .{ .blur = 4 }, .{ .saturate = 1.4 } } });
+        defer ui.close(sheet);
+        _ = ui.mount(Swatch, .{ .color = props.look.picture }, .{ .id = .named("picture"), .width = .{ .fixed = 60 }, .height = .{ .fixed = 40 } });
+        const row = ui.open(.{ .width = .{ .fixed = 80 }, .height = .{ .fixed = 12 }, .opacity = props.look.fade });
+        _ = ui.mount(Swatch, .{ .color = props.look.row }, .{ .id = .named("row"), .width = .fill, .height = .fill });
+        ui.close(row);
+        const panel = ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = 50 }, .top = .{ .fixed = 20 } }, .width = .{ .fixed = 60 }, .height = .{ .fixed = 50 }, .padding = .all(8), .radius = .all(props.look.radius), .background = .rgba(0x00000030), .backdrop_filter = &.{.{ .blur = 2 }} });
+        defer ui.close(panel);
+        _ = ui.mount(Swatch, .{ .color = props.look.card }, .{ .id = .named("card"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 } });
+    }
+
+    const Swatch = struct {
+        pub const Props = struct { color: Color };
+
+        pub fn render(_: *Swatch, ui: *Ui, props: Swatch.Props) !void {
+            ui.close(ui.open(.{ .width = .fill, .height = .fill, .radius = .all(3), .background = props.color, .border = .{ .widths = .all(1), .color = .rgb(0x000000) } }));
+        }
+    };
+};
+
+test "a change over a backdrop filter draws only where it shows, and the picture a whole redraw draws, at scale 1 and 2" {
+    for ([_]f32{ 1, 2 }) |scale| {
+        var look: GlassWindow.Look = .{};
+        var window: TestWindow = try .init(testing.allocator, testing.io, GlassWindow, .{ .look = &look }, .{ .has_damage = true, .size = .{ .w = 140, .h = 100 }, .scale = scale });
+        defer window.deinit();
+        const size = window.core.scene.pixelSize();
+        var partial: Renderer = try .init(testing.allocator, testing.io, .headless, size);
+        defer partial.deinit();
+        var whole: Renderer = try .init(testing.allocator, testing.io, .headless, size);
+        defer whole.deinit();
+        const all = @as(u64, size[0]) * size[1];
+        const steps = [_]struct { look: GlassWindow.Look, most: u64 }{
+            .{ .look = .{}, .most = all },
+            // The picture lies behind the panel, which filters it again.
+            .{ .look = .{ .picture = .rgb(0xfacc15) }, .most = all / 2 },
+            .{ .look = .{ .picture = .rgb(0xfacc15), .card = .rgb(0x9333ea) }, .most = all / 20 },
+            .{ .look = .{ .picture = .rgb(0xfacc15), .card = .rgb(0x9333ea), .row = .rgb(0xffffff) }, .most = all / 2 },
+            .{ .look = .{ .picture = .rgb(0xfacc15), .card = .rgb(0x111111), .row = .rgb(0xffffff), .fade = 0.9 }, .most = all / 2 },
+            .{ .look = .{ .picture = .rgb(0xfacc15), .card = .rgb(0x111111), .row = .rgb(0xffffff), .fade = 0.9, .radius = 20 }, .most = all },
+            .{ .look = .{ .behind = .rgb(0x000000), .card = .rgb(0x111111), .radius = 20 }, .most = all },
+            .{ .look = .{ .behind = .rgb(0x000000), .card = .rgb(0xffffff), .radius = 20 }, .most = all / 20 },
+        };
+        for (steps, 0..) |step, at| {
+            errdefer std.debug.print("step {d} at scale {d}: {d} of {d} pixels\n", .{ at, scale, partial.pixels_drawn, all });
+            look = step.look;
+            window.invalidate();
+            while (window.needsFrame()) {
+                if (!try window.core.update(&window.text)) continue;
+                try partial.draw(&window.core.scene);
+                whole.is_kept = false;
+                for (whole.kept.items) |*kept| kept.is_drawn = false;
+                try whole.draw(&window.core.scene);
+                window.core.scene.uploads.clearRetainingCapacity();
+                window.core.scene.upload_bytes.clearRetainingCapacity();
+                window.core.scene.damage.clear();
+                try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
+                try testing.expect(partial.pixels_drawn <= step.most);
+            }
+        }
+    }
+}
+
+/// Two sheets of glass that overlap, over a view with a dot that only the
+/// second lies on, which turns black while the pointer is on the view.
+const TwoSheets = struct {
+    pub const Props = struct {};
+
+    const source =
+        \\.dot { background-color: #dc2626 }
+        \\.page:hover .dot { background-color: #000000 }
+    ;
+
+    pub fn render(_: *TwoSheets, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        _ = ui.mount(Page, .{}, .{ .id = .named("page"), .width = .fill, .height = .fill });
+        for ([_]f32{ 0, 40 }) |left| {
+            ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .left = .{ .fixed = left }, .top = .{ .fixed = 0 } }, .width = .{ .fixed = 60 }, .height = .{ .fixed = 60 }, .background = .rgba(0x2563eb40), .backdrop_filter = &.{.{ .blur = 3 }} }));
+        }
+    }
+
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Page, ui: *Ui, _: Page.Props) !void {
+            const page = ui.open(.{ .id = .named("page"), .width = .fill, .height = .fill, .padding = .{ .left = 80, .top = 20 }, .background = .rgb(0xf4f1ea), .clickable = true, .classes = comptime &.{.named("page")} });
+            defer ui.close(page);
+            ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .classes = comptime &.{.named("dot")} }));
+        }
+    };
+};
+
+test "a backdrop filter that the area of a later one reaches filters again" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, TwoSheets, .{}, .{ .has_damage = true, .size = .{ .w = 120, .h = 60 } });
+    defer window.deinit();
+    try window.setSheet(TwoSheets.source, null);
+    var partial: Renderer = try .init(testing.allocator, testing.io, .headless, window.core.scene.pixelSize());
+    defer partial.deinit();
+    for ([_]bool{ false, true }) |hovers| {
+        if (hovers) try window.dispatch(.{ .pointer_move = .{ .x = 110, .y = 30 } });
+        try testing.expect(try window.core.update(&window.text));
+        try partial.draw(&window.core.scene);
+        window.core.scene.damage.clear();
+        var whole: Renderer = try .init(testing.allocator, testing.io, .headless, window.core.scene.pixelSize());
+        defer whole.deinit();
+        try whole.draw(&window.core.scene);
+        try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
+    }
+}
+
+/// A box whose text clips its background, in a color of its own.
+const ClippedText = struct {
+    pub const Props = struct { color: *const Color };
+
+    pub fn render(_: *ClippedText, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .width = .fill, .height = .fill, .background = props.color.*, .backgrounds = &.{.{ .image = .none, .clip = .text }} });
+        defer ui.close(box);
+        ui.write("A B", .{ .size = 20, .color = .transparent });
+    }
+};
+
+test "a new color of a background that its text clips draws inside the text alone" {
+    var color: Color = .rgb(0xdc2626);
+    var window: TestWindow = try .init(testing.allocator, testing.io, ClippedText, .{ .color = &color }, .{ .has_damage = true, .size = .{ .w = 40, .h = 24 } });
+    defer window.deinit();
+    var partial: Renderer = try .init(testing.allocator, testing.io, .headless, window.core.scene.pixelSize());
+    defer partial.deinit();
+    var whole: Renderer = try .init(testing.allocator, testing.io, .headless, window.core.scene.pixelSize());
+    defer whole.deinit();
+    for ([_]Color{ .rgb(0xdc2626), .rgb(0x000000) }) |next| {
+        color = next;
+        window.invalidate();
+        try testing.expect(try window.core.update(&window.text));
+        try partial.draw(&window.core.scene);
+        try testing.expectEqual(1, partial.kept.items.len);
+        whole.is_kept = false;
+        for (whole.kept.items) |*kept| kept.is_drawn = false;
+        try whole.draw(&window.core.scene);
+        window.core.scene.uploads.clearRetainingCapacity();
+        window.core.scene.upload_bytes.clearRetainingCapacity();
+        window.core.scene.damage.clear();
+        try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
+    }
+}
+
 test "a scene with no damage draws nothing" {
     var cells: [4]u8 = @splat(0x40);
     var clicks: u32 = 0;
@@ -4327,7 +4993,7 @@ fn listBytes(renderer: *const Renderer) usize {
         renderer.kernel.capacity * @sizeOf(f32) + renderer.clip_cut.capacityBytes() + renderer.backdrop_cut.capacityBytes();
     for (renderer.cut_rows.items) |*rows| bytes += rows.capacityBytes();
     for (renderer.kept.items) |kept| {
-        bytes += (kept.pixels.capacity + kept.mask_pixels.capacity) * @sizeOf(effects.Color) + kept.total_pixels.capacity * @sizeOf(f32);
+        bytes += (kept.pixels.capacity + kept.mask_pixels.capacity + kept.backdrop.colors.capacity) * @sizeOf(effects.Color) + kept.total_pixels.capacity * @sizeOf(f32) + kept.backdrop.bytes.capacity * 4;
     }
     return bytes;
 }

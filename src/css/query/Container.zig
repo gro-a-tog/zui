@@ -28,11 +28,12 @@ pub const Kind = enum(u2) {
     size,
     inline_size,
 
-    /// Whether a container of this kind can answer a query along `axes`.
-    pub fn covers(kind: Kind, axes: Node.Axes) bool {
+    /// Whether a container of this kind, whose lines `is_vertical` says run
+    /// down, can answer a query along `axes`.
+    pub fn covers(kind: Kind, axes: Node.Axes, is_vertical: bool) bool {
         return switch (kind) {
-            .normal => !axes.inline_axis and !axes.block_axis,
-            .inline_size => !axes.block_axis,
+            .normal => axes == Node.Axes{},
+            .inline_size => !axes.readsAcross(is_vertical),
             .size => true,
         };
     }
@@ -134,8 +135,8 @@ pub fn parseTrim(sheet: *const Sheet, value: Sheet.Range) ?Contain {
 /// answered by: one of its name, or any for none, with containment along
 /// the axes it reads, and of the scroll-state type for a `scroll-state()`
 /// query (css-conditional-5 §container-rule).
-pub fn answers(container: Container, wanted: Node.Container) bool {
-    if (!container.kind.covers(wanted.axes)) return false;
+pub fn answers(container: Container, wanted: Node.Container, is_vertical: bool) bool {
+    if (!container.kind.covers(wanted.axes, is_vertical)) return false;
     if (wanted.reads_scroll_state and !container.is_scroll_state) return false;
     if (wanted.name == 0) return container.kind != .normal or container.is_scroll_state;
     return container.hasName(wanted.name);

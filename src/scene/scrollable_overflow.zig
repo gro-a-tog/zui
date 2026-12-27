@@ -4,6 +4,7 @@
 const std = @import("std");
 const animation = @import("../animation.zig");
 const block = @import("../layout/block.zig");
+const css_flows = @import("../layout/flows.zig");
 const geometry = @import("../geometry.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
@@ -49,7 +50,7 @@ pub inline fn contentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32) 
 /// moves them, or positions or transforms.
 inline fn isRare(tape: *const Tape, scroll: style.Scroll, laid: Point, far: Point) bool {
     const scratch = tape.layout_scratch orelse return false;
-    if (tape.declaredTransforms().len != 0) return true;
+    if (tape.declaredTransforms().len != 0 or scratch.flows != null) return true;
     if (scratch.position) |positions| if (positions.records.items.len != 0) return true;
     return hasMarginPast(tape, scroll, laid, far);
 }
@@ -92,8 +93,15 @@ noinline fn rareContentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32
     const flow: Flow = .init(tape, scale);
     const near: Point = .{ .x = inner.x, .y = inner.y };
     const is_moved = hasMoved(tape, n);
+    if (heldContent(tape, n)) |held| {
+        const far: Point = .{ .x = @max(held.w, inner.w), .y = @max(held.h, inner.h) };
+        const drawn = if (is_moved) farCornerInside(tape, index, near) else near;
+        return .{ .w = @max(far.x, drawn.x - near.x), .h = @max(far.y, drawn.y - near.y) };
+    }
     var far: Point = .{ .x = inner.x + inner.w, .y = inner.y + inner.h };
-    if (hasMarginPast(tape, clip.scroll, laid, far) or flow.isPlacedInside(n)) {
+    // The clip has its axes on screen, and the element in the flow of the tape.
+    const scroll = if (css_flows.frameOf(tape).isVertical()) nodes.items(.layout)[n].scroll else clip.scroll;
+    if (hasMarginPast(tape, scroll, laid, far) or flow.isPlacedInside(n)) {
         const end = flow.end(n);
         // Every edge stands on a device pixel, so the margin after one may end
         // less than a pixel past the box that was made to hold it.
@@ -121,6 +129,22 @@ noinline fn rareContentOf(tape: *const Tape, index: u32, inner: Rect, scale: f32
         }
     }
     return .{ .w = far.x - inner.x, .h = far.y - inner.y };
+}
+
+/// What layout found that element `n` of `tape`, a scroll container of a
+/// vertical writing mode, holds, or null while it is measured and for a
+/// horizontal one.
+fn heldContent(tape: *const Tape, n: u32) ?geometry.Size {
+    const scratch = tape.layout_scratch orelse return null;
+    if (!scratch.apart.has_modes or css_flows.frameIn(scratch).isVertical()) return null;
+    return scratch.flows.?.scrolls.contentOf(n);
+}
+
+/// The size of the scrollable overflow of clip `index` of `tape` in the flow of
+/// its element, which the tape is in. No transform adds to it.
+pub fn flowContentOf(tape: *const Tape, index: u32, scale: f32) geometry.Size {
+    const inner = position.paddingBoxOf(tape, tape.clips.items[index].node);
+    return contentOf(tape, index, inner, scale);
 }
 
 /// The padding box `inner` of element `n` of `tape`, a scroll container, with
@@ -226,7 +250,10 @@ const Flow = struct {
         var edge = content_top;
         var last: ?Child = null;
         var pending: block.Strut = .empty;
-        const lines_right = linesRight(flow.tape, n);
+        const lines_right: ?f32 = if (widestLine(flow.tape, n)) |widest|
+            if (css_flows.Lines.of(flow.tape, n).isPlain()) flow.rects[n].x + flow.layouts[n].padding.left + widest else flow.rects[n].x
+        else
+            null;
         if (lines_right) |right| far.x = @max(far.x, right);
         var children: Children = .of(flow, n);
         while (children.next()) |child| {
@@ -459,7 +486,7 @@ noinline fn farCornerOf(comptime moves: bool, tape: *const Tape, around: u32, be
             if (tape.texts.items[nodes.items(.payload)[at]].max_lines == Tape.paragraph_lines) {
                 const paragraph = nodes.items(.parent)[at];
                 lines_end = ends[paragraph];
-                rect.w = (linesRight(tape, paragraph) orelse rect.x) - rect.x;
+                rect = linesRect(tape, paragraph, rect);
             }
             reach.add(if (moves) map else null, rect);
             continue;
@@ -573,7 +600,7 @@ const Moved = struct {
 /// Whether a transform moves something inside element `n` of `tape`.
 fn hasMoved(tape: *const Tape, n: u32) bool {
     const transforms = tape.declaredTransforms();
-    if (transforms.len == 0) return false;
+    if (transforms.len == 0 or css_flows.frameOf(tape).isVertical()) return false;
     const end = tape.nodes.items(.end)[n];
     for (transforms[std.sort.lowerBound(Tape.Transform, transforms, n + 1, orderTransform)..]) |declared| {
         if (declared.node >= end) return false;
@@ -605,15 +632,30 @@ fn orderClip(node: u32, clip: Tape.Clip) std.math.Order {
     return std.math.order(node, clip.node);
 }
 
-/// Where the widest line of the paragraph at element `n` of `tape` ends, in
-/// the coordinates of its view, or null for an element that is none.
-fn linesRight(tape: *const Tape, n: u32) ?f32 {
+/// `rect`, that of the first text of the paragraph at element `n` of `tape`,
+/// as long as the longest of its lines, which run in their own flow.
+fn linesRect(tape: *const Tape, n: u32, rect: Rect) Rect {
+    const widest = widestLine(tape, n) orelse return .{ .x = rect.x, .y = rect.y, .w = 0, .h = rect.h };
+    const nodes = tape.nodes.slice();
+    const box = nodes.items(.rect)[n];
+    const padding = nodes.items(.layout)[n].padding;
+    const lines: css_flows.Lines = .of(tape, n);
+    if (lines.isPlain()) return .{ .x = rect.x, .y = rect.y, .w = box.x + padding.left + widest - rect.x, .h = rect.h };
+    const size = lines.frame.sizeOf(.{ .w = box.w, .h = box.h });
+    var own = css_flows.rectBetween(.{ .x = rect.x - box.x, .y = rect.y - box.y, .w = rect.w, .h = rect.h }, lines.frame, lines.mode, size);
+    own.w = lines.mode.flowEdges(lines.frame.edgesOf(padding)).left + widest - own.x;
+    const turned = css_flows.rectBetween(own, lines.mode, lines.frame, size);
+    return .{ .x = turned.x + box.x, .y = turned.y + box.y, .w = turned.w, .h = turned.h };
+}
+
+/// How long the longest line of the paragraph at element `n` of `tape` is, from
+/// where its lines start, or null for an element that is none.
+fn widestLine(tape: *const Tape, n: u32) ?f32 {
     const paragraphs = tape.paragraphScratch() orelse return null;
     const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(n) orelse return null];
     var widest: f32 = 0;
     for (kept.lines.lines.items) |line| widest = @max(widest, line.offset + line.width);
-    const rect = tape.nodes.items(.rect)[n];
-    return rect.x + tape.nodes.items(.layout)[n].padding.left + (widest / kept.shaped.scale);
+    return widest / kept.shaped.scale;
 }
 
 /// The farthest right and the farthest down that clip `index` of `tape`, whose

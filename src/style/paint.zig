@@ -1,7 +1,7 @@
 //! What CSS paints past a background color, a solid border and a shadow:
 //! border and outline styles, background layers, clip paths, filters,
 //! masks and blend modes. A value that names a list or a shape holds a
-//! slice or a pointer, which must outlive the frame's paint.
+//! slice or a pointer, whose target must live until the body runs again.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");

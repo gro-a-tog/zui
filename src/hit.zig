@@ -562,7 +562,7 @@ noinline fn isInBorderShape(tape: *const Tape, n: u32, point: Point) bool {
 fn isOnFragment(tape: *const Tape, n: u32, point: Point, scale: f32) bool {
     const paragraphs = tape.paragraphScratch() orelse return false;
     const fragments = paragraphs.fragmentsOf(tape, n) orelse return false;
-    return fragments.holds(position.lineOrigin(tape, fragments.paragraph, fragments.inset, n), scale, point);
+    return fragments.holds(tape, position.lineOrigin(tape, fragments.paragraph, fragments.inset, n), scale, point);
 }
 
 /// `findIn` for a view that hides elements, or whose slot hands it a hidden
@@ -1695,7 +1695,7 @@ test "a view's elements are hit where its slot stands among its parent's" {
     try window.frame();
     const core = &window.core;
     const slot = named(top, "slot");
-    const inner = named(Tape.hashKey(slot, .none, 0), "inner");
+    const inner = named(Tape.hashKey(Tape.viewKey(slot), .none, 0), "inner");
 
     try testing.expectEqual(named(top, "before"), keyAt(core, 12, 12));
     try testing.expectEqual(slot, keyAt(core, 12, 22));
@@ -1741,7 +1741,7 @@ test "an element that paints nothing, of a view that runs past its slot, is hit 
     try window.frame();
     const core = &window.core;
     const inner = named(top, "inner");
-    const column = Tape.hashKey(inner, .none, 0);
+    const column = Tape.hashKey(Tape.viewKey(inner), .none, 0);
     try testing.expectEqual(named(column, "ghost"), keyAt(core, 5, 15));
     try testing.expectEqual(null, keyAt(core, 25, 15));
     try testing.expectEqual(null, keyAt(core, 5, 35));
@@ -1755,7 +1755,7 @@ test "the ancestors of a hit are its own target and those around it, through the
     const slot = named(top, "slot");
 
     var ancestors: Ancestors = .init(core, find(core, .{ .x = 20, .y = 30 }, pointer).?);
-    try testing.expectEqual(named(Tape.hashKey(slot, .none, 0), "inner"), keyOf(core, ancestors.next().?));
+    try testing.expectEqual(named(Tape.hashKey(Tape.viewKey(slot), .none, 0), "inner"), keyOf(core, ancestors.next().?));
     try testing.expectEqual(slot, keyOf(core, ancestors.next().?));
     try testing.expectEqual(null, ancestors.next());
     try testing.expectEqual(null, ancestors.next());
@@ -1956,7 +1956,7 @@ test "the pointer stays out of a rounded clip past its curve after its view pain
     try testing.expectEqual(inside, keyAt(core, 6, 6));
     try testing.expectEqual(null, keyAt(core, 2, 2));
     try testing.expectEqual(null, keyAt(core, 38, 38));
-    const guest = named(named(top, "slot"), "guest");
+    const guest = named(Tape.viewKey(named(top, "slot")), "guest");
     try testing.expectEqual(guest, keyAt(core, 70, 20));
     try testing.expectEqual(null, keyAt(core, 52, 2));
 }
@@ -1972,7 +1972,7 @@ test "a positioned element inside a rounded clip takes no pointer past its curve
     try testing.expectEqual(inside, keyAt(core, 6, 6));
     try testing.expectEqual(null, keyAt(core, 2, 2));
     try testing.expectEqual(null, keyAt(core, 38, 38));
-    const guest = named(named(top, "slot"), "guest");
+    const guest = named(Tape.viewKey(named(top, "slot")), "guest");
     try testing.expectEqual(guest, keyAt(core, 70, 20));
     try testing.expectEqual(null, keyAt(core, 52, 2));
 }
@@ -2005,7 +2005,7 @@ test "a slot that clips with rounded corners lets the pointer into its view only
     defer window.deinit();
     try window.frame();
     const core = &window.core;
-    const guest = named(named(top, "slot"), "guest");
+    const guest = named(Tape.viewKey(named(top, "slot")), "guest");
     try testing.expectEqual(guest, keyAt(core, 70, 20));
     try testing.expectEqual(null, keyAt(core, 52, 2));
     try testing.expectEqual(null, keyAt(core, 88, 38));
@@ -2106,9 +2106,9 @@ test "a positioned element that a view declares after a slot takes the pointer o
         defer window.deinit();
         try window.frame();
         const core = &window.core;
-        const frame = named(named(top, "message"), "frame");
+        const frame = named(Tape.viewKey(named(top, "message")), "frame");
         const tool = named(named(frame, "corner"), "tool");
-        const bar = named(Tape.hashKey(named(frame, "player"), .none, 0), "bar");
+        const bar = named(Tape.hashKey(Tape.viewKey(named(frame, "player")), .none, 0), "bar");
         try testing.expectEqual(if (is_tool_on_top) tool else bar, keyAt(core, 190, 90));
         try testing.expectEqual(bar, keyAt(core, 100, 90));
         if (!props.is_faded) {

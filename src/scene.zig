@@ -26,6 +26,7 @@ pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
 pub const context_stamp = @import("scene/context_stamp.zig");
+pub const group_stamp = @import("scene/group_stamp.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");
@@ -39,6 +40,8 @@ const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
 const scene_fragments = @import("scene/fragments.zig");
 const css_fragments = @import("layout/fragments.zig");
+const css_flows = @import("layout/flows.zig");
+const logical = @import("css/logical.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const scrollable_overflow = @import("scene/scrollable_overflow.zig");
@@ -46,6 +49,7 @@ const emphasis = @import("scene/emphasis.zig");
 const marks = @import("text/emphasis.zig");
 const text_element = @import("text/element.zig");
 const typographic = @import("text/typographic.zig");
+const vertical = @import("text/vertical.zig");
 const video = @import("video.zig");
 const visibility = @import("visibility.zig");
 const Color = geometry.Color;
@@ -2059,7 +2063,7 @@ pub fn paint(
     // instructions.
     // A tape whose texts cast shadows or have emphasis marks walks as a
     // decorated one does, whose walk paints them.
-    if (tape.decors.items.len == 0 and tape.transforms == null and tape.text_shadows == null and !marks.isOn(tape)) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
+    if (tape.decors.items.len == 0 and tape.transforms == null and tape.text_shadows == null and !hasLinedTexts(tape)) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
     // The shadows the last paint cast go with its records, which only the
     // walks after the inlined one cast, so that it pays no test for them.
     if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
@@ -2349,15 +2353,18 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     if (run.first_record >= run.end_record or run.end_record > records.len) return null;
     const glyph = records[run.first_record];
     if (glyph.kind != .glyph) return null;
-    const metrics = try text_element.boxMetrics(system, gpa, tape, run, scene.scale);
+    const metrics = try text_element.alphabeticMetrics(system, gpa, tape, run, scene.scale);
     const box = nodes.items(.parent)[n];
-    const rect = nodes.items(.rect)[box];
+    const mode = css_flows.Lines.of(tape, n).mode;
+    const axes = vertical.axesOf(mode);
+    const rect = axes.flowRect(nodes.items(.rect)[box], .{});
     const reads_left = run.bidi.direction == .right_to_left;
     // One out of flow may stand in a later column than its item starts in.
     const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
     const drawn = bulletRecord(bullet.shape, .{
+        .mode = mode,
         .rect = rect,
-        .text = nodes.items(.rect)[n],
+        .text = axes.flowRect(nodes.items(.rect)[n], .{}),
         // The cascade displays an outside marker as an inline block. A float
         // beside its line may leave it inside its item's box.
         .is_inside = !is_out and !inline_layout.isAtomic(tape, box),
@@ -2370,11 +2377,13 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     return drawn.rect;
 }
 
-/// Where a bullet goes: its `::marker` box, the box's text, whether the
-/// marker is inside its item, whether the item reads right to left, the
-/// metrics of the text's font as a line rounds them in device pixels, and the
-/// scale they are at.
+/// Where a bullet goes: the mode of its line, its `::marker` box and the
+/// box's text in the flow of `vertical.axesOf` of that, whether the marker is
+/// inside its item, whether the item reads right to left, the metrics of the
+/// text's font as a line rounds them in device pixels, and the scale they are
+/// at.
 const BulletPlace = struct {
+    mode: style.WritingMode,
     rect: Rect,
     text: Rect,
     is_inside: bool,
@@ -2404,14 +2413,14 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
     const x = if (place.reads_left)
         (if (place.is_inside) place.rect.x + place.rect.w else place.rect.x + hang) - @floor(side)
     else if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - hang;
-    const rect: Rect = .{ .x = x, .y = top, .w = side, .h = side };
+    const rect = vertical.axesOf(place.mode).rectOf(.{ .x = x, .y = top, .w = side, .h = side }, .{});
     return switch (shape) {
         .disclosure_open => triangleRecord(.open, place, baseline, color),
         .disclosure_closed => triangleRecord(.closed, place, baseline, color),
         .square => .quad(.{ .rect = rect, .background = color }),
         // A ring stroked one pixel wide across the edge of the square.
         .circle => .quad(.{
-            .rect = .{ .x = x - 0.5, .y = top - 0.5, .w = side + 1, .h = side + 1 },
+            .rect = .{ .x = rect.x - 0.5, .y = rect.y - 0.5, .w = side + 1, .h = side + 1 },
             .border_color = color,
             .border_widths = .all(1),
             .corner_radii = .all((side + 1) / 2),
@@ -2426,7 +2435,9 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
 /// as far before the item as the marker's text advances for one outside, and
 /// stands on the baseline, both rounded to device pixels as WebKit places
 /// text. In an item that reads right to left it follows the space of that
-/// text, and a closed one points left. It is a border with one side shown, in
+/// text, and a closed one points left. In a vertical line a closed one points
+/// along the line, and an open one to the block's end
+/// (css-counter-styles-3 §6.1). It is a border with one side shown, in
 /// a box twice the triangle's size toward its point, so that each slanted
 /// edge is the mitre of a corner whose sides blend, antialiased as a glyph's
 /// edge is. The left or the right side, where it is the shown one, comes
@@ -2440,36 +2451,41 @@ fn triangleRecord(disclosure: inline_layout.Disclosure, place: BulletPlace, base
     else if (place.is_inside) place.rect.x * scale else (place.rect.x + place.rect.w) * scale - disclosure.width(size);
     const x = @round(start);
     const y = @round(baseline * scale);
-    const left = (x + disclosure.left * unit) / scale;
-    const top = (y - disclosure.top * unit) / scale;
-    const w = (disclosure.right - disclosure.left) * unit / scale;
-    const h = (disclosure.top - disclosure.bottom) * unit / scale;
-    if (disclosure.is_open) {
-        var record: Record = .styledQuad(.{
-            .rect = .{ .x = left, .y = top, .w = w, .h = 2 * h },
-            .border_color = color,
-            .border_widths = .{ .top = h, .right = w / 2, .bottom = h, .left = w / 2 },
-        }, .{ .top = .solid, .right = .none, .bottom = .none, .left = .none });
-        record.padding = 0b0011;
-        return record;
+    const width = (disclosure.right - disclosure.left) * unit / scale;
+    const left = if (place.reads_left and !disclosure.is_open) (x + (disclosure.advance - disclosure.left) * unit) / scale - width else (x + disclosure.left * unit) / scale;
+    const rect = vertical.axesOf(place.mode).rectOf(.{
+        .x = left,
+        .y = (y - disclosure.top * unit) / scale,
+        .w = width,
+        .h = (disclosure.top - disclosure.bottom) * unit / scale,
+    }, .{});
+    const flow: logical.Flow = .{ .mode = place.mode };
+    const w = rect.w;
+    const h = rect.h;
+    switch (flow.sideOf(if (disclosure.is_open) .top else if (place.reads_left) .right else .left)) {
+        inline else => |flat| {
+            const is_level = flat == .top or flat == .bottom;
+            var styles: style.BorderStyles = .{ .top = .none, .right = .none, .bottom = .none, .left = .none };
+            @field(styles, @tagName(flat)) = .solid;
+            var record: Record = .styledQuad(.{
+                .rect = .{
+                    .x = if (flat == .right) rect.x - w else rect.x,
+                    .y = if (flat == .bottom) rect.y - h else rect.y,
+                    .w = if (is_level) w else 2 * w,
+                    .h = if (is_level) 2 * h else h,
+                },
+                .border_color = color,
+                .border_widths = if (is_level) .{ .top = h, .right = w / 2, .bottom = h, .left = w / 2 } else .{ .top = h / 2, .right = w, .bottom = h / 2, .left = w },
+            }, styles);
+            record.padding = switch (flat) {
+                .top => 0b0011,
+                .right => 0b0110_0110,
+                .bottom => 0b1100,
+                .left => 0b1001_1001,
+            };
+            return record;
+        },
     }
-    if (place.reads_left) {
-        const right = (x + (disclosure.advance - disclosure.left) * unit) / scale;
-        var record: Record = .styledQuad(.{
-            .rect = .{ .x = right - 2 * w, .y = top, .w = 2 * w, .h = h },
-            .border_color = color,
-            .border_widths = .{ .top = h / 2, .right = w, .bottom = h / 2, .left = w },
-        }, .{ .top = .none, .right = .solid, .bottom = .none, .left = .none });
-        record.padding = 0b0110_0110;
-        return record;
-    }
-    var record: Record = .styledQuad(.{
-        .rect = .{ .x = left, .y = top, .w = 2 * w, .h = h },
-        .border_color = color,
-        .border_widths = .{ .top = h / 2, .right = w, .bottom = h / 2, .left = w },
-    }, .{ .top = .none, .right = .none, .bottom = .none, .left = .solid });
-    record.padding = 0b1001_1001;
-    return record;
 }
 
 /// The paint of `paintPositioned`, in its line.
@@ -2482,7 +2498,8 @@ inline fn paintPositionedTape(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    const tabled = try prepareTables(tape, scene.scale);
+    // What the elements of its tables paint in place of what they declared.
+    const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     if (tape.columnScratch() != null) return paintBroken(scene, gpa, system, frame, tape, index, segments);
     if (tape.hasRoundClip()) return paintRounded(scene, gpa, system, frame, tape, index, segments);
@@ -2525,13 +2542,11 @@ inline fn hasLifts(scene: *const Scene, tape: *const Tape) bool {
     return scratch.has_lifts;
 }
 
-/// Finds what the elements of the tables of `tape` paint in place of what
-/// they declared, as `css_table.Scratch.preparePaint` does, on a tape that
-/// ever laid a table out. Returns whether any does.
-fn prepareTables(tape: *Tape, scale: f32) Allocator.Error!bool {
-    const scratch = tape.layout_scratch orelse return false;
-    const tables = scratch.tables orelse return false;
-    return tables.preparePaint(tape, scale);
+/// What layout keeps for the tables of `tape`, or null for a tape that never
+/// laid one out.
+inline fn tablesOf(tape: *const Tape) ?*css_table.Scratch {
+    const scratch = tape.layout_scratch orelse return null;
+    return scratch.tables;
 }
 
 /// How many records element `n` of `tape` paints its background color with,
@@ -2555,7 +2570,7 @@ pub fn paintsUnderCells(tape: *const Tape) bool {
 }
 
 /// What the elements of the tables of `tape` paint in place of what they
-/// declared, once `prepareTables` found some, or null.
+/// declared, once `preparePaint` found some, or null.
 pub fn substitutesOf(tape: *const Tape) ?*const css_table.Scratch {
     const scratch = tape.layout_scratch orelse return null;
     const tables = scratch.tables orelse return null;
@@ -3061,7 +3076,7 @@ fn paintStacked(
             },
             .floor => drawn: {
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
-                openRun(out, .{}, aboveFloor(tape, step.index));
+                openRun(out, .{}, css_clamp.shownOf(tape, step.index).?);
                 out.stacking.sources.appendAssumeCapacity(position.none);
                 break :drawn null;
             },
@@ -3500,13 +3515,6 @@ const StackedGroup = struct {
     }
 };
 
-/// What `line-clamp` leaves of float `n` of `tape`: all above its floor. No
-/// edge is so far that adding one to it loses a fraction of a pixel.
-fn aboveFloor(tape: *const Tape, n: u32) Rect {
-    const far = 1 << 17;
-    return .{ .x = -far, .y = css_clamp.floorOf(tape, n).? - far, .w = 2 * far, .h = far };
-}
-
 /// Finds the stacking contexts of `tape`, painted into segment `index`,
 /// whose descendants blend with what is behind them, and which draw into a
 /// group so that nothing outside mixes (compositing-1 §csscompositingrules_CSS).
@@ -3704,7 +3712,7 @@ fn paintHeldStep(
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, offset, everywhere, position.none, false);
             view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
         },
-        .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, aboveFloor(tape, step.index), position.none, false),
+        .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, css_clamp.shownOf(tape, step.index).?, position.none, false),
         .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, position.cutOf(tape, step.index).?, position.none, false),
         .close => {
             const run = scratch.pending.pop().? & ~held_mark;
@@ -3915,7 +3923,7 @@ noinline fn paintAnyOwn(
                 // starts.
                 if (holder == .paragraph) paragraphs.next = holder.paragraph;
                 const start = segment.records.items.len;
-                var text_rect = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape))
+                var text_rect = if (tape.decorations != null or tape.text_shadows != null or hasLinedTexts(tape))
                     try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
                 else if (in_float)
                     try paintText(scene, gpa, system, frame, tape, segment, n)
@@ -3971,7 +3979,7 @@ inline fn paintLaidText(
     // that paragraph's lines, where the cursor starts.
     if (holder == .paragraph) paragraphs.next = holder.paragraph;
     const start = segment.records.items.len;
-    const drawn = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape))
+    const drawn = if (tape.decorations != null or tape.text_shadows != null or hasLinedTexts(tape))
         try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
     else if (in_float)
         try paintText(scene, gpa, system, frame, tape, segment, n)
@@ -4039,7 +4047,7 @@ fn paintTape(
         // Every text of a tape whose texts cast shadows or have emphasis marks
         // paints as one inside an element that decorates text does, so
         // that a walk of any other tape pays nothing at its texts.
-        .lines = if (decorated) @intFromBool(tape.text_shadows != null or marks.isOn(tape)) else 0,
+        .lines = if (decorated) @intFromBool(tape.text_shadows != null or hasLinedTexts(tape)) else 0,
     };
     if (hiding) {
         runs.hidden = tape.layout_scratch.?.block.hidden.items;
@@ -4284,7 +4292,7 @@ inline fn paintHeld(
         },
         .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
-            const text_rect = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape)) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+            const text_rect = if (tape.decorations != null or tape.text_shadows != null or hasLinedTexts(tape)) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
         },
         .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -4962,7 +4970,8 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
         const start = segment.records.items.len;
         const has_lines = tape.decorations != null;
         if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .under, color orelse white);
-        _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
+        const is_vertical = hasLinedTexts(tape) and text_element.writingOf(tape, tape.texts.items[nodes.items(.payload)[m]]).mode.isVertical();
+        _ = if (is_vertical) try paintVerticalText(scene, gpa, system, frame, tape, segment, &own, m) else try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
         if (marks.isOn(tape)) _ = try emphasis.paint(scene, gpa, system, tape, segment, own.find(m), @intCast(m));
         if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .over, color orelse white);
         if (position.hasShift(tape)) _ = moveRun(tape, segment, &own, m, start, nodes.items(.rect)[m]);
@@ -5802,6 +5811,15 @@ fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usi
     return found;
 }
 
+/// Cuts `painted`, the outer shadow `cast` that `appendShadow` made for a
+/// look, where the element that `quad` draws has background layers. The bottom
+/// one may clip the color, so that an opaque color hides no shadow. Out of
+/// line, so that an element with no shadow pays nothing for it.
+noinline fn cutUnderLayers(painted: *Record, quad: *const EffectQuad, rect: Rect, look: Tape.Paint, cast: style.Shadow) void {
+    if (quad.clip == null) return;
+    painted.* = painted.cutByCaster(cast.offset, cast.spread, fitCorners(look.radius, .{ .w = rect.w, .h = rect.h }));
+}
+
 /// `repaint` for an element whose border its effect paints apart from its
 /// quad, as `found` keeps it: its quad in the boxes its first paint drew it
 /// in, as `appendEffect` draws it, and the quads of its border in the
@@ -5827,6 +5845,7 @@ noinline fn repaintEffect(
     if (is_inset) {
         is_changed = repaintApart(segment, first, next, alpha);
     } else {
+        if (shadow) |cast| cutUnderLayers(&next[0], &found.geometry, rect, look, cast);
         for (segment.records.items[first..][0..next.len], next) |*record, painted| {
             if (rewrite(record, painted, alpha)) is_changed = true;
         }
@@ -6004,7 +6023,12 @@ noinline fn paintLinedText(
     const element: u32 = @intCast(n);
     const lines: u32 = @intCast(segment.records.items.len);
     const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under, null);
-    var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+    var drawn = if (text_element.writingOf(tape, tape.texts.items[tape.nodes.items(.payload)[n]]).mode.isVertical())
+        try paintVerticalText(scene, gpa, system, frame, tape, segment, paragraphs, n)
+    else if (paragraphs) |cursor|
+        try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n)
+    else
+        try paintText(scene, gpa, system, frame, tape, segment, n);
     // The marks paint with the glyphs, before the lines through them.
     if (marks.isOn(tape)) {
         const p = if (paragraphs) |cursor| cursor.find(n) else null;
@@ -6018,6 +6042,55 @@ noinline fn paintLinedText(
     };
     if (under) |rect| drawn = hull(drawn, rect);
     if (over) |rect| drawn = hull(drawn, rect);
+    return drawn;
+}
+
+/// Whether a text of the tape's window may have marks beside it or stand in a
+/// vertical line, which `paintLinedText` paints, so that a tape of any other
+/// window asks no text for them.
+pub fn hasLinedTexts(tape: *const Tape) bool {
+    return if (tape.spacings) |table| table.has_lined else false;
+}
+
+/// `paintInlineText`, or `paintText` without `paragraphs`, for a text that
+/// stands in a vertical line. What layout keeps of a paragraph is in its flow.
+noinline fn paintVerticalText(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    paragraphs: ?*InlineCursor,
+    n: usize,
+) @TypeOf(system.*).Error!Rect {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[n];
+    const index = nodes.items(.payload)[n];
+    const first = segment.records.items.len;
+    const run = &tape.texts.items[index];
+    const mode = text_element.writingOf(tape, run.*).mode;
+    var drawn = rect;
+    const found = if (paragraphs) |cursor| cursor.find(n) else null;
+    if (found) |p| {
+        const paragraph = tape.declaredParagraphs()[p].node;
+        if (n != paragraph + 1) {
+            const inset = tape.paragraphScratch().?.kept.items[p].inset;
+            const corner = vertical.cornerOf(mode, nodes.items(.rect)[paragraph]);
+            const start = vertical.penOf(mode, inset.x, inset.y, 0);
+            try text_element.paintRun(system, gpa, tape, p, @intCast(n), mode, true, .{ .x = corner.x + start.x, .y = corner.y + start.y }, scene, &segment.records);
+        } else if (tape.paragraphScratch().?.paints_anchors) {
+            return paintAnchor(scene, gpa, system, tape, segment, p, n);
+        } else {
+            run.first_record = @intCast(first);
+            run.end_record = @intCast(first);
+        }
+    } else {
+        drawn = hull(rect, try text_element.paintVertical(system, gpa, tape, index, mode, rect, tape.cornerOf(n), frame, scene, &segment.records));
+        run.first_record = @intCast(first);
+        run.end_record = @intCast(segment.records.items.len);
+    }
+    try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return drawn;
 }
 
@@ -6130,8 +6203,7 @@ noinline fn paintAnchor(
     const paragraphs = tape.paragraphScratch().?;
     const kept = &paragraphs.kept.items[p];
     if (!kept.marks.cutsOff()) return rect;
-    const box = nodes.items(.rect)[paragraphs.declared.items[p].node];
-    const origin: Point = .{ .x = box.x + kept.inset.x, .y = box.y + kept.inset.y };
+    const origin = position.lineOrigin(tape, paragraphs.declared.items[p].node, kept.inset, @intCast(n));
     try text_element.paintMarks(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     for (segment.records.items[anchor.first_record..anchor.end_record]) |record| rect = hull(rect, record.rect);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
@@ -6167,7 +6239,7 @@ noinline fn paintInlineText(
     const box = nodes.items(.rect)[paragraph];
     const inset = tape.paragraphScratch().?.kept.items[p].inset;
     const origin: Point = .{ .x = box.x + inset.x, .y = box.y + inset.y };
-    try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
+    try text_element.paintRun(system, gpa, tape, p, @intCast(n), .horizontal_tb, false, origin, scene, &segment.records);
     try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return rect;
 }
@@ -6197,6 +6269,15 @@ fn fragmentQuad(look: Tape.Paint, rect: Rect, has_left: bool, has_right: bool) R
     });
 }
 
+/// `fragmentQuad` for a line of `mode`, whose left and right are the sides
+/// where it starts and ends on screen.
+noinline fn turnedQuad(look: Tape.Paint, rect: Rect, mode: style.WritingMode, has_left: bool, has_right: bool) Record {
+    var cut = look;
+    if (!has_left) scene_fragments.squareOff(&cut.border_widths, &cut.radius, scene_fragments.sideOf(mode, .left));
+    if (!has_right) scene_fragments.squareOff(&cut.border_widths, &cut.radius, scene_fragments.sideOf(mode, .right));
+    return fragmentQuad(cut, rect, true, true);
+}
+
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
 /// css-break-3 §5.4 slices a box across lines: the border and the corners of
 /// an edge only on the fragment that has it, unless `box-decoration-break`
@@ -6224,6 +6305,7 @@ noinline fn paintInlineBox(
     var b: u32 = 1;
     while (b < boxes.len and boxes[b].element != element) b += 1;
     if (b == boxes.len or !kept.is_shaped) return null;
+    const lines: css_flows.Lines = .of(tape, paragraph);
     const origin = position.lineOrigin(tape, paragraph, kept.inset, @intCast(n));
     const at = kept.corner.offset();
     const scale = scene.scale;
@@ -6240,9 +6322,12 @@ noinline fn paintInlineBox(
         const is_first = seen == 0;
         seen += 1;
         // The record of a look comes first, at its element's rectangle.
-        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
+        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectIn(lines, fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
-        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, fragment.has_left, fragment.has_right));
+        segment.records.appendAssumeCapacity(if (lines.isPlain())
+            fragmentQuad(look, rect, fragment.has_left, fragment.has_right)
+        else
+            turnedQuad(look, rect, lines.mode, fragment.has_left, fragment.has_right));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     return drawn;
@@ -8070,7 +8155,7 @@ noinline fn paintSpatial(
     // where a scroll moves this segment's runs by their indices again.
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
-    const tabled = try prepareTables(tape, scene.scale);
+    const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
     if (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape))) {
         try tape.markStepped(gpa);

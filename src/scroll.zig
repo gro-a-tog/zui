@@ -7,6 +7,7 @@
 const std = @import("std");
 const Io = std.Io;
 const Allocator = std.mem.Allocator;
+const flows = @import("layout/flows.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
@@ -46,29 +47,41 @@ pub const Overscroll = enum(u2) {
 };
 
 /// The axes a container snaps along, and how strictly: css-scroll-snap-1's
-/// `scroll-snap-type` (§3.1). `block` is the vertical axis and `inline` the
-/// horizontal one.
+/// `scroll-snap-type` (§3.1).
 pub const SnapType = struct {
     axis: Axis = .none,
     strictness: snap.Strictness = .proximity,
 
-    pub const Axis = enum(u2) { none, x, y, both };
+    pub const Axis = enum(u3) {
+        none,
+        x,
+        y,
+        both,
+        /// The axis along which blocks follow each other in the container.
+        block,
+        /// The axis along which its lines run.
+        in_line,
+    };
 
-    pub fn snapsX(snap_type: SnapType) bool {
-        return snap_type.axis == .x or snap_type.axis == .both;
-    }
-
-    pub fn snapsY(snap_type: SnapType) bool {
-        return snap_type.axis == .y or snap_type.axis == .both;
+    /// Whether a container of `mode` snaps along x and along y.
+    pub fn axesIn(snap_type: SnapType, mode: style.WritingMode) struct { x: bool, y: bool } {
+        return switch (snap_type.axis) {
+            .none => .{ .x = false, .y = false },
+            .x => .{ .x = true, .y = false },
+            .y => .{ .x = false, .y = true },
+            .both => .{ .x = true, .y = true },
+            .block => .{ .x = mode.isVertical(), .y = !mode.isVertical() },
+            .in_line => .{ .x = !mode.isVertical(), .y = mode.isVertical() },
+        };
     }
 };
 
-/// Where an element aligns with the snapport of the container around it,
-/// along each axis: css-scroll-snap-1's `scroll-snap-align` (§5.1), whose
-/// first word is the vertical axis's.
+/// Where an element aligns with the snapport of the container around it, along
+/// the lines of the container and along its blocks: css-scroll-snap-1's
+/// `scroll-snap-align` (§5.1), whose first word is the block axis's.
 pub const SnapAlign = struct {
-    x: snap.Align = .none,
-    y: snap.Align = .none,
+    in_line: snap.Align = .none,
+    block: snap.Align = .none,
 };
 
 /// What a sheet gives one element of the properties of scrolling, each
@@ -224,8 +237,22 @@ const Panned = struct { view_key: Tape.Key, key: Tape.Key };
 const Box = struct {
     key: Tape.Key,
     rect: geometry.Rect,
-    alignment: SnapAlign,
+    alignment: Alignment,
     stop: snap.Stop,
+
+    /// Where the area aligns with the left and right edges of the snapport, and
+    /// with its top and bottom.
+    const Alignment = struct {
+        x: snap.Align,
+        y: snap.Align,
+
+        /// `alignment` in a container of `mode`.
+        fn of(alignment: SnapAlign, mode: style.WritingMode) Alignment {
+            const is_reversed = flows.isReversed(mode, false, .horizontal_tb);
+            const x, const y = if (mode.isVertical()) .{ alignment.block, alignment.in_line } else .{ alignment.in_line, alignment.block };
+            return .{ .x = if (is_reversed[0]) x.reversed() else x, .y = if (is_reversed[1]) y.reversed() else y };
+        }
+    };
 };
 
 /// The share of a container's height that a page key scrolls: Chromium's
@@ -672,8 +699,13 @@ pub noinline fn step(core: *Core) void {
 /// Tells the motion of the container whose key is `key` that its content
 /// moved by `by` under it and shows where it showed, as a list does that
 /// keeps the row at its top in place while the rows over it are measured.
-/// The motion goes on from there.
+/// The motion goes on from there, and a container that rests on a snap area
+/// rests on it still.
 pub fn shift(core: *Core, key: Tape.Key, by: Point) void {
+    if (core.scrolling.rested.getPtr(key)) |rested| {
+        rested.offset.x += by.x;
+        rested.offset.y += by.y;
+    }
     const motion = &core.scrolling.motions.items[motionOf(core, key) orelse return];
     motion.origin.x += by.x;
     motion.origin.y += by.y;
@@ -693,11 +725,12 @@ fn snapped(core: *Core, container: Container, from: Point, meant: Point, is_dire
     const properties = styleOf(core, clip.key) orelse return meant;
     const snap_type = properties.scroll_snap_type;
     if (snap_type.axis == .none) return meant;
+    const snaps = snap_type.axesIn(tape.modeOf(clip.node));
     gather(core, container) catch return meant;
     const limit = clip.limit();
     var result = meant;
     var rested: Rested = .{};
-    if (snap_type.snapsX() and limit.x > 0) {
+    if (snaps.x and limit.x > 0) {
         const port: snap.Port = .{
             .length = clip.rect.w,
             .padding_start = resolve(properties.scroll_padding_left, clip.rect.w),
@@ -708,7 +741,7 @@ fn snapped(core: *Core, container: Container, from: Point, meant: Point, is_dire
         result.x = found.offset;
         if (found.area) |area| rested.x = store.areas.items[area].key;
     }
-    if (snap_type.snapsY() and limit.y > 0) {
+    if (snaps.y and limit.y > 0) {
         const port: snap.Port = .{
             .length = clip.rect.h,
             .padding_start = resolve(properties.scroll_padding_top, clip.rect.h),
@@ -758,9 +791,11 @@ fn gather(core: *Core, container: Container) Allocator.Error!void {
     const store = &core.scrolling;
     store.areas.clearRetainingCapacity();
     const views = core.views.slice();
+    const own = &views.items(.tape)[container.view];
+    const mode = own.modeOf(own.clips.items[container.clip].node);
     for (store.styled.keys(), store.styled.values()) |key, styled| {
         const alignment = styled.properties.scroll_snap_align;
-        if (alignment.x == .none and alignment.y == .none) continue;
+        if (alignment.in_line == .none and alignment.block == .none) continue;
         if (!isCurrent(core, styled)) continue;
         const tape = &views.items(.tape)[styled.view];
         if (styled.node >= tape.nodes.len or tape.nodes.items(.key)[styled.node] != key) continue;
@@ -770,7 +805,7 @@ fn gather(core: *Core, container: Container) Allocator.Error!void {
         rect.y -= properties.scroll_margin_top;
         rect.w += properties.scroll_margin_left + properties.scroll_margin_right;
         rect.h += properties.scroll_margin_top + properties.scroll_margin_bottom;
-        try store.areas.append(core.gpa, .{ .key = key, .rect = rect, .alignment = alignment, .stop = properties.scroll_snap_stop });
+        try store.areas.append(core.gpa, .{ .key = key, .rect = rect, .alignment = .of(alignment, mode), .stop = properties.scroll_snap_stop });
     }
 }
 

@@ -22,6 +22,7 @@ const scrollbar = @import("scrollbar.zig");
 const sliders = @import("slider.zig");
 const text_selection = @import("selection.zig");
 const field = @import("field.zig");
+const flows = @import("layout/flows.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const Icon = @import("icon.zig").Icon;
@@ -50,6 +51,7 @@ const tooltips = @import("overlay/tooltip.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Generated = @import("css/cascade/Generated.zig");
+const lifetimes = @import("debug/lifetimes.zig");
 const stale_views = @import("debug/stale.zig");
 const Ui = @This();
 
@@ -82,6 +84,8 @@ nodes: std.MultiArrayList(Tape.Element).Slice = .empty,
 base: usize,
 /// How many bodies are running, one inside the other.
 depth: u32 = 0,
+/// Where the stack of the outermost of them starts, for the lifetime check.
+stack: lifetimes.Frame = if (lifetimes.is_compiled) 0 else {},
 err: ?Allocator.Error = null,
 /// The group the innermost open element hands down: what a text that sets
 /// nothing of its own shows with. Read it through `currentGroup`, which first
@@ -555,13 +559,13 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     const slot = ui.append(.slot, box, 0) catch |err| return ui.fail(err);
     const core = ui.core;
     if (ui.mode == .event) {
-        ui.pass(V, props, slot.key) catch |err| return ui.fail(err);
+        ui.pass(V, props, Tape.viewKey(slot.key)) catch |err| return ui.fail(err);
         return @fromBackingInt(slot.index);
     }
-    const mounted = core.mountView(V, slot.key, ui.current, slot.index);
+    const mounted = core.mountView(V, Tape.viewKey(slot.key), ui.current, slot.index);
     // The rows may have moved even where the mount then failed, and the body's
     // end writes through this pointer.
-    const views = core.views.slice();
+    const views = core.columns;
     ui.tape = &views.items(.tape)[ui.current];
     const child = mounted catch |err| return ui.fail(err);
     // The asserts tell the compiler what they do in `close`.
@@ -1635,13 +1639,13 @@ pub fn printCustom(ui: *Ui, node: Node, name: []const u8, comptime fmt: []const 
     };
 }
 
-/// In an event pass, runs the body of the view of type `V` that the slot with
-/// `key` mounts, when the event is for that view or one under it.
+/// In an event pass, runs the body of the view of type `V` with `key`, when
+/// the event is for that view or one under it.
 fn pass(ui: *Ui, comptime V: type, props: V.Props, key: Tape.Key) Allocator.Error!void {
     const core = ui.core;
     // A body may declare a view now that its last render did not mount.
     const child = core.by_key.get(key) orelse return;
-    const views = core.views.slice();
+    const views = core.columns;
     if (!views.items(.dirty)[child].event) return;
     const header = views.items(.header)[child];
     if (!view.Instance(V).owns(header)) return;
@@ -1666,6 +1670,21 @@ pub fn runRoot(ui: *Ui, comptime V: type, state: *V, props: V.Props) Allocator.E
     return ui.runBody(V, state, Core.root, props, true);
 }
 
+/// Gives the elements of the view whose body ran the writing modes they
+/// declared, which a sheet has the cascade follow. Out of line, as few windows
+/// have a vertical text.
+noinline fn noteModes(ui: *Ui) Allocator.Error!void {
+    if (ui.mode != .render or ui.err != null) return;
+    const core = ui.core;
+    const tape = ui.tapeOfCurrent();
+    // The restyle hands a view what its slot does.
+    const base: style.Writing = if (core.styles != null) .{} else core.groups.spacingOf(core.groups.get(core.handed.items[ui.current].group).spacing).writing;
+    try flows.noteModes(tape, core.gpa, base);
+    if (tape.layout_scratch) |scratch| {
+        if (scratch.apart.has_modes) if (core.styles) |styles| styles.rules.followModes();
+    }
+}
+
 fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, comptime is_root: bool) Allocator.Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = @typeName(V) });
     defer zone.end();
@@ -1682,8 +1701,9 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
         .event => try core.beginEvent(ui.depth),
     };
     ui.current = index;
-    ui.key = core.views.items(.key)[index];
+    ui.key = core.columns.items(.key)[index];
     ui.base = core.open.items.len;
+    if (lifetimes.is_compiled and ui.depth == 0) ui.stack = @frameAddress();
     ui.depth += 1;
     ui.tape = tape;
     ui.nodes = tape.nodes.slice();
@@ -1707,6 +1727,7 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
     const ran = ui.tapeOfCurrent();
     ran.nodes.len = ui.nodes.len;
     ran.spacings = core.groups.spacings;
+    if (ran.spacings) |table| if (table.has_modes) try ui.noteModes();
     // A failed body leaves its view and every view above it marked to run,
     // and sweeps nothing: it may have stopped before a mount it would make.
     if (ui.err) |err| return err;
@@ -1715,6 +1736,7 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
         // Each text takes the direction its elements hand down, which only a
         // view that declares one has to work out, so the texts of the rest
         // store nothing.
+        if (ran.has_turned_text) text_element.forgetTurnedLines(ran);
         if (ui.directions != directions_before) text_element.assignDirections(ui.tapeOfCurrent());
         core.endRender(index);
     } else if (stale_views.is_compiled) stale_views.endBody(core, index, @typeName(V), ui.depth - 1);
@@ -2823,6 +2845,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Al
         .rect = undefined,
     });
     if (stale_views.is_compiled and ui.mode == .event) try stale_views.noteBox(core, ui.depth - 1, index, box);
+    if (lifetimes.is_compiled and ui.mode == .render) lifetimes.check(&box, ui.stack);
     if (box.isTarget()) {
         var target: Tape.Target = .init(index, box);
         // A slot's payload is its view, not a `hit.Handle`.
@@ -3304,7 +3327,7 @@ fn declaredRows(driver: *const Harness.Driver) !Tape.List.Rows {
 /// How many times the segment of the sheet's row `row` was painted.
 fn rowGeneration(sheet: *Harness.Driver, row: usize) u32 {
     const core = &sheet.window.core;
-    const index = core.by_key.get(Tape.hashKey(core.tapeOf(Core.root).nodes.items(.key)[2], .index(row), 0)).?;
+    const index = core.by_key.get(Tape.viewKey(Tape.hashKey(core.tapeOf(Core.root).nodes.items(.key)[2], .index(row), 0))).?;
     return core.scene.segments.items[core.views.items(.segment)[index]].generation;
 }
 

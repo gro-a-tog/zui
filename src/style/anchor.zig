@@ -136,6 +136,21 @@ pub const Default = union(enum) {
 pub const Area = struct {
     across: Tracks,
     down: Tracks,
+    /// Whose lines `across` runs along where they run down: CSS names an axis
+    /// or a side of it by the text and the blocks of a box, or by the screen.
+    along: By = .physical,
+
+    /// The area with `across` across the screen, where the lines of the
+    /// containing block and of the element run down as `is_upright` and
+    /// `is_self_upright` say.
+    pub fn onScreen(area: Area, is_upright: bool, is_self_upright: bool) Area {
+        const is_turned = switch (area.along) {
+            .physical => false,
+            .container => is_upright,
+            .self => is_self_upright,
+        };
+        return if (is_turned) .{ .across = area.down, .down = area.across } else .{ .across = area.across, .down = area.down };
+    }
 
     /// The tracks it spans along an axis.
     pub const Tracks = struct {

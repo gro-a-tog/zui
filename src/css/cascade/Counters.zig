@@ -10,6 +10,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const lists = @import("../lists.zig");
+const logical = @import("../logical.zig");
 const Input = @import("../match/Input.zig");
 const properties = @import("../properties.zig");
 const Sheet = @import("../Sheet.zig");
@@ -185,6 +186,9 @@ pub const Step = struct {
     /// siblings of those around it.
     is_contents: bool = false,
     use: Use = .none,
+    /// The flow of the element that shows `use`, where what it writes follows
+    /// the flow.
+    flow: logical.Flow = .initial,
 
     fn isEmpty(step: Step) bool {
         return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none;
@@ -661,7 +665,8 @@ pub fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u3
 
 fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!Step {
     if (!noted.has_box) return .{ .node = noted.node };
-    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use };
+    const flow = flowOf(&styles.generated, &subject.core.views.items(.tape)[subject.element.view], noted.node, noted.use);
+    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow };
     const rules = &styles.rules;
     var found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
     if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, .initMany(&.{ .reset, .increment, .set }), &found);
@@ -674,7 +679,24 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
         .is_item = noted.is_item,
         .is_scope = noted.is_scope,
         .use = noted.use,
+        .flow = flow,
     };
+}
+
+/// The flow of the element that the generated box `node` of `tape` belongs
+/// to, or the initial one where what `use` writes follows none.
+fn flowOf(generated: *const Generated, tape: *const Tape, node: u32, use: Use) logical.Flow {
+    const follows = switch (use) {
+        .none => false,
+        .parts => |range| generated.followsFlow(range),
+        .marker => |marker| switch (marker) {
+            .style => |style| generated.counter_styles.followsFlow(style),
+            .string => false,
+        },
+    };
+    if (!follows) return .initial;
+    const element = tape.nodes.items(.parent)[node];
+    return .{ .mode = tape.modeOf(element), .is_rtl = tape.isRightToLeft(element) };
 }
 
 /// Ends the restyle of view `row`, whose tape is `tape` and whose texts'
@@ -1194,7 +1216,7 @@ fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core
         .none => return false,
         .marker => |marker| switch (marker) {
             .style => |style| {
-                styles.generated.counter_styles.writeMarker(style, values.counter(.list_item), &w) catch {};
+                styles.generated.counter_styles.writeMarker(style, values.counter(.list_item), step.flow, &w) catch {};
                 if (bulletOf(style)) |shape| try (try tape.bulletsOf(gpa)).append(gpa, .{ .node = child, .shape = shape });
             },
             .string => |string| w.writeAll(counters.bytes.items[string.start..string.end]) catch {},
@@ -1202,8 +1224,8 @@ fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core
         .parts => |range| {
             const element = nodes.items(.parent)[step.node];
             if (styles.generated.hasQuotes(range)) values.quoting = try counters.quotingOf(styles, core, .{ .view = row, .node = step.node });
-            if (styles.generated.picturesOf(.{ .parts = range }) != 0) return styles.generated.writeRuns(gpa, tape, &styles.views.items[row].rooms, step.node, range, tape.declaredBy(element), &values);
-            styles.generated.writeParts(range, tape.declaredBy(element), &values, &w) catch {};
+            if (styles.generated.picturesOf(.{ .parts = range }) != 0) return styles.generated.writeRuns(gpa, tape, &styles.views.items[row].rooms, step.node, range, tape.declaredBy(element), &values, step.flow);
+            styles.generated.writeParts(range, tape.declaredBy(element), &values, step.flow, &w) catch {};
         },
     }
     var none: Generated.Rooms = .{};

@@ -390,6 +390,7 @@ pub const Plan = struct {
         if (!plan.is_viewport_known) {
             plan.is_viewport_known = true;
             if (try plan.placeRoot(arena, core)) is_changed = true;
+            if (try plan.fillLines(arena, core)) is_changed = true;
             if (try plan.overflowSource(arena, core)) |node| {
                 plan.boxes[node] = plan.boxes[node].with(.{ .clip = false, .scroll = .none });
                 is_changed = true;
@@ -433,6 +434,21 @@ pub const Plan = struct {
         // formatting context (css-display-3 §root).
         plan.boxes[0] = plan.boxes[0].with(.{ .blend = .isolate });
         if (computed.display == .block) plan.boxes[0] = plan.boxes[0].with(.{ .display = .flow_root });
+        return true;
+    }
+
+    /// Has a root that stands in for the window's fill the height of the window
+    /// and not its width where its lines run down, by the writing mode that
+    /// `core`'s last frame laid it out in (css-writing-modes-4 §8). Returns
+    /// whether the page must be declared again.
+    fn fillLines(plan: *Plan, arena: Allocator, core: anytype) Allocator.Error!bool {
+        const root = plan.tape_nodes[0];
+        if (root == no_node or plan.placed_root != null) return false;
+        if (!core.views.items(.tape)[0].modeOf(root).isVertical()) return false;
+        const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = root });
+        if (computed.height != .fit) return false;
+        plan.boxes[0].width = .auto;
+        plan.boxes[0].height = .fill;
         return true;
     }
 

@@ -6,6 +6,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const flows = @import("layout/flows.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
@@ -205,6 +206,12 @@ pub fn restyleView(core: *Core, row: u32) Allocator.Error!void {
         }
     }
     tape.spacings = core.groups.spacings;
+    if (tape.spacings) |table| if (table.has_modes) {
+        const was = if (tape.layout_scratch) |scratch| scratch.mode else .horizontal_tb;
+        const writing = core.groups.spacingOf(core.groups.get(base).spacing).writing;
+        try flows.noteModes(tape, gpa, writing);
+        if (writing.mode != was) change = .layout;
+    };
     try mark(core, row, change);
 }
 

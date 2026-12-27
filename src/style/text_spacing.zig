@@ -12,6 +12,7 @@ const Wrapping = @import("../text/wrapping.zig").Wrapping;
 const Hyphenation = @import("../text/wrapping.zig").Hyphenation;
 const text_overflow = @import("../text/wrapping.zig").text_overflow;
 pub const Emphasis = @import("../text/emphasis.zig").Emphasis;
+const Writing = @import("writing_mode.zig").Writing;
 pub const Autospace = @import("../text/autospace.zig").Autospace;
 pub const Hanging = @import("../text/hanging.zig").Hanging;
 pub const Ruby = @import("../layout/ruby.zig").Ruby;
@@ -71,6 +72,9 @@ pub const TextSpacing = struct {
     /// `text-emphasis` and its kin. A value from the window's table points into
     /// the table, as `overflow_strings` does.
     emphasis: ?*const Emphasis = null,
+    /// Which way the text's lines run and how its glyphs stand in them: CSS's
+    /// `writing-mode`, `text-orientation` and `text-combine-upright`.
+    writing: Writing = .{},
 
     pub const none: TextSpacing = .{};
 
@@ -313,6 +317,11 @@ pub const Table = struct {
     has_autospaced_punctuation: bool = false,
     /// Whether a value it met hangs a mark.
     has_hanging: bool = false,
+    /// Whether a value it met has emphasis marks or a vertical writing mode,
+    /// whose texts `scene.paintLinedText` paints.
+    has_lined: bool = false,
+    /// Whether a value has a vertical writing mode.
+    has_modes: bool = false,
 
     pub const empty: Table = .{};
 
@@ -331,6 +340,11 @@ pub const Table = struct {
         if (key.strings != 0) result.overflow_strings = &table.strings.keys()[key.strings - 1];
         if (key.emphasis != 0) result.emphasis = &table.emphases.keys()[key.emphasis - 1];
         return result;
+    }
+
+    /// The writing of the value that `id` names.
+    pub fn writingOf(table: *const Table, id: Id) Writing {
+        return if (id == .none) .{} else @bitCast(table.values.keys()[@backingInt(id) - 1].writing);
     }
 
     /// The id of `value`, which the table keeps when it is new.
@@ -352,6 +366,8 @@ pub const Table = struct {
             if (value.autospaceIn().punctuation) table.has_autospaced_punctuation = true;
         }
         if (value.hanging != Hanging.none) table.has_hanging = true;
+        if (value.emphasis != null or value.writing.mode.isVertical()) table.has_lined = true;
+        if (value.writing.mode.isVertical()) table.has_modes = true;
         const index = table.values.getIndex(key) orelse made: {
             if (table.values.count() >= std.math.maxInt(u16) - 1) return .none;
             try table.values.put(gpa, key, {});
@@ -390,6 +406,7 @@ const Key = extern struct {
     text_box: u8,
     autospace: u8,
     hanging: u8,
+    writing: u8,
     autospace_size: u32,
     start_owner: u16,
     end_owner: u16,
@@ -424,6 +441,7 @@ const Key = extern struct {
                 (@as(u8, @backingInt(box.over)) << 2) | (@as(u8, @backingInt(box.under)) << 4) | (@as(u8, @backingInt(spacing.ruby.position)) << 5) | (@as(u8, @backingInt(spacing.ruby.alignment)) << 6),
             .autospace = @bitCast(spacing.autospace),
             .hanging = @bitCast(spacing.hanging),
+            .writing = @bitCast(spacing.writing),
             .autospace_size = bits(spacing.autospace_size),
             // An edge that none trims has no owner, so that two values
             // that differ only there are one.
@@ -453,6 +471,7 @@ const Key = extern struct {
             },
             .autospace = @bitCast(key.autospace),
             .hanging = @bitCast(key.hanging),
+            .writing = @bitCast(key.writing),
             .ruby = .{
                 .position = @fromBackingInt(@as(u1, @truncate(key.text_box >> 5))),
                 .alignment = @fromBackingInt(@as(u2, @truncate(key.text_box >> 6))),
@@ -539,4 +558,17 @@ test "a language's case rules come from the primary subtag of its tag, and from 
     try testing.expectEqual(Language.other, Language.ofTag("en-US"));
     try testing.expectEqual(Language.other, Language.ofTag("tr-Cyrl"));
     try testing.expectEqual(Language.other, Language.ofTag(""));
+}
+
+test "a table keeps the writing of a text" {
+    const gpa = std.testing.allocator;
+    var table: Table = .empty;
+    defer table.deinit(gpa);
+    const upright: TextSpacing = .{ .writing = .{ .mode = .vertical_rl, .orientation = .upright, .combine = .digits_2 } };
+    const id = try table.intern(gpa, upright);
+    try std.testing.expectEqual(upright.writing, table.get(id).writing);
+    try std.testing.expectEqual(upright.writing, table.writingOf(id));
+    try std.testing.expect(table.has_lined);
+    try std.testing.expect(id != try table.intern(gpa, .{ .writing = .{ .mode = .vertical_rl } }));
+    try std.testing.expectEqual(.none, try table.intern(gpa, .none));
 }

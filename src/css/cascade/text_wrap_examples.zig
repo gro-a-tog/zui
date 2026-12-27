@@ -703,7 +703,7 @@ test "the spaces at the end of a line take room where their text keeps them and 
 /// Two blocks of class `inner` inside a block of class `outer`, each
 /// holding `words`, and a third holding "ff".
 fn nested(comptime words: []const u8) Element {
-    return .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
+    return comptime .{ .box = .{ .id = .named("outer"), .classes = classes(&.{"outer"}) }, .children = &.{
         .{ .box = .{ .id = .named("first"), .classes = classes(&.{"inner"}) }, .text = words },
         .{ .box = .{ .id = .named("second"), .classes = classes(&.{"inner"}) }, .text = words },
         .{ .box = .{ .id = .named("third"), .classes = classes(&.{"inner"}) }, .text = "ff" },

@@ -10,6 +10,7 @@ const style = @import("../style.zig");
 const text = @import("../text.zig");
 const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
+const vertical = @import("vertical.zig");
 const wrapping = @import("wrapping.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
@@ -51,6 +52,8 @@ pub const Device = struct {
     autospace_size: f32 = 0,
     /// The emphasis marks that make the rows taller, or null for none.
     emphasis: ?*const style.Emphasis = null,
+    /// How a vertical text sets, and nothing for a horizontal one.
+    writing: style.writing_mode.Writing = .{},
 
     /// What `spacing` gives a text of `size` logical pixels at `scale`
     /// device pixels to the logical pixel.
@@ -68,6 +71,7 @@ pub const Device = struct {
             .hyphenation = hyphenationOf(spacing),
             .overflow = if (spacing.wrapping.overflow == .strings) spacing.overflow_strings else null,
             .emphasis = if (spacing.emphasis) |emphasis| (if (emphasis.mark.len != 0) emphasis else null) else null,
+            .writing = if (spacing.writing.mode.isVertical()) spacing.writing else .{},
         };
     }
 
@@ -100,8 +104,10 @@ pub const Device = struct {
         if (device.overflow) |sides| hasher.update(std.mem.asBytes(sides));
         if (device.emphasis) |emphasis| {
             hasher.update(std.mem.asBytes(&emphasis.mark));
-            hasher.update(&.{@backingInt(emphasis.position.side)});
+            hasher.update(std.mem.asBytes(&emphasis.position));
         }
+        const writing: u8 = @bitCast(device.writing);
+        if (writing != 0) hasher.update(&.{writing});
         return hasher.final();
     }
 
@@ -140,6 +146,7 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, levels: []const bi
     var shift: f32 = 0;
     var pen: f32 = 0;
     var first: usize = 0;
+    const may_combine = vertical.combines(device.writing);
     while (first < glyphs.len) {
         const cluster = glyphs[first].cluster;
         var end = first + 1;
@@ -152,7 +159,9 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, levels: []const bi
             advance += glyph.advance;
         }
         var extra: f32 = 0;
-        if (unit.len != 0 and unit[0] == '\t') {
+        if (may_combine and vertical.isCombinedAt(device.writing, content, .{}, cluster)) {
+            // Characters that share the room of one take no spacing.
+        } else if (unit.len != 0 and unit[0] == '\t') {
             // A tab advances to the next stop, and to the one after it
             // when the next is closer than half a space. Stops no distance
             // apart leave it no room.

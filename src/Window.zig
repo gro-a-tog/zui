@@ -29,8 +29,10 @@ const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const Keyboard = @import("Keyboard.zig");
 const layout = @import("layout.zig");
+const layout_position = @import("layout/position.zig");
 const css_clamp = @import("layout/clamp.zig");
 const float_image = @import("layout/float_image.zig");
+const flows = @import("layout/flows.zig");
 const measured_list = @import("measured_list.zig");
 const Layer = @import("overlay/Layer.zig");
 const tooltip = @import("overlay/tooltip.zig");
@@ -59,8 +61,10 @@ const Delivery = event_pass.Delivery;
 const field = @import("field.zig");
 const focus = @import("focus.zig");
 const Tape = @import("Tape.zig");
+const style = @import("style.zig");
 const text = @import("text.zig");
 const text_element = @import("text/element.zig");
+const vertical = @import("text/vertical.zig");
 const TextInput = @import("TextInput.zig");
 const timer = @import("timer.zig");
 const trace = @import("trace.zig");
@@ -89,10 +93,16 @@ const KeyContext = struct {
 gpa: Allocator,
 io: Io,
 views: Rows = .empty,
+/// Where the columns of `views` lie. `reserveView` finds them again when it
+/// adds a row, since a mount that found them itself spent more on that than
+/// on finding its view.
+columns: Rows.Slice = .empty,
 /// Rows whose view was destroyed. It always has room for every row, so that
 /// destroying a view cannot fail.
 free_views: std.ArrayList(u32) = .empty,
-by_key: std.hash_map.Custom(Tape.Key, u32, KeyContext, std.hash_map.default_max_load_percentage) = .empty,
+/// At most half full, since each mount of a frame looks its view up and a
+/// lookup walks past every taken slot between the key's own and where it is.
+by_key: std.hash_map.Custom(Tape.Key, u32, KeyContext, 50) = .empty,
 /// Keys removed from `by_key` since it was last rehashed. Each leaves a
 /// tombstone that later lookups probe past, as `rehash` in std/hash_map.zig
 /// says, which a virtual list that keeps scrolling makes many of.
@@ -712,7 +722,7 @@ noinline fn measureFonts(core: *Self, system: anytype) Allocator.Error!void {
     styles.fonts.is_wanting = false;
     for (styles.fonts.list.items) |*entry| {
         if (entry.is_measured) continue;
-        entry.proportions = proportionsOf(system, core.gpa, entry.font, entry.variant, styles.rules.has_water_unit);
+        entry.proportions = proportionsOf(system, core.gpa, entry.font, entry.variant, entry.upright, styles.rules.has_water_unit);
         entry.is_measured = true;
     }
     try styles.restyleAll(core);
@@ -820,6 +830,7 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
 }
 
@@ -836,6 +847,7 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
 }
 
 /// Starts the transitions of a size to a keyword that wait for the size
@@ -1142,6 +1154,9 @@ fn keepUnchanged(core: *Self) void {
         marks.layout = false;
         marks.has_content = entry.marks.has_content;
         marks.has_measured = entry.marks.has_measured;
+        // A layout may have set these too, and it does not run again.
+        marks.takes_width = entry.marks.takes_width;
+        marks.takes_height = entry.marks.takes_height;
         core.has_kept = true;
     }
     // A view that an event pass reached and that no render reached, such
@@ -1187,7 +1202,7 @@ fn isUnchanged(core: *const Self, index: u32) bool {
 
 /// The tape of view `index`. A mount that adds a row moves it.
 pub fn tapeOf(core: *Self, index: u32) *Tape {
-    return &core.views.items(.tape)[index];
+    return &core.columns.items(.tape)[index];
 }
 
 /// Styles the window from `source`, a sheet in CSS, or from no sheet when it
@@ -1207,11 +1222,11 @@ pub fn sheetDiagnostics(core: *const Self) cascade.Diagnostics {
     return styles.rules.sheet.diagnose();
 }
 
-/// Finds the view of type `V` that the slot with `key` mounted the last time
-/// the body of `parent` ran, or creates it, and returns its row.
+/// Finds the view of type `V` that had `key` the last time the body of
+/// `parent` ran, or creates it for the slot at `slot`, and returns its row.
 pub fn mountView(core: *Self, comptime V: type, key: Tape.Key, parent: u32, slot: u32) Allocator.Error!u32 {
     if (core.by_key.get(key)) |index| {
-        const views = core.views.slice();
+        const views = core.columns;
         if (view.Instance(V).owns(views.items(.header)[index])) {
             assert(views.items(.parent)[index] == parent);
             // Two mounts of one render with the same key need an `id` each.
@@ -1253,14 +1268,15 @@ fn reuseRetired(core: *Self, comptime V: type, index: u32) ?*align(view.max_alig
 /// Inline: out of line, it cost a frame of `table past` 199 instructions and
 /// one of the one-cell grid 38.
 pub inline fn beginRender(core: *Self, index: u32) *Tape {
-    core.views.items(.renders)[index] +%= 1;
+    const views = core.columns;
+    views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
     const tape = core.tapeOf(index);
     if (core.keep_marks != 0) core.turnKeeping(index, tape) else tape.clearRetainingCapacity();
     // The rectangles are those of the elements that are about to go, which
     // is so even when the body fails halfway.
-    core.views.items(.dirty)[index].layout = true;
-    core.views.items(.watches)[index] = .{};
+    views.items(.dirty)[index].layout = true;
+    views.items(.watches)[index] = .{};
     return tape;
 }
 
@@ -1278,7 +1294,7 @@ pub fn beginEvent(core: *Self, depth: u32) Allocator.Error!*Tape {
 /// Ends a run of the body of view `index`: destroys the views it stopped
 /// mounting, and marks the view for layout.
 pub fn endRender(core: *Self, index: u32) void {
-    const views = core.views.slice();
+    const views = core.columns;
     const renders = views.items(.renders)[index];
     const seen = views.items(.seen);
     const children = &views.items(.children)[index];
@@ -1397,6 +1413,7 @@ fn Leaf(comptime System: type) type {
             const views = leaf.views;
             if (views.items(.dirty)[index].layout or (views.items(.space)[index].width != width and !leaf.core.keepsLayout(views, index, width))) return null;
             const tape = &views.items(.tape)[index];
+            if (tape.layout_scratch) |scratch| if (scratch.apart.has_modes) return scratch.flows.?.baselines;
             if (tape.grids.items.len != 0 and !tape.layout_scratch.?.grid_edges.is_asked) {
                 @branchHint(.unlikely);
                 leaf.askGrids(index) catch return null;
@@ -1442,7 +1459,8 @@ fn Leaf(comptime System: type) type {
         /// root, whose space is the window's.
         pub fn viewport(leaf: @This()) ?geometry.Size {
             if (leaf.tape == &leaf.views.items(.tape)[root]) return null;
-            return leaf.core.scene.viewport;
+            const scratch = leaf.tape.layout_scratch orelse return leaf.core.scene.viewport;
+            return scratch.mode.sizeOf(leaf.core.scene.viewport);
         }
     };
 }
@@ -1512,11 +1530,14 @@ noinline fn viewLeastWidth(core: *Self, system: anytype, noalias views: *const R
     const filling: ?Filling = if (is_filling) .begin(tape) else null;
     defer if (filling) |kept| kept.end(tape);
     const first = &tape.nodes.items(.layout)[0];
-    const declared = first.width;
-    defer first.width = declared;
-    const is_fitted = declared == .grow and !first.scroll.isHorizontal();
+    // The lines of the flow the view stands in run along this size.
+    const is_vertical = if (tape.layout_scratch) |scratch| scratch.mode.isVertical() else false;
+    const along = if (is_vertical) &first.height else &first.width;
+    const declared = along.*;
+    defer along.* = declared;
+    const is_fitted = declared == .grow and !(if (is_vertical) first.scroll.isVertical() else first.scroll.isHorizontal());
     if (is_fitted) {
-        first.width = .auto;
+        along.* = .auto;
         marks.layout = true;
     }
     const size = try core.layoutIfNeeded(system, views, index, 0, std.math.inf(f32));
@@ -1545,6 +1566,7 @@ fn isLaidOut(core: *const Self, views: *const Rows.Slice, index: u32, width: f32
 noinline fn keepsLayout(core: *const Self, views: *const Rows.Slice, index: u32, width: f32) bool {
     const space = &views.items(.space)[index];
     if (views.items(.dirty)[index].takes_width or !core.keepsWidth(space.width, width, views.items(.size)[index].w)) return false;
+    if (layout_position.isAgainstSpace(&views.items(.tape)[index])) return false;
     space.width = width;
     return true;
 }
@@ -1623,9 +1645,9 @@ fn layoutView(core: *Self, system: anytype, noalias views: *const Rows.Slice, in
 /// Readies view `index`, whose tape declares a rare layout record, for its
 /// layout, marking it to lay out again when its slot's size changes where it
 /// takes that size, and returns whether `layoutStandingIn` lays it out: a slot
-/// of its tape has a `display` of `contents`, or an element has a clamp or
-/// takes its float shape from a picture. Out of line, so a view with no rare
-/// layout record pays one test.
+/// of its tape has a `display` of `contents`, or an element has a clamp, takes
+/// its float shape from a picture or has a vertical writing mode. Out of line,
+/// so a view with no rare layout record pays one test.
 noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const tape = &views.items(.tape)[index];
     const rare_layouts = tape.rare_layouts.items;
@@ -1637,15 +1659,16 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
-    const scratch = tape.layout_scratch.?;
-    return stands_in or scratch.has_clamp or scratch.has_shape_image;
+    return stands_in or tape.layout_scratch.?.apart != Tape.LayoutScratch.Apart.none;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
-/// `contents`, with a float shape from a picture, or with a clamp, which it
-/// lays out until the clamp is settled. Out of line, through passes of their
-/// own, so that those `layoutView` runs keep the one caller LLVM inlines them
-/// into.
+/// `contents`, with a float shape from a picture, with a vertical writing mode,
+/// in whose flow it lays out, or with a clamp, which it lays out until the
+/// clamp is settled. The root view takes the size of the window, and any other
+/// the room of its slot along the lines and across them. Out of line, through
+/// passes of their own, so that those `layoutView` runs keep the one caller
+/// LLVM inlines them into.
 noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const Rows.Slice, index: u32, width: f32, height: f32) @TypeOf(system.*).Error!geometry.Size {
     const System = @TypeOf(system.*);
     const tape = &views.items(.tape)[index];
@@ -1658,21 +1681,47 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         .kinds = nodes.items(.kind),
         .payloads = nodes.items(.payload),
     };
-    if (tape.layout_scratch.?.has_shape_image) try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
+    const apart = tape.layout_scratch.?.apart;
+    if (apart.has_shape_image) try float_image.gather(&core.scene, core.gpa, core.io, core.wake, tape, views.items(.key)[index]);
     const scale = core.scene.scale;
-    const has_clamp = tape.layout_scratch.?.has_clamp;
-    const size = settled: {
+    const has_clamp = apart.has_clamp;
+    const has_modes = apart.has_modes;
+    const frame: style.WritingMode = if (!has_modes) .horizontal_tb else if (index == root) flows.principalMode(tape) else tape.layout_scratch.?.mode;
+    const space = if (index == root) frame.sizeOf(.{ .w = width, .h = height }) else geometry.Size{ .w = width, .h = height };
+    defer if (has_modes) field.turnSizes(core, index, true);
+    if (has_modes) {
+        // Its blocks may start at the far edge of its slot.
+        const dirty = &views.items(.dirty)[index];
+        dirty.takes_width = true;
+        dirty.takes_height = true;
+        field.turnSizes(core, index, false);
+        try flows.enter(tape, core.gpa, frame, index == root, core.scene.viewport);
+    }
+    const settled_size = settled: {
+        errdefer if (has_modes) flows.restore(tape);
         // The views around this one ask only for its settled size, so that a
         // clamp lays none of them out again.
+        if (has_clamp) try css_clamp.begin(tape);
         defer if (has_clamp) css_clamp.restore(tape);
         var rounds: css_clamp.Rounds = .{};
         while (true) {
-            const size = try layout.runStandingIn(System.Error, tape, .{ .width = width, .height = height, .scale = scale }, leaf, Leaf(System).size);
+            const size = try layout.runStandingIn(System.Error, tape, .{ .width = space.w, .height = space.h, .scale = scale }, leaf, Leaf(System).size);
             core.stats.layouts += 1;
             core.stats.elements_laid_out += @intCast(nodes.len);
             if (!has_clamp or !try rounds.next(system, core.gpa, tape, scale, core.frame)) break :settled size;
         }
     };
+    if (has_modes) {
+        tape.layout_scratch.?.flows.?.baselines = layout.laidOutBaselines(tape, leaf);
+        try flows.leave(tape, .{
+            .w = if (std.math.isFinite(space.w)) space.w else settled_size.w,
+            .h = if (std.math.isFinite(space.h)) space.h else settled_size.h,
+        }, scale);
+        for (tape.layout_scratch.?.flows.?.scrolls.origins.items) |origin| {
+            if (origin.moved.x != 0 or origin.moved.y != 0) scroll.shift(core, origin.key, origin.moved);
+        }
+    }
+    const size = if (index == root) frame.sizeOf(settled_size) else settled_size;
     views.items(.dirty)[index].layout = false;
     views.items(.space)[index] = .{ .width = width, .height = height };
     views.items(.size)[index] = size;
@@ -1684,8 +1733,8 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         const slot = slots[child];
         const rect = rects[slot];
         const padding = layouts[slot].padding;
-        const child_width = @max(rect.w - padding.left - padding.right, 0);
-        const child_height = @max(rect.h - padding.top - padding.bottom, 0);
+        const inner: geometry.Size = .{ .w = @max(rect.w - padding.left - padding.right, 0), .h = @max(rect.h - padding.top - padding.bottom, 0) };
+        const child_width, const child_height = if (has_modes and tape.modeOf(slot).isVertical()) .{ inner.h, inner.w } else .{ inner.w, inner.h };
         if (core.isLaidOut(views, child, child_width, child_height)) continue;
         if (isStandIn(tape, slot)) {
             _ = try core.layoutFilling(system, views, child, child_width, child_height);
@@ -1847,14 +1896,16 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const marks = &views.items(.dirty)[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
-        if (core.scene.has_damage) core.keepDrawn(segments[index]);
-        try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
-        if (core.scene.has_damage) try core.notePainted(system, &views.items(.tape)[index], segments[index]);
+        const tape = &views.items(.tape)[index];
+        const segment = segments[index];
+        if (core.scene.has_damage) core.keepDrawn(segment);
+        try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
+        if (core.scene.has_damage) try core.notePainted(system, tape, segment);
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;
         core.stats.segments_painted += 1;
         if (core.scene.is_lift_changed) try core.handUp(system, index);
-        core.checkLists(index);
+        core.checkLists(index, tape);
     }
     core.repaint.clearRetainingCapacity();
     if (core.scene.hiding.changed.items.len != 0) return core.paintInherited(system);
@@ -1897,9 +1948,10 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
 /// Marks view `index` to run when a virtual list of its tape, as paint just
 /// measured it, lacks some of the rows it shows: the list grew taller, or
 /// its body scrolled it, after the body chose the rows. A list of rows of
-/// different heights first takes in what paint measured of them.
-fn checkLists(core: *Self, index: u32) void {
-    for (core.views.items(.tape)[index].clips.items) |clip| {
+/// different heights first takes in what paint measured of them. `tape` is
+/// the view's.
+fn checkLists(core: *Self, index: u32, tape: *const Tape) void {
+    for (tape.clips.items) |clip| {
         const list = clip.list orelse continue;
         if (list.row_height == 0) return measured_list.settleAll(core, index);
         if (!list.covers(clip.offset.y, clip.rect.h)) return core.invalidate(index);
@@ -2022,6 +2074,8 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
 
     if (comptime Runs.is_hooked) try core.runs.reserve(gpa, core.views.len + 1);
     try core.views.ensureUnusedCapacity(gpa, 1);
+    // The rows may have moved, also where what follows then fails.
+    core.columns = core.views.slice();
     try core.handed.ensureUnusedCapacity(gpa, 1);
     try core.free_views.ensureTotalCapacity(gpa, core.views.len + 1);
     try core.spares.ensureUnusedCapacity(gpa, 1);
@@ -2031,7 +2085,8 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     const index: u32 = @intCast(core.views.addOneAssumeCapacity());
     core.handed.appendAssumeCapacity(.{});
     core.spares.appendAssumeCapacity(.{});
-    const views = core.views.slice();
+    core.columns = core.views.slice();
+    const views = core.columns;
     views.items(.tape)[index] = .empty;
     views.items(.children)[index] = .empty;
     views.items(.retired)[index] = null;
@@ -2132,7 +2187,7 @@ fn measureOwnFont(core: *Self, system: anytype) void {
     const styles = core.styles orelse return;
     const has_water = styles.rules.has_water_unit;
     if (core.font_proportions) |known| if (known.water_advance != null or !has_water) return;
-    core.font_proportions = proportionsOf(system, core.gpa, .{}, .none, has_water);
+    core.font_proportions = proportionsOf(system, core.gpa, .{}, .none, .none, has_water);
     // What an earlier sheet had measured lacks the "水" too.
     for (styles.fonts.list.items) |*entry| entry.is_measured = false;
     styles.fonts.is_wanting = styles.fonts.list.items.len != 0;
@@ -2140,20 +2195,21 @@ fn measureOwnFont(core: *Self, system: anytype) void {
 
 /// What `font` with `variant` measures on `system`, a pointer to a
 /// `text.System`, for each pixel of its size, read at a size so large that
-/// no metric rounds, with the advance of "水" when `has_water`, or null when
-/// the text stack cannot match the font, which leaves a sheet's `cap` and
-/// `lh` to wait and its `ex` and `ch` at half the size.
-fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, variant: text.Variant, has_water: bool) ?css_values.Proportions {
+/// no metric rounds, with the advance of a "0" in a text in which `upright`
+/// stands upright, and that of "水" when `has_water`, or null when the text
+/// stack cannot match the font, which leaves a sheet's `cap` and `lh` to wait
+/// and its `ex` and `ch` at half the size.
+fn proportionsOf(system: anytype, gpa: Allocator, font: text.Font, variant: text.Variant, upright: vertical.Upright, has_water: bool) ?css_values.Proportions {
     const px = 2048;
     const face = system.matchVariant(gpa, font, &variant) catch return null;
     const metrics = system.fontMetrics(face, px);
-    const zero_advance = system.zeroAdvance(gpa, face, px) catch return null;
+    const zero_advance = (if (upright == .all) system.uprightZeroAdvance(gpa, face, px) else system.zeroAdvance(gpa, face, px)) catch return null;
     // The metrics come at the text scale, and the proportions are the
     // font's own.
     const size = px * system.text_scale;
     return .{
         .x_height = system.xHeight(face, px) / size,
-        .water_advance = if (has_water) (system.waterAdvance(gpa, face, px) catch return null) / size else null,
+        .water_advance = if (has_water) (system.waterAdvance(gpa, face, px, upright != .none) catch return null) / size else null,
         .cap_height = system.capHeight(face, px) / size,
         .zero_advance = zero_advance / size,
         .ascent = metrics.ascent / size,
@@ -2939,7 +2995,7 @@ test "invalidating a view runs it and every view above it, and nothing beside it
     defer core.deinit();
     try core.render();
 
-    const x = core.by_key.get(Tape.hashKey(Tape.hashKey(root_key, .none, 0), .named("x"), 0)).?;
+    const x = core.by_key.get(Tape.viewKey(Tape.hashKey(Tape.hashKey(root_key, .none, 0), .named("x"), 0))).?;
     core.stats = .{};
     core.invalidate(x);
     try core.render();
@@ -3019,6 +3075,41 @@ test "a view of another type in the same place replaces the view that was there"
     try testing.expectEqual(2, core.by_key.count());
 }
 
+test "a view inside boxes that take the place of a view with one inside starts anew" {
+    const Parent = struct {
+        pub const Props = struct { log: *Probe.Log, is_apart: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const node = ui.open(.{});
+            defer ui.close(node);
+            if (props.is_apart.*) {
+                _ = ui.mount(Probe, .{ .log = props.log, .name = 'p', .children = "x" }, .{});
+                return;
+            }
+            // The boxes that the slot and the first element of its view were.
+            const outer = ui.open(.{});
+            defer ui.close(outer);
+            const inner = ui.open(.{});
+            defer ui.close(inner);
+            _ = ui.mount(Probe, .{ .log = props.log, .name = 'x' }, .{ .id = .index('x') });
+        }
+    };
+
+    var log: Probe.Log = .{};
+    var is_apart = true;
+    var core: Self = try .init(testing.allocator, testing.io, Parent, .{ .log = &log, .is_apart = &is_apart }, .{});
+    defer core.deinit();
+    try core.render();
+    for ([_]bool{ false, true }, 1..) |now, dropped| {
+        is_apart = now;
+        core.invalidate(root);
+        try core.render();
+        try testing.expectEqual(dropped, log.dropped['x']);
+        try testing.expectEqual(dropped + 1, log.runs['x']);
+        try testing.expectEqual(@as(u32, if (now) 3 else 2), core.by_key.count());
+    }
+}
+
 test "a view that takes the row of a destroyed view of its type reuses its memory and starts from the defaults" {
     const Shelf = struct {
         pub const Props = struct { names: *const []const u8 };
@@ -3058,7 +3149,7 @@ test "a view that takes the row of a destroyed view of its type reuses its memor
     try testing.expectEqual(before.deallocations, failing.deallocations);
     const list = Tape.hashKey(root_key, .none, 0);
     for ("ef") |name| {
-        const index = core.by_key.get(Tape.hashKey(list, .index(name), 0)).?;
+        const index = core.by_key.get(Tape.viewKey(Tape.hashKey(list, .index(name), 0))).?;
         const item = view.Instance(Shelf.Item).stateOf(core.views.items(.header)[index]);
         try testing.expectEqual(1, item.renders);
     }
@@ -3775,8 +3866,6 @@ test "a view whose slot fits it is sized by its content" {
 const Placed = struct {
     pub const Props = struct { place: Place, root: Root, is_mounted: bool };
 
-    const style = @import("style.zig");
-
     /// Where the note stands.
     const Place = enum {
         /// In a row, beside a box.
@@ -3841,7 +3930,7 @@ const Placed = struct {
                 return place(ui, props, .{ .position = .absolute, .inset = &.{ .right = .{ .fixed = 10 } } });
             },
             .grid => {
-                const template: @import("layout/grid.zig").Template = .{ .columns = &.{ .{ .track = .fr(1) }, .{ .track = .fr(1) } } };
+                const template: @import("layout/grid.zig").Template = comptime .{ .columns = &.{ .{ .track = .fr(1) }, .{ .track = .fr(1) } } };
                 const container = ui.open(.{ .width = .fill, .grid = &template });
                 defer ui.close(container);
                 place(ui, props, .{});
@@ -4695,6 +4784,76 @@ test "a view whose root takes a percent of its slot's width lays out again when 
         const gpa = testing.allocator;
         var window: TestWindow = try .init(gpa, testing.io, Fraction, .{ .root = kind }, .{ .size = .{ .w = 200, .h = 50 } });
         defer window.deinit();
+        try window.frame();
+        try window.dispatch(.{ .resize = .{ .size = .{ .w = 300, .h = 50 }, .scale = 1 } });
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        const expected: Rect = switch (kind) {
+            .minimum, .maximum => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+            .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
+        };
+        try testing.expectEqual(expected, records[0].rect);
+    }
+}
+
+/// A slot of a width, mounting a view whose root has one of its own and holds an
+/// element pinned to the right edge of the slot until `is_pinned` says not.
+const Pinned = struct {
+    pub const Props = struct { width: *const f32, is_pinned: *const bool };
+
+    pub fn render(_: *Pinned, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Inner, .{ .is_pinned = props.is_pinned.* }, .{ .width = .{ .fixed = props.width.* } });
+    }
+
+    const Inner = struct {
+        pub const Props = struct { is_pinned: bool };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            const root_box = ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 20 } });
+            defer ui.close(root_box);
+            if (props.is_pinned) ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .top = .zero, .right = .zero }, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = .rgb(0xa) }));
+        }
+    };
+};
+
+test "an element placed against the slot of its view moves when the slot's width changes" {
+    const gpa = testing.allocator;
+    var width: f32 = 200;
+    var is_pinned = true;
+    var window: TestWindow = try .init(gpa, testing.io, Pinned, .{ .width = &width, .is_pinned = &is_pinned }, .{ .size = .{ .w = 400, .h = 50 } });
+    defer window.deinit();
+    for ([_]f32{ 200, 300 }) |now| {
+        width = now;
+        window.invalidate();
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(Rect{ .x = now - 10, .y = 0, .w = 10, .h = 10 }, records[0].rect);
+    }
+    // A view whose last such element went reads nothing of it.
+    is_pinned = false;
+    for ([_]f32{ 300, 350 }) |now| {
+        width = now;
+        window.invalidate();
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(0, records.len);
+    }
+}
+
+test "a view that declares the same again still takes a percent of its slot's width" {
+    for ([_]Fraction.Root{ .minimum, .maximum, .margin }) |kind| {
+        const gpa = testing.allocator;
+        var window: TestWindow = try .init(gpa, testing.io, Fraction, .{ .root = kind }, .{ .size = .{ .w = 200, .h = 50 } });
+        defer window.deinit();
+        try window.frame();
+        const child = window.core.views.items(.children)[Self.root].items[0];
+        window.core.allowKeep(child);
+        window.core.invalidate(child);
         try window.frame();
         try window.dispatch(.{ .resize = .{ .size = .{ .w = 300, .h = 50 }, .scale = 1 } });
         try window.frame();

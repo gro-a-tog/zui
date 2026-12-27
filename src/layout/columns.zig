@@ -35,6 +35,10 @@ pub const Container = struct {
     outer: u32 = none,
     /// The nearest element out of flow that it is or is inside of, or `none`.
     out: u32 = none,
+    /// Its writing mode, in whose flow its columns are.
+    mode: style.WritingMode = .horizontal_tb,
+    /// Whether it was cut by itself, though a column around it may hold it.
+    is_apart: bool = false,
     /// Where its content box starts and how wide it is, how many columns
     /// stand in it, and the width of each and of the gap between them, as
     /// the pass across found them.
@@ -194,6 +198,18 @@ pub const Scratch = struct {
         return std.sort.lowerBound(Container, scratch.all(), n, orderContainer);
     }
 
+    /// Gives the element whose lengths are those of `record`, copied to the end
+    /// of the lengths of its tape, the role that `record` has: what it is to the
+    /// columns inside it where `is_inside`, and to those around it where
+    /// `is_outside`.
+    pub fn copyRole(scratch: *Scratch, record: *const Tape.RareLayout, is_inside: bool, is_outside: bool) Allocator.Error!void {
+        var role = scratch.roleOf(record);
+        role.declared = null;
+        if (!is_inside) role.container = none;
+        if (!is_outside) role.spanned = none;
+        try scratch.roles.append(scratch.gpa, role);
+    }
+
     fn roleOf(scratch: *const Scratch, record: *const Tape.RareLayout) Role {
         return if (record.lengths < scratch.roles.items.len) scratch.roles.items[record.lengths] else .{};
     }
@@ -343,6 +359,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
     try scratch.roles.resize(gpa, lengths.len);
     @memset(scratch.roles.items, .{});
     if (layout_scratch.trims_margins) try scratch.margins.ensureTotalCapacity(gpa, tape.rare_layouts.items.len);
+    const turned = position.turnedFlows(tape);
     var count: usize = 0;
     for (tape.rare_layouts.items, 0..) |*record, i| {
         scratch.records.items[record.node] = @intCast(i);
@@ -356,6 +373,8 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         container.declared = of.columns;
         container.outer = none;
         container.out = none;
+        container.mode = if (turned) |flows| flows.modes.items[record.node] else if (layout_scratch.apart.has_modes) layout_scratch.flows.?.frame else .horizontal_tb;
+        container.is_apart = false;
         container.floor = 0;
         container.is_aligned = false;
         if (!is_same) container.held = null;
@@ -373,8 +392,11 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         var before = count;
         while (before > 0) {
             before -= 1;
-            if (ends[scratch.containers.items[before].node] > record.node) {
-                container.outer = @intCast(before);
+            const around = scratch.containers.items[before].node;
+            if (ends[around] > record.node) {
+                // No break goes through a box of another writing mode than the
+                // one around it.
+                if (turned == null or isInMode(turned.?.modes.items, parents, record.node, around)) container.outer = @intCast(before);
                 break;
             }
         }
@@ -401,6 +423,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         while (at != 0) {
             if (positions) |found| if (declaredPosition(found, at).isOutOfFlow()) break;
             at = parents[at];
+            if (turned) |flows| if (flows.modes.items[at] != flows.modes.items[parents[record.node]]) break;
             const i = scratch.records.items[at];
             if (i == none) break;
             const around = &tape.rare_layouts.items[i];
@@ -425,6 +448,14 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         }
     }
     return scratch;
+}
+
+/// Whether element `n` and each element between it and `around` lay out in the
+/// mode of `around`.
+pub fn isInMode(modes: []const style.WritingMode, parents: []const u32, n: u32, around: u32) bool {
+    var at = n;
+    while (at != around) : (at = parents[at]) if (modes[at] != modes[around]) return false;
+    return true;
 }
 
 /// Gives each record of `tape` that `prepare` changed what it said before.

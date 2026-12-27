@@ -13,6 +13,9 @@ const ruby = @import("../layout/ruby.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
+const vertical = @import("vertical.zig");
+const writing_mode = @import("../style/writing_mode.zig");
+const Writing = writing_mode.Writing;
 const typographic = @import("typographic.zig");
 
 /// The marks of a text: the four longhands of CSS's `text-emphasis` and
@@ -36,6 +39,9 @@ pub const Mark = extern struct {
     bytes: [max_len]u8 = @splat(0),
 
     pub const none: Mark = .{};
+    /// A fill without a shape, whose shape `in` gives.
+    pub const filled: Mark = .{ .len = max_len + 1 };
+    pub const open: Mark = .{ .len = max_len + 2 };
 
     /// The most bytes of a mark it holds.
     pub const max_len = 31;
@@ -72,6 +78,17 @@ pub const Mark = extern struct {
             .sesame => .{ "\u{fe45}", "\u{fe46}" },
         };
         return .ofCluster(characters[@backingInt(fill)]);
+    }
+
+    /// The mark in a line of `mode`, where a fill without a shape is a circle,
+    /// or a sesame beside text that reads vertically (§3.1).
+    pub fn in(mark: Mark, mode: style.WritingMode) Mark {
+        const shape: Shape = if (isVertical(mode)) .sesame else .circle;
+        return switch (mark.len) {
+            filled.len => .ofShape(shape, .filled),
+            open.len => .ofShape(shape, .open),
+            else => mark,
+        };
     }
 
     pub fn slice(mark: *const Mark) []const u8 {
@@ -112,6 +129,21 @@ pub const Position = bitpack struct(u8) {
     vertical: enum(u1) { right, left } = .right,
     _: u5 = 0,
 };
+
+/// Whether text of `mode` reads vertically, and so has its marks upright beside
+/// it, at its right or its left.
+fn isVertical(mode: style.WritingMode) bool {
+    return switch (mode) {
+        .vertical_rl, .vertical_lr => true,
+        .horizontal_tb, .sideways_rl, .sideways_lr => false,
+    };
+}
+
+/// How the marks of a text of `writing` set: upright in a vertical typographic
+/// mode (§3.1), and as the text does elsewhere.
+pub fn writingOf(writing: Writing) Writing {
+    return .{ .mode = writing.mode, .orientation = if (vertical.isCentral(writing)) .upright else writing.orientation };
+}
 
 /// Which characters take no mark: CSS's `text-emphasis-skip`.
 pub const Skip = bitpack struct(u8) {
@@ -223,7 +255,13 @@ pub fn of(tape: *const Tape, run: Tape.Text) ?Emphasis {
 pub fn ofSpacing(spacing: style.TextSpacing) ?Emphasis {
     var emphasis = (spacing.emphasis orelse return null).*;
     if (emphasis.mark.len == 0) return null;
-    emphasis.position.side = emphasis.position.side.of(spacing.variant.language);
+    emphasis.mark = emphasis.mark.in(spacing.writing.mode);
+    emphasis.position.side = if (!isVertical(spacing.writing.mode))
+        emphasis.position.side.of(spacing.variant.language)
+    else switch (emphasis.position.vertical) {
+        .right => .over,
+        .left => .under,
+    };
     return emphasis;
 }
 
@@ -237,15 +275,17 @@ fn reachOf(ascent: f32, descent: f32, mark: Shaped, side: Side) [2]f32 {
     };
 }
 
-/// Has the rows of the text that stands on `ref` make room for its marks, as
-/// `makeRoom` has the lines of a paragraph.
-pub noinline fn growRows(system: anytype, gpa: Allocator, ref: text.LineRef, emphasis: Emphasis) @TypeOf(system.*).Error!void {
+/// Has the rows of the text of `writing` that stands on `ref` make room for its
+/// marks, as `makeRoom` has the lines of a paragraph.
+pub noinline fn growRows(system: anytype, gpa: Allocator, ref: text.LineRef, writing: Writing, emphasis: Emphasis) @TypeOf(system.*).Error!void {
     const key = system.lines.at(ref).key;
     const px = @as(f32, @floatFromInt(key.size)) / system.key_scale;
-    const mark = try system.shapeEmphasis(gpa, &emphasis.mark, key.font, px);
+    const mark = try system.shapeEmphasis(gpa, &emphasis.mark, key.font, px, writing);
     if (mark.glyphs.len == 0) return;
-    const metrics = system.fontMetrics(try system.matchFont(gpa, key.font), px);
-    const above, const below = reachOf(@round(metrics.ascent), @round(metrics.descent), mark, emphasis.position.side);
+    const own = system.fontMetrics(try system.matchFont(gpa, key.font), px);
+    const is_central = vertical.isCentral(writing);
+    const metrics = if (is_central) vertical.centered(own) else own;
+    const above, const below = reachOf(vertical.rounded(metrics.ascent, is_central), vertical.rounded(metrics.descent, is_central), mark, emphasis.position.side);
     system.lines.at(ref).reach(above, below);
 }
 
@@ -268,7 +308,8 @@ pub noinline fn makeRoom(
         if (unit.is_atomic or unit.first == unit.end) continue;
         const run = if (unit.pseudo != .none) typographic.runOf(tape, declared, firsts.?, unit) else tape.texts.items[payloads[declared.node + unit.element]];
         const emphasis = of(tape, run) orelse continue;
-        const mark = try system.shapeEmphasis(gpa, &emphasis.mark, run.font, run.size * scale);
+        const writing = tape.spacings.?.writingOf(run.spacing);
+        const mark = try system.shapeEmphasis(gpa, &emphasis.mark, run.font, run.size * scale, writing);
         const above, const below = reachOf(unit.ascent, unit.descent, mark, emphasis.position.side);
         try shaped.fallbacks.append(paragraphs.gpa, .{ .first = unit.first, .end = unit.end, .box = unit.box, .bounds = .{ -above, below } });
         const columns = paragraphs.kept.items[p].lines.rubies.items;
@@ -293,6 +334,13 @@ test Mark {
     // What does not fit goes, a whole code point at a time.
     const marks: [20][2]u8 = @splat("\u{301}".*);
     try testing.expectEqual(30, Mark.of(std.mem.sliceAsBytes(&marks)).len);
+}
+
+test "a mark of a fill alone is a circle, and a sesame beside text that reads vertically (css-text-decor-4 3.1)" {
+    try testing.expectEqual(Mark.ofShape(.circle, .filled), Mark.filled.in(.horizontal_tb));
+    try testing.expectEqual(Mark.ofShape(.circle, .open), Mark.open.in(.sideways_lr));
+    try testing.expectEqual(Mark.ofShape(.sesame, .open), Mark.open.in(.vertical_lr));
+    try testing.expectEqual(Mark.of("x"), Mark.of("x").in(.vertical_lr));
 }
 
 test Skip {

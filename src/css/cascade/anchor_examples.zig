@@ -34,7 +34,7 @@ const page =
 ;
 
 fn pageOf(comptime children: []const Element) Element {
-    return .{ .box = .{ .id = .named("page"), .classes = classes(&.{"page"}) }, .children = &([_]Element{leaf("anchor", &.{"anchor"})} ++ children[0..children.len].*) };
+    return comptime .{ .box = .{ .id = .named("page"), .classes = classes(&.{"page"}) }, .children = &([_]Element{leaf("anchor", &.{"anchor"})} ++ children[0..children.len].*) };
 }
 
 test "position-area makes the tracks around the anchor the containing block and aligns towards it (css-anchor-position-1 §3.1 and §4.1)" {

@@ -257,6 +257,9 @@ test "`-webkit-line-clamp` clamps a vertical `-webkit-box` alone, which is then 
         .{ .sheet = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2", .height = 32, .after = null },
         .{ .sheet = "display: -webkit-inline-box; -webkit-box-orient: block-axis; line-clamp: 3", .height = 48, .after = null },
         .{ .sheet = "display: block; line-clamp: 2", .height = 32, .after = null },
+        // A side that follows the flow has the element cascaded again.
+        .{ .sheet = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; direction: rtl; margin-inline-start: 4px", .height = 32, .after = null },
+        .{ .sheet = "display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; writing-mode: vertical-rl; width: auto; height: 24px; margin-block-start: 4px", .height = 24, .after = null },
         // It asks for the box, and this is another.
         .{ .sheet = "display: block; -webkit-line-clamp: 2", .height = 69, .after = .{ .x = 0, .y = 64 } },
         .{ .sheet = "display: block; line-clamp: 2 -webkit-legacy", .height = 69, .after = .{ .x = 0, .y = 64 } },

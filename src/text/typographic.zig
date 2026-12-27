@@ -10,6 +10,8 @@ const uucode = @import("uucode");
 const geometry = @import("../geometry.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
+const css_position = @import("../layout/position.zig");
+const flows = @import("../layout/flows.zig");
 const inline_layout = @import("../layout/inline.zig");
 const ruby = @import("../layout/ruby.zig");
 const scene = @import("../scene.zig");
@@ -19,6 +21,7 @@ const element = @import("element.zig");
 const style = @import("../style.zig");
 const text_spacing = @import("spacing.zig");
 const transform = @import("transform.zig");
+const WritingMode = style.WritingMode;
 const text_system = @import("system.zig");
 const Firsts = inline_layout.Firsts;
 const Typographic = inline_layout.Typographic;
@@ -205,7 +208,7 @@ pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Para
     var collapsed: std.ArrayList(u8) = .empty;
     defer collapsed.deinit(gpa);
     const is_collapsing = own.wrapping.changesText();
-    if (is_collapsing) try element.collapseInto(gpa, &collapsed, source, own, shaped);
+    if (is_collapsing) try element.collapseInto(gpa, tape, &collapsed, source, own, shaped, declared.node);
     const bytes = if (is_collapsing) collapsed.items else source;
     const anchor = spacingOfRun(tape, tape.texts.items[declared.anchor]);
     const on_line = if (firsts.line) |line| lineSpacing(line.look, anchor, own) else own;
@@ -287,7 +290,7 @@ pub noinline fn splitUnits(
     const anchor = tape.texts.items[declared.anchor];
     const anchor_spacing = spacingOfRun(tape, anchor);
     const root_face = try system.matchVariant(gpa, line.look.apply(anchor).font, &lineSpacing(line.look, anchor_spacing, anchor_spacing).variant);
-    const root = element.metricsIn(system, root_face, line.look.apply(anchor), scale);
+    const root = element.metricsIn(system, tape, root_face, line.look.apply(anchor), scale);
     typographic.line_ascent = root.ascent;
     typographic.line_descent = root.descent;
     typographic.letter_unit = Typographic.none;
@@ -324,14 +327,14 @@ pub noinline fn splitUnits(
     for (shaped.units.items) |*unit| {
         if (unit.pseudo == .none or unit.is_atomic) continue;
         const run = runOf(tape, declared, firsts, unit.*);
-        const metrics = element.metricsIn(system, try faceOf(system, gpa, tape, declared, firsts, unit.*), run, scale);
+        const metrics = element.metricsIn(system, tape, try faceOf(system, gpa, tape, declared, firsts, unit.*), run, scale);
         unit.size = system.keySize(run.size * scale);
         unit.ascent = metrics.ascent;
         unit.descent = metrics.descent;
         unit.line_height = metrics.line_height;
     }
     if (typographic.letter_unit == Typographic.none) return;
-    const letter = firsts.letter.?;
+    const letter = letterIn(element.writingOf(tape, anchor).mode, firsts.letter.?);
     if (letter.float != .none) {
         try floatLetter(system, gpa, tape, paragraphs, p, firsts, letter, scale);
     } else if (letter.hasBox() or hasFrame(letter)) {
@@ -367,13 +370,23 @@ pub noinline fn sizeBoxes(
         const run = if (b == 0) anchor else element.boxRun(tape, n) orelse continue;
         const shown = lineRun(line.look, anchor, declared.node, run);
         const face = try system.matchVariant(gpa, shown.font, &lineSpacing(line.look, anchor_spacing, spacingOfRun(tape, run)).variant);
-        const metrics = element.metricsIn(system, face, shown, scale);
+        const metrics = element.metricsIn(system, tape, face, shown, scale);
         box.ascent = metrics.ascent;
         box.descent = metrics.descent;
         box.line_height = metrics.line_height;
         box.x_height = metrics.x_height;
         box.size = metrics.size;
     }
+}
+
+/// `letter` with its margins, its border and its padding on the sides of the flow
+/// of `mode`.
+fn letterIn(mode: WritingMode, letter: inline_layout.FirstLetter) inline_layout.FirstLetter {
+    var result = letter;
+    result.margin = mode.flowEdges(letter.margin);
+    result.border_widths = mode.flowEdges(letter.border_widths);
+    result.padding = mode.flowEdges(letter.padding);
+    return result;
 }
 
 /// Whether the margins, the border or the padding of a first letter take
@@ -403,7 +416,7 @@ fn boxLetter(
     const shaped = &paragraphs.kept.items[p].shaped;
     const u = paragraphs.kept.items[p].typographic.letter_unit;
     const unit = shaped.units.items[u];
-    var made = element.metricsIn(system, try faceOf(system, gpa, tape, declared, firsts, unit), runOf(tape, declared, firsts, unit), scale);
+    var made = element.metricsIn(system, tape, try faceOf(system, gpa, tape, declared, firsts, unit), runOf(tape, declared, firsts, unit), scale);
     const border = letter.border_widths;
     const padding = letter.padding;
     made.element = unit.element;
@@ -551,7 +564,7 @@ fn floatLetter(
     typographic.letter_size = system.keySize(px);
     var advance: f32 = 0;
     for (glyphs) |glyph| advance += glyph.advance;
-    const metrics = element.metricsIn(system, try faceOf(system, gpa, tape, declared, firsts, unit.*), run, scale);
+    const metrics = element.metricsIn(system, tape, try faceOf(system, gpa, tape, declared, firsts, unit.*), run, scale);
     const frame = frameOf(letter);
     typographic.letter_extent = .{
         .w = advance + (frame.left + frame.right) * scale,
@@ -654,10 +667,11 @@ pub noinline fn forceLineEnd(shaped: *inline_layout.Shaped, line_end: u32) void 
 /// Puts the glyphs of a floating first letter where the lines of the
 /// paragraph placed its float, and notes its border box. The letter's
 /// baseline is its font's ascent and half the leading of its line below
-/// the top of its content box, as a line box of one line puts it.
-pub fn placeLetter(gpa: Allocator, kept: *inline_layout.Kept, letter: inline_layout.FirstLetter, scale: f32) Allocator.Error!void {
+/// the top of its content box, as a line box of one line of `mode` puts it.
+pub fn placeLetter(gpa: Allocator, kept: *inline_layout.Kept, mode: WritingMode, first_letter: inline_layout.FirstLetter, scale: f32) Allocator.Error!void {
     const typographic = &kept.typographic;
     if (!typographic.isLetterFloating() or typographic.letter_float >= kept.lines.own.items.len) return;
+    const letter = letterIn(mode, first_letter);
     const area = kept.lines.own.items[typographic.letter_float];
     const margin = letter.margin;
     typographic.letter_rect = .{
@@ -669,7 +683,8 @@ pub fn placeLetter(gpa: Allocator, kept: *inline_layout.Kept, letter: inline_lay
     const frame = frameOf(letter);
     const x = area.left + frame.left * scale;
     const half = (typographic.letter_line_height - typographic.letter_ascent - typographic.letter_descent) / 2;
-    const baseline = area.top + frame.top * scale + half + typographic.letter_ascent;
+    const over = half + if (mode.hasFlippedLines()) typographic.letter_descent else typographic.letter_ascent;
+    const baseline = area.top + frame.top * scale + over;
     const glyphs = typographic.letter_glyphs.items;
     const pens = &typographic.letter_pens;
     pens.clearRetainingCapacity();
@@ -774,8 +789,8 @@ fn sinkValue(sink: anytype, value: anytype) @TypeOf(sink.*).Error!void {
 }
 
 /// Appends the records of a floating first letter to `made`, the records
-/// `makeParagraphRecords` is making, after every glyph's, and notes where
-/// they are. Returns false when the atlas started over under them, as
+/// `makeParagraphRecords` is making of a paragraph of `mode`, after every
+/// glyph's, and notes where they are. Returns false when the atlas started over under them, as
 /// `System.appendGlyphRecords` does. Out of line, so that
 /// `makeParagraphRecords` makes every other paragraph's records as it did.
 pub noinline fn appendLetterRecords(
@@ -784,6 +799,7 @@ pub noinline fn appendLetterRecords(
     own_gpa: Allocator,
     kept: *inline_layout.Kept,
     target: *scene.Scene,
+    mode: WritingMode,
     made: *std.ArrayList(scene.Record),
 ) @TypeOf(system.*).Error!bool {
     const typographic = &kept.typographic;
@@ -800,7 +816,10 @@ pub noinline fn appendLetterRecords(
     // `System.appendGlyphRecords` that LLVM sees: a second call cost the
     // benchmark's warm paragraph 4% a frame, its loop over the glyphs out
     // of line.
-    const is_whole = try @call(.always_inline, @TypeOf(system.*).appendGlyphRecords, .{ system, gpa, typographic.letter_size, glyphs, pens, typographic.letter_firsts.items, target.scale, target, made });
+    const is_whole = if (mode.isVertical())
+        try system.appendVerticalRecords(mode, gpa, typographic.letter_size, glyphs, pens, typographic.letter_firsts.items, target.scale, target, made)
+    else
+        try @call(.always_inline, @TypeOf(system.*).appendGlyphRecords, .{ system, gpa, typographic.letter_size, glyphs, pens, typographic.letter_firsts.items, target.scale, target, made });
     typographic.letter_records = .{ start, @intCast(made.items.len) };
     return is_whole;
 }
@@ -831,6 +850,7 @@ pub noinline fn paintRun(
     const firsts: Firsts = paragraphs.firstsOf(declared.node) orelse .{ .node = declared.node };
     const typographic = &kept.typographic;
     const lines = kept.lines.lines.items;
+    const lie: flows.Lines = .of(tape, declared.node);
     // The records before this one are those of the first line.
     const line_records: u32 = if (lines.len > 1) kept.glyph_records.items[lines[0].end] else std.math.maxInt(u32);
     // An annotation on the first line of its paragraph inherits from it, on
@@ -853,7 +873,7 @@ pub noinline fn paintRun(
     if (firsts.letter) |letter| {
         if (is_floating and letter_unit >= start and letter_unit < end and letter.hasBox()) {
             // The box covers whole pixels, as that of a float of text does.
-            const rect = element.snapped(typographic.letter_rect, scale, kept.corner.offset());
+            const rect = lie.toTape(element.snapped(typographic.letter_rect, scale, kept.corner.offset()));
             out.appendAssumeCapacity(.quad(.{
                 .rect = .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .w = rect.w, .h = rect.h },
                 .background = faded(letter.background, letter.opacity),
@@ -866,7 +886,7 @@ pub noinline fn paintRun(
             if (letter.hasBox()) for (kept.lines.fragments.items) |fragment| {
                 if (fragment.box != b) continue;
                 out.appendAssumeCapacity(.quad(.{
-                    .rect = inline_layout.Fragments.rectOf(fragment, origin, kept.corner.offset(), scale),
+                    .rect = inline_layout.Fragments.rectIn(lie, fragment, origin, kept.corner.offset(), scale),
                     .background = faded(letter.background, letter.opacity),
                     .border_color = faded(letter.border_color, letter.opacity),
                     .border_widths = letter.border_widths,
@@ -923,13 +943,12 @@ pub noinline fn paintLine(gpa: Allocator, tape: *Tape, p: u32, scale: f32, room:
     const typographic = &kept.typographic;
     const root: inline_layout.Fragment = .{ .box = 0, .rect = .{
         .x = first.offset,
-        .y = first.top + first.baseline - typographic.line_ascent,
+        .y = first.top + first.baseline - if (kept.lines.is_flipped) typographic.line_descent else typographic.line_ascent,
         .w = first.width,
         .h = typographic.line_ascent + typographic.line_descent,
     } };
-    const box = tape.nodes.items(.rect)[node];
-    const origin: geometry.Point = .{ .x = box.x + kept.inset.x, .y = box.y + kept.inset.y };
-    const rect = inline_layout.Fragments.rectOf(root, origin, kept.corner.offset(), scale);
+    const origin = css_position.lineOrigin(tape, node, kept.inset, node + 1);
+    const rect = inline_layout.Fragments.rectIn(.of(tape, node), root, origin, kept.corner.offset(), scale);
     try out.ensureTotalCapacity(gpa, out.items.len + 1 + room);
     out.appendAssumeCapacity(.quad(.{ .rect = rect, .background = line.background }));
     return rect;

@@ -153,30 +153,37 @@ pub noinline fn gather(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wak
     }
 }
 
-/// Appends the left and the right edge of the pixels of `image`, drawn over
-/// `area`, that are more opaque than `threshold`, for each run of rows where
-/// they are the same.
-pub fn appendEdges(gpa: Allocator, edges: *std.ArrayList([2]Point), pictures: *const Pictures, image: paint.Image, area: Rect, threshold: f32) Allocator.Error!void {
+/// The way that a line of pixels runs.
+pub const Axis = enum { across, down };
+
+/// Appends the first and the last edge of the pixels of `image`, drawn over
+/// `area`, that are more opaque than `threshold`, along the lines of pixels
+/// that run `axis`, for each run of lines where they are the same.
+pub fn appendEdges(gpa: Allocator, edges: *std.ArrayList([2]Point), pictures: *const Pictures, image: paint.Image, area: Rect, threshold: f32, axis: Axis) Allocator.Error!void {
     if (!(area.w > 0 and area.h > 0)) return;
     const size: Size = .{ .w = area.w, .h = area.h };
-    const columns, const rows = pictures.gridOf(image, size);
+    const grid = pictures.gridOf(image, size);
+    const columns, const rows = if (axis == .across) grid else .{ grid[1], grid[0] };
     const row = try gpa.alloc(f32, columns);
     defer gpa.free(row);
-    const cell: Size = .{ .w = size.w / @as(f32, @floatFromInt(columns)), .h = size.h / @as(f32, @floatFromInt(rows)) };
+    const length, const depth = if (axis == .across) .{ size.w, size.h } else .{ size.h, size.w };
+    const cell: Size = .{ .w = length / @as(f32, @floatFromInt(columns)), .h = depth / @as(f32, @floatFromInt(rows)) };
     var run: ?[2]usize = null;
     var first: usize = 0;
     for (0..rows + 1) |y| {
         const next = if (y == rows) null else next: {
             @memset(row, 0);
-            fillRow(row, pictures, image, 1, (@as(f32, @floatFromInt(y)) + 0.5) * cell.h, size);
+            fillRow(row, pictures, image, 1, .{ .axis = axis, .off = (@as(f32, @floatFromInt(y)) + 0.5) * cell.h }, size);
             break :next opaqueRun(row, threshold);
         };
         if (std.meta.eql(next, run)) continue;
         if (run) |ends| for (ends) |column| {
-            const x = area.x + @as(f32, @floatFromInt(column)) * cell.w;
-            try edges.append(gpa, .{
-                .{ .x = x, .y = area.y + @as(f32, @floatFromInt(first)) * cell.h },
-                .{ .x = x, .y = area.y + @as(f32, @floatFromInt(y)) * cell.h },
+            const along = @as(f32, @floatFromInt(column)) * cell.w;
+            const from = @as(f32, @floatFromInt(first)) * cell.h;
+            const to = @as(f32, @floatFromInt(y)) * cell.h;
+            try edges.append(gpa, switch (axis) {
+                .across => .{ .{ .x = area.x + along, .y = area.y + from }, .{ .x = area.x + along, .y = area.y + to } },
+                .down => .{ .{ .x = area.x + from, .y = area.y + along }, .{ .x = area.x + to, .y = area.y + along } },
             });
         };
         run = next;
@@ -199,21 +206,40 @@ fn isOpaque(alpha: f32, threshold: f32) bool {
     return @round(alpha * 255) > threshold * 255;
 }
 
-/// Adds `share` of the alpha of each pixel of `image` to `row`, whose pixels
-/// lie across a box of `size` with their middles `y` below its top.
-fn fillRow(row: []f32, pictures: *const Pictures, image: paint.Image, share: f32, y: f32, size: Size) void {
+/// A line of pixels whose middles lie `off` from the edge it runs along, the
+/// top of the image or its left.
+const Row = struct {
+    axis: Axis,
+    off: f32,
+
+    /// The middle of the pixel at `index` of the `count` along the line.
+    fn point(row: Row, index: usize, count: usize, size: Size) Point {
+        const share = (@as(f32, @floatFromInt(index)) + 0.5) / @as(f32, @floatFromInt(count));
+        return switch (row.axis) {
+            .across => .{ .x = share * size.w, .y = row.off },
+            .down => .{ .x = row.off, .y = share * size.h },
+        };
+    }
+};
+
+/// Adds `share` of the alpha of each pixel of `image` to `row`, the pixels of
+/// `line` in a box of `size`.
+fn fillRow(row: []f32, pictures: *const Pictures, image: paint.Image, share: f32, line: Row, size: Size) void {
     const chosen = image.resolved(pictures.scale).image;
     switch (chosen) {
         .none, .set => {},
-        .linear, .radial, .conic => fillRamp(row, chosen, share, y, size),
+        .linear, .radial, .conic => fillRamp(row, chosen, share, line, size),
         .picture, .url => {
             const picture = pictures.find(chosen) orelse return;
-            const height: f32 = @floatFromInt(picture.height);
-            const line: usize = @min(@as(u32, @trunc(y / size.h * height)), picture.height - 1);
-            const texels = picture.pixels[line * picture.width * 4 ..][0 .. @as(usize, picture.width) * 4];
-            for (row, 0..) |*alpha, x| {
-                const texel = (2 * x + 1) * picture.width / (2 * row.len);
-                alpha.* += share * @as(f32, @floatFromInt(texels[texel * 4 + 3])) / 255;
+            const length, const depth, const extent = switch (line.axis) {
+                .across => .{ picture.width, picture.height, size.h },
+                .down => .{ picture.height, picture.width, size.w },
+            };
+            const off: usize = @min(@as(u32, @trunc(line.off / extent * @as(f32, @floatFromInt(depth)))), depth - 1);
+            for (row, 0..) |*alpha, i| {
+                const along = (2 * i + 1) * length / (2 * row.len);
+                const texel = if (line.axis == .across) off * picture.width + along else along * picture.width + off;
+                alpha.* += share * @as(f32, @floatFromInt(picture.pixels[texel * 4 + 3])) / 255;
             }
         },
         .composed => |composed| switch (composed.*) {
@@ -222,13 +248,13 @@ fn fillRow(row: []f32, pictures: *const Pictures, image: paint.Image, share: f32
                 for (filtered.filter) |filter| if (filter == .opacity) {
                     left *= filter.opacity;
                 };
-                fillRow(row, pictures, filtered.image, left, y, size);
+                fillRow(row, pictures, filtered.image, left, line, size);
             },
-            .cross_fade => |all| for (all) |faded| fillRow(row, pictures, faded.image, share * faded.share(), y, size),
-            .fallback => |backed| if (pictures.draws(backed.image)) fillRow(row, pictures, backed.image, share, y, size) else {
+            .cross_fade => |all| for (all) |faded| fillRow(row, pictures, faded.image, share * faded.share(), line, size),
+            .fallback => |backed| if (pictures.draws(backed.image)) fillRow(row, pictures, backed.image, share, line, size) else {
                 for (row) |*alpha| alpha.* += share * alphaOf(backed.color[0]);
             },
-            .placed => |placed| fillRow(row, pictures, placed.image, share, y, size),
+            .placed => |placed| fillRow(row, pictures, placed.image, share, line, size),
         },
     }
 }
@@ -236,19 +262,19 @@ fn fillRow(row: []f32, pictures: *const Pictures, image: paint.Image, share: f32
 /// `fillRow` for a gradient, whose alpha goes straight from stop to stop in
 /// every color space (css-color-4 §interpolation-alpha), but for a hint between
 /// them (css-images-4 §color-transition-hint).
-fn fillRamp(row: []f32, image: paint.Image, share: f32, y: f32, size: Size) void {
+fn fillRamp(row: []f32, image: paint.Image, share: f32, line: Row, size: Size) void {
     const stops = switch (image) {
         inline .linear, .radial, .conic => |gradient| gradient.stops,
         else => unreachable,
     };
     if (stops.len == 0) return;
     const tile: Rect = .{ .x = 0, .y = 0, .w = size.w, .h = size.h };
-    const Line = union(enum) {
+    const Ramp = union(enum) {
         linear: struct { direction: Point, length: f32 },
         radial: struct { center: Point, radii: [2]f32 },
         conic: struct { center: Point, from: f32 },
     };
-    const line: Line, const is_repeating = switch (image) {
+    const ramp: Ramp, const is_repeating = switch (image) {
         .linear => |gradient| linear: {
             const radians = std.math.degreesToRadians(gradient.angleIn(size.w, size.h));
             const direction: Point = .{ .x = @sin(radians), .y = -@cos(radians) };
@@ -262,7 +288,7 @@ fn fillRamp(row: []f32, image: paint.Image, share: f32, y: f32, size: Size) void
         else => unreachable,
     };
     var places: [layers.max_stops]f32 = undefined;
-    const placed = layers.place(stops, switch (line) {
+    const placed = layers.place(stops, switch (ramp) {
         .linear => |linear| linear.length,
         .radial => |radial| radial.radii[0],
         .conic => 360,
@@ -270,12 +296,12 @@ fn fillRamp(row: []f32, image: paint.Image, share: f32, y: f32, size: Size) void
     const last = placed[placed.len - 1];
     const period = last - placed[0];
     for (row, 0..) |*alpha, column| {
-        const x = (@as(f32, @floatFromInt(column)) + 0.5) * size.w / @as(f32, @floatFromInt(row.len));
-        var t = switch (line) {
-            .linear => |linear| ((x - size.w / 2) * linear.direction.x + (y - size.h / 2) * linear.direction.y) / linear.length + 0.5,
-            .radial => |radial| std.math.hypot((x - radial.center.x) / radial.radii[0], (y - radial.center.y) / radial.radii[1]),
+        const at = line.point(column, row.len, size);
+        var t = switch (ramp) {
+            .linear => |linear| ((at.x - size.w / 2) * linear.direction.x + (at.y - size.h / 2) * linear.direction.y) / linear.length + 0.5,
+            .radial => |radial| std.math.hypot((at.x - radial.center.x) / radial.radii[0], (at.y - radial.center.y) / radial.radii[1]),
             .conic => |conic| turn: {
-                const turn = std.math.atan2(x - conic.center.x, conic.center.y - y) / std.math.tau - conic.from;
+                const turn = std.math.atan2(at.x - conic.center.x, conic.center.y - at.y) / std.math.tau - conic.from;
                 break :turn turn - @floor(turn);
             },
         };
@@ -309,21 +335,29 @@ fn alphaOf(stop: paint.Stop) f32 {
 const testing = std.testing;
 
 /// The edges of `image` drawn over a box of `size` at the origin.
-fn testEdges(pictures: *const Pictures, image: paint.Image, size: Size, threshold: f32) ![]const [2]Point {
+fn testEdges(pictures: *const Pictures, image: paint.Image, size: Size, threshold: f32, axis: Axis) ![]const [2]Point {
     var edges: std.ArrayList([2]Point) = .empty;
     errdefer edges.deinit(testing.allocator);
-    try appendEdges(testing.allocator, &edges, pictures, image, .{ .w = size.w, .h = size.h }, threshold);
+    try appendEdges(testing.allocator, &edges, pictures, image, .{ .w = size.w, .h = size.h }, threshold, axis);
     return edges.toOwnedSlice(testing.allocator);
 }
 
 fn expectEdges(expected: []const [2]Point, pictures: *const Pictures, image: paint.Image, size: Size, threshold: f32) !void {
-    const edges = try testEdges(pictures, image, size, threshold);
+    return expectEdgesAlong(.across, expected, pictures, image, size, threshold);
+}
+
+fn expectEdgesAlong(axis: Axis, expected: []const [2]Point, pictures: *const Pictures, image: paint.Image, size: Size, threshold: f32) !void {
+    const edges = try testEdges(pictures, image, size, threshold, axis);
     defer testing.allocator.free(edges);
     try testing.expectEqualSlices([2]Point, expected, edges);
 }
 
 fn down(x: f32, top: f32, bottom: f32) [2]Point {
     return .{ .{ .x = x, .y = top }, .{ .x = x, .y = bottom } };
+}
+
+fn across(y: f32, left: f32, right: f32) [2]Point {
+    return .{ .{ .x = left, .y = y }, .{ .x = right, .y = y } };
 }
 
 fn black(alpha: u8, at: ?paint.Distance) paint.Stop {
@@ -349,7 +383,7 @@ test "a gradient gives the shape of its pixels past the threshold (css-shapes-1 
 test "a radial and a conic gradient give the shape that they draw" {
     const size: Size = .{ .w = 40, .h = 40 };
     const disk: paint.Image = .{ .radial = .{ .circle = true, .extent = .closest_side, .stops = &.{ black(255, .share(1)), black(0, .share(1)) } } };
-    const edges = try testEdges(&.empty, disk, size, 0);
+    const edges = try testEdges(&.empty, disk, size, 0, .across);
     defer testing.allocator.free(edges);
     var left: f32 = 40;
     for (edges) |edge| left = @min(left, edge[0].x);
@@ -380,4 +414,16 @@ test "a picture gives the shape of its pixels stretched over the content box (cs
     try expectEdges(&.{ down(20, 0, 20), down(30, 0, 20), down(0, 20, 40), down(10, 20, 40) }, &pictures, .{ .composed = &faded }, size, 0.4);
     const missing: paint.ComposedImage = .{ .fallback = .{ .image = .{ .url = "other.png" }, .color = .{black(255, null)} } };
     try expectEdges(&.{ down(0, 0, 40), down(30, 0, 40) }, &pictures, .{ .composed = &missing }, size, 0);
+}
+
+test "the columns of an image give the edges of its shape down" {
+    const pixels = [_]u8{ 0, 0, 0, 0 } ++ [_]u8{ 9, 9, 9, 255 } ++ [_]u8{ 9, 9, 9, 255 } ++ [_]u8{ 0, 0, 0, 0 };
+    var pictures: Pictures = .empty;
+    defer pictures.deinit(testing.allocator);
+    const image: paint.Image = .{ .url = "shape.png" };
+    try pictures.ready.append(testing.allocator, .{ .name = image, .index = 0, .generation = 1, .width = 2, .height = 2, .pixels = &pixels });
+    const size: Size = .{ .w = 20, .h = 40 };
+    try expectEdgesAlong(.down, &.{ across(20, 0, 10), across(40, 0, 10), across(0, 10, 20), across(20, 10, 20) }, &pictures, image, size, 0);
+    const hard: paint.Image = .{ .linear = .{ .angle = 180, .stops = &.{ black(0, .pixels(5)), black(255, .pixels(5)) } } };
+    try expectEdgesAlong(.down, &.{ across(5, 0, 20), across(40, 0, 20) }, &.empty, hard, size, 0.9);
 }
