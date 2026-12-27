@@ -252,8 +252,7 @@ pub const Plan = struct {
         };
         // CSS gives the root the viewport's width less its margins (CSS 2.2
         // §10.3.3), and no value of a sheet fills the window, so the root
-        // declares it, over a sheet's width. `placeRoot` gives one whose lines
-        // are vertical the viewport's height instead.
+        // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
         return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
@@ -370,16 +369,14 @@ pub const Plan = struct {
         const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = root });
         const position: style.Position = if (computed.placement) |placement| placement.position else .static;
         const has_width = plan.may_have_width and computed.width != .fit;
-        const is_vertical = core.tapeOf(0).modeOf(root).isVertical();
         const is_table = computed.display == .table or computed.display == .inline_table;
         const has_place = has_width or is_table or position != .static or computed.float != .none;
         // The images of a root belong to the canvas (css-backgrounds-3
         // §2.11.1), and zui paints them in its box, so such a root stays the
         // window's.
         if (computed.display == .none or computed.display == .contents or !has_place or hasImages(computed)) {
-            plan.boxes[0].width = if (is_vertical) .auto else .fill;
-            if (is_vertical and computed.height == .fit) plan.boxes[0].height = .fill;
-            return plan.may_have_width or is_vertical;
+            plan.boxes[0].width = .fill;
+            return plan.may_have_width;
         }
         plan.placed_root = .{ .size = computed.font_size.?, .is_reversed = computed.text_direction == .right_to_left };
         plan.boxes[0].width = .auto;
