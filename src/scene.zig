@@ -46,6 +46,7 @@ const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const scrollable_overflow = @import("scene/scrollable_overflow.zig");
 const emphasis = @import("scene/emphasis.zig");
+const gap_rules = @import("scene/gap_rules.zig");
 const marks = @import("text/emphasis.zig");
 const text_element = @import("text/element.zig");
 const typographic = @import("text/typographic.zig");
@@ -2902,6 +2903,7 @@ fn paintStacked(
     if (tape.hasOutline()) try late_outlines.hold(scratch, tape);
     defer if (scratch.outlines.items.len != 0) late_outlines.release(scratch, tape);
     try position.plan(scratch, tape);
+    if (curves and tape.layout_scratch.?.gaps != null) try gap_rules.addSteps(scratch, tape);
     try readyLifts(scene, gpa, scratch, index);
     if (broken) tape.columnScratch().?.cut.copies.clearRetainingCapacity();
     if (planes and broken) try scene_fragments.repeatPlanes(gpa, tape, scratch, &scene.spatial.items[index]);
@@ -3152,6 +3154,7 @@ fn paintStacked(
             // Only a plane that is open closes, and it holds the step.
             .plane_close => unreachable,
             .cell, .borders => if (curves) try paintTableStep(gpa, tape, out, &scratch.pending, step) else unreachable,
+            .rules => if (curves) try gap_rules.paint(gpa, tape, out, step.index, step.alpha, scene.scale) else unreachable,
             .outline => try late_outlines.paint(scene, gpa, tape, out, if (curves) out_index else null, scratch.outlines.items[step.index], step.alpha),
         };
         if (drawn) |rect| {
@@ -3485,7 +3488,7 @@ const StackedGroup = struct {
         const node = group.node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
-            .own, .floor, .cut, .cell, .borders => step.index,
+            .own, .floor, .cut, .cell, .borders, .rules => step.index,
             .copy => tape.clips.items[step.index].node,
             .sticky => scratch.stickies.items[step.index].node,
             .outline => scratch.outlines.items[step.index].node,
@@ -3686,6 +3689,7 @@ fn paintHeldStep(
             forgetHeld(tape, step.index);
         },
         .borders => _ = try paintBorders(gpa, tape, held, step.index, step.alpha),
+        .rules => _ = try gap_rules.paint(gpa, tape, held, step.index, step.alpha, scene.scale),
         .outline => _ = try late_outlines.paint(scene, gpa, tape, held, spatial.segment, scratch.outlines.items[step.index], step.alpha),
         .cell => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, tape.nodes.items(.rect)[step.index], position.none, false),
         .open => {

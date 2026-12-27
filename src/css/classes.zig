@@ -829,8 +829,7 @@ pub const Longhands = struct {
     /// The columns of css-multicol-1 and the breaks of css-break-3 and -4,
     /// which `style.Columns` holds, each named as its field. `column_em` is
     /// the font size that `column-gap: normal` is, which a declaration that
-    /// makes a container reads for it, and `column_ink` the text color, which
-    /// one that draws a rule reads for a rule of no color.
+    /// makes a container reads for it.
     column_width: ??f32 = null,
     column_count: ?i32 = null,
     column_em: ?f32 = null,
@@ -838,10 +837,6 @@ pub const Longhands = struct {
     column_height: ??f32 = null,
     column_wrap: ?style.columns.Wrap = null,
     column_span: ?style.columns.Span = null,
-    column_rule_width: ?f32 = null,
-    column_rule_style: ?style.BorderStyle = null,
-    column_rule_color: ??Color = null,
-    column_ink: ?Color = null,
     break_before: ?style.columns.Break = null,
     break_after: ?style.columns.Break = null,
     break_inside: ?style.columns.Inside = null,
@@ -854,6 +849,29 @@ pub const Longhands = struct {
     shape_outside: ??*const style.FloatShape.Outside = null,
     shape_margin: ?style.Distance = null,
     shape_image_threshold: ?f32 = null,
+    /// The lines in the gaps of a container, as css-gaps-1 has them.
+    /// `gap_ink` is the text color, which a declaration that draws a line
+    /// reads for a line of no color.
+    column_rule_width: ?style.gap_rules.List(f32) = null,
+    column_rule_style: ?style.gap_rules.List(style.BorderStyle) = null,
+    column_rule_color: ?style.gap_rules.List(?Color) = null,
+    column_rule_break: ?style.gap_rules.Break = null,
+    column_rule_visibility_items: ?style.gap_rules.Visibility = null,
+    column_rule_inset_cap_start: ?style.gap_rules.Inset = null,
+    column_rule_inset_cap_end: ?style.gap_rules.Inset = null,
+    column_rule_inset_junction_start: ?style.gap_rules.Inset = null,
+    column_rule_inset_junction_end: ?style.gap_rules.Inset = null,
+    row_rule_width: ?style.gap_rules.List(f32) = null,
+    row_rule_style: ?style.gap_rules.List(style.BorderStyle) = null,
+    row_rule_color: ?style.gap_rules.List(?Color) = null,
+    row_rule_break: ?style.gap_rules.Break = null,
+    row_rule_visibility_items: ?style.gap_rules.Visibility = null,
+    row_rule_inset_cap_start: ?style.gap_rules.Inset = null,
+    row_rule_inset_cap_end: ?style.gap_rules.Inset = null,
+    row_rule_inset_junction_start: ?style.gap_rules.Inset = null,
+    row_rule_inset_junction_end: ?style.gap_rules.Inset = null,
+    rule_overlap: ?style.gap_rules.Overlap = null,
+    gap_ink: ?Color = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -899,9 +917,16 @@ pub const Longhands = struct {
 
     /// The longhands of columns and breaks, which no class composes.
     pub const of_columns = [_]Name{
-        .column_width,  .column_count, .column_em,            .column_fill, .column_span,  .column_rule_width, .column_rule_style,
-        .column_height, .column_wrap,  .column_rule_color,    .column_ink,  .break_before, .break_after,       .break_inside,
-        .orphans,       .widows,       .box_decoration_break,
+        .column_width, .column_count, .column_em,    .column_fill, .column_span, .column_height, .column_wrap,
+        .break_before, .break_after,  .break_inside, .orphans,     .widows,      .box_decoration_break,
+    };
+
+    /// The longhands of the lines in gaps, which no class composes.
+    pub const of_gap_rules = [_]Name{
+        .column_rule_width,             .column_rule_style,            .column_rule_color,             .column_rule_break,              .column_rule_visibility_items,
+        .column_rule_inset_cap_start,   .column_rule_inset_cap_end,    .column_rule_inset_junction_start, .column_rule_inset_junction_end, .row_rule_width,
+        .row_rule_style,                .row_rule_color,               .row_rule_break,                .row_rule_visibility_items,      .row_rule_inset_cap_start,
+        .row_rule_inset_cap_end,        .row_rule_inset_junction_start, .row_rule_inset_junction_end,  .rule_overlap,                   .gap_ink,
     };
 
     /// The lists of a background past its images, which a class composes
@@ -2369,6 +2394,8 @@ const Builder = struct {
             return done;
         } else if (applyColumns(entry, property, values)) |done| {
             return done;
+        } else if (applyGapRules(b, entry, property, values)) |done| {
+            return done;
         } else if (eql(u8, property, "font")) {
             // Last, so that no other property compares its name with it.
             return applyFontShorthand(entry, values);
@@ -2442,42 +2469,6 @@ const Builder = struct {
             .@"column-span" => setLonghand(entry, .column_span, values.keyword(style.columns.Span, &.{
                 .{ "none", .none }, .{ "all", .all },
             }) orelse return false, at),
-            .@"column-rule" => {
-                var width: ?f32 = null;
-                var drawn: ?style.BorderStyle = null;
-                var color: ??Color = null;
-                while (!values.isEnd()) {
-                    const start = values.index;
-                    if (drawn == null) {
-                        if (values.borderStyle()) |found| {
-                            drawn = found;
-                            continue;
-                        }
-                        values.index = start;
-                    }
-                    if (width == null) {
-                        if (values.ruleWidth()) |found| {
-                            width = found;
-                            continue;
-                        }
-                        values.index = start;
-                    }
-                    if (color != null) return false;
-                    color = if (values.isKeyword("currentcolor")) @as(?Color, null) else values.color() orelse return false;
-                }
-                if (width == null and drawn == null and color == null) return false;
-                setLonghand(entry, .column_rule_width, width orelse style.columns.Columns.medium, at);
-                setLonghand(entry, .column_rule_style, drawn orelse .none, at);
-                setLonghand(entry, .column_rule_color, color orelse @as(?Color, null), at);
-                setLonghand(entry, .column_ink, values.ink() orelse return false, at);
-            },
-            .@"column-rule-width" => setLonghand(entry, .column_rule_width, values.ruleWidth() orelse return false, at),
-            .@"column-rule-style" => {
-                setLonghand(entry, .column_rule_style, values.borderStyle() orelse return false, at);
-                if (!values.isEnd()) return false;
-                setLonghand(entry, .column_ink, values.ink() orelse return false, at);
-            },
-            .@"column-rule-color" => setLonghand(entry, .column_rule_color, if (values.isKeyword("currentcolor")) null else values.color() orelse return false, at),
             .@"break-before" => setLonghand(entry, .break_before, values.keyword(style.columns.Break, &own) orelse return false, at),
             .@"break-after" => setLonghand(entry, .break_after, values.keyword(style.columns.Break, &own) orelse return false, at),
             .@"page-break-before" => setLonghand(entry, .break_before, values.keyword(style.columns.Break, &of_page) orelse return false, at),
@@ -2495,6 +2486,66 @@ const Builder = struct {
             }) orelse return false, at),
         }
         return values.isEnd();
+    }
+
+    /// Reads a property of css-gaps-1 into the longhands. Returns null when
+    /// `property` is none of them, and false when zui cannot read the value.
+    fn applyGapRules(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
+        const rule = GapRule.parse(property) orelse return null;
+        const at = values.declaration;
+        switch (rule.part) {
+            .overlap => setLonghand(entry, .rule_overlap, values.keyword(style.gap_rules.Overlap, &.{
+                .{ "row-over-column", .row_over_column }, .{ "column-over-row", .column_over_row },
+            }) orelse return false, at),
+            .line => {
+                const lines = values.ruleList(b, Values.RuleLine, Values.ruleLine) orelse return false;
+                setRule(entry, rule.axes, "width", b.partOf(f32, lines, "width") orelse return false, at);
+                setRule(entry, rule.axes, "style", b.partOf(style.BorderStyle, lines, "drawn") orelse return false, at);
+                setRule(entry, rule.axes, "color", b.partOf(?Color, lines, "color") orelse return false, at);
+            },
+            .width => setRule(entry, rule.axes, "width", values.ruleList(b, f32, Values.ruleWidth) orelse return false, at),
+            .style => setRule(entry, rule.axes, "style", values.ruleList(b, style.BorderStyle, Values.borderStyle) orelse return false, at),
+            .color => setRule(entry, rule.axes, "color", values.ruleList(b, ?Color, Values.ruleColor) orelse return false, at),
+            .@"break" => setRule(entry, rule.axes, "break", values.keyword(style.gap_rules.Break, &.{
+                .{ "none", .none }, .{ "normal", .normal }, .{ "intersection", .intersection },
+            }) orelse return false, at),
+            .@"visibility-items" => setRule(entry, rule.axes, "visibility_items", values.keyword(style.gap_rules.Visibility, &.{
+                .{ "all", .all }, .{ "around", .around }, .{ "between", .between }, .{ "normal", .normal },
+            }) orelse return false, at),
+            inline .inset, .@"inset-cap", .@"inset-junction" => |part| {
+                const first = values.ruleInsets() orelse return false;
+                var insets = first ++ first;
+                if (part == .inset and values.isDelim('/')) insets[2..4].* = values.ruleInsets() orelse return false;
+                inline for (comptime part.ends(), 0..) |end, i| setRule(entry, rule.axes, end, insets[i], at);
+            },
+            inline .@"inset-start", .@"inset-end", .@"inset-cap-start", .@"inset-cap-end", .@"inset-junction-start", .@"inset-junction-end" => |part| {
+                const inset = values.ruleInset() orelse return false;
+                inline for (comptime part.ends()) |end| setRule(entry, rule.axes, end, inset, at);
+            },
+        }
+        if (!values.isEnd()) return false;
+        // A line of no color takes the element's.
+        if (rule.part == .line or rule.part == .style) setLonghand(entry, .gap_ink, values.ink() orelse return false, at);
+        return true;
+    }
+
+    /// Sets the longhand `end` of the lines in the gaps of `axes`.
+    fn setRule(entry: *Entry, axes: GapRule.Axes, comptime end: []const u8, value: anytype, at: u32) void {
+        inline for (GapRule.Axes.all) |axis| {
+            if (axes.holds(axis)) setLonghand(entry, @field(Longhands.Name, @tagName(axis) ++ "_rule_" ++ end), value, at);
+        }
+    }
+
+    /// The field `name` of each of `lines`, kept past the build.
+    fn partOf(b: *Builder, comptime T: type, lines: style.gap_rules.List(Values.RuleLine), comptime name: []const u8) ?style.gap_rules.List(T) {
+        var list: style.gap_rules.List(T) = .{ .leading = &.{} };
+        inline for (@typeInfo(style.gap_rules.List(T)).@"struct".field_names) |part| {
+            var values: [style.gap_rules.max_len]T = undefined;
+            const held = @field(lines, part);
+            for (held, values[0..held.len]) |line, *value| value.* = @field(line, name);
+            @field(list, part) = b.keep(T, values[0..held.len]) orelse return null;
+        }
+        return list;
     }
 
     /// Reads a flow-relative property as the physical property it names
@@ -3853,7 +3904,7 @@ const Builder = struct {
         b.composeImages(entry);
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        b.skipLonghands(entry, &(Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns ++ Longhands.of_anchors));
+        b.skipLonghands(entry, &(Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns ++ Longhands.of_gap_rules ++ Longhands.of_anchors));
         // Nor a text's shadows.
         if (l.text_shadow != null) b.skipLonghand(entry, .text_shadow);
     }
@@ -4242,6 +4293,7 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (std.mem.eql(u8, property, "shape-image-threshold")) return &.{.shape_image_threshold};
     if (std.meta.stringToEnum(Scrolling, property)) |name| return name.longhands();
     if (std.meta.stringToEnum(Columnar, property)) |name| return name.longhands();
+    if (GapRule.parse(property)) |rule| return rule.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -4493,10 +4545,6 @@ const Columnar = enum {
     @"column-height",
     @"column-wrap",
     @"column-span",
-    @"column-rule",
-    @"column-rule-width",
-    @"column-rule-style",
-    @"column-rule-color",
     @"break-before",
     @"break-after",
     @"break-inside",
@@ -4517,10 +4565,6 @@ const Columnar = enum {
             .@"column-height" => &.{.column_height},
             .@"column-wrap" => &.{.column_wrap},
             .@"column-span" => &.{.column_span},
-            .@"column-rule" => &.{ .column_rule_width, .column_rule_style, .column_rule_color, .column_ink },
-            .@"column-rule-width" => &.{.column_rule_width},
-            .@"column-rule-style" => &.{ .column_rule_style, .column_ink },
-            .@"column-rule-color" => &.{.column_rule_color},
             .@"break-before", .@"page-break-before" => &.{.break_before},
             .@"break-after", .@"page-break-after" => &.{.break_after},
             .@"break-inside", .@"page-break-inside" => &.{.break_inside},
@@ -4528,6 +4572,91 @@ const Columnar = enum {
             .widows => &.{.widows},
             .@"box-decoration-break" => &.{.box_decoration_break},
         };
+    }
+};
+
+/// A property of css-gaps-1: which axes it sets, and which part of their
+/// lines.
+const GapRule = struct {
+    axes: Axes,
+    part: Part,
+
+    const Axes = enum {
+        column,
+        row,
+        both,
+
+        const all = [_]Axes{ .column, .row };
+
+        fn holds(axes: Axes, axis: Axes) bool {
+            return axes == .both or axes == axis;
+        }
+    };
+
+    /// Named as the property is after `column-rule-`, `row-rule-` or `rule-`.
+    const Part = enum {
+        /// The shorthand of the width, the style and the color.
+        line,
+        width,
+        style,
+        color,
+        @"break",
+        @"visibility-items",
+        inset,
+        @"inset-cap",
+        @"inset-junction",
+        @"inset-start",
+        @"inset-end",
+        @"inset-cap-start",
+        @"inset-cap-end",
+        @"inset-junction-start",
+        @"inset-junction-end",
+        overlap,
+
+        /// The longhands of an axis that it sets, after `column_rule_` or
+        /// `row_rule_`.
+        fn ends(comptime part: Part) []const []const u8 {
+            return switch (part) {
+                .line => &.{ "width", "style", "color" },
+                .@"visibility-items" => &.{"visibility_items"},
+                .inset => &.{ "inset_cap_start", "inset_cap_end", "inset_junction_start", "inset_junction_end" },
+                .@"inset-cap" => &.{ "inset_cap_start", "inset_cap_end" },
+                .@"inset-junction" => &.{ "inset_junction_start", "inset_junction_end" },
+                .@"inset-start" => &.{ "inset_cap_start", "inset_junction_start" },
+                .@"inset-end" => &.{ "inset_cap_end", "inset_junction_end" },
+                .overlap => &.{},
+                else => &.{underscored(@tagName(part))},
+            };
+        }
+    };
+
+    fn parse(property: []const u8) ?GapRule {
+        const prefixes = [_]struct { []const u8, Axes }{ .{ "column-rule", .column }, .{ "row-rule", .row }, .{ "rule", .both } };
+        for (prefixes) |prefix| {
+            const rest = std.mem.cutPrefix(u8, property, prefix[0]) orelse continue;
+            if (rest.len == 0) return .{ .axes = prefix[1], .part = .line };
+            if (rest[0] != '-') return null;
+            const part = std.meta.stringToEnum(Part, rest[1..]) orelse return null;
+            if (part == .line or (part == .overlap and prefix[1] != .both)) return null;
+            return .{ .axes = prefix[1], .part = part };
+        }
+        return null;
+    }
+
+    fn longhands(rule: GapRule) []const Longhands.Name {
+        switch (rule.part) {
+            .overlap => return &.{.rule_overlap},
+            inline else => |part| switch (rule.axes) {
+                inline else => |axes| return comptime names: {
+                    var found: []const Longhands.Name = if (part == .line or part == .style) &.{.gap_ink} else &.{};
+                    for (Axes.all) |axis| {
+                        if (!axes.holds(axis)) continue;
+                        for (part.ends()) |end| found = found ++ [_]Longhands.Name{@field(Longhands.Name, @tagName(axis) ++ "_rule_" ++ end)};
+                    }
+                    break :names found;
+                },
+            },
+        }
     }
 };
 
@@ -5295,10 +5424,108 @@ const Values = struct {
         return if (height < 0) null else height;
     }
 
-    /// The width of a column's rule, in the pixels that css-backgrounds-3
+    /// The width of a line in a gap, in the pixels that css-backgrounds-3
     /// §3.3 suggests for the keywords.
     fn ruleWidth(v: *Values) ?f32 {
-        return v.maybeKeyword(f32, &.{ .{ "thin", 1 }, .{ "medium", style.columns.Columns.medium }, .{ "thick", 5 } }) orelse v.length();
+        return v.maybeKeyword(f32, &.{ .{ "thin", 1 }, .{ "medium", style.gap_rules.Rule.medium }, .{ "thick", 5 } }) orelse v.length();
+    }
+
+    /// The color of a line in a gap, null inside for `currentcolor`.
+    fn ruleColor(v: *Values) ??Color {
+        if (v.isKeyword("currentcolor")) return @as(?Color, null);
+        return v.color() orelse return null;
+    }
+
+    /// One line of `column-rule`, `row-rule` or `rule`.
+    const RuleLine = struct { width: f32 = style.gap_rules.Rule.medium, drawn: style.BorderStyle = .none, color: ?Color = null };
+
+    /// A `<gap-rule>` of css-gaps-1 §4.4: a width, a style and a color, in any
+    /// order and each at most once.
+    fn ruleLine(v: *Values) ?RuleLine {
+        var made: RuleLine = .{};
+        var has: struct { width: bool = false, drawn: bool = false, color: bool = false } = .{};
+        while (!v.isAtDelimOrClose()) {
+            const start = v.index;
+            if (!has.drawn) {
+                if (v.borderStyle()) |found| {
+                    made.drawn = found;
+                    has.drawn = true;
+                    continue;
+                }
+                v.index = start;
+            }
+            if (!has.width) {
+                if (v.ruleWidth()) |found| {
+                    made.width = found;
+                    has.width = true;
+                    continue;
+                }
+                v.index = start;
+            }
+            if (has.color) return null;
+            made.color = v.ruleColor() orelse return null;
+            has.color = true;
+        }
+        return if (has.width or has.drawn or has.color) made else null;
+    }
+
+    /// A list of what `read` reads, with its integer repeaters written out and
+    /// at most one that is `auto` (css-gaps-1 §4.5), kept past the build by
+    /// `b`.
+    fn ruleList(v: *Values, b: *Builder, comptime T: type, comptime read: fn (*Values) ?T) ?style.gap_rules.List(T) {
+        var items: [style.gap_rules.max_len]T = undefined;
+        var len: usize = 0;
+        var auto: ?[2]usize = null;
+        while (true) {
+            const start = len;
+            var times: usize = 1;
+            var is_auto = false;
+            const is_repeated = v.opens("repeat(");
+            if (is_repeated) {
+                v.index += 1;
+                is_auto = v.isKeyword("auto");
+                if (is_auto and auto != null) return null;
+                if (!is_auto) times = std.math.cast(usize, v.integer() orelse return null) orelse return null;
+                if (times == 0 or !v.isComma()) return null;
+            }
+            while (true) {
+                const item = read(v) orelse return null;
+                if (len < items.len) {
+                    items[len] = item;
+                    len += 1;
+                }
+                if (!is_repeated or !v.isComma()) break;
+            }
+            if (is_repeated and !v.isClose()) return null;
+            const end = len;
+            if (is_auto) auto = .{ start, end };
+            for (1..@min(times, items.len)) |_| for (start..end) |i| {
+                if (len == items.len) break;
+                items[len] = items[i];
+                len += 1;
+            };
+            if (!v.isComma()) break;
+        }
+        const first, const last = auto orelse .{ len, len };
+        return .{
+            .leading = b.keep(T, items[0..first]) orelse return null,
+            .auto = b.keep(T, items[first..last]) orelse return null,
+            .trailing = b.keep(T, items[last..len]) orelse return null,
+        };
+    }
+
+    /// An `<inset-value>` of css-gaps-1 §3.3.
+    fn ruleInset(v: *Values) ?style.gap_rules.Inset {
+        if (v.isKeyword("overlap-join")) return .overlap_join;
+        return .{ .distance = v.signedDistance(.any) orelse return null };
+    }
+
+    /// The inset of a start and that of an end, which is the same where only
+    /// one is given.
+    fn ruleInsets(v: *Values) ?[2]style.gap_rules.Inset {
+        const start = v.ruleInset() orelse return null;
+        if (v.isEnd() or v.isAtDelim('/')) return .{ start, start };
+        return .{ start, v.ruleInset() orelse return null };
     }
 
     /// The text color of the element, or null where only the cascade knows

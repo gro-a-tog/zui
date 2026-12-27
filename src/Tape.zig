@@ -18,6 +18,7 @@ const css_baseline = @import("layout/baseline.zig");
 const block = @import("layout/block.zig");
 const float = @import("layout/float.zig");
 const css_columns = @import("layout/columns.zig");
+const css_gaps = @import("layout/gaps.zig");
 const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
@@ -2238,6 +2239,9 @@ pub const LayoutScratch = struct {
     /// What layout and paint keep for the containers of columns, or null for a
     /// tape that never laid one out.
     columns: ?*css_columns.Scratch = null,
+    /// What layout and paint keep for the lines in the gaps of the containers
+    /// of the tape, once one of them has declared some.
+    gaps: ?*css_gaps.Scratch = null,
     /// Whether what holds the tape's view reads from right to left, which the
     /// view's elements do until one declares a direction.
     is_right_to_left: bool = false,
@@ -2470,6 +2474,10 @@ pub const LayoutScratch = struct {
             flows.deinit(gpa);
             gpa.destroy(flows);
         }
+        if (scratch.gaps) |gaps| {
+            gaps.deinit(gpa);
+            gpa.destroy(gaps);
+        }
         scratch.* = undefined;
     }
 
@@ -2563,7 +2571,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     // Room first, so that the record is written once, into the list.
     try tape.rare_layouts.ensureUnusedCapacity(gpa, 1);
     var index: u32 = RareLayout.none;
-    var has_columns = false;
+    var is_marked = false;
     if (lengths) |found| {
         // A copy, since `found` may point into the list that the append
         // moves.
@@ -2578,15 +2586,15 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
             scratch.has_calculation = true;
             if (value.calculations.margin.isAny()) scratch.may_overlap = true;
         }
-        has_columns = value.columns.isContainer();
+        is_marked = value.columns.isContainer() or value.gap_rules != null;
     }
     if (flexbox.margin.mayOverlap()) scratch.may_overlap = true;
     const record = tape.rare_layouts.addOneAssumeCapacity();
     record.* = flexbox;
     record.lengths = index;
-    if (has_columns) {
+    if (is_marked) {
         @branchHint(.unlikely);
-        try tape.markColumns(gpa, record);
+        try tape.markGaps(gpa, record);
     }
 }
 
@@ -2595,6 +2603,20 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
 noinline fn notePicture(tape: *Tape, node: u32, lengths: *const style.Lengths) void {
     if (lengths.is_width_natural or lengths.is_height_share) tape.layout_scratch.?.has_natural_width = true;
     if (lengths.is_replaced) tape.pictures_end = @max(tape.pictures_end, node + 1);
+}
+
+/// Notes that `record` lays its content out in columns, or draws lines in its
+/// gaps, which paint draws in a step of their own.
+noinline fn markGaps(tape: *Tape, gpa: Allocator, record: *RareLayout) Allocator.Error!void {
+    const lengths = tape.lengthsOf(record).?;
+    if (lengths.columns.isContainer()) try tape.markColumns(gpa, record);
+    if (lengths.gap_rules == null) return;
+    try tape.markStepped(gpa);
+    const scratch = tape.layout_scratch.?;
+    if (scratch.gaps != null) return;
+    const made = try scratch.gpa.create(css_gaps.Scratch);
+    made.* = .{};
+    scratch.gaps = made;
 }
 
 /// Notes that `record` lays its content out in columns, which start a block
@@ -2636,7 +2658,7 @@ pub fn putLengths(tape: *Tape, gpa: Allocator, i: usize, lengths: ?*const style.
         try list.append(gpa, value);
     }
     const declared = tape.lengthsOf(record) orelse return;
-    if (declared.columns.isContainer()) try tape.markColumns(gpa, record);
+    if (declared.columns.isContainer() or declared.gap_rules != null) try tape.markGaps(gpa, record);
 }
 
 /// What rare layout record `record` of the tape holds past its fields, or

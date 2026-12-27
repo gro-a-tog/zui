@@ -44,6 +44,8 @@ pub const WritingMode = writing_mode.WritingMode;
 pub const Writing = writing_mode.Writing;
 /// How the content of a box breaks into columns, and how the box breaks.
 pub const columns = @import("style/columns.zig");
+/// The lines in the gaps of a grid, a flex container or columns.
+pub const gap_rules = @import("style/gap_rules.zig");
 pub const anchor = @import("style/anchor.zig");
 /// Whether an element shows, as CSS's `visibility` says.
 pub const Visibility = @import("visibility.zig").Visibility;
@@ -703,6 +705,9 @@ pub const Lengths = struct {
     /// What the lines beside the box wrap around where it floats, or null for
     /// its margin box. What it points at outlives the element.
     float_shape: ?*const FloatShape = null,
+    /// The lines in the gaps of a grid, a flex container or columns, or null
+    /// where none shows. What it points at outlives the element.
+    gap_rules: ?*const gap_rules.Rules = null,
 
     /// Whether any side of the padding has a share. Not inline, since
     /// `Tape.RareLayout.init` calls it from `Ui.open`, and each inline call
@@ -2849,6 +2854,7 @@ test "resolved text properties take what a text sets over what it inherits" {
 
 test {
     _ = FloatShape;
+    _ = gap_rules;
     _ = Offset;
     _ = paint;
     _ = line_height;

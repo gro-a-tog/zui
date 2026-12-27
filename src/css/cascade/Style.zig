@@ -426,6 +426,9 @@ pub const Table = struct {
     /// What the lines beside a float wrap around, out of line as the columns
     /// are, and with `lengths` too.
     float_shape: ?*const FloatShape = null,
+    /// The lines in the gaps of a container, out of line as the columns are,
+    /// and with `lengths` too.
+    gap_rules: ?*const GapRules = null,
     /// What the element declares of its anchors, out of line.
     anchoring: ?*const Anchoring = null,
 };
@@ -452,9 +455,73 @@ pub const FloatShape = struct {
     }
 };
 
+/// The properties of css-gaps-1, as `style.gap_rules` holds them. `gap_ink`
+/// is the color of a line that names none.
+pub const GapRules = struct {
+    column_rule_width: gap_rules.List(f32) = initial_rule.widths,
+    column_rule_style: gap_rules.List(style.BorderStyle) = initial_rule.styles,
+    column_rule_color: gap_rules.List(?Color) = initial_rule.colors,
+    column_rule_break: gap_rules.Break = .normal,
+    column_rule_visibility_items: gap_rules.Visibility = .normal,
+    column_rule_inset_cap_start: gap_rules.Inset = .zero,
+    column_rule_inset_cap_end: gap_rules.Inset = .zero,
+    column_rule_inset_junction_start: gap_rules.Inset = .zero,
+    column_rule_inset_junction_end: gap_rules.Inset = .zero,
+    row_rule_width: gap_rules.List(f32) = initial_rule.widths,
+    row_rule_style: gap_rules.List(style.BorderStyle) = initial_rule.styles,
+    row_rule_color: gap_rules.List(?Color) = initial_rule.colors,
+    row_rule_break: gap_rules.Break = .normal,
+    row_rule_visibility_items: gap_rules.Visibility = .normal,
+    row_rule_inset_cap_start: gap_rules.Inset = .zero,
+    row_rule_inset_cap_end: gap_rules.Inset = .zero,
+    row_rule_inset_junction_start: gap_rules.Inset = .zero,
+    row_rule_inset_junction_end: gap_rules.Inset = .zero,
+    rule_overlap: gap_rules.Overlap = .row_over_column,
+    gap_ink: Color = .rgb(0x000000),
+
+    const gap_rules = style.gap_rules;
+    const initial_rule: gap_rules.Rule = .{};
+
+    /// What a tape keeps of them, or null where no line shows.
+    fn declared(group: *const GapRules) ?gap_rules.Rules {
+        const rules: gap_rules.Rules = .{ .column = group.ruleOf("column"), .row = group.ruleOf("row"), .overlap = group.rule_overlap, .ink = group.gap_ink };
+        return if (rules.isShown()) rules else null;
+    }
+
+    fn ruleOf(group: *const GapRules, comptime axis: []const u8) gap_rules.Rule {
+        return .{
+            .widths = @field(group, axis ++ "_rule_width"),
+            .styles = @field(group, axis ++ "_rule_style"),
+            .colors = @field(group, axis ++ "_rule_color"),
+            .breaks = @field(group, axis ++ "_rule_break"),
+            .visibility = @field(group, axis ++ "_rule_visibility_items"),
+            .insets = .{
+                .cap_start = @field(group, axis ++ "_rule_inset_cap_start"),
+                .cap_end = @field(group, axis ++ "_rule_inset_cap_end"),
+                .junction_start = @field(group, axis ++ "_rule_inset_junction_start"),
+                .junction_end = @field(group, axis ++ "_rule_inset_junction_end"),
+            },
+        };
+    }
+
+    /// The properties that make `rules`, which a body declared.
+    fn of(rules: *const gap_rules.Rules) GapRules {
+        var group: GapRules = .{ .rule_overlap = rules.overlap, .gap_ink = rules.ink };
+        inline for (.{ "column", "row" }) |axis| {
+            const rule = &@field(rules, axis);
+            @field(group, axis ++ "_rule_width") = rule.widths;
+            @field(group, axis ++ "_rule_style") = rule.styles;
+            @field(group, axis ++ "_rule_color") = rule.colors;
+            @field(group, axis ++ "_rule_break") = rule.breaks;
+            @field(group, axis ++ "_rule_visibility_items") = rule.visibility;
+            inline for (@typeInfo(gap_rules.Insets).@"struct".field_names) |end| @field(group, axis ++ "_rule_inset_" ++ end) = @field(rule.insets, end);
+        }
+        return group;
+    }
+};
+
 /// The properties of css-multicol-1 and css-break-3, as `style.Columns`
-/// holds them. `column_em` is what `column-gap: normal` is, and `column_ink`
-/// the color of a rule that declares none.
+/// holds them. `column_em` is what `column-gap: normal` is.
 pub const Columns = struct {
     column_width: ?f32 = null,
     column_count: i32 = 0,
@@ -463,10 +530,6 @@ pub const Columns = struct {
     column_height: ?f32 = null,
     column_wrap: style.columns.Wrap = .auto,
     column_span: style.columns.Span = .none,
-    column_rule_width: f32 = style.columns.Columns.medium,
-    column_rule_style: style.BorderStyle = .none,
-    column_rule_color: ?Color = null,
-    column_ink: Color = .rgb(0x000000),
     break_before: style.columns.Break = .auto,
     break_after: style.columns.Break = .auto,
     break_inside: style.columns.Inside = .auto,
@@ -486,9 +549,6 @@ pub const Columns = struct {
             .column_wrap = c.column_wrap,
             .row_gap = if (style.columns.isNormal(row_gap)) .{ .px = c.column_em } else row_gap,
             .column_span = c.column_span,
-            .column_rule_width = c.column_rule_width,
-            .column_rule_style = c.column_rule_style,
-            .column_rule_color = c.column_rule_color orelse c.column_ink,
             .break_before = c.break_before,
             .break_after = c.break_after,
             .break_inside = c.break_inside,
@@ -529,7 +589,7 @@ pub const Scrolling = scroll.Properties;
 pub const Anchoring = style.anchor.Properties;
 
 /// The rare groups, by the names of their fields.
-pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, columns, float_shape, anchoring, text_spacing, text_wrap, emphasis };
+pub const Rare = enum { grid_template, grid_lines, transforms, layers, more_layers, scrollbars, scrolling, placement, table, columns, float_shape, gap_rules, anchoring, text_spacing, text_wrap, emphasis };
 
 /// The rare group that holds the pointer to the group `name`, or null
 /// where the style holds it.
@@ -537,7 +597,7 @@ fn parentOf(comptime name: Rare) ?Rare {
     return switch (name) {
         .more_layers, .scrollbars, .scrolling => .layers,
         .text_wrap, .emphasis => .text_spacing,
-        .columns, .float_shape, .anchoring => .table,
+        .columns, .float_shape, .gap_rules, .anchoring => .table,
         else => null,
     };
 }
@@ -664,7 +724,7 @@ pub fn setRare(s: *Style, arena: Allocator, comptime name: Rare, group: Group(na
         made.* = group;
         break :made made;
     };
-    if ((name == .columns or name == .float_shape) and made != null and s.lengths == null) s.lengths = &.{};
+    if ((name == .columns or name == .float_shape or name == .gap_rules) and made != null and s.lengths == null) s.lengths = &.{};
     if (comptime parentOf(name)) |parent| {
         if (made == null and !s.hasRare(parent)) return;
         var holder = s.rare(parent).*;
@@ -945,10 +1005,6 @@ pub const Property = enum(u16) {
     column_height,
     column_wrap,
     column_span,
-    column_rule_width,
-    column_rule_style,
-    column_rule_color,
-    column_ink,
     break_before,
     break_after,
     break_inside,
@@ -958,6 +1014,26 @@ pub const Property = enum(u16) {
     shape_outside,
     shape_margin,
     shape_image_threshold,
+    column_rule_width,
+    column_rule_style,
+    column_rule_color,
+    column_rule_break,
+    column_rule_visibility_items,
+    column_rule_inset_cap_start,
+    column_rule_inset_cap_end,
+    column_rule_inset_junction_start,
+    column_rule_inset_junction_end,
+    row_rule_width,
+    row_rule_style,
+    row_rule_color,
+    row_rule_break,
+    row_rule_visibility_items,
+    row_rule_inset_cap_start,
+    row_rule_inset_cap_end,
+    row_rule_inset_junction_start,
+    row_rule_inset_junction_end,
+    rule_overlap,
+    gap_ink,
     anchor_name,
     anchor_scope,
     position_anchor,
@@ -1521,6 +1597,13 @@ pub const Value = union(enum) {
     @"break": style.columns.Break,
     break_inside: style.columns.Inside,
     decoration_break: style.columns.Decoration,
+    rule_widths: style.gap_rules.List(f32),
+    rule_styles: style.gap_rules.List(style.BorderStyle),
+    rule_colors: style.gap_rules.List(?Color),
+    rule_break: style.gap_rules.Break,
+    rule_visibility: style.gap_rules.Visibility,
+    rule_inset: style.gap_rules.Inset,
+    rule_overlap: style.gap_rules.Overlap,
     anchor_scope: style.anchor.Scope,
     position_anchor: style.anchor.Default,
     position_area: ?style.anchor.Area,
@@ -1698,6 +1781,10 @@ pub const Value = union(enum) {
             .{ ?text.SizeAdjust, .font_size_adjust },                           .{ ?text.Palette, .font_palette },
             .{ ?style.text_spacing.Ruby.Overhang, .ruby_overhang },             .{ ?style.WritingMode, .writing_mode },
             .{ ?style.writing_mode.TextOrientation, .text_orientation },        .{ ?style.writing_mode.TextCombine, .text_combine_upright },
+            .{ style.gap_rules.List(f32), .rule_widths },                       .{ style.gap_rules.List(style.BorderStyle), .rule_styles },
+            .{ style.gap_rules.List(?Color), .rule_colors },                    .{ style.gap_rules.Break, .rule_break },
+            .{ style.gap_rules.Visibility, .rule_visibility },                  .{ style.gap_rules.Inset, .rule_inset },
+            .{ style.gap_rules.Overlap, .rule_overlap },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
@@ -2430,6 +2517,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
             lengths.contained = .{};
             lengths.clip_margin = .{};
             lengths.float_shape = null;
+            lengths.gap_rules = null;
             try result.setLengths(arena, lengths);
             if (found.clip_margin.isSet()) try result.setClipMargin(arena, found.clip_margin);
         } else result.lengths = null;
@@ -2446,6 +2534,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
         if (records.lengths) |found| if (found.float_shape) |shape| {
             try result.setRare(arena, .float_shape, .{ .shape_outside = &shape.outside, .shape_margin = shape.margin, .shape_image_threshold = shape.threshold });
         };
+        if (records.lengths) |found| if (found.gap_rules) |rules| try result.setRare(arena, .gap_rules, .of(rules));
         if (flexbox.display == .table_cell) result.vertical_align = inlineAlignOf(flexbox.vertical_align);
         if (flexbox.gap_percent != 0) {
             result.row_gap.percent = flexbox.gap_percent;
@@ -2808,10 +2897,11 @@ noinline fn setClipMargin(s: *Style, arena: Allocator, margin: style.ClipMargin)
 }
 
 /// Gives this style `lengths`, written into `arena`, or none when every
-/// part of it is zero and the style has no columns and no shape of a float.
+/// part of it is zero and the style has no columns, no shape of a float and
+/// no lines in its gaps.
 fn setLengths(s: *Style, arena: Allocator, lengths: style.Lengths) Allocator.Error!void {
     if (std.meta.eql(lengths, style.Lengths{})) {
-        s.lengths = if (s.hasRare(.columns) or s.hasRare(.float_shape)) &.{} else null;
+        s.lengths = if (s.hasRare(.columns) or s.hasRare(.float_shape) or s.hasRare(.gap_rules)) &.{} else null;
         return;
     }
     if (s.lengths) |found| if (std.meta.eql(found.*, lengths)) return;
@@ -3188,6 +3278,15 @@ noinline fn recordShape(s: *const Style, gpa: Allocator, rules: *Rules, declared
     return try rules.float_shapes.intern(gpa, shape);
 }
 
+/// The lines in the gaps of an element of this style: what the body declared,
+/// `declared_lengths`, where they are the same, and else those that `rules`
+/// keep, or null for none. Out of line, as few elements have any.
+noinline fn recordGapRules(s: *const Style, gpa: Allocator, rules: *Rules, declared_lengths: ?*const style.Lengths) Allocator.Error!?*const style.gap_rules.Rules {
+    const lines = s.rare(.gap_rules).declared() orelse return null;
+    if (declared_lengths) |found| if (found.gap_rules) |own| if (eqlDeep(own.*, lines)) return own;
+    return try rules.gap_rules.internCopy(gpa, lines);
+}
+
 /// Whether the element tries more than one position, for which layout writes the
 /// lengths of each into its records.
 fn hasFallbacks(s: *const Style) bool {
@@ -3337,6 +3436,7 @@ pub fn nextRecords(
         if (lengths) |found| {
             result.lengths = found;
             if (s.hasRare(.float_shape)) found.float_shape = try s.recordShape(gpa, rules, declared_records.lengths);
+            if (s.hasRare(.gap_rules)) found.gap_rules = try s.recordGapRules(gpa, rules, declared_records.lengths);
             // A container of columns starts a formatting context, as `Tape` has it.
             if (flexbox.display == .block and found.columns.isContainer()) result.flexbox.?.display = .flow_root;
             if (found.is_replaced) {
