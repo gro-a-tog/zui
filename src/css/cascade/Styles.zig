@@ -2668,7 +2668,12 @@ noinline fn replaceContent(styles: *Styles, core: *Core, element: tree.Element, 
     const current = if (painted) |index| core.views.items(.tape)[element.view].decors.items[index].effect.backgrounds else &.{};
     var painted_layers: [17]style.Background = undefined;
     painted_layers[0] = content_pictures.fitted(picture, computed.rare(.more_layers));
-    const under = computed.backgroundLayers(painted_layers[1..]);
+    var under = computed.backgroundLayers(painted_layers[1..]);
+    if (under.len == 0) {
+        // The lowest layer clips the color (css-backgrounds-3 §3.10).
+        painted_layers[1] = .{ .image = .none };
+        under = painted_layers[1..2];
+    }
     var drawn = computed.rare(.layers).*;
     drawn.backgrounds = try styles.rules.moving.intern(core.gpa, &styles.rules, current, painted_layers[0 .. under.len + 1]);
     drawn.background_image = &.{};

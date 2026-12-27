@@ -348,7 +348,11 @@ test "an element whose content is one image is a picture as large as it, with no
     try testing.expectEqual(geometry.Size{ .w = 20, .h = 20 }, sizeOf(&window, .named("wide")));
     // The default size of an image that has none (css-images-3 §4.3).
     try testing.expectEqual(geometry.Size{ .w = 300, .h = 150 }, sizeOf(&window, .named("gradient")));
-    try testing.expectEqual(1, layersOf(&window, .named("alone")).len);
+    // A layer with no image, whose clip is the color's.
+    const alone = layersOf(&window, .named("alone"));
+    try testing.expectEqual(2, alone.len);
+    try testing.expect(alone[1].image == .none);
+    try testing.expectEqual(.border_box, alone[1].clip);
     const wide = layersOf(&window, .named("wide"));
     try testing.expectEqual(2, wide.len);
     try testing.expect(wide[0].image == .url);
@@ -409,7 +413,7 @@ test "a picture that a hover puts in place of an element comes and goes with no 
     try harness.advance(.zero);
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
     try testing.expectEqual(150, sizeOf(window, .named("box")).h);
-    try testing.expectEqual(1, layersOf(window, .named("box")).len);
+    try testing.expectEqual(2, layersOf(window, .named("box")).len);
     try driver.moveTo(.{ .x = 300, .y = 200 });
     try harness.advance(.zero);
     try testing.expectEqual(50, sizeOf(window, .named("box")).h);
