@@ -1636,6 +1636,10 @@ pub const Lines = struct {
         var floats: FloatCursor = .{ .units = content.units };
         var top: f32 = 0;
         var widest: f32 = 0;
+        // The max-content width, and the floats of the lines before this one,
+        // which stand beside those lines alone in it.
+        var most: f32 = 0;
+        var own_count: usize = 0;
         var on: OnLine = .start;
         var height = strut;
         // Where the line may start, and whether it was cut again as short as it
@@ -1701,8 +1705,11 @@ pub const Lines = struct {
             height = strut;
             is_shortened = false;
             try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
-            const beside = if (std.math.isInf(limit)) lines.rightFloats(top, top + line.height) else 0;
-            widest = @max(widest, line.offset + line.width + beside);
+            widest = @max(widest, line.offset + line.width);
+            if (std.math.isInf(limit)) {
+                most = @max(most, line.offset - band.left + line.width + lines.floatsBeside(own_count, top, top + line.height));
+                own_count = lines.own.items.len;
+            }
             top += line.height;
             from = top;
             // The floats left on the line go to the top of the next one.
@@ -1724,7 +1731,7 @@ pub const Lines = struct {
             lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
             floats.advance();
         }
-        lines.size.w = widest;
+        lines.size.w = if (std.math.isInf(limit)) most else widest;
         lines.settleHeight();
         return cutter.first;
     }
@@ -1744,18 +1751,20 @@ pub const Lines = struct {
         lines.size.h = if (is_flow) lines.flow_height else @max(lines.flow_height, float.lowest(lines.own.items));
     }
 
-    /// The width of the right floats of the paragraph beside the line from
-    /// `top` down to `bottom`, which a box that shrinks to fit makes room for
+    /// The width of the paragraph's floats from the one at `first` on that
+    /// stand beside the line from `top` down to `bottom`, or of the widest of
+    /// them alone, which a box that shrinks to fit makes room for
     /// (CSS 2.2 §10.3.5).
-    noinline fn rightFloats(lines: *const Lines, top: f32, bottom: f32) f32 {
+    noinline fn floatsBeside(lines: *const Lines, first: usize, top: f32, bottom: f32) f32 {
         var width: f32 = 0;
-        for (lines.own.items, lines.float_sizes.items[0..lines.own.items.len]) |area, size| {
-            if (area.side != .right) continue;
-            // Both edges of the area are infinite.
-            const stood: float.Area = .{ .left = 0, .right = size.w, .top = area.top, .bottom = area.bottom, .side = .right };
+        var widest: f32 = 0;
+        for (lines.own.items[first..], lines.float_sizes.items[first..lines.own.items.len]) |area, size| {
+            widest = @max(widest, size.w);
+            // An edge of an area may be infinite.
+            const stood: float.Area = .{ .left = 0, .right = size.w, .top = area.top, .bottom = area.bottom, .side = area.side };
             if (stood.isBeside(top, bottom)) width += size.w;
         }
-        return width;
+        return @max(width, widest);
     }
 
     /// The indent of the line that comes next, as `text-indent` gives the
