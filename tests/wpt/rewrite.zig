@@ -1,8 +1,9 @@
 //! What a page's sheet says to zui, where the page means something else by
 //! it. An HTML page reads the names of elements and attributes, and the
-//! values of some attributes, in any case (HTML §4.16.2), and `initial` and
-//! the font of a list with no font here are CSS's, where a program's are
-//! zui's own.
+//! values of some attributes, in any case (HTML §4.16.2), and `initial`,
+//! `revert`, a line with no style and the font of a list with no font here
+//! are CSS's, where a program's are zui's own. A browser runs scripts, and
+//! takes the colors alone from a rule for `:visited`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -39,11 +40,20 @@ pub fn rewrite(arena: Allocator, source: [:0]const u8, is_html: bool) Allocator.
     const sheet: Sheet = try .parseRecovering(arena, source);
     var edits: std.ArrayList(Edit) = .empty;
     if (is_html) try foldNames(arena, &sheet, text, &edits);
-    for (sheet.declarations) |declaration| {
+    const is_visited = try arena.alloc(bool, sheet.declarations.len);
+    @memset(is_visited, false);
+    for (sheet.rules) |rule| {
+        if (rule.kind == .style and selectsVisited(&sheet, rule.selectors)) @memset(is_visited[rule.declarations.start..rule.declarations.end], true);
+    }
+    const has_layers = hasLayers(&sheet);
+    for (sheet.declarations, is_visited) |declaration, of_visited| {
+        if (of_visited) {
+            if (try writeVisited(arena, &sheet, declaration, has_layers, &edits)) continue;
+        }
         try writeInitial(arena, &sheet, declaration, &edits);
         try writeLineStyle(arena, &sheet, declaration, &edits);
+        if (!has_layers) try writeRevert(arena, &sheet, declaration, &edits);
     }
-    if (!hasLayers(&sheet)) for (sheet.declarations) |declaration| try writeRevert(arena, &sheet, declaration, &edits);
     const described = try describedFamilies(arena, &sheet);
     for (sheet.rules) |rule| {
         if (rule.kind == .at) {
@@ -280,6 +290,49 @@ fn writeScripting(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, edits
     }
 }
 
+/// Whether each selector of `list` names `:visited`.
+fn selectsVisited(sheet: *const Sheet, list: Sheet.Range) bool {
+    const parts = sheet.selectors;
+    var at = list.start;
+    while (at < list.end) : (at = parts[at].complex.end) {
+        for (parts[at + 1 .. parts[at].complex.end]) |part| {
+            if (part == .pseudo_class and part.pseudo_class.kind == .visited) break;
+        } else return false;
+    }
+    return list.len() != 0;
+}
+
+/// The properties that a browser takes from a rule for `:visited`, so that a
+/// page learns nothing of where the user has been.
+const visited_colors = [_][]const u8{
+    "color",              "background",          "background-color",      "border-color",        "border-top-color",
+    "border-right-color", "border-bottom-color", "border-left-color",     "border-block-color",  "border-inline-color",
+    "outline-color",      "column-rule-color",   "text-decoration-color", "text-emphasis-color",
+};
+
+/// Leaves of `declaration`, one of a rule for `:visited`, what it says of
+/// colors. Returns whether that changes it.
+fn writeVisited(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Declaration, has_layers: bool, edits: *std.ArrayList(Edit)) Allocator.Error!bool {
+    const name = sheet.propertyName(declaration);
+    for (visited_colors) |color| {
+        if (std.ascii.eqlIgnoreCase(name, color)) return false;
+    }
+    const property = sheet.tokens[declaration.name].loc;
+    if (!std.ascii.eqlIgnoreCase(name, "all") or declaration.value.len() != 1) {
+        try edits.append(arena, .{ .start = property.start, .end = property.end, .text = "zui-wpt-ignored" });
+        return true;
+    }
+    const value = sheet.tokens[declaration.value.start].loc;
+    const kept = if (!has_layers and isRevert(sheet, declaration)) "revert-layer" else value.slice(sheet.source);
+    var text: std.ArrayList(u8) = .empty;
+    for ([_][]const u8{ "color", "background-color", "border-color", "outline-color", "column-rule-color" }, 0..) |color, i| {
+        if (i != 0) try text.appendSlice(arena, if (declaration.important) " !important; " else "; ");
+        try text.print(arena, "{s}: {s}", .{ color, kept });
+    }
+    try edits.append(arena, .{ .start = property.start, .end = value.end, .text = text.items });
+    return true;
+}
+
 fn hasLayers(sheet: *const Sheet) bool {
     return for (sheet.rules) |rule| {
         if (rule.kind == .at and rule.at == .layer) break true;
@@ -290,10 +343,15 @@ fn hasLayers(sheet: *const Sheet) bool {
 /// below, which holds the browser's sheet, where a program's rolls back to
 /// zui's own defaults.
 fn writeRevert(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Declaration, edits: *std.ArrayList(Edit)) Allocator.Error!void {
-    if (declaration.value.len() != 1) return;
+    if (!isRevert(sheet, declaration)) return;
+    const loc = sheet.tokens[declaration.value.start].loc;
+    try edits.append(arena, .{ .start = loc.start, .end = loc.end, .text = "revert-layer" });
+}
+
+fn isRevert(sheet: *const Sheet, declaration: Sheet.Declaration) bool {
+    if (declaration.value.len() != 1) return false;
     const value = sheet.tokens[declaration.value.start];
-    if (value.tag != .ident or !tokenizer.eqlKeyword(value.loc.slice(sheet.source), "revert")) return;
-    try edits.append(arena, .{ .start = value.loc.start, .end = value.loc.end, .text = "revert-layer" });
+    return value.tag == .ident and tokenizer.eqlKeyword(value.loc.slice(sheet.source), "revert");
 }
 
 fn expectRewritten(expected: []const u8, source: [:0]const u8, is_html: bool) !void {
@@ -325,6 +383,13 @@ test "revert rolls back to the browser's sheet and not to zui's defaults" {
 test "a line with no style has CSS's initial one and not zui's" {
     try expectRewritten("p { border: red 1px none; outline: 0 none !important; border-top: 1px none }", "p { border: red 1px; outline: 0 !important; border-top: 1px }", false);
     try expectRewritten("p { border: 1px solid; border-left: inherit; outline: var(--line) }", "p { border: 1px solid; border-left: inherit; outline: var(--line) }", false);
+}
+
+test "a rule for :visited says colors alone, as in a browser" {
+    try expectRewritten("a:visited { color: red; zui-wpt-ignored: 1px !important }", "a:visited { color: red; width: 1px !important }", false);
+    try expectRewritten("a:visited b { color: unset; background-color: unset; border-color: unset; outline-color: unset; column-rule-color: unset; color: red }", "a:visited b { all: unset; color: red }", false);
+    try expectRewritten("a:visited { color: revert-layer; background-color: revert-layer; border-color: revert-layer; outline-color: revert-layer; column-rule-color: revert-layer; color: revert-layer }", "a:visited { all: revert; color: revert }", false);
+    try expectRewritten("a:visited, b { width: 1px }", "a:visited, b { width: 1px }", false);
 }
 
 test "scripting is enabled in a media query, as in a browser" {
