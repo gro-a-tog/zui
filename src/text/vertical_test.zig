@@ -367,6 +367,57 @@ fn expectFirstLetter(comptime writing: Writing, box: Rect, glyphs: []const Rect)
     try expectGlyphs(&window, glyphs);
 }
 
+/// A window of a paragraph "a" of 14 pixels in class `line` at (10, 20), with an
+/// inline block "b" in class `box` after it where `has_box`.
+fn openStyled(comptime has_box: bool, sheet: []const u8) !TestWindow {
+    const Styled = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .padding = .{ .left = 10, .top = 20 } });
+            defer ui.close(root);
+            const paragraph = ui.openParagraph(.{ .display = .block, .classes = &.{.fromName("line")} }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("a", .{});
+            if (has_box) {
+                const box = ui.open(.{ .display = .inline_block, .classes = &.{.fromName("box")} });
+                defer ui.close(box);
+                ui.write("b", .{});
+            }
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Styled, .{}, .{ .size = page_size, .sheet = sheet });
+    errdefer window.deinit();
+    try window.frame();
+    return window;
+}
+
+test "text-box-trim cuts a vertical line at the block's start, which is line-under in vertical-lr (css-inline-3 5.3)" {
+    // The line is 35 wide, and the font 8 over its baseline and 7 under it.
+    inline for (.{
+        .{ "vertical-lr; text-box: trim-start text", 25, 14 },
+        .{ "vertical-lr; text-box: trim-end text", 25, 24 },
+        .{ "vertical-rl; text-box: trim-start text", 25, 24 },
+        .{ "vertical-lr; text-box: trim-start text alphabetic", 21, 10 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try openStyled(false, ".line { font-size: 14px; line-height: 35px; writing-mode: " ++ case[0] ++ "; background: #ff0000 }");
+        defer window.deinit();
+        try expectRecords(&window, .quad, &.{.{ .x = 10, .y = 20, .w = case[1], .h = 7 }});
+        try expectGlyphs(&window, &.{.{ .x = case[2], .y = 20, .w = 11, .h = 7 }});
+    }
+}
+
+test "an inline block whose lines are horizontal stands in the middle of a vertical line (css-writing-modes-4 4.3)" {
+    var window = try openStyled(true, ".line { font-size: 14px; writing-mode: vertical-rl } .box { writing-mode: horizontal-tb; width: 30px; height: 15px; background: #ff0000 }");
+    defer window.deinit();
+    try expectRecords(&window, .quad, &.{.{ .x = 10, .y = 27, .w = 30, .h = 15 }});
+    try expectGlyphs(&window, &.{
+        .{ .x = 22, .y = 20, .w = 11, .h = 7 },
+        .{ .x = 10, .y = 27, .w = 7, .h = 11 },
+    });
+}
+
 test "a warm frame of vertical text allocates nothing" {
     inline for (.{ false, true }) |is_paragraph| {
         var failing: testing.FailingAllocator = .init(testing.allocator, .{});
