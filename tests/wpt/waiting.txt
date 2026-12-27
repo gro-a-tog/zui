@@ -36,17 +36,11 @@ css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 css/css-break/widows-orphans-022.html
 
 # Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The masks passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
-css/css-multicol/multicol-span-all-rule-002.html
 css/css-masking/mask-image/mask-image-ib-split.html
 css/css-masking/mask-image/mask-image-ib-split-2.html
 
 # Wait for a vertical writing mode (css-writing-modes-4). The five of css-grid are grids that are now real inline grids, with an item or a subgrid in `vertical-lr` or `vertical-rl`. (PPP)
-css/css-writing-modes/float-vlr-005.xht
-css/css-sizing/vert-block-size-small-or-larger-than-container-with-min-or-max-content-2a.html
-css/css-sizing/vert-block-size-small-or-larger-than-container-with-min-or-max-content-2b.html
 css/css-grid/subgrid/grid-gap-007.html
-css/css-grid/subgrid/grid-gap-008.html
-css/css-grid/subgrid/grid-gap-009.html
 css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 
 # Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
@@ -127,27 +121,13 @@ css/css-text/word-space-transform/word-space-transform-017.html
 css/css-gaps/grid/subgrid/subgrid-gap-decorations-001.html
 
 # Wait for a vertical writing mode, and the last for the page to take `direction` from the body (css-writing-modes-4 §8).
-css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-003.html
-css/css-grid/abspos/grid-abspos-staticpos-align-self-vertWM-last-baseline-004.html
 css/css-writing-modes/wm-propagation-002.html
 
 # Waits for `flex-wrap: balance` (css-flexbox-2).
 css/css-flexbox/balance/balance-percentage-size-002.html
 
-# Waits for vertical writing modes (css-writing-modes-4).
-css/css-multicol/column-fill-balance-orthog-block-001.html
-
 # Waits for `display: layout()` (css-layout-api-1), without which the box makes no columns.
 css/css-multicol/with-custom-layout-on-same-element.https.html
-
-# Wait for vertical text (css-writing-modes-4): in a vertical line `text-autospace` opens no room beside an upright or a combined character, the marks of `text-emphasis-position: under` stand at the right with those of `over`, and an inline box with a writing mode of its own is an inline block. zui draws the lines as horizontal ones, where both properties do as they say.
-css/css-text/text-autospace/text-autospace-vertical-combine-001.html
-css/css-text/text-autospace/text-autospace-vertical-upright-001.html
-css/css-text-decor/text-emphasis-position-default-001.html
-css/css-text-decor/text-decoration-inset-orthogonal-block-001.html
-
-# Waits for a vertical writing mode (css-writing-modes-4): the float at the right of a `vertical-rl` line stands at the bottom of the line. zui draws the line as a horizontal one, where the float fits beside the text at the top.
-css/css-writing-modes/float-vrl-004.xht
 
 # Contradicts Unicode: the test wants `İ` in lowercase as `i` alone, where SpecialCasing.txt keeps the dot above it (U+0307), as text-transform-lowercase-102 asserts. No browser passes.
 css/css-text/text-transform/text-transform-upperlower-006.html
@@ -163,9 +143,6 @@ css/CSS2/floats-clear/floats-141.xht
 
 # Waits for a picture under `filter()` to be scaled so that its edge and the edge of its shadow add up to opaque. zui scales the picture smoothly and draws its shadow after, so four columns where the two edges meet stay half transparent, as in WebKitGTK. The test passed while zui did not read `filter()` as an image and dropped the mask. (FPP)
 css/filter-effects/filter-function/filter-function-008.html
-
-# Waits for a vertical writing mode (css-writing-modes-4). The break in this column flexbox starts a third column (css-flexbox-1 §10), and the reference covers that column with a white box below the second, where the columns of a vertical page stand. zui lays the page out as a horizontal one, where the third column stands at the right, in sight. The test passed while zui broke no such flexbox between its items.
-css/css-break/flexbox/multi-line-column-flex-fragmentation-046.html
 
 # The owner parked the eight below on 2026-12-25. They contradict css-fonts-4 §2.1.5 and §5.2 on a system without the fonts of macOS: each wants a family that only macOS has, such as `'ui-serif'` or `'AppleSystemUIRounded'`, to look unlike the page's initial font, which a list with no font here falls back to. They passed while such a list fell back to zui's own font. WebKitGTK, Chrome and Firefox fail all eight on wpt.fyi.
 css/css-fonts/standard-font-family-11.html
