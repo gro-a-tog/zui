@@ -7,6 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
+const logical = @import("logical.zig");
 const Index = @import("match/Index.zig");
 const Sheet = @import("Sheet.zig");
 const tokenizer = @import("tokenizer.zig");
@@ -108,20 +109,30 @@ pub const System = enum(u8) {
     chinese,
     /// `ethiopic-numeric` of §7.1.4.
     ethiopic,
+    /// The disclosure triangles of §6.1, which point to where the lines end
+    /// and to where the blocks do: `symbols` holds one for each
+    /// `logical.Side`.
+    points_along,
+    points_across,
 
     /// Whether a negative value is written as its absolute value inside
     /// the style's `negative` sign (§3.3).
     fn usesNegative(system: System) bool {
         return switch (system) {
-            .cyclic, .fixed => false,
+            .cyclic, .fixed, .points_along, .points_across => false,
             else => true,
         };
+    }
+
+    /// Whether what it writes follows the flow of the element.
+    fn pointsBySide(system: System) bool {
+        return system == .points_along or system == .points_across;
     }
 
     /// The range `auto` means (§3.5).
     fn autoLow(system: System) i64 {
         return switch (system) {
-            .cyclic, .numeric, .fixed, .chinese => std.math.minInt(i64),
+            .cyclic, .numeric, .fixed, .chinese, .points_along, .points_across => std.math.minInt(i64),
             .alphabetic, .symbolic, .ethiopic => 1,
             .additive => 0,
         };
@@ -416,8 +427,8 @@ const predefined = [Style.predefined_len]Predefined{
     .{ .name = "disc", .definition = .{ .system = .cyclic, .symbols = &.{"\u{2022}"}, .suffix = " " } },
     .{ .name = "circle", .definition = .{ .system = .cyclic, .symbols = &.{"\u{25E6}"}, .suffix = " " } },
     .{ .name = "square", .definition = .{ .system = .cyclic, .symbols = &.{"\u{25AA}"}, .suffix = " " } },
-    .{ .name = "disclosure-open", .definition = .{ .system = .cyclic, .symbols = &.{"\u{25BE}"}, .suffix = " " } },
-    .{ .name = "disclosure-closed", .definition = .{ .system = .cyclic, .symbols = &.{"\u{25B8}"}, .suffix = " " } },
+    .{ .name = "disclosure-open", .definition = .{ .system = .points_across, .symbols = &triangles, .suffix = " " } },
+    .{ .name = "disclosure-closed", .definition = .{ .system = .points_along, .symbols = &triangles, .suffix = " " } },
     .{ .name = "cjk-earthly-branch", .definition = .{
         .system = .alphabetic,
         .symbols = split("\u{5B50} \u{4E11} \u{5BC5} \u{536F} \u{8FB0} \u{5DF3} \u{5348} \u{672A} \u{7533} \u{9149} \u{620C} \u{4EA5}"),
@@ -622,26 +633,34 @@ pub const Registry = struct {
         return if (at < registry.definitions.len) &registry.definitions[at] else null;
     }
 
-    /// Writes `value` in `style`, as `counter()` shows it: its
-    /// representation, padded, inside its negative sign where it has one,
-    /// or in its fallback style where it cannot write the value (§1).
-    pub fn write(registry: *const Registry, style: Style, value: i32, w: *Writer) Writer.Error!void {
+    /// Whether what `write` gives for `style` follows the flow of the
+    /// element that shows it.
+    pub fn followsFlow(registry: *const Registry, style: Style) bool {
+        const definition = registry.definitionOf(style) orelse return false;
+        return definition.system.pointsBySide();
+    }
+
+    /// Writes `value` in `style`, as `counter()` shows it in an element of
+    /// `flow`: its representation, padded, inside its negative sign where it
+    /// has one, or in its fallback style where it cannot write the value
+    /// (§1).
+    pub fn write(registry: *const Registry, style: Style, value: i32, flow: logical.Flow, w: *Writer) Writer.Error!void {
         var current = style;
         // A chain of fallbacks that comes round again ends in `decimal`.
         for (0..registry.definitions.len + 1) |_| {
             const definition = registry.definitionOf(current) orelse return;
-            if (try writeIn(definition, value, w)) return;
+            if (try writeIn(definition, value, flow, w)) return;
             current = definition.fallback;
         }
-        _ = try writeIn(&registry.definitions[@backingInt(Style.decimal)], value, w);
+        _ = try writeIn(&registry.definitions[@backingInt(Style.decimal)], value, flow, w);
     }
 
     /// Writes `value` in `style` as a marker shows it: the representation
     /// between the style's prefix and suffix (§3.6 and §3.7).
-    pub fn writeMarker(registry: *const Registry, style: Style, value: i32, w: *Writer) Writer.Error!void {
+    pub fn writeMarker(registry: *const Registry, style: Style, value: i32, flow: logical.Flow, w: *Writer) Writer.Error!void {
         const definition = registry.definitionOf(style) orelse return;
         try w.writeAll(definition.prefix);
-        try registry.write(style, value, w);
+        try registry.write(style, value, flow, w);
         try w.writeAll(definition.suffix);
     }
 
@@ -679,7 +698,7 @@ pub const Registry = struct {
         const definition = registry.definitionOf(style) orelse return;
         const speak: SpeakAs = switch (definition.speak_as) {
             .auto => switch (definition.system) {
-                .cyclic => .bullets,
+                .cyclic, .points_along, .points_across => .bullets,
                 .alphabetic => .spell_out,
                 else => .numbers,
             },
@@ -688,23 +707,27 @@ pub const Registry = struct {
         switch (speak) {
             .bullets => try w.writeAll("\u{2022}"),
             .numbers => try w.printIntAny(value, 10, .lower, .{}),
-            .words, .spell_out, .auto => try registry.write(style, value, w),
-            .style => |other| try registry.write(other, value, w),
+            .words, .spell_out, .auto => try registry.write(style, value, .initial, w),
+            .style => |other| try registry.write(other, value, .initial, w),
         }
     }
 };
 
-/// Writes the representation of `value` by `definition` and returns true,
+/// The small triangle that points to each `logical.Side`.
+const triangles = [_][]const u8{ "\u{25B4}", "\u{25B8}", "\u{25BE}", "\u{25C2}" };
+
+/// Writes the representation of `value` by `definition` in an element of
+/// `flow` and returns true,
 /// or writes nothing and returns false where the value is out of its range
 /// or its system cannot write it.
-fn writeIn(definition: *const Definition, value: i32, w: *Writer) Writer.Error!bool {
+fn writeIn(definition: *const Definition, value: i32, flow: logical.Flow, w: *Writer) Writer.Error!bool {
     const whole: i64 = value;
     if (!definition.isInRange(whole)) return false;
     const is_negative = whole < 0 and definition.system.usesNegative();
     const magnitude: i64 = if (is_negative) -whole else whole;
     var buffer: [max_written]u8 = undefined;
     var initial: Writer = .fixed(&buffer);
-    const written = represent(definition, magnitude, &initial) catch |err| switch (err) {
+    const written = represent(definition, magnitude, flow, &initial) catch |err| switch (err) {
         // A representation longer than the buffer is cut.
         error.WriteFailed => true,
     };
@@ -728,7 +751,7 @@ fn roomIn(definition: *const Definition) usize {
     const symbol = definition.longestSymbol();
     // A value of 32 bits takes at most 32 digits, in base 2.
     const representation = switch (definition.system) {
-        .cyclic, .fixed => symbol,
+        .cyclic, .fixed, .points_along, .points_across => symbol,
         .numeric, .alphabetic => 32 * symbol,
         .symbolic, .additive => max_repeats * symbol,
         // Four digits and their markers, and the zero between.
@@ -748,7 +771,7 @@ fn countPoints(bytes: []const u8) usize {
 /// Writes the initial representation of `value`, at least 0, by the
 /// system of `definition` (§3.1, §7.1.3 and §7.1.4), and returns false
 /// where the system cannot write it.
-fn represent(definition: *const Definition, value: i64, w: *Writer) Writer.Error!bool {
+fn represent(definition: *const Definition, value: i64, flow: logical.Flow, w: *Writer) Writer.Error!bool {
     const symbols = definition.symbols;
     switch (definition.system) {
         .cyclic => {
@@ -806,6 +829,8 @@ fn represent(definition: *const Definition, value: i64, w: *Writer) Writer.Error
         .additive => return representAdditive(definition.additive, value, w),
         .chinese => return representChinese(definition, value, w),
         .ethiopic => return representEthiopic(value, w),
+        .points_along => try w.writeAll(symbols[@backingInt(flow.sideOf(.right))]),
+        .points_across => try w.writeAll(symbols[@backingInt(flow.sideOf(.bottom))]),
     }
     return true;
 }
@@ -1182,7 +1207,7 @@ const Builder = struct {
             .cyclic, .fixed, .symbolic => symbols >= 1,
             .numeric, .alphabetic => symbols >= 2,
             .additive => read.additive != null,
-            .chinese, .ethiopic => false,
+            .chinese, .ethiopic, .points_along, .points_across => false,
         };
     }
 
@@ -1730,7 +1755,7 @@ fn expectWritten(expected: []const u8, style: Style, value: i32) !void {
 fn expectWrittenIn(registry: *const Registry, expected: []const u8, style: Style, value: i32) !void {
     var buffer: [max_written]u8 = undefined;
     var w: Writer = .fixed(&buffer);
-    try registry.write(style, value, &w);
+    try registry.write(style, value, .initial, &w);
     try testing.expectEqualStrings(expected, w.buffered());
     try testing.expect(w.buffered().len <= registry.room(style));
 }
@@ -1771,7 +1796,7 @@ test "each predefined style writes a value as css-counter-styles-3 defines it, a
     try expectWritten("\u{7678}", .cjk_heavenly_stem, 10);
     var longest: [max_written]u8 = undefined;
     var w: Writer = .fixed(&longest);
-    try Registry.empty.write(.decimal, std.math.minInt(i32), &w);
+    try Registry.empty.write(.decimal, std.math.minInt(i32), .initial, &w);
     try testing.expectEqual(11, w.buffered().len);
 }
 
@@ -1816,7 +1841,7 @@ test "a marker writes a style's prefix, its representation and its suffix" {
     };
     for (cases) |case| {
         var w: Writer = .fixed(&buffer);
-        try Registry.empty.writeMarker(case[0], case[1], &w);
+        try Registry.empty.writeMarker(case[0], case[1], .initial, &w);
         try testing.expectEqualStrings(case[2], w.buffered());
         try testing.expect(w.buffered().len <= Registry.empty.markerRoom(case[0]));
     }
@@ -1824,6 +1849,26 @@ test "a marker writes a style's prefix, its representation and its suffix" {
     try testing.expectEqual(Style.lower_roman, Registry.empty.named("Lower-Roman"));
     try testing.expectEqual(Style.decimal, Registry.empty.named("no-such-style"));
     try testing.expectEqual(Style.none, Registry.empty.named("none"));
+}
+
+test "a disclosure triangle points to where the lines or the blocks of its element end (css-counter-styles-3 §6.1)" {
+    const Case = struct { logical.Flow, []const u8, []const u8 };
+    const cases = [_]Case{
+        .{ .initial, "\u{25B8}", "\u{25BE}" },
+        .{ .{ .is_rtl = true }, "\u{25C2}", "\u{25BE}" },
+        .{ .{ .mode = .vertical_rl }, "\u{25BE}", "\u{25C2}" },
+        .{ .{ .mode = .vertical_rl, .is_rtl = true }, "\u{25B4}", "\u{25C2}" },
+        .{ .{ .mode = .vertical_lr }, "\u{25BE}", "\u{25B8}" },
+        .{ .{ .mode = .sideways_lr }, "\u{25B4}", "\u{25B8}" },
+    };
+    var buffer: [max_written]u8 = undefined;
+    for (cases) |case| {
+        for ([_]Style{ .disclosure_closed, .disclosure_open }, [_][]const u8{ case[1], case[2] }) |style, expected| {
+            var w: Writer = .fixed(&buffer);
+            try Registry.empty.write(style, 1, case[0], &w);
+            try testing.expectEqualStrings(expected, w.buffered());
+        }
+    }
 }
 
 /// The tokens of `value`, with no white space at either end.
@@ -1889,7 +1934,7 @@ test "@counter-style defines a style of each system, with its descriptors (css-c
     try testing.expectEqual(Style.decimal, registry.named("broken"));
     var buffer: [16]u8 = undefined;
     var w: Writer = .fixed(&buffer);
-    try registry.writeMarker(registry.named("binary"), 2, &w);
+    try registry.writeMarker(registry.named("binary"), 2, .initial, &w);
     try testing.expectEqualStrings("(10)", w.buffered());
 }
 
@@ -1940,7 +1985,7 @@ test "extends takes the system and descriptors of the style it extends, and a lo
     };
     for (cases) |case| {
         var w: Writer = .fixed(&buffer);
-        try registry.writeMarker(registry.named(case[0]), case[1], &w);
+        try registry.writeMarker(registry.named(case[0]), case[1], .initial, &w);
         try testing.expectEqualStrings(case[2], w.buffered());
     }
 }
@@ -1964,7 +2009,7 @@ test "symbols() defines an anonymous style, symbolic unless it names another sys
     try testing.expectEqual(null, registry.anonymousAt(@intCast(third)));
     var buffer: [16]u8 = undefined;
     var w: Writer = .fixed(&buffer);
-    try registry.writeMarker(symbolic, 1, &w);
+    try registry.writeMarker(symbolic, 1, .initial, &w);
     try testing.expectEqualStrings("* ", w.buffered());
 }
 

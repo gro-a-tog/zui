@@ -150,7 +150,7 @@ fn reverseRun(glyphs: []text.ShapedGlyph) void {
 /// the baseline, and turned or narrowed as the face says. White space is empty.
 /// A code point from `first_color_code_point` up is `rgba8`, and every other is
 /// `a8`.
-pub fn rasterize(
+pub inline fn rasterize(
     stack: *Text,
     gpa: Allocator,
     key: text.GlyphKey,
@@ -158,7 +158,13 @@ pub fn rasterize(
 ) Allocator.Error!text.GlyphImage {
     stack.rasterize_calls += 1;
     if (key.font.turn() != .none) return rasterizeTurned(gpa, key, out);
-    return appendBox(gpa, key.glyph, key.size, 1, out);
+    return rasterizeLevel(gpa, key.glyph, key.size, out);
+}
+
+/// `rasterize` for a glyph of a horizontal line. It takes the two fields of
+/// the key apart, which reach it in registers.
+noinline fn rasterizeLevel(gpa: Allocator, glyph: u32, size: u32, out: *std.ArrayList(u8)) Allocator.Error!text.GlyphImage {
+    return appendBox(gpa, glyph, size, 1, out);
 }
 
 /// `rasterize` for a glyph of a vertical line.

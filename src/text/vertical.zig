@@ -79,8 +79,7 @@ pub const CombinedIterator = struct {
         while (it.index < it.bytes.len) {
             const start = it.index;
             if (most == null) {
-                // Every character up to a forced line break.
-                it.index = std.mem.findScalarPos(u8, it.bytes, start, '\n') orelse it.bytes.len;
+                it.index = it.bytes.len;
             } else while (it.index < it.bytes.len and std.ascii.isDigit(it.bytes[it.index])) it.index += 1;
             const end = it.index;
             if (end == start) {
@@ -112,14 +111,17 @@ pub fn isCombinedAt(writing: Writing, bytes: []const u8, at: usize) bool {
 
 /// Takes from `breaks`, the places in a text where a line may end, those inside
 /// the characters that share the room of one in its bytes `start` to `end`,
-/// which are of `writing`.
+/// which are of `writing`: forced ones too, which those ignore
+/// (css-writing-modes-4 §9.1.1).
 pub fn dropBreaksInside(writing: Writing, bytes: []const u8, start: u32, end: u32, breaks: *std.ArrayList(line_break.Break)) void {
     var combined: CombinedIterator = .init(bytes[start..end], writing);
     while (combined.next()) |stretch| {
         var kept: usize = 0;
         for (breaks.items) |place| {
-            if (!place.mandatory and start + stretch[0] < place.offset and place.offset < start + stretch[1]) continue;
+            const is_after_start = start + stretch[0] < place.offset;
+            if (is_after_start and place.offset < start + stretch[1]) continue;
             breaks.items[kept] = place;
+            if (is_after_start and place.offset == start + stretch[1]) breaks.items[kept].mandatory = false;
             kept += 1;
         }
         breaks.shrinkRetainingCapacity(kept);
@@ -131,11 +133,12 @@ pub fn dropBreaksInside(writing: Writing, bytes: []const u8, start: u32, end: u3
 const HeldSpace = enum(u8) {
     /// One that shows.
     shown = 0x1e,
-    /// One that goes, as at the ends of an inline block.
+    /// One that goes, as at the ends of an inline block and at a forced line
+    /// break.
     gone = 0x1f,
 };
 
-/// Puts a `HeldSpace` in place of each space and tab of `bytes`, a text of
+/// Puts a `HeldSpace` in place of each space, tab and line feed of `bytes`, a text of
 /// `writing`, among characters that share the room of one. Those at the ends go
 /// where white space `collapses` (css-writing-modes-4 §9.1.2).
 pub fn holdSpaces(writing: Writing, bytes: []u8, collapses: bool) void {
@@ -145,8 +148,12 @@ pub fn holdSpaces(writing: Writing, bytes: []u8, collapses: bool) void {
         const start = std.mem.findNone(u8, held, " \t") orelse held.len;
         const end = if (std.mem.findLastNone(u8, held, " \t")) |last| last + 1 else 0;
         for (held, 0..) |*byte, at| {
-            if (byte.* != ' ' and byte.* != '\t') continue;
-            byte.* = @backingInt(if (collapses and (at < start or at >= end)) HeldSpace.gone else HeldSpace.shown);
+            const space: HeldSpace = switch (byte.*) {
+                ' ', '\t' => if (collapses and (at < start or at >= end)) .gone else .shown,
+                '\n' => .gone,
+                else => continue,
+            };
+            byte.* = @backingInt(space);
         }
     }
 }
@@ -155,10 +162,12 @@ pub fn holdSpaces(writing: Writing, bytes: []u8, collapses: bool) void {
 /// more than one with each full-width character in its plain form
 /// (css-writing-modes-4 §9.1.3.1). Returns how many they are.
 pub fn appendCombined(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!u32 {
-    const shown = std.mem.trim(u8, bytes, &.{ ' ', '\t', '\n', @backingInt(HeldSpace.gone) });
+    const shown = std.mem.trim(u8, bytes, &.{ '\n', @backingInt(HeldSpace.gone) });
     var count: u32 = 0;
     var clusters = grapheme.iterator(shown);
-    while (clusters.next()) |_| count += 1;
+    while (clusters.next()) |cluster| {
+        if (cluster[0] != '\n' and cluster[0] != @backingInt(HeldSpace.gone)) count += 1;
+    }
     if (count < 2 and !std.mem.eql(u8, shown, &.{@backingInt(HeldSpace.shown)})) {
         try out.appendSlice(gpa, shown);
         return count;
@@ -167,7 +176,11 @@ pub fn appendCombined(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8
     while (at < shown.len) {
         const decoded = utf8.decodeFirst(shown[at..]);
         const plain: u21 = switch (decoded.value) {
-            0x3000, @backingInt(HeldSpace.shown) => ' ',
+            '\n', @backingInt(HeldSpace.gone) => {
+                at += decoded.len;
+                continue;
+            },
+            0x3000, '\t', @backingInt(HeldSpace.shown) => ' ',
             0xff01...0xff5e => |wide| wide - 0xff01 + '!',
             0xff5f, 0xff60 => |wide| wide - 0xff5f + 0x2985,
             0xffe0, 0xffe1 => |wide| wide - 0xffe0 + 0xa2,
@@ -364,7 +377,7 @@ test CombinedIterator {
     for ([_]Case{
         .{ "a12b345c6", .{ .mode = .vertical_rl, .combine = .digits_2 }, &.{ .{ 1, 3 }, .{ 8, 9 } } },
         .{ "a12b345c6", .{ .mode = .vertical_lr, .combine = .digits_3 }, &.{ .{ 1, 3 }, .{ 4, 7 }, .{ 8, 9 } } },
-        .{ "a 1\nb", .{ .mode = .vertical_rl, .combine = .all }, &.{ .{ 0, 3 }, .{ 4, 5 } } },
+        .{ "a 1\nb", .{ .mode = .vertical_rl, .combine = .all }, &.{.{ 0, 5 }} },
         .{ "12", .{ .mode = .vertical_rl }, &.{} },
         .{ "12", .{ .mode = .sideways_rl, .combine = .all }, &.{} },
         .{ "12", .{ .combine = .all }, &.{} },
@@ -390,8 +403,9 @@ test appendCombined {
     const gpa = testing.allocator;
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
-    try testing.expectEqual(2, try appendCombined(gpa, &out, " \u{ff11}\u{ff12} "));
-    try testing.expectEqualStrings("12", out.items);
+    // White space shows, which a text that collapses it has lost.
+    try testing.expectEqual(3, try appendCombined(gpa, &out, "\u{ff11}\u{ff12}\t"));
+    try testing.expectEqualStrings("12 ", out.items);
     out.clearRetainingCapacity();
     // One full-width character keeps its form.
     try testing.expectEqual(1, try appendCombined(gpa, &out, "\u{ff11}"));
@@ -400,7 +414,11 @@ test appendCombined {
     try testing.expectEqual(4, try appendCombined(gpa, &out, "\u{ffe5}\u{3000}\u{ff5e}\u{6f22}"));
     try testing.expectEqualStrings("\u{a5} ~\u{6f22}", out.items);
     out.clearRetainingCapacity();
-    try testing.expectEqual(0, try appendCombined(gpa, &out, " "));
+    // A forced line break leaves nothing in its place.
+    try testing.expectEqual(2, try appendCombined(gpa, &out, "1\n2\n"));
+    try testing.expectEqualStrings("12", out.items);
+    out.clearRetainingCapacity();
+    try testing.expectEqual(0, try appendCombined(gpa, &out, "\n"));
 }
 
 test holdSpaces {
@@ -422,10 +440,10 @@ test dropBreaksInside {
     const gpa = testing.allocator;
     var breaks: std.ArrayList(line_break.Break) = .empty;
     defer breaks.deinit(gpa);
-    for ([_]u32{ 2, 4, 6, 8 }) |offset| try breaks.append(gpa, .{ .offset = offset, .mandatory = false });
-    dropBreaksInside(.{ .mode = .vertical_rl, .combine = .all }, "a b c d ", 2, 6, &breaks);
-    try testing.expectEqual(3, breaks.items.len);
-    try testing.expectEqual(6, breaks.items[1].offset);
+    for ([_]u32{ 2, 4, 6, 8 }) |offset| try breaks.append(gpa, .{ .offset = offset, .mandatory = true });
+    dropBreaksInside(.{ .mode = .vertical_rl, .combine = .all }, "a\nb\nc\nd\n", 2, 6, &breaks);
+    const kept = [_]line_break.Break{ .{ .offset = 2, .mandatory = true }, .{ .offset = 6, .mandatory = false }, .{ .offset = 8, .mandatory = true } };
+    try testing.expectEqualSlices(line_break.Break, &kept, breaks.items);
 }
 
 test centered {

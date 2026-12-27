@@ -2910,7 +2910,7 @@ fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *Vie
             var w: std.Io.Writer = .fixed(&buffer);
             // A text longer than its room is cut, so a full buffer is no
             // failure.
-            styles.generated.writeParts(range, tape.declaredBy(nodes.items(.parent)[node]), NoCounters{}, &w) catch {};
+            styles.generated.writeParts(range, tape.declaredBy(nodes.items(.parent)[node]), NoCounters{}, .initial, &w) catch {};
             break :text w.buffered();
         },
         .substituted => unreachable,
