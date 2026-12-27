@@ -10,6 +10,7 @@ const assert = std.safety.assert;
 const css_baseline = @import("baseline.zig");
 const block_item = @import("block_item.zig");
 const float = @import("float.zig");
+const flows = @import("flows.zig");
 const geometry = @import("../geometry.zig");
 const bidi = @import("../text/bidi.zig");
 const justify = @import("../text/justify.zig");
@@ -5238,14 +5239,23 @@ pub const Fragments = struct {
         };
     }
 
-    /// Whether `point`, in the coordinates of the paragraph's tape, is on a
+    /// `rectOf` for lines that lie as `lines` says in the flow of the tape,
+    /// which `origin` is in.
+    pub fn rectIn(lines: flows.Lines, fragment: Fragment, origin: geometry.Point, at: geometry.Point, scale: f32) geometry.Rect {
+        if (lines.isPlain()) return rectOf(fragment, origin, at, scale);
+        const rect = lines.toTape(rectOf(fragment, .{}, at, scale));
+        return .{ .x = origin.x + rect.x, .y = origin.y + rect.y, .w = rect.w, .h = rect.h };
+    }
+
+    /// Whether `point`, in the coordinates of the paragraph's `tape`, is on a
     /// fragment of the box, whose paragraph has its content box's corner at
     /// `origin`. A box split across lines takes the pointer on each line,
     /// where its element's rectangle is its first fragment alone.
-    pub fn holds(fragments: Fragments, origin: geometry.Point, scale: f32, point: geometry.Point) bool {
+    pub fn holds(fragments: Fragments, tape: *const Tape, origin: geometry.Point, scale: f32, point: geometry.Point) bool {
+        const lines: flows.Lines = .of(tape, fragments.paragraph);
         for (fragments.all) |fragment| {
             if (fragment.box != fragments.box) continue;
-            const rect = rectOf(fragment, origin, fragments.at, scale);
+            const rect = rectIn(lines, fragment, origin, fragments.at, scale);
             if (point.x >= rect.x and point.x < rect.x + rect.w and point.y >= rect.y and point.y < rect.y + rect.h) return true;
         }
         return false;

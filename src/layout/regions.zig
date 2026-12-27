@@ -184,7 +184,7 @@ pub const Level = struct {
             const is_turned = next_region < level.regions.items.len and level.regions.items[next_region].node == n and level.regions.items[next_region].is_orthogonal;
             const inside = [2]WritingMode{ frames.inside(modes[n]), if (is_turned) outer else modes[n] };
             const outside = [2]WritingMode{ frames.outside(outer), outer };
-            const lengths = if (inside[0] == inside[1] and outside[0] == outside[1]) null else try ownLengths(tape, &record);
+            const lengths = if (inside[0] == inside[1] and outside[0] == outside[1] and !is_turned) null else try ownLengths(tape, &record, !is_turned, true);
             css_flows.turnInside(&record, lengths, inside[0], inside[1]);
             css_flows.turnOutside(&record, lengths, outside[0], outside[1]);
             if (is_turned) {
@@ -267,7 +267,7 @@ pub const Level = struct {
             const outer = if (n == first) region.around else modes[parents[n]];
             const own = if (n == first) region.mode else outer;
             const is_same = frames.inside(modes[n]) == modes[n] and frames.outside(outer) == own;
-            const lengths = if (is_same and n != first) null else try ownLengths(tape, &record);
+            const lengths = if (is_same and n != first) null else try ownLengths(tape, &record, true, n != first);
             css_flows.turnInside(&record, lengths, frames.inside(modes[n]), modes[n]);
             css_flows.turnOutside(&record, lengths, frames.outside(outer), own);
             try part.rare_layouts.append(gpa, record);
@@ -350,7 +350,7 @@ pub fn run(
     const level = try flows.enterLevel(scratch.gpa);
     defer flows.leaveLevel();
     const lengths = scratch.lengths.items.len;
-    defer scratch.lengths.shrinkRetainingCapacity(lengths);
+    defer dropLengths(scratch, lengths);
     if (!try level.gather(scratch.gpa, tape, frames, flows.frame)) return layout.runGathered(Error, tape, has_paragraphs, space, context, leafSize);
 
     const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.nodes.items, .regions = level.regions.items };
@@ -394,7 +394,7 @@ pub fn least(
     const level = try flows.enterLevel(scratch.gpa);
     defer flows.leaveLevel();
     const lengths = scratch.lengths.items.len;
-    defer scratch.lengths.shrinkRetainingCapacity(lengths);
+    defer dropLengths(scratch, lengths);
     if (!try level.gather(scratch.gpa, tape, frames, flows.frame)) return layout.leastGathered(Error, tape, has_paragraphs, space, context, leafSize);
 
     const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.nodes.items, .regions = level.regions.items };
@@ -444,7 +444,7 @@ fn lay(
     const scratch = tape.layout_scratch.?;
     const flows = scratch.flows.?;
     const lengths = scratch.lengths.items.len;
-    defer scratch.lengths.shrinkRetainingCapacity(lengths);
+    defer dropLengths(scratch, lengths);
     try level.gatherPart(scratch.gpa, tape, frames, region);
     const part = &level.part;
 
@@ -691,13 +691,21 @@ fn clear(tape: *Tape) void {
 }
 
 /// Gives `record`, a copy of one of `tape`, lengths of its own, which stand
-/// until the level ends, or null where it has none.
-fn ownLengths(tape: *const Tape, record: *Tape.RareLayout) Allocator.Error!?*style.Lengths {
+/// until the level ends, or null where it has none. `is_inside` and
+/// `is_outside` are as in `columns.Scratch.copyRole`.
+fn ownLengths(tape: *const Tape, record: *Tape.RareLayout, is_inside: bool, is_outside: bool) Allocator.Error!?*style.Lengths {
     if (record.lengths == Tape.RareLayout.none) return null;
     const scratch = tape.layout_scratch.?;
+    if (scratch.columns_use == .running) try scratch.columns.?.copyRole(record, is_inside, is_outside);
     try scratch.lengths.append(scratch.gpa, scratch.lengths.items[record.lengths]);
     record.lengths = @intCast(scratch.lengths.items.len - 1);
     return &scratch.lengths.items[record.lengths];
+}
+
+/// Drops the lengths that `ownLengths` made since there were `count`.
+fn dropLengths(scratch: *Tape.LayoutScratch, count: usize) void {
+    scratch.lengths.shrinkRetainingCapacity(count);
+    if (scratch.columns_use == .running) scratch.columns.?.roles.shrinkRetainingCapacity(count);
 }
 
 fn recordOf(tape: *const Tape, n: u32) ?*const Tape.RareLayout {

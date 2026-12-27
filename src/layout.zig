@@ -490,9 +490,14 @@ fn runColumns(
             try runScratch(true, true, Error, tape, space, context, leafSize);
         // A tape that positions an element is cut before what is out of flow
         // is placed.
-        if (tape.declaredPositions().len == 0) try css_fragments.cutFlow(tape, space.scale);
+        if (tape.declaredPositions().len == 0) {
+            if (has_regions) css_position.keepScreen(tape, space);
+            try css_fragments.cutFlow(tape, space.scale);
+        }
         if (columns.is_changed and !columns.is_last) continue;
+        const frame = if (has_regions) scratch.flows.?.frame else undefined;
         try css_fragments.finish(tape, space.scale);
+        if (has_regions) css_flows.turnTo(tape, frame, scratch.flows.?.screen);
         dropCorners(tape.nodes.items(.kind), context);
         return size;
     }
