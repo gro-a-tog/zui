@@ -778,18 +778,15 @@ fn settle(core: *Core, index: u32, at: u32) void {
     if (glide_to) |y| _ = scroll.to(core, index, at, .{ .x = clip.offset.x, .y = y }, .smooth);
 }
 
-/// Takes the anchor of each measured list that the frame paints from a
-/// scroll since its last paint. `Window` calls it before it paints, which
-/// cuts the offset of a list to its new size and to content that leaves out
-/// the rows not declared. Out of line for the reason `settleAll` is.
+/// Takes the anchor of each measured list from a scroll since its last
+/// paint. `Window` calls it after a layout and before the paint that cuts the
+/// list's offset to its new size and to content that leaves out the rows not
+/// declared. Out of line for the reason `settleAll` is.
 pub noinline fn followScrolls(core: *Core) void {
-    for (core.repaint.items) |index| {
-        for (core.tapeOf(index).clips.items) |clip| {
-            const list = clip.list orelse continue;
-            if (list.row_height != 0) continue;
-            const state = core.lists.states.getPtr(clip.key) orelse continue;
-            state.followScroll(clip.offset.y);
-        }
+    for (core.lists.states.keys(), core.lists.states.values()) |key, *state| {
+        if (state.went != null) continue;
+        const tape = core.tapeOf(state.view);
+        if (tape.clipByKey(key)) |clip| state.followScroll(tape.clips.items[clip].offset.y);
     }
 }
 

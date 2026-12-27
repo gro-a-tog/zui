@@ -664,7 +664,6 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         try Layer.sync(core);
     }
     markStage(stages, .layout);
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
     if (core.frame == 1) trace.mark("paint");
     markStage(stages, .paint);
@@ -838,6 +837,7 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
 }
 
 /// Starts the transitions of a size to a keyword that wait for the size
