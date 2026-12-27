@@ -395,6 +395,12 @@ fn hasRegions(scratch: *const Tape.LayoutScratch) bool {
     return scratch.has_modes and flows.has_regions;
 }
 
+/// The writing mode by which the tape that keeps `scratch` lays out.
+fn frameOf(scratch: *const Tape.LayoutScratch) style.WritingMode {
+    const flows = scratch.flows orelse return .horizontal_tb;
+    return flows.frame;
+}
+
 /// `run` for a tape with a box of another writing mode than the one around it.
 fn runRegions(
     comptime positioned: bool,
@@ -2173,8 +2179,9 @@ fn Pass(
             const flexbox = pass.columns.rareLayoutOf(i);
             const width = pass.columns.layout[i].width;
             // A share of a width not known yet is of zero for a picture, which
-            // may then be as narrow as its container (css-sizing-3 §5.2.2).
-            if (flexbox.isReplaced() and (width == .percent or flexbox.max_width == .percent)) {
+            // may then be as narrow as its container (css-sizing-3 §5.2.2),
+            // unless the share is of what its own mode has as a height.
+            if (flexbox.isReplaced() and (width == .percent or flexbox.max_width == .percent) and !flexbox.marks.mode.isOrthogonal(frameOf(pass.scratch))) {
                 const padding = pass.paddingAcross(i);
                 const sized = if (width == .percent) pass.columns.shareOf(.horizontal, .width, flexbox, width.percent, 0, padding) else own;
                 return pass.columns.clampLimits(.horizontal, flexbox, padding, 0, sized);
@@ -7257,7 +7264,7 @@ noinline fn extremesOf(
             const record = &tape.rare_layouts.items[found];
             // A share of a width not known yet is of zero in the least width of
             // a picture, and no size in its most (css-sizing-3 §5.2.2).
-            if (!record.isReplaced() or (declared != .percent and record.max_width != .percent)) {
+            if (!record.isReplaced() or (declared != .percent and record.max_width != .percent) or record.marks.mode.isOrthogonal(frameOf(tape.layout_scratch.?))) {
                 if (declared == .percent) return null;
                 if (record.margin.left != .percent and record.margin.right != .percent and !record.has_padding_share) return null;
                 return .initFill((try sizePartIn(Error, paragraphs, tape, n, paragraph, kept, &.{}, unbounded, scale, context, leafSize)).w);

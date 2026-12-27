@@ -187,6 +187,7 @@ pub const Level = struct {
             const lengths = if (inside[0] == inside[1] and outside[0] == outside[1] and !is_turned) null else try ownLengths(tape, &record, !is_turned, true);
             css_flows.turnInside(&record, lengths, inside[0], inside[1]);
             css_flows.turnOutside(&record, lengths, outside[0], outside[1]);
+            if (lengths) |held| css_flows.notePicture(tape.layout_scratch.?, &copy.nodes.items(.layout)[record.node], &record, held);
             if (is_turned) {
                 record.marks.mode = outer;
                 if (!level.regions.items[next_region].is_cell) {
@@ -285,6 +286,7 @@ pub const Level = struct {
             const lengths = if (is_same and n != first) null else try ownLengths(tape, &record, true, n != first);
             css_flows.turnInside(&record, lengths, frames.inside(modes[n]), modes[n]);
             css_flows.turnOutside(&record, lengths, frames.outside(outer), own);
+            if (lengths) |held| css_flows.notePicture(tape.layout_scratch.?, &part.nodes.items(.layout)[record.node], &record, held);
             try part.rare_layouts.append(gpa, record);
         }
         const lengths: ?*style.Lengths = if (part.rare_layouts.items[0].lengths == Tape.RareLayout.none) null else &tape.layout_scratch.?.lengths.items[part.rare_layouts.items[0].lengths];
