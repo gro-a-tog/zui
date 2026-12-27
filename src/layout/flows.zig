@@ -16,6 +16,7 @@ const logical = @import("../css/logical.zig");
 const position = @import("position.zig");
 const regions = @import("regions.zig");
 const style = @import("../style.zig");
+const LineCache = @import("../text/LineCache.zig");
 const Tape = @import("../Tape.zig");
 const WritingMode = style.WritingMode;
 
@@ -252,6 +253,15 @@ pub const Lines = struct {
         return .{ .mode = flows.modes.items[paragraph], .frame = flows.frame };
     }
 
+    /// The lines of element `paragraph` of `tape` in the flow of those of
+    /// `around`, an element around it.
+    pub fn between(tape: *const Tape, paragraph: u32, around: u32) Lines {
+        const scratch = tape.layout_scratch orelse return .{};
+        if (!scratch.has_modes) return .{};
+        const modes = scratch.flows.?.modes.items;
+        return .{ .mode = modes[paragraph], .frame = modes[around] };
+    }
+
     /// Whether the lines lie along the flow of the tape.
     pub fn isPlain(lines: Lines) bool {
         return lines.mode == lines.frame;
@@ -273,12 +283,26 @@ pub const Lines = struct {
         return vectorBetween(vector, lines.mode, lines.frame);
     }
 
+    /// The inverse of `toTape` for how far a corner stands from its device
+    /// pixel.
+    pub noinline fn cornerFromTape(lines: Lines, corner: LineCache.Corner) LineCache.Corner {
+        const own = vectorBetween(corner.offset(), lines.frame, lines.mode);
+        return .fromParts(.{ @floatCast(own.x), @floatCast(own.y) });
+    }
+
     /// The corner of `rect`, a box of the tape, where lines in it start.
     pub fn cornerOf(lines: Lines, rect: geometry.Rect) geometry.Point {
         const corner = rectBetween(.{ .x = 0, .y = 0, .w = 0, .h = 0 }, lines.mode, lines.frame, lines.frame.sizeOf(.{ .w = rect.w, .h = rect.h }));
         return .{ .x = rect.x + corner.x, .y = rect.y + corner.y };
     }
 };
+
+/// `shift`, how far a box stands from its device pixel in the flow of `frame`,
+/// along the line of `text`, a text of `tape` inside the box.
+pub noinline fn shiftOfText(tape: *const Tape, text: u32, frame: WritingMode, shift: LineCache.Corner) LineCache.Corner {
+    const lines: Lines = .{ .mode = tape.modeOf(tape.nodes.items(.parent)[text]), .frame = frame };
+    return if (lines.isPlain()) shift else lines.cornerFromTape(shift);
+}
 
 /// Turns what the elements of `tape` declare from the flow it is in to that of
 /// `to`.

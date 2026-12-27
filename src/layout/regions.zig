@@ -827,6 +827,11 @@ pub fn Leaf(comptime Error: type, comptime Outer: type) type {
             return layout.leafSizeAround(Error, leaf.context, leaf.outer(node), width, around);
         }
 
+        /// Whether the tape the boxes come from is a float or an atomic inline.
+        pub fn isFloat(leaf: @This()) bool {
+            return layout.isFloatLeaf(leaf.context);
+        }
+
         pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};
 
         fn cornerOf(leaf: @This(), node: Tape.Node) *LineCache.Corner {

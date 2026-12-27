@@ -11,6 +11,8 @@ const geometry = @import("../geometry.zig");
 const Rect = geometry.Rect;
 const Size = geometry.Size;
 const Writing = @import("../style/writing_mode.zig").Writing;
+const Core = @import("../Window.zig");
+const Tape = @import("../Tape.zig");
 const TestWindow = @import("../testing.zig").Window;
 
 /// The window of a page, whose right edge is that of the box.
@@ -390,6 +392,22 @@ fn openStyled(comptime display: ?style.Display, sheet: []const u8) !TestWindow {
     errdefer window.deinit();
     try window.frame();
     return window;
+}
+
+test "the text of an orthogonal box stands off its device pixel as the box does, across its own lines" {
+    // The box stands 7.5 along the line, on pixel 8.
+    inline for (.{
+        .{ "vertical-lr", -0.5 },
+        .{ "vertical-rl", 0.5 },
+        .{ "sideways-lr", -0.5 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var window = try openStyled(.inline_block, ".line { font-size: 15px; white-space: normal } .box { writing-mode: " ++ case[0] ++ " }");
+        defer window.deinit();
+        const tape = window.core.tapeOf(Core.root);
+        const text = std.mem.findScalarLast(Tape.Kind, tape.nodes.items(.kind), .text).?;
+        try testing.expectEqual(geometry.Point{ .x = 0, .y = case[1] }, tape.cornerOf(text).offset());
+    }
 }
 
 test "text-box-trim cuts a vertical line at the block's start, which is line-under in vertical-lr (css-inline-3 5.3)" {

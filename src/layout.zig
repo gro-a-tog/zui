@@ -7576,7 +7576,7 @@ noinline fn sizeParagraphPart(
 
 /// Whether `context` is the leaf callback of a part that `sizeFloat` lays
 /// out.
-inline fn isFloatLeaf(context: anytype) bool {
+pub inline fn isFloatLeaf(context: anytype) bool {
     if (comptime !std.meta.hasMethod(@TypeOf(context), "isFloat")) return false;
     return context.isFloat();
 }
@@ -8176,14 +8176,16 @@ noinline fn shiftTexts(paragraphs: *const inline_layout.Scratch, tape: *const Ta
     for ([_][]const u32{ kept.atomics.items, kept.floats.items }) |offsets| {
         for (offsets) |offset| {
             const shift = kept.shifts.items[offset - 1];
-            if (!shift.eql(.{})) moveCorners(paragraphs, tape, n + offset, shift, context);
+            if (!shift.eql(.{})) moveCorners(paragraphs, tape, n + offset, tape.modeOf(n), shift, context);
         }
     }
 }
 
-/// Moves the corner of each text in element `n` by `shift`, but for the texts
-/// of a paragraph inside it, which the paragraph places.
-pub fn moveCorners(paragraphs: ?*const inline_layout.Scratch, tape: *const Tape, n: u32, shift: LineCache.Corner, context: anytype) void {
+/// Moves the corner of each text in element `n` by `shift` in the flow of
+/// `frame`, but for the texts of a paragraph inside it, which the paragraph
+/// places.
+pub fn moveCorners(paragraphs: ?*const inline_layout.Scratch, tape: *const Tape, n: u32, frame: style.WritingMode, shift: LineCache.Corner, context: anytype) void {
+    const has_modes = if (tape.layout_scratch) |scratch| scratch.has_modes else false;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
@@ -8192,7 +8194,7 @@ pub fn moveCorners(paragraphs: ?*const inline_layout.Scratch, tape: *const Tape,
     while (c < end) {
         if (kinds[c] == .text) {
             const corner = leafCorner(context, @fromBackingInt(c));
-            corner.* = shiftedCorner(corner.*, shift);
+            corner.* = shiftedCorner(corner.*, if (has_modes) css_flows.shiftOfText(tape, c, frame, shift) else shift);
         } else if (c + 1 < end and kinds[c + 1] == .text) {
             const anchor = nodes.items(.payload)[c + 1];
             if (if (paragraphs) |all| all.paragraphOfAnchor(anchor) != null else false) {
