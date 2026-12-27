@@ -609,6 +609,13 @@ fn lay(
     if (region.block_size == null) content.h = @max(region.exact.h - padding.top - padding.bottom, 0);
     region.content = region.around.sizeOf(region.mode.sizeOf(content));
     keepPadding(tape, part, level.part_nodes.items, level.modes.items, frames, null);
+    const laid = recordOf(part, 0) orelse return;
+    if (!laid.display.isTable() or !laid.hasAddedPadding()) return;
+    // The halves of its collapsed borders stand in for what the table declares.
+    const leaf_record = recordOf(&level.copy, region.leaf).?;
+    leaf_record.has_padding_share = false;
+    leaf_record.padding_added = .{};
+    level.copy.nodes.items(.layout)[region.leaf].padding = css_flows.turned(geometry.Edges, padding, region.mode, region.around);
 }
 
 /// Gives `region` the size and the padding of its leaf in `copy`, as the
@@ -863,7 +870,7 @@ fn dropLengths(scratch: *Tape.LayoutScratch, count: usize) void {
     if (scratch.columns_use == .running) scratch.columns.?.roles.shrinkRetainingCapacity(count);
 }
 
-fn recordOf(tape: *const Tape, n: u32) ?*const Tape.RareLayout {
+fn recordOf(tape: *const Tape, n: u32) ?*Tape.RareLayout {
     const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return null;
     return &tape.rare_layouts.items[found];
 }
