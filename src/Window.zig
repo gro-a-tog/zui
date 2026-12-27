@@ -3897,7 +3897,7 @@ const Placed = struct {
                 return place(ui, props, .{ .position = .absolute, .inset = &.{ .right = .{ .fixed = 10 } } });
             },
             .grid => {
-                const template: @import("layout/grid.zig").Template = .{ .columns = &.{ .{ .track = .fr(1) }, .{ .track = .fr(1) } } };
+                const template: @import("layout/grid.zig").Template = comptime .{ .columns = &.{ .{ .track = .fr(1) }, .{ .track = .fr(1) } } };
                 const container = ui.open(.{ .width = .fill, .grid = &template });
                 defer ui.close(container);
                 place(ui, props, .{});

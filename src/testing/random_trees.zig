@@ -461,7 +461,8 @@ pub const Difference = struct {
 pub fn check(gpa: Allocator, io: Io, case: Case) !?Difference {
     var model: Model = .init(case);
     var queue: input.Wake = .init(ignorePost);
-    var tokens: [max_nodes]input.Wake.Token = undefined;
+    // A node whose view never ran keeps a token of no view.
+    var tokens: [max_nodes]input.Wake.Token = @splat(@fromBackingInt(std.math.maxInt(u64)));
     var window: Window = try .init(gpa, io, View, .{ .model = &model, .root = 0, .revision = 0, .tokens = &tokens }, .{
         .size = size,
         .sheet = model.sheetSource(),

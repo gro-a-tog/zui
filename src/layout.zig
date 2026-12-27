@@ -6902,7 +6902,9 @@ fn sizeFloats(
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
         const extent = kept.float_extents.items[offset - 1];
         if (has_extremes) try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(extent.w));
-        if (!std.meta.eql(had, extent)) kept.is_shaped = false;
+        // One that is new to the paragraph has no size to compare, and has
+        // cleared the flag above.
+        if (kept.is_shaped and !std.meta.eql(had, extent)) kept.is_shaped = false;
         if (!is_float and offset - 1 < kept.sizes.items.len) kept.sizes.items[offset - 1] = extent.size();
         if (record.display == .ruby_text and !is_float) ruby.noteLayouts(paragraphs, tape, kept, n, offset);
     }
