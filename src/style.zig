@@ -499,6 +499,12 @@ pub const AlignSelf = enum(u5) {
         };
         return if (alignment == .auto) outer else @fromBackingInt(@backingInt(alignment) - 1);
     }
+
+    /// The `align-self` that a child of a container whose own is `outer` says
+    /// the same with, and none leaves to it.
+    pub fn within(alignment: AlignSelf, outer: AlignCross) AlignSelf {
+        return @fromBackingInt(@backingInt(alignment.over(outer)) + 1);
+    }
 };
 
 /// Where the lines of a container that wraps go across the direction when

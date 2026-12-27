@@ -1734,14 +1734,14 @@ noinline fn areSwapped(scratch: *const Scratch, tape: *const Tape, n: u32, paren
 
 /// The way across element `container`, from its left, for element `n`, which is
 /// aligned in it.
-fn wayIn(tape: *const Tape, container: u32, n: u32) alignment.Way {
+pub fn wayIn(tape: *const Tape, container: u32, n: u32) alignment.Way {
     if (turnedFlows(tape) != null) return .{ .is_reversed = startsReversed(tape, container)[0], .is_leftward = false, .is_self_reversed = startsReversed(tape, n)[0] };
     const is_reversed = tape.isRightToLeft(container);
     return .{ .is_reversed = is_reversed, .is_leftward = false, .is_self_reversed = rareLayoutOf(tape, n).is_rtl };
 }
 
 /// The way down element `container` for element `n`, which is aligned in it.
-fn wayDown(tape: *const Tape, container: u32, n: u32) alignment.Way {
+pub fn wayDown(tape: *const Tape, container: u32, n: u32) alignment.Way {
     if (turnedFlows(tape) == null) return .{};
     return .{ .is_reversed = startsReversed(tape, container)[1], .is_self_reversed = startsReversed(tape, n)[1] };
 }
@@ -2564,6 +2564,7 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     const is_main_mirrored = flexbox.reverse != (is_row and flexbox.is_rtl);
     const is_cross_mirrored = (flexbox.wrap == .wrap_reverse) != (!is_row and flexbox.is_rtl);
     const item = rareLayoutOf(tape, n);
+    const is_self_reversed = if (turnedFlows(tape) == null) !is_row and item.is_rtl else startsReversed(tape, n)[if (is_row) 1 else 0];
     // A box out of flow that does not fit stays centered under these, where
     // the items of a flexbox go from its start.
     const align_main: style.AlignMain = switch (own.align_main) {
@@ -2584,7 +2585,7 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     };
     const cross = alignment.ofCross(align_cross, .{
         .is_reversed = flexbox.wrap == .wrap_reverse,
-        .is_self_reversed = (!is_row and item.is_rtl) != is_cross_mirrored,
+        .is_self_reversed = is_self_reversed != is_cross_mirrored,
     }).offset(free[if (is_row) 1 else 0]);
     return if (is_row) .{
         .x = content.x + if (is_main_mirrored) free[0] - main else main,

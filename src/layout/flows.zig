@@ -18,6 +18,7 @@ const regions = @import("regions.zig");
 const style = @import("../style.zig");
 const LineCache = @import("../text/LineCache.zig");
 const Tape = @import("../Tape.zig");
+const wrap = @import("../text/wrap.zig");
 const WritingMode = style.WritingMode;
 
 /// What layout keeps for a tape with a vertical element.
@@ -40,6 +41,8 @@ pub const Scratch = struct {
     /// that holds what overflows it, which bounds the lines of an orthogonal
     /// flow (css-writing-modes-4 §7.3.1).
     room: geometry.Size = .{},
+    /// The size of the window, which bounds them too.
+    window: geometry.Size = .{},
     /// The size on screen of the space of the whole tape, in which its
     /// rectangles turn from one flow to another.
     screen: geometry.Size = .{},
@@ -157,6 +160,7 @@ pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, win
         if (mode != if (n == 0) frame else flows.modes.items[parent]) break true;
     } else frame.isVertical() and takesAnchors(tape);
     flows.room = window;
+    flows.window = window;
     flows.ratios.clearRetainingCapacity();
     try flows.ratios.ensureUnusedCapacity(gpa, tape.rare_layouts.items.len);
     for (tape.rare_layouts.items, 0..) |*record, i| {
@@ -312,12 +316,26 @@ pub const Lines = struct {
         return .fromParts(.{ @floatCast(own.x), @floatCast(own.y) });
     }
 
+    /// `corner` of a box that the lines run through along the flow of the tape,
+    /// but from another end, as it stands where the lines start.
+    pub fn mirroredCorner(lines: Lines, corner: LineCache.Corner) LineCache.Corner {
+        if (lines.isPlain() or lines.mode.isOrthogonal(lines.frame)) return corner;
+        const own = lines.cornerFromTape(corner).offset();
+        return .fromParts(.{ @floatCast(offPixel(own.x)), @floatCast(offPixel(own.y)) });
+    }
+
     /// The corner of `rect`, a box of the tape, where lines in it start.
     pub fn cornerOf(lines: Lines, rect: geometry.Rect) geometry.Point {
         const corner = rectBetween(.{ .x = 0, .y = 0, .w = 0, .h = 0 }, lines.mode, lines.frame, lines.frame.sizeOf(.{ .w = rect.w, .h = rect.h }));
         return .{ .x = rect.x + corner.x, .y = rect.y + corner.y };
     }
 };
+
+/// `off`, how far an edge stands from its device pixel, without what is no more
+/// than a rounding of floats, and short of the next pixel.
+pub fn offPixel(off: f32) f32 {
+    return if (@abs(off) <= wrap.tolerance) 0 else std.math.clamp(off, -0.5, 0.499);
+}
 
 /// `shift`, how far a box stands from its device pixel in the flow of `frame`,
 /// along the line of `text`, a text of `tape` inside the box.

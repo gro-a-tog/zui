@@ -6,10 +6,12 @@
 //!
 //!     fn width(context, item: usize, size: Intrinsic, height: ?f32) !f32
 //!     fn height(context, item: usize, width: f32) !f32
+//!     fn leastHeight(context, item: usize) ?f32
 //!     fn baseline(context, item: usize, axis: Axis, is_first: bool) Baseline
 //!
 //! `width` is the border box's width, given its height when known, and
-//! `height` its height at a border-box width. `baseline` is optional, and
+//! `height` its height at a border-box width. `leastHeight` is optional: the
+//! min-content height of an item whose own lines make it shorter. `baseline` is optional, and
 //! without it both baselines lie at the end edge (css-align-3 §9.1).
 
 const std = @import("std");
@@ -2343,6 +2345,9 @@ pub const Layout = struct {
                 .vertical => {
                     const height = try context.height(number, placed.size[0]);
                     placed.content[1] = .{ height, height };
+                    if (comptime std.meta.hasMethod(@TypeOf(context), "leastHeight")) if (context.leastHeight(number)) |least| {
+                        placed.content[1][0] = @min(least, height);
+                    };
                     const item = &items[number - layout.base];
                     const owner = layout.ownerTemplate(template, items, placed);
                     if (item.alignment(.vertical, owner).isBaseline()) try layout.noteSharer(gpa, .vertical, owner, item, placed, number, context);

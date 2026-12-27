@@ -594,3 +594,76 @@ test "a box takes no baseline from one whose lines run across its own, and its b
     try testing.expectEqual(12, placeOf(&window, .named("large")).y);
     try testing.expectEqual(18, placeOf(&window, .named("letter")).y);
 }
+
+test "an orthogonal item leaves its container no less than its longest word (css-writing-modes-4 §7.3.2)" {
+    const words: Element = .{ .box = .{ .id = .named("words"), .classes = classes(&.{ "words", "turned" }) }, .text = "a a a a" };
+    const page = box("page", &.{ words, box("after", &.{}) });
+    // Its content is seven letters of 8 long, and a word is one.
+    for ([_][]const u8{
+        ".page { display: grid; height: 64px; grid-template-rows: repeat(4, 1fr) }",
+        ".page { display: flex; flex-direction: column; height: 64px; align-items: start } .after { height: 48px; flex: none }",
+    }) |layout| {
+        errdefer std.debug.print("{s}\n", .{layout});
+        const css = try testing.allocator.printSentinel("{s}\n.page {{ font-size: 16px; line-height: 1 }} .words {{ flex: 0 1 auto; justify-self: start }}", .{layout}, 0);
+        defer testing.allocator.free(css);
+        var window = try openMixed(&page, .horizontal_tb, .vertical_lr, css);
+        defer window.deinit();
+        try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 64, .h = 16 }, placeOf(&window, .named("words")));
+    }
+}
+
+test "self-start and self-end are where an item of another mode starts and ends (css-align-3 §4.1)" {
+    const page = box("page", &.{ turned("first", &.{}), turned("last", &.{}) });
+    const row = ".page { display: flex; flex-direction: row; inline-size: 100px; block-size: 80px } .first { align-self: self-start } .last { align-self: self-end }\n";
+    const column = ".page { display: flex; flex-direction: column; inline-size: 100px; block-size: 80px } .first { align-self: self-start } .last { align-self: self-end }\n";
+    const grid = ".page { display: grid; inline-size: 100px; grid-template: 80px / 50px 50px } .first { align-self: self-start; justify-self: self-start } .last { align-self: self-end; justify-self: self-end }\n";
+    const sizes = ".turned { inline-size: 20px; block-size: 10px }";
+    const names = [_]Tape.Id{ .named("first"), .named("last") };
+    const top: Rect = .{ .x = 0, .y = 0, .w = 10, .h = 20 };
+    // Its lines run down, or up where it reads from right to left.
+    try expectPlaces(&page, .vertical_rl, row ++ sizes, &names, &.{ top, .{ .x = 10, .y = 60, .w = 10, .h = 20 } });
+    try expectPlaces(&page, .sideways_lr, row ++ sizes, &names, &.{ .{ .x = 0, .y = 60, .w = 10, .h = 20 }, .{ .x = 10, .y = 0, .w = 10, .h = 20 } });
+    try expectPlaces(&page, .vertical_lr, row ++ sizes ++ " .turned { direction: rtl }", &names, &.{ .{ .x = 0, .y = 60, .w = 10, .h = 20 }, .{ .x = 10, .y = 0, .w = 10, .h = 20 } });
+    // And its blocks to the left.
+    try expectPlaces(&page, .vertical_rl, column ++ sizes, &names, &.{ .{ .x = 90, .y = 0, .w = 10, .h = 20 }, .{ .x = 0, .y = 20, .w = 10, .h = 20 } });
+    try expectPlaces(&page, .vertical_lr, column ++ sizes, &names, &.{ top, .{ .x = 90, .y = 20, .w = 10, .h = 20 } });
+    try expectPlaces(&page, .vertical_rl, grid ++ sizes, &names, &.{ .{ .x = 40, .y = 0, .w = 10, .h = 20 }, .{ .x = 50, .y = 60, .w = 10, .h = 20 } });
+    try expectMixed(&page, row ++ sizes);
+    try expectMixed(&page, column ++ sizes);
+    try expectMixed(&page, grid ++ sizes);
+}
+
+test "left and right are sides of a column whose blocks follow each other across (css-align-3 §4.1)" {
+    const page = box("page", &.{box("a", &.{})});
+    for ([_]struct { WritingMode, []const u8, f32 }{
+        .{ .vertical_rl, "left", 0 },
+        .{ .vertical_rl, "right", 80 },
+        .{ .vertical_lr, "left", 0 },
+        .{ .vertical_lr, "right", 80 },
+        .{ .sideways_lr, "right", 80 },
+        .{ .sideways_rl, "left", 0 },
+    }) |case| {
+        const mode, const side, const x = case;
+        for ([_][]const u8{ "column", "column-reverse" }) |direction| {
+            errdefer std.debug.print("{t} {s} {s}\n", .{ mode, side, direction });
+            const css = try testing.allocator.printSentinel(".page {{ display: flex; flex-direction: {s}; width: 100px; height: 50px; justify-content: {s} }} .a {{ width: 20px; height: 10px }}", .{ direction, side }, 0);
+            defer testing.allocator.free(css);
+            var window = try openMixed(&page, mode, mode, css);
+            defer window.deinit();
+            try testing.expectEqual(x, placeOf(&window, .named("a")).x);
+        }
+    }
+}
+
+test "the lines of an orthogonal box are no longer than the window in a larger scroll container (css-writing-modes-4 §7.3.1)" {
+    const page = box("page", &.{box("around", &.{turned("inner", &.{ box("a", &.{}), box("a", &.{}), box("a", &.{}) })})});
+    const css =
+        \\.page { display: block; overflow: hidden; height: 5000px }
+        \\.around { display: block }
+        \\.inner { display: flow-root }
+        \\.a { float: inline-start; inline-size: 40vh; block-size: 10px }
+    ;
+    var window = try openMixed(&page, .horizontal_tb, .vertical_lr, css);
+    defer window.deinit();
+    try testing.expectEqual(20, placeOf(&window, .named("inner")).w);
+}

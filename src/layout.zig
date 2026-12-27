@@ -1809,9 +1809,15 @@ fn spreadLines(alignment: style.AlignContent, free: f32, count: u32, way: css_al
 }
 
 /// How the main axis of a container with the record `flexbox` runs, along
-/// `axis`.
+/// `axis`. Only blocks that follow each other to a side have a left down a
+/// column.
 fn mainWay(axis: Axis, flexbox: *const Tape.RareLayout) css_alignment.Way {
-    return .{ .is_reversed = flexbox.reverse, .is_leftward = if (axis == .horizontal) flexbox.reverse != flexbox.is_rtl else null };
+    const is_flipped = if (axis == .horizontal) flexbox.is_rtl else switch (flexbox.writingMode()) {
+        .horizontal_tb => return .{ .is_reversed = flexbox.reverse },
+        .vertical_rl, .sideways_rl => true,
+        .vertical_lr, .sideways_lr => false,
+    };
+    return .{ .is_reversed = flexbox.reverse, .is_leftward = flexbox.reverse != is_flipped };
 }
 
 /// Whether the cross axis of a container with the record `flexbox`, along
@@ -5266,7 +5272,7 @@ fn Pass(
             const extra = boxExtra(flexbox, padding);
             var least = switch (axis) {
                 .horizontal => try pass.leastContent(c),
-                .vertical => try pass.contentOf(.vertical, c),
+                .vertical => pass.leastDown(c) orelse try pass.contentOf(.vertical, c),
             };
             if (axis.maximum(flexbox) != .auto) least = @min(least, columns.limitOf(axis, axis.names().maximum, flexbox, extra, inner, std.math.inf(f32)));
             const held = switch (axis.sizing(layout)) {
@@ -5281,6 +5287,14 @@ fn Pass(
             // way here, and `prepareRatios` has its minimum to raise.
             pass.noteRatio(axis, c);
             return pass.calculated(axis, axis.names().minimum, c, inner, held);
+        }
+
+        /// The least height that item `c` needs where its lines run down, which
+        /// more of them make shorter, or null where its content has one height.
+        inline fn leastDown(pass: *const Self, c: usize) ?f32 {
+            if (comptime !leaf_callback.isNested(@TypeOf(pass.context))) return null;
+            const region = pass.context.region(@fromBackingInt(@intCast(c))) orelse return null;
+            return region.least;
         }
 
         /// What element `c` needs along `axis` for its content and padding,
@@ -5611,6 +5625,10 @@ fn Pass(
                 if (sizes.pass.transferred(.vertical, c)) |extent| return extent;
                 if (sizes.pass.columns.kind[c] == .text) try sizes.pass.cutAt(c, known);
                 return try sizes.pass.contentOf(.vertical, c);
+            }
+
+            pub fn leastHeight(sizes: GridSizes, item: usize) ?f32 {
+                return sizes.pass.leastDown(sizes.nodes[item]);
             }
 
             /// Where the first or the last baseline of an item along `axis`
@@ -8264,6 +8282,10 @@ fn placeParagraphs(
         const stands = Pair{ off.x, off.y } + Pair{ padding.left, padding.top } * @as(Pair, @splat(scale));
         const whole = @floor(stands + @as(Pair, @splat(0.5)));
         if (comptime keepsCorners(@TypeOf(context))) kept.corner = .fromParts(@floatCast(stands - whole));
+        if (comptime keepsCorners(@TypeOf(context)) and leaf_callback.isNested(@TypeOf(context))) {
+            const lines: css_flows.Lines = .{ .mode = tape.modeOf(n), .frame = css_flows.frameOf(tape) };
+            kept.corner = lines.mirroredCorner(kept.corner);
+        }
         const x = rect.x + whole[0] / scale;
         const y = rect.y + whole[1] / scale;
         kept.inset = .{ .x = x - rects[n].x, .y = y - rects[n].y };

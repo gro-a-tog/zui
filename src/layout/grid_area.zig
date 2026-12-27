@@ -137,12 +137,8 @@ fn order(n: u32, area: Area) std.math.Order {
 pub fn staticPosition(tape: *const Tape, n: u32, parent: u32, template: *const grid.Template, content_box: Rect, outer: geometry.Size) Point {
     const own = position.rareLayoutOf(tape, n);
     const justify = justifySelf(tape, n);
-    const across = alignment.ofItem(if (justify == .auto) alignment.alone(template.justify_items) else justify, .{
-        .is_reversed = position.rareLayoutOf(tape, parent).is_rtl,
-        .is_leftward = false,
-        .is_self_reversed = own.is_rtl,
-    });
-    const down = alignment.ofItem(if (own.align_self == .auto) template.align_items else alignment.inGrid(own.align_self), .{});
+    const across = alignment.ofItem(if (justify == .auto) alignment.alone(template.justify_items) else justify, position.wayIn(tape, parent, n));
+    const down = alignment.ofItem(alignment.alone(if (own.align_self == .auto) template.align_items else alignment.inGrid(own.align_self)), position.wayDown(tape, parent, n));
     return .{
         .x = content_box.x + across.offset(content_box.w - outer.w),
         .y = content_box.y + down.offset(content_box.h - outer.h),

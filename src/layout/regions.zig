@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
 const geometry = @import("../geometry.zig");
 const layout = @import("../layout.zig");
+const css_alignment = @import("alignment.zig");
 const css_flows = @import("flows.zig");
 const inline_layout = @import("inline.zig");
 const leaf_callback = @import("leaf_callback.zig");
@@ -53,6 +54,9 @@ pub const Region = struct {
     /// as it laid out last.
     size: Size = .{},
     content: Size = .{},
+    /// The least length of its border box along its lines, where what lays it
+    /// out as an item asks.
+    least: ?f32 = null,
     /// Its border box in its flow before its edges moved to device pixels.
     exact: Size = .{},
     /// Where the baselines it holds lie below its top in its flow, where
@@ -247,6 +251,14 @@ pub const Level = struct {
             css_flows.turnInside(&record, lengths, inside[0], inside[1]);
             css_flows.turnOutside(&record, lengths, outside[0], outside[1]);
             if (lengths) |held| css_flows.notePicture(tape.layout_scratch.?, &copy.nodes.items(.layout)[record.node], &record, held);
+            if (n != 0 and modes[n] != outer) {
+                const parent = nodes.items(.parent)[n];
+                const held = nodes.items(.layout)[parent];
+                const is_item_of_grid = isGrid(tape, parent);
+                const is_down = is_item_of_grid or held.direction == .row;
+                const alignment = if (is_item_of_grid) record.align_self else record.align_self.within(held.align_cross);
+                record.align_self = css_alignment.ofOwnFlow(alignment, level.isOpposed(tape, n, outer)[@intFromBool(is_down)]);
+            }
             if (is_turned) {
                 record.marks.lines = .of(outer, false);
                 if (level.regions.items[next_region].is_cell) {
@@ -276,6 +288,10 @@ pub const Level = struct {
                 record.template = null;
                 record.subgrid = .{};
             }
+            if (source.node != 0) {
+                const outer = level.modeAround(tape, source.node, around);
+                if (modes[source.node] != outer) record.justify_self = css_alignment.ofOwnFlow(record.justify_self, level.isOpposed(tape, source.node, outer)[0]);
+            }
             if (level.subgridMode(source.node)) |mode| {
                 const held = try css_flows.ensureRecord(copy, gpa, record.node);
                 const flow = modes[source.node];
@@ -286,6 +302,15 @@ pub const Level = struct {
             try copy.grids.append(gpa, record);
         }
         try copy.copyDirections(gpa, tape, .{ .nodes = level.nodes.items });
+    }
+
+    /// Whether the lines and the blocks of element `n` of `tape`, which is in
+    /// the flow of `outer`, start from the other end than those of its parent.
+    fn isOpposed(level: *const Level, tape: *const Tape, n: u32, outer: WritingMode) [2]bool {
+        const is_rtl = if (recordOf(tape, n)) |record| record.is_rtl else false;
+        const own = css_flows.isReversed(level.modes.items[n], is_rtl, outer);
+        const around = recordOf(tape, tape.nodes.items(.parent)[n]) orelse return own;
+        return .{ own[0] != around.is_rtl, own[1] };
     }
 
     /// Gives each region from `next` on that comes before element `end` of
@@ -512,8 +537,22 @@ pub fn run(
         region.start = start;
         try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
     }
+    if (comptime layout.keepsCorners(@TypeOf(context))) turnCorners(level, tape, context);
     place(level, tape, frames);
     return size;
+}
+
+/// Turns the corner of each text of a mirrored region into the flow of its
+/// lines, as the copy laid out in that around them.
+fn turnCorners(level: *const Level, tape: *const Tape, context: anytype) void {
+    const frame = tape.layout_scratch.?.flows.?.frame;
+    const parents = tape.nodes.items(.parent);
+    for (level.nodes.items, level.copy.nodes.items(.kind), 0..) |n, kind, i| {
+        if (kind != .text or (i != 0 and level.nodes.items[i - 1] == n)) continue;
+        const lines: css_flows.Lines = .{ .mode = level.modes.items[parents[n]], .frame = frame };
+        const corner = layout.leafCorner(context, @fromBackingInt(n));
+        corner.* = lines.mirroredCorner(corner.*);
+    }
 }
 
 /// The least width of `tape`, as `layout.leastWidth` finds that of one of one
@@ -572,9 +611,47 @@ fn layRegions(
         try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
         switch (displayOf(tape, region.node)) {
             .table, .inline_table => try keepLeast(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize),
-            else => {},
+            else => if (hasOwnLength(tape, &level.copy, region)) {
+                region.least = try leastOf(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
+                // A text keeps the lines of its last layout, as the least has them.
+                try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
+            },
         }
     }
+}
+
+/// Whether `region` of `tape` is an item of a flex or of a grid container of
+/// `copy` that holds a text, which its own lines make as long as it is.
+fn hasOwnLength(tape: *const Tape, copy: *const Tape, region: *const Region) bool {
+    if (region.is_cell or copy.nodes.items(.layout)[region.leaf].height == .fixed) return false;
+    const end = tape.nodes.items(.end)[region.node];
+    if (std.mem.findScalar(Tape.Kind, tape.nodes.items(.kind)[region.node..end], .text) == null) return false;
+    const parent = copy.nodes.items(.parent)[region.leaf];
+    return isGrid(copy, parent) or switch (displayOf(copy, parent)) {
+        .flex, .inline_flex => true,
+        else => false,
+    };
+}
+
+/// The least length of `region` along its lines.
+fn leastOf(
+    comptime Error: type,
+    level: *Level,
+    tape: *Tape,
+    frames: Frames,
+    has_paragraphs: bool,
+    region: *const Region,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!Size,
+) Error!f32 {
+    const lengths = tape.layout_scratch.?.lengths.items.len;
+    defer dropLengths(tape.layout_scratch.?, lengths);
+    const around = try level.enterPart(tape, frames, region);
+    defer around.leave(level);
+    const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
+    const leaf = leaf_callback.given(&own);
+    return least(Error, &level.part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale }, leaf, @TypeOf(leaf).size);
 }
 
 /// Has the leaf of `region`, a table, no smaller than what the cells need,
@@ -592,23 +669,16 @@ fn keepLeast(
 ) Error!void {
     const lengths = tape.layout_scratch.?.lengths.items.len;
     defer dropLengths(tape.layout_scratch.?, lengths);
-    const space: layout.Space = .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale };
+    const length = try leastOf(Error, level, tape, frames, has_paragraphs, region, scale, context, leafSize);
+    const around = try level.enterPart(tape, frames, region);
+    defer around.leave(level);
+    const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
+    const leaf = leaf_callback.given(&own);
     const part = &level.part;
-    var size: Size = undefined;
-    for ([_]bool{ true, false }) |is_along| {
-        const around = try level.enterPart(tape, frames, region);
-        defer around.leave(level);
-        const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
-        const leaf = leaf_callback.given(&own);
-        if (is_along) {
-            size.w = try least(Error, part, .local, has_paragraphs, space, leaf, @TypeOf(leaf).size);
-            continue;
-        }
-        part.nodes.items(.layout)[0].height = .auto;
-        part.rare_layouts.items[0].min_height = .auto;
-        _ = try run(Error, part, .local, has_paragraphs, space, leaf, @TypeOf(leaf).size);
-        size.h = part.nodes.items(.rect)[0].h;
-    }
+    part.nodes.items(.layout)[0].height = .auto;
+    part.rare_layouts.items[0].min_height = .auto;
+    _ = try run(Error, part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale }, leaf, @TypeOf(leaf).size);
+    const size: Size = .{ .w = length, .h = part.nodes.items(.rect)[0].h };
     const shown = region.around.sizeOf(region.mode.sizeOf(size));
     const padding = level.copy.nodes.items(.layout)[region.leaf].padding;
     const at = std.sort.binarySearch(Tape.RareLayout, level.copy.rare_layouts.items, region.leaf, orderRareLayout).?;
@@ -761,13 +831,7 @@ fn startOf(copy: *const Tape, region: *const Region, scale: f32) geometry.Point 
     const is_reversed = css_flows.isReversed(region.mode, false, region.around);
     const across = if (is_reversed[0]) (rect.w - exact.w) * scale - low.x else low.x;
     const down = if (is_reversed[1]) (rect.h - exact.h) * scale - low.y else low.y;
-    return .{ .x = offPixel(down) / scale, .y = offPixel(across) / scale };
-}
-
-/// `off`, how far an edge stands from its device pixel, without what is no more
-/// than a rounding of floats, and short of the next pixel.
-fn offPixel(off: f32) f32 {
-    return if (@abs(off) <= wrap.tolerance) 0 else std.math.clamp(off, -0.5, 0.499);
+    return .{ .x = css_flows.offPixel(down) / scale, .y = css_flows.offPixel(across) / scale };
 }
 
 /// Finds how long the lines of `region`, a leaf of `copy`, may be: as long as
@@ -784,9 +848,10 @@ fn bound(copy: *const Tape, region: *Region, height: f32) void {
     while (at != 0) {
         at = parents[at];
         if (!isScrollContainer(copy, at)) continue;
-        room.h = definiteHeight(copy, at, height) orelse @min(room.h, largestHeight(copy, at) orelse room.h);
+        const window = outer.sizeOf(flows.window);
+        room.h = if (definiteHeight(copy, at, height)) |own| @min(own, window.h) else @min(room.h, largestHeight(copy, at) orelse room.h);
         const own = nodes.items(.layout)[at];
-        if (own.width == .fixed) room.w = own.width.fixed;
+        if (own.width == .fixed) room.w = @min(own.width.fixed, window.w);
         break;
     }
     region.room = outer.sizeOf(room);
