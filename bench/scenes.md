@@ -218,7 +218,7 @@ with `light-dark()`. Each message is a view.
 |---|---|---|
 | `hover` | The pointer moves onto another message. A sample covers handing the move to the library as well as the frame. | What a restyle costs whose values were all computed before. |
 | `accent` | The root declares another accent color, one that no frame before had. | What a change of a custom property costs that others are mixed from: every element computes its values again. |
-| `typing` | A letter goes into a field under the messages, which the frame before emptied. A sample covers handing the letter to the library as well as the frame. The page is 1440 high in place of 1080. | What a key press costs in a page of many custom properties: the field's body and the root's run, and every property stays what it was. |
+| `typing` | A letter goes into a field under the messages, not the one the field shows. A sample covers handing the letter to the library as well as the frame. The page is 1440 high in place of 1080. | What a key press costs in a page of many custom properties: the field's body and the root's run, and every property stays what it was. |
 
 A finished scene holds 121 rectangles, and 6 more where a message is
 hovered. gpui has no style sheets, so the scene has no gpui side, and

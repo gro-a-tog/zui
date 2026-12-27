@@ -909,6 +909,16 @@ pub const Target = struct {
         pub inline fn get(look: Look, comptime name: []const u8) @FieldType(style.Look, name) {
             return if (@field(look.set, name)) @field(look, name) else null;
         }
+
+        /// Whether `a` and `b` set the same fields to the same values, as
+        /// `eqlBits` compares them. A field that neither sets is undefined.
+        fn eql(a: Look, b: Look) bool {
+            if (a.set != b.set) return false;
+            inline for (@typeInfo(style.Look).@"struct".field_names) |name| {
+                if (@field(a.set, name) and !eqlBits(@field(a, name), @field(b, name))) return false;
+            }
+            return true;
+        }
     };
 
     /// Sixteen bits that stand in the padding after `node`, so a target keeps
@@ -2036,9 +2046,11 @@ fn isBitwise(comptime T: type) bool {
 
 /// Whether `a` and `b` are the same, field by field, as `std.meta.eql`
 /// compares them, except that a float is compared by its bits: 0 and -0
-/// compare equal and may still draw apart.
+/// compare equal and may still draw apart, and that a look compares what it
+/// sets.
 fn eqlBits(a: anytype, b: @TypeOf(a)) bool {
     const T = @TypeOf(a);
+    if (T == Target.Look) return a.eql(b);
     switch (@typeInfo(T)) {
         .@"struct" => |info| {
             if (info.layout == .@"bitpack") return a == b;
@@ -3433,6 +3445,12 @@ test eqlKept {
     try std.testing.expect(!tape.eqlKept(&kept.spare));
     tape.targets.items[0].hover.background = .rgb(0x445566);
     try std.testing.expect(tape.eqlKept(&kept.spare));
+    // The hover look sets no border color, so the tape holds whatever was there.
+    tape.targets.items[0].hover.border_color = .rgb(0x112233);
+    try std.testing.expect(tape.eqlKept(&kept.spare));
+    tape.targets.items[0].hover.set.border_color = true;
+    try std.testing.expect(!tape.eqlKept(&kept.spare));
+    tape.targets.items[0].hover.set.border_color = false;
     try tape.decors.append(gpa, .init(0, .{ .opacity = 0.5 }));
     try std.testing.expect(!tape.eqlKept(&kept.spare));
 }
