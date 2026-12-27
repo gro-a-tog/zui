@@ -2848,7 +2848,8 @@ pub fn declaredPositions(tape: *const Tape) []const Position {
 
 /// Appends a text and returns its index. `run` names bytes that are in
 /// `bytes` already, and holds no line yet. Asserts that `texts` has room.
-pub fn appendTextAssumeCapacity(tape: *Tape, run: Text) u32 {
+/// Inline: as a call, it cost each text about 40 instructions.
+pub inline fn appendTextAssumeCapacity(tape: *Tape, run: Text) u32 {
     const index = tape.texts.items.len;
     const added = tape.texts.addOneAssumeCapacity();
     added.* = run;
