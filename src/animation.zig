@@ -7189,7 +7189,7 @@ const Shaded = struct {
             .transition = &all,
         });
         defer ui.close(card);
-        ui.close(ui.open(.{ .id = .named("dot"), .animation = if (is_on) &.{ .keyframes = &pulse, .duration = .fromSeconds(1), .easing = .linear } else null }));
+        ui.close(ui.open(.{ .id = .named("dot"), .animation = if (is_on) comptime &.{ .keyframes = &pulse, .duration = .fromSeconds(1), .easing = .linear } else null }));
     }
 
     fn decorOf(window: *const TestWindow, n: u32) Tape.Decor {
