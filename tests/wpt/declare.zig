@@ -152,6 +152,9 @@ pub const Plan = struct {
     /// Whether it draws the lines of `text-decoration`, as the cascade said
     /// when it first styled it.
     is_decorating: []bool,
+    /// Whether its children share its 3D space, as the cascade said when it
+    /// first styled it.
+    is_space: []bool,
     /// Whether it is an inline box, as the cascade said when it first
     /// styled it: one that holds a block is declared as none.
     is_inline_box: []bool,
@@ -248,6 +251,8 @@ pub const Plan = struct {
         @memset(is_cloned, false);
         const is_decorating = try arena.alloc(bool, n);
         @memset(is_decorating, false);
+        const is_space = try arena.alloc(bool, n);
+        @memset(is_space, false);
         const is_inline_box = try arena.alloc(bool, n);
         @memset(is_inline_box, false);
         const bases = try arena.alloc(Base, n);
@@ -276,7 +281,7 @@ pub const Plan = struct {
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -366,11 +371,16 @@ pub const Plan = struct {
                 if (computed.display != .list_item) plan.line_heights[i] = computed.line_height;
                 is_changed = true;
             }
+            if (plan.page.pictures.getPtr(node)) |bytes| if (isStored(&core.views.items(.tape)[0], tape_node)) {
+                bytes.* = try storedPicture(plan.arena, bytes.*);
+                is_changed = true;
+            };
             // An element of `display: contents` has no box to have either.
             if (plan.displays[i].outer != .contents) {
                 plan.has_edges[i] = hasEdges(&computed);
                 plan.is_cloned[i] = isCloned(&core.views.items(.tape)[0], tape_node);
                 plan.is_decorating[i] = isDecorating(&core.views.items(.tape)[0], tape_node);
+                plan.is_space[i] = computed.rare(.transforms).transform_style == .preserve_3d;
             }
             if (plan.isBroken(node)) is_changed = true;
         }
@@ -383,6 +393,13 @@ pub const Plan = struct {
             }
         }
         return is_changed;
+    }
+
+    /// The picture that `file` holds as a file that turns it nowhere, or `file`
+    /// where it does not decode.
+    fn storedPicture(arena: Allocator, file: []const u8) Allocator.Error![]const u8 {
+        const picture = zui.image.decodeStored(arena, file) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else file;
+        return zui.image.encodePng(arena, picture.width, picture.height, picture.pixels);
     }
 
     /// Puts the page's root inside the window's, by what the cascade of
@@ -662,6 +679,14 @@ fn isDecorating(tape: *const Tape, node: u32) bool {
     const decor = tape.decorOf(node) orelse return false;
     const index = tape.decors.items[decor].effect.text_decoration;
     return index != 0 and !std.meta.eql(tape.decorations.?.entries.items[index - 1].declared.line, .none);
+}
+
+/// Whether the element at `node` of `tape` draws its picture as the file
+/// stores it, whatever way up the file says it is.
+fn isStored(tape: *const Tape, node: u32) bool {
+    const decor = tape.decorOf(node) orelse return false;
+    const images = tape.decors.items[decor].effect.images orelse return false;
+    return images.turn == .none;
 }
 
 /// Whether each fragment of the element at `node` of `tape` repeats its edges.
@@ -995,9 +1020,11 @@ const Walk = struct {
         // A positioned one stays the containing block of its blocks, which its
         // offset moves too, and one that draws lines draws them across the
         // text of its blocks (css-text-decor-4 §2), as no element without a
-        // box does.
+        // box does. One in a 3D space keeps its blocks out of the space, since
+        // it is their parent (css-transforms-2 §3d-rendering-contexts).
         const own = walk.plan.boxes[node];
-        const has_box = walk.plan.displays[node].is_offset or walk.plan.is_decorating[node];
+        const has_box = walk.plan.displays[node].is_offset or walk.plan.is_decorating[node] or
+            (walk.plan.isInlineBox(node) and walk.plan.is_space[walk.document.parent(node).?]);
         const box = if (!has_box) own.with(.{ .display = .contents }) else own.with(.{
             // Outside a paragraph it lays out as a block, and its blocks
             // take a percent height from the block around it.

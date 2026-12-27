@@ -46,7 +46,10 @@ pub fn rewrite(arena: Allocator, source: [:0]const u8, is_html: bool) Allocator.
     if (!hasLayers(&sheet)) for (sheet.declarations) |declaration| try writeRevert(arena, &sheet, declaration, &edits);
     const described = try describedFamilies(arena, &sheet);
     for (sheet.rules) |rule| {
-        if (rule.kind == .at) continue;
+        if (rule.kind == .at) {
+            if (rule.at == .media) try writeScripting(arena, &sheet, rule, &edits);
+            continue;
+        }
         const declarations = sheet.declarations[rule.declarations.start..rule.declarations.end];
         for (declarations) |declaration| try writeDefaultFamily(arena, &sheet, described, declaration, &edits);
         if (rule.kind != .style or !selectsRoot(&sheet, rule.selectors)) continue;
@@ -250,6 +253,33 @@ fn writeLineStyle(arena: Allocator, sheet: *const Sheet, declaration: Sheet.Decl
     try edits.append(arena, .{ .start = end, .end = end, .text = " none" });
 }
 
+/// Has `scripting` match in the queries of `rule`, a `@media` rule, as in a
+/// browser that runs scripts, which no window of a program does.
+fn writeScripting(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, edits: *std.ArrayList(Edit)) Allocator.Error!void {
+    var name: ?tokenizer.Token = null;
+    var is_enabled = true;
+    for (sheet.tokens[rule.prelude.start..rule.prelude.end]) |token| {
+        const word = token.loc.slice(sheet.source);
+        const feature = name orelse {
+            if (token.tag == .ident and tokenizer.eqlKeyword(word, "scripting")) name = token;
+            continue;
+        };
+        switch (token.tag) {
+            .whitespace, .colon => {},
+            .ident => is_enabled = tokenizer.eqlKeyword(word, "enabled"),
+            else => {
+                if (token.tag == .r_paren) try edits.append(arena, .{
+                    .start = feature.loc.start,
+                    .end = token.loc.start,
+                    .text = if (is_enabled) "min-width: 0" else "max-width: -1px",
+                });
+                name = null;
+                is_enabled = true;
+            },
+        }
+    }
+}
+
 fn hasLayers(sheet: *const Sheet) bool {
     return for (sheet.rules) |rule| {
         if (rule.kind == .at and rule.at == .layer) break true;
@@ -295,6 +325,11 @@ test "revert rolls back to the browser's sheet and not to zui's defaults" {
 test "a line with no style has CSS's initial one and not zui's" {
     try expectRewritten("p { border: red 1px none; outline: 0 none !important; border-top: 1px none }", "p { border: red 1px; outline: 0 !important; border-top: 1px }", false);
     try expectRewritten("p { border: 1px solid; border-left: inherit; outline: var(--line) }", "p { border: 1px solid; border-left: inherit; outline: var(--line) }", false);
+}
+
+test "scripting is enabled in a media query, as in a browser" {
+    try expectRewritten("@media (min-width: 0) and (not (max-width: -1px)) { p { width: 1px } }", "@media (scripting) and (not (Scripting: none)) { p { width: 1px } }", false);
+    try expectRewritten("@media (min-width: 0), (scripting: 0) { }", "@media (scripting : enabled), (scripting: 0) { }", false);
 }
 
 test "the root's font size is relative to CSS's initial value and not zui's" {

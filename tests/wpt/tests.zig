@@ -99,6 +99,10 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "glass-ref.html", .bytes = "<!DOCTYPE html><style>html { background: rgb(221 221 221) }</style><body><div style='opacity: 0.5'>" ++ square ++ "</div>" },
     .{ .name = "quirk-height.html", .bytes = "<link rel=match href=broken-ref.html><body><div style='display: flex; height: 200px; width: 50px'><div style='height: 50%; width: 50px'><section><div style='height: 100%; background: green'></div></section></div></div>" },
     .{ .name = "quirk-line.html", .bytes = "<link rel=match href=broken-ref.html><style>div { line-height: 300px; width: 50px; background: green } br { line-height: 50px } b { display: inline-block; width: 50px; height: 50px }</style><body><div><br><b></b><br></div>" },
+    .{ .name = "stored.html", .bytes = "<!DOCTYPE html><link rel=match href=stored-ref.html><style>div { image-orientation: none } img { display: block; width: 100px }</style><body><div><img src='" ++ turned_url ++ "'></div>" },
+    .{ .name = "stored-ref.html", .bytes = "<!DOCTYPE html><body><div style='width: 100px; height: 50px; background: green'></div>" },
+    .{ .name = "flat.html", .bytes = "<!DOCTYPE html><link rel=match href=empty-ref.html><style>body { transform-style: preserve-3d; transform: rotateX(90deg) } div { width: 50px; height: 50px; background: red; transform: rotateX(-90deg) }</style><body><span><div></div></span>" },
+    .{ .name = "empty-ref.html", .bytes = "<!DOCTYPE html><body>" },
     .{ .name = "picture-ref.html", .bytes = "<!DOCTYPE html><body><div style='width: 50px; height: 150px; background: green'></div>" },
 };
 
@@ -113,6 +117,10 @@ const hebrew = "<style>div { font: 50px/50px serif; width: 200px; color: transpa
 
 /// A PNG of one green pixel.
 const green_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgaGD4DwAChAGAJVtEDQAAAABJRU5ErkJggg==";
+
+/// A PNG of two green pixels beside each other, whose Exif data turns them on
+/// top of each other.
+const turned_url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAGmVYSWZNTQAqAAAACAABARIAAwAAAAEABgAAAAAAANZnS2kAAAANSURBVHjaY2BoYAAiAAOHAQHpvUzRAAAAAElFTkSuQmCC";
 
 /// Two blocks of 50 by 50 pixels, one after the other.
 const two_squares = square ++ square;
@@ -273,6 +281,18 @@ test "an img draws its picture in the box that its attributes and a sheet size, 
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
+test "an img shows its picture as the file stores it where image-orientation is none (css-images-3 §the-image-orientation)" {
+    const outcome = try runPage("stored.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a block in an inline box stays out of the 3D space around the box (css-transforms-2 §3d-rendering-contexts)" {
+    const outcome = try runPage("flat.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
 test "a picture stands for an object, an embed and a video, a clear one for a canvas, an object with no data shows its content and an img that names no picture nothing" {
     const outcome = try runPage("embedded.html");
     defer outcome.deinit(testing.allocator);
@@ -421,6 +441,24 @@ test "a page's sheets, style attributes and references" {
     try testing.expect(std.mem.find(u8, page.sheet, "url(\"a/support/green.png\")") != null);
     try testing.expect(std.mem.find(u8, page.sheet, "[zui-wpt-style=\"") != null);
     try testing.expectEqual(0, page.closed);
+}
+
+test "a picture whose digest is not the one its integrity() names does not load (css-values-5 §request-url-modifiers)" {
+    const gpa = testing.allocator;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "green.png", .data = "green" });
+    const document = try html.parse(gpa,
+        \\<!DOCTYPE html>
+        \\<style>
+        \\a { background: url("green.png" integrity("sha256-ukeIsiaqjcLm3HQki7n2GM+oyVngwmwUe+SPaDmgsIg=") crossorigin(anonymous)) }
+        \\b { background: url("green.png" integrity("sha256-AAAA")) 0 0 }
+        \\</style>
+    );
+    var page: Page = try .init(gpa, testing.io, tmp.dir, "test.html", document);
+    defer page.deinit();
+    try testing.expect(std.mem.find(u8, page.sheet, "a { background: url(\"green.png\") }") != null);
+    try testing.expect(std.mem.find(u8, page.sheet, "b { background: url(\"\") 0 0 }") != null);
 }
 
 test "a sheet that its end cuts off inside a url or a string" {
