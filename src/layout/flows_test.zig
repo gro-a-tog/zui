@@ -388,6 +388,18 @@ test "the mode of the body is that of the page around it (css-writing-modes-4 §
     const size = window.core.scene.viewport;
     try testing.expectEqual(Rect{ .x = size.w - 36, .y = 0, .w = 36, .h = size.h }, examples.rect(&window, .named("page")));
     try testing.expectEqual(Rect{ .x = size.w - 28, .y = 8, .w = 20, .h = size.h - 16 }, examples.rect(&window, .named("body")));
+
+    // It makes no formatting context of its own then, so the margins of what
+    // is in it go through it.
+    var collapsed = try examples.open(&page,
+        \\.html, .body, .a { display: block } .head { display: none }
+        \\.html { height: 100% }
+        \\.body { writing-mode: vertical-rl; margin: 8px }
+        \\.a { block-size: 20px; margin-block: 20px }
+    );
+    defer collapsed.deinit();
+    try testing.expectEqual(Rect{ .x = size.w - 60, .y = 0, .w = 60, .h = size.h }, examples.rect(&collapsed, .named("page")));
+    try testing.expectEqual(Rect{ .x = size.w - 40, .y = 8, .w = 20, .h = size.h - 16 }, examples.rect(&collapsed, .named("body")));
 }
 
 test "a flex container lays out along and across the lines of each mode (css-flexbox-1 §3)" {
