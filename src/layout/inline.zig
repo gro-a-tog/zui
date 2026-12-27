@@ -1707,7 +1707,7 @@ pub const Lines = struct {
             try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
             widest = @max(widest, line.offset + line.width);
             if (std.math.isInf(limit)) {
-                most = @max(most, line.offset - band.left + line.width + lines.floatsBeside(own_count, top, top + line.height));
+                most = @max(most, line.offset - band.left + indent.by + line.width + lines.floatsBeside(own_count, top, top + line.height));
                 own_count = lines.own.items.len;
             }
             top += line.height;
