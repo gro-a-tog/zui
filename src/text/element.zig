@@ -2992,7 +2992,8 @@ pub fn paintRun(
         if (mode.isVertical())
             try @call(.never_inline, makeParagraphRecords, .{ system, gpa, paragraphs.gpa, kept, target, mode, true })
         else
-            try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target, .horizontal_tb, false);
+            // In line, as LLVM takes it with no vertical text beside it.
+            try @call(.always_inline, makeParagraphRecords, .{ system, gpa, paragraphs.gpa, kept, target, .horizontal_tb, false });
         if (target.has_damage) noteOverhang(system, kept, mode);
     }
     if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);
@@ -3001,7 +3002,7 @@ pub fn paintRun(
     const range = kept.unit_records.items[u];
     const records = kept.records.items[range[0]..range[1]];
     try scene.ensureUnusedRecords(out, gpa, records.len);
-    text_system.placeRecords(out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color);
+    @call(.always_inline, text_system.placeRecords, .{ out.addManyAsSliceAssumeCapacity(records.len), records, origin, run.color });
     run.end_record = @intCast(out.items.len);
 }
 

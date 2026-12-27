@@ -1120,8 +1120,14 @@ fn pad(shaped: *Shaped, index: u32, start: f32, end: f32) void {
     }
 }
 
+/// The side of a base where the line before is: the over side, unless the
+/// ascenders of `lines` point to the block's end.
+fn startSide(lines: *const Lines) Ruby.Position {
+    return if (lines.is_flipped) .under else .over;
+}
+
 /// Grows `line` of `lines`, which comes after `count` others and stands as the
-/// boxes on it leave it, by what the annotations on it and those under the line
+/// boxes on it leave it, by what the annotations on it and those of the line
 /// before reach past the free room of both lines (css-ruby-1 §3.4).
 pub noinline fn makeRoom(lines: *Lines, content: Content, line: *Line, count: usize) void {
     const high = -line.baseline;
@@ -1143,34 +1149,30 @@ pub noinline fn makeRoom(lines: *Lines, content: Content, line: *Line, count: us
     }
     // How far each side reaches past the line's edge. Text of a small line
     // height alone may, and its lines then overlap.
-    var above = if (std.math.isInf(top)) 0 else @min(high - top, 0);
-    var below: Below = .{ .line = count, .reach = if (std.math.isInf(bottom)) 0 else @min(bottom - low, 0) };
-    var has_over = false;
+    var reaches: [2]f32 = if (std.math.isInf(top)) @splat(0) else .{ @min(high - top, 0), @min(bottom - low, 0) };
+    var has_ruby: [2]bool = @splat(false);
     for (lines.rubies.items) |column| {
         const box = content.boxes[column.box];
         if (!lines.is_present.items[column.box] or box.first < line.first) continue;
         const shift = lines.shiftOf(column.box);
-        switch (column.position) {
-            .over => {
-                const reach = high - (shift - box.ascent - column.reach());
-                above = if (has_over) @max(above, reach) else reach;
-                has_over = true;
-            },
-            .under => {
-                const reach = shift + box.descent + column.reach() - low;
-                below.reach = if (below.is_ruby) @max(below.reach, reach) else reach;
-                below.is_ruby = true;
-            },
-        }
+        const reach = switch (column.position) {
+            .over => high - (shift - box.ascent - column.reach()),
+            .under => shift + box.descent + column.reach() - low,
+        };
+        const side = @backingInt(column.position);
+        reaches[side] = if (has_ruby[side]) @max(reaches[side], reach) else reach;
+        has_ruby[side] = true;
     }
+    const start = @backingInt(startSide(lines));
     const before = lines.ruby_below[(count +% 1) & 1];
     const follows = count != 0 and before.line == count - 1;
-    if (has_over or (follows and before.is_ruby)) {
-        const grown = @max(above + if (follows) before.reach else 0, 0);
+    if (has_ruby[start] or (follows and before.is_ruby)) {
+        const grown = @max(reaches[start] + if (follows) before.reach else 0, 0);
         line.height += grown;
-        line.baseline += grown;
+        // `Lines.flipLine` measures the baseline from the other edge.
+        if (!lines.is_flipped) line.baseline += grown;
     }
-    lines.ruby_below[count & 1] = below;
+    lines.ruby_below[count & 1] = .{ .line = count, .reach = reaches[1 - start], .is_ruby = has_ruby[1 - start] };
 }
 
 /// Grows the last of `lines`, which stand, by the room under it.
@@ -1190,15 +1192,16 @@ pub fn heightBeside(lines: *const Lines, count: usize, height: f32) f32 {
     return if (below.is_ruby) height + @max(below.reach, 0) else height;
 }
 
-/// How far the annotations under `line` of `lines`, which stand, reach past it,
-/// in device pixels.
+/// How far the annotations at the end side of `line` of `lines`, which stand,
+/// reach past it, in device pixels.
 pub fn roomUnder(lines: *const Lines, boxes: []const Box, line: Line) f32 {
     const low = line.top + line.height;
+    const start = startSide(lines);
     var room: f32 = 0;
     for (lines.rubies.items) |column| {
         const box = boxes[column.box];
         const rect = lines.box_rects.items[column.box];
-        if (column.position == .over or rect.w < 0 or box.first < line.first or box.first > line.end or rect.y >= low) continue;
+        if (column.position == start or rect.w < 0 or box.first < line.first or box.first > line.end or rect.y >= low) continue;
         room = @max(room, rect.y + rect.h - box.padding.bottom + column.reach() - low);
     }
     return room;
@@ -1216,16 +1219,17 @@ pub noinline fn noteMarks(columns: []Column, offset: u32, side: Ruby.Position, h
 /// Where the annotations over or under element `offset` of the paragraph of
 /// `kept` end, at `side`, in the paragraph's device pixels, or null for none.
 pub noinline fn edgeOf(kept: *const Kept, offset: u32, side: Ruby.Position) ?f32 {
+    const is_start = side == startSide(&kept.lines);
     var edge: ?f32 = null;
     for (kept.lines.rubies.items) |column| {
         const rect = kept.lines.box_rects.items[column.box];
         if (column.position != side or !column.holds(offset) or rect.w < 0) continue;
         const padding = kept.shaped.boxes.items[column.box].padding;
         const room = column.distance + column.height;
-        edge = switch (side) {
-            .over => @min(edge orelse std.math.inf(f32), rect.y + padding.top - room),
-            .under => @max(edge orelse -std.math.inf(f32), rect.y + rect.h - padding.bottom + room),
-        };
+        edge = if (is_start)
+            @min(edge orelse std.math.inf(f32), rect.y + padding.top - room)
+        else
+            @max(edge orelse -std.math.inf(f32), rect.y + rect.h - padding.bottom + room);
     }
     return edge;
 }
@@ -1236,6 +1240,7 @@ pub noinline fn edgeOf(kept: *const Kept, offset: u32, side: Ruby.Position) ?f32
 pub noinline fn place(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32, at: geometry.Point) Allocator.Error!void {
     const paragraph = paragraphs.declared.items[p].node;
     const kept = &paragraphs.kept.items[p];
+    const start = startSide(&kept.lines);
     for (kept.lines.rubies.items) |*column| {
         const offset = column.annotation;
         const box = kept.shaped.boxes.items[column.box];
@@ -1244,7 +1249,7 @@ pub noinline fn place(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: 
         const width = box.margin_left + rect.w + box.margin_right;
         var corner: geometry.Point = .{
             .x = rect.x - box.margin_left + at.x,
-            .y = at.y + if (column.position == .over) rect.y + box.padding.top - column.distance - column.height else rect.y + rect.h - box.padding.bottom + column.distance,
+            .y = at.y + if (column.position == start) rect.y + box.padding.top - column.distance - column.height else rect.y + rect.h - box.padding.bottom + column.distance,
         };
         const inner = paragraphs.paragraphOfNode(paragraph + offset);
         const alignment = lookInside(tape, paragraph + offset).alignment;
@@ -1384,19 +1389,21 @@ fn paragraphAround(tape: *const Tape, paragraphs: *const inline_layout.Scratch, 
 /// under it.
 pub noinline fn extentOf(kept: *const Kept, line: Line) [2]f32 {
     var extent: [2]f32 = .{ line.top, line.top + line.height };
-    var over = std.math.inf(f32);
-    var under = -std.math.inf(f32);
+    const start = startSide(&kept.lines);
+    var top = std.math.inf(f32);
+    var bottom = -std.math.inf(f32);
     for (kept.lines.rubies.items) |column| {
         const box = kept.shaped.boxes.items[column.box];
         const rect = kept.lines.box_rects.items[column.box];
         if (rect.w < 0 or box.first < line.first or box.end > line.end) continue;
-        switch (column.position) {
-            .over => over = @min(over, rect.y + box.padding.top),
-            .under => under = @max(under, rect.y + rect.h - box.padding.bottom),
+        if (column.position == start) {
+            top = @min(top, rect.y + box.padding.top);
+        } else {
+            bottom = @max(bottom, rect.y + rect.h - box.padding.bottom);
         }
     }
-    if (std.math.isFinite(over)) extent[0] = @max(extent[0], over);
-    if (std.math.isFinite(under)) extent[1] = @min(extent[1], under);
+    if (std.math.isFinite(top)) extent[0] = @max(extent[0], top);
+    if (std.math.isFinite(bottom)) extent[1] = @min(extent[1], bottom);
     return extent;
 }
 
