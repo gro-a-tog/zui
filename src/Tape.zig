@@ -231,6 +231,11 @@ pub const Grid = struct {
     /// Written by layout: whether the element lays out a grid of its own, is a
     /// subgrid, or is only an item.
     role: Role = .item,
+    /// Written by layout: whether a subgrid whose lines run across those of the
+    /// grid it is in has its columns there as rows, and whether its rows run
+    /// from the bottom of that up.
+    is_turned: bool = false,
+    is_upward: bool = false,
     layout: u32 = 0,
     first: u32 = 0,
     last: u32 = 0,

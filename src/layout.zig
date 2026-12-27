@@ -8726,7 +8726,7 @@ fn prepareGrids(scratch: *Tape.LayoutScratch, grids: []Tape.Grid, columns: Colum
     }
     while (scratch.grid_layouts.items.len < layouts) try scratch.grid_layouts.append(gpa, .empty);
     for (grids) |*record| {
-        if (record.role == .root) scratch.grid_layouts.items[record.layout].is_rtl = columns.rareLayoutOf(record.node).is_rtl;
+        if (record.role == .root) scratch.grid_layouts.items[record.layout].is_reversed = .{ columns.rareLayoutOf(record.node).is_rtl, false };
     }
 }
 
@@ -8751,21 +8751,23 @@ fn markSubgrids(columns: Columns, n: usize) usize {
 /// own items.
 fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) Allocator.Error!void {
     const gpa = scratch.gpa;
-    const is_rtl = columns.rareLayoutOf(n).is_rtl;
+    const container = columns.gridOf(n).?;
+    const is_reversed: [2]bool = .{ columns.rareLayoutOf(n).is_rtl, container.is_upward };
     var c = n + 1;
     while (c < columns.end[n]) : (c = columns.end[c]) {
         const index = scratch.grid_items.items.len;
         try scratch.grid_items.append(gpa, gridItem(columns, c));
-        scratch.grid_items.items[index].is_in_rtl = is_rtl;
+        scratch.grid_items.items[index].is_in_reversed = is_reversed;
+        if (container.is_turned) scratch.grid_items.items[index].turn();
         try scratch.grid_nodes.append(gpa, @intCast(c));
         if (!columns.isSubgrid(c)) continue;
         try appendGridItems(scratch, columns, c);
         const record = columns.gridOf(c).?;
         const padding = columns.layout[c].padding;
         scratch.grid_subgrids.appendAssumeCapacity(.{
-            .template = record.template.?.*,
-            .columns = record.subgrid.columns,
-            .rows = record.subgrid.rows,
+            .template = if (record.is_turned) record.template.?.turned() else record.template.?.*,
+            .columns = if (record.is_turned) record.subgrid.rows else record.subgrid.columns,
+            .rows = if (record.is_turned) record.subgrid.columns else record.subgrid.rows,
             .insets = .{ .top = padding.top, .right = padding.right, .bottom = padding.bottom, .left = padding.left },
             .count = @intCast(scratch.grid_items.items.len - index - 1),
         });
@@ -8783,7 +8785,7 @@ fn gridItem(columns: Columns, c: usize) css_grid.Item {
     var item: css_grid.Item = .{
         .order = flexbox.order,
         .align_self = css_alignment.inGrid(flexbox.align_self),
-        .is_rtl = flexbox.is_rtl,
+        .is_reversed = .{ flexbox.is_rtl, false },
         .margin = .{
             .top = gridMargin(flexbox, lengths, .top),
             .right = gridMargin(flexbox, lengths, .right),
@@ -8799,6 +8801,7 @@ fn gridItem(columns: Columns, c: usize) css_grid.Item {
         item.column = own.column;
         item.row = own.row;
         item.justify_self = own.justify_self;
+        item.is_reversed[1] = own.is_upward;
     }
     const padding = layout.padding;
     const across = boxExtra(flexbox, padding.left + padding.right);

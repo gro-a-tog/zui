@@ -339,6 +339,8 @@ pub const Template = struct {
     /// specification has it (§grid-template-areas-property). Empty is
     /// `none`.
     areas: []const []const u8 = &.{},
+    /// Whether each string of `areas` is a column instead.
+    are_areas_turned: bool = false,
     /// CSS's `grid-auto-columns`: the sizes of the columns that the column
     /// templates do not size, repeated (§auto-tracks).
     auto_columns: []const TrackSize = &.{TrackSize.auto},
@@ -356,6 +358,29 @@ pub const Template = struct {
     align_items: SelfAlignment = .normal,
     justify_content: ContentAlignment = .normal,
     align_content: ContentAlignment = .normal,
+
+    /// The same grid with its rows as columns and its columns as rows.
+    pub fn turned(template: *const Template) Template {
+        return .{
+            .columns = template.rows,
+            .rows = template.columns,
+            .areas = template.areas,
+            .are_areas_turned = !template.are_areas_turned,
+            .auto_columns = template.auto_rows,
+            .auto_rows = template.auto_columns,
+            .flow = switch (template.flow) {
+                .row => .column,
+                .column => .row,
+            },
+            .is_dense = template.is_dense,
+            .column_gap = template.row_gap,
+            .row_gap = template.column_gap,
+            .justify_items = template.align_items,
+            .align_items = template.justify_items,
+            .justify_content = template.align_content,
+            .align_content = template.justify_content,
+        };
+    }
 
     fn tracks(template: *const Template, axis: Axis) []const TrackPart {
         return switch (axis) {
@@ -480,12 +505,19 @@ pub const Item = struct {
     has_ratio: bool = false,
     /// Whether it is a picture, which `normal` stretches along neither axis.
     is_replaced: bool = false,
-    /// Whether its own columns and text, and those of the grid or subgrid
-    /// it is in, run from right to left.
-    is_rtl: bool = false,
-    is_in_rtl: bool = false,
+    /// Whether its own columns and text run from right to left, and its own
+    /// rows from the bottom up, and whether those of the grid or subgrid it is
+    /// in do.
+    is_reversed: [2]bool = @splat(false),
+    is_in_reversed: [2]bool = @splat(false),
     /// What it declares as a subgrid, when it is one.
     subgrid: ?*const Subgrid = null,
+
+    /// Gives the item of a grid whose rows are its columns its place there.
+    pub noinline fn turn(item: *Item) void {
+        std.mem.swap(Placement, &item.column, &item.row);
+        std.mem.swap(SelfAlignment, &item.justify_self, &item.align_self);
+    }
 
     fn placement(item: *const Item, axis: Axis) Placement {
         return switch (axis) {
@@ -1033,9 +1065,9 @@ pub const Layout = struct {
     /// Whether an item of this layout's own `isHeightDependent`, as
     /// its columns were last measured.
     has_height_dependent: bool = false,
-    /// Whether the container's columns run from right to left. The caller
-    /// sets it on the layout of a grid of its own.
-    is_rtl: bool = false,
+    /// Whether the container's columns run from right to left, and its rows from
+    /// the bottom up. The caller sets it on the layout of a grid of its own.
+    is_reversed: [2]bool = @splat(false),
     /// Whether that differs between the grid and a subgrid in it, or
     /// between two of its subgrids.
     has_turned_subgrids: bool = false,
@@ -1044,14 +1076,15 @@ pub const Layout = struct {
     /// Whether a subgrid has a percent gap along an axis it takes from its
     /// parent.
     has_share_gap: bool = false,
-    /// The width of the content box that `arrange` last placed columns in.
-    width: f32 = 0,
+    /// The size of the content box that `arrange` last placed the tracks of
+    /// each axis in.
+    size: [2]f32 = @splat(0),
 
     pub const empty: Layout = .{};
 
-    /// Whether the tracks of `axis` run from right to left.
+    /// Whether the tracks of `axis` run from its end.
     fn isTurned(layout: *const Layout, axis: Axis) bool {
-        return layout.is_rtl and axis == .horizontal;
+        return layout.is_reversed[@backingInt(axis)];
     }
 
     pub fn deinit(layout: *Layout, gpa: Allocator) void {
@@ -1184,7 +1217,7 @@ pub const Layout = struct {
         for ([2]Axis{ .horizontal, .vertical }) |axis| {
             layout.gap[@backingInt(axis)] = resolveGap(template.gap(axis), spaces[@backingInt(axis)].size());
         }
-        const key = placementKey(template, items, repeats) +% @intFromBool(layout.is_rtl);
+        const key = placementKey(template, items, repeats) +% @intFromBool(layout.is_reversed[0]);
         if (layout.is_placed and key == layout.placement_key and layout.placed.items.len == items.len) {
             // Gaps, margins and insets move no item to other tracks, but the
             // margins of subgrid edges come from them.
@@ -1221,8 +1254,8 @@ pub const Layout = struct {
             child.base = @intCast(index + 1);
             child.self = @intCast(index);
             child.depth = placed.depth + 1;
-            child.is_rtl = item.is_rtl;
-            if (item.is_rtl != item.is_in_rtl) layout.has_turned_subgrids = true;
+            child.is_reversed = item.is_reversed;
+            if (!std.meta.eql(item.is_reversed, item.is_in_reversed)) layout.has_turned_subgrids = true;
             try child.placeSubgrid(gpa, subgrid, items[index + 1 ..][0..count], parent, placed);
         }
         layout.lift(items);
@@ -1266,6 +1299,7 @@ pub const Layout = struct {
     /// as its parent's that it spans, and its track list names its lines.
     fn prepareGrid(layout: *Layout, gpa: Allocator, template: *const Template, repeats: [2]u32, spans: [2]?u32) Allocator.Error!void {
         try layout.parseAreas(gpa, template.areas);
+        if (template.are_areas_turned) layout.turnAreas();
         layout.names.clearRetainingCapacity();
         for ([2]Axis{ .horizontal, .vertical }) |axis| {
             const index = @backingInt(axis);
@@ -1389,7 +1423,9 @@ pub const Layout = struct {
         }
         try layout.prepareGrid(gpa, template, repeats, spans);
         const inherited_from = layout.names.items.len;
-        defer if (layout.is_rtl != parent.is_rtl) if (spans[0]) |span| layout.turnNames(inherited_from, @intCast(span));
+        defer for ([2]Axis{ .horizontal, .vertical }, spans) |axis, span| {
+            if (layout.isTurned(axis) != parent.isTurned(axis)) if (span) |count| layout.turnNames(axis, inherited_from, @intCast(count));
+        };
 
         // The parent's explicit grid numbers the subgrid's first line so.
         var first: [2]i32 = undefined;
@@ -1489,9 +1525,9 @@ pub const Layout = struct {
                 // its margin, border and padding are given for.
                 var before = run.start;
                 var after = span - run.end;
-                if (axis == .horizontal and item.is_in_rtl) std.mem.swap(u32, &before, &after);
+                if (item.is_in_reversed[index]) std.mem.swap(u32, &before, &after);
                 placed.outer[index] = .{ .start = run.start + owner.outer[index].start, .end = run.end + owner.outer[index].start };
-                if (layout.has_turned_subgrids and axis == .horizontal and item.is_in_rtl != layout.isSizerRtl(items, placed.owner)) {
+                if (layout.has_turned_subgrids and item.is_in_reversed[index] != layout.isSizerTurned(axis, items, placed.owner)) {
                     @branchHint(.unlikely);
                     placed.outer[index] = .{ .start = owner.outer[index].end - run.end, .end = owner.outer[index].end - run.start };
                 }
@@ -1565,15 +1601,15 @@ pub const Layout = struct {
         }
     }
 
-    /// Whether the columns of the layout that sizes those of the subgrid at
-    /// `subgrid` run from right to left.
-    fn isSizerRtl(layout: *const Layout, items: []const Item, subgrid: u32) bool {
+    /// Whether the tracks of `axis` of the layout that sizes those of the
+    /// subgrid at `subgrid` run from its end.
+    fn isSizerTurned(layout: *const Layout, axis: Axis, items: []const Item, subgrid: u32) bool {
         var at = subgrid;
-        while (items[at].subgrid.?.columns) at = switch (layout.view[at].owner) {
-            Placed.none => return layout.is_rtl,
+        while (items[at].subgrid.?.axis(axis)) at = switch (layout.view[at].owner) {
+            Placed.none => return layout.isTurned(axis),
             else => |owner| owner,
         };
-        return items[at].is_rtl;
+        return items[at].is_reversed[@backingInt(axis)];
     }
 
     /// Fills `order` with the items in order-modified document order: by
@@ -1954,7 +1990,7 @@ pub const Layout = struct {
             };
             if (count == 0) {
                 // The one line of a grid with no tracks is at its start.
-                result[side] = base + if (is_turned) sizer.width else 0;
+                result[side] = base + if (is_turned) sizer.size[index] else 0;
                 continue;
             }
             const track = &tracks[
@@ -1971,11 +2007,11 @@ pub const Layout = struct {
         return result;
     }
 
-    /// Numbers the names from `from`, which a subgrid inherited from a grid
-    /// whose columns run the other way, from its own first column of `span`.
-    fn turnNames(layout: *Layout, from: usize, span: i32) void {
+    /// Numbers the names of `axis` from `from`, which a subgrid inherited from a
+    /// grid whose tracks run the other way, from its own first track of `span`.
+    fn turnNames(layout: *Layout, axis: Axis, from: usize, span: i32) void {
         for (layout.names.items[from..]) |*entry| {
-            if (entry.axis != .horizontal) continue;
+            if (entry.axis != axis) continue;
             entry.line = span - entry.line;
             entry.suffix = switch (entry.suffix) {
                 .none => .none,
@@ -2166,6 +2202,12 @@ pub const Layout = struct {
             if (area.run[0].count() * area.run[1].count() != area.cells) return layout.dropAreas();
         }
         layout.area_count = .{ columns.?, @intCast(strings.len) };
+    }
+
+    /// Makes the rows of the areas columns, and their columns rows.
+    noinline fn turnAreas(layout: *Layout) void {
+        for (layout.areas.items) |*area| std.mem.swap(Run, &area.run[0], &area.run[1]);
+        std.mem.swap(u32, &layout.area_count[0], &layout.area_count[1]);
     }
 
     fn dropAreas(layout: *Layout) void {
@@ -3265,8 +3307,8 @@ pub const Layout = struct {
         layout.arrangeTracks(false, axis, template, items, size, base);
     }
 
-    /// `arrangeOwn` for columns that run from right to left when `turned`,
-    /// each of which lands where it would from the left, seen in a mirror.
+    /// `arrangeOwn` for tracks that run from the end of `axis` when `turned`,
+    /// each of which lands where it would from the start, seen in a mirror.
     fn arrangeTracks(layout: *Layout, comptime turned: bool, axis: Axis, template: *const Template, items: []const Item, size: f32, base: f32) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
@@ -3285,7 +3327,7 @@ pub const Layout = struct {
             seen += 1;
             if (seen < open) position += gap + spread.between;
         }
-        if (axis == .horizontal) layout.width = size;
+        layout.size[index] = size;
         if (turned) for (tracks) |*track| {
             track.offset = size - track.offset - track.base;
         };
@@ -3362,15 +3404,19 @@ pub const Layout = struct {
             // §auto-margins: auto margins take the free space first, and an
             // item that does not fit runs past the end of its area.
             if (free <= 0) {
-                if (axis == .horizontal and item.is_in_rtl) offset += free;
+                if (item.is_in_reversed[index]) offset += free;
             } else if (margin_start == .auto and margin_end == .auto) {
                 offset += free / 2;
             } else if (margin_start == .auto) {
                 offset += free;
             }
-        } else if (axis == .horizontal and item.is_in_rtl) {
+        } else if (item.is_in_reversed[index]) {
             @branchHint(.unlikely);
-            offset += css_alignment.ofItem(alignment, .{ .is_reversed = true, .is_leftward = false, .is_self_reversed = item.is_rtl }).offset(free);
+            offset += css_alignment.ofItem(alignment, .{
+                .is_reversed = true,
+                .is_leftward = if (axis == .horizontal) false else null,
+                .is_self_reversed = item.is_reversed[index],
+            }).offset(free);
         } else switch (alignment) {
             .auto, .normal, .stretch, .start => {},
             .end => offset += free,
@@ -3381,7 +3427,7 @@ pub const Layout = struct {
             .last_baseline => offset += if (axis == .vertical) free - placed.shim else free,
             else => offset += css_alignment.ofItem(alignment, .{
                 .is_leftward = if (axis == .horizontal) false else null,
-                .is_self_reversed = axis == .horizontal and item.is_rtl,
+                .is_self_reversed = item.is_reversed[index],
             }).offset(free),
         }
         placed.offset[index] = start + offset;
@@ -3600,7 +3646,7 @@ fn placementKey(template: *const Template, items: []const Item, repeats: [2]u32)
         hashPlacement(&hasher, item.row);
         hasher.update(std.mem.asBytes(&item.order));
         if (item.subgrid) |subgrid| {
-            hasher.update(&.{ @intFromBool(subgrid.columns), @intFromBool(subgrid.rows), @intFromBool(item.is_rtl) });
+            hasher.update(&.{ @intFromBool(subgrid.columns), @intFromBool(subgrid.rows), @intFromBool(item.is_reversed[0]), @intFromBool(item.is_reversed[1]) });
             hasher.update(std.mem.asBytes(&subgrid.count));
             const own = &subgrid.template;
             hashParts(&hasher, own.columns);
