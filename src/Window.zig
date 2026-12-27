@@ -29,6 +29,7 @@ const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const Keyboard = @import("Keyboard.zig");
 const layout = @import("layout.zig");
+const layout_position = @import("layout/position.zig");
 const css_clamp = @import("layout/clamp.zig");
 const float_image = @import("layout/float_image.zig");
 const measured_list = @import("measured_list.zig");
@@ -1550,6 +1551,7 @@ fn isLaidOut(core: *const Self, views: *const Rows.Slice, index: u32, width: f32
 noinline fn keepsLayout(core: *const Self, views: *const Rows.Slice, index: u32, width: f32) bool {
     const space = &views.items(.space)[index];
     if (views.items(.dirty)[index].takes_width or !core.keepsWidth(space.width, width, views.items(.size)[index].w)) return false;
+    if (layout_position.isAgainstSpace(&views.items(.tape)[index])) return false;
     space.width = width;
     return true;
 }
@@ -4713,6 +4715,54 @@ test "a view whose root takes a percent of its slot's width lays out again when 
             .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
         };
         try testing.expectEqual(expected, records[0].rect);
+    }
+}
+
+/// A slot of a width, mounting a view whose root has one of its own and holds an
+/// element pinned to the right edge of the slot until `is_pinned` says not.
+const Pinned = struct {
+    pub const Props = struct { width: *const f32, is_pinned: *const bool };
+
+    pub fn render(_: *Pinned, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Inner, .{ .is_pinned = props.is_pinned.* }, .{ .width = .{ .fixed = props.width.* } });
+    }
+
+    const Inner = struct {
+        pub const Props = struct { is_pinned: bool };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            const root_box = ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 20 } });
+            defer ui.close(root_box);
+            if (props.is_pinned) ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .top = .zero, .right = .zero }, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = .rgb(0xa) }));
+        }
+    };
+};
+
+test "an element placed against the slot of its view moves when the slot's width changes" {
+    const gpa = testing.allocator;
+    var width: f32 = 200;
+    var is_pinned = true;
+    var window: TestWindow = try .init(gpa, testing.io, Pinned, .{ .width = &width, .is_pinned = &is_pinned }, .{ .size = .{ .w = 400, .h = 50 } });
+    defer window.deinit();
+    for ([_]f32{ 200, 300 }) |now| {
+        width = now;
+        window.invalidate();
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(Rect{ .x = now - 10, .y = 0, .w = 10, .h = 10 }, records[0].rect);
+    }
+    // A view whose last such element went reads nothing of it.
+    is_pinned = false;
+    for ([_]f32{ 300, 350 }) |now| {
+        width = now;
+        window.invalidate();
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(0, records.len);
     }
 }
 
