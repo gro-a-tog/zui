@@ -191,8 +191,9 @@ pub const Between = struct {
     /// Margins that are `auto` take the space that is left over. A box that
     /// is larger than the space between its insets keeps inside the
     /// containing block where it fits it (css-align-3 §4.4.1.2), unless its
-    /// alignment is `safe`.
-    pub fn place(between: Between, extent: f32, margins: [2]?f32, shares: Shares) f32 {
+    /// alignment is `safe`, and covers the start of one it is larger than,
+    /// which is its high end where `is_reversed`.
+    pub fn place(between: Between, extent: f32, margins: [2]?f32, shares: Shares, is_reversed: bool) f32 {
         const before = margins[0] orelse 0;
         const outer = before + extent + (margins[1] orelse 0);
         const free = between.size - between.leading - between.trailing - outer;
@@ -204,7 +205,7 @@ pub const Between = struct {
         if (free >= 0 or shares.fits != shares.over) return start + before;
         const least = @min(between.leading, 0);
         const most = between.size - @min(between.trailing, 0) - outer;
-        return @max(@min(start, most), least) + before;
+        return (if (is_reversed) @min(@max(start, least), most) else @max(@min(start, most), least)) + before;
     }
 };
 

@@ -504,13 +504,13 @@ pub const Option = struct {
     area: ?style.anchor.Area = null,
     flips: style.anchor.Flips = .none,
 
-    /// The position over `own`, the one its element declares, in a containing
-    /// block that reads from right to left where `is_reversed`.
-    /// `anchored` is as `Placement.beside` takes it.
-    fn over(option: *const Option, own: *const Placement, anchored: ?style.Anchor, is_reversed: bool) Placement {
-        var made = if (option.placement) |*found| found.* else own.*;
-        if (option.area) |area| made.position_area = area else made = made.beside(anchored);
-        for (option.flips.items) |flip| made.mirror(.of(flip orelse break, is_reversed));
+    /// The position over `own`, the one its element declares, where that and its
+    /// containing block read as `ways`. `anchored` is as `Placement.beside`
+    /// takes it.
+    fn over(option: *const Option, own: *const Placement, anchored: ?style.Anchor, ways: Ways) Placement {
+        var made = if (option.placement) |*found| found.onScreen(ways) else own.*;
+        if (option.area) |area| made.position_area = ways.areaOf(area) else made = made.beside(anchored);
+        for (option.flips.items) |flip| made.mirror(.of(flip orelse break, ways.container));
         return made;
     }
 };
@@ -552,6 +552,17 @@ pub const Placement = struct {
             inline for (limits) |name| @field(made, name) = @field(record, name);
             if (tape.lengthsOf(record)) |lengths| made.lengths = lengths.*;
         }
+        return made;
+    }
+
+    /// It with its alignments and its area across the screen and down.
+    fn onScreen(own: *const Placement, ways: Ways) Placement {
+        var made = own.*;
+        if (own.position_area) |area| made.position_area = ways.areaOf(area);
+        if (!ways.container.is_upright) return made;
+        std.mem.swap(style.anchor.Alignment, &made.alignments[0], &made.alignments[1]);
+        // No side of the axis is the left or the right one (css-align-3 §4.1).
+        if (made.alignments[1].keyword == .left or made.alignments[1].keyword == .right) made.alignments[1].keyword = .start;
         return made;
     }
 
@@ -704,12 +715,15 @@ const Mirror = enum {
     /// Its right side becomes its top.
     antidiagonal,
 
-    fn of(flip: style.anchor.Flip, is_reversed: bool) Mirror {
+    /// The line of `flip` in a containing block that reads as `way`.
+    fn of(flip: style.anchor.Flip, way: Ways.Way) Mirror {
         return switch (flip) {
-            .x, .@"inline" => .across,
-            .y, .block => .down,
+            .x => .across,
+            .y => .down,
+            .@"inline" => if (way.is_upright) .down else .across,
+            .block => if (way.is_upright) .across else .down,
             // The start of the text becomes the start of the blocks.
-            .start => if (is_reversed) .antidiagonal else .diagonal,
+            .start => if (way.is_reversed[0] != way.is_reversed[1]) .antidiagonal else .diagonal,
         };
     }
 
@@ -1333,11 +1347,9 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
     const beside: ?style.Anchor = if (placed == .anchored) placed.anchored else null;
     const finder: Finder = .init(declared, scratch, tape, space.scale);
     const container = finder.containerOf(n);
-    const reversed: Reversed = .{
-        .container = tape.isRightToLeft(container orelse 0),
-        .self = position.rareLayoutOf(tape, n).is_rtl,
-    };
-    const own: Placement = .of(scratch, tape, n, &entry.properties);
+    const ways: Ways = .of(tape, container, n);
+    const declares: Placement = .of(scratch, tape, n, &entry.properties);
+    const own = declares.onScreen(ways);
     // `areaBlockOf` gives the block of what is held where something is.
     var outer = if (beside == null) position.areaBlockOf(scratch, tape, n, space) else declared.window orelse position.initialBlock(space, tape.nodes.items(.rect)[0]);
     if (beside != null and declared.window == null) {
@@ -1350,8 +1362,8 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
         .default = undefined,
         .container = container,
         .is_anew = entry.chosen == null or entry.chosen.? != option,
-        .placement = if (option == 0) own.beside(beside) else declared.optionsOf(entry)[option - 1].over(&own, beside, reversed.container),
-        .declared = own,
+        .placement = if (option == 0) own.beside(beside) else declared.optionsOf(entry)[option - 1].over(&own, beside, ways),
+        .declared = declares,
     };
     errdefer release(declared, scratch, tape, n);
     declared.uses.clearRetainingCapacity();
@@ -1372,8 +1384,8 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
     const area: ?[2]style.anchor.Area.Span = spans: {
         const around = anchored orelse break :spans null;
         const found = placement.position_area orelse break :spans null;
-        const across = found.across.physical(reversed.container, reversed.self);
-        const down = found.down.physical(false, false);
+        const across = found.across.physical(ways.container.is_reversed[0], ways.self.is_reversed[0]);
+        const down = found.down.physical(ways.container.is_reversed[1], ways.self.is_reversed[1]);
         held.block.x, held.block.w = trackOf(across, .{ outer.x, outer.w }, .{ around.x, around.w });
         held.block.y, held.block.h = trackOf(down, .{ outer.y, outer.h }, .{ around.y, around.h });
         held.follows = .{ true, true };
@@ -1385,7 +1397,7 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
     if (anchored != null) for (placement.alignments, &held.follows) |alignment, *follows| {
         if (alignment.keyword == .anchor_center) follows.* = true;
     };
-    try take(&.{ .finder = &finder, .n = n, .key = entry.key, .is_anew = held.is_anew, .default = default, .container = container, .block = held.block, .reversed = reversed, .placement = placement }, held);
+    try take(&.{ .finder = &finder, .n = n, .key = entry.key, .is_anew = held.is_anew, .default = default, .container = container, .block = held.block, .ways = ways, .placement = placement }, held);
     if (default) |found| if (held.follows[0] or held.follows[1]) if (declared.useOf(finder.keyOf(found))) |use| {
         const now = finder.movedNow(found, container).?;
         held.by = Follow.along(held.follows, .{ .x = now.x - use.by.x, .y = now.y - use.by.y });
@@ -1415,8 +1427,8 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
         const block_start = if (axis == 0) held.block.x else held.block.y;
         const middle = if (anchored) |around| (if (axis == 0) around.x + around.w / 2 else around.y + around.h / 2) - block_start else 0;
         var aligned = alignedBy(alignment, if (area) |spans| spans[axis] else .all, was_auto, .{
-            .container = axis == 0 and reversed.container,
-            .self = axis == 0 and reversed.self,
+            .container = ways.container.is_reversed[axis],
+            .self = ways.self.is_reversed[axis],
         }, middle) orelse {
             held.ways[axis] = .fills;
             continue;
@@ -1427,7 +1439,7 @@ pub noinline fn hold(declared: *Declared, scratch: *position.Scratch, tape: *Tap
         // §4.4.1.2).
         if (if (container) |c| isScrollContainer(tape, c) else scratch.viewport == null) {
             if (placed == .absolute) {
-                if (axis == 0 and reversed.container) aligned.limit[0] = -std.math.inf(f32) else aligned.limit[1] = std.math.inf(f32);
+                if (ways.container.is_reversed[axis]) aligned.limit[0] = -std.math.inf(f32) else aligned.limit[1] = std.math.inf(f32);
             } else if (alignment.overflow == .auto and default != null and container == null) {
                 // Paint moves both the page and the box.
                 const page: Point = if (tape.clipOf(0)) |clip| movedBy(tape, .{ .of = .{ .clip = clip } }, space.scale) else .{};
@@ -1478,17 +1490,21 @@ pub const Trials = struct {
         }
         const order = entry.properties.position_try_order;
         if (order == .normal or trials.count - from < 2) return trials;
+        const is_upright = Ways.of(tape, Finder.init(declared, scratch, tape, space.scale).containerOf(n), n).container.is_upright;
         // A stable sort by the size of the space each leaves (§6.2).
         var sizes: [style.anchor.max_fallbacks + 1]f32 = undefined;
         for (from..trials.count) |i| {
             try hold(declared, scratch, tape, n, space, trials.order[i]);
             defer release(declared, scratch, tape, n);
             const block = position.insetBlockOf(scratch, tape, n, declared.held.?.block);
-            const size = switch (order) {
+            const is_across = switch (order) {
                 .normal => unreachable,
-                .most_width, .most_inline_size => block.w,
-                .most_height, .most_block_size => block.h,
+                .most_width => true,
+                .most_height => false,
+                .most_inline_size => !is_upright,
+                .most_block_size => is_upright,
             };
+            const size = if (is_across) block.w else block.h;
             const option = trials.order[i];
             var at = i;
             while (at > from and sizes[at - 1] < size) : (at -= 1) {
@@ -1689,9 +1705,37 @@ fn translated(rect: Rect, by: Point) Rect {
     return .{ .x = rect.x + by.x, .y = rect.y + by.y, .w = rect.w, .h = rect.h };
 }
 
-/// Whether the text of the containing block and of the element runs from right
-/// to left.
+/// Whether the containing block and the element start at the high end of an
+/// axis.
 const Reversed = struct { container: bool, self: bool };
+
+/// How the containing block of an element and the element read on screen.
+const Ways = struct {
+    container: Way,
+    self: Way,
+
+    const Way = struct {
+        /// Whether its lines run up or down.
+        is_upright: bool = false,
+        /// Whether it starts at its right and at its bottom.
+        is_reversed: [2]bool,
+
+        fn of(tape: *const Tape, n: u32) Way {
+            const turned = position.turnedFlows(tape) orelse return .{ .is_reversed = .{ tape.isRightToLeft(n), false } };
+            return .{ .is_upright = turned.modes.items[n].isVertical(), .is_reversed = position.startsReversed(tape, n) };
+        }
+    };
+
+    /// Those of element `n` of `tape`, which stands on that as on the screen,
+    /// and of `container`, which makes its containing block.
+    fn of(tape: *const Tape, container: ?u32, n: u32) Ways {
+        return .{ .container = .of(tape, container orelse 0), .self = .of(tape, n) };
+    }
+
+    fn areaOf(ways: Ways, area: style.anchor.Area) style.anchor.Area {
+        return area.onScreen(ways.container.is_upright, ways.self.is_upright);
+    }
+};
 
 /// Writes into the position of `held` each length it takes from an anchor. One
 /// that finds no anchor and has no fallback leaves the property at its initial
@@ -1751,7 +1795,7 @@ const Query = struct {
     /// window, and that block.
     container: ?u32,
     block: Rect,
-    reversed: Reversed,
+    ways: Ways,
     placement: *const Placement,
 
     /// The length that `taken` comes to, or null where it finds no anchor.
@@ -1794,8 +1838,12 @@ const Query = struct {
         switch (function.takes) {
             .size => |dimension| {
                 const is_across = switch (query.placement.turnedDimension(dimension)) {
-                    .width, .@"inline", .self_inline => true,
-                    .height, .block, .self_block => false,
+                    .width => true,
+                    .height => false,
+                    .@"inline" => !query.ways.container.is_upright,
+                    .block => query.ways.container.is_upright,
+                    .self_inline => !query.ways.self.is_upright,
+                    .self_block => query.ways.self.is_upright,
                     .own => switch (of) {
                         .size => |name| isAcross(name),
                         .margin, .inset => |side| side == .left or side == .right,
@@ -1814,8 +1862,9 @@ const Query = struct {
         const is_across = inset == .left or inset == .right;
         const is_low = inset == .left or inset == .top;
         const edges: [2]f32 = if (is_across) .{ rect.x - query.block.x, rect.x + rect.w - query.block.x } else .{ rect.y - query.block.y, rect.y + rect.h - query.block.y };
-        const is_reversed = is_across and query.reversed.container;
-        const is_self_reversed = is_across and query.reversed.self;
+        const axis = @intFromBool(!is_across);
+        const is_reversed = query.ways.container.is_reversed[axis];
+        const is_self_reversed = query.ways.self.is_reversed[axis];
         const at = switch (side) {
             .inside => edges[@intFromBool(!is_low)],
             .outside => edges[@intFromBool(is_low)],
