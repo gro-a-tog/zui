@@ -4466,6 +4466,23 @@ test "a table that floats or is out of flow is no narrower than its columns (CSS
     try expectRect(driver, .named("placed"), .{ .y = 20, .w = 60, .h = 10 });
 }
 
+test "a part of a table that floats is a block in the cell that the table makes around it (css-display-3 §2.7, CSS 2.2 §17.2.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const cell: Node = comptime .{ .box = .{ .display = .table_cell, .width = .{ .fixed = 30 }, .height = .{ .fixed = 10 } } };
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = .{ .id = .named("table"), .display = .table, .width = .{ .fixed = 200 } }, .inside = &.{
+            rowOf(.{ .id = .named("row"), .display = .table_row, .float = .right }, &.{ cell, cell }),
+        } },
+        rowOf(.{ .display = .table, .width = .{ .fixed = 200 } }, &.{
+            .{ .box = .{ .id = .named("cell"), .display = .table_cell, .float = .right, .width = .{ .fixed = 20 }, .height = .{ .fixed = 10 } } },
+        }),
+    }), .{}, .{ .size = .{ .w = 300, .h = 100 } });
+    try expectRect(driver, .named("table"), .{ .w = 200, .h = 10 });
+    try expectRect(driver, .named("row"), .{ .x = 140, .w = 60, .h = 10 });
+    try expectRect(driver, .named("cell"), .{ .x = 180, .y = 10, .w = 20, .h = 10 });
+}
+
 test "a table out of flow takes no more room than its containing block has, wherever its insets put it (css-tables-3 §abspos)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

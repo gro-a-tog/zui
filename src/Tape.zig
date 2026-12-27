@@ -2431,6 +2431,7 @@ pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, length
     const record = tape.rare_layouts.addOneAssumeCapacity();
     record.* = flexbox;
     record.lengths = index;
+    if (flexbox.display.isTableKind()) record.display = flexbox.display.floated(flexbox.float);
     if (has_columns) {
         @branchHint(.unlikely);
         try tape.markColumns(gpa, record);

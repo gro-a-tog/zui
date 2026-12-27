@@ -3227,7 +3227,7 @@ pub fn nextRecords(
     }
     var flexbox: Tape.RareLayout = .{
         .node = node,
-        .display = s.display.box(),
+        .display = s.display.box().floated(s.float),
         .reverse = s.reverse,
         .wrap = s.wrap,
         .line_gap = gaps.line_gap.px,

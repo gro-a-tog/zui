@@ -67,7 +67,7 @@ pub const Display = struct {
             .flex, .grid, .webkit_box => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
             .table => .{ .outer = .block, .inner = .table, .is_out_of_flow = is_out_of_flow },
             .table_cell, .table_caption => .{ .outer = .block, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
-            .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .table, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
+            .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = if (is_out_of_flow) .flow else .table, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
         };
         var result = of_display;
         result.is_floating = result.outer != .none and float != .none and position != .absolute and position != .fixed;
