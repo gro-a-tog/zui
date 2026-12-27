@@ -427,13 +427,54 @@ pub const RareLayout = struct {
         /// the margins at its start and at its end that collapse with its own.
         trims_lines_start: bool = false,
         trims_lines_end: bool = false,
-        /// Which way its lines run and its blocks follow each other: its own
-        /// `writing-mode`, or the one it inherits. An element without a record
-        /// is horizontal.
-        mode: style.WritingMode = .horizontal_tb,
+        /// How its lines run. An element without a record is horizontal.
+        lines: Lines = .horizontal_tb,
         /// Whether `setMode` gave it another `display` than the declared one.
         is_apart: bool = false,
+
+        /// A writing mode, and for the two that set glyphs upright whether
+        /// `text-orientation` lays them on their side, by which their lines have
+        /// another baseline (css-writing-modes-4 §4.2).
+        pub const Lines = enum(u3) {
+            horizontal_tb,
+            vertical_rl,
+            vertical_lr,
+            sideways_rl,
+            sideways_lr,
+            vertical_rl_sideways,
+            vertical_lr_sideways,
+
+            pub fn of(way: style.WritingMode, is_sideways: bool) Lines {
+                return switch (way) {
+                    .vertical_rl => if (is_sideways) .vertical_rl_sideways else .vertical_rl,
+                    .vertical_lr => if (is_sideways) .vertical_lr_sideways else .vertical_lr,
+                    inline else => |other| @field(Lines, @tagName(other)),
+                };
+            }
+
+            pub fn isSideways(lines: Lines) bool {
+                return lines == .vertical_rl_sideways or lines == .vertical_lr_sideways;
+            }
+
+            pub fn mode(lines: Lines) style.WritingMode {
+                return switch (lines) {
+                    .vertical_rl_sideways => .vertical_rl,
+                    .vertical_lr_sideways => .vertical_lr,
+                    inline else => |other| @field(style.WritingMode, @tagName(other)),
+                };
+            }
+
+            /// Whether the baseline they stand on is the central one.
+            pub fn isCentral(lines: Lines) bool {
+                return lines == .vertical_rl or lines == .vertical_lr;
+            }
+        };
     };
+
+    /// Its own `writing-mode`, or the one it inherits.
+    pub inline fn writingMode(record: *const RareLayout) style.WritingMode {
+        return record.marks.lines.mode();
+    }
 
     /// Gives the element the writing mode `mode`, and one inside an element of
     /// another, `around`, a formatting context of its own
@@ -450,7 +491,7 @@ pub const RareLayout = struct {
             else => declared,
         };
         record.marks.is_apart = record.display != declared;
-        record.marks.mode = mode;
+        record.marks.lines = .of(mode, false);
     }
 
     /// The aspect ratio of an element that has none and a `calc-size()`
@@ -3208,14 +3249,19 @@ pub inline fn isRightToLeft(tape: *const Tape, node: u32) bool {
 
 /// The writing mode of element `node`: its own, or the one it inherits.
 pub fn modeOf(tape: *const Tape, node: u32) style.WritingMode {
+    return tape.linesOf(node).mode();
+}
+
+/// How the lines of element `node` run.
+pub fn linesOf(tape: *const Tape, node: u32) RareLayout.Marks.Lines {
     const found = std.sort.binarySearch(RareLayout, tape.rare_layouts.items, node, orderRareLayout) orelse return .horizontal_tb;
-    return tape.rare_layouts.items[found].marks.mode;
+    return tape.rare_layouts.items[found].marks.lines;
 }
 
 /// Whether an element of the tape has a vertical writing mode.
 pub fn hasModes(tape: *const Tape) bool {
     for (tape.rare_layouts.items) |*record| {
-        if (record.marks.mode.isVertical()) return true;
+        if (record.marks.lines != .horizontal_tb) return true;
     }
     return false;
 }

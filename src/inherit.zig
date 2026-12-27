@@ -208,9 +208,9 @@ pub fn restyleView(core: *Core, row: u32) Allocator.Error!void {
     tape.spacings = core.groups.spacings;
     if (tape.spacings) |table| if (table.has_modes) {
         const was = if (tape.layout_scratch) |scratch| scratch.mode else .horizontal_tb;
-        const mode = core.groups.spacingOf(core.groups.get(base).spacing).writing.mode;
-        try flows.noteModes(tape, gpa, mode);
-        if (mode != was) change = .layout;
+        const writing = core.groups.spacingOf(core.groups.get(base).spacing).writing;
+        try flows.noteModes(tape, gpa, writing);
+        if (writing.mode != was) change = .layout;
     };
     try mark(core, row, change);
 }

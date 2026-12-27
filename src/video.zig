@@ -47,6 +47,7 @@ test {
     _ = controls;
     _ = element;
     _ = @import("video/test.zig");
+    _ = @import("video/plane_test.zig");
     if (has_files) _ = @import("video/file_test.zig");
     if (has_files) _ = @import("video/Stretch.zig");
 }

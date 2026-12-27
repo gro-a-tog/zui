@@ -170,6 +170,31 @@ pub fn ofItem(alignment: grid.SelfAlignment, way: Way) Shares {
     };
 }
 
+/// `alignment`, a `style.AlignSelf` or a `grid.SelfAlignment`, of an item whose
+/// own content starts from the end that the content of its container starts
+/// from, or from the other where `is_opposed` is true.
+pub fn ofOwnFlow(alignment: anytype, is_opposed: bool) @TypeOf(alignment) {
+    const is_flow = @TypeOf(alignment) == style.AlignSelf;
+    const start: @TypeOf(alignment) = if (is_flow) .flow_start else .start;
+    return switch (alignment) {
+        .self_start => if (!is_opposed) start else if (is_flow) .flow_end else .end_safe,
+        .self_start_unsafe => if (!is_opposed) start else if (is_flow) .flow_end_unsafe else .end,
+        .self_end => if (is_opposed) start else if (is_flow) .flow_end else .end_safe,
+        .self_end_unsafe => if (is_opposed) start else if (is_flow) .flow_end_unsafe else .end,
+        else => alignment,
+    };
+}
+
+/// `alignment` for a box that shares no baseline with others, as one out of
+/// flow or among blocks does not (css-align-3 §4.2).
+pub fn alone(alignment: grid.SelfAlignment) grid.SelfAlignment {
+    return switch (alignment) {
+        .baseline => .start,
+        .last_baseline => .end,
+        else => alignment,
+    };
+}
+
 /// Whether a box whose size is `auto` fills what it is aligned in, as it
 /// does by `justify-self` and `align-self` of these alone (css-align-3 §6.1).
 pub fn isFilling(alignment: grid.SelfAlignment) bool {

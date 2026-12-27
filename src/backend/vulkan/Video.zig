@@ -10,6 +10,7 @@ const zui = @import("zui");
 const geometry = zui.geometry;
 const scene = zui.scene;
 const Player = zui.video.Player;
+const Context = @import("Context.zig");
 const vk = @import("ffi/vk.zig");
 const ffi = @import("ffi/video.zig");
 const Video = @This();
@@ -32,6 +33,10 @@ const max_sets = 256;
 
 /// Made when a frame first draws a video.
 pipeline: ?ffi.Pipeline = null,
+/// The variant that draws a video where it lies flat, made with `pipeline`.
+flat: ?ffi.Pipeline.Variant = null,
+/// The variant that draws one through a plane, made when a frame first does.
+projective: ?ffi.Pipeline.Variant = null,
 /// The textures of each video the renderer drew.
 textures: std.ArrayList(Texture) = .empty,
 /// Textures no video draws any more, which a frame in flight may still
@@ -134,6 +139,9 @@ pub const Frame = struct {
     staging: ?vk.Buffer = null,
     uploads: std.ArrayList(Upload) = .empty,
     draws: std.ArrayList(Draw) = .empty,
+    /// The video records in the frame's planes, which the renderer lists
+    /// before `place`.
+    in_planes: std.ArrayList(InPlane) = .empty,
     /// The pictures it samples from the images a GPU decoded them into,
     /// each kept from being decoded over until the GPU has finished the
     /// frame.
@@ -148,6 +156,7 @@ pub const Frame = struct {
         frame.release();
         frame.uploads.deinit(gpa);
         frame.draws.deinit(gpa);
+        frame.in_planes.deinit(gpa);
         frame.holds.deinit(gpa);
         frame.timelines.deinit(gpa);
         frame.* = undefined;
@@ -191,20 +200,47 @@ const Upload = struct {
     planes: [2][]const u8,
 };
 
+/// A video record that a plane of a 3D rendering context draws.
+pub const InPlane = struct {
+    /// The entry of the scene's videos.
+    entry: u32,
+    record: scene.Record,
+    /// The run of the frame's planes that draws it, by its index.
+    run: u32,
+};
+
+pub const Found = struct {
+    /// The record, by its index in its segment.
+    record: u32,
+    /// The entry of the scene's videos.
+    entry: u32,
+};
+
+/// The first record of segment `segment` from `first` up to `end` that draws
+/// a video with a player, or null when none does.
+pub fn findRecord(drawn: *const scene.Scene, segment: u32, first: u32, end: u32) ?Found {
+    const records = drawn.segments.items[segment].records.items;
+    var found: ?Found = null;
+    for (drawn.videos.entries.items, 0..) |entry, index| {
+        if (entry.player == null) continue;
+        for (entry.places.items) |noted| {
+            if (noted.segment != segment or noted.record < first or noted.record >= end) continue;
+            if (found) |nearest| if (nearest.record <= noted.record) continue;
+            const drawn_entry = records[noted.record].videoIndex() orelse continue;
+            if (drawn_entry == index) found = .{ .record = noted.record, .entry = @intCast(index) };
+        }
+    }
+    return found;
+}
+
 /// What a copy from a buffer into a texture starts at a multiple of: the
 /// bytes of the widest texel a picture has, which is a pair of samples of
 /// two bytes, or four bytes of RGBA.
 const staging_alignment = 4;
 
-/// One video record of the frame's items.
+/// One video record of the frame's items, or of its planes.
 pub const Draw = struct {
-    /// The item, by its index among the scene's items, and the record, by
-    /// its index in the item's segment.
-    item: u32,
-    record: u32,
-    /// Where the record draws, in window coordinates, for the renderer to
-    /// cull it by.
-    box: geometry.Rect,
+    place: Place,
     /// The box that cuts the picture, in its segment's coordinates, and the
     /// part of the video that would fill it, which ends before 0 or after 1
     /// where the box is larger than the picture.
@@ -227,6 +263,42 @@ pub const Draw = struct {
     /// image of a GPU decoder is larger than its picture.
     extent: [2]f32 = .{ 1, 1 },
     set: ffi.Set,
+
+    pub const Place = union(enum) {
+        item: struct {
+            /// The item, by its index among the scene's items, and the
+            /// record, by its index in the item's segment.
+            item: u32,
+            record: u32,
+            /// Where the record draws, in window coordinates, for the
+            /// renderer to cull it by.
+            box: geometry.Rect,
+        },
+        /// The run of the frame's planes, by its index.
+        run: u32,
+    };
+
+    /// The draw of `shown` before the picture is known.
+    fn init(at: Place, shown: scene.Record) Draw {
+        const steps: f32 = scene.Record.fixed_steps;
+        const cut = shown.videoCut();
+        return .{
+            .place = at,
+            .rect = cut.box,
+            .part = if (cut.is_larger) partIn(cut, shown.rect) else cut.part,
+            .within = if (cut.is_larger) shown.rect else null,
+            .radii = scene.fitRadii(.{
+                @as(f32, @floatFromInt(shown.a[0])) / steps,
+                @as(f32, @floatFromInt(shown.a[1])) / steps,
+                @as(f32, @floatFromInt(shown.a[2])) / steps,
+                @as(f32, @floatFromInt(shown.a[3])) / steps,
+            }, cut.box.w, cut.box.h),
+            .alpha = @as(f32, @floatFromInt(shown.end_color.a)) / 255,
+            .turns = 0,
+            .color = .{},
+            .set = undefined,
+        };
+    }
 };
 
 pub fn deinit(video: *Video, gpa: Allocator, device: vk.Device) void {
@@ -236,31 +308,32 @@ pub fn deinit(video: *Video, gpa: Allocator, device: vk.Device) void {
         for (video.retired.items) |*retired| retired.texture.deinit(device, pipeline.*);
         pipeline.deinit(device);
     }
+    if (video.flat) |*flat| flat.deinit(device);
+    if (video.projective) |*projective| projective.deinit(device);
     video.textures.deinit(gpa);
     video.retired.deinit(gpa);
     video.* = undefined;
 }
 
 pub const Options = struct {
-    instance: vk.Instance,
+    io: std.Io,
+    context: *Context,
     device: vk.Device,
     sampler: vk.Sampler,
     /// The renderer's pipeline of the records.
     records: *const vk.Pipeline,
     target_format: vk.Format,
-    /// The lock the renderer holds while it submits to the device's queue,
-    /// which a decoder on the device takes too. It outlives every player.
-    queue_lock: *std.Io.Mutex,
     /// The renderer's counts of textures and staging buffers to refuse, as
     /// `Renderer.image_failures` and `Renderer.buffer_failures` say.
     image_failures: ?*std.atomic.Value(u32) = null,
     buffer_failures: ?*std.atomic.Value(u32) = null,
 };
 
-/// Lists in `frame` the draw of each video record `drawn` draws, with an
-/// upload when its texture lacks the player's picture, and starts a player no
-/// renderer drew before decoding. The GPU must have finished what `frame` held
-/// before. Without room it fails as though it had not been called.
+/// Lists in `frame` the draw of each video record that `drawn` draws and of
+/// each that `Frame.in_planes` names, with an upload when its texture lacks
+/// the player's picture, and starts a player no renderer drew before decoding.
+/// The GPU must have finished what `frame` held before. Without room it fails
+/// as though it had not been called.
 pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, drawn: *const scene.Scene) (vk.Error || Allocator.Error)!void {
     if (!is_enabled) return;
     const device = options.device;
@@ -271,16 +344,20 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     errdefer video.unplace(frame);
     if (!video.has_looked) {
         video.has_looked = true;
-        if (device.decoding) |*decoding| video.gpu = decoding.gpu(options.instance, device, options.queue_lock);
+        if (device.decoding) |*decoding| video.gpu = decoding.gpu(options.context.instance, device, &options.context.queue_lock);
     }
-    if (video.pipeline == null) video.pipeline = try .init(device, .{
+    const made: ffi.Pipeline.Options = .{
         .vertex = &vertex_shader,
         .fragment = &fragment_shader,
         .records = options.records,
         .target_format = options.target_format,
         .sets = max_sets,
-    });
+        .cache = options.context.pipeline_cache.cache,
+    };
+    if (video.pipeline == null) video.pipeline = try .init(device, made);
     const pipeline = video.pipeline.?;
+    if (video.flat == null) video.flat = try makeVariant(pipeline, options, made, .flat);
+    if (video.projective == null and frame.in_planes.items.len != 0) video.projective = try makeVariant(pipeline, options, made, .projective);
     // Before the holds go, since the release of a player's last hold may
     // free the player, and with it the images that retired views are of.
     video.collect(device, pipeline, drawn);
@@ -294,6 +371,9 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
         if (entry.places.items.len == 0) continue;
         const first_draw = frame.draws.items.len;
         for (entry.places.items) |at| try listDraws(gpa, frame, drawn, at, @intCast(index));
+        for (frame.in_planes.items) |shown| {
+            if (shown.entry == index) try frame.draws.append(gpa, .init(.{ .run = shown.run }, shown.record));
+        }
         if (frame.draws.items.len == first_draw) continue;
         player.begin(.{ .format = .planes, .is_deep = true, .gpu = video.gpu });
         const picture = player.showing() orelse {
@@ -392,6 +472,14 @@ pub fn place(video: *Video, gpa: Allocator, options: Options, frame: *Frame, dra
     }
 }
 
+/// Makes `variant` from the context's pipeline cache, and saves the cache
+/// when the driver compiled it.
+fn makeVariant(pipeline: ffi.Pipeline, options: Options, made: ffi.Pipeline.Options, variant: vk.Pipeline.Variant) vk.Error!ffi.Pipeline.Variant {
+    const result = try pipeline.initVariant(options.device, made, variant);
+    options.context.savePipelineCache(options.io) catch |err| log.info("the pipeline cache is not saved: {t}", .{err});
+    return result;
+}
+
 /// Undoes the last `place` of `frame`, whose frame is not drawn: each
 /// texture forgets the picture it was to take, so that the next `place`
 /// uploads it, and a texture retired then waits for the next.
@@ -416,26 +504,11 @@ fn listDraws(gpa: Allocator, frame: *Frame, drawn: *const scene.Scene, at: zui.v
     for (drawn.items.items, 0..) |item, item_index| {
         if (item.segment != at.segment or at.record < item.first or at.record - item.first >= item.len) continue;
         const offset = drawn.placements.items[item.placement].offset;
-        const steps: f32 = scene.Record.fixed_steps;
-        const cut = shown.videoCut();
-        try frame.draws.append(gpa, .{
+        try frame.draws.append(gpa, .init(.{ .item = .{
             .item = @intCast(item_index),
             .record = at.record,
             .box = .{ .x = shown.rect.x + offset.x, .y = shown.rect.y + offset.y, .w = shown.rect.w, .h = shown.rect.h },
-            .rect = cut.box,
-            .part = if (cut.is_larger) partIn(cut, shown.rect) else cut.part,
-            .within = if (cut.is_larger) shown.rect else null,
-            .radii = .{
-                @as(f32, @floatFromInt(shown.a[0])) / steps,
-                @as(f32, @floatFromInt(shown.a[1])) / steps,
-                @as(f32, @floatFromInt(shown.a[2])) / steps,
-                @as(f32, @floatFromInt(shown.a[3])) / steps,
-            },
-            .alpha = @as(f32, @floatFromInt(shown.end_color.a)) / 255,
-            .turns = 0,
-            .color = .{},
-            .set = undefined,
-        });
+        } }, shown));
     }
 }
 
@@ -630,40 +703,71 @@ pub fn recordUploads(commands: vk.CommandBuffer, frame: *Frame) void {
     }
 }
 
-/// Where and how a placement puts the records of an item.
-pub const Placed = struct {
-    /// The target's size in device pixels.
+/// The target of a draw, and how the renderer cuts and fades it.
+pub const Target = struct {
+    /// In device pixels.
     size: [2]u32,
-    offset: geometry.Point,
     scale: f32,
     opacity: f32,
-    /// The curves of the rounded clips that cut the item: `curve_count` of
-    /// them from `first_curve` in the buffer of set `set` of `records`, the
-    /// renderer's pipeline of the records.
+    /// The renderer's pipeline of the records, and its set whose buffer
+    /// holds the curves and the maps.
     records: *const vk.Pipeline,
     set: u32,
+};
+
+/// Where a placement puts the records of an item.
+pub const Placed = struct {
+    target: Target,
+    offset: geometry.Point,
+    /// The curves of the rounded clips that cut the item, in the buffer of
+    /// `Target.set`.
     first_curve: u32,
     curve_count: u32,
     /// The scissor that is set, which stays set.
     scissor: vk.Area,
 };
 
-/// Records draw `index` of the frame with `pipeline`, the renderer's, inside
-/// the scissor that is set. The caller binds its own pipeline again after
-/// it.
-pub fn record(pipeline: ?ffi.Pipeline, commands: vk.CommandBuffer, frame: *const Frame, index: u32, placed: Placed) void {
+/// Records draw `index` of the frame inside the scissor that is set. The
+/// caller binds its own pipeline again after it.
+pub fn record(video: *const Video, commands: vk.CommandBuffer, frame: *const Frame, index: u32, placed: Placed) void {
     if (!is_enabled) return;
     const draw = frame.draws.items[index];
-    const alpha = draw.alpha * placed.opacity;
-    if (!(alpha > 0)) return;
-    const s = placed.scale;
+    const target = placed.target;
+    if (!(draw.alpha * target.opacity > 0)) return;
+    const s = target.scale;
+    const constants = constantsOf(draw, target, placed.offset, placed.first_curve, placed.curve_count);
+    const pipeline = video.pipeline.?;
+    const flat = video.flat.?;
+    const within = draw.within orelse return pipeline.draw(flat, commands, draw.set, target.records, target.set, &constants);
+    const outer = placed.scissor;
+    const shown = pixelsIn(.{ .x = (within.x + placed.offset.x) * s, .y = (within.y + placed.offset.y) * s, .w = within.w * s, .h = within.h * s }, target.size)
+        .intersect(.{ .x = outer.x, .y = outer.y, .w = outer.w, .h = outer.h });
+    if (shown.isEmpty()) return;
+    commands.setScissor(.{ .x = shown.x, .y = shown.y, .w = shown.w, .h = shown.h });
+    pipeline.draw(flat, commands, draw.set, target.records, target.set, &constants);
+    commands.setScissor(outer);
+}
+
+/// Records draw `index` of the frame, one of a run of a plane, whose map is
+/// at `plane` in the buffer of `Target.set` with `half_planes` half-planes
+/// after it. The caller binds its own pipeline again after it.
+pub fn recordInPlane(video: *const Video, commands: vk.CommandBuffer, frame: *const Frame, index: u32, target: Target, plane: u32, half_planes: u32) void {
+    if (!is_enabled) return;
+    const draw = frame.draws.items[index];
+    if (!(draw.alpha * target.opacity > 0)) return;
+    const constants = constantsOf(draw, target, .{}, plane, half_planes);
+    video.pipeline.?.draw(video.projective.?, commands, draw.set, target.records, target.set, &constants);
+}
+
+fn constantsOf(draw: Draw, target: Target, offset: geometry.Point, first_cut: u32, cut_count: u32) ffi.Constants {
+    const s = target.scale;
     const matrix = draw.color.matrix();
-    const constants: ffi.Constants = .{
-        .rect = .{ (draw.rect.x + placed.offset.x) * s, (draw.rect.y + placed.offset.y) * s, draw.rect.w * s, draw.rect.h * s },
-        .target = .{ .width = @intCast(placed.size[0]), .height = @intCast(placed.size[1]) },
-        .curves = placed.first_curve,
-        .how = .{ .turns = draw.turns, .is_rgba = draw.is_rgba, .curves = @intCast(placed.curve_count) },
-        .alpha = alpha,
+    return .{
+        .rect = .{ (draw.rect.x + offset.x) * s, (draw.rect.y + offset.y) * s, draw.rect.w * s, draw.rect.h * s },
+        .target = .{ .width = @intCast(target.size[0]), .height = @intCast(target.size[1]) },
+        .cuts = first_cut,
+        .how = .{ .turns = draw.turns, .is_rgba = draw.is_rgba, .cuts = @intCast(cut_count) },
+        .alpha = draw.alpha * target.opacity,
         .part = draw.part,
         .radii = .{ draw.radii[0] * s, draw.radii[1] * s, draw.radii[2] * s, draw.radii[3] * s },
         .from_luma = matrix.columns[0] ++ .{draw.extent[0]},
@@ -671,12 +775,4 @@ pub fn record(pipeline: ?ffi.Pipeline, commands: vk.CommandBuffer, frame: *const
         .from_red = matrix.columns[2] ++ .{draw.lies[0]},
         .offset = matrix.offset ++ .{draw.lies[1]},
     };
-    const within = draw.within orelse return pipeline.?.draw(commands, draw.set, placed.records, placed.set, &constants);
-    const outer = placed.scissor;
-    const shown = pixelsIn(.{ .x = (within.x + placed.offset.x) * s, .y = (within.y + placed.offset.y) * s, .w = within.w * s, .h = within.h * s }, placed.size)
-        .intersect(.{ .x = outer.x, .y = outer.y, .w = outer.w, .h = outer.h });
-    if (shown.isEmpty()) return;
-    commands.setScissor(.{ .x = shown.x, .y = shown.y, .w = shown.w, .h = shown.h });
-    pipeline.?.draw(commands, draw.set, placed.records, placed.set, &constants);
-    commands.setScissor(outer);
 }

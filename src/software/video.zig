@@ -58,7 +58,7 @@ pub const Sampler = struct {
     /// The color under `at`, a point of the record from 0 at its left and
     /// top to 1 at its right and bottom: red, green, blue and alpha, each
     /// from 0 to 1, with straight alpha.
-    pub fn colorAt(sampler: Sampler, at: Vec2) @Vector(4, f32) {
+    pub inline fn colorAt(sampler: Sampler, at: Vec2) @Vector(4, f32) {
         const shown = sampler.origin + at * sampler.extent;
         // Where the point is in the picture as it is stored, which shows
         // upright after `turns` quarter turns clockwise.

@@ -18,12 +18,16 @@ const regions = @import("regions.zig");
 const style = @import("../style.zig");
 const LineCache = @import("../text/LineCache.zig");
 const Tape = @import("../Tape.zig");
+const wrap = @import("../text/wrap.zig");
 const WritingMode = style.WritingMode;
 
 /// What layout keeps for a tape with a vertical element.
 pub const Scratch = struct {
     /// The mode that each element of the whole tape lays out in.
     modes: std.ArrayList(WritingMode) = .empty,
+    /// Whether the text in each of them stands on its side by its
+    /// `text-orientation`, as the elements declare it.
+    sideways: std.ArrayList(bool) = .empty,
     /// The mode of the flow that the tape being laid out stands in, which its
     /// rectangles are in.
     frame: WritingMode = .horizontal_tb,
@@ -37,6 +41,8 @@ pub const Scratch = struct {
     /// that holds what overflows it, which bounds the lines of an orthogonal
     /// flow (css-writing-modes-4 §7.3.1).
     room: geometry.Size = .{},
+    /// The size of the window, which bounds them too.
+    window: geometry.Size = .{},
     /// The size on screen of the space of the whole tape, in which its
     /// rectangles turn from one flow to another.
     screen: geometry.Size = .{},
@@ -57,6 +63,7 @@ pub const Scratch = struct {
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
         assert(scratch.depth == 0);
         scratch.modes.deinit(gpa);
+        scratch.sideways.deinit(gpa);
         scratch.ratios.deinit(gpa);
         for (scratch.levels.items) |level| {
             level.deinit(gpa);
@@ -123,7 +130,7 @@ pub fn readModes(gpa: Allocator, modes: *std.ArrayList(WritingMode), tape: *cons
         mode.* = if (kind == .text or kind == .icon)
             outer
         else if (record) |held|
-            (if (takesMode(held)) outer else held.marks.mode)
+            (if (takesMode(held)) outer else held.writingMode())
         else
             .horizontal_tb;
     }
@@ -153,6 +160,7 @@ pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, win
         if (mode != if (n == 0) frame else flows.modes.items[parent]) break true;
     } else frame.isVertical() and takesAnchors(tape);
     flows.room = window;
+    flows.window = window;
     flows.ratios.clearRetainingCapacity();
     try flows.ratios.ensureUnusedCapacity(gpa, tape.rare_layouts.items.len);
     for (tape.rare_layouts.items, 0..) |*record, i| {
@@ -166,7 +174,7 @@ pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, win
 /// principal writing mode `frame`, by which each element in it has or has not
 /// a formatting context of its own.
 fn spreadPrincipal(tape: *Tape, gpa: Allocator, frame: WritingMode) Allocator.Error!void {
-    if (tape.modeOf(0) != frame) (try ensureRecord(tape, gpa, 0)).marks.mode = frame;
+    if (tape.modeOf(0) != frame) (try ensureRecord(tape, gpa, 0)).marks.lines = .of(frame, false);
     if (tape.declaredBy(0).tag != (comptime Tape.Tag.named("html"))) return;
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
@@ -225,6 +233,13 @@ pub fn frameOf(tape: *const Tape) WritingMode {
 /// `frameOf` for the tape that `scratch` is of.
 pub fn frameIn(scratch: *const Tape.LayoutScratch) WritingMode {
     return if (scratch.apart.has_modes) scratch.flows.?.frame else .horizontal_tb;
+}
+
+/// Whether a box of the tape that keeps `scratch` lays out in another writing
+/// mode than the one around it.
+pub fn hasRegions(scratch: *const Tape.LayoutScratch) bool {
+    const flows = scratch.flows orelse return false;
+    return scratch.apart.has_modes and flows.has_regions;
 }
 
 /// Turns `tape` and its rectangles, whose space is `screen` large there, into
@@ -301,12 +316,26 @@ pub const Lines = struct {
         return .fromParts(.{ @floatCast(own.x), @floatCast(own.y) });
     }
 
+    /// `corner` of a box that the lines run through along the flow of the tape,
+    /// but from another end, as it stands where the lines start.
+    pub fn mirroredCorner(lines: Lines, corner: LineCache.Corner) LineCache.Corner {
+        if (lines.isPlain() or lines.mode.isOrthogonal(lines.frame)) return corner;
+        const own = lines.cornerFromTape(corner).offset();
+        return .fromParts(.{ @floatCast(offPixel(own.x)), @floatCast(offPixel(own.y)) });
+    }
+
     /// The corner of `rect`, a box of the tape, where lines in it start.
     pub fn cornerOf(lines: Lines, rect: geometry.Rect) geometry.Point {
         const corner = rectBetween(.{ .x = 0, .y = 0, .w = 0, .h = 0 }, lines.mode, lines.frame, lines.frame.sizeOf(.{ .w = rect.w, .h = rect.h }));
         return .{ .x = rect.x + corner.x, .y = rect.y + corner.y };
     }
 };
+
+/// `off`, how far an edge stands from its device pixel, without what is no more
+/// than a rounding of floats, and short of the next pixel.
+pub fn offPixel(off: f32) f32 {
+    return if (@abs(off) <= wrap.tolerance) 0 else std.math.clamp(off, -0.5, 0.499);
+}
 
 /// `shift`, how far a box stands from its device pixel in the flow of `frame`,
 /// along the line of `text`, a text of `tape` inside the box.
@@ -512,17 +541,17 @@ test isReversed {
 }
 
 /// Gives each element of `tape` the writing mode that it declares for what is
-/// inside it or that it inherits: `base` where no element around it declares
-/// one. Out of line, as few windows have a vertical text.
-pub noinline fn noteModes(tape: *Tape, gpa: Allocator, base: WritingMode) Allocator.Error!void {
+/// inside it or that it inherits: that of `base` where no element around it
+/// declares one. Out of line, as few windows have a vertical text.
+pub noinline fn noteModes(tape: *Tape, gpa: Allocator, base: style.Writing) Allocator.Error!void {
     const records = tape.inherited.items;
-    const has_modes = base.isVertical() or for (records) |record| {
+    const has_modes = base.mode.isVertical() or for (records) |record| {
         if (declaredMode(record)) |mode| {
             if (mode.isVertical()) break true;
         }
     } else false;
     if (tape.layout_scratch) |scratch| {
-        scratch.mode = base;
+        scratch.mode = base.mode;
         scratch.apart.has_modes = has_modes;
     }
     if (!has_modes) {
@@ -530,30 +559,37 @@ pub noinline fn noteModes(tape: *Tape, gpa: Allocator, base: WritingMode) Alloca
         return;
     }
     const flows = try tape.ensureFlows(gpa);
-    tape.layout_scratch.?.mode = base;
+    tape.layout_scratch.?.mode = base.mode;
     tape.layout_scratch.?.apart.has_modes = true;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const parents = nodes.items(.parent);
     try flows.modes.resize(gpa, nodes.len);
+    try flows.sideways.resize(gpa, nodes.len);
     const modes = flows.modes.items;
     const recorded = tape.rare_layouts.items.len;
     var next: usize = 0;
     var next_record: usize = 0;
-    for (modes, kinds, parents, 0..) |*mode, kind, parent, i| {
+    for (modes, flows.sideways.items, kinds, parents, 0..) |*mode, *is_sideways, kind, parent, i| {
         const n: u32 = @intCast(i);
-        const around = if (parent == n) base else modes[parent];
+        const around = if (parent == n) base.mode else modes[parent];
         mode.* = around;
+        is_sideways.* = if (parent == n) base.orientation == .sideways else flows.sideways.items[parent];
         if (next < records.len and records[next].node == n) {
-            mode.* = declaredMode(records[next]) orelse mode.*;
+            if (records[next].declared.spacing) |spacing| {
+                mode.* = spacing.writing.mode;
+                is_sideways.* = spacing.writing.orientation == .sideways;
+            }
             next += 1;
         }
         if (next_record < recorded and tape.rare_layouts.items[next_record].node == n) {
-            tape.rare_layouts.items[next_record].setMode(mode.*, around);
+            const record = &tape.rare_layouts.items[next_record];
+            record.setMode(mode.*, around);
+            record.marks.lines = .of(mode.*, is_sideways.*);
             next_record += 1;
         } else if (mode.isVertical() and (kind == .box or kind == .slot)) {
             var record: Tape.RareLayout = .bare(nodes, n);
-            record.marks.mode = mode.*;
+            record.marks.lines = .of(mode.*, is_sideways.*);
             try tape.appendRareLayout(gpa, record, null);
         }
     }
