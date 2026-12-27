@@ -93,7 +93,9 @@ views: Rows = .empty,
 /// Rows whose view was destroyed. It always has room for every row, so that
 /// destroying a view cannot fail.
 free_views: std.ArrayList(u32) = .empty,
-by_key: std.hash_map.Custom(Tape.Key, u32, KeyContext, std.hash_map.default_max_load_percentage) = .empty,
+/// At most half full, since each mount of a frame looks its view up and a
+/// lookup walks past every taken slot between the key's own and where it is.
+by_key: std.hash_map.Custom(Tape.Key, u32, KeyContext, 50) = .empty,
 /// Keys removed from `by_key` since it was last rehashed. Each leaves a
 /// tombstone that later lookups probe past, as `rehash` in std/hash_map.zig
 /// says, which a virtual list that keeps scrolling makes many of.
