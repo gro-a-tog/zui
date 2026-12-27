@@ -4543,7 +4543,8 @@ fn Pass(
             if (flexible and pass.transferred(.horizontal, 0) != null) return width;
             const taken = @floor((x + width) * pass.scale + 0.5) - @floor(x * pass.scale + 0.5);
             if (hasRoom(taken / pass.scale, room, pass.scale)) return width;
-            pass.scratch.is_root_held = true;
+            // Only a part, whose root has a record, is asked.
+            if (flexible) pass.scratch.is_root_held = true;
             return atLeast(atMost(width, atLeast(try pass.minContent(0), room)), pass.columns.layout[0].width.fit.min);
         }
 
@@ -10157,6 +10158,16 @@ test "a slot that fits is asked for its content, then for its height" {
         .{ .node = slot, .width = null },
         .{ .node = slot, .width = 120 },
     }, paragraph.calls.items);
+}
+
+test "a root of a tape with no record is as wide as its least content in a narrower space" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{ .direction = .row });
+    for (0..3) |_| _ = try append(&tape, .box, root, fixed(130, 10));
+    try std.testing.expectEqual(0, tape.rare_layouts.items.len);
+    const size = try run(Allocator.Error, &tape, .{ .width = 320, .height = 240 }, {}, noLeaf);
+    try std.testing.expectEqual(geometry.Size{ .w = 390, .h = 10 }, size);
 }
 
 test "a slot as wide as its content gets narrower with it" {
