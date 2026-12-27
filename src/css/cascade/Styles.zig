@@ -1188,8 +1188,8 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
 
 /// Steps what moves the properties of `Motions.Stepped` of the element of
 /// `up`, whose style `styled` the cascade just made of the entries `entries`
-/// over `declared`. Out of line, as few sheets move one.
-noinline fn stepProperties(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
+/// over `declared`.
+fn stepProperties(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
     if (up.failure != null) return;
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
