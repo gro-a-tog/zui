@@ -2251,6 +2251,8 @@ pub const LayoutScratch = struct {
     /// last, before the root's edges moved to device pixels, where the root
     /// has a record.
     root_width: f32 = 0,
+    /// `root_width` for the height, in a layout of vertical writing modes.
+    root_height: f32 = 0,
     /// Written by layout: whether an element of the last layout has an
     /// `order`, which paint follows too.
     is_ordered: bool = false,

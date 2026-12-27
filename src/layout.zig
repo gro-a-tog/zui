@@ -686,6 +686,7 @@ fn runAs(
 
     content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, ends[0], context });
     try pass.placeRoot(.vertical, space.corner.y, space.height, content, space.width);
+    if (comptime leaf_callback.isNested(@TypeOf(context))) scratch.root_height = whole.columns.rect[0].h;
     // The cut of a tape with columns rounds its heights, and needs the
     // fractions of a device pixel that this pass would drop.
     if (gridded) if (scratch.columns) |found| if (found.is_running) {
@@ -4433,6 +4434,8 @@ fn Pass(
         fn rootSize(pass: Self, width: f32) geometry.Size {
             var root = pass.columns.rect[0];
             if (isKeepingWidths(pass.context)) root.w = pass.scratch.root_width;
+            // A table leaves room for its captions out of its box.
+            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.has_modes and @abs(pass.scratch.root_height - root.h) * pass.scale < 1) root.h = pass.scratch.root_height;
             if (!flexible or pass.columns.flexbox[0] == Tape.RareLayout.none) return .{ .w = root.w, .h = root.h };
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
             return .{
@@ -4505,7 +4508,7 @@ fn Pass(
                     const snapped = @floor(at + 0.5);
                     if (corners == .column) {
                         axis.setCornerPart(&corner_column[n], at - snapped);
-                    } else if (columns.kind[n] == .text) {
+                    } else if (columns.kind[n] == .text or ((comptime leaf_callback.isNested(Context)) and columns.kind[n] == .slot)) {
                         axis.setCornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n))), at - snapped);
                     }
                     const low = snapped * pixel;

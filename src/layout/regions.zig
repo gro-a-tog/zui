@@ -16,6 +16,7 @@ const leaf_callback = @import("leaf_callback.zig");
 const LineCache = @import("../text/LineCache.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const wrap = @import("../text/wrap.zig");
 const Frames = css_flows.Frames;
 const Size = geometry.Size;
 const WritingMode = style.WritingMode;
@@ -50,6 +51,12 @@ const Region = struct {
     /// as it laid out last.
     size: Size = .{},
     content: Size = .{},
+    /// Its border box in its flow before its edges moved to device pixels.
+    exact: Size = .{},
+    /// How far its leaf stood from its device pixel, and how far, in its flow,
+    /// the corner that its content starts from stands from its own.
+    corner: LineCache.Corner = .{},
+    start: geometry.Point = .{},
 
     fn orderLeaf(leaf: u32, region: Region) std.math.Order {
         return std.math.order(leaf, region.leaf);
@@ -426,6 +433,17 @@ pub fn run(
         }
         if (!is_changed) break;
     }
+    const kinds = tape.nodes.items(.kind);
+    const ends = tape.nodes.items(.end);
+    for (level.regions.items) |*region| {
+        if (!region.is_orthogonal or std.mem.findScalar(Tape.Kind, kinds[region.node..ends[region.node]], .text) == null) continue;
+        // A box among blocks stands on the pixels that their lines stand on.
+        if (region.around == .horizontal_tb and isBlockIn(tape, region.node)) region.corner.y = 0;
+        const start = startOf(&level.copy, region, space.scale);
+        if (std.meta.eql(start, region.start)) continue;
+        region.start = start;
+        try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
+    }
     place(level, tape, frames);
     return size;
 }
@@ -579,7 +597,7 @@ fn lay(
     const part = &level.part;
     const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
     const leaf = leaf_callback.given(&own);
-    _ = try run(Error, part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale }, leaf, @TypeOf(leaf).size);
+    region.exact = try run(Error, part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale, .corner = region.start }, leaf, @TypeOf(leaf).size);
 
     const rects = part.nodes.items(.rect);
     @memcpy(tape.nodes.items(.rect)[region.node..][0..rects.len], rects);
@@ -587,8 +605,8 @@ fn lay(
     region.size = .{ .w = rects[0].w, .h = rects[0].h };
     // A size that the boxes around it give it says nothing of its content.
     var content = region.mode.sizeOf(region.around.sizeOf(region.content));
-    if (region.inline_size == null) content.w = @max(rects[0].w - padding.left - padding.right, 0);
-    if (region.block_size == null) content.h = @max(rects[0].h - padding.top - padding.bottom, 0);
+    if (region.inline_size == null) content.w = @max(region.exact.w - padding.left - padding.right, 0);
+    if (region.block_size == null) content.h = @max(region.exact.h - padding.top - padding.bottom, 0);
     region.content = region.around.sizeOf(region.mode.sizeOf(content));
     keepPadding(tape, part, level.part_nodes.items, level.modes.items, frames, null);
 }
@@ -620,6 +638,25 @@ fn adopt(copy: *const Tape, region: *Region, scale: f32) bool {
         is_changed = true;
     }
     return is_changed;
+}
+
+/// How far, in logical pixels, the corner that the flow of `region`
+/// starts from stands from the one that its leaf in `copy` has on the device
+/// pixels, for the text in it to start there.
+fn startOf(copy: *const Tape, region: *const Region, scale: f32) geometry.Point {
+    const rect = copy.nodes.items(.rect)[region.leaf];
+    const low = region.corner.offset();
+    const exact = region.around.sizeOf(region.mode.sizeOf(region.exact));
+    const is_reversed = css_flows.isReversed(region.mode, false, region.around);
+    const across = if (is_reversed[0]) (rect.w - exact.w) * scale - low.x else low.x;
+    const down = if (is_reversed[1]) (rect.h - exact.h) * scale - low.y else low.y;
+    return .{ .x = offPixel(down) / scale, .y = offPixel(across) / scale };
+}
+
+/// `off`, how far an edge stands from its device pixel, without what is no more
+/// than a rounding of floats, and short of the next pixel.
+fn offPixel(off: f32) f32 {
+    return if (@abs(off) <= wrap.tolerance) 0 else std.math.clamp(off, -0.5, 0.499);
 }
 
 /// Finds how long the lines of `region`, a leaf of `copy`, may be: as long as
@@ -756,12 +793,12 @@ pub fn Leaf(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
         nodes: []const u32,
-        regions: []const Region,
+        regions: []Region,
 
         pub const Around = Outer.Around;
         const Context = Outer.Context;
 
-        fn regionOf(leaf: @This(), node: Tape.Node) ?*const Region {
+        fn regionOf(leaf: @This(), node: Tape.Node) ?*Region {
             const found = std.sort.binarySearch(Region, leaf.regions, @backingInt(node), Region.orderLeaf) orelse return null;
             return if (leaf.regions[found].is_orthogonal) &leaf.regions[found] else null;
         }
@@ -793,6 +830,7 @@ pub fn Leaf(comptime Error: type, comptime Outer: type) type {
         pub const corner = if (layout.keepsCorners(Context)) cornerOf else {};
 
         fn cornerOf(leaf: @This(), node: Tape.Node) *LineCache.Corner {
+            if (leaf.regionOf(node)) |region| return &region.corner;
             return layout.leafCorner(leaf.context, leaf.outer(node));
         }
     };
