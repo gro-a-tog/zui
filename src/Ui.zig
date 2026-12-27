@@ -51,6 +51,7 @@ const tooltips = @import("overlay/tooltip.zig");
 const view = @import("view.zig");
 const Core = @import("Window.zig");
 const Generated = @import("css/cascade/Generated.zig");
+const lifetimes = @import("debug/lifetimes.zig");
 const stale_views = @import("debug/stale.zig");
 const Ui = @This();
 
@@ -83,6 +84,8 @@ nodes: std.MultiArrayList(Tape.Element).Slice = .empty,
 base: usize,
 /// How many bodies are running, one inside the other.
 depth: u32 = 0,
+/// Where the stack of the outermost of them starts, for the lifetime check.
+stack: lifetimes.Frame = if (lifetimes.is_compiled) 0 else {},
 err: ?Allocator.Error = null,
 /// The group the innermost open element hands down: what a text that sets
 /// nothing of its own shows with. Read it through `currentGroup`, which first
@@ -1700,6 +1703,7 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
     ui.current = index;
     ui.key = core.columns.items(.key)[index];
     ui.base = core.open.items.len;
+    if (lifetimes.is_compiled and ui.depth == 0) ui.stack = @frameAddress();
     ui.depth += 1;
     ui.tape = tape;
     ui.nodes = tape.nodes.slice();
@@ -2841,6 +2845,7 @@ inline fn append(ui: *Ui, kind: Tape.Kind, declared: style.Box, payload: u32) Al
         .rect = undefined,
     });
     if (stale_views.is_compiled and ui.mode == .event) try stale_views.noteBox(core, ui.depth - 1, index, box);
+    if (lifetimes.is_compiled and ui.mode == .render) lifetimes.check(&box, ui.stack);
     if (box.isTarget()) {
         var target: Tape.Target = .init(index, box);
         // A slot's payload is its view, not a `hit.Handle`.
