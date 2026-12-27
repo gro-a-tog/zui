@@ -1,76 +1,168 @@
 //! How boxes lay out in the writing modes of css-writing-modes-4. The passes
 //! know one, the horizontal one: x runs along the lines and y across them. So
 //! `enter` turns what the elements of a tape declare of their sides and sizes
-//! on screen into their flow, the passes lay the tape out, and `leave` puts
-//! each rectangle where the flow stands on screen and turns the sides back.
+//! on screen into the flow of one mode, the passes lay the tape out, and
+//! `leave` puts each rectangle where the flow stands on screen and turns the
+//! sides back. `regions.zig` lays out the boxes of another mode.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const assert = std.safety.assert;
 const geometry = @import("../geometry.zig");
 const layout = @import("../layout.zig");
 const logical = @import("../css/logical.zig");
 const position = @import("position.zig");
+const regions = @import("regions.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const WritingMode = style.WritingMode;
 
 /// What layout keeps for a tape with a vertical element.
 pub const Scratch = struct {
-    /// The mode of each element: its own, or for a text or an icon that of
-    /// the element it is in.
+    /// The mode that each element of the whole tape lays out in.
     modes: std.ArrayList(WritingMode) = .empty,
-    /// The mode the rectangles of the tape are laid out in: that of the flow
-    /// its first element stands in.
+    /// The mode of the flow that the tape being laid out stands in, which its
+    /// rectangles are in.
     frame: WritingMode = .horizontal_tb,
-    /// The aspect ratios that `enter` turned, since a ratio turned twice may
-    /// not come back to the bit.
+    /// Whether an element of the whole tape lays out in another mode than the
+    /// one around it, or than `frame`.
+    has_regions: bool = false,
+    /// The size on screen of the nearest box around the tape being laid out
+    /// that holds what overflows it, which bounds the lines of an orthogonal
+    /// flow (css-writing-modes-4 §7.3.1).
+    room: geometry.Size = .{},
+    /// The aspect ratios of the whole tape on screen, since a ratio turned
+    /// twice may not come back to the bit.
     ratios: std.ArrayList(Ratio) = .empty,
     /// Where the baselines of the tape lay in its last layout, which its
     /// rectangles on screen no longer say, or null where nothing asked.
     baselines: ?layout.Baselines = null,
+    /// What `regions.zig` lays out in, one for each region around the one
+    /// being laid out, the outermost first, and those a deeper layout left.
+    levels: std.ArrayList(*regions.Level) = .empty,
+    /// How many of `levels` are in use.
+    depth: u32 = 0,
 
     const Ratio = struct { record: u32, value: f32 };
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
+        assert(scratch.depth == 0);
         scratch.modes.deinit(gpa);
         scratch.ratios.deinit(gpa);
+        for (scratch.levels.items) |level| {
+            level.deinit(gpa);
+            gpa.destroy(level);
+        }
+        scratch.levels.deinit(gpa);
         scratch.* = undefined;
     }
 
-    /// Reads the mode of each element of `tape` from its record.
-    fn readModes(scratch: *Scratch, gpa: Allocator, tape: *const Tape, frame: WritingMode) Allocator.Error!void {
-        const nodes = tape.nodes.slice();
-        try scratch.modes.resize(gpa, nodes.len);
-        const modes = scratch.modes.items;
-        @memset(modes, .horizontal_tb);
-        for (tape.rare_layouts.items) |*record| modes[record.node] = record.marks.mode;
-        for (nodes.items(.kind), nodes.items(.parent), 0..) |kind, parent, n| {
-            if (kind == .text or kind == .icon) modes[n] = if (parent == n) frame else modes[parent];
+    /// The level inside those in use, until `leaveLevel`.
+    pub fn enterLevel(scratch: *Scratch, gpa: Allocator) Allocator.Error!*regions.Level {
+        if (scratch.depth == scratch.levels.items.len) {
+            const made = try gpa.create(regions.Level);
+            errdefer gpa.destroy(made);
+            made.* = .{};
+            try scratch.levels.append(gpa, made);
         }
-        scratch.frame = frame;
+        defer scratch.depth += 1;
+        return scratch.levels.items[scratch.depth];
+    }
+
+    pub fn leaveLevel(scratch: *Scratch) void {
+        scratch.depth -= 1;
     }
 };
 
-/// Turns the sides and the sizes that the elements of `tape` declare into
-/// their flow, for a layout whose space is along the lines and across them as
-/// `frame` has them. `leave` or `restore` ends it. `is_root` says that the
-/// tape is that of a window's root view, whose first element has the mode
-/// `frame`, its principal one.
-pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool) Allocator.Error!void {
+/// Which flow the sides and the sizes that the elements of a tape declare are
+/// in.
+pub const Frames = union(enum) {
+    /// That of one mode, or for the horizontal one the screen.
+    uniform: WritingMode,
+    /// Its own for what is inside an element, and for its margins that of the
+    /// element around it.
+    local,
+
+    /// The flow of the sizes, the padding and the borders of an element of
+    /// `mode`.
+    pub fn inside(frames: Frames, mode: WritingMode) WritingMode {
+        return switch (frames) {
+            .uniform => |frame| frame,
+            .local => mode,
+        };
+    }
+
+    /// The flow of the margins of an element in one of mode `around`.
+    pub fn outside(frames: Frames, around: WritingMode) WritingMode {
+        return frames.inside(around);
+    }
+};
+
+/// Writes into `modes` the mode that each element of `tape`, whose first
+/// stands in `around`, lays out in: its own, or that of the element around it
+/// for a text, an icon and what makes no block container, flex container,
+/// grid or table of its own (css-writing-modes-4 §3.2).
+pub fn readModes(gpa: Allocator, modes: *std.ArrayList(WritingMode), tape: *const Tape, around: WritingMode) Allocator.Error!void {
+    const nodes = tape.nodes.slice();
+    try modes.resize(gpa, nodes.len);
+    const records = tape.rare_layouts.items;
+    var next: usize = 0;
+    for (modes.items, nodes.items(.kind), nodes.items(.parent), 0..) |*mode, kind, parent, n| {
+        const outer = if (n == 0) around else modes.items[parent];
+        const record: ?*const Tape.RareLayout = if (next < records.len and records[next].node == n) &records[next] else null;
+        next += @intFromBool(record != null);
+        mode.* = if (kind == .text or kind == .icon)
+            outer
+        else if (record) |held|
+            (if (takesMode(held)) outer else held.marks.mode)
+        else
+            .horizontal_tb;
+    }
+}
+
+/// Whether the element of `record` lays out in the mode of the one around it,
+/// whatever its own is.
+fn takesMode(record: *const Tape.RareLayout) bool {
+    return switch (record.display) {
+        .contents, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => true,
+        .@"inline", .ruby, .ruby_base, .ruby_base_container, .ruby_text_container => record.float == .none,
+        else => false,
+    };
+}
+
+/// Turns the sides and the sizes that the elements of `tape` declare from the
+/// screen into the flow of `frame`, for a layout whose space is along the
+/// lines and across them as `frame` has them. `leave` or `restore` ends it.
+/// `is_root` says that the tape is that of a window's root view, whose first
+/// element has the mode `frame`, its principal one. `window` is the size of
+/// the window.
+pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, window: geometry.Size) Allocator.Error!void {
     const flows = try tape.ensureFlows(gpa);
-    try flows.readModes(gpa, tape, frame);
-    if (is_root and flows.modes.items.len != 0) flows.modes.items[0] = frame;
+    if (is_root and tape.nodes.len != 0 and tape.modeOf(0) != frame) {
+        const records = &tape.rare_layouts;
+        if (records.items.len == 0 or records.items[0].node != 0) try records.insert(gpa, 0, .bare(tape.nodes.slice(), 0));
+        records.items[0].marks.mode = frame;
+    }
+    try readModes(gpa, &flows.modes, tape, frame);
+    flows.has_regions = for (flows.modes.items, tape.nodes.items(.parent), 0..) |mode, parent, n| {
+        if (mode != if (n == 0) frame else flows.modes.items[parent]) break true;
+    } else false;
+    flows.room = window;
     flows.ratios.clearRetainingCapacity();
     try flows.ratios.ensureUnusedCapacity(gpa, tape.rare_layouts.items.len);
-    turn(tape, flows, .flow);
+    for (tape.rare_layouts.items, 0..) |*record, i| {
+        if (record.aspect_ratio > 0) flows.ratios.appendAssumeCapacity(.{ .record = @intCast(i), .value = record.aspect_ratio });
+    }
+    flows.frame = .horizontal_tb;
+    turn(tape, frame);
 }
 
 /// Puts the rectangles of `tape`, laid out in a space `box` large in the flow,
 /// where they stand on screen, and turns back what `enter` turned.
 pub fn leave(tape: *Tape, box: geometry.Size) Allocator.Error!void {
-    const flows = tape.layout_scratch.?.flows.?;
-    if (flows.frame.isVertical()) for (tape.nodes.items(.rect)) |*rect| {
-        rect.* = flows.frame.rectOf(rect.*, box);
+    const frame = tape.layout_scratch.?.flows.?.frame;
+    if (frame.isVertical()) for (tape.nodes.items(.rect)) |*rect| {
+        rect.* = frame.rectOf(rect.*, box);
     };
     restore(tape);
     const positions = tape.positionScratch() orelse return;
@@ -81,65 +173,95 @@ pub fn leave(tape: *Tape, box: geometry.Size) Allocator.Error!void {
 
 /// Turns back what `enter` turned, for a layout that failed.
 pub fn restore(tape: *Tape) void {
-    turn(tape, tape.layout_scratch.?.flows.?, .screen);
+    turn(tape, .horizontal_tb);
 }
 
-/// Where `turn` takes the sides of a tape to.
-const Way = enum { flow, screen };
-
-fn turn(tape: *Tape, flows: *Scratch, comptime way: Way) void {
-    const nodes = tape.nodes.slice();
-    const parents = nodes.items(.parent);
-    const modes = flows.modes.items;
-    for (nodes.items(.layout), nodes.items(.paint), modes) |*held, *paint, mode| {
-        if (!mode.isVertical()) continue;
-        std.mem.swap(style.Sizing, &held.width, &held.height);
-        held.padding = turned(geometry.Edges, held.padding, mode, way);
-        paint.border_widths = turned(geometry.Edges, paint.border_widths, mode, way);
-        held.scroll = switch (held.scroll) {
-            .horizontal => .vertical,
-            .vertical => .horizontal,
-            .none, .both => held.scroll,
-        };
+/// Turns `tape` and its rectangles, whose space is `screen` large there, into
+/// the flow of `frame`.
+pub fn turnTo(tape: *Tape, frame: WritingMode, screen: geometry.Size) void {
+    const from = tape.layout_scratch.?.flows.?.frame;
+    if (from == frame) return;
+    for (tape.nodes.items(.rect)) |*rect| {
+        rect.* = rectBetween(rect.*, from, frame, screen);
     }
-    for (tape.rare_layouts.items, 0..) |*record, i| {
-        const node = record.node;
-        const mode = modes[node];
-        // A box out of flow is placed by the rectangles of the whole tape.
-        const around = if (node == 0 or isOutOfFlow(tape, node)) flows.frame else modes[parents[node]];
+    turn(tape, frame);
+}
+
+/// `rect` of a box `screen` large there, from the flow of `from` to that of
+/// `to`.
+pub fn rectBetween(rect: geometry.Rect, from: WritingMode, to: WritingMode, screen: geometry.Size) geometry.Rect {
+    return to.flowRect(from.rectOf(rect, from.sizeOf(screen)), to.sizeOf(screen));
+}
+
+/// Turns what the elements of `tape` declare from the flow it is in to that of
+/// `to`.
+fn turn(tape: *Tape, to: WritingMode) void {
+    const flows = tape.layout_scratch.?.flows.?;
+    const from = flows.frame;
+    flows.frame = to;
+    if (from == to) return;
+    const nodes = tape.nodes.slice();
+    for (nodes.items(.layout), nodes.items(.paint)) |*held, *paint| turnElement(held, paint, from, to);
+    for (tape.rare_layouts.items) |*record| {
         const lengths: ?*style.Lengths = if (record.lengths == Tape.RareLayout.none) null else &tape.layout_scratch.?.lengths.items[record.lengths];
-        if (around.isVertical()) {
-            record.margin = turned(style.Margin, record.margin, around, way);
-            if (lengths) |held| {
-                held.margin = turned(geometry.Edges, held.margin, around, way);
-                held.calculations.margin = turned(style.CalculatedSides, held.calculations.margin, around, way);
-            }
+        turnInside(record, lengths, from, to);
+        turnOutside(record, lengths, from, to);
+        if (lengths) |held| {
+            held.inset = turned(geometry.Edges, held.inset, from, to);
+            held.calculations.inset = turned(style.CalculatedSides, held.calculations.inset, from, to);
         }
-        if (flows.frame.isVertical()) if (lengths) |held| {
-            held.inset = turned(geometry.Edges, held.inset, flows.frame, way);
-            held.calculations.inset = turned(style.CalculatedSides, held.calculations.inset, flows.frame, way);
-        };
-        if (!mode.isVertical()) continue;
-        swapAxes(record);
-        record.padding_added = turned(geometry.Edges, record.padding_added, mode, way);
-        if (record.aspect_ratio > 0 and way == .flow) {
-            flows.ratios.appendAssumeCapacity(.{ .record = @intCast(i), .value = record.aspect_ratio });
-            record.aspect_ratio = 1 / record.aspect_ratio;
-        }
-        const held = lengths orelse continue;
+    }
+    for (flows.ratios.items) |ratio| {
+        tape.rare_layouts.items[ratio.record].aspect_ratio = if (to.isVertical()) 1 / ratio.value else ratio.value;
+    }
+    if (tape.positionScratch()) |declared| for (declared.records.items) |*record| {
+        record.inset = turned(style.Inset, record.inset, from, to);
+    };
+}
+
+/// Turns the sizes, the padding and the borders of an element from the flow of
+/// `from` to that of `to`.
+pub fn turnElement(held: *Tape.Layout, paint: *Tape.Paint, from: WritingMode, to: WritingMode) void {
+    if (from == to) return;
+    held.padding = turned(geometry.Edges, held.padding, from, to);
+    paint.border_widths = turned(geometry.Edges, paint.border_widths, from, to);
+    if (!from.isOrthogonal(to)) return;
+    std.mem.swap(style.Sizing, &held.width, &held.height);
+    held.scroll = switch (held.scroll) {
+        .horizontal => .vertical,
+        .vertical => .horizontal,
+        .none, .both => held.scroll,
+    };
+}
+
+/// `turnElement` for the limits, the ratio and the shares in the record of the
+/// element.
+pub fn turnInside(record: *Tape.RareLayout, lengths: ?*style.Lengths, from: WritingMode, to: WritingMode) void {
+    if (from == to) return;
+    record.padding_added = turned(geometry.Edges, record.padding_added, from, to);
+    if (lengths) |held| {
+        held.padding = turned(geometry.Edges, held.padding, from, to);
+        held.calculations.padding = turned(style.CalculatedSides, held.calculations.padding, from, to);
+    }
+    if (!from.isOrthogonal(to)) return;
+    swapAxes(record);
+    if (record.aspect_ratio > 0) record.aspect_ratio = 1 / record.aspect_ratio;
+    if (lengths) |held| {
         swapAxes(held);
         swapAxes(&held.calculations);
         std.mem.swap(?f32, &held.contained.w, &held.contained.h);
         std.mem.swap(bool, &held.is_width_calc_size, &held.is_height_calc_size);
-        held.padding = turned(geometry.Edges, held.padding, mode, way);
-        held.calculations.padding = turned(style.CalculatedSides, held.calculations.padding, mode, way);
     }
-    if (way == .screen) for (flows.ratios.items) |ratio| {
-        tape.rare_layouts.items[ratio.record].aspect_ratio = ratio.value;
-    };
-    if (flows.frame.isVertical()) if (tape.positionScratch()) |declared| for (declared.records.items) |*record| {
-        record.inset = turned(style.Inset, record.inset, flows.frame, way);
-    };
+}
+
+/// Turns the margins of an element from the flow of `from` to that of `to`.
+pub fn turnOutside(record: *Tape.RareLayout, lengths: ?*style.Lengths, from: WritingMode, to: WritingMode) void {
+    if (from == to) return;
+    record.margin = turned(style.Margin, record.margin, from, to);
+    if (lengths) |held| {
+        held.margin = turned(geometry.Edges, held.margin, from, to);
+        held.calculations.margin = turned(style.CalculatedSides, held.calculations.margin, from, to);
+    }
 }
 
 /// Swaps the horizontal and the vertical of each field of `held` that has
@@ -151,31 +273,36 @@ fn swapAxes(held: anytype) void {
     }
 }
 
-/// `sides`, a struct with a field for each side, from the screen to the flow
-/// of `mode`, whose left is line-left and whose top is the block's start, or
-/// back.
-fn turned(comptime Sides: type, sides: Sides, mode: WritingMode, comptime way: Way) Sides {
-    const flow: logical.Flow = .{ .mode = mode };
+/// `sides`, a struct with a field for each side, from the flow of `from` to
+/// that of `to`, whose left is line-left and whose top is the block's start.
+pub fn turned(comptime Sides: type, sides: Sides, from: WritingMode, to: WritingMode) Sides {
+    const source: logical.Flow = .{ .mode = from };
+    const target: logical.Flow = .{ .mode = to };
+    var shown: Sides = undefined;
+    inline for (@typeInfo(logical.Side).@"enum".field_names) |side| {
+        switch (source.sideOf(@field(logical.Side, side))) {
+            inline else => |held| @field(shown, @tagName(held)) = @field(sides, side),
+        }
+    }
     var result: Sides = undefined;
-    inline for (.{ .top, .right, .bottom, .left }) |side| {
-        switch (flow.sideOf(side)) {
-            inline else => |shown| switch (way) {
-                .flow => @field(result, @tagName(side)) = @field(sides, @tagName(shown)),
-                .screen => @field(result, @tagName(shown)) = @field(sides, @tagName(side)),
-            },
+    inline for (@typeInfo(logical.Side).@"enum".field_names) |side| {
+        switch (target.sideOf(@field(logical.Side, side))) {
+            inline else => |held| @field(result, side) = @field(shown, @tagName(held)),
         }
     }
     return result;
 }
 
-fn isOutOfFlow(tape: *const Tape, node: u32) bool {
-    const records = tape.declaredPositions();
-    const found = std.sort.binarySearch(Tape.Position, records, node, orderPosition) orelse return false;
-    return records[found].position.isOutOfFlow();
-}
-
-fn orderPosition(node: u32, record: Tape.Position) std.math.Order {
-    return std.math.order(node, record.node);
+/// Whether the flow of an element of `mode` that reads right to left where
+/// `is_rtl` runs from the right and from the bottom of the flow of `frame`.
+pub fn isReversed(mode: WritingMode, is_rtl: bool, frame: WritingMode) [2]bool {
+    const flow: logical.Flow = .{ .mode = mode, .is_rtl = is_rtl };
+    const starts = [2]logical.Side{ flow.sideOf(.left), flow.sideOf(.top) };
+    const own: logical.Flow = .{ .mode = frame };
+    return .{
+        std.mem.findScalar(logical.Side, &starts, own.sideOf(.right)) != null,
+        std.mem.findScalar(logical.Side, &starts, own.sideOf(.bottom)) != null,
+    };
 }
 
 /// The writing mode of the canvas and of a window whose root view is `tape`:
@@ -197,10 +324,23 @@ pub fn principalMode(tape: *Tape) WritingMode {
 test turned {
     const edges: geometry.Edges = .{ .top = 1, .right = 2, .bottom = 3, .left = 4 };
     for (std.enums.values(WritingMode)) |mode| {
-        const flow = turned(geometry.Edges, edges, mode, .flow);
+        const flow = turned(geometry.Edges, edges, .horizontal_tb, mode);
         try std.testing.expectEqual(mode.flowEdges(edges), flow);
-        try std.testing.expectEqual(edges, turned(geometry.Edges, flow, mode, .screen));
+        for (std.enums.values(WritingMode)) |other| {
+            try std.testing.expectEqual(other.flowEdges(edges), turned(geometry.Edges, flow, mode, other));
+        }
     }
+}
+
+test isReversed {
+    try std.testing.expectEqual([2]bool{ false, false }, isReversed(.vertical_rl, false, .vertical_rl));
+    try std.testing.expectEqual([2]bool{ true, false }, isReversed(.sideways_lr, true, .sideways_lr));
+    // On screen its blocks start at the right, and its lines at the top.
+    try std.testing.expectEqual([2]bool{ true, false }, isReversed(.vertical_rl, false, .horizontal_tb));
+    try std.testing.expectEqual([2]bool{ false, true }, isReversed(.sideways_lr, false, .horizontal_tb));
+    // The lines of a horizontal box start at the end of the blocks of it.
+    try std.testing.expectEqual([2]bool{ false, true }, isReversed(.horizontal_tb, false, .vertical_rl));
+    try std.testing.expectEqual([2]bool{ false, true }, isReversed(.vertical_lr, false, .vertical_rl));
 }
 
 /// Gives each element of `tape` the writing mode that it declares for what is

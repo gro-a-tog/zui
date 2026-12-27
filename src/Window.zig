@@ -1678,7 +1678,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
     const has_modes = tape.layout_scratch.?.has_modes;
     const frame: style.WritingMode = if (!has_modes) .horizontal_tb else if (index == root) flows.principalMode(tape) else tape.layout_scratch.?.mode;
     const space = if (index == root) frame.sizeOf(.{ .w = width, .h = height }) else geometry.Size{ .w = width, .h = height };
-    if (has_modes) try flows.enter(tape, core.gpa, frame, index == root);
+    if (has_modes) try flows.enter(tape, core.gpa, frame, index == root, core.scene.viewport);
     const settled_size = settled: {
         errdefer if (has_modes) flows.restore(tape);
         // The views around this one ask only for its settled size, so that a

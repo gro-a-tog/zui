@@ -12,6 +12,7 @@ const std = @import("std");
 const geometry = @import("../geometry.zig");
 const layout = @import("../layout.zig");
 const position = @import("position.zig");
+const regions = @import("regions.zig");
 const LineCache = @import("../text/LineCache.zig");
 const Tape = @import("../Tape.zig");
 
@@ -45,6 +46,14 @@ fn Program(
         pub inline fn hold(context: *const Context) Context {
             return context.*;
         }
+    };
+}
+
+/// Whether `Context` is the `Nested` of some program's callback.
+pub fn isNested(comptime Context: type) bool {
+    return switch (@typeInfo(Context)) {
+        .@"union" => @hasDecl(Context, "Around") and Context.Around == Context,
+        else => false,
     };
 }
 
@@ -109,6 +118,7 @@ pub fn Nested(comptime Error: type, comptime Innermost: type) type {
         nested_part: *const position.Part(Error, @This()),
         nested_float: *const layout.FloatLeaf(Error, @This()),
         nested_paragraphs: *const layout.ParagraphLeaf(Error, @This()),
+        nested_regions: *const regions.Leaf(Error, @This()),
         /// No wrapper wraps a tape of boxes, so this is only ever outermost.
         nested_boxes: *const layout.BoxLeaf(Error, @This()),
 
