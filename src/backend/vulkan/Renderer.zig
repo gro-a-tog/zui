@@ -566,7 +566,8 @@ const Snapshot = struct {
     };
 
     /// A run of one segment's records, drawn through the map that `plane`
-    /// names and cut by the half-planes after it.
+    /// names and cut by the half-planes after it. A run of no records is a
+    /// video, whose `first` is its draw among the frame's, or `Video.none`.
     const PlaneDraw = struct {
         segment: u32,
         first: u32,
@@ -1520,25 +1521,32 @@ fn appendCurveChain(renderer: *Renderer, drawn: *const scene.Scene, curve: u32, 
     return .{ .first = first, .len = @intCast((vectors.items.len - first) / 3) };
 }
 
-/// Lists the videos that the items of `drawn` draw, as `Video.place` finds
-/// them, and gives each a place among the frame's contexts, in the order of
-/// the items and of their records, so that `recordRun` draws it where its
-/// record stands.
+/// Lists the videos that `drawn` draws, as `Video.place` finds them, and
+/// gives each a place among the frame's contexts, in the order of the items
+/// and of their records, so that `recordRun` draws it where its record
+/// stands. One in a plane goes to the run that `placeContexts` left for it.
 fn placeVideos(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) !void {
     try renderer.video.place(renderer.gpa, .{
-        .instance = renderer.context.instance,
+        .io = renderer.io,
+        .context = renderer.context,
         .device = renderer.device,
         .sampler = renderer.sampler,
         .records = &renderer.pipeline,
         .target_format = renderer.target.format(),
-        .queue_lock = &renderer.context.queue_lock,
         .image_failures = renderer.image_failures,
         .buffer_failures = renderer.buffer_failures,
     }, &frame.video, drawn);
     errdefer renderer.video.unplace(&frame.video);
     const contexts = &frame.snapshot.contexts;
     try contexts.ensureUnusedCapacity(renderer.gpa, frame.video.draws.items.len);
-    for (frame.video.draws.items, 0..) |shown, index| {
+    for (frame.video.draws.items, 0..) |listed, index| {
+        const shown = switch (listed.place) {
+            .item => |item| item,
+            .run => |run| {
+                frame.snapshot.runs.items[run].first = @intCast(index);
+                continue;
+            },
+        };
         var at: usize = 0;
         while (at < contexts.items.len and (contexts.items[at].item < shown.item or (contexts.items[at].item == shown.item and contexts.items[at].record < shown.record))) at += 1;
         contexts.insertAssumeCapacity(at, .{ .item = shown.item, .record = shown.record, .first_run = 0, .end_run = 0, .box = shown.box, .video = @intCast(index) });
@@ -1718,7 +1726,7 @@ fn placeGroupVideos(frame: *Frame) void {
     for (frame.plan.runs.items) |*run| {
         if (run.part != .video) continue;
         const found = for (frame.video.draws.items, 0..) |shown, index| {
-            if (shown.item == run.item and shown.record == run.first) break index;
+            if (shown.place == .item and shown.place.item.item == run.item and shown.place.item.record == run.first) break index;
         } else null;
         run.first = if (found) |index| @intCast(index) else Video.none;
         run.end = run.first +% 1;
@@ -2125,11 +2133,13 @@ fn placeContexts(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
     const snapshot = &frame.snapshot;
     snapshot.contexts.clearRetainingCapacity();
     snapshot.runs.clearRetainingCapacity();
+    frame.video.in_planes.clearRetainingCapacity();
     // A frame with no context then holds no run, which `draw` relies on to
     // pass over a frame of a scene with no 3D context.
     errdefer {
         snapshot.contexts.clearRetainingCapacity();
         snapshot.runs.clearRetainingCapacity();
+        frame.video.in_planes.clearRetainingCapacity();
     }
     if (drawn.spatial.items.len == 0) return;
     const gpa = renderer.gpa;
@@ -2144,6 +2154,7 @@ fn placeContexts(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
             var collector: Collector = .{ .renderer = renderer, .snapshot = snapshot, .drawn = drawn };
             try scene.emitContext(drawn, gpa, &renderer.half_planes, item.segment, @intCast(which), placement.offset, &collector);
             if (collector.failure) |failure| return failure;
+            if (Video.is_enabled and drawn.videos.entries.items.len != 0) try renderer.splitRuns(frame, drawn, first_run);
             try snapshot.contexts.append(gpa, .{
                 .item = @intCast(index),
                 .record = context.record,
@@ -2196,6 +2207,38 @@ const Collector = struct {
         });
     }
 };
+
+/// Splits each run of the snapshot from `first` on at the videos it holds,
+/// gives each of those a run of its own, and lists it for `Video.place`.
+fn splitRuns(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene, first: u32) Allocator.Error!void {
+    const runs = &frame.snapshot.runs;
+    var at: usize = first;
+    while (at < runs.items.len) : (at += 1) {
+        const whole = runs.items[at];
+        const end = whole.first + whole.len;
+        const found = Video.findRecord(drawn, whole.segment, whole.first, end) orelse continue;
+        // `video.vert` takes the scale from the map's third row.
+        renderer.plane_vectors.items[whole.plane + 2][3] = drawn.scale;
+        var before = whole;
+        before.len = found.record - whole.first;
+        var shown = whole;
+        shown.first = Video.none;
+        shown.len = 0;
+        var after = whole;
+        after.first = found.record + 1;
+        after.len = end - after.first;
+        const pieces = [_]Snapshot.PlaneDraw{ before, shown, after };
+        const start = @intFromBool(before.len == 0);
+        try runs.replaceRange(renderer.gpa, at, 1, pieces[start .. pieces.len - @intFromBool(after.len == 0)]);
+        // What comes after the video is the next run to look at.
+        at += 1 - start;
+        try frame.video.in_planes.append(renderer.gpa, .{
+            .entry = found.entry,
+            .record = drawn.segments.items[whole.segment].records.items[found.record],
+            .run = @intCast(at),
+        });
+    }
+}
 
 /// Brings the frame's copy of every segment an item or a 3D context's run
 /// draws up to date. A segment that changed is copied over its old run when
@@ -2702,22 +2745,25 @@ fn recordGroupRecords(renderer: *Renderer, commands: vk.CommandBuffer, frame: *F
             .h = @as(f32, @floatFromInt(layer_size[1])) / drawn.scale,
         };
         if (run.part == .context or run.part == .mask_context) {
-            renderer.recordGroupContext(commands, frame, drawn, run, viewport, placement.opacity * run.opacity);
+            renderer.recordPieces(commands, frame, drawn.runs.items[run.first..run.end], drawn.scale, placement.opacity * run.opacity, layer_size);
+            commands.bindVariant(renderer.pipeline, .flat);
             continue;
         }
         if (run.part == .video) {
             if (run.first == Video.none) continue;
             const cuts = drawn.runCutsOf(run_index);
-            Video.record(renderer.video.pipeline, commands, &frame.video, run.first, .{
-                .size = layer_size,
+            renderer.video.record(commands, &frame.video, run.first, .{
+                .target = .{
+                    .size = layer_size,
+                    .scale = drawn.scale,
+                    .opacity = placement.opacity * run.opacity,
+                    .records = &renderer.pipeline,
+                    .set = frame.set,
+                },
                 .offset = .{
                     .x = placement.offset.x + shift[0] / drawn.scale,
                     .y = placement.offset.y + shift[1] / drawn.scale,
                 },
-                .scale = drawn.scale,
-                .opacity = placement.opacity * run.opacity,
-                .records = &renderer.pipeline,
-                .set = frame.set,
                 .first_curve = cuts.first,
                 .curve_count = cuts.len,
                 .scissor = shown,
@@ -2758,25 +2804,46 @@ fn clearMask(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Frame, hom
     commands.clearArea(areaOf(home), @splat(0));
 }
 
-/// Draws the pieces of the 3D context of `run` into the layer of records
-/// of a group, through the maps that `placeGroupContexts` moved to the
-/// group's home, as `recordContext` draws a context into the target.
-fn recordGroupContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, drawn: *const Snapshot, run: Effects.Run, viewport: geometry.Size, opacity: f32) void {
+/// Draws `pieces` of a 3D context through their planes into a target `size`
+/// device pixels large, inside the scissor that is set, and leaves the
+/// projective pipeline bound.
+fn recordPieces(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *Frame, pieces: []const Snapshot.PlaneDraw, scale: f32, opacity: f32, size: [2]u32) void {
+    switch (Video.is_enabled and frame.video.in_planes.items.len != 0) {
+        inline else => |has_videos| renderer.recordPiecesOf(has_videos, commands, frame, pieces, scale, opacity, size),
+    }
+}
+
+/// `recordPieces` of a frame where a plane holds a video, if `has_videos`.
+fn recordPiecesOf(renderer: *const Renderer, comptime has_videos: bool, commands: vk.CommandBuffer, frame: *Frame, pieces: []const Snapshot.PlaneDraw, scale: f32, opacity: f32, size: [2]u32) void {
     commands.bindVariant(renderer.pipeline, .projective);
-    for (drawn.runs.items[run.first..run.end]) |piece| {
+    const viewport: geometry.Size = .{ .w = @as(f32, @floatFromInt(size[0])) / scale, .h = @as(f32, @floatFromInt(size[1])) / scale };
+    for (pieces) |piece| {
+        // The map places the records, so no offset moves them.
         const constants: PushConstants = .{
             .viewport = viewport,
             .offset = .{},
-            .scale = drawn.scale,
+            .scale = scale,
             .opacity = opacity * piece.opacity,
             .plane = piece.plane,
             .half_planes = piece.half_planes,
         };
         if (!(constants.opacity > 0)) continue;
+        if (has_videos and piece.len == 0) {
+            if (piece.first == Video.none) continue;
+            renderer.video.recordInPlane(commands, &frame.video, piece.first, .{
+                .size = size,
+                .scale = scale,
+                .opacity = constants.opacity,
+                .records = &renderer.pipeline,
+                .set = frame.set,
+            }, piece.plane, piece.half_planes);
+            commands.bindPipeline(renderer.pipeline, frame.set, frame.instances);
+            commands.bindVariant(renderer.pipeline, .projective);
+            continue;
+        }
         commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
         commands.draw(4, piece.len, frame.slots.items[piece.segment].first + piece.first);
     }
-    commands.bindVariant(renderer.pipeline, .flat);
 }
 
 /// Starts drawing records into `layer`, at the size it was made, with the
@@ -2886,13 +2953,15 @@ fn recordContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
     if (!reach.overlaps(.{ .x = area.x, .y = area.y, .w = area.w, .h = area.h })) return;
     if (context.video != Video.none) {
         const placement = drawn.placements.items[drawn.items.items[context.item].placement];
-        Video.record(renderer.video.pipeline, commands, &frame.video, context.video, .{
-            .size = size,
+        renderer.video.record(commands, &frame.video, context.video, .{
+            .target = .{
+                .size = size,
+                .scale = constants.scale,
+                .opacity = constants.opacity,
+                .records = &renderer.pipeline,
+                .set = frame.set,
+            },
             .offset = constants.offset,
-            .scale = constants.scale,
-            .opacity = constants.opacity,
-            .records = &renderer.pipeline,
-            .set = frame.set,
             .first_curve = constants.plane,
             .curve_count = constants.half_planes,
             // The item shows, so the two meet.
@@ -2902,21 +2971,7 @@ fn recordContext(renderer: *const Renderer, commands: vk.CommandBuffer, frame: *
         commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
         return;
     }
-    commands.bindVariant(renderer.pipeline, .projective);
-    for (drawn.runs.items[context.first_run..context.end_run]) |run| {
-        // The map places the records, so no offset moves them.
-        const piece: PushConstants = .{
-            .viewport = constants.viewport,
-            .offset = .{},
-            .scale = constants.scale,
-            .opacity = constants.opacity * run.opacity,
-            .plane = run.plane,
-            .half_planes = run.half_planes,
-        };
-        if (!(piece.opacity > 0)) continue;
-        commands.pushConstants(renderer.pipeline, std.mem.asBytes(&piece));
-        commands.draw(4, run.len, frame.slots.items[run.segment].first + run.first);
-    }
+    renderer.recordPieces(commands, frame, drawn.runs.items[context.first_run..context.end_run], constants.scale, constants.opacity, size);
     commands.bindVariant(renderer.pipeline, .flat);
     commands.pushConstants(renderer.pipeline, std.mem.asBytes(&constants));
 }
