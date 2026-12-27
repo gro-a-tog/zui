@@ -758,6 +758,29 @@ test "ten seconds of playing run no body: the time turns each second and the see
     try testing.expectEqual(1, log.beside);
 }
 
+test "a paused player stays where the click that paused it drew it, however late the next frame comes" {
+    const player = try tenSeconds();
+    defer player.destroy();
+    var log: Log = .{};
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const driver = try harness.openWindow(Stage, .{ .player = player, .log = &log }, .{ .size = window_size });
+    try driver.click(play);
+    try harness.advance(.zero);
+    for (0..24) |_| try harness.advance(.fromMilliseconds(40));
+    try driver.click(play);
+    try driver.expectText("0:00");
+    const fill = (try rectOf(driver, seek_fill)).w;
+    const place = seconds(player);
+
+    try harness.advance(.fromMilliseconds(500));
+    try testing.expectEqual(place, seconds(player));
+    driver.window.invalidate();
+    try driver.settle();
+    try driver.expectText("0:00");
+    try testing.expectEqual(fill, (try rectOf(driver, seek_fill)).w);
+}
+
 test "a window that a tool reads runs the controls' body once a second, and the body around it, so that the seek bar's name says the place" {
     const player = try Player.createMade(testing.allocator, testing.io, .{ .width = 40, .height = 20, .count = 500 });
     defer player.destroy();

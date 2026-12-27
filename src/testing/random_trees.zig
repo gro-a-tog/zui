@@ -58,7 +58,7 @@ pub const Node = struct {
     pub const paddings = [_]f32{ 0, 2, 6, 13 };
     pub const gaps = [_]f32{ 0, 3, 8 };
     pub const backgrounds = [_]geometry.Color{ .transparent, .rgb(0x336699), .rgb(0xaa2200), .rgb(0x22aa44), .rgb(0xeeeeee) };
-    pub const words = [_][]const u8{ "a", "word", "two words", "a longer line of text", "" };
+    pub const words = [_][]const u8{ "a", "word", "two words", "a longer line of text", "", "\u{5d0}\u{5d1} ab" };
     pub const text_sizes = [_]?f32{ null, 10, 16, 24 };
     pub const class_sets = [8][]const Tape.Class{
         &.{},
@@ -128,6 +128,8 @@ pub const Rule = struct {
         "font-size: 20px",
         "display: none",
         "margin: 3px",
+        "direction: rtl",
+        "display: block",
     };
 };
 
@@ -770,6 +772,39 @@ test "a background that a wake changes in a view inside another is drawn" {
         },
         .edits = &.{
             .{ .set = .{ .node = 3, .field = .background, .value = 1, .is_woken = true } },
+        },
+    });
+}
+
+test "a text that turns back from right to left is shaped again" {
+    try checkCase(testing.allocator, testing.io, .{
+        .nodes = &.{ .{}, .{ .classes = 1 }, .{ .parent = 1, .kind = .text } },
+        .rules = &.{.{ .declaration = 9 }},
+        .edits = &.{.{ .set = .{ .node = 1, .field = .classes, .value = 0 } }},
+    });
+}
+
+test "a view reads as its slot does once the sheet that turned the slot goes" {
+    try checkCase(testing.allocator, testing.io, .{
+        .nodes = &.{ .{}, .{ .kind = .slot, .width = 2, .classes = 1 }, .{ .parent = 1, .kind = .text, .word = 3 } },
+        .rules = &.{.{ .declaration = 9 }},
+        .edits = &.{.{ .toggle = 0 }},
+    });
+}
+
+test "a view reads as its slot does where one that read from right to left went" {
+    try checkCase(testing.allocator, testing.io, .{
+        .nodes = &.{
+            .{},
+            .{ .kind = .slot, .classes = 1 },
+            .{ .kind = .slot, .is_gone = true },
+            .{ .parent = 2, .width = 3, .classes = 2 },
+            .{ .parent = 3, .width = 2 },
+        },
+        .rules = &.{ .{ .declaration = 9 }, .{ .selector = 1, .declaration = 10 } },
+        .edits = &.{
+            .{ .set = .{ .node = 1, .field = .is_gone, .value = 1 } },
+            .{ .set = .{ .node = 2, .field = .is_gone, .value = 0 } },
         },
     });
 }
