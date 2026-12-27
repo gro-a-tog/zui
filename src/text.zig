@@ -1126,6 +1126,7 @@ pub const ShapedGlyph = struct {
     cluster: u32,
     /// How far past `x` the origin of a glyph that stands upright in a vertical
     /// line lies, along the line. Its room starts at `x`, as any glyph's does.
+    /// Undefined from a shaping whose glyphs do not stand upright.
     drop: f16 = 0,
 };
 

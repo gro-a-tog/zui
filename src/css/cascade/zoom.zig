@@ -11,6 +11,7 @@ const inherit = @import("../../inherit.zig");
 const space = @import("../../space.zig");
 const style = @import("../../style.zig");
 const grid = @import("../../layout/grid.zig");
+const VerticalAlign = @import("../../layout/inline.zig").VerticalAlign;
 const classes = @import("../classes.zig");
 const Core = @import("../../Window.zig");
 const tree = @import("../tree.zig");
@@ -18,6 +19,7 @@ const Holes = @import("Holes.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
+const Tape = @import("../../Tape.zig");
 const values = @import("../values.zig");
 
 /// The zoomed values that hold a list, each kept once, which tapes point
@@ -216,6 +218,13 @@ pub noinline fn scaleStyle(parent: *Styles.Parent, computed: *Style, factor: f32
     }
 }
 
+/// Multiplies by `factor` the lengths of the size that `layout`, what a body
+/// declared, gives a picture.
+pub fn scaleHint(arena: Allocator, layout: *Tape.Layout, factor: f32) Allocator.Error!void {
+    layout.width = try scale(style.Sizing, arena, layout.width, factor);
+    layout.height = try scale(style.Sizing, arena, layout.height, factor);
+}
+
 /// `radius` with the lengths of each corner times `factor`, those of a
 /// corner that `Rules.internRadius` numbered among them.
 fn scaleRadius(parent: *Styles.Parent, radius: geometry.Corners, factor: f32) Allocator.Error!geometry.Corners {
@@ -260,7 +269,7 @@ fn holdsLength(comptime T: type) bool {
         geometry.Edges, geometry.Corners, geometry.Point, style.Distance, grid.TrackPart, space.Mat4 => true,
         style.Length, style.Sizing, style.Basis, grid.Breadth, grid.Length => true,
         style.text_decoration.Thickness, style.text_decoration.Offset, style.text_spacing.TabSize => true,
-        style.BorderSpacing, style.Filter, style.Transforms, grid.Length.Mixed, *const style.Calculation => true,
+        style.BorderSpacing, VerticalAlign, style.Filter, style.Transforms, grid.Length.Mixed, *const style.Calculation => true,
         // A slice counts the pixels of its image.
         style.Gradient, classes.Slice => false,
         else => switch (@typeInfo(T)) {
@@ -308,6 +317,10 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
     var scaled = value;
     switch (T) {
         style.Distance, grid.Length.Mixed => scaled.px *= factor,
+        VerticalAlign => if (value.kind == .length) {
+            const amount = @round(@as(f32, @floatFromInt(value.amount)) * factor);
+            scaled.amount = @intFromFloat(std.math.clamp(amount, std.math.minInt(i12), std.math.maxInt(i12)));
+        },
         *const style.Calculation => scaled = (try scaleCalculation(arena, value, factor)).?,
         Style.Size => {
             scaled.sizing = try scale(style.Sizing, arena, value.sizing, factor);

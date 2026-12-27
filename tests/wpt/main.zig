@@ -135,9 +135,7 @@ fn load(gpa: Allocator, path: []const u8, bytes: []const u8, why: *[]const u8) r
 }
 
 /// The text options of every window: the machine's fonts, which a page
-/// names as a browser's, with Ahem added to each window by `run.zig`, and
-/// glyphs drawn as browsers draw them, with no stem darkening, which blurs an
-/// edge of Ahem.
+/// names as a browser's, with Ahem added to each window by `run.zig`.
 const text_options: zui.text.System(NativeText).Options = .{ .stack = .{ .stem_darkening = false } };
 
 fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void {

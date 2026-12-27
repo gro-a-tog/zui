@@ -3610,6 +3610,7 @@ const Pen = struct {
                 .y = -shapedPixels(pen.y + position.y_offset),
                 .advance = shapedPixels(position.x_advance),
                 .cluster = glyph.cluster,
+                .drop = undefined,
             });
             pen.x += position.x_advance;
             pen.y += position.y_advance;

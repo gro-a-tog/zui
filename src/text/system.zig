@@ -921,6 +921,7 @@ pub fn System(comptime Stack: type) type {
                     if (stretch.turn == .upright) continue;
                     if (is_central) glyph.y += vertical.alphabeticDrop(system.stack.metrics(glyph.font, px));
                     glyph.font = glyph.font.turned(stretch.turn);
+                    glyph.drop = 0;
                 }
                 pen += width;
             }

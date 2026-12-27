@@ -6,6 +6,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Reader = std.Io.Reader;
+const metadata = @import("metadata.zig");
 
 /// Which side of the scene the file's first row and first column are, by the
 /// numbers Exif gives them.
@@ -61,45 +62,19 @@ pub const Orientation = enum(u4) {
     }
 };
 
-/// The Exif data of an image file, or null when it holds none.
+/// The Exif data of an image file, or null when it holds none before its
+/// pixels, after which it comes too late to turn them (css-images-3
+/// §url-metadata).
 fn find(file: []const u8) Reader.Error!?[]const u8 {
-    var reader: Reader = .fixed(file);
-    if (std.mem.startsWith(u8, file, "\xff\xd8")) {
-        try reader.discardAll(2);
-        while (true) {
-            if (try reader.takeByte() != 0xff) return null;
-            var marker = try reader.takeByte();
-            // A marker may follow any number of fill bytes.
-            while (marker == 0xff) marker = try reader.takeByte();
-            // The scan's data follow the start of a scan.
-            if (marker == 0xda) return null;
-            const len = try reader.takeInt(u16, .big);
-            if (len < 2) return null;
-            const segment = try reader.take(len - 2);
-            if (marker == 0xe1 and std.mem.startsWith(u8, segment, "Exif\x00\x00")) return segment["Exif\x00\x00".len..];
-        }
-    }
-    if (std.mem.startsWith(u8, file, "\x89PNG\r\n\x1a\n")) {
-        try reader.discardAll(8);
-        while (true) {
-            const len = try reader.takeInt(u32, .big);
-            const name = (try reader.takeArray(4)).*;
-            const data = try reader.take(len);
-            if (std.mem.eql(u8, &name, "eXIf")) return data;
-            // A chunk of data after the first of the pixels comes too late to
-            // turn them (css-images-3 §url-metadata).
-            if (std.mem.eql(u8, &name, "IDAT")) return null;
-            try reader.discardAll(4);
-        }
-    }
-    if (std.mem.startsWith(u8, file, "RIFF") and file.len >= 12 and std.mem.eql(u8, file[8..12], "WEBP")) {
-        try reader.discardAll(12);
-        while (true) {
-            const name = (try reader.takeArray(4)).*;
-            const len = try reader.takeInt(u32, .little);
-            const data = try reader.take(len);
-            if (std.mem.eql(u8, &name, "EXIF")) return std.mem.cutPrefix(u8, data, "Exif\x00\x00") orelse data;
-            try reader.discardAll(len % 2);
+    const mark = "Exif\x00\x00";
+    var parts: metadata.Iterator = .init(file);
+    while (try parts.next()) |part| {
+        if (std.mem.eql(u8, part.name, "\xe1")) {
+            if (std.mem.cutPrefix(u8, part.data, mark)) |data| return data;
+        } else if (std.mem.eql(u8, part.name, "eXIf")) {
+            return part.data;
+        } else if (std.mem.eql(u8, part.name, "EXIF")) {
+            return std.mem.cutPrefix(u8, part.data, mark) orelse part.data;
         }
     }
     return null;

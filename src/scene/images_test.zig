@@ -115,6 +115,70 @@ test "a layer's picture is upright by its file's Exif data, and as the file keep
     try expectPixel(&kept, 35, 5, lime);
 }
 
+/// An element of the class `box` that holds a picture 20 pixels square, both
+/// in one of the class `holder`.
+const Held = struct {
+    pub const Props = struct { bytes: []const u8 };
+
+    pub fn render(_: *Held, ui: *Ui, props: Props) !void {
+        const holder = ui.open(.{ .width = .fill, .height = .fill, .classes = &.{.fromName("holder")} });
+        defer ui.close(holder);
+        const box = ui.open(.{ .width = .fill, .height = .fill, .classes = &.{.fromName("box")} });
+        defer ui.close(box);
+        _ = ui.image(.{ .bytes = props.bytes }, .{ .classes = &.{.fromName("picture")} }, .{});
+    }
+};
+
+test "a picture and a layer inherit image-rendering and image-orientation (css-images-3 §the-image-rendering)" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const url = try pairUrl(arena.allocator(), red, lime, "MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00");
+    const sheet = try arena.allocator().print(".box {{ background: url({s}) 0 0 / 40px 40px }} .picture {{ width: 20px; height: 20px; image-rendering: inherit }} .holder:hover {{ image-rendering: pixelated; image-orientation: none }}", .{url});
+    const bytes = try image.encodePng(arena.allocator(), 2, 1, &.{ 255, 0, 0, 255, 0, 255, 0, 255 });
+    var window: Window = try .init(testing.allocator, testing.io, Held, .{ .bytes = bytes }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    try expectPixel(&window, 30, 0, red);
+    try expectPixel(&window, 30, 39, lime);
+    try window.dispatch(.{ .pointer_move = .{ .x = 20, .y = 20 } });
+    try window.frame();
+    try expectPixel(&window, 19, 30, red);
+    try expectPixel(&window, 20, 30, lime);
+    try expectPixel(&window, 9, 10, red);
+    try expectPixel(&window, 10, 10, lime);
+
+    var smooth: Window = try .init(testing.allocator, testing.io, Held, .{ .bytes = bytes }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = ".holder { image-rendering: pixelated } .picture { width: 20px; height: 20px; image-rendering: initial }" });
+    defer smooth.deinit();
+    try smooth.frame();
+    try expectPixel(&smooth, 9, 10, .rgb(0x8c7300));
+}
+
+/// An element of the class `box` whose body says how the picture of its layer
+/// is drawn, in one of the class `holder`.
+const Sharp = struct {
+    pub const Props = struct { layers: []const style.Background };
+
+    pub fn render(_: *Sharp, ui: *Ui, props: Props) !void {
+        const holder = ui.open(.{ .width = .fill, .height = .fill, .classes = &.{.fromName("holder")} });
+        defer ui.close(holder);
+        ui.close(ui.open(.{ .width = .fill, .height = .fill, .backgrounds = props.layers, .images = &.{ .rendering = .pixelated }, .classes = &.{.fromName("box")} }));
+    }
+};
+
+test "the image-rendering that a body gives stays under a mask and inside another" {
+    var arena: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena.deinit();
+    const layers = [_]style.Background{.{
+        .image = .{ .url = try pairUrl(arena.allocator(), red, lime, null) },
+        .size = .{ .size = .{ .width = .{ .length = .share(1) }, .height = .{ .length = .share(1) } } },
+    }};
+    var window: Window = try .init(testing.allocator, testing.io, Sharp, .{ .layers = &layers }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = ".holder { image-rendering: smooth } .box { mask-image: linear-gradient(#000, #000) }" });
+    defer window.deinit();
+    try window.frame();
+    try expectPixel(&window, 19, 20, red);
+    try expectPixel(&window, 20, 20, lime);
+}
+
 /// A line of two elements that draw the picture `bytes`, of the class
 /// `picture`.
 const Line = struct {

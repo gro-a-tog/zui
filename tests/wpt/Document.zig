@@ -17,7 +17,8 @@ bytes: []const u8,
 /// HTML, where the parser lowercased them.
 is_xml: bool,
 /// Whether an HTML page's doctype puts it in quirks mode (HTML §13.2.6.4.1).
-/// The loader lays every page out as no-quirks, and reports the count.
+/// The loader follows the quirks of percentage heights and of line heights
+/// alone, and reports the count.
 is_quirks: bool = false,
 /// The encoding of the file the page came from, as its XML declaration
 /// names it, which a sheet that names none is in (CSS Syntax Level 3
@@ -269,6 +270,19 @@ pub const Builder = struct {
         return index;
     }
 
+    /// Gives element `node` each of `raw` whose name it has no attribute of.
+    pub fn addAttributes(b: *Builder, node: Index, raw: []const Raw) Allocator.Error!void {
+        const span = &b.nodes.items(.attributes)[node];
+        const first: u32 = @intCast(b.attributes.items.len);
+        try b.attributes.ensureUnusedCapacity(b.gpa, span.len + raw.len);
+        b.attributes.appendSliceAssumeCapacity(b.attributes.items[span.start..][0..span.len]);
+        outer: for (raw) |item| {
+            for (b.attributes.items[first..]) |own| if (std.mem.eql(u8, own.name.of(b.bytes.items), item.name)) continue :outer;
+            b.attributes.appendAssumeCapacity(.{ .name = try b.copy(item.name), .value = try b.copy(item.value), .uri = try b.copy(item.uri) });
+        }
+        span.* = .{ .start = first, .len = @intCast(b.attributes.items.len - first) };
+    }
+
     /// Names the namespace of element `node`, which is `.other`.
     pub fn setUri(b: *Builder, node: Index, name_of_namespace: []const u8) Allocator.Error!void {
         b.nodes.items(.uri)[node] = try b.copy(name_of_namespace);
@@ -296,10 +310,15 @@ pub const Builder = struct {
         const owner = b.current() orelse return;
         const last: Index = @intCast(b.nodes.len - 1);
         if (last != owner and b.nodes.items(.kind)[last] == .text and b.nodes.items(.parent)[last] == owner) {
-            // The bytes of the text before are the last bytes written.
             const span = &b.nodes.items(.span)[last];
-            assert(span.start + span.len == b.bytes.items.len);
-            try b.bytes.appendSlice(b.gpa, bytes);
+            try b.bytes.ensureUnusedCapacity(b.gpa, span.len + bytes.len);
+            // The attributes of a later tag may stand after the text before.
+            if (span.start + span.len != b.bytes.items.len) {
+                const start: u32 = @intCast(b.bytes.items.len);
+                b.bytes.appendSliceAssumeCapacity(b.bytes.items[span.start..][0..span.len]);
+                span.start = start;
+            }
+            b.bytes.appendSliceAssumeCapacity(bytes);
             span.len += @intCast(bytes.len);
             return;
         }
