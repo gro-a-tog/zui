@@ -4589,14 +4589,17 @@ pub const Scratch = struct {
             return .{ .x = kept.penAtEnd(index, is_reversed), .y = line.top, .height = line.height };
         };
         const middle = rect.y + rect.h / 2;
-        for (lines.lines.items) |line| {
+        for (lines.lines.items, 0..) |line, index| {
             if (middle >= line.top + line.height) continue;
             const is_first = box.first == line.first;
             if (is_block) return .{ .y = if (is_first and !hasEdgeBefore(kept.shaped.boxes.items, standing.box)) line.top else line.top + line.height };
-            // A run that reads the other way starts at its far side.
+            // A run that reads the other way starts at its far side, and ends
+            // at the end of its line.
             const levels = kept.shaped.levels.items;
-            const is_far = is_reversed and is_first and levels.len > 0 and levels[box.first] % 2 == 0;
-            return .{ .x = if (is_far) line.offset + line.width else rect.x, .y = line.top, .height = line.height };
+            const is_last = box.first == levels.len;
+            const is_far = is_reversed and is_first and !is_last and levels.len > 0 and levels[box.first] % 2 == 0;
+            const is_past = is_last and !is_first and levels[box.first - 1] % 2 != @intFromBool(is_reversed);
+            return .{ .x = if (is_far) line.offset + line.width else if (is_past) kept.penAtEnd(index, is_reversed) else rect.x, .y = line.top, .height = line.height };
         }
         return null;
     }

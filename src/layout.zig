@@ -20,10 +20,12 @@ const css_alignment = @import("layout/alignment.zig");
 const css_baseline = @import("layout/baseline.zig");
 const css_fragments = @import("layout/fragments.zig");
 const css_flow = @import("layout/flow.zig");
+const css_flows = @import("layout/flows.zig");
 const css_grid = @import("layout/grid.zig");
 const css_grid_area = @import("layout/grid_area.zig");
 const css_position = @import("layout/position.zig");
 const css_ratio = @import("layout/ratio.zig");
+const css_regions = @import("layout/regions.zig");
 const css_table = @import("layout/table.zig");
 const inline_layout = @import("layout/inline.zig");
 const leaf_callback = @import("layout/leaf_callback.zig");
@@ -350,6 +352,7 @@ inline fn runWith(
     // lays out by passes that look for them. Any other tape pays one test here
     // and runs passes that never look.
     if (tape.layout_scratch) |scratch| {
+        if (comptime leaf_callback.isNested(@TypeOf(context))) if (hasRegions(scratch)) return runRegions(positioned, Error, tape, space, context, leafSize);
         // Grids and columns share a test, so that the others pay for one.
         if ((tape.grids.items.len | @backingInt(scratch.columns_use)) != 0) {
             @branchHint(.unlikely);
@@ -383,6 +386,51 @@ inline fn runWith(
         .asked => return @call(modifier, runAs, .{ false, false, .asked, Error, tape, space, context, leafSize }),
     }
     return @call(modifier, runAs, .{ false, false, .none, Error, tape, space, context, leafSize });
+}
+
+/// Whether a box of the tape that keeps `scratch` lays out in another writing
+/// mode than the one around it.
+fn hasRegions(scratch: *const Tape.LayoutScratch) bool {
+    const flows = scratch.flows orelse return false;
+    return scratch.has_modes and flows.has_regions;
+}
+
+/// `run` for a tape with a box of another writing mode than the one around it.
+fn runRegions(
+    comptime positioned: bool,
+    comptime Error: type,
+    tape: *Tape,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    const scratch = tape.layout_scratch.?;
+    const frames: css_flows.Frames = .{ .uniform = scratch.flows.?.frame };
+    if (!positioned) return css_regions.run(Error, tape, frames, tape.declaredParagraphs().len != 0, space, context, leafSize);
+    if (scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return runColumns(Error, tape, space, context, leafSize);
+    if (tape.declaredPositions().len != 0) return runPositioned(Error, tape, space, context, leafSize);
+    try forgetLast(tape);
+    try prepareCorners(Error, tape, context);
+    var size = try css_regions.run(Error, tape, frames, tape.declaredParagraphs().len != 0, space, context, leafSize);
+    if (tape.declaredParagraphs().len != 0) size.w = @ceil(size.w * space.scale - wrap.tolerance) / space.scale;
+    const hidden = &scratch.block.hidden;
+    try css_position.gatherHidden(hidden, scratch.gpa, tape);
+    if (tape.paragraphScratch()) |paragraphs| try paragraphs.hideCutAtomics(tape, scratch.gpa, hidden);
+    return size;
+}
+
+/// Lays out `tape`, whose boxes have one writing mode, with every element in
+/// flow where it stands. `has_paragraphs` says whether it may hold a paragraph.
+pub fn runGathered(
+    comptime Error: type,
+    tape: *Tape,
+    has_paragraphs: bool,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    if (has_paragraphs) return runParagraphs(false, Error, tape, space, context, leafSize);
+    return runCopy(Error, tape, space, context, leafSize);
 }
 
 /// `runParagraphs`, out of line. The slot of a view takes the size of its tape
@@ -431,7 +479,10 @@ fn runColumns(
     while (true) : (rounds += 1) {
         columns.is_changed = false;
         columns.is_last = rounds == css_columns.max_rounds;
-        const size = if (tape.declaredParagraphs().len != 0)
+        const has_regions = (comptime leaf_callback.isNested(@TypeOf(context))) and hasRegions(scratch);
+        const size = if (has_regions)
+            try runRegions(true, Error, tape, space, context, leafSize)
+        else if (tape.declaredParagraphs().len != 0)
             try @call(.never_inline, runParagraphs, .{ true, Error, tape, space, context, leafSize })
         else if (tape.declaredPositions().len != 0)
             try @call(.never_inline, runPositioned, .{ Error, tape, space, context, leafSize })
@@ -1517,7 +1568,7 @@ fn resolvedLimit(comptime which: style.Calculations.Name, flexbox: *const Tape.R
 }
 
 /// `Columns.shareOf` for a percent beside `lengths`, which may add to it.
-noinline fn sumOf(comptime axis: Axis, comptime which: style.Calculations.Name, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, fraction: f32, basis: f32, extra: f32) f32 {
+pub noinline fn sumOf(comptime axis: Axis, comptime which: style.Calculations.Name, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, fraction: f32, basis: f32, extra: f32) f32 {
     return atLeast(fraction * basis + addedTo(axis, which, flexbox, lengths, basis, extra), 0) + extra;
 }
 
@@ -1577,7 +1628,7 @@ fn isLateLimit(length: style.Length) bool {
 /// along `axis`. The minimum wins where they disagree, as CSS 2.1 section
 /// 10.4 has it, and `padding`, the padding and borders of the element, wins
 /// over both, since no content box is less than nothing (css-sizing-3 §3.3).
-fn clampLimitsOf(comptime axis: Axis, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, padding: f32, basis: ?f32, value: f32) f32 {
+pub fn clampLimitsOf(comptime axis: Axis, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, padding: f32, basis: ?f32, value: f32) f32 {
     const extra = boxExtra(flexbox, padding);
     const low = resolveLimit(axis, axis.names().minimum, flexbox, lengths, extra, basis, 0);
     const high = resolveLimit(axis, axis.names().maximum, flexbox, lengths, extra, basis, std.math.inf(f32));
@@ -6750,7 +6801,7 @@ fn runParagraphs(
 }
 
 /// Whether layout adds to the padding of an element of `rare_layouts`.
-fn hasPaddingShare(rare_layouts: []const Tape.RareLayout) bool {
+pub fn hasPaddingShare(rare_layouts: []const Tape.RareLayout) bool {
     for (rare_layouts) |*flexbox| {
         if (flexbox.hasAddedPadding()) return true;
     }
@@ -6899,6 +6950,7 @@ fn sizeFloats(
         const has_extremes = !is_float and kept.is_least_asked;
         const extremes = if (has_extremes) try extremesOf(Error, paragraphs, tape, n, at, kept, scale, context, leafSize) else null;
         if (nodes.items(.layout)[n].height == .percent or record.min_height == .percent or record.max_height == .percent) kept.has_height_share = true;
+        if (hasRegions(tape.layout_scratch.?) and record.marks.mode.isOrthogonal(tape.modeOf(at))) kept.has_height_share = true;
         try sizeFloat(Error, paragraphs, tape, n, at, kept, scale, context, leafSize);
         const extent = kept.float_extents.items[offset - 1];
         if (has_extremes) try kept.atomic_extremes.append(paragraphs.gpa, extremes orelse .initFill(extent.w));
@@ -7186,6 +7238,7 @@ noinline fn extremesOf(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!?inline_layout.Extremes {
+    if (hasRegions(tape.layout_scratch.?) and tape.modeOf(n).isOrthogonal(tape.modeOf(paragraph))) return null;
     const unbounded = std.math.inf(f32);
     const width = &tape.nodes.items(.layout)[n].width;
     const declared = width.*;
@@ -7275,7 +7328,12 @@ fn sizePartIn(
     // The root of a block-level box's part is the box around it.
     const is_block = paragraphs.has_blocks and block_item.isInPart(tape, n);
     const base = n - @intFromBool(is_block);
-    if (is_block) try block_item.open(gpa, part, if (limit > 0 and std.math.isFinite(limit)) limit else null, end - n);
+    const has_regions = hasRegions(tape.layout_scratch.?);
+    const mode: style.WritingMode = if (has_regions) tape.modeOf(paragraph) else .horizontal_tb;
+    if (is_block) {
+        try block_item.open(gpa, part, if (limit > 0 and std.math.isFinite(limit)) limit else null, end - n);
+        part.rare_layouts.items[0].marks.mode = mode;
+    }
     if (is_block and tape.grids.items.len != 0) try block_item.takeJustifyItems(gpa, part, tape, n);
     try part.nodes.ensureTotalCapacity(gpa, end - base);
     var holds_paragraph = false;
@@ -7324,11 +7382,18 @@ fn sizePartIn(
     const own: FloatLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .first = base };
     const Leaf: type = Outer.Around;
     const leaf: Leaf = .hold(&own);
-    if (std.math.isFinite(kept.part_height)) holdPart(part, n - base, tape.layout_scratch.?, kept.part_height);
+    const is_turned = has_regions and tape.modeOf(n).isOrthogonal(mode);
+    if (std.math.isFinite(kept.part_height) and !is_turned) holdPart(part, n - base, tape.layout_scratch.?, kept.part_height);
+    const flows = if (has_regions) tape.layout_scratch.?.flows.? else undefined;
+    const frame = if (has_regions) flows.frame else undefined;
+    if (has_regions) flows.frame = mode;
+    defer if (has_regions) {
+        flows.frame = frame;
+    };
     const around = tape.layout_scratch.?.given_floats;
     tape.layout_scratch.?.given_floats = floats;
     defer tape.layout_scratch.?.given_floats = around;
-    const space: Space = .{ .width = limit, .height = std.math.inf(f32), .scale = scale };
+    const space: Space = .{ .width = limit, .height = if (is_turned and !is_block) kept.part_height else std.math.inf(f32), .scale = scale };
     const size = if (holds_paragraph)
         try sizeParagraphPart(Error, paragraphs, tape, space, leaf, Leaf.size)
     else
@@ -7402,17 +7467,19 @@ fn sizePart(
     part.layout_scratch = layout_scratch;
     defer part.layout_scratch = null;
     const limit = space.width;
+    const has_regions = hasRegions(part.layout_scratch.?);
+    if (has_regions and isTurned(part)) return runPart(Error, part, false, space, leaf, leafSize);
     // The part holds no paragraph, so it lays out by the passes alone.
-    var size = try runCopy(Error, part, space, leaf, leafSize);
+    var size = if (has_regions) try runPart(Error, part, false, space, leaf, leafSize) else try runCopy(Error, part, space, leaf, leafSize);
     const root = &part.nodes.items(.layout)[0];
     if (root.width == .fit and size.w > limit + wrap.tolerance) {
         const margins = size.w - part.nodes.items(.rect)[0].w;
         const widest = part.layout_scratch.?.root_width;
         // The part shares the tape's paragraph scratch, which `leastWidth`
         // would gather the tape's paragraphs into, and holds no paragraph.
-        const least = try leastOfBoxes(Error, part, space, leaf, leafSize);
+        const least = if (has_regions) try css_regions.least(Error, part, .local, false, space, leaf, leafSize) else try leastOfBoxes(Error, part, space, leaf, leafSize);
         fixWidth(part, @min(@max(limit - margins, least), widest));
-        size = try runCopy(Error, part, space, leaf, leafSize);
+        size = if (has_regions) try runPart(Error, part, false, space, leaf, leafSize) else try runCopy(Error, part, space, leaf, leafSize);
     }
     // A box in a line stands where the line put it, and the line goes on
     // from where the box ends (CSS 2.2 section 10.3.9), so two boxes of 57.6
@@ -7421,6 +7488,25 @@ fn sizePart(
     size.w += part.layout_scratch.?.root_width - placed.w;
     placed.w = part.layout_scratch.?.root_width;
     return size;
+}
+
+/// Lays out `part`, in which each element has its sides and sizes in its own
+/// flow.
+fn runPart(
+    comptime Error: type,
+    part: *Tape,
+    has_paragraphs: bool,
+    space: Space,
+    leaf: anytype,
+    comptime leafSize: fn (@TypeOf(leaf), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!geometry.Size {
+    return css_regions.run(Error, part, .local, has_paragraphs, space, leaf, leafSize);
+}
+
+/// Whether the lines of the root of `part` run across those of the paragraph
+/// that holds it, so that its content alone gives it its extent along them.
+fn isTurned(part: *const Tape) bool {
+    return part.modeOf(0).isOrthogonal(part.layout_scratch.?.flows.?.frame);
 }
 
 /// Gives the root of `part` a border box `width` wide.
@@ -7457,14 +7543,16 @@ noinline fn sizeParagraphPart(
     part.texts = tape.texts;
     defer part.texts = .empty;
     const limit = space.width;
-    var size = try runParagraphs(false, Error, part, space, leaf, leafSize);
+    const has_regions = hasRegions(part.layout_scratch.?);
+    if (has_regions and isTurned(part)) return runPart(Error, part, true, space, leaf, leafSize);
+    var size = if (has_regions) try runPart(Error, part, true, space, leaf, leafSize) else try runParagraphs(false, Error, part, space, leaf, leafSize);
     const root = &part.nodes.items(.layout)[0];
     if (root.width == .fit and size.w > limit + wrap.tolerance) {
         const widest = part.layout_scratch.?.root_width;
         const margins = size.w - widest;
-        const least = try leastWidth(Error, part, space, leaf, leafSize);
+        const least = if (has_regions) try css_regions.least(Error, part, .local, true, space, leaf, leafSize) else try leastGathered(Error, part, true, space, leaf, leafSize);
         fixWidth(part, @min(@max(limit - margins, least), widest));
-        size = try runParagraphs(false, Error, part, space, leaf, leafSize);
+        size = if (has_regions) try runPart(Error, part, true, space, leaf, leafSize) else try runParagraphs(false, Error, part, space, leaf, leafSize);
     }
     part.nodes.items(.rect)[0].w = part.layout_scratch.?.root_width;
     return size;
@@ -7808,7 +7896,22 @@ pub fn leastWidth(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!f32 {
     if (tape.nodes.len == 0) return 0;
-    if (tape.declaredParagraphs().len == 0) return leastOfBoxes(Error, tape, space, context, leafSize);
+    if (comptime leaf_callback.isNested(@TypeOf(context))) if (tape.layout_scratch) |scratch| {
+        if (hasRegions(scratch)) return css_regions.least(Error, tape, .{ .uniform = scratch.flows.?.frame }, tape.declaredParagraphs().len != 0, space, context, leafSize);
+    };
+    return leastGathered(Error, tape, tape.declaredParagraphs().len != 0, space, context, leafSize);
+}
+
+/// `leastWidth` of a tape whose boxes have one writing mode.
+pub fn leastGathered(
+    comptime Error: type,
+    tape: *Tape,
+    has_paragraphs: bool,
+    space: Space,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!f32 {
+    if (!has_paragraphs) return leastOfBoxes(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);
     const copy = &paragraphs.copy;

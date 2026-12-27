@@ -92,7 +92,10 @@ pub fn markEmpty(positions: *const position.Scratch, tape: *Tape, n: u32) Alloca
     const record = find(tape, around).?;
     const rect = tape.nodes.items(.rect)[around];
     const padding = tape.nodes.items(.layout)[around].padding;
-    const sizes: [2]f32 = .{ @max(rect.w - padding.left - padding.right, 0), @max(rect.h - padding.top - padding.bottom, 0) };
+    var sizes: [2]f32 = .{ @max(rect.w - padding.left - padding.right, 0), @max(rect.h - padding.top - padding.bottom, 0) };
+    if (position.turnedFlows(tape)) |turned| {
+        if (turned.modes.items[around].isOrthogonal(turned.frame)) std.mem.swap(f32, &sizes[0], &sizes[1]);
+    }
     const gpa = tape.layout_scratch.?.gpa;
     const layout = &scratch.empty_grid;
     layout.is_rtl = position.rareLayoutOf(tape, around).is_rtl;
