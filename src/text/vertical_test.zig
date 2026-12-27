@@ -166,17 +166,18 @@ test "an underline of a vertical line goes on the side that its position or its 
     // The text of the first line is 40 to 55 in vertical-rl, and 10 to 25 in
     // vertical-lr, whose ascenders point the same way.
     const left: Rect = .{ .x = 38, .y = 20, .w = 1, .h = 28 };
-    const right: Rect = .{ .x = 56, .y = 20, .w = 1, .h = 28 };
+    // An underline on the right stands where an overline does.
+    const right: Rect = .{ .x = 55, .y = 20, .w = 1, .h = 28 };
     const word = "ab\u{6f22}";
     const vertical_rl: Writing = .{ .mode = .vertical_rl };
     try expectLines(word, .{ .writing = vertical_rl }, .underline, &.{left});
     try expectLines(word, .{ .writing = .{ .mode = .vertical_lr } }, .underline, &.{.{ .x = 8, .y = 20, .w = 1, .h = 28 }});
     try expectLines(word, .{ .writing = vertical_rl, .variant = .{ .language = .of("ja") } }, .underline, &.{right});
     try expectLines(word, .{ .writing = vertical_rl, .variant = .{ .language = .of("ja") } }, .{ .line = .{ .underline = true }, .underline_position = .{ .side = .left } }, &.{left});
-    try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .underline = true }, .underline_position = .{ .side = .right }, .underline_offset = .{ .length = 4 } }, &.{.{ .x = 59, .y = 20, .w = 1, .h = 28 }});
+    try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .underline = true }, .underline_position = .{ .side = .right }, .underline_offset = .{ .length = 4 } }, &.{.{ .x = 58, .y = 20, .w = 1, .h = 28 }});
     // The overline crosses the text from inside, and moves over when the
     // underline takes its side.
-    try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .overline = true }, .skip_ink = .none }, &.{.{ .x = 54, .y = 20, .w = 1, .h = 28 }});
+    try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .overline = true }, .skip_ink = .none }, &.{right});
     try expectLines(word, .{ .writing = vertical_rl }, .{ .line = .{ .overline = true }, .underline_position = .{ .side = .right } }, &.{left});
 }
 

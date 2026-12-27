@@ -447,6 +447,8 @@ pub const Span = struct {
     /// text and leaves the other to the overline, or null for a line whose
     /// underline goes by the baseline.
     underline_side: ?Side = null,
+    /// Whether the line runs down the screen.
+    is_vertical: bool = false,
 };
 
 /// Which side of a line.
@@ -493,9 +495,9 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
         .percent => |share| @round(share * span.size),
         .sum => |sum| @round(sum.px * span.scale + sum.percent * span.size),
     };
+    const gap = @max(1, @ceil(auto / 2));
     const y: f32 = switch (kind) {
         .underline => underline: {
-            const gap = @max(1, @ceil(auto / 2));
             // WebKit moves the line by whole device pixels, the nearest.
             const offset: ?f32 = switch (inherited.underline_offset) {
                 .auto => null,
@@ -504,7 +506,7 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
                 .sum => |sum| @round(sum.px * span.scale + sum.percent * span.size),
             };
             if (span.underline_side) |side| break :underline switch (side) {
-                .over => span.baseline - span.ascent - (offset orelse gap) - snap(thickness),
+                .over => span.baseline - span.ascent - (offset orelse gap),
                 .under => span.baseline + span.descent + (offset orelse gap),
             };
             break :underline switch (inherited.underline_position.line) {
@@ -513,10 +515,10 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
                 .under => span.baseline + span.descent + (offset orelse gap),
             };
         },
-        .overline => if (span.underline_side == .over)
-            span.baseline + span.descent + @max(1, @ceil(auto / 2))
-        else
-            span.baseline - span.ascent + snap(auto) - snap(thickness),
+        .overline => snap(auto) - snap(thickness) + if (span.underline_side) |side| switch (side) {
+            .over => span.baseline + span.descent + gap,
+            .under => span.baseline - span.ascent - gap,
+        } else span.baseline - span.ascent,
         .line_through => through: {
             const center = if (span.metrics.strikeout_thickness > 0)
                 span.baseline - span.metrics.strikeout_position + span.metrics.strikeout_thickness / 2
@@ -525,7 +527,8 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
             break :through center - snap(thickness) / 2;
         },
     };
-    return .{ .top = edge(y), .thickness = snap(thickness) };
+    // WebKit takes the nearest device pixel across a vertical line.
+    return .{ .top = if (span.is_vertical) @ceil(y - 0.5) else edge(y), .thickness = snap(thickness) };
 }
 
 /// A thickness as WebKit draws it: whole device pixels, at least one.
@@ -716,6 +719,7 @@ const Painter = struct {
         span.metrics = system.decorationMetrics(face, span.size);
         const writing = text_element.writingOf(tape, run);
         if (!writing.mode.isVertical()) return 0;
+        span.is_vertical = true;
         const language = tape.spacings.?.get(run.spacing).variant.language;
         span.underline_side = sideOf(painter.look.inherited.underline_position, writing, language);
         return if (vertical.isCentral(writing)) vertical.alphabeticDrop(metrics) else 0;
