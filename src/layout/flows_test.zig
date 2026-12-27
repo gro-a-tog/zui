@@ -492,3 +492,42 @@ test "an orthogonal subgrid takes the tracks of the grid it is in (css-grid-2 §
     try expectPlaces(&page, .sideways_lr, columns, &items, &.{ bottom, center, top });
     try expectMixed(&page, columns);
 }
+
+test "a share of a margin shortens the lines of an orthogonal box (css-writing-modes-4 §7.3.1)" {
+    const page = box("page", &.{turned("inner", &.{ box("a", &.{}), box("a", &.{}), box("last", &.{}) })});
+    const css =
+        \\.page { display: flow-root; inline-size: 200px; block-size: 100px }
+        \\.inner { display: flow-root; margin-inline-start: 10% }
+        \\.a, .last { float: inline-start; inline-size: 40px; block-size: 12px }
+    ;
+    const names = [_]Tape.Id{ .named("inner"), .named("last") };
+    // Two of the three floats fit on a line of 80.
+    try expectPlaces(&page, .vertical_lr, css, &names, &.{ .{ .x = 0, .y = 20, .w = 24, .h = 80 }, .{ .x = 12, .y = 20, .w = 12, .h = 40 } });
+    try expectPlaces(&page, .vertical_rl, css, &names, &.{ .{ .x = 0, .y = 20, .w = 24, .h = 80 }, .{ .x = 0, .y = 20, .w = 12, .h = 40 } });
+    try expectMixed(&page, css);
+}
+
+test "an orthogonal cell aligns its content across its own lines (css-writing-modes-4 §7.1)" {
+    const page = box("page", &.{box("table", &.{
+        turned("middle", &.{box("a", &.{})}),
+        turned("low", &.{box("b", &.{})}),
+        box("tall", &.{}),
+    })});
+    const css =
+        \\.page { display: flow-root; inline-size: 240px; block-size: 200px }
+        \\.table { display: table; border-spacing: 0 }
+        \\.middle, .low, .tall { display: table-cell; padding: 0 }
+        \\.middle, .low { inline-size: 60px; block-size: 50px }
+        \\.middle { vertical-align: middle; padding-inline-start: 4px }
+        \\.low { vertical-align: bottom; padding-block-end: 6px }
+        \\.a, .b { display: block; inline-size: 30px; block-size: 10px }
+        \\.tall { inline-size: 20px; block-size: 90px }
+    ;
+    const names = [_]Tape.Id{ .named("middle"), .named("a"), .named("low"), .named("b") };
+    const middle: Rect = .{ .x = 0, .y = 0, .w = 50, .h = 90 };
+    const a: Rect = .{ .x = 20, .y = 4, .w = 10, .h = 30 };
+    const low: Rect = .{ .x = 50, .y = 0, .w = 50, .h = 90 };
+    try expectPlaces(&page, .vertical_lr, css, &names, &.{ middle, a, low, .{ .x = 84, .y = 0, .w = 10, .h = 30 } });
+    try expectPlaces(&page, .vertical_rl, css, &names, &.{ middle, a, low, .{ .x = 56, .y = 0, .w = 10, .h = 30 } });
+    try expectMixed(&page, css);
+}
