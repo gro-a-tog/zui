@@ -143,15 +143,18 @@ pub const Frame = struct {
         return if (frame.mode == .sideways_lr) shown else -shown;
     }
 
+    /// The mode whose flow has the axes of the frame: the feet of the glyphs
+    /// point left in every mode but one.
+    pub fn axes(frame: Frame) WritingMode {
+        return if (frame.mode == .sideways_lr) .sideways_lr else .vertical_rl;
+    }
+
     /// Where `rect` of the frame stands on the screen, in device pixels.
-    pub fn rectOf(frame: Frame, rect: geometry.Rect) geometry.Rect {
-        // The feet of the glyphs point left in every mode but one.
-        const turned = vertical.rectOf(if (frame.mode == .sideways_lr) .sideways_lr else .vertical_rl, rect);
+    pub fn onScreen(frame: Frame, rect: geometry.Rect) geometry.Rect {
+        const turned = rectOf(frame.axes(), rect);
         return .{ .x = frame.corner.x + turned.x, .y = frame.corner.y + turned.y, .w = turned.w, .h = turned.h };
     }
 };
-
-const vertical = @This();
 
 const testing = std.testing;
 
@@ -166,7 +169,7 @@ test Frame {
     }) |mode, expected| {
         const frame: Frame = .of(mode, box, 1);
         try testing.expectEqual(frame.underOf(20), frame.baselineOf(20));
-        try testing.expectEqual(expected, frame.rectOf(.{ .x = 12, .y = frame.baselineOf(20) + 3, .w = 30, .h = 2 }));
+        try testing.expectEqual(expected, frame.onScreen(.{ .x = 12, .y = frame.baselineOf(20) + 3, .w = 30, .h = 2 }));
     }
 }
 

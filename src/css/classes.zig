@@ -5849,8 +5849,8 @@ const Values = struct {
     }
 
     /// A value of `text-emphasis-style`: `none`, a string, or a shape, a fill or
-    /// both (css-text-decor-4 §3.1). A fill alone fills a circle, as the shape is
-    /// in a horizontal line.
+    /// both (css-text-decor-4 §3.1). The writing mode chooses the shape of a fill
+    /// alone.
     fn emphasisMark(v: *Values) ?text.emphasis.Mark {
         const Mark = text.emphasis.Mark;
         const fills = [_]struct { []const u8, Mark.Fill }{ .{ "filled", .filled }, .{ "open", .open } };
@@ -5867,7 +5867,8 @@ const Values = struct {
         });
         if (fill == null) fill = v.maybeKeyword(Mark.Fill, &fills);
         if (fill == null and shape == null) return null;
-        return .ofShape(shape orelse .circle, fill orelse .filled);
+        const chosen = shape orelse return if (fill == .open) .open else .filled;
+        return .ofShape(chosen, fill orelse .filled);
     }
 
     fn emphasisTint(v: *Values) ?EmphasisTint {

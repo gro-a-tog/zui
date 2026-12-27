@@ -102,9 +102,9 @@ pub fn System(comptime Stack: type) type {
 
         const EllipsisKey = struct { font: text.Font, size: u32 };
         /// `letter` is the bits of the letter spacing.
-        const HyphenKey = struct { font: text.Font, size: u32, letter: u32, character: Character };
-        const EmphasisKey = struct { font: text.Font, size: u32, mark: emphasis.Mark };
-        const StringKey = struct { font: text.Font, size: u32, direction: bidi.Direction, string: Side };
+        const HyphenKey = struct { font: text.Font, size: u32, letter: u32, character: Character, writing: Writing };
+        const EmphasisKey = struct { font: text.Font, size: u32, mark: emphasis.Mark, writing: Writing };
+        const StringKey = struct { font: text.Font, size: u32, direction: bidi.Direction, string: Side, writing: Writing };
 
         /// What `line` and `emit` fail with: the allocator, an atlas too
         /// small for one line, and whatever the stack fails with. It is
@@ -519,16 +519,17 @@ pub fn System(comptime Stack: type) type {
             cached.ellipsis_width = (try system.shapeMark(gpa, &system.ellipses, cached.key, &.{ "\u{2026}", "..." })).width;
         }
 
-        /// Gives a line `string`, a string of `text-overflow`, in its font at its
-        /// size, in place of the ellipsis that `shapeEllipsis` gives one.
-        pub noinline fn shapeOverflow(system: *Self, gpa: Allocator, ref: text.LineRef, string: *const Side) Error!void {
+        /// Gives a line of `writing` `string`, a string of `text-overflow`, in its
+        /// font at its size, in place of the ellipsis that `shapeEllipsis` gives
+        /// one.
+        pub noinline fn shapeOverflow(system: *Self, gpa: Allocator, ref: text.LineRef, string: *const Side, writing: Writing) Error!void {
             const line_key = system.lines.at(ref).key;
             const direction: bidi.Direction = .ofLevel(system.lines.at(ref).base_level);
-            const key: StringKey = .{ .font = line_key.font, .size = line_key.size, .direction = direction, .string = string.* };
+            const key: StringKey = .{ .font = line_key.font, .size = line_key.size, .direction = direction, .string = string.*, .writing = writing };
             const index = system.strings.getIndex(key) orelse shaped: {
                 try system.strings.ensureUnusedCapacity(gpa, 1);
                 const px = @as(f32, @floatFromInt(key.size)) / system.key_scale;
-                const mark = try system.shapeString(gpa, string.mark().string, key.font, px, direction);
+                const mark = try system.shapeString(gpa, string.mark().string, key.font, px, direction, writing);
                 system.strings.putAssumeCapacity(key, .{ .glyphs = try gpa.dupe(text.ShapedGlyph, mark.glyphs), .width = mark.width });
                 break :shaped system.strings.count() - 1;
             };
@@ -539,12 +540,12 @@ pub fn System(comptime Stack: type) type {
         }
 
         /// The glyphs of `string` in `font` at `px` device pixels, as a
-        /// paragraph of its own that reads in `direction`, each where it
-        /// stands on screen from the string's left. They are the system's
-        /// until the next call that shapes or places.
-        pub noinline fn shapeString(system: *Self, gpa: Allocator, string: []const u8, font: text.Font, px: f32, direction: bidi.Direction) Error!wrap.Ellipsis {
+        /// paragraph of its own of `writing` that reads in `direction`, each
+        /// where it stands along the line from the string's left. They are the
+        /// system's until the next call that shapes or places.
+        pub noinline fn shapeString(system: *Self, gpa: Allocator, string: []const u8, font: text.Font, px: f32, direction: bidi.Direction, writing: Writing) Error!wrap.Ellipsis {
             if (string.len == 0) return .empty;
-            const cached = system.lines.at(try system.line(gpa, .none, string, font, px, null, .{ .direction = direction }));
+            const cached = system.lines.at(try system.stringLine(gpa, string, font, px, direction, writing));
             if (cached.levels.len == 0) return .{ .glyphs = cached.glyphs, .width = cached.whole.w };
             const len = cached.glyphs.len;
             try system.placed.resize(gpa, len);
@@ -573,16 +574,17 @@ pub fn System(comptime Stack: type) type {
         /// that font at half the size, or in the face that has its glyph, with
         /// that face's ascent and descent (css-text-decor-4 §3.1). The glyphs are
         /// the system's until it forgets its fonts. May move the cached lines.
-        pub noinline fn shapeEmphasis(system: *Self, gpa: Allocator, mark: *const emphasis.Mark, font: text.Font, px: f32) Error!emphasis.Shaped {
+        pub noinline fn shapeEmphasis(system: *Self, gpa: Allocator, mark: *const emphasis.Mark, font: text.Font, px: f32, around: Writing) Error!emphasis.Shaped {
             if (mark.len == 0) return .{};
             const half = px / 2;
-            const key: EmphasisKey = .{ .font = font, .size = system.keySize(half), .mark = mark.* };
+            const writing = emphasis.writingOf(around);
+            const key: EmphasisKey = .{ .font = font, .size = system.keySize(half), .mark = mark.*, .writing = writing };
             if (system.emphases.get(key)) |shaped| return shaped;
             try system.emphases.ensureUnusedCapacity(gpa, 1);
-            const drawn = try system.shapeString(gpa, mark.slice(), font, half, .left_to_right);
+            const drawn = try system.shapeString(gpa, mark.slice(), font, half, .left_to_right, writing);
             const glyphs = try gpa.dupe(text.ShapedGlyph, drawn.glyphs);
             errdefer gpa.free(glyphs);
-            const cached = system.lines.at(try system.line(gpa, .none, mark.slice(), font, half, null, .{ .direction = .left_to_right }));
+            const cached = system.lines.at(try system.stringLine(gpa, mark.slice(), font, half, .left_to_right, writing));
             const ascent = cached.rowBaseline(0);
             const shaped: emphasis.Shaped = .{
                 .glyphs = glyphs,
@@ -605,14 +607,16 @@ pub fn System(comptime Stack: type) type {
         /// Gives a line whose rows show a hyphen the hyphen of its font at its size,
         /// as `shapeEllipsis` gives one its ellipsis: the string of `character`, or
         /// for `auto` U+2010, or "-" when the font has no glyph for it, with its
-        /// characters `letter` device pixels apart.
-        pub fn shapeHyphen(system: *Self, gpa: Allocator, ref: text.LineRef, character: Character, letter: f32) Error!void {
+        /// characters `letter` device pixels apart. The line is of `writing`.
+        pub fn shapeHyphen(system: *Self, gpa: Allocator, ref: text.LineRef, character: Character, letter: f32, writing: Writing) Error!void {
             const cached = system.lines.at(ref);
             if (cached.hyphen_mark != 0) return;
-            const key: HyphenKey = .{ .font = cached.key.font, .size = cached.key.size, .letter = @bitCast(letter), .character = character };
+            const key: HyphenKey = .{ .font = cached.key.font, .size = cached.key.size, .letter = @bitCast(letter), .character = character, .writing = writing };
             const index = system.hyphens.getIndex(key) orelse shaped: {
                 try system.hyphens.ensureUnusedCapacity(gpa, 1);
-                const mark = if (character.slice()) |string|
+                const mark = if (writing.mode.isVertical())
+                    try system.turnedMarkOf(gpa, key.font, key.size, character.slice() orelse "\u{2010}", letter, writing)
+                else if (character.slice()) |string|
                     try system.markOf(gpa, key.font, key.size, &.{string}, letter)
                 else
                     try system.markOf(gpa, key.font, key.size, &.{ "\u{2010}", "-" }, letter);
@@ -651,6 +655,21 @@ pub fn System(comptime Stack: type) type {
             const mark = try system.markOf(gpa, key.font, key.size, candidates, 0);
             marks.putAssumeCapacity(key, mark);
             return mark;
+        }
+
+        /// The line that `string` makes as a paragraph of its own of `writing` that
+        /// reads in `direction`.
+        fn stringLine(system: *Self, gpa: Allocator, string: []const u8, font: text.Font, px: f32, direction: bidi.Direction, writing: Writing) Error!text.LineRef {
+            if (!writing.mode.isVertical()) return system.line(gpa, .none, string, font, px, null, .{ .direction = direction });
+            return system.spacedLine(gpa, string, font, px, null, .{ .direction = direction }, .{ .writing = .{ .mode = writing.mode, .orientation = writing.orientation } });
+        }
+
+        /// `markOf` for `string` in a line of `writing`, which is vertical.
+        noinline fn turnedMarkOf(system: *Self, gpa: Allocator, font: text.Font, size: u32, string: []const u8, letter: f32, writing: Writing) Error!wrap.Ellipsis {
+            const shaped = try system.shapeString(gpa, string, font, @as(f32, @floatFromInt(size)) / system.key_scale, .left_to_right, writing);
+            const glyphs = try gpa.dupe(text.ShapedGlyph, shaped.glyphs);
+            if (letter != 0) wrap.spaceMark(glyphs, letter);
+            return .fromGlyphs(glyphs);
         }
 
         /// The glyphs of the first of `candidates` that `font` has every
@@ -1792,7 +1811,7 @@ test "the hyphen of a Hebrew word stands left of it in a line that reads left to
     // Three letters, the soft hyphen, whose glyph is 8 wide here, and the
     // hyphen in 40, and two letters on the second row.
     const ref = try system.line(gpa, .none, "\u{5d0}\u{5d1}\u{5d2}\u{ad}\u{5d3}\u{5d4}", .{}, 16, null, .{});
-    try system.shapeHyphen(gpa, ref, .auto, 0);
+    try system.shapeHyphen(gpa, ref, .auto, 0, .{});
     try std.testing.expectEqual(geometry.Size{ .w = 40, .h = 32 }, system.measure(ref, 40, .{}));
     try system.emit(gpa, ref, .{ .color = red, .width = 40 }, &target, &out);
     try expectLefts(&.{ 24, 16, 8, 32, 0, 8, 0 }, out.items);

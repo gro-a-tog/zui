@@ -103,7 +103,7 @@ pub const Device = struct {
         if (device.overflow) |sides| hasher.update(std.mem.asBytes(sides));
         if (device.emphasis) |emphasis| {
             hasher.update(std.mem.asBytes(&emphasis.mark));
-            hasher.update(&.{@backingInt(emphasis.position.side)});
+            hasher.update(std.mem.asBytes(&emphasis.position));
         }
         const writing: u8 = @bitCast(device.writing);
         if (writing != 0) hasher.update(&.{writing});

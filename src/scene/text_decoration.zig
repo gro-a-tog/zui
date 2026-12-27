@@ -875,7 +875,7 @@ const Painter = struct {
     /// pixels.
     fn appendQuad(painter: *Painter, x: f32, y: f32, w: f32, h: f32) Allocator.Error!void {
         const scale = painter.scale;
-        const at: Rect = if (painter.flow) |flow| flow.rectOf(.{ .x = x, .y = y, .w = w, .h = h }) else .{ .x = x, .y = y, .w = w, .h = h };
+        const at: Rect = if (painter.flow) |flow| flow.onScreen(.{ .x = x, .y = y, .w = w, .h = h }) else .{ .x = x, .y = y, .w = w, .h = h };
         const rect: Rect = .{ .x = at.x / scale, .y = at.y / scale, .w = at.w / scale, .h = at.h / scale };
         try painter.segment.records.append(painter.gpa, .quad(.{ .rect = rect, .background = painter.look.color }));
         painter.drawn = if (painter.drawn) |drawn| hull(drawn, rect) else rect;

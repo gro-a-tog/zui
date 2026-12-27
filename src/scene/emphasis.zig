@@ -19,7 +19,9 @@ const text = @import("../text.zig");
 const caret = @import("../text/caret.zig");
 const emphasis = @import("../text/emphasis.zig");
 const Emphasis = emphasis.Emphasis;
+const text_element = @import("../text/element.zig");
 const typographic = @import("../text/typographic.zig");
+const vertical = @import("../text/vertical.zig");
 const text_shadow = @import("text_shadow.zig");
 const visibility = @import("../visibility.zig");
 
@@ -67,16 +69,21 @@ const Painter = struct {
     rise: f32 = 0,
     /// The letter spacing after each character, in device pixels.
     letter: f32 = 0,
+    /// The frame in which the marks of a vertical text stand, or null for a
+    /// horizontal text.
+    flow: ?vertical.Frame = null,
 
     /// Shapes the mark of `marks` for the texts that show as `run` does, and
     /// returns whether it shows anything.
-    fn begin(painter: *Painter, system: anytype, run: Tape.Text, marks: Emphasis, letter_spacing: style.Distance) @TypeOf(system.*).Error!bool {
+    fn begin(painter: *Painter, system: anytype, tape: *const Tape, run: Tape.Text, marks: Emphasis) @TypeOf(system.*).Error!bool {
         const px = run.size * painter.target.scale;
+        const spacing = tape.spacings.?.get(run.spacing);
         painter.marks = marks;
         painter.color = marks.color orelse run.color;
-        painter.letter = letter_spacing.resolve(run.size) * painter.target.scale;
-        painter.shaped = try system.shapeEmphasis(painter.gpa, &marks.mark, run.font, px);
-        const metrics = system.fontMetrics(try system.matchFont(painter.gpa, run.font), px);
+        painter.letter = spacing.letterSpacing().resolve(run.size) * painter.target.scale;
+        painter.shaped = try system.shapeEmphasis(painter.gpa, &marks.mark, run.font, px, spacing.writing);
+        const own = system.fontMetrics(try system.matchFont(painter.gpa, run.font), px);
+        const metrics = if (vertical.isCentral(spacing.writing)) vertical.centered(own) else own;
         painter.rise = switch (marks.position.side) {
             .over => -@round(metrics.ascent) - painter.shaped.descent,
             .under => @round(metrics.descent) + painter.shaped.ascent,
@@ -104,8 +111,10 @@ const Painter = struct {
         const scale = painter.target.scale;
         const box = nodes.items(.rect)[declared.node];
         const at = kept.corner.offset();
-        const left = (box.x + kept.inset.x) * scale + at.x;
-        const top = (box.y + kept.inset.y) * scale;
+        const mode = text_element.writingOf(tape, tape.texts.items[declared.anchor]).mode;
+        painter.flow = if (mode.isVertical()) .of(mode, box, scale) else null;
+        const left = (if (painter.flow != null) 0 else box.x) * scale + kept.inset.x * scale + at.x;
+        const top = if (painter.flow) |flow| flow.underOf(kept.inset.y * scale) else (box.y + kept.inset.y) * scale;
         const bytes = kept.shaped.text.items;
         const glyphs = kept.shaped.glyphs.items;
         const positions = kept.lines.positions.items;
@@ -118,7 +127,7 @@ const Painter = struct {
             if (unit.is_atomic) continue;
             const shown = if (unit.pseudo != .none) typographic.runOf(tape, declared, scratch.firstsOf(declared.node).?, unit) else run.*;
             const marks = emphasis.of(tape, shown) orelse continue;
-            if (!try painter.begin(system, shown, marks, tape.spacings.?.get(shown.spacing).letterSpacing())) continue;
+            if (!try painter.begin(system, tape, shown, marks)) continue;
             for (kept.lines.lines.items) |line| {
                 const first, const last = decoration_inset.spanOn(kept, unit, line) orelse continue;
                 rows.glyphs.clearRetainingCapacity();
@@ -132,12 +141,12 @@ const Painter = struct {
                     rows.glyphs.appendAssumeCapacity(placed);
                     if (levels.len != 0) rows.levels.appendAssumeCapacity(levels[g]);
                 }
-                var baseline = top + @floor(positions[first].y + at.y + 0.5);
+                var baseline = top + painter.baselineOf(positions[first].y + at.y);
                 if (kept.lines.rubies.items.len != 0) {
                     // Past the annotations at the same side (§3.4), and not past
                     // the text alone.
                     const side = painter.marks.position.side;
-                    if (ruby.edgeOf(kept, element, side.ofRuby())) |edge| baseline = top + @floor(edge + at.y + 0.5) - painter.rise + switch (side) {
+                    if (ruby.edgeOf(kept, element, side.ofRuby())) |edge| baseline = top + painter.baselineOf(edge + at.y) - painter.rise + switch (side) {
                         .over => -painter.shaped.descent,
                         .under => painter.shaped.ascent,
                         .auto => unreachable,
@@ -152,10 +161,13 @@ const Painter = struct {
     fn paintRows(painter: *Painter, system: anytype, tape: *Tape, marks: Emphasis, n: u32) @TypeOf(system.*).Error!void {
         const nodes = tape.nodes.slice();
         const run = &tape.texts.items[nodes.items(.payload)[n]];
-        if (run.line.index == text.LineRef.none.index or !try painter.begin(system, run.*, marks, tape.spacings.?.get(run.spacing).letterSpacing())) return;
+        if (run.line.index == text.LineRef.none.index or !try painter.begin(system, tape, run.*, marks)) return;
         const scale = painter.target.scale;
         const rect = nodes.items(.rect)[n];
         const at = tape.cornerOf(n).offset();
+        const mode = text_element.writingOf(tape, run.*).mode;
+        painter.flow = if (mode.isVertical()) .of(mode, rect, scale) else null;
+        const origin: Point = if (painter.flow != null) .{} else .{ .x = rect.x * scale, .y = rect.y * scale };
         const rows = &system.mark_rows;
         for (0..system.lines.at(run.line).rowSlice().len) |i| {
             const line = system.lines.at(run.line);
@@ -170,8 +182,9 @@ const Painter = struct {
                     levels = rows.levels.items[0..rows.glyphs.items.len];
                 }
             }
-            const baseline = rect.y * scale + @floor(line.rowBaseline(i) + at.y + 0.5);
-            try painter.paintRow(system, line.text, line.glyphs, @intCast(line.text.len), levels, .{ .x = rect.x * scale + at.x, .y = baseline });
+            const row_baseline = if (mode.hasFlippedLines()) line.flippedBaseline(i) else line.rowBaseline(i);
+            const baseline = origin.y + painter.baselineOf(row_baseline + at.y);
+            try painter.paintRow(system, line.text, line.glyphs, @intCast(line.text.len), levels, .{ .x = origin.x + at.x, .y = baseline });
         }
         painter.end(run);
     }
@@ -215,11 +228,28 @@ const Painter = struct {
         }
     }
 
+    /// The whole device pixel of a baseline at `y` of the lines, where the
+    /// glyphs on it stand.
+    fn baselineOf(painter: *const Painter, y: f32) f32 {
+        return if (painter.flow) |flow| flow.baselineOf(y) else @floor(y + 0.5);
+    }
+
+    /// The record of `glyph` of the mark whose left end and baseline are at `pen`.
+    fn recordOf(painter: *Painter, system: anytype, glyph: text.ShapedGlyph, pen: Point) @TypeOf(system.*).Error!?scene.Record {
+        const scale = painter.target.scale;
+        const x = pen.x + glyph.x;
+        const flow = painter.flow orelse return system.glyphRecord(painter.gpa, painter.shaped.size, glyph, x, pen.y, scale, painter.target);
+        var record = try system.verticalRecord(flow.axes(), painter.gpa, painter.shaped.size, glyph, x, pen.y, scale, painter.target) orelse return null;
+        record.rect.x += flow.corner.x / scale;
+        record.rect.y += flow.corner.y / scale;
+        return record;
+    }
+
     /// Draws one mark whose left end and baseline are at `pen`.
     fn paintMark(painter: *Painter, system: anytype, pen: Point) @TypeOf(system.*).Error!void {
         try painter.records.ensureUnusedCapacity(painter.gpa, painter.shaped.glyphs.len);
         for (painter.shaped.glyphs) |glyph| {
-            var record = try system.glyphRecord(painter.gpa, painter.shaped.size, glyph, pen.x + glyph.x, pen.y, painter.target.scale, painter.target) orelse continue;
+            var record = try painter.recordOf(system, glyph, pen) orelse continue;
             record.color = switch (record.kind) {
                 // A glyph in color takes only the alpha.
                 .image => .{ .r = 255, .g = 255, .b = 255, .a = painter.color.a },

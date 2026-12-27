@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const scene = @import("../scene.zig");
 const style = @import("../style.zig");
+const Emphasis = style.Emphasis;
 const Ui = @import("../Ui.zig");
 const geometry = @import("../geometry.zig");
 const Rect = geometry.Rect;
@@ -61,10 +62,10 @@ fn expectRecords(window: *const TestWindow, kind: scene.Record.Kind, expected: [
     try testing.expectEqualSlices(Rect, expected, rects.items);
 }
 
-fn expectPage(comptime words: []const []const u8, comptime writing: Writing, expected: []const Rect) !void {
+fn expectPage(comptime words: []const []const u8, comptime spacing: style.TextSpacing, expected: []const Rect) !void {
     inline for (.{ false, true }) |is_paragraph| {
         if (is_paragraph or words.len == 1) {
-            var window: TestWindow = try .init(testing.allocator, testing.io, Page(words, .{ .writing = writing }, is_paragraph), .{}, .{ .size = page_size });
+            var window: TestWindow = try .init(testing.allocator, testing.io, Page(words, spacing, is_paragraph), .{}, .{ .size = page_size });
             defer window.deinit();
             try window.frame();
             try expectGlyphs(&window, expected);
@@ -76,7 +77,7 @@ const three_lines = "ab\u{6f22}\ncd\u{6f22}\nef\u{6f22}";
 
 test "a vertical line turns Latin and stands Han upright on the central baseline" {
     // The first line is 40 to 55, with 8 of its pixels right of the baseline.
-    try expectPage(&.{three_lines}, .{ .mode = .vertical_rl }, &.{
+    try expectPage(&.{three_lines}, .{ .writing = .{ .mode = .vertical_rl } }, &.{
         .{ .x = 44, .y = 20, .w = 11, .h = 7 },
         .{ .x = 44, .y = 27, .w = 11, .h = 7 },
         .{ .x = 43, .y = 34, .w = 7, .h = 11 },
@@ -91,7 +92,7 @@ test "a vertical line turns Latin and stands Han upright on the central baseline
 
 test "the ascenders of a line of vertical-lr point to the block's end" {
     // The first line is 10 to 25, still with 8 pixels right of the baseline.
-    try expectPage(&.{three_lines}, .{ .mode = .vertical_lr }, &.{
+    try expectPage(&.{three_lines}, .{ .writing = .{ .mode = .vertical_lr } }, &.{
         .{ .x = 14, .y = 20, .w = 11, .h = 7 },
         .{ .x = 14, .y = 27, .w = 11, .h = 7 },
         .{ .x = 13, .y = 34, .w = 7, .h = 11 },
@@ -116,10 +117,10 @@ test "a sideways line turns every glyph on the alphabetic baseline" {
         .{ .x = 14, .y = 27, .w = 11, .h = 7 },
         .{ .x = 14, .y = 34, .w = 11, .h = 7 },
     };
-    try expectPage(&.{three_lines}, .{ .mode = .sideways_rl }, &turned);
-    try expectPage(&.{three_lines}, .{ .mode = .vertical_rl, .orientation = .sideways }, &turned);
+    try expectPage(&.{three_lines}, .{ .writing = .{ .mode = .sideways_rl } }, &turned);
+    try expectPage(&.{three_lines}, .{ .writing = .{ .mode = .vertical_rl, .orientation = .sideways } }, &turned);
     // Upward, from the bottom left corner at (10, 65).
-    try expectPage(&.{three_lines}, .{ .mode = .sideways_lr }, &.{
+    try expectPage(&.{three_lines}, .{ .writing = .{ .mode = .sideways_lr } }, &.{
         .{ .x = 10, .y = 58, .w = 11, .h = 7 },
         .{ .x = 10, .y = 51, .w = 11, .h = 7 },
         .{ .x = 10, .y = 44, .w = 11, .h = 7 },
@@ -138,15 +139,15 @@ test "text-orientation: upright stands Latin and Hebrew upright, from the top do
         .{ .x = 43, .y = 34, .w = 7, .h = 11 },
         .{ .x = 43, .y = 48, .w = 7, .h = 11 },
     };
-    try expectPage(&.{"abc"}, .{ .mode = .vertical_rl, .orientation = .upright }, &upright);
-    try expectPage(&.{"\u{5d0}\u{5d1}\u{5d2}"}, .{ .mode = .vertical_rl, .orientation = .upright }, &upright);
-    try expectPage(&.{ "\u{5d0}", "\u{5d1}\u{5d2}" }, .{ .mode = .vertical_rl, .orientation = .upright }, &upright);
+    try expectPage(&.{"abc"}, .{ .writing = .{ .mode = .vertical_rl, .orientation = .upright } }, &upright);
+    try expectPage(&.{"\u{5d0}\u{5d1}\u{5d2}"}, .{ .writing = .{ .mode = .vertical_rl, .orientation = .upright } }, &upright);
+    try expectPage(&.{ "\u{5d0}", "\u{5d1}\u{5d2}" }, .{ .writing = .{ .mode = .vertical_rl, .orientation = .upright } }, &upright);
 }
 
 test "a character of the orientation Tr lies on its side without a glyph for a vertical line (UAX #50 3.1)" {
     // The testing stack has one for the full stop, whose orientation is Tu, and
     // none for the bracket.
-    try expectPage(&.{ "\u{3002}", "\u{300c}" }, .{ .mode = .vertical_rl }, &.{
+    try expectPage(&.{ "\u{3002}", "\u{300c}" }, .{ .writing = .{ .mode = .vertical_rl } }, &.{
         .{ .x = 43, .y = 20, .w = 7, .h = 11 },
         .{ .x = 44, .y = 34, .w = 11, .h = 7 },
     });
@@ -189,6 +190,68 @@ test "an underline of a vertical line skips the ink of the turned glyphs it cros
     // upright glyph cuts none.
     const raised: style.TextDecoration = .{ .line = .{ .underline = true }, .underline_offset = .{ .length = -8 } };
     try expectLines("ab\u{6f22}", .{ .writing = .{ .mode = .vertical_rl } }, raised, &.{.{ .x = 47, .y = 35, .w = 1, .h = 13 }});
+}
+
+const dotted: Emphasis = .{ .mark = .of("x") };
+const dotted_left: Emphasis = .{ .mark = .of("x"), .position = .{ .vertical = .left } };
+
+test "the marks of a vertical line stand upright at its right or its left, each beside the middle of its character (css-text-decor-4 3.4)" {
+    try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl }, .emphasis = &dotted }, &.{
+        .{ .x = 37, .y = 20, .w = 11, .h = 7 },
+        .{ .x = 36, .y = 27, .w = 7, .h = 11 },
+        .{ .x = 49, .y = 20, .w = 4, .h = 5 },
+        .{ .x = 49, .y = 31, .w = 4, .h = 5 },
+    });
+    try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl }, .emphasis = &dotted_left }, &.{
+        .{ .x = 44, .y = 20, .w = 11, .h = 7 },
+        .{ .x = 43, .y = 27, .w = 7, .h = 11 },
+        .{ .x = 34, .y = 20, .w = 4, .h = 5 },
+        .{ .x = 34, .y = 31, .w = 4, .h = 5 },
+    });
+    try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .vertical_lr }, .emphasis = &dotted }, &.{
+        .{ .x = 14, .y = 20, .w = 11, .h = 7 },
+        .{ .x = 13, .y = 27, .w = 7, .h = 11 },
+        .{ .x = 26, .y = 20, .w = 4, .h = 5 },
+        .{ .x = 26, .y = 31, .w = 4, .h = 5 },
+    });
+    try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .sideways_lr }, .emphasis = &dotted }, &.{
+        .{ .x = 17, .y = 58, .w = 11, .h = 7 },
+        .{ .x = 17, .y = 51, .w = 11, .h = 7 },
+        .{ .x = 10, .y = 59, .w = 5, .h = 4 },
+        .{ .x = 10, .y = 52, .w = 5, .h = 4 },
+    });
+}
+
+test "a line cut short ends in an ellipsis that turns with it" {
+    var turned: [6]Rect = undefined;
+    for (&turned, 0..) |*rect, i| rect.* = .{ .x = 44, .y = 20 + 7 * @as(f32, @floatFromInt(i)), .w = 11, .h = 7 };
+    try expectCut(.{ .mode = .vertical_rl }, &turned);
+    try expectCut(.{ .mode = .vertical_rl, .orientation = .upright }, &.{
+        .{ .x = 43, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 43, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 43, .y = 48, .w = 7, .h = 11 },
+    });
+}
+
+/// Expects a text of one row in a page of `writing`, which does not fit it, to
+/// show its glyphs and its ellipsis at `expected`.
+fn expectCut(comptime writing: Writing, expected: []const Rect) !void {
+    const Cut = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .padding = .{ .left = 10, .top = 20 } });
+            defer ui.close(root);
+            ui.styleText(.{ .size = 14, .spacing = &.{ .writing = writing } });
+            const box = ui.open(.{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 } });
+            defer ui.close(box);
+            ui.write("abcdefghij", .{ .width = .fill, .overflow = .ellipsis });
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cut, .{}, .{ .size = page_size });
+    defer window.deinit();
+    try window.frame();
+    try expectGlyphs(&window, expected);
 }
 
 test "a warm frame of vertical text allocates nothing" {

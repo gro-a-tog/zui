@@ -748,10 +748,14 @@ noinline fn findStyled(
             // One mark ends the rows of a text, and a clamp's is its ellipsis.
             const strings = value.overflow_strings orelse &text_wrap.text_overflow.Sides{};
             const side = if (ends_clamp) &strings.block else if (value.wrapping.overflow == .strings) strings.atEnd(system.lines.at(run.line).isRightToLeft()) else &text_wrap.text_overflow.Side.clip;
-            if (side.kind == .string) try system.shapeOverflow(gpa, run.line, side) else if (run.overflow != .visible or ends_clamp) try system.shapeEllipsis(gpa, run.line);
-            if (value.emphasis != null) if (emphasis.ofSpacing(value)) |marks| try emphasis.growRows(system, gpa, run.line, marks);
+            if (side.kind == .string) {
+                try system.shapeOverflow(gpa, run.line, side, value.writing);
+            } else if (run.overflow != .visible or ends_clamp) {
+                if (value.writing.mode.isVertical()) try system.shapeOverflow(gpa, run.line, &comptime text_wrap.text_overflow.Side.of("\u{2026}"), value.writing) else try system.shapeEllipsis(gpa, run.line);
+            }
+            if (value.emphasis != null) if (emphasis.ofSpacing(value)) |marks| try emphasis.growRows(system, gpa, run.line, value.writing, marks);
             if (value.wrapping.hyphens.showsHyphen() and (system.lines.at(run.line).breaking.has_patterns or std.mem.find(u8, bytes, wrap.soft_hyphen) != null)) {
-                try system.shapeHyphen(gpa, run.line, value.hyphenation.character, device.letter);
+                try system.shapeHyphen(gpa, run.line, value.hyphenation.character, device.letter, value.writing);
             }
         }
         if (!is_anchor and run.len != 0 and system.lines.at(run.line).text.len == 0) run.dropRows();
@@ -2332,15 +2336,15 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
     const overflow = value.overflowAtEnd(direction == .right_to_left);
     const block_string = if (wrapping.clamp.has_ellipsis) value.blockString() else null;
     if (overflow == .ellipsis or (wrapping.clamp.has_ellipsis and block_string == null)) {
-        marks.ellipsis = try marks.append(paragraphs.gpa, try markGlyphs(system, gpa, anchor.font, px, "\u{2026}", "..."));
+        marks.ellipsis = try marks.append(paragraphs.gpa, try markGlyphs(system, gpa, anchor.font, px, value.writing, "\u{2026}", "..."));
     }
     marks.overflow = switch (overflow) {
         .unset, .clip => null,
         .ellipsis => marks.ellipsis,
-        .string => |string| try marks.append(paragraphs.gpa, try system.shapeString(gpa, string, anchor.font, px, direction)),
+        .string => |string| try marks.append(paragraphs.gpa, try system.shapeString(gpa, string, anchor.font, px, direction, value.writing)),
     };
     if (block_string) |string| {
-        const shaped = try system.shapeString(gpa, string.mark().string, anchor.font, px, direction);
+        const shaped = try system.shapeString(gpa, string.mark().string, anchor.font, px, direction, value.writing);
         marks.ellipsis = try marks.append(paragraphs.gpa, shaped);
         marks.ellipsis_hang = value.hanging.ofString(string.mark().string, shaped.glyphs);
     }
@@ -2350,9 +2354,9 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
     }
     if (wrapping.hyphens.showsHyphen() and (kept.shaped.tailored.patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
         const glyphs = if (value.hyphenation.character.slice()) |string|
-            try system.shapeString(gpa, string, anchor.font, px, direction)
+            try system.shapeString(gpa, string, anchor.font, px, direction, value.writing)
         else
-            try markGlyphs(system, gpa, anchor.font, px, "\u{2010}", "-");
+            try markGlyphs(system, gpa, anchor.font, px, value.writing, "\u{2010}", "-");
         marks.hyphen = try marks.append(paragraphs.gpa, glyphs);
         const device: spacing.Device = .of(value, anchor.size, scale);
         if (device.letter != 0) spaceHyphen(marks, device.letter);
@@ -2373,10 +2377,11 @@ fn isLeftOf(_: void, a: text.ShapedGlyph, b: text.ShapedGlyph) bool {
     return a.x < b.x;
 }
 
-/// The glyphs of `mark` in `font` at `px` device pixels, or of `fallback`
-/// where the font has no glyph for `mark`, which are the system's until it
-/// next shapes a line.
-fn markGlyphs(system: anytype, gpa: Allocator, font: text.Font, px: f32, mark: []const u8, fallback: []const u8) @TypeOf(system.*).Error!wrap.Ellipsis {
+/// The glyphs of `mark` in `font` at `px` device pixels in a line of `writing`,
+/// or of `fallback` where the font has no glyph for `mark`, which are the
+/// system's until it next shapes a line.
+fn markGlyphs(system: anytype, gpa: Allocator, font: text.Font, px: f32, writing: writing_mode.Writing, mark: []const u8, fallback: []const u8) @TypeOf(system.*).Error!wrap.Ellipsis {
+    if (writing.mode.isVertical()) return system.shapeString(gpa, mark, font, px, .left_to_right, writing);
     var glyphs = system.lines.at(try system.item(gpa, mark, font, px, &.{}, 0, &.{})).glyphs;
     if (glyphs.len == 0 or glyphs[0].glyph == 0) glyphs = system.lines.at(try system.item(gpa, fallback, font, px, &.{}, 0, &.{})).glyphs;
     return .fromGlyphs(glyphs);
