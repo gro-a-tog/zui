@@ -54,6 +54,9 @@ pub const Region = struct {
     /// as it laid out last.
     size: Size = .{},
     content: Size = .{},
+    /// The box of a table with captions, which stand above and below it in the
+    /// rest of `size` (CSS 2.2 §17.4), and null for anything else.
+    table: ?geometry.Rect = null,
     /// The least length of its border box along its lines, where what lays it
     /// out as an item asks.
     least: ?f32 = null,
@@ -472,7 +475,8 @@ fn standAlone(held: *Tape.Layout, record: *Tape.RareLayout, lengths: ?*style.Len
         record.max_width = .auto;
     }
     if (region.block_size) |length| {
-        held.height = .{ .fixed = length - layout.boxExtra(record, held.padding.top + held.padding.bottom) };
+        const captions = if (region.table) |box| region.size.h - box.h else 0;
+        held.height = .{ .fixed = length - captions - layout.boxExtra(record, held.padding.top + held.padding.bottom) };
         record.min_height = .auto;
         record.max_height = .auto;
     }
@@ -655,7 +659,7 @@ fn leastOf(
 }
 
 /// Has the leaf of `region`, a table, no smaller than what the cells need,
-/// whatever sizes it declares (CSS 2.2 §17.5).
+/// whatever sizes it declares (CSS 2.2 §17.5), nor than its captions leave it.
 fn keepLeast(
     comptime Error: type,
     level: *Level,
@@ -677,8 +681,8 @@ fn keepLeast(
     const part = &level.part;
     part.nodes.items(.layout)[0].height = .auto;
     part.rare_layouts.items[0].min_height = .auto;
-    _ = try run(Error, part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale }, leaf, @TypeOf(leaf).size);
-    const size: Size = .{ .w = length, .h = part.nodes.items(.rect)[0].h };
+    const natural = try run(Error, part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale }, leaf, @TypeOf(leaf).size);
+    const size: Size = .{ .w = length, .h = if (region.table != null) @max(natural.h, region.size.h) else part.nodes.items(.rect)[0].h };
     const shown = region.around.sizeOf(region.mode.sizeOf(size));
     const padding = level.copy.nodes.items(.layout)[region.leaf].padding;
     const at = std.sort.binarySearch(Tape.RareLayout, level.copy.rare_layouts.items, region.leaf, orderRareLayout).?;
@@ -742,7 +746,9 @@ fn lay(
     const rects = part.nodes.items(.rect);
     @memcpy(tape.nodes.items(.rect)[region.node..][0..rects.len], rects);
     const padding = part.nodes.items(.layout)[0].padding;
-    region.size = .{ .w = rects[0].w, .h = rects[0].h };
+    const has_captions = displayOf(tape, region.node).isTable() and region.exact.h - rects[0].h > 0.5 / scale;
+    region.table = if (has_captions) rects[0] else null;
+    region.size = .{ .w = rects[0].w, .h = if (has_captions) region.exact.h else rects[0].h };
     if (gives_baselines) region.baselines = layout.heldBaselines(part, leaf);
     // A size that the boxes around it give it says nothing of its content.
     var content = region.mode.sizeOf(region.around.sizeOf(region.content));
@@ -950,7 +956,11 @@ fn place(level: *Level, tape: *Tape, frames: Frames) void {
         const box = laid[boxOf(copy, region)];
         const from: geometry.Point = if (region.is_orthogonal) .{} else .{ .x = box.x, .y = box.y };
         const shown = region.around.sizeOf(.{ .w = box.w, .h = box.h });
-        for (rects[region.node + 1 .. ends[region.node]]) |*rect| {
+        const first = if (region.table) |table| first: {
+            rects[region.node] = table;
+            break :first region.node;
+        } else region.node + 1;
+        for (rects[first..ends[region.node]]) |*rect| {
             const inside: geometry.Rect = .{ .x = rect.x - from.x, .y = rect.y - from.y, .w = rect.w, .h = rect.h };
             rect.* = css_flows.rectBetween(inside, region.mode, region.around, shown);
             rect.x += box.x;

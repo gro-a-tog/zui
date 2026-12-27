@@ -463,6 +463,30 @@ test "an orthogonal item of a row, a grid and a table fills what they give it, i
     );
 }
 
+test "the captions of an orthogonal table stand where its blocks start and end (CSS 2.2 §17.4)" {
+    const page = box("page", &.{ turned("table", &.{ box("over", &.{}), box("row", &.{box("cell", &.{})}), box("under", &.{}) }), box("after", &.{}) });
+    const css =
+        \\.page { display: flow-root; inline-size: 240px; block-size: 200px }
+        \\.over, .under { display: table-caption; block-size: 12px }
+        \\.under { caption-side: bottom; block-size: 8px }
+        \\.row { display: table-row }
+        \\.cell { display: table-cell; padding: 0; inline-size: 30px; block-size: 20px }
+        \\.after { display: block; block-size: 10px }
+        \\
+    ;
+    const names = [_]Tape.Id{ .named("table"), .named("over"), .named("cell"), .named("under"), .named("after") };
+    const after: Rect = .{ .x = 0, .y = 30, .w = 240, .h = 10 };
+    inline for (.{ .{ "", 20 }, .{ "block-size: 50px", 50 } }) |case| {
+        const declared, const size = case;
+        const sheet = css ++ ".table { display: table; border-spacing: 0; " ++ declared ++ " }";
+        const rl: Rect = .{ .x = 8, .y = 0, .w = size, .h = 30 };
+        try expectPlaces(&page, .vertical_rl, sheet, &names, &.{ rl, .{ .x = 8 + size, .y = 0, .w = 12, .h = 30 }, rl, .{ .x = 0, .y = 0, .w = 8, .h = 30 }, after });
+        const lr: Rect = .{ .x = 12, .y = 0, .w = size, .h = 30 };
+        try expectPlaces(&page, .vertical_lr, sheet, &names, &.{ lr, .{ .x = 0, .y = 0, .w = 12, .h = 30 }, lr, .{ .x = 12 + size, .y = 0, .w = 8, .h = 30 }, after });
+        try expectMixed(&page, sheet);
+    }
+}
+
 test "an orthogonal subgrid takes the tracks of the grid it is in (css-grid-2 §9)" {
     const page = box("page", &.{turned("sub", &.{ box("a", &.{}), box("b", &.{}), box("c", &.{}) })});
     const items = [_]Tape.Id{ .named("a"), .named("b"), .named("c") };

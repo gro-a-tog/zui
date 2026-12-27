@@ -4564,8 +4564,7 @@ fn Pass(
         fn rootSize(pass: Self, width: f32) geometry.Size {
             var root = pass.columns.rect[0];
             if (isKeepingWidths(pass.context)) root.w = pass.scratch.root_width;
-            // A table leaves room for its captions out of its box.
-            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes and @abs(pass.scratch.root_height - root.h) * pass.scale < 1) root.h = pass.scratch.root_height;
+            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes) root.h = pass.scratch.root_height;
             if (!flexible or pass.columns.flexbox[0] == Tape.RareLayout.none) return .{ .w = root.w, .h = root.h };
             const basis: ?f32 = if (std.math.isFinite(width)) width else null;
             return .{
