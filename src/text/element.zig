@@ -593,6 +593,21 @@ pub fn assignDirections(tape: *Tape) void {
     assignDirectionsFrom(tape, .left_to_right);
 }
 
+/// Drops the shaped line that a text of `tape` took from a text of the
+/// render before that read from right to left, since a text is declared to
+/// read from left to right. Out of line, as `hashLong` is in
+/// std/hash/xxhash.zig, so that a tape with no such text pays nothing for it.
+pub noinline fn forgetTurnedLines(tape: *Tape) void {
+    @branchHint(.cold);
+    const count = @min(tape.texts.items.len, tape.last_texts.items.len);
+    for (tape.texts.items[0..count], tape.last_texts.items[0..count]) |*run, last| {
+        if (last.bidi.direction != .right_to_left) continue;
+        run.line = .none;
+        run.used = 0;
+        run.has_content = false;
+    }
+}
+
 /// Gives each text of `tape` the direction the elements around it hand
 /// down, as `assignDirections` does, or `base` where none declared one:
 /// the direction the slot of the tape's view hands it.
@@ -623,6 +638,7 @@ pub fn assignDirectionsFrom(tape: *Tape, base: bidi.Direction) void {
         const run = &tape.texts.items[payloads[n]];
         if (run.bidi.direction == direction) continue;
         run.bidi.direction = direction;
+        tape.has_turned_text = true;
         // The shaped line and the size were for the other direction.
         run.line = .none;
         run.used = 0;
