@@ -5811,6 +5811,15 @@ fn effectLookOf(segment: *const Segment, first: u32, shadow: ?style.Shadow) ?usi
     return found;
 }
 
+/// Cuts `painted`, the outer shadow `cast` that `appendShadow` made for a
+/// look, where the element that `quad` draws has background layers. The bottom
+/// one may clip the color, so that an opaque color hides no shadow. Out of
+/// line, so that an element with no shadow pays nothing for it.
+noinline fn cutUnderLayers(painted: *Record, quad: *const EffectQuad, rect: Rect, look: Tape.Paint, cast: style.Shadow) void {
+    if (quad.clip == null) return;
+    painted.* = painted.cutByCaster(cast.offset, cast.spread, fitCorners(look.radius, .{ .w = rect.w, .h = rect.h }));
+}
+
 /// `repaint` for an element whose border its effect paints apart from its
 /// quad, as `found` keeps it: its quad in the boxes its first paint drew it
 /// in, as `appendEffect` draws it, and the quads of its border in the
@@ -5836,6 +5845,7 @@ noinline fn repaintEffect(
     if (is_inset) {
         is_changed = repaintApart(segment, first, next, alpha);
     } else {
+        if (shadow) |cast| cutUnderLayers(&next[0], &found.geometry, rect, look, cast);
         for (segment.records.items[first..][0..next.len], next) |*record, painted| {
             if (rewrite(record, painted, alpha)) is_changed = true;
         }
