@@ -403,7 +403,7 @@ class Seat:
     def pointer(self):
         pointer = self.connection.new_id()
         self.connection.request(self.pointers, 0, struct.pack("=II", self.seat, pointer))
-        return Pointer(self.connection, pointer, self.size)
+        return Pointer(self, pointer)
 
     def keyboard(self):
         keyboard = self.connection.new_id()
@@ -420,10 +420,11 @@ class Seat:
 
 
 class Pointer:
-    def __init__(self, connection, pointer, size):
-        self.connection = connection
+    def __init__(self, seat, pointer):
+        self.connection = seat.connection
         self.pointer = pointer
-        self.size = size
+        # Its output's size is read at each move, since it may change.
+        self.seat = seat
         # The buttons that press holds down.
         self.held = set()
 
@@ -431,7 +432,7 @@ class Pointer:
         self.connection.request(
             self.pointer,
             1,
-            struct.pack("=IIIII", self.connection.time(), x, y, *self.size),
+            struct.pack("=IIIII", self.connection.time(), x, y, *self.seat.size),
         )
         self.connection.request(self.pointer, 4)
 

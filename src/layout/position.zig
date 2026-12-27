@@ -844,6 +844,19 @@ noinline fn hasRareBlock(scratch: *const Scratch, tape: *const Tape) bool {
     return false;
 }
 
+/// Whether an element out of flow of the laid out `tape` has for its containing
+/// block the space the tape was laid out in.
+pub noinline fn isAgainstSpace(tape: *const Tape) bool {
+    if (tape.declaredPositions().len == 0) return false;
+    const scratch = tape.positionScratch().?;
+    for (scratch.outs.items) |n| {
+        const position = scratch.positionOf(n);
+        if (position == .fixed and scratch.viewport != null) continue;
+        if (containerAround(scratch, tape, n, position) == null) return true;
+    }
+    return false;
+}
+
 /// Makes the block of `blockOverLines` the one that `containingBlock` found
 /// last, where it is the containing block of element `n`, out of flow.
 noinline fn holdBlockOverLines(scratch: *Scratch, tape: *const Tape, n: u32, scale: f32) void {

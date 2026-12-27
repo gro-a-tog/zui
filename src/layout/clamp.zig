@@ -7,6 +7,7 @@
 const std = @import("std");
 const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
 const Tape = @import("../Tape.zig");
 const style = @import("../style.zig");
 const text_element = @import("../text/element.zig");
@@ -38,6 +39,8 @@ pub const Scratch = struct {
     changes: std.ArrayList(Change) = .empty,
     /// The widths of the blocks whose content gives them theirs.
     widths: std.ArrayList(Width) = .empty,
+    /// The rectangles that the last layout left the elements of the view.
+    last_rects: std.ArrayList(geometry.Rect) = .empty,
     /// Whether the next layout is of the content before the points alone.
     is_applied: bool = false,
     /// Whether the tape was laid out since the last `settle`.
@@ -54,6 +57,7 @@ pub const Scratch = struct {
         scratch.records.deinit(gpa);
         scratch.changes.deinit(gpa);
         scratch.widths.deinit(gpa);
+        scratch.last_rects.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -115,12 +119,7 @@ fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) 
     var has_block = false;
     for (tape.rare_layouts.items) |record| has_block = has_block or record.marks.is_clamped;
     if (!has_block) return false;
-    const scratch = layout_scratch.clamp orelse made: {
-        const made = try layout_scratch.gpa.create(Scratch);
-        made.* = .{};
-        layout_scratch.clamp = made;
-        break :made made;
-    };
+    const scratch = layout_scratch.clamp.?;
     if (scratch.is_rebalanced) return lower(system, gpa, tape, scale, frame);
     if (!scratch.is_fresh) return false;
     scratch.is_fresh = false;
@@ -213,9 +212,33 @@ pub fn floorOf(tape: *const Tape, n: u32) ?f32 {
     return rect.y + rect.h - nodes.items(.layout)[around].padding.bottom;
 }
 
-/// Puts back what `settle` took out of the layout of `tape`.
+/// Readies `tape`, which has a clamp, for its first layout in a space. A clamp
+/// counts the rows of a text at the width in its rectangle before the layout
+/// writes it, so each element starts with the one that the last layout left in
+/// its place, or with an empty one. The caller calls `restore` after the last
+/// layout.
+pub fn begin(tape: *Tape) Allocator.Error!void {
+    const layout_scratch = tape.layout_scratch.?;
+    const scratch = layout_scratch.clamp orelse made: {
+        const made = try layout_scratch.gpa.create(Scratch);
+        made.* = .{};
+        layout_scratch.clamp = made;
+        break :made made;
+    };
+    const rects = tape.nodes.items(.rect);
+    const last = &scratch.last_rects;
+    try last.ensureTotalCapacity(layout_scratch.gpa, rects.len);
+    const len = @min(rects.len, last.items.len);
+    @memcpy(rects[0..len], last.items[0..len]);
+    @memset(rects[len..], .{});
+}
+
+/// Puts back what `settle` took out of the layout of `tape`, and keeps the
+/// rectangles for the next `begin`.
 pub fn restore(tape: *Tape) void {
-    const scratch = (tape.layout_scratch orelse return).clamp orelse return;
+    const scratch = tape.layout_scratch.?.clamp.?;
+    scratch.last_rects.clearRetainingCapacity();
+    scratch.last_rects.appendSliceAssumeCapacity(tape.nodes.items(.rect));
     if (!scratch.is_applied) return;
     scratch.is_applied = false;
     std.mem.swap(std.ArrayList(Tape.RareLayout), &tape.rare_layouts, &scratch.records);
