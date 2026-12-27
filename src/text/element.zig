@@ -2815,7 +2815,7 @@ pub fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale, at);
     if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale, at);
     if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) try shiftParts(tape, paragraphs, p, scale, at);
-    if (paragraphs.firsts.items.len != 0) try placeFirsts(paragraphs, p, scale);
+    if (paragraphs.firsts.items.len != 0) try placeFirsts(tape, paragraphs, p, scale);
 }
 
 /// Gives the lines of a paragraph the indent and the wrapping of its
@@ -2847,10 +2847,11 @@ fn indentOf(indent: style_text_spacing.Indent, scale: f32) style_text_spacing.In
 /// Places the floating first letter of paragraph `p` and gives each run
 /// split into parts the rectangle of all of them. Out of line, and asked
 /// for only in a tape whose sheet styles a first line or a first letter.
-noinline fn placeFirsts(paragraphs: *inline_layout.Scratch, p: u32, scale: f32) Allocator.Error!void {
-    const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return;
+noinline fn placeFirsts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) Allocator.Error!void {
+    const declared = paragraphs.declared.items[p];
+    const firsts = paragraphs.firstsOf(declared.node) orelse return;
     const kept = &paragraphs.kept.items[p];
-    if (firsts.letter) |letter| try typographic.placeLetter(paragraphs.gpa, kept, letter, scale);
+    if (firsts.letter) |letter| try typographic.placeLetter(paragraphs.gpa, kept, writingOf(tape, tape.texts.items[declared.anchor]).mode, letter, scale);
     typographic.placeParts(kept, scale);
 }
 
@@ -3372,7 +3373,7 @@ fn makeParagraphRecords(
         firsts[glyph_count] = @intCast(made.items.len);
         // A floating first letter's records come after every glyph's.
         if (kept.typographic.isLetterFloating() and
-            (!try typographic.appendLetterRecords(system, gpa, own_gpa, kept, target, made) or system.atlas.generation != generation))
+            (!try typographic.appendLetterRecords(system, gpa, own_gpa, kept, target, mode, made) or system.atlas.generation != generation))
         {
             can_keep = false;
             continue :attempt;

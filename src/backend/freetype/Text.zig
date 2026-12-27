@@ -6220,12 +6220,17 @@ test "an upright run stands by the font's vertical metrics and forms, as hb-shap
     const family: text.Family = .named("Noto Sans CJK JP");
     _ = try stack.addFamily(family, &.{.{ .name = "Noto Sans CJK JP" }});
     const han = try stack.matchFont(.{ .family = family });
-    try stack.shapeWith(gpa, "直骨。", han, 1000, .left_to_right, .{ .is_upright = true }, &glyphs);
-    try testing.expectEqualSlices(text.ShapedGlyph, &.{
-        .{ .glyph = 24, .font = han, .x = 0, .drop = 880, .y = 500, .advance = 1000, .cluster = 0 },
-        .{ .glyph = 29, .font = han, .x = 1000, .drop = 880, .y = 500, .advance = 1000, .cluster = 3 },
-        .{ .glyph = 35, .font = han, .x = 2000, .drop = 880, .y = 500, .advance = 1000, .cluster = 6 },
-    }, glyphs.items);
+    // At a second size too, since HarfBuzz keeps an origin of the first.
+    for ([_]f32{ 1, 0.25 }) |share| {
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, "直骨。", han, 1000 * share, .left_to_right, .{ .is_upright = true }, &glyphs);
+        const drop: f16 = @floatCast(880 * share);
+        try testing.expectEqualSlices(text.ShapedGlyph, &.{
+            .{ .glyph = 24, .font = han, .x = 0, .drop = drop, .y = 500 * share, .advance = 1000 * share, .cluster = 0 },
+            .{ .glyph = 29, .font = han, .x = 1000 * share, .drop = drop, .y = 500 * share, .advance = 1000 * share, .cluster = 3 },
+            .{ .glyph = 35, .font = han, .x = 2000 * share, .drop = drop, .y = 500 * share, .advance = 1000 * share, .cluster = 6 },
+        }, glyphs.items);
+    }
 }
 
 test "a narrowed glyph is as high as the plain one, at its share of the width" {

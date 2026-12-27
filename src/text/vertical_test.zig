@@ -294,25 +294,77 @@ test "a line cut short ends in an ellipsis that turns with it" {
     });
 }
 
-/// Expects a text of one row in a page of `writing`, which does not fit it, to
-/// show its glyphs and its ellipsis at `expected`.
+/// Expects a text of one row in a page of `writing`, which does not fit it, and
+/// a paragraph of one, to show their glyphs and their ellipsis at `expected`.
 fn expectCut(comptime writing: Writing, expected: []const Rect) !void {
-    const Cut = struct {
+    inline for (.{ false, true }) |is_paragraph| {
+        const Cut = struct {
+            pub const Props = struct {};
+
+            pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+                const root = ui.open(.{ .padding = .{ .left = 10, .top = 20 } });
+                defer ui.close(root);
+                ui.styleText(.{ .size = 14, .spacing = &.{ .writing = writing } });
+                const box: style.Box = .{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 }, .classes = &.{.fromName("cut")} };
+                if (is_paragraph) {
+                    const paragraph = ui.openParagraph(box, .{});
+                    defer ui.closeParagraph(paragraph);
+                    ui.write("abcdefghij", .{});
+                } else {
+                    const element = ui.open(box);
+                    defer ui.close(element);
+                    ui.write("abcdefghij", .{ .width = .fill, .overflow = .ellipsis });
+                }
+            }
+        };
+        var window: TestWindow = try .init(testing.allocator, testing.io, Cut, .{}, .{ .size = page_size, .sheet = ".cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }" });
+        defer window.deinit();
+        try window.frame();
+        const painted = try testing.allocator.dupe(Rect, expected);
+        defer testing.allocator.free(painted);
+        // A paragraph paints its ellipsis before its runs.
+        if (is_paragraph) std.mem.rotate(Rect, painted, painted.len - 1);
+        try expectGlyphs(&window, painted);
+    }
+}
+
+test "a first letter that floats starts the lines beside it, in a box with its padding on the sides of the screen (css-pseudo-4 2.2)" {
+    // The letter is 7 along a line 15 high, and its box starts at the line's
+    // start and the block's.
+    try expectFirstLetter(.{ .mode = .vertical_rl }, .{ .x = 34, .y = 20, .w = 21, .h = 11 }, &.{
+        .{ .x = 42, .y = 21, .w = 11, .h = 7 },
+        .{ .x = 44, .y = 31, .w = 11, .h = 7 },
+    });
+    try expectFirstLetter(.{ .mode = .vertical_lr }, .{ .x = 10, .y = 20, .w = 21, .h = 11 }, &.{
+        .{ .x = 18, .y = 21, .w = 11, .h = 7 },
+        .{ .x = 14, .y = 31, .w = 11, .h = 7 },
+    });
+    try expectFirstLetter(.{ .mode = .sideways_lr }, .{ .x = 10, .y = 54, .w = 21, .h = 11 }, &.{
+        .{ .x = 14, .y = 55, .w = 11, .h = 7 },
+        .{ .x = 10, .y = 47, .w = 11, .h = 7 },
+    });
+}
+
+/// Expects the box of the first letter of "ab" in a page of `writing` at `box`
+/// and the glyphs at `glyphs`, in the order of the text.
+fn expectFirstLetter(comptime writing: Writing, box: Rect, glyphs: []const Rect) !void {
+    const Letter = struct {
         pub const Props = struct {};
 
         pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
             const root = ui.open(.{ .padding = .{ .left = 10, .top = 20 } });
             defer ui.close(root);
             ui.styleText(.{ .size = 14, .spacing = &.{ .writing = writing } });
-            const box = ui.open(.{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 } });
-            defer ui.close(box);
-            ui.write("abcdefghij", .{ .width = .fill, .overflow = .ellipsis });
+            const paragraph = ui.openParagraph(.{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 }, .classes = &.{.fromName("letter")} }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("ab", .{});
         }
     };
-    var window: TestWindow = try .init(testing.allocator, testing.io, Cut, .{}, .{ .size = page_size });
+    var window: TestWindow = try .init(testing.allocator, testing.io, Letter, .{}, .{ .size = page_size, .sheet = ".letter::first-letter { float: left; padding: 1px 2px 3px 4px; background: #ff0000 }" });
     defer window.deinit();
     try window.frame();
-    try expectGlyphs(&window, expected);
+    try expectRecords(&window, .quad, &.{box});
+    try expectGlyphs(&window, glyphs);
 }
 
 test "a warm frame of vertical text allocates nothing" {

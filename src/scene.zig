@@ -6065,6 +6065,8 @@ noinline fn paintVerticalText(
             const corner = vertical.cornerOf(mode, nodes.items(.rect)[paragraph]);
             const start = vertical.penOf(mode, inset.x, inset.y, 0);
             try text_element.paintRun(system, gpa, tape, p, @intCast(n), mode, true, .{ .x = corner.x + start.x, .y = corner.y + start.y }, scene, &segment.records);
+        } else if (tape.paragraphScratch().?.paints_anchors) {
+            return paintAnchor(scene, gpa, system, tape, segment, p, n);
         } else {
             run.first_record = @intCast(first);
             run.end_record = @intCast(first);
@@ -6187,8 +6189,7 @@ noinline fn paintAnchor(
     const paragraphs = tape.paragraphScratch().?;
     const kept = &paragraphs.kept.items[p];
     if (!kept.marks.cutsOff()) return rect;
-    const box = nodes.items(.rect)[paragraphs.declared.items[p].node];
-    const origin: Point = .{ .x = box.x + kept.inset.x, .y = box.y + kept.inset.y };
+    const origin = position.lineOrigin(tape, paragraphs.declared.items[p].node, kept.inset, @intCast(n));
     try text_element.paintMarks(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     for (segment.records.items[anchor.first_record..anchor.end_record]) |record| rect = hull(rect, record.rect);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
