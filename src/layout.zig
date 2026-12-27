@@ -4638,7 +4638,7 @@ fn Pass(
                     const snapped = @floor(at + 0.5);
                     if (corners == .column) {
                         axis.setCornerPart(&corner_column[n], at - snapped);
-                    } else if (columns.kind[n] == .text or ((comptime leaf_callback.isNested(Context)) and columns.kind[n] == .slot)) {
+                    } else if (columns.kind[n] == .text or ((comptime leaf_callback.isNested(Context)) and columns.kind[n] == .slot and pass.scratch.apart.has_modes)) {
                         axis.setCornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n))), at - snapped);
                     }
                     const low = snapped * pixel;
