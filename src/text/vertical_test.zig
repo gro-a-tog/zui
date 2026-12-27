@@ -202,8 +202,8 @@ test "the marks of a vertical line stand upright at its right or its left, each 
     try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl }, .emphasis = &dotted }, &.{
         .{ .x = 37, .y = 20, .w = 11, .h = 7 },
         .{ .x = 37, .y = 27, .w = 7, .h = 11 },
-        .{ .x = 50, .y = 20, .w = 4, .h = 5 },
-        .{ .x = 50, .y = 31, .w = 4, .h = 5 },
+        .{ .x = 49, .y = 20, .w = 4, .h = 5 },
+        .{ .x = 49, .y = 31, .w = 4, .h = 5 },
     });
     try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl }, .emphasis = &dotted_left }, &.{
         .{ .x = 44, .y = 20, .w = 11, .h = 7 },
@@ -214,8 +214,8 @@ test "the marks of a vertical line stand upright at its right or its left, each 
     try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .vertical_lr }, .emphasis = &dotted }, &.{
         .{ .x = 14, .y = 20, .w = 11, .h = 7 },
         .{ .x = 14, .y = 27, .w = 7, .h = 11 },
-        .{ .x = 27, .y = 20, .w = 4, .h = 5 },
-        .{ .x = 27, .y = 31, .w = 4, .h = 5 },
+        .{ .x = 26, .y = 20, .w = 4, .h = 5 },
+        .{ .x = 26, .y = 31, .w = 4, .h = 5 },
     });
     try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .sideways_lr }, .emphasis = &dotted }, &.{
         .{ .x = 17, .y = 58, .w = 11, .h = 7 },
@@ -252,8 +252,8 @@ test "characters that share the room of one take no letter spacing, and have one
         .{ .x = 33, .y = 20, .w = 7, .h = 11 },
         .{ .x = 40, .y = 20, .w = 7, .h = 11 },
         .{ .x = 37, .y = 34, .w = 7, .h = 11 },
-        .{ .x = 50, .y = 24, .w = 4, .h = 5 },
-        .{ .x = 50, .y = 38, .w = 4, .h = 5 },
+        .{ .x = 49, .y = 24, .w = 4, .h = 5 },
+        .{ .x = 49, .y = 38, .w = 4, .h = 5 },
     });
 }
 

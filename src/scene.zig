@@ -2308,8 +2308,7 @@ noinline fn paintPositioned(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    // A view that painted planes before and declares none now, or the next
-    // view of the row of one that did.
+    // A view that painted planes before and declares none now.
     if (index < scene.spatial.items.len) dropSpatial(scene, index);
     try paintPositionedTape(scene, gpa, system, frame, tape, index, segments);
     if (tape.bullets != null) try paintBullets(scene, gpa, system, tape, index);
@@ -8992,11 +8991,9 @@ pub fn sortPlanes(scene: *Scene, index: u32) Allocator.Error!void {
 /// for the next view of its row that paints a plane. A renderer draws each
 /// context in place of the record it names, so one left behind would take
 /// the place of a record of the view that paints in the segment now. For a
-/// view that paints no plane: the one that painted them, or the next view
-/// of its row, whose tape keeps the list of transforms of the view before
-/// it, so that its paint comes through `paintPositioned` too. A row that no
-/// view takes again keeps them, and nothing reads them there.
-fn dropSpatial(scene: *Scene, index: u32) void {
+/// view that paints no plane any more, and for one that is gone, before its
+/// records go.
+pub fn dropSpatial(scene: *Scene, index: u32) void {
     if (index >= scene.spatial.items.len) return;
     const spatial = &scene.spatial.items[index];
     if (spatial.planes.items.len == 0 and spatial.contexts.items.len == 0) return;

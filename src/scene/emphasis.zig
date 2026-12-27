@@ -85,10 +85,11 @@ const Painter = struct {
         painter.letter = spacing.letterSpacing().resolve(run.size) * painter.target.scale;
         painter.shaped = try system.shapeEmphasis(painter.gpa, &marks.mark, run.font, px, spacing.writing);
         const own = system.fontMetrics(try system.matchFont(painter.gpa, run.font), px);
-        const metrics = if (vertical.isCentral(spacing.writing)) vertical.centered(own) else own;
+        const is_central = vertical.isCentral(spacing.writing);
+        const metrics = if (is_central) vertical.centered(own) else own;
         painter.rise = switch (marks.position.side) {
-            .over => -@round(metrics.ascent) - painter.shaped.descent,
-            .under => @round(metrics.descent) + painter.shaped.ascent,
+            .over => -vertical.rounded(metrics.ascent, is_central) - painter.shaped.descent,
+            .under => vertical.rounded(metrics.descent, is_central) + painter.shaped.ascent,
             .auto => unreachable,
         };
         return painter.shaped.glyphs.len != 0;
