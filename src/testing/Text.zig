@@ -97,6 +97,7 @@ pub fn shape(
             .y = 0,
             .advance = advance,
             .cluster = @intCast(offset),
+            .drop = undefined,
         });
         x += advance;
         offset += decoded.len;

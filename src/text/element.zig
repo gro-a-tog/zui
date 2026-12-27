@@ -129,8 +129,7 @@ noinline fn cutMeasure(
 ) @TypeOf(system.*).Error!geometry.Size {
     const run = tape.texts.items[index];
     if (run.max_lines == Tape.paragraph_lines) {
-        const node = turnParagraph(tape, index);
-        defer if (node) |paragraph| css_flows.turnContent(tape, paragraph, true);
+        if (hasModes(tape)) return measureTurned(system, gpa, tape, index, scale, width);
         return @call(.always_inline, measureParagraph, .{ system, gpa, tape, index, scale, width });
     }
     // A text with no width counts no clamp, which cuts its rows only at a
@@ -141,12 +140,31 @@ noinline fn cutMeasure(
     return cutSize(system, run, width, scale);
 }
 
+/// Whether `tape` has elements of more than one writing mode.
+inline fn hasModes(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    return scratch.has_modes;
+}
+
+/// `measureParagraph` in a tape that has more than one writing mode.
+noinline fn measureTurned(
+    system: anytype,
+    gpa: Allocator,
+    tape: *Tape,
+    index: u32,
+    scale: f32,
+    width: ?f32,
+) @TypeOf(system.*).Error!geometry.Size {
+    const node = turnParagraph(tape, index);
+    defer if (node) |paragraph| css_flows.turnContent(tape, paragraph, true);
+    return measureParagraph(system, gpa, tape, index, scale, width);
+}
+
 /// Turns the edges inside the paragraph that text `index` of `tape` anchors
 /// to the flow of its lines, where the tape has more than one, and returns
 /// its element for `turnContent` to turn them back.
 inline fn turnParagraph(tape: *Tape, index: u32) ?u32 {
-    const scratch = tape.layout_scratch orelse return null;
-    if (!scratch.has_modes) return null;
+    if (!hasModes(tape)) return null;
     const paragraphs = tape.paragraphScratch() orelse return null;
     const node = paragraphs.declared.items[paragraphs.paragraphOfAnchor(index) orelse return null].node;
     css_flows.turnContent(tape, node, false);
@@ -1513,7 +1531,7 @@ fn fixedLength(length: anytype) f32 {
 /// The metrics of the font of `run` at `scale`, as a box of
 /// `layout/inline.zig` holds them: rounded to whole pixels as a line rounds
 /// them, with the line height the run states or the font's own.
-pub fn boxMetrics(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!inline_layout.Box {
+pub inline fn boxMetrics(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!inline_layout.Box {
     return metricsIn(system, tape, try faceOf(system, gpa, tape, run), run, scale);
 }
 
@@ -3095,6 +3113,11 @@ pub fn paintRun(
 /// Has `system` note how far the glyphs of each run of a paragraph of `mode`
 /// reach out of the run's rectangle, once the paragraph's records are made.
 noinline fn noteOverhang(system: anytype, kept: *const inline_layout.Kept, mode: style.WritingMode) void {
+    if (mode == .horizontal_tb) return noteOverhangIn(system, kept, .horizontal_tb);
+    noteOverhangIn(system, kept, mode);
+}
+
+inline fn noteOverhangIn(system: anytype, kept: *const inline_layout.Kept, mode: style.WritingMode) void {
     const units = kept.shaped.units.items;
     const placed = kept.placed.items;
     for (units, kept.unit_records.items) |unit, range| {
