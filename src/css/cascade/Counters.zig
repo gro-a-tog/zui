@@ -336,7 +336,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
         }
         runs[r] = .{ .start = start, .end = @intCast(declarations.items.len) };
     }
-    if (declarations.items.len == 0 and rules.index.generated.items.len == 0 and !generated.mayCount()) {
+    if (declarations.items.len == 0 and !rules.index.generated.makesItems() and !generated.mayCount()) {
         counters.deinit(gpa);
         return .empty;
     }

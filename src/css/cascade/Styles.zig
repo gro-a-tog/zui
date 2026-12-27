@@ -2887,13 +2887,20 @@ noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, de
 noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
-    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared);
+    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared, styles.rules.sets.contains(.white_space_collapse));
     made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
     if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
     const item: tree.Element = .{ .view = element.view, .node = parent };
     const marker = try styles.counters.markerOf(styles, core, item);
+    const tape = &core.views.items(.tape)[element.view];
+    // The marker of an inline box is inside it (css-lists-3 §3.4).
+    const is_outside = marker.position == .outside and !isInlineBox(tape, parent);
+    // The text of a generated box is no paragraph, which could hold a marker.
+    const is_nested = tree.isGenerated(tape.nodes.slice(), parent);
+    if (is_nested and !is_outside) return .{ .shared = slot, .content = .none };
     if (made.content == .normal) {
-        if (try styles.markerPicture(core, element, marker.image)) |picture| {
+        const drawn = if (is_nested) null else try styles.markerPicture(core, element, marker.image);
+        if (drawn) |picture| {
             made.content = .{ .text = .empty };
             made.pictures = .{ .marker = picture };
         } else {
@@ -2901,13 +2908,11 @@ noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, par
             made.use = .{ .marker = marker.marker };
         }
     }
-    // The marker of an inline box is inside it (css-lists-3 §3.4).
-    const is_outside = marker.position == .outside and !isInlineBox(&core.views.items(.tape)[element.view], parent);
     slot.styled.computed.display = if (is_outside) .inline_block else .@"inline";
     // The marker of an item that is no paragraph, which follows no anchor,
     // has no line to hang from: it leaves the flow, and layout stands it
     // before the item's content box where its static position would be.
-    if (is_outside and element.node != parent + 2) {
+    if (is_outside and (is_nested or element.node != parent + 2)) {
         const computed = &slot.styled.computed;
         // A box out of flow is a block (css-display-3 §2.7).
         computed.display = .block;

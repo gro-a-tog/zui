@@ -2996,7 +2996,7 @@ noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
     try styles.afters.ensureUnusedCapacity(ui.core.gpa, 1);
     // The text takes its record and its bytes now: put in with the box, they
     // would follow a text that the next append already wrote.
-    if (after.text != null or after.pictures != 0) after.record = try ui.appendGeneratedText(after);
+    if (after.hasText()) after.record = try ui.appendGeneratedText(after);
     styles.afters.appendAssumeCapacity(.{
         .view = ui.current,
         .node = index,
@@ -3040,9 +3040,9 @@ noinline fn closeAfters(ui: *Ui) Allocator.Error!void {
 }
 
 /// Appends the box `which` of the element at `parent`, with a text child
-/// that holds `box.text` where it has one, and a line with its pictures where
-/// it has any. All take what an element that sets nothing declares, as
-/// `style.Box` and `style.Text` default.
+/// that holds `box.text` where it has one, a line with its pictures where it
+/// has any, and its own marker where it may be a list item. All take what an
+/// element that sets nothing declares, as `style.Box` and `style.Text` default.
 fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.Plan.Box) Allocator.Error!void {
     const gpa = ui.core.gpa;
     const tape = ui.tape;
@@ -3053,13 +3053,19 @@ fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.P
     const index: u32 = @intCast(ui.nodes.len);
     ui.nodes.len += 1;
     ui.nodes.set(index, defaultElement(.box, parent, index, key));
-    if (box.text == null and box.pictures == 0) return;
+    if (!box.hasText()) return;
     const record = if (box.record != Generated.Plan.Box.no_record) box.record else try ui.appendGeneratedText(box);
     const child = index + 1;
     ui.nodes.len += 1;
     ui.nodes.set(child, defaultElement(.text, index, child, Tape.hashKey(key, .none, 0)));
     ui.nodes.items(.payload)[child] = record;
     if (box.pictures != 0) try ui.appendPictures(index, box.pictures, record + 1);
+    if (box.is_item) {
+        const styles = ui.core.styles.?;
+        var marker = styles.generated.itemMarker();
+        marker.record = record + 1 + (if (box.pictures != 0) @as(u32, box.pictures) + 2 else 0);
+        try ui.appendGenerated(index, .marker, marker);
+    }
     ui.nodes.items(.end)[index] = @intCast(ui.nodes.len);
 }
 
@@ -3088,13 +3094,15 @@ noinline fn appendPictures(ui: *Ui, parent: u32, count: u8, first: u32) Allocato
 }
 
 /// Puts in the records and the bytes of the texts of generated box `box`:
-/// that of its text child, and where it has pictures, those of their line,
-/// each with the room of `box.text`. Returns the first record's index.
+/// that of its text child, where it has pictures, those of their line, each
+/// with the room of `box.text`, and where it may be a list item, that of its
+/// marker. Returns the first record's index.
 fn appendGeneratedText(ui: *Ui, box: Generated.Plan.Box) Allocator.Error!u32 {
     const first = try ui.appendOneGeneratedText(box);
     if (box.pictures != 0) for (0..@as(usize, box.pictures) + 2) |_| {
         _ = try ui.appendOneGeneratedText(box);
     };
+    if (box.is_item) _ = try ui.appendOneGeneratedText(ui.core.styles.?.generated.itemMarker());
     return first;
 }
 

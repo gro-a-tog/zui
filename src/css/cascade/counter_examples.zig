@@ -921,3 +921,40 @@ test "the properties that number and mark take a `var()`, and what it makes inva
     try testing.expectEqual(.@"inline", styleAt(core, Core.root, boxOf(core, Core.root, examples.find(&window, .named("t1")), .marker).?).display);
     try testing.expectEqualStrings("7", shown(&window, .named("n"), .after));
 }
+
+test "a generated box that is a list item has a marker of its own, which counts it and takes no rule of ::marker (css-lists-3 §3.1)" {
+    const root: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"list"}) }, .children = &.{
+        .{ .box = .{ .id = .named("li"), .classes = examples.classes(&.{"li"}) }, .text = "x" },
+        .{ .box = .{ .id = .named("inside"), .classes = examples.classes(&.{ "li", "inside" }) }, .text = "x" },
+    } };
+    var window = try examples.open(&root,
+        \\.list { padding-left: 40px; white-space: normal }
+        \\.li { display: list-item; list-style-type: decimal; font-size: 16px; line-height: 20px; color: #000000 }
+        \\::marker { color: #ff0000 }
+        \\.li::before, .li::after { display: list-item; content: "y" }
+        \\.inside::before, .inside::after { list-style-position: inside }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    const tape = &core.views.items(.tape)[Core.root];
+    const nodes = tape.nodes.slice();
+    const li = examples.find(&window, .named("li"));
+    try testing.expectEqualStrings("1. ", textAt(core, Core.root, boxOf(core, Core.root, li, .marker).?));
+    for ([_]Tape.Generated{ .before, .after }, [_][]const u8{ "2. ", "3. " }) |which, text| {
+        const box = boxOf(core, Core.root, li, which).?;
+        const marker = boxOf(core, Core.root, box, .marker).?;
+        try testing.expectEqualStrings(text, textAt(core, Core.root, marker));
+        try testing.expectEqual(Color.rgb(0x000000), tape.texts.items[nodes.items(.payload)[marker + 1]].color);
+        const rects = nodes.items(.rect);
+        // The space at the end of the marker's text is a part of it.
+        try testing.expectEqual(24, rects[marker].w);
+        try testing.expectEqual(20, rects[box].h);
+        try testing.expectEqual(rects[box].y, rects[marker].y);
+        try testing.expectApproxEqAbs(40, rects[marker].x + rects[marker].w, 1);
+    }
+    // A marker inside a generated box is not drawn, and counts.
+    const inside = examples.find(&window, .named("inside"));
+    try testing.expectEqualStrings("4. ", textAt(core, Core.root, boxOf(core, Core.root, inside, .marker).?));
+    const box = boxOf(core, Core.root, inside, .before).?;
+    try testing.expectEqual(0, nodes.items(.rect)[boxOf(core, Core.root, box, .marker).?].w);
+}

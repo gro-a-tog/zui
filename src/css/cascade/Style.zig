@@ -641,13 +641,18 @@ pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
 
 /// This style of a marker with only the properties that apply to one, which
 /// are those of its text (css-lists-3 §3.1.1), and the rest as `base` has
-/// them, copied into `arena`.
-pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style) Allocator.Error!Style {
+/// them, copied into `arena`. Where `collapses`, an element around the marker
+/// may collapse white space, and the marker keeps its own unless it sets that
+/// itself, as the `::marker` of CSS's own style sheet does.
+pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses: bool) Allocator.Error!Style {
     var result = base.*;
     inline for (.{ "color", "font_size", "font_weight", "line_height", "text_direction", "unicode_bidi", "text_spacing" }) |name| {
         @field(result, name) = @field(s, name);
     }
     try result.set(arena, .text_shadow, s.get(.text_shadow));
+    if (collapses and result.rare(.text_wrap).white_space_collapse == null) {
+        try result.set(arena, .white_space_collapse, .{ .white_space_collapse = .preserve });
+    }
     return result;
 }
 

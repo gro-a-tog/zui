@@ -188,8 +188,16 @@ pub const Plan = struct {
         is_open: bool = false,
         /// How many pictures the line in it has boxes for, or 0 for no line.
         pictures: u8 = 0,
+        /// Whether it may be a list item, with a marker of its own after what it
+        /// shows.
+        is_item: bool = false,
 
         pub const no_record = std.math.maxInt(u32);
+
+        /// Whether it has a text child.
+        pub fn hasText(box: *const Box) bool {
+            return box.text != null or box.pictures != 0 or box.is_item;
+        }
     };
 
     /// Whether the sheet may give the element no box.
@@ -864,6 +872,8 @@ fn roomOf(generated: *const Generated, content: Content, declared: Tape.Declared
 pub fn plan(generated: *const Generated, index: *const Index, declared: Tape.Declared) Plan {
     var planner: Planner = .{ .generated = generated, .index = index, .declared = declared };
     index.generated.reach(declared, &planner) catch |err| switch (err) {};
+    if (planner.plan.before) |*before| before.is_item = planner.is_before_item;
+    if (planner.plan.after) |*after| after.is_item = planner.is_after_item;
     if (!index.generated.mayBeItem(declared)) {
         planner.plan.marker = null;
         return planner.plan;
@@ -875,18 +885,32 @@ pub fn plan(generated: *const Generated, index: *const Index, declared: Tape.Dec
     return planner.plan;
 }
 
+/// The marker of a generated box that may be a list item, as `Ui` declares it:
+/// with room for what `list-style-type` may give it, and none for a picture.
+pub fn itemMarker(generated: *const Generated) Plan.Box {
+    const room = generated.marker_room;
+    return .{ .text = blanks[0..if (generated.is_marker_open) @max(room, open_room) else room], .is_open = generated.is_marker_open };
+}
+
 const Planner = struct {
     generated: *const Generated,
     index: *const Index,
     declared: Tape.Declared,
     plan: Plan = .{},
     marker_room: usize = 0,
+    is_before_item: bool = false,
+    is_after_item: bool = false,
 
     pub fn visit(planner: *Planner, filing: @import("../match/Generated.zig").Filing) error{}!void {
         const box = switch (filing.generated) {
             .before => &planner.plan.before,
             .after => &planner.plan.after,
             .marker => &planner.plan.marker,
+        };
+        if (filing.is_item) switch (filing.generated) {
+            .before => planner.is_before_item = true,
+            .after => planner.is_after_item = true,
+            .marker => {},
         };
         const run = planner.generated.runs[planner.index.entries[filing.entry].rule];
         for (planner.generated.declarations[run.start..run.end]) |declaration| {
