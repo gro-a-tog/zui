@@ -70,6 +70,7 @@ const bidi = @import("../../text/bidi.zig");
 const Font = @import("../../text.zig").Font;
 const Variant = @import("../../text.zig").Variant;
 const text_wrap = @import("../../text/wrapping.zig");
+const vertical = @import("../../text/vertical.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
@@ -1720,7 +1721,9 @@ pub noinline fn unitsAt(styles: *Styles, core: *const Core, element: tree.Elemen
     // Below 0 it is a number.
     parent.line_height = if (own.line_height > 0) own.line_height / zoom else own.line_height;
     parent.font = own.font;
-    parent.variant = core.groups.spacingOf(own.spacing).variant.faceOnly();
+    const spacing = core.groups.spacingOf(own.spacing);
+    parent.variant = spacing.variant.faceOnly();
+    parent.is_upright = vertical.isUpright(spacing.writing);
     const context = parent.contextOf(styles, .{ .declaration = 0, .property = .width, .needs = .empty });
     const container = unitsOf(core, element).sizes;
     return .{ .font = context.font, .root = context.root, .viewport = context.viewport, .container = .{ .width = container[0], .height = container[1] } };
@@ -3929,6 +3932,8 @@ pub const Fonts = struct {
         font: Font,
         /// What of its variant chooses its face (`text.Variant.faceOnly`).
         variant: Variant = .none,
+        /// Whether its "0" stands upright in a vertical line.
+        is_upright: bool = false,
         /// Null for a font the text stack could not measure.
         proportions: ?css_values.Proportions = null,
         is_measured: bool = false,
@@ -4051,6 +4056,9 @@ pub const Parent = struct {
     /// What of its font's variant chooses its face. Undefined until `font` is
     /// known.
     variant: Variant = undefined,
+    /// Whether the element's text stands upright in a vertical line. False
+    /// until `font` is known.
+    is_upright: bool = false,
     /// The effective zoom of the element's parent, once `zooming.enter` found
     /// it, by which what the element takes from it is divided.
     zoom: ?f32 = null,
@@ -4159,10 +4167,10 @@ pub const Parent = struct {
         const around = parent.around;
         const groups = &parent.core.groups;
         const own = if (property == .font_size or parent.font == null)
-            parent.proportionsOf(styles, around.font, groups.spacingOf(around.spacing).variant.faceOnly())
+            parent.proportionsIn(styles, around.font, groups.spacingOf(around.spacing))
         else
-            parent.proportionsOf(styles, parent.font.?, parent.variant);
-        return .{ own, parent.proportionsOf(styles, styles.root_font.font, groups.spacingOf(styles.root_font.spacing).variant.faceOnly()) };
+            parent.proportionsOf(styles, parent.font.?, parent.variant, parent.is_upright);
+        return .{ own, parent.proportionsIn(styles, styles.root_font.font, groups.spacingOf(styles.root_font.spacing)) };
     }
 
     /// `contextOf` with `proportions`, those of the font that `em` and its
@@ -4222,17 +4230,23 @@ pub const Parent = struct {
         return scheme;
     }
 
+    /// The proportions of `font` in a text of `spacing`.
+    fn proportionsIn(parent: *Parent, styles: *Styles, font: Font, spacing: style.TextSpacing) ?css_values.Proportions {
+        return parent.proportionsOf(styles, font, spacing.variant.faceOnly(), vertical.isUpright(spacing.writing));
+    }
+
     /// The proportions of `font` in the face `variant` chooses: the window's
-    /// own for the window's font, and for another what `styles.fonts`
-    /// measured of it. A font it holds none of yet it adds for
-    /// `Window.update` to measure, and measures the window's font meanwhile.
-    fn proportionsOf(parent: *Parent, styles: *Styles, font: Font, variant: Variant) ?css_values.Proportions {
+    /// own for the window's font in a text that is not upright, and for
+    /// another what `styles.fonts` measured of it. A font it holds none of yet
+    /// it adds for `Window.update` to measure, and measures the window's font
+    /// meanwhile.
+    fn proportionsOf(parent: *Parent, styles: *Styles, font: Font, variant: Variant, is_upright: bool) ?css_values.Proportions {
         const window = parent.core.font_proportions;
-        if (std.meta.eql(font, Font{}) and variant.isNone()) return window;
+        if (std.meta.eql(font, Font{}) and variant.isNone() and !is_upright) return window;
         for (styles.fonts.list.items) |entry| {
-            if (std.meta.eql(entry.font, font) and std.meta.eql(entry.variant, variant)) return if (entry.is_measured) entry.proportions else window;
+            if (entry.is_upright == is_upright and std.meta.eql(entry.font, font) and std.meta.eql(entry.variant, variant)) return if (entry.is_measured) entry.proportions else window;
         }
-        styles.fonts.list.append(parent.core.gpa, .{ .font = font, .variant = variant }) catch |err| {
+        styles.fonts.list.append(parent.core.gpa, .{ .font = font, .variant = variant, .is_upright = is_upright }) catch |err| {
             parent.failure = err;
             return window;
         };
@@ -5112,12 +5126,12 @@ noinline fn widenBorders(rules: *const Rules, winners: *const Winners, declared:
     }
 }
 
-/// Resolves the properties that choose the element's face first, and notes
-/// its font in `parent`, for a sheet whose `cap` or `lh` measure the element's
+/// Resolves the properties that choose the element's face and stand its text
+/// upright first, and notes its font in `parent`, for a sheet whose `cap` or `lh` measure the element's
 /// font (`Rules.has_font_metrics`), which `order` then leaves out. Out of
 /// line, as few sheets measure a font.
 noinline fn resolveFont(rules: *const Rules, entries: []const u32, winners: *const Winners, order: *std.EnumSet(Style.Property), declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
-    const chooses_face = [_]Style.Property{ .font_family, .font_weight, .font_style, .font_stretch, .font_variation_settings, .font_synthesis_weight, .font_synthesis_style };
+    const chooses_face = [_]Style.Property{ .font_family, .font_weight, .font_style, .font_stretch, .font_variation_settings, .font_synthesis_weight, .font_synthesis_style, .writing_mode, .text_orientation };
     for (chooses_face) |property| try resolveFirst(rules, entries, winners, order, declared, parent, computed, property);
     var font = parent.around.font;
     if (computed.font_weight) |weight| font.weight = weight;
@@ -5127,8 +5141,13 @@ noinline fn resolveFont(rules: *const Rules, entries: []const u32, winners: *con
         },
         else => {},
     }
-    const inherited = parent.core.groups.spacingOf(parent.around.spacing).variant;
+    const around = parent.core.groups.spacingOf(parent.around.spacing);
+    const inherited = around.variant;
     const group: *const Style.Spacing = computed.text_spacing orelse &.{};
+    parent.is_upright = vertical.isUpright(.{
+        .mode = group.writing_mode orelse around.writing.mode,
+        .orientation = group.text_orientation orelse around.writing.orientation,
+    });
     if (group.font_style) |slant| font.italic = slant.italic;
     parent.font = font;
     // `from-font` measures the face at its own size.

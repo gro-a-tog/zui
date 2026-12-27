@@ -792,7 +792,14 @@ pub fn System(comptime Stack: type) type {
             const scaled = px * system.text_scale;
             if (comptime !@hasDecl(Stack, "zeroAdvance")) return scaled / 2;
             if (system.stack.zeroAdvance(face, scaled)) |advance| return advance;
-            return try system.drawnAdvance(gpa, "0", face, scaled) orelse (scaled / 2);
+            return try system.drawnAdvance(gpa, "0", face, scaled, .{}) orelse (scaled / 2);
+        }
+
+        /// `zeroAdvance` along a vertical line in which "0" stands upright, or
+        /// the size when no face has the character.
+        pub fn uprightZeroAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!f32 {
+            const scaled = px * system.text_scale;
+            return try system.drawnAdvance(gpa, "0", face, scaled, .{ .is_upright = true }) orelse scaled;
         }
 
         /// The advance of "水" in `face` at `px` device pixels, from the
@@ -800,14 +807,20 @@ pub fn System(comptime Stack: type) type {
         /// be when no face has the character.
         pub fn waterAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!f32 {
             const scaled = px * system.text_scale;
-            return try system.drawnAdvance(gpa, "水", face, scaled) orelse scaled;
+            return try system.drawnAdvance(gpa, "水", face, scaled, .{}) orelse scaled;
         }
 
         /// The advance of `character` at `px` device pixels in the face that
-        /// draws it for a run in `face`, or null when none has it.
-        fn drawnAdvance(system: *Self, gpa: Allocator, character: []const u8, face: text.FontId, px: f32) Error!?f32 {
+        /// draws it for a run in `face` shaped with `options`, or null when
+        /// none has it.
+        fn drawnAdvance(system: *Self, gpa: Allocator, character: []const u8, face: text.FontId, px: f32, options: text.ShapeOptions) Error!?f32 {
             system.glyphs.clearRetainingCapacity();
-            try system.stack.shape(gpa, character, face, px, .left_to_right, &system.glyphs);
+            if (comptime @hasDecl(Stack, "shapeWith")) {
+                try system.stack.shapeWith(gpa, character, face, px, .left_to_right, options, &system.glyphs);
+            } else {
+                if (options.is_upright) return null;
+                try system.stack.shape(gpa, character, face, px, .left_to_right, &system.glyphs);
+            }
             if (system.glyphs.items.len != 1 or system.glyphs.items[0].glyph == 0) return null;
             return system.glyphs.items[0].advance;
         }

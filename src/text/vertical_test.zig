@@ -368,8 +368,8 @@ fn expectFirstLetter(comptime writing: Writing, box: Rect, glyphs: []const Rect)
 }
 
 /// A window of a paragraph "a" of 14 pixels in class `line` at (10, 20), with an
-/// inline block "b" in class `box` after it where `has_box`.
-fn openStyled(comptime has_box: bool, sheet: []const u8) !TestWindow {
+/// element "b" of `display` in class `box` after it, where that is not null.
+fn openStyled(comptime display: ?style.Display, sheet: []const u8) !TestWindow {
     const Styled = struct {
         pub const Props = struct {};
 
@@ -379,8 +379,8 @@ fn openStyled(comptime has_box: bool, sheet: []const u8) !TestWindow {
             const paragraph = ui.openParagraph(.{ .display = .block, .classes = &.{.fromName("line")} }, .{});
             defer ui.closeParagraph(paragraph);
             ui.write("a", .{});
-            if (has_box) {
-                const box = ui.open(.{ .display = .inline_block, .classes = &.{.fromName("box")} });
+            if (display) |inner| {
+                const box = ui.open(.{ .display = inner, .classes = &.{.fromName("box")} });
                 defer ui.close(box);
                 ui.write("b", .{});
             }
@@ -401,7 +401,7 @@ test "text-box-trim cuts a vertical line at the block's start, which is line-und
         .{ "vertical-lr; text-box: trim-start text alphabetic", 21, 10 },
     }) |case| {
         errdefer std.log.err("{s}", .{case[0]});
-        var window = try openStyled(false, ".line { font-size: 14px; line-height: 35px; writing-mode: " ++ case[0] ++ "; background: #ff0000 }");
+        var window = try openStyled(null, ".line { font-size: 14px; line-height: 35px; writing-mode: " ++ case[0] ++ "; background: #ff0000 }");
         defer window.deinit();
         try expectRecords(&window, .quad, &.{.{ .x = 10, .y = 20, .w = case[1], .h = 7 }});
         try expectGlyphs(&window, &.{.{ .x = case[2], .y = 20, .w = 11, .h = 7 }});
@@ -409,12 +409,30 @@ test "text-box-trim cuts a vertical line at the block's start, which is line-und
 }
 
 test "an inline block whose lines are horizontal stands in the middle of a vertical line (css-writing-modes-4 4.3)" {
-    var window = try openStyled(true, ".line { font-size: 14px; writing-mode: vertical-rl } .box { writing-mode: horizontal-tb; width: 30px; height: 15px; background: #ff0000 }");
+    var window = try openStyled(.inline_block, ".line { font-size: 14px; writing-mode: vertical-rl } .box { writing-mode: horizontal-tb; width: 30px; height: 15px; background: #ff0000 }");
     defer window.deinit();
     try expectRecords(&window, .quad, &.{.{ .x = 10, .y = 27, .w = 30, .h = 15 }});
     try expectGlyphs(&window, &.{
         .{ .x = 22, .y = 20, .w = 11, .h = 7 },
         .{ .x = 10, .y = 27, .w = 7, .h = 11 },
+    });
+}
+
+test "vertical-align: middle centers a box half an x-height over the central baseline (CSS 2.2 10.8.1)" {
+    // The baseline is 7 from the left of a line 15 wide, and the x-height is 7,
+    // so that the box starts 2.5 across the line, which rounds to 3.
+    var window = try openStyled(.inline_block, ".line { font-size: 14px; writing-mode: vertical-rl } .box { width: 4px; height: 4px; font-size: 0; vertical-align: middle; background: #ff0000 }");
+    defer window.deinit();
+    try expectRecords(&window, .quad, &.{.{ .x = 10 + 15 - 3 - 4, .y = 27, .w = 4, .h = 4 }});
+}
+
+test "the edges of an inline box on the top and the bottom of the screen take room along a vertical line, and those on its left and right none" {
+    var window = try openStyled(.@"inline", ".line { font-size: 14px; margin-left: 10px; writing-mode: vertical-rl } .box { margin: 1px 9px 0; padding: 3px 4px 5px 6px; background: #ff0000 }");
+    defer window.deinit();
+    try expectRecords(&window, .quad, &.{.{ .x = 14, .y = 28, .w = 25, .h = 15 }});
+    try expectGlyphs(&window, &.{
+        .{ .x = 24, .y = 20, .w = 11, .h = 7 },
+        .{ .x = 24, .y = 31, .w = 11, .h = 7 },
     });
 }
 

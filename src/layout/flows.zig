@@ -26,6 +26,9 @@ pub const Scratch = struct {
     /// The mode of the flow that the tape being laid out stands in, which its
     /// rectangles are in.
     frame: WritingMode = .horizontal_tb,
+    /// The flow that the sides of the elements of the whole tape are in, which
+    /// is not `frame` while a region is laid out on a tape of its own.
+    declared: WritingMode = .horizontal_tb,
     /// Whether an element of the whole tape lays out in another mode than the
     /// one around it, or than `frame`.
     has_regions: bool = false,
@@ -283,6 +286,7 @@ fn turn(tape: *Tape, to: WritingMode) void {
     const flows = tape.layout_scratch.?.flows.?;
     const from = flows.frame;
     flows.frame = to;
+    flows.declared = to;
     if (from == to) return;
     const nodes = tape.nodes.slice();
     for (nodes.items(.layout), nodes.items(.paint)) |*held, *paint| turnElement(held, paint, from, to);
@@ -323,11 +327,7 @@ pub fn turnElement(held: *Tape.Layout, paint: *Tape.Paint, from: WritingMode, to
 /// element.
 pub fn turnInside(record: *Tape.RareLayout, lengths: ?*style.Lengths, from: WritingMode, to: WritingMode) void {
     if (from == to) return;
-    record.padding_added = turned(geometry.Edges, record.padding_added, from, to);
-    if (lengths) |held| {
-        held.padding = turned(geometry.Edges, held.padding, from, to);
-        held.calculations.padding = turned(style.CalculatedSides, held.calculations.padding, from, to);
-    }
+    turnPadding(record, lengths, from, to);
     if (!from.isOrthogonal(to)) return;
     swapAxes(record);
     if (record.aspect_ratio > 0) record.aspect_ratio = 1 / record.aspect_ratio;
@@ -336,6 +336,37 @@ pub fn turnInside(record: *Tape.RareLayout, lengths: ?*style.Lengths, from: Writ
         swapAxes(&held.calculations);
         std.mem.swap(?f32, &held.contained.w, &held.contained.h);
         std.mem.swap(bool, &held.is_width_calc_size, &held.is_height_calc_size);
+    }
+}
+
+fn turnPadding(record: *Tape.RareLayout, lengths: ?*style.Lengths, from: WritingMode, to: WritingMode) void {
+    record.padding_added = turned(geometry.Edges, record.padding_added, from, to);
+    const held = lengths orelse return;
+    held.padding = turned(geometry.Edges, held.padding, from, to);
+    held.calculations.padding = turned(style.CalculatedSides, held.calculations.padding, from, to);
+}
+
+/// Turns the edges of the elements inside `paragraph` of the whole tape, and
+/// the sizes of its icons, to the flow of its lines, or back where `is_back`.
+/// Out of line, as few windows hold a vertical line.
+pub noinline fn turnContent(tape: *Tape, paragraph: u32, is_back: bool) void {
+    const scratch = tape.layout_scratch.?;
+    const flows = scratch.flows.?;
+    const lines = flows.modes.items[paragraph];
+    const from, const to = if (is_back) .{ lines, flows.declared } else .{ flows.declared, lines };
+    if (from == to) return;
+    const nodes = tape.nodes.slice();
+    const end = nodes.items(.end)[paragraph];
+    for (nodes.items(.layout)[paragraph + 1 .. end], nodes.items(.kind)[paragraph + 1 .. end]) |*held, kind| {
+        held.padding = turned(geometry.Edges, held.padding, from, to);
+        if (kind == .icon and from.isOrthogonal(to)) std.mem.swap(style.Sizing, &held.width, &held.height);
+    }
+    const first = std.sort.lowerBound(Tape.RareLayout, tape.rare_layouts.items, paragraph + 1, orderRecord);
+    for (tape.rare_layouts.items[first..]) |*record| {
+        if (record.node >= end) break;
+        const lengths: ?*style.Lengths = if (record.lengths == Tape.RareLayout.none) null else &scratch.lengths.items[record.lengths];
+        turnPadding(record, lengths, from, to);
+        turnOutside(record, lengths, from, to);
     }
 }
 

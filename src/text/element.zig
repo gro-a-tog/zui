@@ -128,13 +128,29 @@ noinline fn cutMeasure(
     width: ?f32,
 ) @TypeOf(system.*).Error!geometry.Size {
     const run = tape.texts.items[index];
-    if (run.max_lines == Tape.paragraph_lines) return @call(.always_inline, measureParagraph, .{ system, gpa, tape, index, scale, width });
+    if (run.max_lines == Tape.paragraph_lines) {
+        const node = turnParagraph(tape, index);
+        defer if (node) |paragraph| css_flows.turnContent(tape, paragraph, true);
+        return @call(.always_inline, measureParagraph, .{ system, gpa, tape, index, scale, width });
+    }
     // A text with no width counts no clamp, which cuts its rows only at a
     // width.
     if (width != null and run.spacing != .none) {
         if (try clampedSize(system, gpa, tape, index, scale, width.?)) |size| return size;
     }
     return cutSize(system, run, width, scale);
+}
+
+/// Turns the edges inside the paragraph that text `index` of `tape` anchors
+/// to the flow of its lines, where the tape has more than one, and returns
+/// its element for `turnContent` to turn them back.
+inline fn turnParagraph(tape: *Tape, index: u32) ?u32 {
+    const scratch = tape.layout_scratch orelse return null;
+    if (!scratch.has_modes) return null;
+    const paragraphs = tape.paragraphScratch() orelse return null;
+    const node = paragraphs.declared.items[paragraphs.paragraphOfAnchor(index) orelse return null].node;
+    css_flows.turnContent(tape, node, false);
+    return node;
 }
 
 /// Whether a text in a box `width` wide, or of no width when it is null,
@@ -1012,6 +1028,8 @@ pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, 
         const kept = &paragraphs.kept.items[p];
         const limit = kept.placedLimit(width * scale);
         if (may_shape and kept.limit != limit) {
+            const node = turnParagraph(tape, index);
+            defer if (node) |paragraph| css_flows.turnContent(tape, paragraph, true);
             try shapeParagraph(system, gpa, tape, paragraphs, p, scale, limit);
             try layOutParagraph(tape, paragraphs, p, limit, scale, .{ .max_rows = kept.lines.max_lines, .goes_on = kept.lines.goes_on, .is_lifted = !kept.lines.wrapping.isClamped(), .trim = kept.lines.trim });
         }
@@ -1506,17 +1524,20 @@ pub fn metricsIn(system: anytype, tape: *const Tape, face: text.FontId, run: Tap
 }
 
 /// `metricsIn` for a run that may set in a vertical line: from the baseline
-/// that its writing gives the line, with the middle of the font's letters as
-/// far from it as it is in the font. Out of line, as few runs set a spacing.
+/// that its writing gives the line. Out of line, as few runs set a spacing.
 noinline fn writtenMetrics(system: anytype, tape: *const Tape, face: text.FontId, run: Tape.Text, scale: f32) inline_layout.Box {
     var made = facedMetrics(system, face, run, scale);
     if (!vertical.isCentral(writingOf(tape, run))) return made;
-    const metrics: text.Metrics = .{ .ascent = made.ascent, .descent = made.descent, .line_gap = 0 };
-    const central = vertical.centered(metrics);
+    const central = vertical.centered(.{ .ascent = made.ascent, .descent = made.descent, .line_gap = 0 });
     made.ascent = central.ascent;
     made.descent = central.descent;
-    made.x_height -= 2 * vertical.alphabeticDrop(metrics);
     return made;
+}
+
+/// `boxMetrics` from the alphabetic baseline, whatever baseline the line of
+/// `run` has.
+pub fn alphabeticMetrics(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!inline_layout.Box {
+    return facedMetrics(system, try faceOf(system, gpa, tape, run), run, scale);
 }
 
 inline fn facedMetrics(system: anytype, face: text.FontId, run: Tape.Text, scale: f32) inline_layout.Box {

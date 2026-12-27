@@ -251,6 +251,14 @@ pub fn rectOf(mode: WritingMode, rect: geometry.Rect) geometry.Rect {
     };
 }
 
+/// The mode whose flow has x along the lines of `mode` and y toward line-under.
+pub fn axesOf(mode: WritingMode) WritingMode {
+    return switch (mode) {
+        .horizontal_tb, .sideways_lr => mode,
+        .vertical_rl, .vertical_lr, .sideways_rl => .vertical_rl,
+    };
+}
+
 /// Where what paint draws beside the glyphs of a vertical text stands on the
 /// screen: x runs along the line, and y toward line-under, both from the corner
 /// where the flow of a box starts.
@@ -277,10 +285,9 @@ pub const Frame = struct {
         return if (frame.mode == .sideways_lr) shown else -shown;
     }
 
-    /// The mode whose flow has the axes of the frame: the feet of the glyphs
-    /// point left in every mode but one.
+    /// The mode whose flow has the axes of the frame.
     pub fn axes(frame: Frame) WritingMode {
-        return if (frame.mode == .sideways_lr) .sideways_lr else .vertical_rl;
+        return axesOf(frame.mode);
     }
 
     /// Where `rect` of the frame stands on the screen, in device pixels.

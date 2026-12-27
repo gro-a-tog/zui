@@ -40,6 +40,7 @@ const trace = @import("trace.zig");
 const scene_fragments = @import("scene/fragments.zig");
 const css_fragments = @import("layout/fragments.zig");
 const css_flows = @import("layout/flows.zig");
+const logical = @import("css/logical.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const scrollable_overflow = @import("scene/scrollable_overflow.zig");
@@ -2352,18 +2353,21 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     if (run.first_record >= run.end_record or run.end_record > records.len) return null;
     const glyph = records[run.first_record];
     if (glyph.kind != .glyph) return null;
-    const metrics = try text_element.boxMetrics(system, gpa, tape, run, scene.scale);
+    const metrics = try text_element.alphabeticMetrics(system, gpa, tape, run, scene.scale);
     const box = nodes.items(.parent)[n];
-    const rect = nodes.items(.rect)[box];
+    const mode = css_flows.Lines.of(tape, n).mode;
+    const axes = vertical.axesOf(mode);
+    const rect = axes.flowRect(nodes.items(.rect)[box], .{});
     // An outside marker hangs before its item's border box, and an
     // inside one stands in it.
-    const item = nodes.items(.rect)[nodes.items(.parent)[box]];
+    const item = axes.flowRect(nodes.items(.rect)[nodes.items(.parent)[box]], .{});
     const reads_left = run.bidi.direction == .right_to_left;
     // One out of flow may stand in a later column than its item starts in.
     const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
     const drawn = bulletRecord(bullet.shape, .{
+        .mode = mode,
         .rect = rect,
-        .text = nodes.items(.rect)[n],
+        .text = axes.flowRect(nodes.items(.rect)[n], .{}),
         .is_inside = !is_out and (if (reads_left) rect.x < item.x + item.w - 0.5 else rect.x + rect.w > item.x + 0.5),
         .reads_left = reads_left,
         .metrics = metrics,
@@ -2374,11 +2378,13 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     return drawn.rect;
 }
 
-/// Where a bullet goes: its `::marker` box, the box's text, whether the
-/// marker is inside its item, whether the item reads right to left, the
-/// metrics of the text's font as a line rounds them in device pixels, and the
-/// scale they are at.
+/// Where a bullet goes: the mode of its line, its `::marker` box and the
+/// box's text in the flow of `vertical.axesOf` of that, whether the marker is
+/// inside its item, whether the item reads right to left, the metrics of the
+/// text's font as a line rounds them in device pixels, and the scale they are
+/// at.
 const BulletPlace = struct {
+    mode: style.WritingMode,
     rect: Rect,
     text: Rect,
     is_inside: bool,
@@ -2408,14 +2414,14 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
     const x = if (place.reads_left)
         (if (place.is_inside) place.rect.x + place.rect.w else place.rect.x + hang) - @floor(side)
     else if (place.is_inside) place.rect.x else place.rect.x + place.rect.w - hang;
-    const rect: Rect = .{ .x = x, .y = top, .w = side, .h = side };
+    const rect = vertical.axesOf(place.mode).rectOf(.{ .x = x, .y = top, .w = side, .h = side }, .{});
     return switch (shape) {
         .disclosure_open => triangleRecord(.open, place, baseline, color),
         .disclosure_closed => triangleRecord(.closed, place, baseline, color),
         .square => .quad(.{ .rect = rect, .background = color }),
         // A ring stroked one pixel wide across the edge of the square.
         .circle => .quad(.{
-            .rect = .{ .x = x - 0.5, .y = top - 0.5, .w = side + 1, .h = side + 1 },
+            .rect = .{ .x = rect.x - 0.5, .y = rect.y - 0.5, .w = side + 1, .h = side + 1 },
             .border_color = color,
             .border_widths = .all(1),
             .corner_radii = .all((side + 1) / 2),
@@ -2430,7 +2436,9 @@ fn bulletRecord(shape: Tape.Bullet.Shape, place: BulletPlace, color: Color) Reco
 /// as far before the item as the marker's text advances for one outside, and
 /// stands on the baseline, both rounded to device pixels as WebKit places
 /// text. In an item that reads right to left it follows the space of that
-/// text, and a closed one points left. It is a border with one side shown, in
+/// text, and a closed one points left. In a vertical line a closed one points
+/// along the line, and an open one to the block's end
+/// (css-counter-styles-3 §6.1). It is a border with one side shown, in
 /// a box twice the triangle's size toward its point, so that each slanted
 /// edge is the mitre of a corner whose sides blend, antialiased as a glyph's
 /// edge is. The left or the right side, where it is the shown one, comes
@@ -2444,36 +2452,41 @@ fn triangleRecord(disclosure: inline_layout.Disclosure, place: BulletPlace, base
     else if (place.is_inside) place.rect.x * scale else (place.rect.x + place.rect.w) * scale - disclosure.width(size);
     const x = @round(start);
     const y = @round(baseline * scale);
-    const left = (x + disclosure.left * unit) / scale;
-    const top = (y - disclosure.top * unit) / scale;
-    const w = (disclosure.right - disclosure.left) * unit / scale;
-    const h = (disclosure.top - disclosure.bottom) * unit / scale;
-    if (disclosure.is_open) {
-        var record: Record = .styledQuad(.{
-            .rect = .{ .x = left, .y = top, .w = w, .h = 2 * h },
-            .border_color = color,
-            .border_widths = .{ .top = h, .right = w / 2, .bottom = h, .left = w / 2 },
-        }, .{ .top = .solid, .right = .none, .bottom = .none, .left = .none });
-        record.padding = 0b0011;
-        return record;
+    const width = (disclosure.right - disclosure.left) * unit / scale;
+    const left = if (place.reads_left and !disclosure.is_open) (x + (disclosure.advance - disclosure.left) * unit) / scale - width else (x + disclosure.left * unit) / scale;
+    const rect = vertical.axesOf(place.mode).rectOf(.{
+        .x = left,
+        .y = (y - disclosure.top * unit) / scale,
+        .w = width,
+        .h = (disclosure.top - disclosure.bottom) * unit / scale,
+    }, .{});
+    const flow: logical.Flow = .{ .mode = place.mode };
+    const w = rect.w;
+    const h = rect.h;
+    switch (flow.sideOf(if (disclosure.is_open) .top else if (place.reads_left) .right else .left)) {
+        inline else => |flat| {
+            const is_level = flat == .top or flat == .bottom;
+            var styles: style.BorderStyles = .{ .top = .none, .right = .none, .bottom = .none, .left = .none };
+            @field(styles, @tagName(flat)) = .solid;
+            var record: Record = .styledQuad(.{
+                .rect = .{
+                    .x = if (flat == .right) rect.x - w else rect.x,
+                    .y = if (flat == .bottom) rect.y - h else rect.y,
+                    .w = if (is_level) w else 2 * w,
+                    .h = if (is_level) 2 * h else h,
+                },
+                .border_color = color,
+                .border_widths = if (is_level) .{ .top = h, .right = w / 2, .bottom = h, .left = w / 2 } else .{ .top = h / 2, .right = w, .bottom = h / 2, .left = w },
+            }, styles);
+            record.padding = switch (flat) {
+                .top => 0b0011,
+                .right => 0b0110_0110,
+                .bottom => 0b1100,
+                .left => 0b1001_1001,
+            };
+            return record;
+        },
     }
-    if (place.reads_left) {
-        const right = (x + (disclosure.advance - disclosure.left) * unit) / scale;
-        var record: Record = .styledQuad(.{
-            .rect = .{ .x = right - 2 * w, .y = top, .w = 2 * w, .h = h },
-            .border_color = color,
-            .border_widths = .{ .top = h / 2, .right = w, .bottom = h / 2, .left = w },
-        }, .{ .top = .none, .right = .solid, .bottom = .none, .left = .none });
-        record.padding = 0b0110_0110;
-        return record;
-    }
-    var record: Record = .styledQuad(.{
-        .rect = .{ .x = left, .y = top, .w = 2 * w, .h = h },
-        .border_color = color,
-        .border_widths = .{ .top = h / 2, .right = w, .bottom = h / 2, .left = w },
-    }, .{ .top = .none, .right = .none, .bottom = .none, .left = .solid });
-    record.padding = 0b1001_1001;
-    return record;
 }
 
 /// The paint of `paintPositioned`, in its line.

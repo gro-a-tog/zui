@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
+const Rect = geometry.Rect;
 const inline_layout = @import("../layout/inline.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -794,6 +795,43 @@ test "a bullet stands as far from the right edge of an item that reads right to 
         for (records) |record| {
             if (record.kind != .quad or record.rect.w != 4.5) continue;
             try testing.expectEqual(case[1], record.rect.x);
+            break;
+        } else return error.TestExpectedBullet;
+    }
+}
+
+test "a bullet stands before the start of a vertical line, and a triangle points along it or to the block's end (css-counter-styles-3 6.1)" {
+    // The item is 16 square at (40, 40). Its square hangs 15 before it, and the
+    // box of a triangle reaches past its point as far again.
+    inline for (.{
+        .{ "square", "horizontal-tb", Rect{ .x = 25, .y = 46, .w = 4.5, .h = 4.5 }, null },
+        .{ "square", "vertical-rl", Rect{ .x = 45.5, .y = 25, .w = 4.5, .h = 4.5 }, null },
+        .{ "square", "vertical-lr", Rect{ .x = 45.5, .y = 25, .w = 4.5, .h = 4.5 }, null },
+        .{ "square", "sideways-lr", Rect{ .x = 46, .y = 66.5, .w = 4.5, .h = 4.5 }, null },
+        .{ "disclosure-closed", "horizontal-tb", Rect{ .x = 23.05, .y = 41.72, .w = 24.42, .h = 12.25 }, "left" },
+        .{ "disclosure-closed", "vertical-rl", Rect{ .x = 42.03, .y = 23.05, .w = 12.25, .h = 24.42 }, "top" },
+        .{ "disclosure-closed", "vertical-lr", Rect{ .x = 42.03, .y = 23.05, .w = 12.25, .h = 24.42 }, "top" },
+        .{ "disclosure-closed", "sideways-lr", Rect{ .x = 41.72, .y = 48.53, .w = 12.25, .h = 24.42 }, "bottom" },
+        .{ "disclosure-open", "horizontal-tb", Rect{ .x = 23.23, .y = 42.85, .w = 9.36, .h = 18.72 }, "top" },
+        .{ "disclosure-open", "vertical-rl", Rect{ .x = 34.43, .y = 23.23, .w = 18.72, .h = 9.36 }, "right" },
+        .{ "disclosure-open", "vertical-lr", Rect{ .x = 43.79, .y = 23.23, .w = 18.72, .h = 9.36 }, "left" },
+        .{ "disclosure-open", "sideways-lr", Rect{ .x = 42.85, .y = 63.41, .w = 18.72, .h = 9.36 }, "left" },
+    }) |case| {
+        errdefer std.log.err("{s} {s}", .{ case[0], case[1] });
+        var window: Window = try .init(testing.allocator, testing.io, ListItem("ab"), .{}, .{ .sheet = ".outer { margin: 40px; width: 100px; height: 100px } .item { display: list-item; list-style-type: " ++ case[0] ++ "; writing-mode: " ++ case[1] ++ "; font-size: 16px }" });
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        for (records) |record| {
+            if (record.kind != .quad or record.rect.w == 0) continue;
+            inline for (.{ "x", "y", "w", "h" }) |field| try testing.expectApproxEqAbs(@field(case[2], field), @field(record.rect, field), 0.01);
+            // The flat side of a triangle is the one border that shows.
+            const flat: ?[]const u8 = case[3];
+            const styles = record.stylesOf();
+            inline for (.{ "top", "right", "bottom", "left" }) |side| {
+                try testing.expectEqual(flat == null or std.mem.eql(u8, flat.?, side), !@field(styles, side).isNone());
+            }
             break;
         } else return error.TestExpectedBullet;
     }
