@@ -26,6 +26,7 @@ pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
 pub const context_stamp = @import("scene/context_stamp.zig");
+pub const group_stamp = @import("scene/group_stamp.zig");
 const ImageStore = @import("image/Store.zig");
 const path = @import("path.zig");
 const position = @import("layout/position.zig");

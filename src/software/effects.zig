@@ -614,15 +614,6 @@ pub fn compositePicture(how: Picture.Blend, source: Color, backdrop: Color) Colo
     };
 }
 
-/// Adds to `hasher` what a picture shows, so that a group around it is
-/// drawn again when the picture moves or fades.
-pub fn hashPicture(hasher: *std.hash.Wyhash, shown: *const Picture) void {
-    hasher.update(std.mem.asBytes(&shown.from));
-    hasher.update(std.mem.asBytes(&shown.to));
-    hasher.update(std.mem.asBytes(&shown.opacity));
-    hasher.update(std.mem.asBytes(&shown.blend));
-}
-
 pub fn over(above: Color, below: Color) Color {
     return above + below * @as(Color, @splat(1 - above[3]));
 }
