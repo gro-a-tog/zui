@@ -17,6 +17,7 @@ const declare = @import("declare.zig");
 const namespaces = @import("namespaces.zig");
 const positions = @import("positions.zig");
 const fuzzy = @import("fuzzy.zig");
+const scrolls = @import("scrolls.zig");
 
 /// The size of wptrunner's window for a reference test.
 pub const size: zui.geometry.Size = .{ .w = 800, .h = 600 };
@@ -348,6 +349,23 @@ pub fn Renderer(comptime Backend: type) type {
                 }
             }
 
+            /// Scrolls the element of `scroll` as far as its content goes,
+            /// and returns whether it moved.
+            fn scrollTo(shown: *Shown, scroll: scrolls.Scroll) bool {
+                const n = shown.plan.tape_nodes[scroll.node];
+                const core = &shown.window.core;
+                for (core.views.items(.tape)[0].clips.items, 0..) |clip, i| {
+                    if (clip.node != n or clip.scroll == .none) continue;
+                    var offset = clip.offset;
+                    switch (scroll.axis) {
+                        .top => offset.y = scroll.offset,
+                        .left => offset.x = scroll.offset,
+                    }
+                    return core.scrollTo(0, @intCast(i), offset);
+                }
+                return false;
+            }
+
             fn deinit(shown: *Shown) void {
                 shown.window.deinit();
                 shown.arena.deinit();
@@ -373,6 +391,7 @@ pub fn Renderer(comptime Backend: type) type {
                     is_redrawn = false;
                 }
             }
+            for (try scrolls.of(shown.arena.allocator(), &page.document)) |scroll| is_redrawn = shown.scrollTo(scroll) or is_redrawn;
             if (is_redrawn) {
                 // A frame after another draws only what changed, which
                 // misses the ink of a text past its line box.
