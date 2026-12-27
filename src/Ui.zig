@@ -561,7 +561,7 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     const mounted = core.mountView(V, Tape.viewKey(slot.key), ui.current, slot.index);
     // The rows may have moved even where the mount then failed, and the body's
     // end writes through this pointer.
-    const views = core.views.slice();
+    const views = core.columns;
     ui.tape = &views.items(.tape)[ui.current];
     const child = mounted catch |err| return ui.fail(err);
     // The asserts tell the compiler what they do in `close`.
@@ -1641,7 +1641,7 @@ fn pass(ui: *Ui, comptime V: type, props: V.Props, key: Tape.Key) Allocator.Erro
     const core = ui.core;
     // A body may declare a view now that its last render did not mount.
     const child = core.by_key.get(key) orelse return;
-    const views = core.views.slice();
+    const views = core.columns;
     if (!views.items(.dirty)[child].event) return;
     const header = views.items(.header)[child];
     if (!view.Instance(V).owns(header)) return;
@@ -1682,7 +1682,7 @@ fn runBody(ui: *Ui, comptime V: type, state: *V, index: u32, props: V.Props, com
         .event => try core.beginEvent(ui.depth),
     };
     ui.current = index;
-    ui.key = core.views.items(.key)[index];
+    ui.key = core.columns.items(.key)[index];
     ui.base = core.open.items.len;
     ui.depth += 1;
     ui.tape = tape;

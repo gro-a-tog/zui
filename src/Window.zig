@@ -90,6 +90,10 @@ const KeyContext = struct {
 gpa: Allocator,
 io: Io,
 views: Rows = .empty,
+/// Where the columns of `views` lie. `reserveView` finds them again when it
+/// adds a row, since a mount that found them itself spent more on that than
+/// on finding its view.
+columns: Rows.Slice = .empty,
 /// Rows whose view was destroyed. It always has room for every row, so that
 /// destroying a view cannot fail.
 free_views: std.ArrayList(u32) = .empty,
@@ -1195,7 +1199,7 @@ fn isUnchanged(core: *const Self, index: u32) bool {
 
 /// The tape of view `index`. A mount that adds a row moves it.
 pub fn tapeOf(core: *Self, index: u32) *Tape {
-    return &core.views.items(.tape)[index];
+    return &core.columns.items(.tape)[index];
 }
 
 /// Styles the window from `source`, a sheet in CSS, or from no sheet when it
@@ -1219,7 +1223,7 @@ pub fn sheetDiagnostics(core: *const Self) cascade.Diagnostics {
 /// `parent` ran, or creates it for the slot at `slot`, and returns its row.
 pub fn mountView(core: *Self, comptime V: type, key: Tape.Key, parent: u32, slot: u32) Allocator.Error!u32 {
     if (core.by_key.get(key)) |index| {
-        const views = core.views.slice();
+        const views = core.columns;
         if (view.Instance(V).owns(views.items(.header)[index])) {
             assert(views.items(.parent)[index] == parent);
             // Two mounts of one render with the same key need an `id` each.
@@ -1261,14 +1265,15 @@ fn reuseRetired(core: *Self, comptime V: type, index: u32) ?*align(view.max_alig
 /// Inline: out of line, it cost a frame of `table past` 199 instructions and
 /// one of the one-cell grid 38.
 pub inline fn beginRender(core: *Self, index: u32) *Tape {
-    core.views.items(.renders)[index] +%= 1;
+    const views = core.columns;
+    views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
     const tape = core.tapeOf(index);
     if (core.keep_marks != 0) core.turnKeeping(index, tape) else tape.clearRetainingCapacity();
     // The rectangles are those of the elements that are about to go, which
     // is so even when the body fails halfway.
-    core.views.items(.dirty)[index].layout = true;
-    core.views.items(.watches)[index] = .{};
+    views.items(.dirty)[index].layout = true;
+    views.items(.watches)[index] = .{};
     return tape;
 }
 
@@ -1286,7 +1291,7 @@ pub fn beginEvent(core: *Self, depth: u32) Allocator.Error!*Tape {
 /// Ends a run of the body of view `index`: destroys the views it stopped
 /// mounting, and marks the view for layout.
 pub fn endRender(core: *Self, index: u32) void {
-    const views = core.views.slice();
+    const views = core.columns;
     const renders = views.items(.renders)[index];
     const seen = views.items(.seen);
     const children = &views.items(.children)[index];
@@ -2035,6 +2040,8 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
 
     if (comptime Runs.is_hooked) try core.runs.reserve(gpa, core.views.len + 1);
     try core.views.ensureUnusedCapacity(gpa, 1);
+    // The rows may have moved, also where what follows then fails.
+    core.columns = core.views.slice();
     try core.handed.ensureUnusedCapacity(gpa, 1);
     try core.free_views.ensureTotalCapacity(gpa, core.views.len + 1);
     try core.spares.ensureUnusedCapacity(gpa, 1);
@@ -2044,7 +2051,8 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     const index: u32 = @intCast(core.views.addOneAssumeCapacity());
     core.handed.appendAssumeCapacity(.{});
     core.spares.appendAssumeCapacity(.{});
-    const views = core.views.slice();
+    core.columns = core.views.slice();
+    const views = core.columns;
     views.items(.tape)[index] = .empty;
     views.items(.children)[index] = .empty;
     views.items(.retired)[index] = null;
