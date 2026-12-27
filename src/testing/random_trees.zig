@@ -130,6 +130,7 @@ pub const Rule = struct {
         "margin: 3px",
         "direction: rtl",
         "display: block",
+        "writing-mode: vertical-rl",
     };
 };
 
@@ -805,6 +806,17 @@ test "a view reads as its slot does where one that read from right to left went"
         .edits = &.{
             .{ .set = .{ .node = 1, .field = .is_gone, .value = 1 } },
             .{ .set = .{ .node = 2, .field = .is_gone, .value = 0 } },
+        },
+    });
+}
+
+test "a view that declares the same again still follows the size of its slot" {
+    try checkCase(testing.allocator, testing.io, .{
+        .nodes = &.{ .{}, .{}, .{ .parent = 1, .kind = .slot, .classes = 1 }, .{ .parent = 2 } },
+        .rules = &.{ .{ .declaration = 11 }, .{ .declaration = 3 } },
+        .edits = &.{
+            .{ .set = .{ .node = 3, .field = .word, .value = 1, .is_woken = true } },
+            .{ .toggle = 1 },
         },
     });
 }

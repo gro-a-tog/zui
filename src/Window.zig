@@ -1145,6 +1145,9 @@ fn keepUnchanged(core: *Self) void {
         marks.layout = false;
         marks.has_content = entry.marks.has_content;
         marks.has_measured = entry.marks.has_measured;
+        // A layout may have set these too, and it does not run again.
+        marks.takes_width = entry.marks.takes_width;
+        marks.takes_height = entry.marks.takes_height;
         core.has_kept = true;
     }
     // A view that an event pass reached and that no render reached, such
