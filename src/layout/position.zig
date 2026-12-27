@@ -2926,7 +2926,7 @@ pub const Step = struct {
         /// Open a run that moves what it holds by the offset of a sticky
         /// element.
         sticky,
-        /// Open a run that cuts float `index` where `clamp.floorOf` says.
+        /// Open a run that cuts float `index` where `clamp.shownOf` says.
         floor,
         /// Open a run cut by what `clip` leaves of the element, as `cutOf`
         /// says.
@@ -3676,7 +3676,7 @@ const Planner = struct {
         const parents = tape.nodes.items(.parent);
         var at = n;
         while (at != around and at != 0) : (at = parents[at]) {
-            if (rareLayoutOf(tape, at).float != .none and clamp.floorOf(tape, at) != null) return at;
+            if (rareLayoutOf(tape, at).float != .none and clamp.shownOf(tape, at) != null) return at;
             if (inline_layout.isOutOfFlow(tape, at)) return null;
         }
         return null;
@@ -3962,7 +3962,7 @@ const Planner = struct {
         var f = mark;
         while (f < scratch.floats.items.len) : (f += 1) {
             const c = scratch.floats.items[f];
-            const has_floor = clamp.floorOf(planner.tape, c) != null;
+            const has_floor = clamp.shownOf(planner.tape, c) != null;
             if (has_floor) try planner.step(.floor, c);
             try planner.whole(c, alpha);
             if (has_floor) try planner.step(.close, 0);

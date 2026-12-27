@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const css_clamp = @import("../layout/clamp.zig");
+const css_flows = @import("../layout/flows.zig");
 const float = @import("../layout/float.zig");
 const block_item = @import("../layout/block_item.zig");
 const inline_layout = @import("../layout/inline.zig");
@@ -953,11 +954,19 @@ pub fn isClampSettled(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, 
         if (run.spacing == .none or !spacings.get(run.spacing).wrapping.isClamped()) continue;
         const is_anchor = run.max_lines == Tape.paragraph_lines;
         if (!is_anchor and isRun(tape, @intCast(n))) continue;
-        const width = if (is_anchor) placedWidth(tape, payload, rect.w, scale) else rect.w;
+        const placed = lineSize(tape, @intCast(n), rect);
+        const width = if (is_anchor) placedWidth(tape, payload, placed.w, scale) else placed.w;
         const size = try measure(system, gpa, tape, payload, scale, frame, width);
-        if (@abs(size.h - rect.h) > 1 / scale) return false;
+        if (@abs(size.h - placed.h) > 1 / scale) return false;
     }
     return true;
+}
+
+/// How large `rect`, that of text `n` of `tape`, is along its lines and across
+/// them.
+fn lineSize(tape: *const Tape, n: u32, rect: geometry.Rect) geometry.Size {
+    const lines: css_flows.Lines = .of(tape, n);
+    return if (lines.mode.isOrthogonal(lines.frame)) .{ .w = rect.h, .h = rect.w } else .{ .w = rect.w, .h = rect.h };
 }
 
 /// The width that the lines of the paragraph that text `index` of `tape`
@@ -993,7 +1002,7 @@ fn isClampedBy(tape: *const Tape, run: Tape.Text, owner: u17) bool {
 /// it: the lines of the paragraph it anchors, or the rows of a text. A
 /// text that layout gave no width shows none.
 pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, frame: u32, comptime may_shape: bool) @TypeOf(system.*).Error!u32 {
-    const width = tape.nodes.items(.rect)[n].w;
+    const width = lineSize(tape, n, tape.nodes.items(.rect)[n]).w;
     if (width <= 0) return 0;
     const index = tape.nodes.items(.payload)[n];
     const run = &tape.texts.items[index];

@@ -3065,7 +3065,7 @@ fn paintStacked(
             },
             .floor => drawn: {
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
-                openRun(out, .{}, aboveFloor(tape, step.index));
+                openRun(out, .{}, css_clamp.shownOf(tape, step.index).?);
                 out.stacking.sources.appendAssumeCapacity(position.none);
                 break :drawn null;
             },
@@ -3504,13 +3504,6 @@ const StackedGroup = struct {
     }
 };
 
-/// What `line-clamp` leaves of float `n` of `tape`: all above its floor. No
-/// edge is so far that adding one to it loses a fraction of a pixel.
-fn aboveFloor(tape: *const Tape, n: u32) Rect {
-    const far = 1 << 17;
-    return .{ .x = -far, .y = css_clamp.floorOf(tape, n).? - far, .w = 2 * far, .h = far };
-}
-
 /// Finds the stacking contexts of `tape`, painted into segment `index`,
 /// whose descendants blend with what is behind them, and which draw into a
 /// group so that nothing outside mixes (compositing-1 §csscompositingrules_CSS).
@@ -3708,7 +3701,7 @@ fn paintHeldStep(
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, offset, everywhere, position.none, false);
             view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
         },
-        .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, aboveFloor(tape, step.index), position.none, false),
+        .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, css_clamp.shownOf(tape, step.index).?, position.none, false),
         .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, position.cutOf(tape, step.index).?, position.none, false),
         .close => {
             const run = scratch.pending.pop().? & ~held_mark;
