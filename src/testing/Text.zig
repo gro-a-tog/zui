@@ -45,7 +45,7 @@ pub fn matchFont(stack: *Text, font: text.Font) error{}!text.FontId {
     const family: u16 = @truncate(@backingInt(font.family));
     // The regular weight is 0, so that the default font is face 0.
     const weight: u16 = @backingInt(font.weight);
-    return @fromBackingInt((family << 9) | (weight << 1) | @intFromBool(font.italic));
+    return text.FontId.face(@fromBackingInt((family << 9) | (weight << 1) | @intFromBool(font.italic)));
 }
 
 /// The ascent is three quarters of the size and the descent is the rest, so
@@ -104,6 +104,37 @@ pub fn shape(
     if (direction == .right_to_left) reverseRun(out.items[first..]);
 }
 
+/// `shape`, whatever the variant and the letter spacing. An upright glyph is
+/// as high as the font size and stands in the middle of its line, and a full
+/// stop has another glyph there, U+FE12.
+pub fn shapeWith(
+    stack: *Text,
+    gpa: Allocator,
+    line: []const u8,
+    font: text.FontId,
+    px: f32,
+    direction: text.Direction,
+    options: text.ShapeOptions,
+    out: *std.ArrayList(text.ShapedGlyph),
+) Allocator.Error!void {
+    const first = out.items.len;
+    try stack.shape(gpa, line, font, px, direction, out);
+    if (!options.is_upright) return;
+    for (out.items[first..], 0..) |*glyph, index| {
+        if (glyph.glyph == 0x3002) glyph.glyph = 0xfe12;
+        glyph.* = .{
+            .glyph = glyph.glyph,
+            .font = font,
+            .x = px * @as(f32, @floatFromInt(index)),
+            // Its baseline is as far under the top of its room as the ascent.
+            .drop = @floatCast(px * 0.75),
+            .y = glyph.advance / 2,
+            .advance = px,
+            .cluster = glyph.cluster,
+        };
+    }
+}
+
 /// Puts the glyphs of a run that reads right to left in visual order, with
 /// each mirrored where it has a Bidi_Mirroring_Glyph.
 fn reverseRun(glyphs: []text.ShapedGlyph) void {
@@ -115,7 +146,7 @@ fn reverseRun(glyphs: []text.ShapedGlyph) void {
 }
 
 /// A solid box as wide as the advance and as tall as the ascent, standing on
-/// the baseline. White space is empty. A code point from
+/// the baseline, and turned as the face turns it. White space is empty. A code point from
 /// `first_color_code_point` up is `rgba8`, and every other is `a8`.
 pub fn rasterize(
     stack: *Text,
@@ -135,12 +166,12 @@ pub fn rasterize(
         .rgba8 => 4,
     };
     try out.appendNTimes(gpa, 0xff, @as(usize, width) * height * texel_bytes);
-    return .{
-        .width = width,
-        .height = height,
-        .bearing_x = 0,
-        .bearing_y = -@as(i16, @intCast(height)),
-        .format = format,
+    const up: i16 = @intCast(height);
+    const along: i16 = @intCast(width);
+    return switch (key.font.turn()) {
+        .none, .upright => .{ .width = width, .height = height, .bearing_x = 0, .bearing_y = -up, .format = format },
+        .clockwise => .{ .width = height, .height = width, .bearing_x = 0, .bearing_y = 0, .format = format },
+        .counterclockwise => .{ .width = height, .height = width, .bearing_x = -up, .bearing_y = -along, .format = format },
     };
 }
 

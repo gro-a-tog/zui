@@ -46,6 +46,7 @@ const emphasis = @import("scene/emphasis.zig");
 const marks = @import("text/emphasis.zig");
 const text_element = @import("text/element.zig");
 const typographic = @import("text/typographic.zig");
+const vertical = @import("text/vertical.zig");
 const video = @import("video.zig");
 const visibility = @import("visibility.zig");
 const Color = geometry.Color;
@@ -2059,7 +2060,7 @@ pub fn paint(
     // instructions.
     // A tape whose texts cast shadows or have emphasis marks walks as a
     // decorated one does, whose walk paints them.
-    if (tape.decors.items.len == 0 and tape.transforms == null and tape.text_shadows == null and !marks.isOn(tape)) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
+    if (tape.decors.items.len == 0 and tape.transforms == null and tape.text_shadows == null and !hasLinedTexts(tape)) return @call(.always_inline, paintTape, .{ false, false, false, false, scene, gpa, system, frame, tape, index, segments });
     // The shadows the last paint cast go with its records, which only the
     // walks after the inlined one cast, so that it pays no test for them.
     if (tape.text_shadows != null) text_shadow.beginPaint(scene, tape, index);
@@ -3917,7 +3918,7 @@ noinline fn paintAnyOwn(
                 // starts.
                 if (holder == .paragraph) paragraphs.next = holder.paragraph;
                 const start = segment.records.items.len;
-                var text_rect = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape))
+                var text_rect = if (tape.decorations != null or tape.text_shadows != null or hasLinedTexts(tape))
                     try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
                 else if (in_float)
                     try paintText(scene, gpa, system, frame, tape, segment, n)
@@ -3973,7 +3974,7 @@ inline fn paintLaidText(
     // that paragraph's lines, where the cursor starts.
     if (holder == .paragraph) paragraphs.next = holder.paragraph;
     const start = segment.records.items.len;
-    const drawn = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape))
+    const drawn = if (tape.decorations != null or tape.text_shadows != null or hasLinedTexts(tape))
         try paintLinedText(scene, gpa, system, frame, tape, segment, if (in_float) null else &paragraphs, n)
     else if (in_float)
         try paintText(scene, gpa, system, frame, tape, segment, n)
@@ -4041,7 +4042,7 @@ fn paintTape(
         // Every text of a tape whose texts cast shadows or have emphasis marks
         // paints as one inside an element that decorates text does, so
         // that a walk of any other tape pays nothing at its texts.
-        .lines = if (decorated) @intFromBool(tape.text_shadows != null or marks.isOn(tape)) else 0,
+        .lines = if (decorated) @intFromBool(tape.text_shadows != null or hasLinedTexts(tape)) else 0,
     };
     if (hiding) {
         runs.hidden = tape.layout_scratch.?.block.hidden.items;
@@ -4286,7 +4287,7 @@ inline fn paintHeld(
         },
         .slot => try appendChild(gpa, &nodes, segment, segments, n, rect, alpha),
         .text => {
-            const text_rect = if (tape.decorations != null or tape.text_shadows != null or marks.isOn(tape)) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+            const text_rect = if (tape.decorations != null or tape.text_shadows != null or hasLinedTexts(tape)) try paintLinedText(scene, gpa, system, frame, tape, segment, null, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
             drawn = if (drawn) |inside| hull(inside, text_rect) else text_rect;
         },
         .icon => if (try paintIcon(scene, gpa, system, tape, segment, n)) |icon_rect| {
@@ -4964,7 +4965,8 @@ fn appendTextMask(scene: *Scene, gpa: Allocator, system: anytype, frame: u32, ta
         const start = segment.records.items.len;
         const has_lines = tape.decorations != null;
         if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .under, color orelse white);
-        _ = try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
+        const is_vertical = hasLinedTexts(tape) and text_element.writingOf(tape, tape.texts.items[nodes.items(.payload)[m]]).mode.isVertical();
+        _ = if (is_vertical) try paintVerticalText(scene, gpa, system, frame, tape, segment, &own, m) else try paintInlineText(scene, gpa, system, frame, tape, segment, &own, m);
         if (marks.isOn(tape)) _ = try emphasis.paint(scene, gpa, system, tape, segment, own.find(m), @intCast(m));
         if (has_lines) _ = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, @intCast(m), .over, color orelse white);
         if (position.hasShift(tape)) _ = moveRun(tape, segment, &own, m, start, nodes.items(.rect)[m]);
@@ -6006,7 +6008,12 @@ noinline fn paintLinedText(
     const element: u32 = @intCast(n);
     const lines: u32 = @intCast(segment.records.items.len);
     const under = try text_decoration.paintAround(scene, gpa, system, frame, tape, segment, element, .under, null);
-    var drawn = if (paragraphs) |cursor| try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n) else try paintText(scene, gpa, system, frame, tape, segment, n);
+    var drawn = if (text_element.writingOf(tape, tape.texts.items[tape.nodes.items(.payload)[n]]).mode.isVertical())
+        try paintVerticalText(scene, gpa, system, frame, tape, segment, paragraphs, n)
+    else if (paragraphs) |cursor|
+        try paintInlineText(scene, gpa, system, frame, tape, segment, cursor, n)
+    else
+        try paintText(scene, gpa, system, frame, tape, segment, n);
     // The marks paint with the glyphs, before the lines through them.
     if (marks.isOn(tape)) {
         const p = if (paragraphs) |cursor| cursor.find(n) else null;
@@ -6020,6 +6027,53 @@ noinline fn paintLinedText(
     };
     if (under) |rect| drawn = hull(drawn, rect);
     if (over) |rect| drawn = hull(drawn, rect);
+    return drawn;
+}
+
+/// Whether a text of the tape's window may have marks beside it or stand in a
+/// vertical line, which `paintLinedText` paints, so that a tape of any other
+/// window asks no text for them.
+pub fn hasLinedTexts(tape: *const Tape) bool {
+    return if (tape.spacings) |table| table.has_lined else false;
+}
+
+/// `paintInlineText`, or `paintText` without `paragraphs`, for a text that
+/// stands in a vertical line. What layout keeps of a paragraph is in its flow.
+noinline fn paintVerticalText(
+    scene: *Scene,
+    gpa: Allocator,
+    system: anytype,
+    frame: u32,
+    tape: *Tape,
+    segment: *Segment,
+    paragraphs: ?*InlineCursor,
+    n: usize,
+) @TypeOf(system.*).Error!Rect {
+    const nodes = tape.nodes.slice();
+    const rect = nodes.items(.rect)[n];
+    const index = nodes.items(.payload)[n];
+    const first = segment.records.items.len;
+    const run = &tape.texts.items[index];
+    const mode = text_element.writingOf(tape, run.*).mode;
+    var drawn = rect;
+    const found = if (paragraphs) |cursor| cursor.find(n) else null;
+    if (found) |p| {
+        const paragraph = tape.declaredParagraphs()[p].node;
+        if (n != paragraph + 1) {
+            const inset = tape.paragraphScratch().?.kept.items[p].inset;
+            const corner = vertical.cornerOf(mode, nodes.items(.rect)[paragraph]);
+            const start = vertical.penOf(mode, inset.x, inset.y, 0);
+            try text_element.paintRun(system, gpa, tape, p, @intCast(n), .{ .x = corner.x + start.x, .y = corner.y + start.y }, scene, &segment.records);
+        } else {
+            run.first_record = @intCast(first);
+            run.end_record = @intCast(first);
+        }
+    } else {
+        drawn = hull(rect, try text_element.paintVertical(system, gpa, tape, index, mode, rect, tape.cornerOf(n), frame, scene, &segment.records));
+        run.first_record = @intCast(first);
+        run.end_record = @intCast(segment.records.items.len);
+    }
+    try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return drawn;
 }
 
@@ -6169,7 +6223,9 @@ noinline fn paintInlineText(
     const box = nodes.items(.rect)[paragraph];
     const inset = tape.paragraphScratch().?.kept.items[p].inset;
     const origin: Point = .{ .x = box.x + inset.x, .y = box.y + inset.y };
-    try text_element.paintRun(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
+    // In line: the paint of vertical text calls it too, and with a second caller
+    // LLVM kept it out of line here.
+    try @call(.always_inline, text_element.paintRun, .{ system, gpa, tape, p, @as(u32, @intCast(n)), origin, scene, &segment.records });
     try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return rect;
 }

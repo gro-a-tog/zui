@@ -19,6 +19,10 @@ const TextDecoration = style.TextDecoration;
 const Tape = @import("../Tape.zig");
 const text = @import("../text.zig");
 const text_element = @import("../text/element.zig");
+const vertical = @import("../text/vertical.zig");
+const writing_mode = @import("../style/writing_mode.zig");
+const Turn = writing_mode.Turn;
+const Writing = writing_mode.Writing;
 
 /// Which lines of the decorations around a text `paintAround` draws: the
 /// underlines and overlines, which paint under the text's glyphs, or the
@@ -439,7 +443,36 @@ pub const Span = struct {
     ascent: f32,
     descent: f32,
     metrics: text.DecorationMetrics = .{},
+    /// The side of a vertical line that takes the underline clear of the
+    /// text and leaves the other to the overline, or null for a line whose
+    /// underline goes by the baseline.
+    underline_side: ?Side = null,
 };
+
+/// Which side of a line.
+pub const Side = enum { over, under };
+
+/// The side of a line of `writing` that takes an underline at `position` with
+/// text in `language`, or null where it goes by the baseline: in a line that
+/// reads horizontally, and in a vertical one on the alphabetic baseline that
+/// names no side (css-text-decor-4 §2.7 and appendix B).
+fn sideOf(position: decoration.UnderlinePosition, writing: Writing, language: text.Language) ?Side {
+    switch (writing.mode) {
+        .vertical_rl, .vertical_lr => {},
+        .horizontal_tb, .sideways_rl, .sideways_lr => return null,
+    }
+    return switch (position.side) {
+        .left => .under,
+        .right => .over,
+        .auto => {
+            if (!vertical.isCentral(writing)) return null;
+            for ([_][]const u8{ "ja", "ko", "mn" }) |code| {
+                if (language.code[2] == 0 and std.mem.eql(u8, language.code[0..2], code)) return .over;
+            }
+            return .under;
+        },
+    };
+}
 
 /// Where one line goes: the top of its first stroke and its thickness, in
 /// whole device pixels.
@@ -475,13 +508,20 @@ pub fn place(kind: Kind, declared: TextDecoration, inherited: Inherited, span: S
                 .percent => |share| @round(share * span.size),
                 .sum => |sum| @round(sum.px * span.scale + sum.percent * span.size),
             };
-            break :underline switch (inherited.underline_position) {
+            if (span.underline_side) |side| break :underline switch (side) {
+                .over => span.baseline - span.ascent - (offset orelse gap) - snap(thickness),
+                .under => span.baseline + span.descent + (offset orelse gap),
+            };
+            break :underline switch (inherited.underline_position.line) {
                 .auto => span.baseline + (offset orelse gap),
                 .from_font => span.baseline + (offset orelse 0) + (if (span.metrics.underline_thickness > 0) @round(span.metrics.underline_position) else gap),
                 .under => span.baseline + span.descent + (offset orelse gap),
             };
         },
-        .overline => span.baseline - span.ascent + snap(auto) - snap(thickness),
+        .overline => if (span.underline_side == .over)
+            span.baseline + span.descent + @max(1, @ceil(auto / 2))
+        else
+            span.baseline - span.ascent + snap(auto) - snap(thickness),
         .line_through => through: {
             const center = if (span.metrics.strikeout_thickness > 0)
                 span.baseline - span.metrics.strikeout_position + span.metrics.strikeout_thickness / 2
@@ -537,6 +577,9 @@ const Painter = struct {
     frame: u32,
     part: Part,
     look: Look,
+    /// The frame in which the spans of a vertical text stand, or null for a
+    /// horizontal text.
+    flow: ?vertical.Frame = null,
     drawn: ?Rect = null,
 
     /// Appends the lines that element `decorator` draws across text
@@ -547,17 +590,9 @@ const Painter = struct {
         const px = run.size * painter.scale;
         if (!(px > 0)) return;
         const face = try text_element.faceOf(system, painter.gpa, tape, run);
-        const metrics = system.fontMetrics(face, px);
-        var span: Span = .{
-            .scale = painter.scale,
-            .x = 0,
-            .width = 0,
-            .baseline = 0,
-            .size = px,
-            .ascent = @round(metrics.ascent),
-            .descent = @round(metrics.descent),
-            .metrics = system.decorationMetrics(face, px),
-        };
+        var span: Span = .{ .scale = painter.scale, .x = 0, .width = 0, .baseline = 0, .size = px, .ascent = 0, .descent = 0 };
+        var drop = painter.measureSpan(&span, system, tape, face, run);
+        const mode = text_element.writingOf(tape, run).mode;
         // A text inside a float or an atomic inline is on the lines of
         // the paragraph inside that box, which is a block container of
         // its own (CSS 2.2 section 9.2.4), or on its own lines where no
@@ -585,16 +620,17 @@ const Painter = struct {
                     const size = of.size * painter.scale;
                     if (size > 0) {
                         const outer_face = try text_element.faceOf(system, painter.gpa, tape, of);
-                        const around = system.fontMetrics(outer_face, size);
                         span.size = size;
-                        span.ascent = @round(around.ascent);
-                        span.descent = @round(around.descent);
-                        span.metrics = system.decorationMetrics(outer_face, size);
+                        drop = painter.measureSpan(&span, system, tape, outer_face, of);
                     }
                 }
             }
             const box = nodes.items(.rect)[paragraph];
-            const origin: geometry.Point = .{ .x = (box.x + kept.inset.x) * painter.scale, .y = (box.y + kept.inset.y) * painter.scale };
+            painter.flow = if (mode.isVertical()) .of(mode, box, painter.scale) else null;
+            const origin: geometry.Point = if (painter.flow) |flow|
+                .{ .x = kept.inset.x * painter.scale, .y = flow.underOf(kept.inset.y * painter.scale) }
+            else
+                .{ .x = (box.x + kept.inset.x) * painter.scale, .y = (box.y + kept.inset.y) * painter.scale };
             // The lines stand where the glyphs do, which round from where
             // the paragraph stood before layout put it on a device pixel.
             const at = kept.corner.offset();
@@ -625,8 +661,9 @@ const Painter = struct {
                 }
                 span.x = origin.x + at.x + left;
                 span.width = right - left;
-                const own = origin.y + @floor(positions[first].y + at.y + 0.5);
-                span.baseline = if (shift == 0) own else origin.y + @floor(positions[first].y - shift + at.y + 0.5);
+                const own = origin.y + painter.baselineOf(positions[first].y + at.y);
+                span.baseline = if (shift == 0) own else origin.y + painter.baselineOf(positions[first].y - painter.underOf(shift) + at.y);
+                span.baseline += drop;
                 try painter.paintSpan(system, span, .{
                     .shaped = glyphs[first..last],
                     .positions = positions[first..last],
@@ -641,11 +678,13 @@ const Painter = struct {
         if (run.line.index == text.LineRef.none.index) return;
         const rect = nodes.items(.rect)[n];
         const at = tape.cornerOf(n).offset();
-        const line = try text_element.cutRows(system, painter.gpa, tape, nodes.items(.payload)[n], rect.w, painter.scale, painter.frame);
+        painter.flow = if (mode.isVertical()) .of(mode, rect, painter.scale) else null;
+        const origin: geometry.Point = if (painter.flow != null) .{} else .{ .x = rect.x * painter.scale, .y = rect.y * painter.scale };
+        const length = if (painter.flow != null) rect.h else rect.w;
+        const line = try text_element.cutRows(system, painter.gpa, tape, nodes.items(.payload)[n], length, painter.scale, painter.frame);
         var insets = painter.rowInsets(tape, line, run, px, decorator);
         for (line.rowSlice(), 0..) |row, index| {
             if (!(row.width > 0)) continue;
-            const top = rect.y * painter.scale;
             var left = line.rowOffset(row);
             var right = left + row.width;
             if (insets) |*fragments| {
@@ -654,20 +693,48 @@ const Painter = struct {
                 left = shown.left;
                 right = shown.right;
             }
-            span.x = rect.x * painter.scale + at.x + left;
+            span.x = origin.x + at.x + left;
             span.width = right - left;
-            span.baseline = top + @floor(line.rowBaseline(index) + at.y + 0.5);
+            const own = origin.y + painter.baselineOf((if (mode.hasFlippedLines()) line.flippedBaseline(index) else line.rowBaseline(index)) + at.y);
+            span.baseline = own + drop;
             // A row that bidi reorders, or that shows an ellipsis at its
             // start or in its middle, puts its glyphs where only paint
             // knows, and skips no ink.
             const glyphs: Glyphs = if (line.levels.len != 0 or row.keepsEnd()) .{} else .{
                 .shaped = line.glyphs[row.first..row.end],
-                .origin = .{ .x = rect.x * painter.scale, .y = span.baseline },
+                .origin = .{ .x = origin.x, .y = span.baseline },
                 .shift = row.x - at.x,
+                .rise = own - span.baseline,
                 .size = line.key.size,
             };
             try painter.paintSpan(system, span, glyphs);
         }
+    }
+
+    /// Gives `span` what the font `face` says at its size and the side of the
+    /// underline of `run`, and returns how far under the baseline of the line
+    /// the alphabetic one of the font stands, in device pixels.
+    fn measureSpan(painter: *const Painter, span: *Span, system: anytype, tape: *const Tape, face: text.FontId, run: Tape.Text) f32 {
+        const metrics = system.fontMetrics(face, span.size);
+        span.ascent = @round(metrics.ascent);
+        span.descent = @round(metrics.descent);
+        span.metrics = system.decorationMetrics(face, span.size);
+        const writing = text_element.writingOf(tape, run);
+        if (!writing.mode.isVertical()) return 0;
+        const language = tape.spacings.?.get(run.spacing).variant.language;
+        span.underline_side = sideOf(painter.look.inherited.underline_position, writing, language);
+        return if (vertical.isCentral(writing)) vertical.alphabeticDrop(metrics) else 0;
+    }
+
+    /// The whole device pixel of a baseline at `y` of the lines, where the
+    /// glyphs on it stand.
+    fn baselineOf(painter: *const Painter, y: f32) f32 {
+        return if (painter.flow) |flow| flow.baselineOf(y) else @floor(y + 0.5);
+    }
+
+    /// How far `y` across the lines stands toward line-under.
+    fn underOf(painter: *const Painter, y: f32) f32 {
+        return if (painter.flow) |flow| flow.underOf(y) else y;
     }
 
     /// The fragments of element `decorator` over the lines of the paragraph
@@ -750,6 +817,7 @@ const Painter = struct {
                 .gpa = painter.gpa,
                 .target = painter.target,
                 .glyphs = if (skips) glyphs else .{},
+                .is_vertical = painter.flow != null,
                 .baseline = span.baseline + glyphs.rise,
                 .band = band,
             };
@@ -807,7 +875,8 @@ const Painter = struct {
     /// pixels.
     fn appendQuad(painter: *Painter, x: f32, y: f32, w: f32, h: f32) Allocator.Error!void {
         const scale = painter.scale;
-        const rect: Rect = .{ .x = x / scale, .y = y / scale, .w = w / scale, .h = h / scale };
+        const at: Rect = if (painter.flow) |flow| flow.onScreen(.{ .x = x, .y = y, .w = w, .h = h }) else .{ .x = x, .y = y, .w = w, .h = h };
+        const rect: Rect = .{ .x = at.x / scale, .y = at.y / scale, .w = at.w / scale, .h = at.h / scale };
         try painter.segment.records.append(painter.gpa, .quad(.{ .rect = rect, .background = painter.look.color }));
         painter.drawn = if (painter.drawn) |drawn| hull(drawn, rect) else rect;
     }
@@ -823,13 +892,16 @@ const Dash = struct {
 /// Where the ink of the glyphs of a span crosses a line, glyph by glyph from
 /// the span's start: the columns of device pixels a glyph's coverage reaches
 /// in the line's rows, as WebKit intersects a glyph's outline with the line. A
-/// glyph whose bitmap stays clear of the rows is not rasterized again.
+/// glyph whose bitmap stays clear of the rows is not rasterized again. In a
+/// vertical line only the turned glyphs have ink to skip, as in Chrome, and the
+/// line's rows are columns of the screen.
 fn Ink(comptime System: type) type {
     return struct {
         system: *System,
         gpa: Allocator,
         target: *scene.Scene,
         glyphs: Glyphs,
+        is_vertical: bool,
         baseline: f32,
         band: Placed,
         /// The glyph `next` reads first.
@@ -847,6 +919,10 @@ fn Ink(comptime System: type) type {
                 ink.index += 1;
                 const shaped = glyphs.shaped[g];
                 const pen = (if (glyphs.positions.len != 0) glyphs.positions[g].x else shaped.x) - glyphs.shift;
+                if (ink.is_vertical) {
+                    if (shaped.font.turn() == .none) continue;
+                    return try ink.turnedInk(shaped, pen) orelse continue;
+                }
                 const quarters: i32 = @round(pen * 4);
                 const key: text.GlyphKey = .{ .font = shaped.font, .glyph = shaped.glyph, .size = glyphs.size, .subpixel_x = @intCast(@mod(quarters, 4)) };
                 const placed = try ink.system.atlas.get(ink.gpa, &ink.system.stack, key, ink.target);
@@ -856,18 +932,44 @@ fn Ink(comptime System: type) type {
                 const band_bottom = ink.band.top + ink.band.thickness;
                 if (top + height <= ink.band.top or top >= band_bottom) continue;
                 const left = glyphs.origin.x + @as(f32, @floatFromInt(@divFloor(quarters, 4) + placed.bearing_x));
-                const inked = try ink.columns(key, ink.band.top - top, band_bottom - top) orelse continue;
+                const inked = try ink.columns(key, .none, ink.band.top - top, band_bottom - top) orelse continue;
                 return .{ left + inked[0], left + inked[1] };
             }
             return null;
         }
 
-        /// Where the ink of glyph `key` starts and ends between rows `first` and
-        /// `end`, in device pixels from its bitmap's left, or null where it has
-        /// none. A row's edge lies as far inside its end pixel as that pixel is
+        /// `next` for the turned glyph `shaped` of a vertical line, whose pen
+        /// stands `pen` along the line from the origin of the glyphs, or null
+        /// where its ink stays clear of the band. It reads the bitmap that
+        /// `System.verticalRecord` puts on the screen.
+        noinline fn turnedInk(ink: *Self, shaped: text.ShapedGlyph, pen: f32) System.Error!?[2]f32 {
+            const turn = shaped.font.turn();
+            const is_clockwise = turn == .clockwise;
+            const quarters: i32 = @round((if (is_clockwise) pen else -pen) * 4);
+            const key: text.GlyphKey = .{ .font = shaped.font, .glyph = shaped.glyph, .size = ink.glyphs.size, .subpixel_x = @intCast(@mod(quarters, 4)) };
+            const placed = try ink.system.atlas.get(ink.gpa, &ink.system.stack, key, ink.target);
+            if (placed.isEmpty()) return null;
+            const width: f32 = @floatFromInt(placed.rect.w);
+            const height: f32 = @floatFromInt(placed.rect.h);
+            const under = ink.baseline + @round(shaped.y);
+            const bearing: f32 = @floatFromInt(placed.bearing_x);
+            const down: f32 = @floatFromInt(@divFloor(quarters, 4) + placed.bearing_y);
+            // Where the bitmap starts in the frame of the line.
+            const top = under + if (is_clockwise) -bearing - width else bearing;
+            const left = ink.glyphs.origin.x + if (is_clockwise) down else -down - height;
+            const band_bottom = ink.band.top + ink.band.thickness;
+            if (top + width <= ink.band.top or top >= band_bottom) return null;
+            const inked = try ink.columns(key, turn, ink.band.top - top, band_bottom - top) orelse return null;
+            return .{ left + inked[0], left + inked[1] };
+        }
+
+        /// Where the ink of glyph `key`, which stands as `turn`, starts and ends
+        /// between rows `first` and `end` of its line, in device pixels from the
+        /// start of its bitmap along the line, or null where it has none. A row's
+        /// edge lies as far inside its end pixel as that pixel is
         /// clear, and the band's ends lie halfway between the middles of the rows
         /// on either side, as WebKit intersects an outline that slants across them.
-        fn columns(ink: *Self, key: text.GlyphKey, first: f32, end: f32) System.Error!?[2]f32 {
+        fn columns(ink: *Self, key: text.GlyphKey, turn: Turn, first: f32, end: f32) System.Error!?[2]f32 {
             const bitmap = &ink.system.atlas.bitmap;
             bitmap.clearRetainingCapacity();
             const image: text.GlyphImage = try ink.system.stack.rasterize(ink.gpa, key, bitmap);
@@ -875,7 +977,7 @@ fn Ink(comptime System: type) type {
                 .a8 => 1,
                 .rgba8 => 4,
             };
-            const rows: Rows = .{ .coverage = bitmap.items, .width = image.width, .height = image.height, .texel = texel };
+            const rows: Rows = .of(bitmap.items, image.width, image.height, texel, turn);
             const top: i32 = @intFromFloat(first);
             const bottom: i32 = @intFromFloat(end);
             var low = std.math.inf(f32);
@@ -898,33 +1000,49 @@ fn Ink(comptime System: type) type {
     };
 }
 
-/// The rows of a glyph's coverage, as the text stack rasterizes it: `width`
-/// texels of `texel` bytes each, the last of which says how much the texel
-/// covers.
+/// The rows of a glyph's coverage as they cross its line, from the over side:
+/// `width` texels each, whose last byte says how much the texel covers.
 const Rows = struct {
     coverage: []const u8,
     width: usize,
     height: usize,
-    texel: usize,
+    /// The byte that says so of the first texel of the first row, and how far
+    /// from one texel's to the next one's along a row and across the rows.
+    start: isize,
+    along: isize,
+    across: isize,
 
-    /// Where the ink of row `row` starts and ends, from the left of the
-    /// bitmap, or null where the row is outside the bitmap or clear.
-    fn edges(rows: Rows, row: i32) ?[2]f32 {
-        if (row < 0 or row >= rows.height) return null;
-        const line = rows.coverage[@as(usize, @intCast(row)) * rows.width * rows.texel ..][0 .. rows.width * rows.texel];
-        var first: usize = 0;
-        while (first < rows.width and rows.at(line, first) == 0) first += 1;
-        if (first == rows.width) return null;
-        var last = rows.width - 1;
-        while (rows.at(line, last) == 0) last -= 1;
-        const left: f32 = @floatFromInt(first);
-        const right: f32 = @floatFromInt(last);
-        return .{ left + 1 - rows.at(line, first), right + rows.at(line, last) };
+    /// The rows of a bitmap `width` by `height` texels of `texel` bytes each, of
+    /// a glyph that stands as `turn`.
+    fn of(coverage: []const u8, width: usize, height: usize, texel: usize, turn: Turn) Rows {
+        const step: isize = @intCast(texel);
+        const stride: isize = @intCast(width * texel);
+        const down: isize = @intCast(height -| 1);
+        return switch (turn) {
+            .none, .upright => .{ .coverage = coverage, .width = width, .height = height, .start = step - 1, .along = step, .across = stride },
+            .clockwise => .{ .coverage = coverage, .width = height, .height = width, .start = stride - 1, .along = stride, .across = -step },
+            .counterclockwise => .{ .coverage = coverage, .width = height, .height = width, .start = down * stride + step - 1, .along = -stride, .across = step },
+        };
     }
 
-    /// How much texel `column` of `line` covers, from 0 to 1.
-    fn at(rows: Rows, line: []const u8, column: usize) f32 {
-        return @as(f32, @floatFromInt(line[column * rows.texel + rows.texel - 1])) / 255;
+    /// Where the ink of row `row` starts and ends, from the start of the row,
+    /// or null where the row is outside the bitmap or clear.
+    fn edges(rows: Rows, row: i32) ?[2]f32 {
+        if (row < 0 or row >= rows.height) return null;
+        var first: usize = 0;
+        while (first < rows.width and rows.at(row, first) == 0) first += 1;
+        if (first == rows.width) return null;
+        var last = rows.width - 1;
+        while (rows.at(row, last) == 0) last -= 1;
+        const left: f32 = @floatFromInt(first);
+        const right: f32 = @floatFromInt(last);
+        return .{ left + 1 - rows.at(row, first), right + rows.at(row, last) };
+    }
+
+    /// How much texel `column` of row `row` covers, from 0 to 1.
+    fn at(rows: Rows, row: i32, column: usize) f32 {
+        const byte = rows.start + rows.across * row + rows.along * @as(isize, @intCast(column));
+        return @as(f32, @floatFromInt(rows.coverage[@intCast(byte)])) / 255;
     }
 };
 

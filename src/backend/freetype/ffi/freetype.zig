@@ -274,9 +274,12 @@ pub const Face = struct {
     }
 
     pub const RenderOptions = struct {
-        /// Shifts an outline right before it is rendered, in sixty-fourths
-        /// of a pixel.
-        offset_x: u8 = 0,
+        /// Shifts an outline right before it is turned and rendered, in
+        /// sixty-fourths of a pixel.
+        offset_x: i8 = 0,
+        /// How an outline turns about its origin once it is hinted. A bitmap
+        /// the face carries stays as it is.
+        turn: Turn = .none,
         /// Whether a bitmap the face carries for the size replaces the
         /// outline.
         embedded_bitmaps: bool = false,
@@ -287,6 +290,9 @@ pub const Face = struct {
         /// that the face lacks.
         slant: f32 = 0,
     };
+
+    /// A quarter turn.
+    pub const Turn = enum { none, clockwise, counterclockwise };
 
     pub const RenderError = error{ OutOfMemory, GlyphNotRendered };
 
@@ -304,7 +310,8 @@ pub const Face = struct {
         try check(c.FT_Load_Glyph(face.handle, glyph, flags));
 
         const slot: *c.struct_FT_GlyphSlotRec_ = face.handle.glyph;
-        if (slot.format == c.FT_GLYPH_FORMAT_OUTLINE) {
+        const is_outline = slot.format == c.FT_GLYPH_FORMAT_OUTLINE;
+        if (is_outline) {
             // Slanted about the baseline, then widened, as Skia makes up a
             // style and a weight for WebKit. FreeType grows an outline to
             // the right and up, and Skia strokes it, which grows it half
@@ -322,6 +329,13 @@ pub const Face = struct {
                 offset_y -= @divTrunc(strength, 2);
             }
             c.FT_Outline_Translate(&slot.outline, offset_x, offset_y);
+            // A quarter turn keeps each point on the grid that hints put it
+            // on, with the baseline between two columns of pixels.
+            if (options.turn != .none) {
+                const across: c.FT_Fixed = if (options.turn == .clockwise) 0x10000 else -0x10000;
+                var matrix: c.FT_Matrix = .{ .xx = 0, .xy = across, .yx = -across, .yy = 0 };
+                c.FT_Outline_Transform(&slot.outline, &matrix);
+            }
         }
         if (slot.format != c.FT_GLYPH_FORMAT_BITMAP) try check(c.FT_Render_Glyph(slot, c.FT_RENDER_MODE_NORMAL));
 
@@ -342,6 +356,7 @@ pub const Face = struct {
             .left = slot.bitmap_left,
             .top = slot.bitmap_top,
             .format = format,
+            .is_outline = is_outline,
             .stride = stride,
             .bytes = if (bitmap.buffer == null) &.{} else bitmap.buffer[0 .. stride * height],
         };
@@ -369,6 +384,9 @@ pub const Bitmap = struct {
     /// From the baseline up to the bitmap's top edge, in pixels.
     top: i32,
     format: Format,
+    /// Whether it was rendered from an outline, which `RenderOptions.turn`
+    /// turned.
+    is_outline: bool,
     /// The number of bytes from one row to the next.
     stride: usize,
     bytes: []const u8,

@@ -451,6 +451,16 @@ pub const Line = struct {
         return line.baseline + line.line_height * @as(f32, @floatFromInt(index));
     }
 
+    /// `rowBaseline` of the row mirrored about its middle, as the flow has a row
+    /// whose ascenders point to the block's end.
+    pub fn flippedBaseline(line: *const Line, index: usize) f32 {
+        const top = line.rowTop(index);
+        const bottom = if (line.is_around or line.tall == null)
+            top + line.line_height
+        else if (index + 1 < line.row_count) line.rowTop(index + 1) else line.wrapped.h;
+        return top + bottom - line.rowBaseline(index);
+    }
+
     /// The size of the text cut by `rule` for a box `width` wide, or of no
     /// width when it is null. The width keeps its fraction, as CSS keeps
     /// the sum of a text's advances, and `limitFor` lets a box that snapping

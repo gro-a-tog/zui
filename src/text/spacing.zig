@@ -51,6 +51,8 @@ pub const Device = struct {
     autospace_size: f32 = 0,
     /// The emphasis marks that make the rows taller, or null for none.
     emphasis: ?*const style.Emphasis = null,
+    /// How a vertical text sets, and nothing for a horizontal one.
+    writing: style.writing_mode.Writing = .{},
 
     /// What `spacing` gives a text of `size` logical pixels at `scale`
     /// device pixels to the logical pixel.
@@ -68,6 +70,7 @@ pub const Device = struct {
             .hyphenation = hyphenationOf(spacing),
             .overflow = if (spacing.wrapping.overflow == .strings) spacing.overflow_strings else null,
             .emphasis = if (spacing.emphasis) |emphasis| (if (emphasis.mark.len != 0) emphasis else null) else null,
+            .writing = if (spacing.writing.mode.isVertical()) spacing.writing else .{},
         };
     }
 
@@ -100,8 +103,10 @@ pub const Device = struct {
         if (device.overflow) |sides| hasher.update(std.mem.asBytes(sides));
         if (device.emphasis) |emphasis| {
             hasher.update(std.mem.asBytes(&emphasis.mark));
-            hasher.update(&.{@backingInt(emphasis.position.side)});
+            hasher.update(std.mem.asBytes(&emphasis.position));
         }
+        const writing: u8 = @bitCast(device.writing);
+        if (writing != 0) hasher.update(&.{writing});
         return hasher.final();
     }
 

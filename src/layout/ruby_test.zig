@@ -189,6 +189,18 @@ test "a line takes the free room of the line before for its annotations (css-rub
     try expectGlyphs(&under, &.{ .{ 0, 2 }, .{ 2, 18 }, .{ 0, 26 }, .{ 2, 42 }, .{ 0, 50 }, .{ 2, 66 } });
 }
 
+test "in vertical-lr, whose lines read from their under side, an annotation takes the room of the line after (css-writing-modes-4 §6.3)" {
+    const page = comptime over("\u{6f22}", "\u{304b}") ++ over("\u{6f22}", "\u{304b}") ++ over("\u{6f22}", "\u{304b}");
+    const rules = ".c { writing-mode: vertical-lr; height: 16px; line-height: 20px } .t { line-height: 8px }";
+    var window = try open(page, rules);
+    defer window.deinit();
+    // Its over side is the right one, past which the next line grows by 4.
+    try expectGlyphs(&window, &.{ .{ 6, 0 }, .{ 30, 0 }, .{ 54, 0 }, .{ 20, 4 }, .{ 44, 4 }, .{ 68, 4 } });
+    var under = try open(page, rules ++ ".c { ruby-position: under }");
+    defer under.deinit();
+    try expectGlyphs(&under, &.{ .{ 12, 0 }, .{ 36, 0 }, .{ 60, 0 }, .{ 2, 4 }, .{ 26, 4 }, .{ 50, 4 } });
+}
+
 test "each container of annotations is a level further out over the bases before it, and one past them stands on an empty base (css-ruby-1 §2.3)" {
     var window = try open(comptime inside(.ruby, inside(.ruby_base_container, inside(.ruby_base, &.{.{ .text = "a" }}) ++ inside(.ruby_base, &.{.{ .text = "b" }})) ++
         inside(.ruby_text_container, text("1") ++ text("2") ++ text("3")) ++ inside(.ruby_text_container, text("4"))) ++ [_]Item{.{ .text = "c" }}, "");

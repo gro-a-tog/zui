@@ -15,8 +15,40 @@ const Color = geometry.Color;
 pub const Direction = bidi.Direction;
 
 /// A face that a stack loaded. A stack hands these out from `matchFont` and
-/// from shaping, when a glyph comes from a fallback face.
-pub const FontId = enum(u16) { _ };
+/// from shaping, when a glyph comes from a fallback face, and counts them
+/// from 0. The two highest bits are not the stack's: they say how `rasterize`
+/// turns the glyphs of the face for a vertical line.
+pub const FontId = enum(u16) {
+    _,
+
+    const turn_shift = 14;
+
+    /// How many faces a stack can hand out.
+    pub const max_count = 1 << turn_shift;
+
+    /// Face `index` of a stack, or null past `max_count`.
+    pub fn fromIndex(index: usize) ?FontId {
+        return if (index < max_count) @fromBackingInt(@intCast(index)) else null;
+    }
+
+    /// The face itself, with its glyphs as a horizontal line has them.
+    pub fn face(font: FontId) FontId {
+        return @fromBackingInt(@backingInt(font) & (max_count - 1));
+    }
+
+    pub fn turn(font: FontId) Turn {
+        return @fromBackingInt(@as(u2, @intCast(@backingInt(font) >> turn_shift)));
+    }
+
+    /// The face with its glyphs turned a quarter. Asserts that `way` is
+    /// `.clockwise` or `.counterclockwise`.
+    pub fn turned(font: FontId, way: Turn) FontId {
+        std.safety.assert(way == .clockwise or way == .counterclockwise);
+        return @fromBackingInt(@backingInt(font.face()) | (@as(u16, @backingInt(way)) << turn_shift));
+    }
+};
+
+const Turn = @import("style/writing_mode.zig").Turn;
 
 /// A font family: one of three generic families, or a list of families by
 /// name, as css-fonts-4's `font-family` (§2.1) gives one, which a text
@@ -835,6 +867,11 @@ pub const Synthesis = bitpack struct(u8) {
 pub const ShapeOptions = struct {
     variant: *const Variant = &.none,
     is_letter_spaced: bool = false,
+    /// Whether the glyphs stand upright one below the other in a vertical
+    /// line, by the font's vertical metrics and forms. A glyph's `x` and its
+    /// advance then run down the line, and its `y` runs to the left from the
+    /// middle of the line.
+    is_upright: bool = false,
 };
 
 /// A font file that an app hands the stack, by the name a sheet's `src:
@@ -1057,10 +1094,14 @@ pub const ShapedGlyph = struct {
     advance: f32,
     /// The byte offset in the line of the text this glyph came from.
     cluster: u32,
+    /// How far past `x` the origin of a glyph that stands upright in a vertical
+    /// line lies, along the line. Its room starts at `x`, as any glyph's does.
+    drop: f16 = 0,
 };
 
 /// One rasterized glyph: a face, a glyph, a size in sixty-fourths of a device
-/// pixel, and a horizontal offset in quarters of a pixel.
+/// pixel, and an offset in quarters of a pixel: to the right, or down for a
+/// face whose glyphs are turned.
 pub const GlyphKey = struct {
     font: FontId,
     glyph: u32,
@@ -1179,8 +1220,21 @@ pub const emphasis = @import("text/emphasis.zig");
 pub const line_break = @import("text/line_break.zig");
 pub const spacing = @import("text/spacing.zig");
 pub const transform = @import("text/transform.zig");
+pub const vertical = @import("text/vertical.zig");
 pub const white_space_trim = @import("text/white_space_trim.zig");
 pub const wrap = @import("text/wrap.zig");
+
+test FontId {
+    const font = FontId.fromIndex(7).?;
+    try std.testing.expectEqual(Turn.none, font.turn());
+    try std.testing.expectEqual(font, font.face());
+    for ([_]Turn{ .clockwise, .counterclockwise }) |way| {
+        try std.testing.expectEqual(way, font.turned(way).turn());
+        try std.testing.expectEqual(font, font.turned(way).face());
+    }
+    try std.testing.expect(FontId.fromIndex(FontId.max_count - 1) != null);
+    try std.testing.expectEqual(null, FontId.fromIndex(FontId.max_count));
+}
 
 test Family {
     try std.testing.expect(Family.named("Inter") != Family.named("Iosevka"));
@@ -1455,6 +1509,8 @@ test {
     _ = @import("layout/ruby_test.zig");
     _ = @import("text/white_space_test.zig");
     _ = spacing;
+    _ = vertical;
+    _ = @import("text/vertical_test.zig");
     _ = transform;
     _ = wrap;
     _ = @import("testing/Text.zig");
