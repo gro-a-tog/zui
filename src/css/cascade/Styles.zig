@@ -1177,20 +1177,14 @@ fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
 }
 
 /// Does to `styled`, which the cascade just made of the entries `entries` over
-/// `declared` for the element of `up`, what few sheets ask: it steps what
-/// moves, and makes a block of a part of a table that floats
-/// (css-display-3 §2.7).
+/// `declared` for the element of `up`, what few sheets ask: it makes a block of
+/// a part of a table that floats (css-display-3 §2.7), and steps what moves the
+/// properties of `Motions.Stepped`. Out of line, as few sheets ask for either.
 noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
-    if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, entries, declared, up, styled);
+    if (up.failure != null) return;
     const computed = &styled.computed;
     if (computed.float != .none and computed.display.box().isTablePart()) computed.display = .block;
-}
-
-/// Steps what moves the properties of `Motions.Stepped` of the element of
-/// `up`, whose style `styled` the cascade just made of the entries `entries`
-/// over `declared`.
-fn stepProperties(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
-    if (up.failure != null) return;
+    if (!stepsProperties(styles.rules.features)) return;
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     // `CustomMotions.follow` steps the animations in a sheet whose custom
@@ -2662,12 +2656,16 @@ fn naturalOf(core: *const Core, shown: *const Tape.Image) geometry.Size {
     return .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
 }
 
-/// Makes `computed`, the style of the element whose parent is `up`, that of the
-/// picture its `content` names (css-content-3 §content-property), which paints
-/// over its backgrounds, and returns whether there is one that is ready. The
-/// rules `applicable` of its rules `entries` apply to it. Out of line, as few
-/// sheets replace an element.
-noinline fn replaceContent(styles: *Styles, core: *Core, up: *const Parent, entries: []const u32, applicable: []const u32, declared: *const Saved, computed: *Style) Allocator.Error!bool {
+/// Ends the cascade of `slot` as `endCascade` does, and makes its style, of the
+/// element whose parent is `up`, that of the picture its `content` names
+/// (css-content-3 §content-property), which paints over its backgrounds.
+/// Returns whether there is one that is ready. The rules `applicable` of the
+/// element's rules `entries` apply to it. Out of line, as few sheets replace an
+/// element.
+noinline fn replaceContent(styles: *Styles, core: *Core, up: *Parent, entries: []const u32, applicable: []const u32, declared: *const Saved, slot: *Sharing.Shared) Allocator.Error!bool {
+    try styles.endCascade(core, applicable, &slot.declared, up, &slot.styled);
+    if (up.failure) |err| return err;
+    const computed = &slot.styled.computed;
     const arena = up.arena;
     const element = up.element;
     var content = styles.generated.winnerOf(&styles.rules, applicable, null, &.{ .core = core, .element = element }) orelse return false;
@@ -2787,8 +2785,9 @@ fn shareOrCascade(
     const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
     if (extended and endsCascade(styles.rules.features)) {
         @branchHint(.unlikely);
-        try styles.endCascade(core, applicable, &slot.declared, &up, &slot.styled);
-        if (styles.rules.features.contains(.replaced) and up.failure == null) slot.is_replaced = try styles.replaceContent(core, &up, entries, applicable, declared, &slot.styled.computed);
+        if (styles.rules.features.contains(.replaced)) {
+            slot.is_replaced = try styles.replaceContent(core, &up, entries, applicable, declared, slot);
+        } else try styles.endCascade(core, applicable, &slot.declared, &up, &slot.styled);
     }
     if (up.failure) |err| return err;
     if (picture) |shown| if (!styles.rules.features.contains(.replaced) or !slot.is_replaced) {
@@ -2872,7 +2871,7 @@ fn styleGenerated(
     try cascade(&styles.rules, slot.applicable.items, &slot.declared, &up, &slot.styled.computed);
     slot.styled.looks = null;
     slot.styled.follows = conditional;
-    if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, slot.applicable.items, &slot.declared, &up, &slot.styled);
+    if (stepsProperties(styles.rules.features)) try styles.endCascade(core, slot.applicable.items, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
