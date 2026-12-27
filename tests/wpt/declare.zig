@@ -369,7 +369,10 @@ pub const Plan = struct {
         const position: style.Position = if (computed.placement) |placement| placement.position else .static;
         const has_width = plan.may_have_width and computed.width != .fit;
         const is_table = computed.display == .table or computed.display == .inline_table;
-        const has_place = has_width or is_table or position != .static or computed.float != .none;
+        // A root that inherits its font takes the window's, which is not `serif`,
+        // the initial font here.
+        const inherits_font = core.groups.get(core.styles.?.groupAt(0, root).?).font.family == .sans and std.ascii.findIgnoreCase(plan.page.sheet, "inherit") != null;
+        const has_place = has_width or is_table or position != .static or computed.float != .none or inherits_font;
         // The images of a root belong to the canvas (css-backgrounds-3
         // §2.11.1), and zui paints them in its box, so such a root stays the
         // window's.
@@ -825,12 +828,21 @@ const later_anonymous: style.Box = anonymous.with(.{
 
 /// The window's root around a page's root that has a width or a place of its
 /// own (CSS 2.2 §10.1).
-const initial_containing_block: style.Box = anonymous.with(.{ .display = .flow_root, .width = .fill, .height = .fill });
+const initial_containing_block: style.Box = anonymous.with(.{
+    .display = .flow_root,
+    .width = .fill,
+    .height = .fill,
+    .attributes = &.{.{ .name = .named(window_attribute), .value = "" }},
+});
+
+/// The attribute by which the user agent sheet gives the window's root the
+/// initial font, which the page's root may inherit.
+const window_attribute = "zui-wpt-window";
 
 /// `initial_containing_block` around a root whose text runs from right to
 /// left, which it takes over (css-writing-modes-4 §8).
 const reversed_containing_block: style.Box = initial_containing_block.with(.{
-    .attributes = &.{.{ .name = .named(direction_attribute), .value = "rtl" }},
+    .attributes = &.{ .{ .name = .named(window_attribute), .value = "" }, .{ .name = .named(direction_attribute), .value = "rtl" } },
 });
 
 /// What the window's root takes from the page's root that stands inside it.

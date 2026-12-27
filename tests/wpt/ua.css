@@ -53,6 +53,9 @@ html {
   text-autospace: normal;
 }
 
+/* The initial font, for a root that inherits its own */
+[zui-wpt-window] { font-family: serif !important; }
+
 /* 15.3.3 Flow content */
 address, blockquote, center, dialog, div, figure, figcaption, footer, form,
 header, hr, legend, listing, main, p, plaintext, pre, search, xmp {
