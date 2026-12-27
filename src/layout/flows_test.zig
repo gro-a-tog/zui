@@ -829,3 +829,49 @@ test "the lines of an orthogonal box are no longer than the window in a larger s
     defer window.deinit();
     try testing.expectEqual(20, placeOf(&window, .named("inner")).w);
 }
+
+const KeptModes = struct {
+    clicks: u32 = 0,
+
+    pub const Props = struct {};
+
+    pub fn render(self: *KeptModes, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .classes = classes(&.{"page"}), .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const grid = ui.open(.{ .id = .named("grid"), .classes = classes(&.{"grid"}), .clickable = true });
+        defer ui.close(grid);
+        if (ui.wasClicked(grid)) self.clicks += 1;
+        const part = ui.open(.{ .classes = classes(&.{"part"}) });
+        defer ui.close(part);
+        ui.close(ui.open(.{ .id = .named("inside"), .classes = classes(&.{"inside"}) }));
+        const lines = ui.open(.{ .id = .named("lines"), .classes = classes(&.{"lines"}) });
+        defer ui.close(lines);
+        ui.write("縦書き", .{});
+    }
+};
+
+test "a tape with vertical modes whose body declares what it declared is kept, and lays out nothing" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(KeptModes, .{}, .{ .size = .{ .w = 200, .h = 100 }, .sheet =
+        \\.page { display: flow-root; writing-mode: vertical-rl }
+        \\.grid { display: grid; grid-template-columns: 30px 40px; grid-template-rows: 20px 50px; padding: 5% }
+        \\.part { display: grid; writing-mode: horizontal-tb; grid-area: 1 / 1 / 3 / 3; grid-template: subgrid / subgrid }
+        \\.inside { grid-area: 1 / 1 }
+        \\.lines { display: block; writing-mode: sideways-lr; grid-area: 2 / 2 }
+    });
+    const inside = (try driver.find(.{ .id = .named("inside") })).rect;
+    const at: geometry.Point = .{ .x = inside.x + 5, .y = inside.y + 5 };
+    try driver.act(&.{.{ .pointer_move = at }});
+    const undrawn = driver.window.undrawn_frames;
+    try driver.act(&.{
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+    try testing.expect(driver.window.undrawn_frames > undrawn);
+    try testing.expectEqual(0, driver.lastFrame().stats.layouts);
+    try testing.expectEqual(inside, (try driver.find(.{ .id = .named("inside") })).rect);
+    // The first column of the part is the last row of the grid around it.
+    try testing.expectEqual(50, inside.w);
+    try testing.expectEqual(30, inside.h);
+}
