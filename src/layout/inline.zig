@@ -1528,6 +1528,12 @@ pub const Lines = struct {
         _ = try lines.cutAround(gpa, content, limit, text_align, low);
     }
 
+    /// The floats from outside the paragraph that its lines go around. None
+    /// counts in its max-content width (CSS 2.2 §10.3.5).
+    fn outside(lines: *const Lines, limit: f32) []const float.Area {
+        return if (std.math.isInf(limit)) &.{} else lines.around.items;
+    }
+
     /// `layOutAround` with each line cut `less` narrower than its room, and
     /// aligned in all of it. Returns the glyph that the lines end before.
     fn cutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, less: f32) Allocator.Error!u32 {
@@ -1535,7 +1541,7 @@ pub const Lines = struct {
         if (lines.float_sizes.items.len != 0) return lines.layOutFloating(gpa, content, limit, text_align, less);
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
-        const around = lines.around.items;
+        const around = lines.outside(limit);
         const strut = content.boxes[0].line_height;
         var wraps: Wraps = .of(lines, content, limit);
         wraps.less = less;
@@ -1620,8 +1626,9 @@ pub const Lines = struct {
         lines.own.clearRetainingCapacity();
         try lines.own.ensureTotalCapacity(gpa, lines.float_sizes.items.len);
         lines.areas.clearRetainingCapacity();
-        try lines.areas.ensureTotalCapacity(gpa, lines.around.items.len + lines.float_sizes.items.len);
-        lines.areas.appendSliceAssumeCapacity(lines.around.items);
+        const around = lines.outside(limit);
+        try lines.areas.ensureTotalCapacity(gpa, around.len + lines.float_sizes.items.len);
+        lines.areas.appendSliceAssumeCapacity(around);
         const strut = content.boxes[0].line_height;
         var wraps: Wraps = .of(lines, content, limit);
         wraps.less = less;
