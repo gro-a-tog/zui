@@ -1671,6 +1671,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
     const size = settled: {
         // The views around this one ask only for its settled size, so that a
         // clamp lays none of them out again.
+        if (has_clamp) try css_clamp.begin(tape);
         defer if (has_clamp) css_clamp.restore(tape);
         var rounds: css_clamp.Rounds = .{};
         while (true) {
