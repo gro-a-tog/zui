@@ -151,7 +151,7 @@ first_retry: std.Io.Duration align(@alignOf(usize)) = .fromMilliseconds(250),
 const Planned = struct { segment: u32, record: u32, stamp: u64, look: u64 };
 
 /// A kept backdrop as the caller's thread last planned it: its group, the
-/// stamp of how its filters draw, and `Effects.behindStamp` of what was
+/// stamp of how its filters draw, and `group_stamp.behind` of what was
 /// behind it.
 const PlannedBackdrop = struct { segment: u32, record: u32, stamp: u64, behind: u64 };
 
@@ -1628,16 +1628,17 @@ fn planBackdrops(renderer: *Renderer, frame: *Frame, drawn: *const scene.Scene) 
         const found = for (kept.items[0..last_len]) |planned| {
             if (planned.segment == group.segment and planned.record == group.open_record) break planned;
         } else null;
+        const open: scene.group_stamp.Open = .{ .item = group.open_item, .segment = group.segment, .record = group.open_record };
         var behind: u64 = undefined;
         if (found == null or found.?.stamp != backdrop.stamp) {
             backdrop.mode = .whole;
             damage.add(backdrop.box);
-            behind = try Effects.behindStamp(renderer.gpa, drawn, group.*, size, &renderer.half_planes);
+            behind = try scene.group_stamp.behind(drawn, renderer.gpa, &renderer.half_planes, open, backdrop.box, size);
         } else if (!touches(damage, backdrop.box)) {
             backdrop.mode = .keep;
             behind = found.?.behind;
         } else {
-            behind = try Effects.behindStamp(renderer.gpa, drawn, group.*, size, &renderer.half_planes);
+            behind = try scene.group_stamp.behind(drawn, renderer.gpa, &renderer.half_planes, open, backdrop.box, size);
             backdrop.mode = if (behind == found.?.behind) .keep else .patch;
             if (backdrop.mode == .patch) {
                 const changed = damage.*;
