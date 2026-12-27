@@ -49,6 +49,7 @@ const paintSegment = @import("scene.zig").paint;
 const moveClip = @import("scene.zig").moveClip;
 const readyHost = @import("scene.zig").readyHost;
 const dropLifts = @import("scene.zig").dropLifts;
+const dropSpatial = @import("scene.zig").dropSpatial;
 const holdInk = @import("scene.zig").holdInk;
 const moveScenePlane = @import("scene.zig").movePlane;
 const shownComposed = @import("scene.zig").shownComposed;
@@ -2096,6 +2097,7 @@ fn destroyView(core: *Self, index: u32) void {
     tape.last_clips.clearRetainingCapacity();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
+    if (core.scene.spatial.items.len != 0) dropSpatial(&core.scene, views.items(.segment)[index]);
     segment.records.clearRetainingCapacity();
     segment.children.clearRetainingCapacity();
     segment.clips.clearRetainingCapacity();
