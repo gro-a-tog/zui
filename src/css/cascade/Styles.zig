@@ -142,6 +142,9 @@ outer_align: inline_layout.TextAlign = .start,
 /// `restyleView` sets for `shareOrCascade` only while it tracks one, as it
 /// sets `outer_align`.
 outer_direction: bidi.Direction = .left_to_right,
+/// What the picture boxes inside the generated box that `styleGenerated`
+/// styled last show, which `restyleView` styles after it.
+shown_pictures: content_pictures.Shown = .none,
 /// What the last run of each body read with `Ui.inherited` inside its own
 /// elements, which each restyle of its view compares with what it computes.
 reads: std.ArrayList(Read) = .empty,
@@ -2270,8 +2273,6 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     // Whether a sheet gave an element a direction other than it held, which
     // the texts of the view then take.
     var has_new_direction = false;
-    // What the picture boxes of the generated box before them show.
-    var shown_pictures: content_pictures.Shown = .none;
     for (0..nodes.len) |i| {
         const node: u32 = @intCast(i);
         const parent = parents[node];
@@ -2352,12 +2353,11 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             var use: Counters.Use = .none;
             const shared = if (made != .element) switch (made) {
                 .element => unreachable,
-                .picture => try styles.stylePicture(core, element, declared, shown_pictures, outer_align),
+                .picture => try styles.stylePicture(core, element, declared, outer_align),
                 .box => |which| shared: {
                     const box = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, declared, attached);
                     content = box.content;
                     use = box.use;
-                    shown_pictures = box.pictures;
                     break :shared box.shared;
                 },
             } else if (entries.len == 0) shared: {
@@ -2833,8 +2833,6 @@ const GeneratedStyle = struct {
     content: Generated.Content,
     /// What it shows that the walk over counters writes.
     use: Counters.Use = .none,
-    /// What the picture boxes inside it show.
-    pictures: content_pictures.Shown = .none,
 };
 
 /// Writes to the lone slot of `styles.sharing` what the sheet gives the box
@@ -2875,6 +2873,7 @@ fn styleGenerated(
     if (up.failure) |err| return err;
     const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
+    if (index.generated.holds_pictures) styles.shown_pictures = .none;
     if (which == .marker) {
         made = try styles.styleMarker(core, element, parent, slot, customs, &owner);
     } else {
@@ -2889,7 +2888,7 @@ fn styleGenerated(
         .text => {},
         .parts => |range| {
             if (styles.generated.hasCounters(range)) made.use = .{ .parts = range };
-            if (index.generated.holds_pictures) made.pictures = .{ .parts = range };
+            if (index.generated.holds_pictures) styles.shown_pictures = .{ .parts = range };
         },
         .inherited, .substituted => unreachable,
     }
@@ -2899,16 +2898,17 @@ fn styleGenerated(
 }
 
 /// Writes to the lone slot of `styles.sharing` the style of the box `element`
-/// inside a generated box that shows `shown`: that of the line of its
-/// pictures, or one of them. It declared `declared`, and `outer_align` is the
-/// alignment around it. Out of line, as few sheets put a picture into content.
-noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, declared: *const Saved, shown: content_pictures.Shown, outer_align: inline_layout.TextAlign) Allocator.Error!*Sharing.Shared {
+/// inside a generated box that shows `styles.shown_pictures`: that of the line
+/// of its pictures, or one of them. It declared `declared`, and `outer_align`
+/// is the alignment around it. Out of line, as few sheets put a picture into
+/// content.
+noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, declared: *const Saved, outer_align: inline_layout.TextAlign) Allocator.Error!*Sharing.Shared {
     const slot = styles.sharing.alone();
     slot.generation = Sharing.Shared.never;
     slot.declared = try declared.style(styles.rare.allocator());
     var look: Style.MoreLayers = .{};
     styles.lookAround(core, element, &look);
-    slot.styled = .{ .computed = try content_pictures.styleOf(styles, core, element, shown, &slot.declared, &look) };
+    slot.styled = .{ .computed = try content_pictures.styleOf(styles, core, element, styles.shown_pictures, &slot.declared, &look) };
     if (slot.styled.computed.text_align == .start) slot.styled.computed.text_align = outer_align;
     slot.applicable.clearRetainingCapacity();
     slot.pointer = null;
@@ -2941,7 +2941,7 @@ noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, par
         const drawn = if (is_nested) null else try styles.markerPicture(core, element, marker.image);
         if (drawn) |picture| {
             made.content = .{ .text = .empty };
-            made.pictures = .{ .marker = picture };
+            styles.shown_pictures = .{ .marker = picture };
         } else {
             if (marker.marker == .style and marker.marker.style == .none) return .{ .shared = slot, .content = .none };
             made.use = .{ .marker = marker.marker };
