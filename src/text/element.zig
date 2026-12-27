@@ -403,10 +403,11 @@ pub fn caretEdges(
     return line.base_level;
 }
 
-/// What a selection reads of one text or paragraph: its rows from the top,
-/// and for each the bytes it shows and their shaped clusters where they stand
-/// on screen, in logical pixels from the element's corner. The offsets are of
-/// the text `selectionRows` returns. It keeps its room between calls.
+/// What a selection reads of one text or paragraph: its rows in the order of
+/// its lines, and for each the bytes it shows and their shaped clusters where
+/// they stand along it, in logical pixels of the flow of the lines from the
+/// corner of the element where that starts. The offsets are of the text
+/// `selectionRows` returns. It keeps its room between calls.
 pub const SelectionRows = struct {
     list: std.ArrayList(Row) = .empty,
     clusters: std.ArrayList(caret.Cluster) = .empty,
@@ -529,7 +530,7 @@ pub fn selectionRows(
     const line = system.lines.at(run.line);
     // A text beside a float keeps the rows `cutAround` gave it.
     if (!line.is_around) {
-        const width = nodes.items(.rect)[node].w;
+        const width = lineSize(tape, node, nodes.items(.rect)[node]).w;
         const cut = paintCut(run.*, isWhole(run.*, width));
         line.cut(cutWidth(cut, width, scale), cut);
     }
