@@ -664,6 +664,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         try Layer.sync(core);
     }
     markStage(stages, .layout);
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
     if (core.frame == 1) trace.mark("paint");
     markStage(stages, .paint);
@@ -1841,21 +1842,22 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
         return;
     }
-    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     const views = core.views.slice();
     const segments = views.items(.segment);
     for (core.repaint.items) |index| {
         const marks = &views.items(.dirty)[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
-        if (core.scene.has_damage) core.keepDrawn(segments[index]);
-        try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
-        if (core.scene.has_damage) try core.notePainted(system, &views.items(.tape)[index], segments[index]);
+        const tape = &views.items(.tape)[index];
+        const segment = segments[index];
+        if (core.scene.has_damage) core.keepDrawn(segment);
+        try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
+        if (core.scene.has_damage) try core.notePainted(system, tape, segment);
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;
         core.stats.segments_painted += 1;
         if (core.scene.is_lift_changed) try core.handUp(system, index);
-        core.checkLists(index);
+        core.checkLists(index, tape);
     }
     core.repaint.clearRetainingCapacity();
     if (core.scene.hiding.changed.items.len != 0) return core.paintInherited(system);
@@ -1898,9 +1900,10 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
 /// Marks view `index` to run when a virtual list of its tape, as paint just
 /// measured it, lacks some of the rows it shows: the list grew taller, or
 /// its body scrolled it, after the body chose the rows. A list of rows of
-/// different heights first takes in what paint measured of them.
-fn checkLists(core: *Self, index: u32) void {
-    for (core.views.items(.tape)[index].clips.items) |clip| {
+/// different heights first takes in what paint measured of them. `tape` is
+/// the view's.
+fn checkLists(core: *Self, index: u32, tape: *const Tape) void {
+    for (tape.clips.items) |clip| {
         const list = clip.list orelse continue;
         if (list.row_height == 0) return measured_list.settleAll(core, index);
         if (!list.covers(clip.offset.y, clip.rect.h)) return core.invalidate(index);
