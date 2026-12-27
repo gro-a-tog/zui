@@ -5046,7 +5046,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     }
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
-    if (is_rare and rules.hands_look) try inheritLook(rules, &winners, parent, computed);
+    if (is_rare and rules.hands_look) try inheritLook(rules, parent, computed);
     if (is_rare and rules.settles) try settleComputed(rules, entries, declared, parent, computed);
 }
 
@@ -5398,15 +5398,16 @@ noinline fn inheritTable(rules: *const Rules, winners: *const Winners, parent: *
 }
 
 /// Gives an element that a rule names and that may show a picture the
-/// `image-rendering` and the `image-orientation` that no rule gives it itself,
+/// `image-rendering` and the `image-orientation` it has none of its own of,
 /// which CSS inherits (css-images-3 §the-image-rendering). Out of line, as few
 /// sheets set either.
-noinline fn inheritLook(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) Allocator.Error!void {
+noinline fn inheritLook(rules: *const Rules, parent: *Parent, computed: *Style) Allocator.Error!void {
     const tape = &parent.core.views.items(.tape)[parent.element.view];
     const is_picture = if (tape.decorOf(parent.element.node)) |found| tape.decors.items[found].image != null else false;
     if (!is_picture and !computed.hasRare(.layers) and !computed.hasRare(.more_layers)) return;
-    for ([_]Style.Property{ .image_rendering, .image_orientation }) |property| {
-        if (winners.has(property)) continue;
+    const own = computed.rare(.more_layers).*;
+    for ([_]Style.Property{ .image_rendering, .image_orientation }, [_]bool{ own.image_rendering != null, own.image_orientation != null }) |property, is_own| {
+        if (is_own) continue;
         if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
     }
 }

@@ -1683,7 +1683,7 @@ pub const agent: Style = .{};
 pub const initial: Style = .{
     .table = &.{ .border_collapse = .separate, .border_spacing = .{}, .caption_side = .top, .empty_cells = .show, .columns = &.{ .orphans = 2, .widows = 2 } },
     .lengths = &.{},
-    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .pointer_events = .auto, .scrollbars = &.{ .scrollbar_color = .{} } },
+    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .pointer_events = .auto, .scrollbars = &.{ .scrollbar_color = .{} }, .more_layers = &.{ .image_rendering = .auto, .image_orientation = .from_image } },
     .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
@@ -2889,7 +2889,7 @@ noinline fn setGrouped(s: *Style, arena: Allocator, property: Property, value: V
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .pointer_events, .scrollbar_color, .orphans, .widows => |tag| {
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .pointer_events, .scrollbar_color, .image_rendering, .image_orientation, .orphans, .widows => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (!s.hasRare(name) and field == null) return;

@@ -133,7 +133,7 @@ test "a picture and a layer inherit image-rendering and image-orientation (css-i
     var arena: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena.deinit();
     const url = try pairUrl(arena.allocator(), red, lime, "MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00");
-    const sheet = try arena.allocator().print(".box {{ background: url({s}) 0 0 / 40px 40px }} .picture {{ width: 20px; height: 20px }} .holder:hover {{ image-rendering: pixelated; image-orientation: none }}", .{url});
+    const sheet = try arena.allocator().print(".box {{ background: url({s}) 0 0 / 40px 40px }} .picture {{ width: 20px; height: 20px; image-rendering: inherit }} .holder:hover {{ image-rendering: pixelated; image-orientation: none }}", .{url});
     const bytes = try image.encodePng(arena.allocator(), 2, 1, &.{ 255, 0, 0, 255, 0, 255, 0, 255 });
     var window: Window = try .init(testing.allocator, testing.io, Held, .{ .bytes = bytes }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = sheet });
     defer window.deinit();
@@ -146,6 +146,11 @@ test "a picture and a layer inherit image-rendering and image-orientation (css-i
     try expectPixel(&window, 20, 30, lime);
     try expectPixel(&window, 9, 10, red);
     try expectPixel(&window, 10, 10, lime);
+
+    var smooth: Window = try .init(testing.allocator, testing.io, Held, .{ .bytes = bytes }, .{ .size = .{ .w = 40, .h = 40 }, .sheet = ".holder { image-rendering: pixelated } .picture { width: 20px; height: 20px; image-rendering: initial }" });
+    defer smooth.deinit();
+    try smooth.frame();
+    try expectPixel(&smooth, 9, 10, .rgb(0x8c7300));
 }
 
 /// A line of two elements that draw the picture `bytes`, of the class
