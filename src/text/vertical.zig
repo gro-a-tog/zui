@@ -162,7 +162,7 @@ pub fn holdSpaces(writing: Writing, bytes: []u8, collapses: bool) void {
 /// more than one with each full-width character in its plain form
 /// (css-writing-modes-4 §9.1.3.1). Returns how many they are.
 pub fn appendCombined(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!u32 {
-    const shown = std.mem.trim(u8, bytes, &.{ ' ', '\t', '\n', @backingInt(HeldSpace.gone) });
+    const shown = std.mem.trim(u8, bytes, &.{ '\n', @backingInt(HeldSpace.gone) });
     var count: u32 = 0;
     var clusters = grapheme.iterator(shown);
     while (clusters.next()) |cluster| {
@@ -180,7 +180,7 @@ pub fn appendCombined(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8
                 at += decoded.len;
                 continue;
             },
-            0x3000, @backingInt(HeldSpace.shown) => ' ',
+            0x3000, '\t', @backingInt(HeldSpace.shown) => ' ',
             0xff01...0xff5e => |wide| wide - 0xff01 + '!',
             0xff5f, 0xff60 => |wide| wide - 0xff5f + 0x2985,
             0xffe0, 0xffe1 => |wide| wide - 0xffe0 + 0xa2,
@@ -403,8 +403,9 @@ test appendCombined {
     const gpa = testing.allocator;
     var out: std.ArrayList(u8) = .empty;
     defer out.deinit(gpa);
-    try testing.expectEqual(2, try appendCombined(gpa, &out, " \u{ff11}\u{ff12} "));
-    try testing.expectEqualStrings("12", out.items);
+    // White space shows, which a text that collapses it has lost.
+    try testing.expectEqual(3, try appendCombined(gpa, &out, "\u{ff11}\u{ff12}\t"));
+    try testing.expectEqualStrings("12 ", out.items);
     out.clearRetainingCapacity();
     // One full-width character keeps its form.
     try testing.expectEqual(1, try appendCombined(gpa, &out, "\u{ff11}"));
@@ -417,7 +418,7 @@ test appendCombined {
     try testing.expectEqual(2, try appendCombined(gpa, &out, "1\n2\n"));
     try testing.expectEqualStrings("12", out.items);
     out.clearRetainingCapacity();
-    try testing.expectEqual(0, try appendCombined(gpa, &out, " "));
+    try testing.expectEqual(0, try appendCombined(gpa, &out, "\n"));
 }
 
 test holdSpaces {
