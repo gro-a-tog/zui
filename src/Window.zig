@@ -1700,7 +1700,10 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         try flows.leave(tape, .{
             .w = if (std.math.isFinite(space.w)) space.w else settled_size.w,
             .h = if (std.math.isFinite(space.h)) space.h else settled_size.h,
-        });
+        }, scale);
+        for (tape.layout_scratch.?.flows.?.scrolls.origins.items) |origin| {
+            if (origin.moved.x != 0 or origin.moved.y != 0) scroll.shift(core, origin.key, origin.moved);
+        }
     }
     const size = if (index == root) frame.sizeOf(settled_size) else settled_size;
     views.items(.dirty)[index].layout = false;

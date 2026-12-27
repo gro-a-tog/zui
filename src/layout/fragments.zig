@@ -4369,6 +4369,25 @@ pub noinline fn show(tape: *Tape, frame: style.WritingMode, box: geometry.Size) 
     }
 }
 
+/// Moves the fragments and the columns that the elements of `tape` from `begin`
+/// up to `end` are in by `by`, once `tape` is on screen.
+pub fn move(tape: *Tape, begin: u32, end: u32, by: geometry.Point) void {
+    const scratch = tape.columnScratch() orelse return;
+    for (scratch.all()) |container| {
+        if (container.node < begin or container.node >= end) continue;
+        const along = css_flows.vectorBetween(by, .horizontal_tb, container.mode);
+        for (container.columns.items) |*column| {
+            column.at.x += along.x;
+            column.at.y += along.y;
+        }
+    }
+    for (scratch.cut.broken.items) |*fragment| {
+        if (fragment.node < begin or fragment.node >= end) continue;
+        fragment.rect.x += by.x;
+        fragment.rect.y += by.y;
+    }
+}
+
 /// The writing mode of the columns of container `flow`, in which `none` has
 /// that of the screen.
 pub fn flowMode(scratch: *const css_columns.Scratch, flow: u32) style.WritingMode {

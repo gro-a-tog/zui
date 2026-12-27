@@ -5,6 +5,7 @@ const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
 const Rect = geometry.Rect;
+const Point = geometry.Point;
 const WritingMode = @import("../style/writing_mode.zig").WritingMode;
 const examples = @import("../css/cascade/examples.zig");
 const Tape = @import("../Tape.zig");
@@ -12,9 +13,10 @@ const Ui = @import("../Ui.zig");
 const Element = examples.Element;
 const classes = examples.classes;
 const TestWindow = @import("../testing.zig").Window;
+const Harness = @import("../testing.zig").Harness;
 
 /// Where the element `name` stands from the corner of the page.
-fn placeOf(window: *const TestWindow, name: Tape.Id) Rect {
+fn placeOf(window: anytype, name: Tape.Id) Rect {
     const page = examples.rect(window, .named("page"));
     const own = examples.rect(window, name);
     return .{ .x = own.x - page.x, .y = own.y - page.y, .w = own.w, .h = own.h };
@@ -170,7 +172,8 @@ test "atomic boxes stand in the lines of each mode" {
 test "a sticky box stays where the flow of each mode puts it" {
     const page = box("page", &.{ box("before", &.{}), box("stuck", &.{}), box("after", &.{}) });
     for ([_]struct { []const u8, Rect }{
-        .{ "vertical-rl", .{ .x = 160, .y = 0, .w = 10, .h = 100 } },
+        // What it holds is 430 pixels wide, and its first block ends there.
+        .{ "vertical-rl", .{ .x = 390, .y = 0, .w = 10, .h = 100 } },
         .{ "vertical-lr", .{ .x = 30, .y = 0, .w = 10, .h = 100 } },
     }) |case| {
         const mode, const stuck = case;
@@ -186,6 +189,124 @@ test "a sticky box stays where the flow of each mode puts it" {
         const kept = window.core.views.items(.tape)[0].positionScratch().?.stickies.items[0];
         const port = examples.rect(&window, .named("page"));
         try testing.expectEqual(stuck, Rect{ .x = kept.rect.x - port.x, .y = kept.rect.y - port.y, .w = kept.rect.w, .h = kept.rect.h });
+    }
+}
+
+/// Cards 60 long along the blocks and 130 along the lines of a list 100 by 100
+/// that scrolls both ways, and holds a box that does not scroll with it.
+const Cards = struct {
+    pub const Props = struct { count: *const u32, runs: *u32 };
+
+    pub fn render(_: *Cards, ui: *Ui, props: Props) !void {
+        props.runs.* += 1;
+        const page = ui.open(.{ .id = .named("page"), .classes = classes(&.{"page"}) });
+        defer ui.close(page);
+        const list = ui.open(.{ .id = .named("list"), .classes = classes(&.{"list"}), .scroll = .both });
+        defer ui.close(list);
+        for (0..props.count.*) |i| ui.close(ui.open(.{ .id = .index(i), .classes = classes(&.{"card"}) }));
+        ui.close(ui.open(.{ .id = .named("still"), .classes = classes(&.{"still"}) }));
+    }
+
+    fn sheetOf(gpa: std.mem.Allocator, mode: []const u8, more: []const u8) ![:0]u8 {
+        return gpa.printSentinel(
+            \\.page {{ display: flow-root; writing-mode: {s}; position: relative; width: 120px; height: 120px }}
+            \\.list {{ display: block; width: 100px; height: 100px; {s} }}
+            \\.card {{ display: block; block-size: 60px; inline-size: 130px; scroll-snap-align: start none }}
+            \\.still {{ position: absolute; top: 3px; left: 7px; width: 5px; height: 5px }}
+        , .{ mode, more }, 0);
+    }
+};
+
+const cards: Harness.Target = .{ .id = .named("list") };
+
+/// Where card `i` shows, from the corner of the list.
+fn shown(driver: *const Harness.Driver, i: usize) !Rect {
+    const window = &driver.window;
+    const list = placeOf(window, .named("list"));
+    const card = placeOf(window, .index(i));
+    const offset = try driver.scrollOffset(cards);
+    return .{ .x = card.x - list.x - offset.x, .y = card.y - list.y - offset.y, .w = card.w, .h = card.h };
+}
+
+test "a scroll container shows where its blocks and lines start, and keeps its distance from there while it grows (css-overflow-3 §scroll-origin-position)" {
+    for ([_]struct { []const u8, Rect, Point, Point, Rect }{
+        // The first card at first and after a scroll of 50 along the blocks and
+        // 20 along the lines, and the last of six where the scroll ends.
+        .{ "vertical-rl", .{ .x = 40, .w = 60, .h = 130 }, .{ .x = -50, .y = 20 }, .{ .x = -500, .y = 500 }, .{ .x = 0, .y = -30, .w = 60, .h = 130 } },
+        .{ "vertical-lr", .{ .w = 60, .h = 130 }, .{ .x = 50, .y = 20 }, .{ .x = 500, .y = 500 }, .{ .x = 40, .y = -30, .w = 60, .h = 130 } },
+        .{ "sideways-lr", .{ .y = -30, .w = 60, .h = 130 }, .{ .x = 50, .y = -20 }, .{ .x = 500, .y = -500 }, .{ .x = 40, .y = 0, .w = 60, .h = 130 } },
+        .{ "horizontal-tb", .{ .w = 130, .h = 60 }, .{ .x = 20, .y = 50 }, .{ .x = 500, .y = 500 }, .{ .x = -30, .y = 40, .w = 130, .h = 60 } },
+    }) |case| {
+        const mode, const first, const by, const far, const last = case;
+        errdefer std.debug.print("{s}\n", .{mode});
+        const sheet = try Cards.sheetOf(testing.allocator, mode, "");
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var count: u32 = 4;
+        var runs: u32 = 0;
+        const driver = try harness.openWindow(Cards, .{ .count = &count, .runs = &runs }, .{ .sheet = sheet });
+        try testing.expectEqual(first, try shown(driver, 0));
+
+        try driver.scroll(cards, by);
+        const moved: Rect = .{ .x = first.x - by.x, .y = first.y - by.y, .w = first.w, .h = first.h };
+        try testing.expectEqual(moved, try shown(driver, 0));
+        try testing.expectEqual(1, runs);
+
+        count = 6;
+        driver.window.invalidate();
+        try driver.settle();
+        try testing.expectEqual(moved, try shown(driver, 0));
+
+        try driver.scroll(cards, far);
+        try testing.expectEqual(last, try shown(driver, 5));
+        const still = placeOf(&driver.window, .named("still"));
+        const page = placeOf(&driver.window, .named("page"));
+        try testing.expectEqual(Point{ .x = 7, .y = 3 }, Point{ .x = still.x - page.x, .y = still.y - page.y });
+    }
+}
+
+test "a container snaps along its blocks and to their starts, whichever way they follow each other (css-scroll-snap-1 §3.1)" {
+    for ([_]struct { []const u8, Point, f32 }{
+        // The second card then stands where the list starts.
+        .{ "vertical-rl", .{ .x = -50 }, 40 },
+        .{ "vertical-lr", .{ .x = 50 }, 0 },
+    }) |case| {
+        const mode, const by, const start = case;
+        errdefer std.debug.print("{s}\n", .{mode});
+        const sheet = try Cards.sheetOf(testing.allocator, mode, "scroll-snap-type: block mandatory");
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var count: u32 = 4;
+        var runs: u32 = 0;
+        const driver = try harness.openWindow(Cards, .{ .count = &count, .runs = &runs }, .{ .sheet = sheet });
+        try driver.scroll(cards, by);
+        // More cards leave it on its way, and later on the one it rests on.
+        for ([_]u32{ 6, 9 }) |more| {
+            try harness.advance(.fromMilliseconds(30));
+            count = more;
+            driver.window.invalidate();
+            try driver.settle();
+            while (driver.window.hasFrameTimers()) try harness.advance(.fromMilliseconds(16));
+            try testing.expectEqual(start, (try shown(driver, 1)).x);
+        }
+    }
+}
+
+test "a warm frame of a container that scrolls in a vertical mode allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    const sheet = try Cards.sheetOf(testing.allocator, "vertical-rl", "");
+    defer testing.allocator.free(sheet);
+    var count: u32 = 4;
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Cards, .{ .count = &count, .runs = &runs }, .{ .sheet = sheet });
+    defer window.deinit();
+    for (0..4) |frame| {
+        const before = failing;
+        window.invalidate();
+        try window.frame();
+        if (frame > 1) try testing.expectEqual(before.allocations, failing.allocations);
     }
 }
 

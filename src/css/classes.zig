@@ -5950,21 +5950,21 @@ const Values = struct {
     fn scrollSnapType(v: *Values) ?scrolling.SnapType {
         if (v.isKeyword("none")) return .{};
         const axis = v.keyword(scrolling.SnapType.Axis, &.{
-            .{ "x", .x }, .{ "y", .y }, .{ "block", .y }, .{ "inline", .x }, .{ "both", .both },
+            .{ "x", .x }, .{ "y", .y }, .{ "block", .block }, .{ "inline", .in_line }, .{ "both", .both },
         }) orelse return null;
         const strictness = v.maybeKeyword(scrolling.snap.Strictness, &.{ .{ "mandatory", .mandatory }, .{ "proximity", .proximity } }) orelse .proximity;
         return .{ .axis = axis, .strictness = strictness };
     }
 
     /// A value of `scroll-snap-align`: one or two of `none`, `start`,
-    /// `end` and `center`, the first for the vertical axis and the second
-    /// for the horizontal one, which takes the first where it is left out
+    /// `end` and `center`, the first for the block axis and the second for
+    /// the inline axis, which takes the first where it is left out
     /// (css-scroll-snap-1 §5.1).
     fn scrollSnapAlign(v: *Values) ?scrolling.SnapAlign {
         const names = [_]struct { []const u8, scrolling.snap.Align }{ .{ "none", .none }, .{ "start", .start }, .{ "end", .end }, .{ "center", .center } };
         const block = v.keyword(scrolling.snap.Align, &names) orelse return null;
         const in_line = v.maybeKeyword(scrolling.snap.Align, &names) orelse block;
-        return .{ .x = in_line, .y = block };
+        return .{ .in_line = in_line, .block = block };
     }
 
     /// A side of `scroll-padding`: `auto`, or a length or a percentage
