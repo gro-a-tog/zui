@@ -3259,10 +3259,22 @@ pub fn isRestyled(styles: *const Styles, row: u32) bool {
 }
 
 /// Restyles `element` alone, as `restyleAlone` does, and then the elements
-/// inside it that take from it what CSS does not inherit.
+/// inside it that take from it what CSS does not inherit. One whose rules set
+/// what the pictures inside it inherit restyles its view and those under it.
 fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+    if (styles.rules.hands_look and styles.setsLook(element)) return styles.restyleStale(core, element.view);
     try styles.restyleAlone(core, element);
     if (styles.rules.hands_down) try styles.handDown(core, element);
+}
+
+/// Whether a rule of `element` sets `image-rendering` or `image-orientation`,
+/// in whatever state the rule asks for.
+noinline fn setsLook(styles: *const Styles, element: tree.Element) bool {
+    for (styles.matched.rulesOf(element)) |entry| for (styles.rules.applicationsOf(entry)) |application| switch (application.property) {
+        .image_rendering, .image_orientation => return true,
+        else => {},
+    };
+    return false;
 }
 
 /// Restyles alone each child of `element` that takes another value from it
@@ -5034,6 +5046,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     }
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
+    if (is_rare and rules.hands_look) try inheritLook(rules, &winners, parent, computed);
     if (is_rare and rules.settles) try settleComputed(rules, entries, declared, parent, computed);
 }
 
@@ -5379,6 +5392,20 @@ pub noinline fn inheritedFrom(rules: *const Rules, property: Style.Property, par
 noinline fn inheritTable(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) Allocator.Error!void {
     if (computed.display != .table and computed.display != .inline_table) return;
     for ([_]Style.Property{ .border_spacing, .border_collapse }) |property| {
+        if (winners.has(property)) continue;
+        if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
+    }
+}
+
+/// Gives an element that a rule names and that may show a picture the
+/// `image-rendering` and the `image-orientation` that no rule gives it itself,
+/// which CSS inherits (css-images-3 §the-image-rendering). Out of line, as few
+/// sheets set either.
+noinline fn inheritLook(rules: *const Rules, winners: *const Winners, parent: *Parent, computed: *Style) Allocator.Error!void {
+    const tape = &parent.core.views.items(.tape)[parent.element.view];
+    const is_picture = if (tape.decorOf(parent.element.node)) |found| tape.decors.items[found].image != null else false;
+    if (!is_picture and !computed.hasRare(.layers) and !computed.hasRare(.more_layers)) return;
+    for ([_]Style.Property{ .image_rendering, .image_orientation }) |property| {
         if (winners.has(property)) continue;
         if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
     }

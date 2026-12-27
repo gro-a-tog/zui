@@ -1018,6 +1018,7 @@ pub const Property = enum(u16) {
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => true,
             .scrollbar_color => true,
+            .image_rendering, .image_orientation => true,
             .orphans, .widows => true,
             else => false,
         };
@@ -1913,7 +1914,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     const has_border = p.border_image_source != .none;
     const has_mask_border = p.mask_border_source != .none;
     // How the pictures of the layers are drawn goes with the group.
-    const has_look = (p.image_rendering != null or p.image_orientation != null) and (has_mask or has_border or has_mask_border or decor.effect.backgrounds.len != 0);
+    const has_look = ((p.image_rendering != null or p.image_orientation != null) and (has_mask or has_border or has_mask_border or decor.effect.backgrounds.len != 0)) or
+        (p.image_orientation == .none and decor.image != null);
     const given = contourOf(p, rules, if (has_radii) computed.radius else .{});
     const contour: ?style.paint.Contour = if (std.meta.eql(given, .{})) null else given;
     const view_box = if (decor.image != null) p.object_view_box else null;
