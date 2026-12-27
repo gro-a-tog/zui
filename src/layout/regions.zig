@@ -192,7 +192,8 @@ pub const Level = struct {
                 if (!level.regions.items[next_region].is_cell) {
                     record.display = if (record.display == .table_caption) .table_caption else .flow_root;
                     record.contain.size = .none;
-                    record.aspect_ratio = 0;
+                    // The content of one in blocks or lines has the ratio.
+                    if (isInBlocks(tape, n)) record.aspect_ratio = 0;
                 }
             }
             try copy.rare_layouts.append(gpa, record);
@@ -282,6 +283,28 @@ pub const Level = struct {
             try part.grids.append(gpa, record);
         }
         try part.copyDirections(gpa, tape, .{ .first = first });
+    }
+
+    /// `gatherPart`, and the scratch as the layout of `region` needs it until
+    /// `Around.leave`.
+    fn enterPart(level: *Level, tape: *Tape, frames: Frames, region: *const Region) Allocator.Error!Around {
+        const scratch = tape.layout_scratch.?;
+        const flows = scratch.flows.?;
+        try level.gatherPart(scratch.gpa, tape, frames, region);
+        const around: Around = .{
+            .scratch = scratch,
+            .frame = flows.frame,
+            .room = flows.room,
+            .padding_basis = scratch.padding_basis,
+            .given_floats = scratch.given_floats,
+        };
+        flows.frame = region.mode;
+        flows.room = region.room;
+        scratch.padding_basis = null;
+        scratch.given_floats = &.{};
+        level.part.layout_scratch = scratch;
+        level.part.texts = tape.texts;
+        return around;
     }
 };
 
@@ -406,6 +429,13 @@ pub fn least(
         level.copy.texts = .empty;
     }
     try layRegions(Error, level, tape, frames, has_paragraphs, space, context, leafSize);
+    // A table and a grid ask for the width that a leaf was measured at.
+    const nodes = level.copy.nodes.slice();
+    for (level.regions.items) |*region| {
+        if (!region.is_orthogonal) continue;
+        const padding = nodes.items(.layout)[region.leaf].padding;
+        nodes.items(.rect)[region.leaf] = .{ .w = region.content.w + padding.left + padding.right, .h = region.content.h + padding.top + padding.bottom };
+    }
     return layout.leastGathered(Error, &level.copy, has_paragraphs, space, leaf, @TypeOf(leaf).size);
 }
 
@@ -425,8 +455,80 @@ fn layRegions(
         if (!region.is_orthogonal) continue;
         bound(&level.copy, region, space.height);
         try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
+        switch (displayOf(tape, region.node)) {
+            .table, .inline_table => try keepLeast(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize),
+            else => {},
+        }
     }
 }
+
+/// Has the leaf of `region`, a table, no smaller than what the cells need,
+/// whatever sizes it declares (CSS 2.2 §17.5).
+fn keepLeast(
+    comptime Error: type,
+    level: *Level,
+    tape: *Tape,
+    frames: Frames,
+    has_paragraphs: bool,
+    region: *const Region,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!Size,
+) Error!void {
+    const lengths = tape.layout_scratch.?.lengths.items.len;
+    defer dropLengths(tape.layout_scratch.?, lengths);
+    const space: layout.Space = .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale };
+    const part = &level.part;
+    var size: Size = undefined;
+    for ([_]bool{ true, false }) |is_along| {
+        const around = try level.enterPart(tape, frames, region);
+        defer around.leave(level);
+        const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
+        const leaf = leaf_callback.given(&own);
+        if (is_along) {
+            size.w = try least(Error, part, .local, has_paragraphs, space, leaf, @TypeOf(leaf).size);
+            continue;
+        }
+        part.nodes.items(.layout)[0].height = .auto;
+        part.rare_layouts.items[0].min_height = .auto;
+        _ = try run(Error, part, .local, has_paragraphs, space, leaf, @TypeOf(leaf).size);
+        size.h = part.nodes.items(.rect)[0].h;
+    }
+    const shown = region.around.sizeOf(region.mode.sizeOf(size));
+    const padding = level.copy.nodes.items(.layout)[region.leaf].padding;
+    const at = std.sort.binarySearch(Tape.RareLayout, level.copy.rare_layouts.items, region.leaf, orderRareLayout).?;
+    const record = &level.copy.rare_layouts.items[at];
+    record.min_width = raised(record.min_width, shown.w - layout.boxExtra(record, padding.left + padding.right));
+    record.min_height = raised(record.min_height, shown.h - layout.boxExtra(record, padding.top + padding.bottom));
+}
+
+/// The least size `declared`, no less than `length` unless it is a share.
+fn raised(declared: style.Length, length: f32) style.Length {
+    return switch (declared) {
+        .percent => declared,
+        .fixed => |own| .{ .fixed = @max(own, length) },
+        else => .{ .fixed = length },
+    };
+}
+
+/// What stood in the scratch of a tape while one of its regions lays out.
+const Around = struct {
+    scratch: *Tape.LayoutScratch,
+    frame: WritingMode,
+    room: Size,
+    padding_basis: ?f32,
+    given_floats: @FieldType(Tape.LayoutScratch, "given_floats"),
+
+    fn leave(around: *const Around, level: *Level) void {
+        const scratch = around.scratch;
+        scratch.flows.?.frame = around.frame;
+        scratch.flows.?.room = around.room;
+        scratch.padding_basis = around.padding_basis;
+        scratch.given_floats = around.given_floats;
+        level.part.layout_scratch = null;
+        level.part.texts = .empty;
+    }
+};
 
 /// Lays out `region` of `tape`, and leaves the rectangles of what is inside it
 /// in its flow, from the corner of its border box.
@@ -441,31 +543,11 @@ fn lay(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!Size,
 ) Error!void {
-    const scratch = tape.layout_scratch.?;
-    const flows = scratch.flows.?;
-    const lengths = scratch.lengths.items.len;
-    defer dropLengths(scratch, lengths);
-    try level.gatherPart(scratch.gpa, tape, frames, region);
+    const lengths = tape.layout_scratch.?.lengths.items.len;
+    defer dropLengths(tape.layout_scratch.?, lengths);
+    const around = try level.enterPart(tape, frames, region);
+    defer around.leave(level);
     const part = &level.part;
-
-    const frame = flows.frame;
-    const room = flows.room;
-    const padding_basis = scratch.padding_basis;
-    const given_floats = scratch.given_floats;
-    flows.frame = region.mode;
-    flows.room = region.room;
-    scratch.padding_basis = null;
-    scratch.given_floats = &.{};
-    part.layout_scratch = scratch;
-    part.texts = tape.texts;
-    defer {
-        flows.frame = frame;
-        flows.room = room;
-        scratch.padding_basis = padding_basis;
-        scratch.given_floats = given_floats;
-        part.layout_scratch = null;
-        part.texts = .empty;
-    }
     const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
     const leaf = leaf_callback.given(&own);
     _ = try run(Error, part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale }, leaf, @TypeOf(leaf).size);
@@ -719,8 +801,14 @@ fn displayOf(tape: *const Tape, n: u32) style.Display {
 
 /// Whether element `n` of `tape` is a block-level box in flow.
 fn isBlockIn(tape: *const Tape, n: u32) bool {
-    if (n == 0) return false;
     if (recordOf(tape, n)) |record| if (record.float != .none) return false;
+    return isInBlocks(tape, n);
+}
+
+/// Whether a block container and no flexbox or grid holds element `n` of
+/// `tape`.
+fn isInBlocks(tape: *const Tape, n: u32) bool {
+    if (n == 0) return false;
     const parents = tape.nodes.items(.parent);
     var at = parents[n];
     while (at != 0 and displayOf(tape, at) == .contents) at = parents[at];
