@@ -975,7 +975,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     const record_at = drawn.segments.items[open_item.segment].records.items[draw.open_record];
                     const group = &drawn.effects.items[open_item.segment].groups.items[record_at.groupOf().?.index];
                     draw.is_local = group.filter.len == 0 and group.blend == .normal and group.picture == null and !draw.has_mask;
-                    if (draw.is_local) draw.look = lookOf(group);
+                    if (draw.is_local) draw.look = scene.group_stamp.look(group);
                     try planSteps(gpa, out, drawn, group, drawn.placements.items[open_item.placement], size, shapes_base, &shelves, draw_index);
                 },
             }
@@ -1112,7 +1112,7 @@ fn refade(planned: *Plan, drawn: *const scene.Scene, draw: *Draw, group: *const 
         const placement = drawn.placements.items[drawn.items.items[draw.open_item].placement];
         planned.passes.items[steps[draw.end_backdrop - 1].pass].b[2] = unorm(1 - backdropAlpha(group, placement));
     }
-    if (draw.is_local) draw.look = lookOf(group);
+    if (draw.is_local) draw.look = scene.group_stamp.look(group);
 }
 
 /// How far the picture of `group`'s backdrop filter shows where it draws:
@@ -1184,112 +1184,6 @@ fn filterSteps(filters: []const style.Filter, elements: []const style.paint.Filt
 /// The other of the first two layers.
 fn other(layer: Layer) Layer {
     return if (layer == .first) .second else .first;
-}
-
-/// Adds to `hasher` the picture that entry `index` of the scene's videos
-/// shows, as the software renderer's `hashVideo` does: a new picture
-/// changes no record, so a group around a video draws again when its
-/// picture does.
-fn hashVideo(hasher: *std.hash.Wyhash, drawn: *const scene.Scene, index: u32) void {
-    const player = drawn.videos.playerAt(index) orelse return;
-    const shown = player.showing() orelse return;
-    hasher.update(std.mem.asBytes(&shown.stamp));
-}
-
-/// A hash of what the target holds behind `draw`, a group with a kept
-/// backdrop and no group around it, where its filters read: the window's
-/// background and each item before its open record that reaches there. An
-/// item of the group's own segment counts by its records, since a change
-/// inside the group moves that segment's generation too. `half_planes` is the
-/// renderer's, as `plan` takes it.
-pub fn behindStamp(gpa: Allocator, drawn: *const scene.Scene, draw: Draw, size: [2]u32, half_planes: *std.ArrayList(space.HalfPlane)) Allocator.Error!u64 {
-    var hasher: std.hash.Wyhash = .init(0);
-    hasher.update(std.mem.asBytes(&drawn.background));
-    const reads = draw.backdrop.box;
-    const has_extras = drawn.videos.entries.items.len != 0 or drawn.spatial.items.len != 0;
-    for (drawn.items.items[0 .. draw.open_item + 1], 0..) |item, index| {
-        const end = if (index == draw.open_item) draw.open_record else item.first + item.len;
-        if (end <= item.first) continue;
-        const segment = &drawn.segments.items[item.segment];
-        const placement = drawn.placements.items[item.placement];
-        // A segment draws inside its bounds, and one made by hand that
-        // leaves them empty may draw anywhere.
-        const bounds = segment.bounds;
-        if (bounds.w > 0 and bounds.h > 0) {
-            const placed: geometry.Rect = .{ .x = placement.offset.x + bounds.x, .y = placement.offset.y + bounds.y, .w = bounds.w, .h = bounds.h };
-            if (!scene.PixelRect.of(scene.intersect(placed, placement.clip), drawn.scale, size).overlaps(reads)) continue;
-        }
-        hasher.update(std.mem.asBytes(&item.segment));
-        hasher.update(std.mem.asBytes(&item.first));
-        hasher.update(std.mem.asBytes(&end));
-        hasher.update(std.mem.asBytes(&placement));
-        const curve = drawn.curveOf(item.placement);
-        if (curve != scene.Curve.none) hasher.update(std.mem.asBytes(&drawn.curves.items[curve]));
-        const records = segment.records.items[item.first..end];
-        if (item.segment == draw.segment) {
-            hasher.update(std.mem.sliceAsBytes(records));
-            for (records) |record| {
-                const mark = record.groupOf() orelse continue;
-                if (mark.part == .open) hashGroup(&hasher, &drawn.effects.items[item.segment].groups.items[mark.index]);
-            }
-        } else {
-            hasher.update(std.mem.asBytes(&segment.generation));
-            // A group fades with no record changed.
-            if (item.segment < drawn.effects.items.len) for (drawn.effects.items[item.segment].groups.items) |group| hasher.update(std.mem.asBytes(&group.alpha));
-        }
-        if (!has_extras) continue;
-        var stops: scene.Stops = .init(drawn, .{ .segment = item.segment, .first = item.first, .len = end - item.first, .placement = item.placement }, true);
-        while (stops.next()) |at| {
-            const record = segment.records.items[at];
-            if (record.contextIndex() != null) hasher.update(std.mem.asBytes(&try scene.context_stamp.of(drawn, gpa, half_planes, item.segment, record)));
-            if (record.videoIndex()) |video| hashVideo(&hasher, drawn, video);
-        }
-    }
-    return hasher.final();
-}
-
-/// A hash of everything of `group` that draws.
-fn lookOf(group: *const scene.Group) u64 {
-    var hasher: std.hash.Wyhash = .init(0);
-    hashGroup(&hasher, group);
-    return hasher.final();
-}
-
-/// Adds to `hasher` everything of `group` that draws, field by field, since
-/// a float or a union may hold bytes between its fields that are not part
-/// of its value.
-fn hashGroup(hasher: *std.hash.Wyhash, group: *const scene.Group) void {
-    hasher.update(std.mem.asBytes(&group.box));
-    hasher.update(std.mem.asBytes(&group.radii));
-    hashFilters(hasher, group.filter);
-    hashFilters(hasher, group.backdrop_filter);
-    if (group.clip_path) |*figure| figure.hash(hasher);
-    hasher.update(std.mem.asBytes(&@backingInt(group.blend)));
-    hasher.update(std.mem.asBytes(&group.alpha));
-    hasher.update(std.mem.asBytes(&group.backdrop_alpha));
-    if (group.picture) |shown| {
-        hasher.update(std.mem.asBytes(&shown.from));
-        hasher.update(std.mem.asBytes(&shown.to));
-        hasher.update(std.mem.asBytes(&shown.opacity));
-        hasher.update(std.mem.asBytes(&@backingInt(shown.blend)));
-    }
-}
-
-fn hashFilters(hasher: *std.hash.Wyhash, filters: []const style.Filter) void {
-    for (filters) |filter| {
-        hasher.update(std.mem.asBytes(&@backingInt(std.meta.activeTag(filter))));
-        switch (filter) {
-            .blur, .brightness, .contrast, .grayscale, .hue_rotate, .invert, .opacity, .saturate, .sepia => |amount| hasher.update(std.mem.asBytes(&amount)),
-            .drop_shadow => |cast| {
-                hasher.update(std.mem.asBytes(&cast.offset));
-                hasher.update(std.mem.asBytes(&cast.blur));
-                hasher.update(std.mem.asBytes(&cast.color));
-                if (cast.bend) |bend| hasher.update(std.mem.asBytes(bend));
-            },
-            .color_matrix => |matrix| hasher.update(std.mem.asBytes(matrix)),
-            .url => |id| hasher.update(id),
-        }
-    }
 }
 
 /// The rectangle of `rect` in logical pixels of a scene at `scale`.
