@@ -641,13 +641,18 @@ pub inline fn hasRare(s: *const Style, comptime name: Rare) bool {
 
 /// This style of a marker with only the properties that apply to one, which
 /// are those of its text (css-lists-3 §3.1.1), and the rest as `base` has
-/// them, copied into `arena`.
-pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style) Allocator.Error!Style {
+/// them, copied into `arena`. Where `collapses`, an element around the marker
+/// may collapse white space, and the marker keeps its own unless it sets that
+/// itself, as the `::marker` of CSS's own style sheet does.
+pub fn ofMarker(s: *const Style, arena: Allocator, base: *const Style, collapses: bool) Allocator.Error!Style {
     var result = base.*;
     inline for (.{ "color", "font_size", "font_weight", "line_height", "text_direction", "unicode_bidi", "text_spacing" }) |name| {
         @field(result, name) = @field(s, name);
     }
     try result.set(arena, .text_shadow, s.get(.text_shadow));
+    if (collapses and result.rare(.text_wrap).white_space_collapse == null) {
+        try result.set(arena, .white_space_collapse, .{ .white_space_collapse = .preserve });
+    }
     return result;
 }
 
@@ -1874,22 +1879,9 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     // What the element paints now, whose lists a motion's next layers take
     // the place of (`MovingLayers`).
     const painting: ?*const Tape.Effect = if (tape.decorOf(node)) |index| &tape.decors.items[index].effect else null;
-    // css-backgrounds-3 §background-image: no image is one layer of
-    // `none`, whose clip still clips the color.
-    const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else &.{};
+    const images = backgroundImages(l, p);
     if (images.len != 0) {
-        const made = classes.layersOf(&layers, &placed, .{
-            .images = images[0..@min(images.len, layers.len)],
-            .sizes = l.background_size,
-            .positions = l.background_position,
-            .positions_x = p.background_position_x,
-            .positions_y = p.background_position_y,
-            .repeats = l.background_repeat,
-            .clips = l.background_clip,
-            .origins = l.background_origin,
-            .attachments = p.background_attachment,
-            .blends = p.background_blend_mode,
-        });
+        const made = layersFrom(images, l, p, &layers, &placed);
         if (classes.simpleGradient(made)) |gradient| {
             decor.gradient = gradient;
             decor.effect.backgrounds = &.{};
@@ -1912,6 +1904,41 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         decor.effect.outline = null;
     }
     return decor;
+}
+
+/// The background layers that a sheet's longhands give, written to `out`, or
+/// those of the body where the sheet sets none. `placed`, as long as `out`,
+/// holds the images that a math function places (`classes.layersOf`).
+pub fn backgroundLayers(computed: *const Style, out: []style.Background, placed: []style.paint.ComposedImage) []style.Background {
+    const l = computed.rare(.layers);
+    const p = computed.rare(.more_layers);
+    const images = backgroundImages(l, p);
+    if (images.len != 0) return layersFrom(images, l, p, out, placed);
+    const len = @min(l.backgrounds.len, out.len);
+    @memcpy(out[0..len], l.backgrounds[0..len]);
+    return out[0..len];
+}
+
+/// The images of the layers that a sheet's longhands give, none where it sets
+/// none. No image is one layer of `none`, whose clip still clips the color
+/// (css-backgrounds-3 §background-image).
+inline fn backgroundImages(l: *const Layers, p: *const MoreLayers) []const style.paint.Image {
+    return if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else &.{};
+}
+
+inline fn layersFrom(images: []const style.paint.Image, l: *const Layers, p: *const MoreLayers, out: []style.Background, placed: []style.paint.ComposedImage) []style.Background {
+    return classes.layersOf(out, placed, .{
+        .images = images[0..@min(images.len, out.len)],
+        .sizes = l.background_size,
+        .positions = l.background_position,
+        .positions_x = p.background_position_x,
+        .positions_y = p.background_position_y,
+        .repeats = l.background_repeat,
+        .clips = l.background_clip,
+        .origins = l.background_origin,
+        .attachments = p.background_attachment,
+        .blends = p.background_blend_mode,
+    });
 }
 
 /// Whether a corner of this style's radius is a number of

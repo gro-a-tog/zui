@@ -12,6 +12,7 @@ const namespaces = @import("namespaces.zig");
 const Sheet = @import("../Sheet.zig");
 const selector = @import("../selector.zig");
 const tree = @import("../tree.zig");
+const Plan = @import("../cascade/Generated.zig").Plan;
 const Tape = @import("../../Tape.zig");
 const Core = @import("../../Window.zig");
 const view = @import("../../view.zig");
@@ -692,7 +693,7 @@ pub const Context = struct {
                 continue;
             }
             if (kinds[at] == .text or tree.isAnonymous(tape, at)) continue;
-            if ((at <= up + 4 or ends[at] == ends[up]) and context.isGenerated(nodes, at)) continue;
+            if ((at <= up + Plan.first_reach or ends[at] == ends[up]) and context.isGenerated(nodes, at)) continue;
             if (from_end and at < element.node) continue;
             const sibling: tree.Element = .{ .view = element.view, .node = at };
             const counts = switch (among) {
@@ -783,7 +784,8 @@ pub const Context = struct {
     /// `::after` or `::marker` generates, which is no element to selectors. A sheet that
     /// makes no box has none.
     fn isGenerated(context: *const Context, nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) bool {
-        return !context.index.generated.isEmpty() and tree.isGenerated(nodes, node);
+        if (context.index.generated.isEmpty()) return false;
+        return tree.isGenerated(nodes, node) or (context.index.generated.holds_pictures and tree.isInGenerated(nodes, node));
     }
 
     fn anyDescendantMatches(context: *Context, part: u32, element: tree.Element, scope: Scope) bool {

@@ -7157,6 +7157,8 @@ fn boundParts(
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
         if (kept.floats.items.len == 0 and kept.atomics.items.len == 0) continue;
+        // One in a box out of flow lays out as a part of that box.
+        if (!kept.is_float_met) continue;
         var width = kept.exact_width / scale;
         if (!found.is_table_part) if (columns) |cut| {
             width = cut.lineWidth(tape.nodes.items(.key)[found.node], width).?;
@@ -7448,7 +7450,7 @@ fn findExtremes(
     var is_sized = false;
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
-        if (!kept.lacksExtremes()) continue;
+        if (!kept.lacksExtremes() or !kept.is_float_met) continue;
         kept.atomic_extremes.clearRetainingCapacity();
         for (kept.atomics.items) |offset| {
             const n = found.node + offset;

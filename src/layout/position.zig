@@ -2836,7 +2836,7 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         var at = parents[n];
         while (true) : (at = parents[at]) {
             if (tape.clipOf(at)) |found| {
-                if (tape.clips.items[found].scroll != .none) {
+                if (css_anchor.isScrollContainer(tape, at)) {
                     clip = found;
                     break;
                 }
@@ -5651,6 +5651,28 @@ const Headed = struct {
         for (0..10) |i| declare(ui, .{ .id = .index(i), .width = .fill, .height = .{ .fixed = 30 }, .background = if (i % 2 == 0) blue else green, .clickable = true });
     }
 };
+
+test "a sticky box stays inside a box that clips what overflows it and does not scroll (css-position-3 3.4)" {
+    const Clipped = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(root);
+            const port = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .clip = true, .display = .block });
+            defer ui.close(port);
+            const wide = ui.open(.{ .width = .{ .fixed = 500 }, .display = .block });
+            defer ui.close(wide);
+            declare(ui, .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .position = .sticky, .inset = &.{ .right = fixed(10) }, .margin = .{ .left = .{ .fixed = 400 } }, .background = red });
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Clipped, .{}, .{ .size = .{ .w = 800, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    const placed = try window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    try testing.expectEqual(Rect{ .x = 30, .w = 60, .h = 20 }, placed[0].shown());
+}
 
 test "a sticky header stays at the top of its scroll container, and a scroll moves it with no body, layout or paint (css-position-3 3.4)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});

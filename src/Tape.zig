@@ -2517,7 +2517,15 @@ pub fn cornerOf(tape: *const Tape, n: usize) text.LineCache.Corner {
 /// that the records of the render before named.
 pub fn appendRareLayout(tape: *Tape, gpa: Allocator, flexbox: RareLayout, lengths: ?*const style.Lengths) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
-    if (flexbox.display.isTableKind()) try tape.noteTable(gpa);
+    if (flexbox.display.isTableKind()) {
+        const display = flexbox.display.floated(flexbox.float);
+        if (display != flexbox.display) {
+            var floating = flexbox;
+            floating.display = display;
+            return tape.appendRareLayout(gpa, floating, lengths);
+        }
+        try tape.noteTable(gpa);
+    }
     const scratch = tape.layout_scratch.?;
     if (tape.rare_layouts.items.len == 0) {
         scratch.lengths.clearRetainingCapacity();
