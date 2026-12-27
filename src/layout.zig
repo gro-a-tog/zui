@@ -5330,8 +5330,9 @@ fn Pass(
                 else
                     padded,
                 // Margins below zero can leave the lines narrower than their
-                // widest part, which min-content is.
-                .max_content => @max(padded, try pass.leastContent(i)),
+                // widest part, which min-content is. A slot has no part here,
+                // and `leastContent` reads the extent this gives it.
+                .max_content => if (pass.columns.kind[i] == .slot) padded else @max(padded, try pass.leastContent(i)),
                 .fit, .grow, .fixed, .percent => padded,
             };
         }
@@ -9934,6 +9935,19 @@ test "a slot that fits is asked for its content, then for its height" {
         .{ .node = slot, .width = null },
         .{ .node = slot, .width = 120 },
     }, paragraph.calls.items);
+}
+
+test "a slot as wide as its content gets narrower with it" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const root = try append(&tape, .box, null, .{});
+    const slot = try append(&tape, .slot, root, .{ .width = .max_content });
+    for ([_]f32{ 120, 50 }) |width| {
+        var calls: [4]Paragraph.Call = undefined;
+        var paragraph: Paragraph = .{ .line = .{ .w = width, .h = 16 }, .calls = .initBuffer(&calls) };
+        _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, &paragraph, Paragraph.leafSize);
+        try std.testing.expectEqual(width, tape.nodes.items(.rect)[@backingInt(slot)].w);
+    }
 }
 
 test "a slot given a width is asked only for its height" {
