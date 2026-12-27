@@ -727,8 +727,8 @@ pub const Fragment = struct {
 };
 
 /// What `text-box-trim` leaves of a paragraph's line boxes (css-inline-3
-/// §5.3): how far above the baseline of its first line the content box
-/// starts, and how far below the baseline of its last line it ends, in
+/// §5.3): how far before the baseline of its first line the content box
+/// starts, and how far after the baseline of its last line it ends, in
 /// device pixels, each `none` for an edge that is not cut. `text-box-edge`
 /// chooses the metric of the font that each is (§5.2).
 pub const Trim = struct {

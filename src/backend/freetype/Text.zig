@@ -3287,6 +3287,12 @@ fn collectFeatures(stack: *Text, options: text.ShapeOptions, face: Served, plan:
         .normal => try features.add(kerning, 1),
         .none => try features.add(kerning, 0),
     }
+    switch (options.width) {
+        .proportional => {},
+        .half => try features.add("hwid", 1),
+        .third => try features.add("twid", 1),
+        .quarter => try features.add("qwid", 1),
+    }
     try features.toggle(keywords.common_ligatures, &.{ "liga", "clig" });
     try features.toggle(keywords.discretionary_ligatures, &.{"dlig"});
     try features.toggle(keywords.historical_ligatures, &.{"hlig"});
@@ -3680,13 +3686,16 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
         .clockwise => .clockwise,
         .counterclockwise => .counterclockwise,
     };
+    const narrow: ?text.NarrowGlyph = if (key.font.turn() == .upright) @bitCast(key.glyph) else null;
+    const glyph: u32 = if (narrow) |held| held.glyph else key.glyph;
+    const width: f32 = if (narrow) |held| held.width() else 1;
     const face = &stack.faces.items[@backingInt(stack.ownerOf(font))];
     const size = face.drawnSize(scaledSize(key.size, stack.faces.items[@backingInt(font)].percent));
     // FreeType renders nothing smaller than one pixel and would draw this
     // at that size.
     if (size == 0) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = .a8 };
     const rendered_size = try face.setRasterSize(size, stack.is_darkened);
-    const bitmap = try face.raster.render(key.glyph, .{
+    const bitmap = try face.raster.render(glyph, .{
         // The start of a glyph turned counterclockwise is its lowest point,
         // so a quarter further down is one back along its line.
         .offset_x = @as(i8, key.subpixel_x) * @as(i8, if (turn == .counterclockwise) -64 / 4 else 64 / 4),
@@ -3696,25 +3705,28 @@ pub fn rasterize(stack: *Text, gpa: Allocator, key: text.GlyphKey, out: *std.Arr
         .embedded_bitmaps = face.raster.hasColor() or !face.raster.isScalable(),
         .embolden = if (face.settings.made.bold) madeBoldStrength(size) else 0,
         .slant = face.settings.made.slant,
+        .width = width,
     });
-    const is_colored = bitmap.format == .bgra and !face.font.isInTextColor(key.glyph);
+    const is_colored = bitmap.format == .bgra and !face.font.isInTextColor(glyph);
     const format: zui.scene.AtlasFormat = if (is_colored) .rgba8 else .a8;
     if (bitmap.width == 0 or bitmap.height == 0) {
         return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
     }
 
     const scale = @as(f32, @floatFromInt(size)) / @as(f32, @floatFromInt(rendered_size));
+    // A bitmap the face carries is narrowed as it is resized.
+    const scale_x = if (bitmap.is_outline) scale else scale * width;
     const image: text.GlyphImage = .{
-        .width = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.width)) * scale)),
+        .width = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.width)) * scale_x)),
         .height = try pixelCount(u16, @max(1, @as(f32, @floatFromInt(bitmap.height)) * scale)),
-        .bearing_x = try pixelCount(i16, @as(f32, @floatFromInt(bitmap.left)) * scale),
+        .bearing_x = try pixelCount(i16, @as(f32, @floatFromInt(bitmap.left)) * scale_x),
         .bearing_y = try pixelCount(i16, -@as(f32, @floatFromInt(bitmap.top)) * scale),
         .format = format,
     };
 
     const channels: usize = if (format == .rgba8) 4 else 1;
     try out.ensureUnusedCapacity(gpa, @as(usize, image.width) * image.height * channels);
-    if (bitmap.format == .gray and rendered_size == size) {
+    if (bitmap.format == .gray and scale_x == 1) {
         for (0..bitmap.height) |y| out.appendSliceAssumeCapacity(bitmap.row(y)[0..bitmap.width]);
     } else {
         appendResized(out, bitmap, format, image.width, image.height);
@@ -6208,12 +6220,37 @@ test "an upright run stands by the font's vertical metrics and forms, as hb-shap
     const family: text.Family = .named("Noto Sans CJK JP");
     _ = try stack.addFamily(family, &.{.{ .name = "Noto Sans CJK JP" }});
     const han = try stack.matchFont(.{ .family = family });
-    try stack.shapeWith(gpa, "直骨。", han, 1000, .left_to_right, .{ .is_upright = true }, &glyphs);
-    try testing.expectEqualSlices(text.ShapedGlyph, &.{
-        .{ .glyph = 24, .font = han, .x = 0, .drop = 880, .y = 500, .advance = 1000, .cluster = 0 },
-        .{ .glyph = 29, .font = han, .x = 1000, .drop = 880, .y = 500, .advance = 1000, .cluster = 3 },
-        .{ .glyph = 35, .font = han, .x = 2000, .drop = 880, .y = 500, .advance = 1000, .cluster = 6 },
-    }, glyphs.items);
+    // At a second size too, since HarfBuzz keeps an origin of the first.
+    for ([_]f32{ 1, 0.25 }) |share| {
+        glyphs.clearRetainingCapacity();
+        try stack.shapeWith(gpa, "直骨。", han, 1000 * share, .left_to_right, .{ .is_upright = true }, &glyphs);
+        const drop: f16 = @floatCast(880 * share);
+        try testing.expectEqualSlices(text.ShapedGlyph, &.{
+            .{ .glyph = 24, .font = han, .x = 0, .drop = drop, .y = 500 * share, .advance = 1000 * share, .cluster = 0 },
+            .{ .glyph = 29, .font = han, .x = 1000 * share, .drop = drop, .y = 500 * share, .advance = 1000 * share, .cluster = 3 },
+            .{ .glyph = 35, .font = han, .x = 2000 * share, .drop = drop, .y = 500 * share, .advance = 1000 * share, .cluster = 6 },
+        }, glyphs.items);
+    }
+}
+
+test "a narrowed glyph is as high as the plain one, at its share of the width" {
+    const gpa = testing.allocator;
+    var stack: Text = try .init(gpa, testing.io, .{ .system_fonts = false });
+    defer stack.deinit();
+    const font = try stack.matchFont(.{});
+    var glyphs: std.ArrayList(text.ShapedGlyph) = .empty;
+    defer glyphs.deinit(gpa);
+    try stack.shape(gpa, "H", font, 64, .left_to_right, &glyphs);
+    var texels: std.ArrayList(u8) = .empty;
+    defer texels.deinit(gpa);
+    const plain = try stack.rasterize(gpa, .{ .font = font, .glyph = glyphs.items[0].glyph, .size = 64 * 64, .subpixel_x = 0 }, &texels);
+    texels.clearRetainingCapacity();
+    const narrow = text.NarrowGlyph.of(glyphs.items[0].glyph, 0.5).?;
+    const image = try stack.rasterize(gpa, .{ .font = font.narrowed(), .glyph = @bitCast(narrow), .size = 64 * 64, .subpixel_x = 0 }, &texels);
+    try testing.expectEqual(plain.height, image.height);
+    try testing.expectEqual(plain.bearing_y, image.bearing_y);
+    try testing.expect(@abs(@as(i32, plain.width) - 2 * @as(i32, image.width)) <= 3);
+    try testing.expectEqual(@as(usize, image.width) * image.height, texels.items.len);
 }
 
 test "a turned glyph is the horizontal one a quarter around its origin, at each quarter of a pixel" {

@@ -10,6 +10,7 @@ const style = @import("../style.zig");
 const text = @import("../text.zig");
 const bidi = @import("bidi.zig");
 const line_break = @import("line_break.zig");
+const vertical = @import("vertical.zig");
 const wrapping = @import("wrapping.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const utf8 = @import("../edit/utf8.zig");
@@ -145,6 +146,7 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, levels: []const bi
     var shift: f32 = 0;
     var pen: f32 = 0;
     var first: usize = 0;
+    const may_combine = vertical.combines(device.writing);
     while (first < glyphs.len) {
         const cluster = glyphs[first].cluster;
         var end = first + 1;
@@ -157,7 +159,9 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, levels: []const bi
             advance += glyph.advance;
         }
         var extra: f32 = 0;
-        if (unit.len != 0 and unit[0] == '\t') {
+        if (may_combine and vertical.isCombinedAt(device.writing, content, cluster)) {
+            // Characters that share the room of one take no spacing.
+        } else if (unit.len != 0 and unit[0] == '\t') {
             // A tab advances to the next stop, and to the one after it
             // when the next is closer than half a space. Stops no distance
             // apart leave it no room.

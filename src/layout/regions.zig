@@ -459,9 +459,15 @@ fn layRegions(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!Size,
 ) Error!void {
+    const has_clamp = tape.layout_scratch.?.has_clamp;
     for (level.regions.items) |*region| {
         if (!region.is_orthogonal) continue;
         bound(&level.copy, region, space.height);
+        // A clamp counts the rows of a text at the width it last laid out with,
+        // which stands in the flow around the region.
+        if (has_clamp) for (tape.nodes.items(.rect)[region.node..tape.nodes.items(.end)[region.node]]) |*rect| {
+            std.mem.swap(f32, &rect.w, &rect.h);
+        };
         try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
         switch (displayOf(tape, region.node)) {
             .table, .inline_table => try keepLeast(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize),

@@ -139,10 +139,10 @@ fn isVertical(mode: style.WritingMode) bool {
     };
 }
 
-/// How the marks of a text of `writing` set: upright where it reads vertically,
-/// whatever its orientation (§3.1), and with the line elsewhere.
+/// How the marks of a text of `writing` set: upright in a vertical typographic
+/// mode (§3.1), and as the text does elsewhere.
 pub fn writingOf(writing: Writing) Writing {
-    return .{ .mode = writing.mode, .orientation = .upright };
+    return .{ .mode = writing.mode, .orientation = if (vertical.isCentral(writing)) .upright else writing.orientation };
 }
 
 /// Which characters take no mark: CSS's `text-emphasis-skip`.

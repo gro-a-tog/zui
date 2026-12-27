@@ -453,19 +453,14 @@ pub const Span = struct {
 pub const Side = enum { over, under };
 
 /// The side of a line of `writing` that takes an underline at `position` with
-/// text in `language`, or null where it goes by the baseline: in a line that
-/// reads horizontally, and in a vertical one on the alphabetic baseline that
-/// names no side (css-text-decor-4 §2.7 and appendix B).
+/// text in `language`, or null where it goes by the baseline, as in text that
+/// sets as if in a horizontal line (css-text-decor-4 §2.7 and appendix B).
 fn sideOf(position: decoration.UnderlinePosition, writing: Writing, language: text.Language) ?Side {
-    switch (writing.mode) {
-        .vertical_rl, .vertical_lr => {},
-        .horizontal_tb, .sideways_rl, .sideways_lr => return null,
-    }
+    if (!vertical.isCentral(writing)) return null;
     return switch (position.side) {
         .left => .under,
         .right => .over,
         .auto => {
-            if (!vertical.isCentral(writing)) return null;
             for ([_][]const u8{ "ja", "ko", "mn" }) |code| {
                 if (language.code[2] == 0 and std.mem.eql(u8, language.code[0..2], code)) return .over;
             }

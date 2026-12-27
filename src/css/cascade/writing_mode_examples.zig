@@ -124,7 +124,7 @@ test "each flow-relative side is the one the element's own mode and direction pu
     for (flows) |flow| {
         const own, const sides = flow;
         const root: Element = .{ .box = .{ .id = .named("a"), .classes = classes(&.{ "a", "b" }) } };
-        const css = try std.fmt.allocPrintSentinel(testing.allocator,
+        const css = try testing.allocator.printSentinel(
             \\.a {{ {s} }}
             \\.b {{ position: relative; margin-block: 1px 3px; margin-inline: 4px 2px;
             \\  padding-block-start: 1px; padding-inline-end: 2px; padding-block-end: 3px; padding-inline-start: 4px;

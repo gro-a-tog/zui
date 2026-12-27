@@ -46,6 +46,30 @@ pub const FontId = enum(u16) {
         std.safety.assert(way == .clockwise or way == .counterclockwise);
         return @fromBackingInt(@backingInt(font.face()) | (@as(u16, @backingInt(way)) << turn_shift));
     }
+
+    /// The face with its glyphs upright and narrowed, whose `glyph` is a
+    /// `NarrowGlyph`.
+    pub fn narrowed(font: FontId) FontId {
+        return @fromBackingInt(@backingInt(font.face()) | (@as(u16, @backingInt(Turn.upright)) << turn_shift));
+    }
+};
+
+/// A glyph with a share of its width, as those of characters that share the
+/// room of one have where they are wider (css-writing-modes-4 §9.1.3).
+pub const NarrowGlyph = bitpack struct(u32) {
+    glyph: u16,
+    /// In 65,536ths.
+    share: u16,
+
+    /// `glyph` at `share` of its width, which is over 0 and under 1, or null
+    /// for a glyph past those an OpenType font can have.
+    pub fn of(glyph: u32, share: f32) ?NarrowGlyph {
+        return .{ .glyph = std.math.cast(u16, glyph) orelse return null, .share = std.math.lossyCast(u16, @round(share * 65536)) };
+    }
+
+    pub fn width(narrow: NarrowGlyph) f32 {
+        return @as(f32, narrow.share) / 65536;
+    }
 };
 
 const Turn = @import("style/writing_mode.zig").Turn;
@@ -872,6 +896,12 @@ pub const ShapeOptions = struct {
     /// advance then run down the line, and its `y` runs to the left from the
     /// middle of the line.
     is_upright: bool = false,
+    /// The width of the glyphs the run takes where the font has them.
+    width: Width = .proportional,
+
+    /// Glyphs drawn for a share of an em: the features `hwid`, `twid` and
+    /// `qwid`.
+    pub const Width = enum { proportional, half, third, quarter };
 };
 
 /// A font file that an app hands the stack, by the name a sheet's `src:

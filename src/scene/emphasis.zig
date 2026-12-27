@@ -14,7 +14,6 @@ const inline_layout = @import("../layout/inline.zig");
 const ruby = @import("../layout/ruby.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
-const style = @import("../style.zig");
 const text = @import("../text.zig");
 const caret = @import("../text/caret.zig");
 const emphasis = @import("../text/emphasis.zig");
@@ -22,6 +21,7 @@ const Emphasis = emphasis.Emphasis;
 const text_element = @import("../text/element.zig");
 const typographic = @import("../text/typographic.zig");
 const vertical = @import("../text/vertical.zig");
+const Writing = @import("../style/writing_mode.zig").Writing;
 const text_shadow = @import("text_shadow.zig");
 const visibility = @import("../visibility.zig");
 
@@ -72,6 +72,7 @@ const Painter = struct {
     /// The frame in which the marks of a vertical text stand, or null for a
     /// horizontal text.
     flow: ?vertical.Frame = null,
+    writing: Writing = .{},
 
     /// Shapes the mark of `marks` for the texts that show as `run` does, and
     /// returns whether it shows anything.
@@ -80,6 +81,7 @@ const Painter = struct {
         const spacing = tape.spacings.?.get(run.spacing);
         painter.marks = marks;
         painter.color = marks.color orelse run.color;
+        painter.writing = spacing.writing;
         painter.letter = spacing.letterSpacing().resolve(run.size) * painter.target.scale;
         painter.shaped = try system.shapeEmphasis(painter.gpa, &marks.mark, run.font, px, spacing.writing);
         const own = system.fontMetrics(try system.matchFont(painter.gpa, run.font), px);
@@ -152,7 +154,7 @@ const Painter = struct {
                         .auto => unreachable,
                     };
                 }
-                try painter.paintRow(system, bytes, glyphs[unit.first..unit.end], unit.text_end, rows.levels.items, .{ .x = left, .y = baseline });
+                try painter.paintRow(system, bytes, glyphs[unit.first..unit.end], .{ unit.text_start, unit.text_end }, rows.levels.items, .{ .x = left, .y = baseline });
             }
         }
         painter.end(run);
@@ -184,7 +186,7 @@ const Painter = struct {
             }
             const row_baseline = if (mode.hasFlippedLines()) line.flippedBaseline(i) else line.rowBaseline(i);
             const baseline = origin.y + painter.baselineOf(row_baseline + at.y);
-            try painter.paintRow(system, line.text, line.glyphs, @intCast(line.text.len), levels, .{ .x = origin.x + at.x, .y = baseline });
+            try painter.paintRow(system, line.text, line.glyphs, .{ 0, @intCast(line.text.len) }, levels, .{ .x = origin.x + at.x, .y = baseline });
         }
         painter.end(run);
     }
@@ -192,13 +194,13 @@ const Painter = struct {
     /// Draws the marks of the characters of `bytes` whose glyphs
     /// `mark_rows.glyphs` holds where they stand right of `origin`, which is on
     /// their baseline, in device pixels. `all` holds every glyph of the text,
-    /// whose last byte is before `text_end`.
+    /// which is from the first byte of `span` to the second.
     fn paintRow(
         painter: *Painter,
         system: anytype,
         bytes: []const u8,
         all: []const text.ShapedGlyph,
-        text_end: u32,
+        span: [2]u32,
         levels: []const text.bidi.Level,
         origin: Point,
     ) @TypeOf(system.*).Error!void {
@@ -209,29 +211,37 @@ const Painter = struct {
             // A mark goes with the whole character, which a font may lack a
             // part of and another shape as a cluster of its own.
             if (!grapheme.isBoundary(bytes, cluster.start)) continue;
-            const shown = bytes[cluster.start..clusterEnd(all, cluster.start, text_end)];
+            const shown = bytes[cluster.start..clusterEnd(all, cluster.start, span[1])];
             var count: f32 = 0;
             var counted = grapheme.iterator(shown);
             while (counted.next()) |character| count += @floatFromInt(@intFromBool(emphasis.takesRoom(character)));
             if (count == 0) continue;
+            // Characters that share the room of one take one mark, and no letter
+            // spacing (css-writing-modes-4 §9.1.2).
+            const is_combined = vertical.isCombinedAt(painter.writing, bytes[span[0]..span[1]], cluster.start - span[0]);
+            if (is_combined) count = 1;
             // The characters of a ligature share its width, and none of them is
             // in the middle of the letter spacing right of it.
             const share = (cluster.right - cluster.left) / count;
             const start = if (cluster.level & 1 == 1) cluster.right - share else cluster.left;
-            var center = start + (share - painter.letter) / 2;
+            var center = start + (share - if (is_combined) 0 else painter.letter) / 2;
             var characters = grapheme.iterator(shown);
             while (characters.next()) |character| {
                 if (!emphasis.takesRoom(character)) continue;
-                if (!painter.marks.skip.takes(character)) try painter.paintMark(system, .{ .x = origin.x + center - painter.shaped.width / 2, .y = origin.y + painter.rise });
-                center += if (cluster.level & 1 == 1) -share else share;
+                if (!painter.marks.skip.takes(character)) {
+                    try painter.paintMark(system, .{ .x = origin.x + center - painter.shaped.width / 2, .y = origin.y + painter.rise });
+                    if (is_combined) break;
+                }
+                if (!is_combined) center += if (cluster.level & 1 == 1) -share else share;
             }
         }
     }
 
-    /// The whole device pixel of a baseline at `y` of the lines, where the
-    /// glyphs on it stand.
+    /// Where the glyphs on a baseline at `y` of the lines stand: on a whole device
+    /// pixel, which in a vertical line `System.verticalRecord` finds, since an
+    /// upright glyph stands on a quarter of one.
     fn baselineOf(painter: *const Painter, y: f32) f32 {
-        return if (painter.flow) |flow| flow.baselineOf(y) else @floor(y + 0.5);
+        return if (painter.flow) |flow| flow.underOf(y) else @floor(y + 0.5);
     }
 
     /// The record of `glyph` of the mark whose left end and baseline are at `pen`.

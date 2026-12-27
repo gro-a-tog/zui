@@ -222,6 +222,67 @@ test "the marks of a vertical line stand upright at its right or its left, each 
     });
 }
 
+const all_combined: Writing = .{ .mode = .vertical_rl, .combine = .all };
+
+test "characters that share the room of one stand in the middle of its square, narrowed where they are wider (css-writing-modes-4 9.1.2)" {
+    // Two are as wide as the square. Three are half as wide again, and each has
+    // two thirds of its width.
+    try expectPage(&.{"12"}, .{ .writing = all_combined }, &.{
+        .{ .x = 40, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 47, .y = 20, .w = 7, .h = 11 },
+    });
+    try expectPage(&.{"123"}, .{ .writing = all_combined }, &.{
+        .{ .x = 40, .y = 20, .w = 5, .h = 11 },
+        .{ .x = 44, .y = 20, .w = 5, .h = 11 },
+        .{ .x = 49, .y = 20, .w = 5, .h = 11 },
+    });
+    try expectPage(&.{"\u{6f22}12\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl, .combine = .digits_2 } }, &.{
+        .{ .x = 43, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 40, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 47, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 43, .y = 48, .w = 7, .h = 11 },
+    });
+}
+
+test "characters that share the room of one take no letter spacing, and have one mark over them" {
+    try expectPage(&.{"12\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl, .combine = .digits_2 }, .letter_spacing = 3, .emphasis = &dotted }, &.{
+        .{ .x = 33, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 40, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 36, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 49, .y = 24, .w = 4, .h = 5 },
+        .{ .x = 49, .y = 38, .w = 4, .h = 5 },
+    });
+}
+
+test "white space alone in an inline box of its own keeps the room of one, and none beside a character there" {
+    const Blank = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const collapsing: @FieldType(style.TextSpacing, "wrapping") = .{ .collapse = .collapse };
+            const root = ui.open(.{ .padding = .{ .left = 10, .top = 20 } });
+            defer ui.close(root);
+            ui.styleText(.{ .size = 14, .spacing = &.{ .writing = .{ .mode = .vertical_rl }, .wrapping = collapsing } });
+            const paragraph = ui.openParagraph(.{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 } }, .{});
+            defer ui.closeParagraph(paragraph);
+            for ([_][]const u8{ " ", " 1 " }) |word| {
+                const box = ui.open(.{ .display = .@"inline" });
+                defer ui.close(box);
+                ui.styleText(.{ .spacing = &.{ .writing = all_combined, .wrapping = collapsing } });
+                ui.write(word, .{});
+            }
+            ui.write("\u{6f22}", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Blank, .{}, .{ .size = page_size });
+    defer window.deinit();
+    try window.frame();
+    try expectGlyphs(&window, &.{
+        .{ .x = 43, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 43, .y = 48, .w = 7, .h = 11 },
+    });
+}
+
 test "a line cut short ends in an ellipsis that turns with it" {
     var turned: [6]Rect = undefined;
     for (&turned, 0..) |*rect, i| rect.* = .{ .x = 44, .y = 20 + 7 * @as(f32, @floatFromInt(i)), .w = 11, .h = 7 };
@@ -233,25 +294,128 @@ test "a line cut short ends in an ellipsis that turns with it" {
     });
 }
 
-/// Expects a text of one row in a page of `writing`, which does not fit it, to
-/// show its glyphs and its ellipsis at `expected`.
+/// Expects a text of one row in a page of `writing`, which does not fit it, and
+/// a paragraph of one, to show their glyphs and their ellipsis at `expected`.
 fn expectCut(comptime writing: Writing, expected: []const Rect) !void {
-    const Cut = struct {
+    inline for (.{ false, true }) |is_paragraph| {
+        const Cut = struct {
+            pub const Props = struct {};
+
+            pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+                const root = ui.open(.{ .padding = .{ .left = 10, .top = 20 } });
+                defer ui.close(root);
+                ui.styleText(.{ .size = 14, .spacing = &.{ .writing = writing } });
+                const box: style.Box = .{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 }, .classes = &.{.fromName("cut")} };
+                if (is_paragraph) {
+                    const paragraph = ui.openParagraph(box, .{});
+                    defer ui.closeParagraph(paragraph);
+                    ui.write("abcdefghij", .{});
+                } else {
+                    const element = ui.open(box);
+                    defer ui.close(element);
+                    ui.write("abcdefghij", .{ .width = .fill, .overflow = .ellipsis });
+                }
+            }
+        };
+        var window: TestWindow = try .init(testing.allocator, testing.io, Cut, .{}, .{ .size = page_size, .sheet = ".cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }" });
+        defer window.deinit();
+        try window.frame();
+        const painted = try testing.allocator.dupe(Rect, expected);
+        defer testing.allocator.free(painted);
+        // A paragraph paints its ellipsis before its runs.
+        if (is_paragraph) std.mem.rotate(Rect, painted, painted.len - 1);
+        try expectGlyphs(&window, painted);
+    }
+}
+
+test "a first letter that floats starts the lines beside it, in a box with its padding on the sides of the screen (css-pseudo-4 2.2)" {
+    // The letter is 7 along a line 15 high, and its box starts at the line's
+    // start and the block's.
+    try expectFirstLetter(.{ .mode = .vertical_rl }, .{ .x = 34, .y = 20, .w = 21, .h = 11 }, &.{
+        .{ .x = 42, .y = 21, .w = 11, .h = 7 },
+        .{ .x = 44, .y = 31, .w = 11, .h = 7 },
+    });
+    try expectFirstLetter(.{ .mode = .vertical_lr }, .{ .x = 10, .y = 20, .w = 21, .h = 11 }, &.{
+        .{ .x = 18, .y = 21, .w = 11, .h = 7 },
+        .{ .x = 14, .y = 31, .w = 11, .h = 7 },
+    });
+    try expectFirstLetter(.{ .mode = .sideways_lr }, .{ .x = 10, .y = 54, .w = 21, .h = 11 }, &.{
+        .{ .x = 14, .y = 55, .w = 11, .h = 7 },
+        .{ .x = 10, .y = 47, .w = 11, .h = 7 },
+    });
+}
+
+/// Expects the box of the first letter of "ab" in a page of `writing` at `box`
+/// and the glyphs at `glyphs`, in the order of the text.
+fn expectFirstLetter(comptime writing: Writing, box: Rect, glyphs: []const Rect) !void {
+    const Letter = struct {
         pub const Props = struct {};
 
         pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
             const root = ui.open(.{ .padding = .{ .left = 10, .top = 20 } });
             defer ui.close(root);
             ui.styleText(.{ .size = 14, .spacing = &.{ .writing = writing } });
-            const box = ui.open(.{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 } });
-            defer ui.close(box);
-            ui.write("abcdefghij", .{ .width = .fill, .overflow = .ellipsis });
+            const paragraph = ui.openParagraph(.{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 }, .classes = &.{.fromName("letter")} }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("ab", .{});
         }
     };
-    var window: TestWindow = try .init(testing.allocator, testing.io, Cut, .{}, .{ .size = page_size });
+    var window: TestWindow = try .init(testing.allocator, testing.io, Letter, .{}, .{ .size = page_size, .sheet = ".letter::first-letter { float: left; padding: 1px 2px 3px 4px; background: #ff0000 }" });
     defer window.deinit();
     try window.frame();
-    try expectGlyphs(&window, expected);
+    try expectRecords(&window, .quad, &.{box});
+    try expectGlyphs(&window, glyphs);
+}
+
+/// A window of a paragraph "a" of 14 pixels in class `line` at (10, 20), with an
+/// inline block "b" in class `box` after it where `has_box`.
+fn openStyled(comptime has_box: bool, sheet: []const u8) !TestWindow {
+    const Styled = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .padding = .{ .left = 10, .top = 20 } });
+            defer ui.close(root);
+            const paragraph = ui.openParagraph(.{ .display = .block, .classes = &.{.fromName("line")} }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("a", .{});
+            if (has_box) {
+                const box = ui.open(.{ .display = .inline_block, .classes = &.{.fromName("box")} });
+                defer ui.close(box);
+                ui.write("b", .{});
+            }
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Styled, .{}, .{ .size = page_size, .sheet = sheet });
+    errdefer window.deinit();
+    try window.frame();
+    return window;
+}
+
+test "text-box-trim cuts a vertical line at the block's start, which is line-under in vertical-lr (css-inline-3 5.3)" {
+    // The line is 35 wide, and the font 8 over its baseline and 7 under it.
+    inline for (.{
+        .{ "vertical-lr; text-box: trim-start text", 25, 14 },
+        .{ "vertical-lr; text-box: trim-end text", 25, 24 },
+        .{ "vertical-rl; text-box: trim-start text", 25, 24 },
+        .{ "vertical-lr; text-box: trim-start text alphabetic", 21, 10 },
+    }) |case| {
+        errdefer std.log.err("{s}", .{case[0]});
+        var window = try openStyled(false, ".line { font-size: 14px; line-height: 35px; writing-mode: " ++ case[0] ++ "; background: #ff0000 }");
+        defer window.deinit();
+        try expectRecords(&window, .quad, &.{.{ .x = 10, .y = 20, .w = case[1], .h = 7 }});
+        try expectGlyphs(&window, &.{.{ .x = case[2], .y = 20, .w = 11, .h = 7 }});
+    }
+}
+
+test "an inline block whose lines are horizontal stands in the middle of a vertical line (css-writing-modes-4 4.3)" {
+    var window = try openStyled(true, ".line { font-size: 14px; writing-mode: vertical-rl } .box { writing-mode: horizontal-tb; width: 30px; height: 15px; background: #ff0000 }");
+    defer window.deinit();
+    try expectRecords(&window, .quad, &.{.{ .x = 10, .y = 27, .w = 30, .h = 15 }});
+    try expectGlyphs(&window, &.{
+        .{ .x = 22, .y = 20, .w = 11, .h = 7 },
+        .{ .x = 10, .y = 27, .w = 7, .h = 11 },
+    });
 }
 
 test "a warm frame of vertical text allocates nothing" {

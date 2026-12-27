@@ -9,6 +9,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const grapheme = @import("../edit/grapheme.zig");
 const css_clamp = @import("../layout/clamp.zig");
+const css_flows = @import("../layout/flows.zig");
 const float = @import("../layout/float.zig");
 const block_item = @import("../layout/block_item.zig");
 const inline_layout = @import("../layout/inline.zig");
@@ -953,11 +954,19 @@ pub fn isClampSettled(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, 
         if (run.spacing == .none or !spacings.get(run.spacing).wrapping.isClamped()) continue;
         const is_anchor = run.max_lines == Tape.paragraph_lines;
         if (!is_anchor and isRun(tape, @intCast(n))) continue;
-        const width = if (is_anchor) placedWidth(tape, payload, rect.w, scale) else rect.w;
+        const placed = lineSize(tape, @intCast(n), rect);
+        const width = if (is_anchor) placedWidth(tape, payload, placed.w, scale) else placed.w;
         const size = try measure(system, gpa, tape, payload, scale, frame, width);
-        if (@abs(size.h - rect.h) > 1 / scale) return false;
+        if (@abs(size.h - placed.h) > 1 / scale) return false;
     }
     return true;
+}
+
+/// How large `rect`, that of text `n` of `tape`, is along its lines and across
+/// them.
+fn lineSize(tape: *const Tape, n: u32, rect: geometry.Rect) geometry.Size {
+    const lines: css_flows.Lines = .of(tape, n);
+    return if (lines.mode.isOrthogonal(lines.frame)) .{ .w = rect.h, .h = rect.w } else .{ .w = rect.w, .h = rect.h };
 }
 
 /// The width that the lines of the paragraph that text `index` of `tape`
@@ -993,7 +1002,7 @@ fn isClampedBy(tape: *const Tape, run: Tape.Text, owner: u17) bool {
 /// it: the lines of the paragraph it anchors, or the rows of a text. A
 /// text that layout gave no width shows none.
 pub fn rowsOf(system: anytype, gpa: Allocator, tape: *Tape, n: u32, scale: f32, frame: u32, comptime may_shape: bool) @TypeOf(system.*).Error!u32 {
-    const width = tape.nodes.items(.rect)[n].w;
+    const width = lineSize(tape, n, tape.nodes.items(.rect)[n]).w;
     if (width <= 0) return 0;
     const index = tape.nodes.items(.payload)[n];
     const run = &tape.texts.items[index];
@@ -1081,10 +1090,10 @@ noinline fn paragraphClamp(system: anytype, gpa: Allocator, tape: *Tape, index: 
 
 /// The edges `text-box-trim` cuts the lines of the paragraph that text
 /// `index` of `tape` anchors to, in device pixels (css-inline-3 §5.3): the
-/// over edge where it holds the first formatted line of an element that trims
-/// its start, and the under edge for the last line and the end.
-/// `text-box-edge` names each edge's metric (§5.2), in whole pixels. The over
-/// edge takes the font a sheet's `::first-line` gives (css-pseudo-4 §2.3).
+/// start where it holds the first formatted line of an element that trims
+/// its start, and the end for the last line and the end.
+/// `text-box-edge` names each edge's metric (§5.2), in whole pixels. The start
+/// takes the font a sheet's `::first-line` gives (css-pseudo-4 §2.3).
 fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale: f32) @TypeOf(system.*).Error!inline_layout.Trim {
     const run = tape.texts.items[index];
     const box = tape.spacings.?.get(run.spacing).text_box;
@@ -1094,15 +1103,24 @@ fn trimOf(system: anytype, gpa: Allocator, tape: *const Tape, index: u32, scale:
     const in_columns = tape.columnScratch() != null;
     if (!trims_start and !trims_end and !in_columns) return .{};
     return .{
-        .over = if (trims_start) .fromPixels(try overOf(system, gpa, tape, box, firstLineRun(tape, index, run), scale)) else .none,
-        .under = if (trims_end) .fromPixels(try underOf(system, gpa, tape, box, run, scale)) else .none,
-        .column_over = if (in_columns and box.trims_start) .fromPixels(try overOf(system, gpa, tape, box, run, scale)) else .none,
-        .column_under = if (in_columns and box.trims_end) .fromPixels(try underOf(system, gpa, tape, box, run, scale)) else .none,
+        .over = if (trims_start) .fromPixels(try edgeOf(system, gpa, tape, box, firstLineRun(tape, index, run), scale, .start)) else .none,
+        .under = if (trims_end) .fromPixels(try edgeOf(system, gpa, tape, box, run, scale, .end)) else .none,
+        .column_over = if (in_columns and box.trims_start) .fromPixels(try edgeOf(system, gpa, tape, box, run, scale, .start)) else .none,
+        .column_under = if (in_columns and box.trims_end) .fromPixels(try edgeOf(system, gpa, tape, box, run, scale, .end)) else .none,
     };
 }
 
-/// The distance from the baseline up to the over edge of `box`, that of a
-/// text in the font of `run`.
+/// The distance from the baseline of a line of `run` to the edge of `box` at
+/// `side` of the block, which is line-under at the start of `vertical-lr`.
+fn edgeOf(system: anytype, gpa: Allocator, tape: *const Tape, box: style_text_spacing.TextBox, run: Tape.Text, scale: f32, side: enum { start, end }) @TypeOf(system.*).Error!f32 {
+    const writing = writingOf(tape, run);
+    const drop = if (vertical.isCentral(writing)) vertical.alphabeticDrop(system.fontMetrics(try faceOf(system, gpa, tape, run), run.size * scale)) else 0;
+    const is_over = (side == .start) != writing.mode.hasFlippedLines();
+    return if (is_over) try overOf(system, gpa, tape, box, run, scale) - drop else try underOf(system, gpa, tape, box, run, scale) + drop;
+}
+
+/// The distance from the alphabetic baseline up to the over edge of `box`,
+/// that of a text in the font of `run`.
 fn overOf(system: anytype, gpa: Allocator, tape: *const Tape, box: style_text_spacing.TextBox, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!f32 {
     const px = run.size * scale;
     const face = try faceOf(system, gpa, tape, run);
@@ -1113,7 +1131,7 @@ fn overOf(system: anytype, gpa: Allocator, tape: *const Tape, box: style_text_sp
     };
 }
 
-/// The distance from the baseline down to the under edge of `box`.
+/// The distance from the alphabetic baseline down to the under edge of `box`.
 fn underOf(system: anytype, gpa: Allocator, tape: *const Tape, box: style_text_spacing.TextBox, run: Tape.Text, scale: f32) @TypeOf(system.*).Error!f32 {
     return switch (box.under) {
         .text => @round(system.fontMetrics(try faceOf(system, gpa, tape, run), run.size * scale).descent),
@@ -1128,8 +1146,9 @@ fn underOf(system: anytype, gpa: Allocator, tape: *const Tape, box: style_text_s
 noinline fn trimBox(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, n: u32, scale: f32, made: *inline_layout.Box) @TypeOf(system.*).Error!void {
     const box = tape.spacings.?.get(run.spacing).text_box;
     const owner = style_text_spacing.TextBox.ownerOf(n);
-    if (box.trims_start and box.start_owner == owner) made.padding.top -= made.ascent - try overOf(system, gpa, tape, box, run, scale);
-    if (box.trims_end and box.end_owner == owner) made.padding.bottom -= made.descent - try underOf(system, gpa, tape, box, run, scale);
+    const start, const end = if (writingOf(tape, run).mode.hasFlippedLines()) .{ made.descent, made.ascent } else .{ made.ascent, made.descent };
+    if (box.trims_start and box.start_owner == owner) made.padding.top -= start - try edgeOf(system, gpa, tape, box, run, scale, .start);
+    if (box.trims_end and box.end_owner == owner) made.padding.bottom -= end - try edgeOf(system, gpa, tape, box, run, scale, .end);
 }
 
 /// `run`, the anchor of the paragraph that text `index` of `tape` anchors,
@@ -1252,7 +1271,7 @@ noinline fn keepsBaselines(
     scale: f32,
 ) @TypeOf(system.*).Error!bool {
     const kept = &paragraphs.kept.items[p];
-    const first = paragraphs.declared.items[p].node;
+    const declared = paragraphs.declared.items[p];
     const atomics = kept.atomics.items;
     var met: usize = 0;
     for (kept.shaped.units.items) |*unit| {
@@ -1261,8 +1280,7 @@ noinline fn keepsBaselines(
         if (met == atomics.len) break;
         if (unit.element != atomics[met]) continue;
         met += 1;
-        const ascent = try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, first + unit.element, scale) orelse unit.height;
-        if (ascent != unit.ascent) return false;
+        if (try atomicAscent(system, gpa, tape, paragraphs, kept, declared, declared.node + unit.element, unit.height, scale) != unit.ascent) return false;
     }
     return block_item.keepsPlaces(kept, scale);
 }
@@ -2036,6 +2054,7 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
         const before = state.before;
         // One that starts a line leaves no place for that line to end.
         const follows_space = std.mem.endsWith(u8, before, " ");
+        if (isCombinedBox(unit.*, value)) state.is_after_space = false;
         if (value.text_transform.isNone()) {
             try white_space.append(gpa, &shaped.text, bytes, value.wrapping.collapse, &state);
         } else {
@@ -2049,6 +2068,13 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
         try transform.appendAfter(gpa, &shaped.text, flowingEnd(shaped), bytes, value.text_transform);
     }
     unit.text_end = @intCast(shaped.text.items.len);
+}
+
+/// Whether all of the inline box that holds the run `unit` of `value` shares the
+/// room of one character, which it takes even where it is blank
+/// (css-writing-modes-4 §9.1.2). White space between boxes has no such box.
+fn isCombinedBox(unit: inline_layout.Unit, value: style.TextSpacing) bool {
+    return unit.box != 0 and value.writing.combine == .all and vertical.combines(value.writing);
 }
 
 /// What the run that comes next in `shaped` collapses its white space after. A
@@ -2084,7 +2110,9 @@ noinline fn trimLastSpace(tape: *const Tape, shaped: *inline_layout.Shaped, edge
     if (last.is_atomic) return;
     const run = tape.texts.items[tape.nodes.items(.payload)[first + last.element]];
     if (run.spacing == .none) return;
-    white_space.trimEnd(&shaped.text, last.text_start, tape.spacings.?.get(run.spacing).wrapping.collapse);
+    const value = tape.spacings.?.get(run.spacing);
+    if (isCombinedBox(last.*, value)) return;
+    white_space.trimEnd(&shaped.text, last.text_start, value.wrapping.collapse);
     last.text_end = @intCast(shaped.text.items.len);
     for (edges) |*edge| edge.offset = @min(edge.offset, last.text_end);
 }
@@ -2155,6 +2183,7 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
     const anchor = tape.texts.items[declared.anchor].spacing;
     const shows_hyphen = anchor != .none and tape.spacings.?.get(anchor).wrapping.hyphens.showsHyphen();
     var words: Words = .{};
+    var has_combined = false;
     for (shaped.units.items) |*unit| {
         if (unit.is_atomic) continue;
         const n = declared.node + unit.element;
@@ -2170,7 +2199,11 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
             try line_break.tailor(own_gpa, shaped.text.items, unit.text_start, unit.text_end, rules, &paragraphs.opportunities, 0);
             if (rules.emergency != .none) shaped.tailored.emergency = true;
         }
+        const is_combined = vertical.combines(value.writing);
+        has_combined = has_combined or is_combined;
+        if (is_combined) vertical.dropBreaksInside(value.writing, shaped.text.items, unit.text_start, unit.text_end, &paragraphs.opportunities);
         const hyphenation = spacing.Device.hyphenationOf(value);
+        if (is_combined and value.writing.combine == .all) continue;
         if (!shows_hyphen or hyphenation.language == .none or rules.is_nowrap) continue;
         // Runs that stand end to end under one language break together,
         // so that a word that an inline box cuts breaks as one word.
@@ -2183,6 +2216,13 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
     const kept = &paragraphs.kept.items[p];
     if (shaped.boxes.items.len > 1 or kept.atomics.items.len != 0 or kept.floats.items.len != 0) try tailorBoundaries(tape, paragraphs, p);
     try words.hyphenate(paragraphs, shaped);
+    // Once the places to break are known, which the characters themselves say.
+    if (has_combined) for (shaped.units.items) |unit| {
+        const n = declared.node + unit.element;
+        if (unit.is_atomic or kinds[n] != .text or tape.texts.items[payloads[n]].spacing == .none) continue;
+        const value = tape.spacings.?.get(tape.texts.items[payloads[n]].spacing);
+        vertical.holdSpaces(value.writing, shaped.text.items[unit.text_start..unit.text_end], value.wrapping.collapse.isCollapsing());
+    };
 }
 
 /// Decides again the place between each two units of paragraph `p` that
@@ -2440,7 +2480,7 @@ fn appendAtomic(
         .first = 0,
         .end = 0,
         .height = height,
-        .ascent = atomicAscent(writingOf(tape, tape.texts.items[declared.anchor]), try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, first, n, scale), height),
+        .ascent = try atomicAscent(system, gpa, tape, paragraphs, kept, declared, n, height, scale),
         .is_atomic = true,
         .vertical_align = paragraphs.alignmentOf(n),
         .text_start = offset,
@@ -2451,13 +2491,29 @@ fn appendAtomic(
     try kept.atomics.append(own_gpa, n - first);
 }
 
-/// How far under the over edge of an atomic inline `height` high in a line of
-/// `writing` its baseline stands, where `baseline` is how far it is from the
-/// edge at the block's start, or null for a box that has none, whose middle or
-/// under edge stands in (css-writing-modes-4 §4.3).
-fn atomicAscent(writing: writing_mode.Writing, baseline: ?f32, height: f32) f32 {
-    const found = baseline orelse return if (vertical.isCentral(writing)) height / 2 else height;
-    return if (writing.mode.hasFlippedLines()) height - found else found;
+/// How far under the over edge of atomic inline `n`, `height` high in a line of
+/// the paragraph `declared`, its baseline stands. The middle or the under edge
+/// stands in for one that has none, as has one whose lines run across those
+/// around it (css-writing-modes-4 §4.3).
+fn atomicAscent(
+    system: anytype,
+    gpa: Allocator,
+    tape: *const Tape,
+    paragraphs: *const inline_layout.Scratch,
+    kept: *const inline_layout.Kept,
+    declared: Tape.Paragraph,
+    n: u32,
+    height: f32,
+    scale: f32,
+) @TypeOf(system.*).Error!f32 {
+    const writing = writingOf(tape, tape.texts.items[declared.anchor]);
+    const own: css_flows.Lines = .of(tape, n);
+    const found = if (own.mode.isOrthogonal(writing.mode))
+        null
+    else
+        try inline_layout.atomicBaseline(system, gpa, tape, paragraphs, kept, declared.node, n, scale);
+    const baseline = found orelse return if (vertical.isCentral(writing)) height / 2 else height;
+    return if (writing.mode.hasFlippedLines()) height - baseline else baseline;
 }
 
 /// Gives each byte of paragraph `p`'s text its embedding level by UAX #9,
@@ -2611,6 +2667,8 @@ fn canJoin(
     const b = tape.texts.items[payloads[first + unit.element]];
     if (!std.meta.eql(a.font, b.font) or a.spacing != b.spacing) return false;
     if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity) != null) return false;
+    // Characters share the room of one only within one box.
+    if (a.spacing != .none and vertical.combines(tape.spacings.?.writingOf(a.spacing))) return false;
     return meetsAt(shaped, edges, levels, unit.text_start);
 }
 
@@ -2791,7 +2849,7 @@ pub fn placeInside(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.floats.items.len != 0) placeFloats(tape, kept, declared.node, scale, at);
     if (kept.atomics.items.len != 0) kept.placeAtomics(tape, declared.node, scale, at);
     if (kept.floats.items.len != 0 or kept.atomics.items.len != 0) try shiftParts(tape, paragraphs, p, scale, at);
-    if (paragraphs.firsts.items.len != 0) try placeFirsts(paragraphs, p, scale);
+    if (paragraphs.firsts.items.len != 0) try placeFirsts(tape, paragraphs, p, scale);
 }
 
 /// Gives the lines of a paragraph the indent and the wrapping of its
@@ -2823,10 +2881,11 @@ fn indentOf(indent: style_text_spacing.Indent, scale: f32) style_text_spacing.In
 /// Places the floating first letter of paragraph `p` and gives each run
 /// split into parts the rectangle of all of them. Out of line, and asked
 /// for only in a tape whose sheet styles a first line or a first letter.
-noinline fn placeFirsts(paragraphs: *inline_layout.Scratch, p: u32, scale: f32) Allocator.Error!void {
-    const firsts = paragraphs.firstsOf(paragraphs.declared.items[p].node) orelse return;
+noinline fn placeFirsts(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) Allocator.Error!void {
+    const declared = paragraphs.declared.items[p];
+    const firsts = paragraphs.firstsOf(declared.node) orelse return;
     const kept = &paragraphs.kept.items[p];
-    if (firsts.letter) |letter| try typographic.placeLetter(paragraphs.gpa, kept, letter, scale);
+    if (firsts.letter) |letter| try typographic.placeLetter(paragraphs.gpa, kept, writingOf(tape, tape.texts.items[declared.anchor]).mode, letter, scale);
     typographic.placeParts(kept, scale);
 }
 
@@ -2962,8 +3021,9 @@ pub fn snapped(rect: geometry.Rect, scale: f32, at: geometry.Point) geometry.Rec
 }
 
 /// Appends the glyph records of text element `n` of `tape`, a run of
-/// paragraph `p`, to `out`, with the paragraph's content box corner at
-/// `origin`, or that of the corner where its flow starts in a vertical one.
+/// paragraph `p` of `mode`, which `is_vertical` where it is vertical, to
+/// `out`, with the paragraph's content box corner at `origin`, or that of the
+/// corner where its flow starts in a vertical one.
 /// The run learns where its records are, which a look that colors
 /// it rewrites. New glyph bitmaps go to `target` as uploads. The paragraph's
 /// records are made once for each layout, scale and atlas, and each run copies
@@ -2974,6 +3034,8 @@ pub fn paintRun(
     tape: *Tape,
     p: u32,
     n: u32,
+    mode: style.WritingMode,
+    comptime is_vertical: bool,
     origin: geometry.Point,
     target: *scene.Scene,
     out: *std.ArrayList(scene.Record),
@@ -2988,12 +3050,7 @@ pub fn paintRun(
     if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation or
         !kept.records_corner.eql(kept.corner))
     {
-        const mode = if (kept.spacing == .none) .horizontal_tb else tape.spacings.?.writingOf(kept.spacing).mode;
-        if (mode.isVertical())
-            try @call(.never_inline, makeParagraphRecords, .{ system, gpa, paragraphs.gpa, kept, target, mode, true })
-        else
-            // In line, as LLVM takes it with no vertical text beside it.
-            try @call(.always_inline, makeParagraphRecords, .{ system, gpa, paragraphs.gpa, kept, target, .horizontal_tb, false });
+        try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target, mode, is_vertical);
         if (target.has_damage) noteOverhang(system, kept, mode);
     }
     if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);
@@ -3350,7 +3407,7 @@ fn makeParagraphRecords(
         firsts[glyph_count] = @intCast(made.items.len);
         // A floating first letter's records come after every glyph's.
         if (kept.typographic.isLetterFloating() and
-            (!try typographic.appendLetterRecords(system, gpa, own_gpa, kept, target, made) or system.atlas.generation != generation))
+            (!try typographic.appendLetterRecords(system, gpa, own_gpa, kept, target, mode, made) or system.atlas.generation != generation))
         {
             can_keep = false;
             continue :attempt;

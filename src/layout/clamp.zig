@@ -7,10 +7,12 @@
 const std = @import("std");
 const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
+const geometry = @import("../geometry.zig");
 const Tape = @import("../Tape.zig");
 const style = @import("../style.zig");
 const text_element = @import("../text/element.zig");
 const Strut = @import("block.zig").Strut;
+const flows = @import("flows.zig");
 const inline_layout = @import("inline.zig");
 const position = @import("position.zig");
 const ruby = @import("ruby.zig");
@@ -38,6 +40,8 @@ pub const Scratch = struct {
     changes: std.ArrayList(Change) = .empty,
     /// The widths of the blocks whose content gives them theirs.
     widths: std.ArrayList(Width) = .empty,
+    /// The rectangles of the tape, while it stands in the flow of a block.
+    rects: std.ArrayList(geometry.Rect) = .empty,
     /// Whether the next layout is of the content before the points alone.
     is_applied: bool = false,
     /// Whether the tape was laid out since the last `settle`.
@@ -47,13 +51,16 @@ pub const Scratch = struct {
     is_rebalanced: bool = false,
 
     const Change = struct { node: u32, display: style.Display };
-    const Width = struct { node: u32, declared: style.Sizing };
+    /// The size of a block along its lines, which `is_height` says is its height
+    /// in the flow of the tape.
+    const Width = struct { node: u32, declared: style.Sizing, is_height: bool };
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
         scratch.points.deinit(gpa);
         scratch.records.deinit(gpa);
         scratch.changes.deinit(gpa);
         scratch.widths.deinit(gpa);
+        scratch.rects.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -133,9 +140,8 @@ fn settle(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, frame: u32) 
     for (tape.rare_layouts.items) |record| {
         if (!record.marks.is_clamped or !holdsFlow(tape, record.node)) continue;
         const clamp = clampOf(tape, record.node);
-        var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, record.node, clamp, scale, frame);
         has_auto = has_auto or clamp.is_auto;
-        const point = try walk.find() orelse continue;
+        const point = try pointIn(system, gpa, tape, record.node, clamp, scale, frame) orelse continue;
         try scratch.points.append(owned, point);
         is_changed = is_changed or clamp.is_auto;
         // A block inside what another one hides is hidden with it.
@@ -163,8 +169,7 @@ noinline fn lower(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, fram
         const at = std.sort.lowerBound(Point, scratch.points.items, record.node, Scratch.orderPoint);
         const is_known = at < scratch.points.items.len and scratch.points.items[at].owner == record.node;
         if (is_known) clamp.lines = @intCast(scratch.points.items[at].lines);
-        var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, record.node, clamp, scale, frame);
-        const point = try walk.find() orelse continue;
+        const point = try pointIn(system, gpa, tape, record.node, clamp, scale, frame) orelse continue;
         if (!is_known) {
             try scratch.points.insert(layout_scratch.gpa, at, point);
         } else if (point.lines < scratch.points.items[at].lines) {
@@ -185,6 +190,25 @@ noinline fn lower(system: anytype, gpa: Allocator, tape: *Tape, scale: f32, fram
     return true;
 }
 
+/// The clamp point of block `owner` of `tape`, laid out whole, or null where it
+/// shows all of its content. The tape stands in the flow of the block for it.
+fn pointIn(system: anytype, gpa: Allocator, tape: *Tape, owner: u32, clamp: style.text_wrap.Clamp, scale: f32, frame: u32) @TypeOf(system.*).Error!?Point {
+    const lines: flows.Lines = .of(tape, owner);
+    const layout_scratch = tape.layout_scratch.?;
+    const kept = &layout_scratch.clamp.?.rects;
+    kept.clearRetainingCapacity();
+    if (!lines.isPlain()) {
+        try kept.appendSlice(layout_scratch.gpa, tape.nodes.items(.rect));
+        flows.turnTo(tape, lines.mode, .{});
+    }
+    defer if (!lines.isPlain()) {
+        flows.turnTo(tape, lines.frame, .{});
+        @memcpy(tape.nodes.items(.rect), kept.items);
+    };
+    var walk: Walk(@TypeOf(system)) = .init(system, gpa, tape, owner, clamp, scale, frame);
+    return walk.find();
+}
+
 /// Whether a paragraph of `tape` waits for its clamp point to be balanced.
 fn holdsUnbalanced(tape: *const Tape) bool {
     const paragraphs = tape.paragraphScratch() orelse return false;
@@ -200,17 +224,24 @@ fn clampOf(tape: *const Tape, n: u32) style.text_wrap.Clamp {
     return paragraphs.clampOf(n);
 }
 
-/// The edge below which float `n` of `tape` does not show, in the view's
-/// coordinates: the bottom of the content box of the block with a `line-clamp`
-/// that it floats in (css-overflow-4 §5.3.1). Null for a float in no such one.
-pub fn floorOf(tape: *const Tape, n: u32) ?f32 {
+/// What shows of float `n` of `tape` in the view's coordinates: all before the
+/// end of the content box of the block with a `line-clamp` that it floats in
+/// (css-overflow-4 §5.3.1). Null for a float in no such one.
+pub fn shownOf(tape: *const Tape, n: u32) ?geometry.Rect {
     const nodes = tape.nodes.slice();
     const parents = nodes.items(.parent);
     var around = parents[n];
     while (around != 0 and !position.hasOwnLines(tape, around)) around = parents[around];
     if (!position.rareLayoutOf(tape, around).marks.is_clamped or !holdsFlow(tape, around)) return null;
     const rect = nodes.items(.rect)[around];
-    return rect.y + rect.h - nodes.items(.layout)[around].padding.bottom;
+    const padding = nodes.items(.layout)[around].padding;
+    // No edge is so far that adding one to it loses a fraction of a pixel.
+    const far = 1 << 17;
+    return switch (tape.modeOf(around)) {
+        .horizontal_tb => .{ .x = -far, .y = rect.y + rect.h - padding.bottom - far, .w = 2 * far, .h = far },
+        .vertical_rl, .sideways_rl => .{ .x = rect.x + padding.left, .y = -far, .w = far, .h = 2 * far },
+        .vertical_lr, .sideways_lr => .{ .x = rect.x + rect.w - padding.right - far, .y = -far, .w = far, .h = 2 * far },
+    };
 }
 
 /// Puts back what `settle` took out of the layout of `tape`.
@@ -226,7 +257,9 @@ pub fn restore(tape: *Tape) void {
         record.padding_added = scratch.records.items[at].padding_added;
     }
     const layouts = tape.nodes.items(.layout);
-    for (scratch.widths.items) |width| layouts[width.node].width = width.declared;
+    for (scratch.widths.items) |width| {
+        (if (width.is_height) &layouts[width.node].height else &layouts[width.node].width).* = width.declared;
+    }
     scratch.widths.clearRetainingCapacity();
 }
 
@@ -255,13 +288,18 @@ fn apply(scratch: *Scratch, gpa: Allocator, tape: *Tape) Allocator.Error!void {
     const layouts = nodes.items(.layout);
     for (scratch.points.items) |point| {
         const layout = &layouts[point.owner];
-        switch (layout.width) {
+        const lines: flows.Lines = .of(tape, point.owner);
+        const is_height = lines.mode.isOrthogonal(lines.frame);
+        const width = if (is_height) &layout.height else &layout.width;
+        switch (width.*) {
             .fit, .min_content, .max_content, .fit_content => {},
             .grow, .fixed, .percent => continue,
         }
-        try scratch.widths.append(gpa, .{ .node = point.owner, .declared = layout.width });
-        const extra = if (position.rareLayoutOf(tape, point.owner).box_sizing == .content_box) layout.padding.left + layout.padding.right else 0;
-        layout.width = .{ .fixed = nodes.items(.rect)[point.owner].w - extra };
+        try scratch.widths.append(gpa, .{ .node = point.owner, .declared = width.*, .is_height = is_height });
+        const rect = nodes.items(.rect)[point.owner];
+        const extra = if (is_height) layout.padding.top + layout.padding.bottom else layout.padding.left + layout.padding.right;
+        const is_content = position.rareLayoutOf(tape, point.owner).box_sizing == .content_box;
+        width.* = .{ .fixed = (if (is_height) rect.h else rect.w) - if (is_content) extra else 0 };
     }
     scratch.is_applied = true;
 }

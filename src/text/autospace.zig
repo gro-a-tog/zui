@@ -141,6 +141,8 @@ const Boundaries = struct {
     glyphs: []const text.ShapedGlyph,
     /// Whether to find those of French punctuation.
     finds_punctuation: bool,
+    /// Whether the glyphs stand in a vertical line.
+    is_vertical: bool,
     at: usize = 1,
     /// The class of the character before the space at `at - 1`.
     before_space: Class = .other,
@@ -155,8 +157,8 @@ const Boundaries = struct {
             if (cluster <= start) continue;
             const before = lastIn(boundaries.bytes[start..cluster]);
             const after = utf8.decodeFirst(boundaries.bytes[cluster..]).value;
-            const class: Class = .of(before);
-            const class_after: Class = .of(after);
+            const class: Class = boundaries.classOf(before, glyphs[g - 1]);
+            const class_after: Class = boundaries.classOf(after, glyphs[g]);
             const before_space = boundaries.before_space;
             if (class_after == .space) boundaries.before_space = class;
             const around = if (class == .space) before_space else class;
@@ -165,6 +167,17 @@ const Boundaries = struct {
             if (boundaries.punctuation(before, cluster)) |kind| return .{ .glyph = @intCast(g), .kind = kind };
         }
         return null;
+    }
+
+    /// The class of `char`, whose glyph is `glyph`. One that stands upright in a
+    /// vertical line is no letter and no numeral here (css-text-4 §8.4.1).
+    fn classOf(boundaries: *const Boundaries, char: u21, glyph: text.ShapedGlyph) Class {
+        const class: Class = .of(char);
+        if (!boundaries.is_vertical or (class != .letter and class != .numeral)) return class;
+        return switch (glyph.font.turn()) {
+            .none, .upright => .other,
+            .clockwise, .counterclockwise => class,
+        };
     }
 
     /// The space that French sets between `before` and the character at
@@ -352,11 +365,12 @@ pub const BeforeString = struct {
 
 /// Opens `rooms` between the glyphs of a text of its own, where `autospace`
 /// asks for them. The advance of the glyph before each takes its room, since a
-/// line in two directions is laid out by the advances.
-pub noinline fn openLine(gpa: Allocator, bytes: []const u8, autospace: Autospace, rooms: Rooms, glyphs: []text.ShapedGlyph, breaks: []wrap.Break) Allocator.Error!void {
+/// line in two directions is laid out by the advances. `is_vertical` says that
+/// the text stands in a vertical line.
+pub noinline fn openLine(gpa: Allocator, bytes: []const u8, autospace: Autospace, rooms: Rooms, is_vertical: bool, glyphs: []text.ShapedGlyph, breaks: []wrap.Break) Allocator.Error!void {
     var gaps: std.ArrayList(Gap) = .empty;
     defer gaps.deinit(gpa);
-    var boundaries: Boundaries = .{ .bytes = bytes, .glyphs = glyphs, .finds_punctuation = autospace.punctuation };
+    var boundaries: Boundaries = .{ .bytes = bytes, .glyphs = glyphs, .finds_punctuation = autospace.punctuation, .is_vertical = is_vertical };
     while (boundaries.next()) |boundary| {
         if (autospace.opens(boundary)) try append(gpa, &gaps, boundary, rooms.at(boundary));
     }
@@ -381,7 +395,7 @@ pub noinline fn openParagraph(system: anytype, gpa: Allocator, tape: *const Tape
     if (!mayTakeRoom(shaped.text.items, tape.spacings.?.has_autospaced_punctuation)) return;
     var rooms: Rooms = .{};
     var last: ?struct { spacing: style.text_spacing.Id, size: f32, font: text.Font } = null;
-    var boundaries: Boundaries = .{ .bytes = shaped.text.items, .glyphs = shaped.glyphs.items, .finds_punctuation = tape.spacings.?.has_autospaced_punctuation };
+    var boundaries: Boundaries = .{ .bytes = shaped.text.items, .glyphs = shaped.glyphs.items, .finds_punctuation = tape.spacings.?.has_autospaced_punctuation, .is_vertical = element.writingOf(tape, tape.texts.items[declared.anchor]).mode.isVertical() };
     while (boundaries.next()) |boundary| {
         const a = shaped.owners.items[boundary.glyph - 1];
         const b = shaped.owners.items[boundary.glyph];
@@ -446,15 +460,20 @@ fn runAround(tape: *const Tape, declared: Tape.Paragraph, firsts: ?inline_layout
 const testing = std.testing;
 
 fn expectBoundaries(expected: []const Boundary, bytes: []const u8) !void {
+    return expectBoundariesOf(@fromBackingInt(0), false, expected, bytes);
+}
+
+/// Expects the boundaries of `bytes`, set in `face`, to be `expected`.
+fn expectBoundariesOf(face: text.FontId, is_vertical: bool, expected: []const Boundary, bytes: []const u8) !void {
     var glyphs: [32]text.ShapedGlyph = undefined;
     var len: usize = 0;
     var clusters = grapheme.iterator(bytes);
     var offset: usize = 0;
     while (clusters.next()) |cluster| : (len += 1) {
-        glyphs[len] = .{ .glyph = 1, .font = @fromBackingInt(0), .x = 0, .y = 0, .advance = 0, .cluster = @intCast(offset) };
+        glyphs[len] = .{ .glyph = 1, .font = face, .x = 0, .y = 0, .advance = 0, .cluster = @intCast(offset) };
         offset += cluster.len;
     }
-    var boundaries: Boundaries = .{ .bytes = bytes, .glyphs = glyphs[0..len], .finds_punctuation = true };
+    var boundaries: Boundaries = .{ .bytes = bytes, .glyphs = glyphs[0..len], .finds_punctuation = true, .is_vertical = is_vertical };
     for (expected) |boundary| try testing.expectEqual(boundary, boundaries.next());
     try testing.expectEqual(null, boundaries.next());
 }
@@ -471,6 +490,13 @@ test Boundaries {
     try expectBoundaries(&.{}, "国한Ａ");
     try expectBoundaries(&.{.{ .glyph = 2, .kind = .alpha, .has_space = true }}, "国 X");
     try expectBoundaries(&.{}, "国  X");
+}
+
+test "a letter that stands upright in a vertical line takes no space beside an ideograph, and a turned one does (css-text-4 8.4.1)" {
+    const face: text.FontId = @fromBackingInt(0);
+    try expectBoundariesOf(face, true, &.{}, "国X国1");
+    try expectBoundariesOf(face.narrowed(), true, &.{}, "国X国1");
+    try expectBoundariesOf(face.turned(.clockwise), true, &.{.{ .glyph = 1, .kind = .alpha }}, "国X");
 }
 
 test "French sets a space before a mark and inside its quotes" {

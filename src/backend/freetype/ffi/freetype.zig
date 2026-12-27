@@ -289,6 +289,8 @@ pub const Face = struct {
         /// How far an outline leans right for each unit up, for a slant
         /// that the face lacks.
         slant: f32 = 0,
+        /// The share of its width that an outline keeps.
+        width: f32 = 1,
     };
 
     /// A quarter turn.
@@ -327,6 +329,10 @@ pub const Face = struct {
                 try check(c.FT_Outline_EmboldenXY(&slot.outline, strength, strength));
                 offset_x -= @divTrunc(strength, 2);
                 offset_y -= @divTrunc(strength, 2);
+            }
+            if (options.width != 1) {
+                var matrix: c.FT_Matrix = .{ .xx = @round(options.width * 0x10000), .xy = 0, .yx = 0, .yy = 0x10000 };
+                c.FT_Outline_Transform(&slot.outline, &matrix);
             }
             c.FT_Outline_Translate(&slot.outline, offset_x, offset_y);
             // A quarter turn keeps each point on the grid that hints put it

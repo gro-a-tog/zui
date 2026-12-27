@@ -6,6 +6,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const uucode = @import("uucode");
 const geometry = @import("../geometry.zig");
+const grapheme = @import("../edit/grapheme.zig");
+const line_break = @import("line_break.zig");
 const text = @import("../text.zig");
 const utf8 = @import("../edit/utf8.zig");
 const writing_mode = @import("../style/writing_mode.zig");
@@ -21,6 +23,8 @@ pub const Stretch = struct {
     start: u32,
     end: u32,
     turn: Turn,
+    /// Whether its characters share the room of one.
+    is_combined: bool = false,
 };
 
 /// The orientation of `cluster`, a grapheme cluster: that of its first
@@ -48,12 +52,142 @@ pub fn appendCluster(gpa: Allocator, stretches: *std.ArrayList(Stretch), start: 
     const end = start + @as(u32, @intCast(cluster.len));
     if (stretches.items.len != 0) {
         const last = &stretches.items[stretches.items.len - 1];
-        if (last.turn == turn and last.end == start) {
+        if (last.turn == turn and last.end == start and !last.is_combined) {
             last.end = end;
             return;
         }
     }
     try stretches.append(gpa, .{ .start = start, .end = end, .turn = turn });
+}
+
+/// The stretches of a text whose characters share the room of one, as
+/// `text-combine-upright` asks (css-writing-modes-4 §9.1).
+pub const CombinedIterator = struct {
+    bytes: []const u8,
+    combine: writing_mode.TextCombine,
+    index: usize = 0,
+
+    /// Those of `bytes`, a text of `writing`, which has none in a mode for
+    /// text that reads horizontally.
+    pub fn init(bytes: []const u8, writing: Writing) CombinedIterator {
+        return .{ .bytes = bytes, .combine = if (combines(writing)) writing.combine else .none };
+    }
+
+    pub fn next(it: *CombinedIterator) ?[2]u32 {
+        if (it.combine == .none) return null;
+        const most = it.combine.digits();
+        while (it.index < it.bytes.len) {
+            const start = it.index;
+            if (most == null) {
+                // Every character up to a forced line break.
+                it.index = std.mem.findScalarPos(u8, it.bytes, start, '\n') orelse it.bytes.len;
+            } else while (it.index < it.bytes.len and std.ascii.isDigit(it.bytes[it.index])) it.index += 1;
+            const end = it.index;
+            if (end == start) {
+                it.index += 1;
+            } else if (most == null or end - start <= most.?) {
+                return .{ @intCast(start), @intCast(end) };
+            }
+        }
+        return null;
+    }
+};
+
+/// Whether characters of a text of `writing` may share the room of one.
+pub fn combines(writing: Writing) bool {
+    return writing.combine != .none and (writing.mode == .vertical_rl or writing.mode == .vertical_lr);
+}
+
+/// Whether the character at byte `at` of `bytes`, a text of `writing`, is one of
+/// those that share the room of one.
+pub fn isCombinedAt(writing: Writing, bytes: []const u8, at: usize) bool {
+    if (!combines(writing)) return false;
+    const most = writing.combine.digits() orelse return true;
+    var start = at;
+    while (start > 0 and std.ascii.isDigit(bytes[start - 1])) start -= 1;
+    var end = at;
+    while (end < bytes.len and std.ascii.isDigit(bytes[end])) end += 1;
+    return end > at and end - start <= most;
+}
+
+/// Takes from `breaks`, the places in a text where a line may end, those inside
+/// the characters that share the room of one in its bytes `start` to `end`,
+/// which are of `writing`.
+pub fn dropBreaksInside(writing: Writing, bytes: []const u8, start: u32, end: u32, breaks: *std.ArrayList(line_break.Break)) void {
+    var combined: CombinedIterator = .init(bytes[start..end], writing);
+    while (combined.next()) |stretch| {
+        var kept: usize = 0;
+        for (breaks.items) |place| {
+            if (!place.mandatory and start + stretch[0] < place.offset and place.offset < start + stretch[1]) continue;
+            breaks.items[kept] = place;
+            kept += 1;
+        }
+        breaks.shrinkRetainingCapacity(kept);
+    }
+}
+
+/// What stands in the text of a paragraph for a space among characters that share
+/// the room of one, which its line then takes for no space of its own.
+const HeldSpace = enum(u8) {
+    /// One that shows.
+    shown = 0x1e,
+    /// One that goes, as at the ends of an inline block.
+    gone = 0x1f,
+};
+
+/// Puts a `HeldSpace` in place of each space and tab of `bytes`, a text of
+/// `writing`, among characters that share the room of one. Those at the ends go
+/// where white space `collapses` (css-writing-modes-4 §9.1.2).
+pub fn holdSpaces(writing: Writing, bytes: []u8, collapses: bool) void {
+    var combined: CombinedIterator = .init(bytes, writing);
+    while (combined.next()) |stretch| {
+        const held = bytes[stretch[0]..stretch[1]];
+        const start = std.mem.findNone(u8, held, " \t") orelse held.len;
+        const end = if (std.mem.findLastNone(u8, held, " \t")) |last| last + 1 else 0;
+        for (held, 0..) |*byte, at| {
+            if (byte.* != ' ' and byte.* != '\t') continue;
+            byte.* = @backingInt(if (collapses and (at < start or at >= end)) HeldSpace.gone else HeldSpace.shown);
+        }
+    }
+}
+
+/// Appends `bytes`, characters that share the room of one, as they show there:
+/// more than one with each full-width character in its plain form
+/// (css-writing-modes-4 §9.1.3.1). Returns how many they are.
+pub fn appendCombined(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!u32 {
+    const shown = std.mem.trim(u8, bytes, &.{ ' ', '\t', '\n', @backingInt(HeldSpace.gone) });
+    var count: u32 = 0;
+    var clusters = grapheme.iterator(shown);
+    while (clusters.next()) |_| count += 1;
+    if (count < 2 and !std.mem.eql(u8, shown, &.{@backingInt(HeldSpace.shown)})) {
+        try out.appendSlice(gpa, shown);
+        return count;
+    }
+    var at: usize = 0;
+    while (at < shown.len) {
+        const decoded = utf8.decodeFirst(shown[at..]);
+        const plain: u21 = switch (decoded.value) {
+            0x3000, @backingInt(HeldSpace.shown) => ' ',
+            0xff01...0xff5e => |wide| wide - 0xff01 + '!',
+            0xff5f, 0xff60 => |wide| wide - 0xff5f + 0x2985,
+            0xffe0, 0xffe1 => |wide| wide - 0xffe0 + 0xa2,
+            0xffe2 => 0xac,
+            0xffe3 => 0xaf,
+            0xffe4 => 0xa6,
+            0xffe5 => 0xa5,
+            0xffe6 => 0x20a9,
+            else => {
+                try out.appendSlice(gpa, shown[at..][0..decoded.len]);
+                at += decoded.len;
+                continue;
+            },
+        };
+        var encoded: [4]u8 = undefined;
+        const len = std.unicode.utf8Encode(plain, &encoded) catch unreachable;
+        try out.appendSlice(gpa, encoded[0..len]);
+        at += decoded.len;
+    }
+    return count;
 }
 
 /// Whether every glyph of a text of `writing` stands upright, whose
@@ -203,6 +337,75 @@ test appendCluster {
         .{ .start = 0, .end = 2, .turn = .clockwise },
         .{ .start = 2, .end = 5, .turn = .upright },
     }, stretches.items);
+}
+
+test CombinedIterator {
+    const Case = struct { []const u8, Writing, []const [2]u32 };
+    for ([_]Case{
+        .{ "a12b345c6", .{ .mode = .vertical_rl, .combine = .digits_2 }, &.{ .{ 1, 3 }, .{ 8, 9 } } },
+        .{ "a12b345c6", .{ .mode = .vertical_lr, .combine = .digits_3 }, &.{ .{ 1, 3 }, .{ 4, 7 }, .{ 8, 9 } } },
+        .{ "a 1\nb", .{ .mode = .vertical_rl, .combine = .all }, &.{ .{ 0, 3 }, .{ 4, 5 } } },
+        .{ "12", .{ .mode = .vertical_rl }, &.{} },
+        .{ "12", .{ .mode = .sideways_rl, .combine = .all }, &.{} },
+        .{ "12", .{ .combine = .all }, &.{} },
+    }) |case| {
+        const bytes, const writing, const expected = case;
+        var it: CombinedIterator = .init(bytes, writing);
+        for (expected) |stretch| try testing.expectEqual(stretch, it.next());
+        try testing.expectEqual(null, it.next());
+    }
+}
+
+test isCombinedAt {
+    const digits: Writing = .{ .mode = .vertical_rl, .combine = .digits_2 };
+    const text_of_digits = "a12b345";
+    for ([_]bool{ false, true, true, false, false, false, false }, 0..) |expected, at| {
+        try testing.expectEqual(expected, isCombinedAt(digits, text_of_digits, at));
+    }
+    try testing.expect(isCombinedAt(.{ .mode = .vertical_lr, .combine = .all }, "a", 0));
+    try testing.expect(!isCombinedAt(.{ .combine = .all }, "a", 0));
+}
+
+test appendCombined {
+    const gpa = testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    try testing.expectEqual(2, try appendCombined(gpa, &out, " \u{ff11}\u{ff12} "));
+    try testing.expectEqualStrings("12", out.items);
+    out.clearRetainingCapacity();
+    // One full-width character keeps its form.
+    try testing.expectEqual(1, try appendCombined(gpa, &out, "\u{ff11}"));
+    try testing.expectEqualStrings("\u{ff11}", out.items);
+    out.clearRetainingCapacity();
+    try testing.expectEqual(4, try appendCombined(gpa, &out, "\u{ffe5}\u{3000}\u{ff5e}\u{6f22}"));
+    try testing.expectEqualStrings("\u{a5} ~\u{6f22}", out.items);
+    out.clearRetainingCapacity();
+    try testing.expectEqual(0, try appendCombined(gpa, &out, " "));
+}
+
+test holdSpaces {
+    const gpa = testing.allocator;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(gpa);
+    const writing: Writing = .{ .mode = .vertical_rl, .combine = .all };
+    for ([_]bool{ true, false }, [_][]const u8{ "1 2", " 1 2 " }) |collapses, expected| {
+        var bytes = " 1 2 ".*;
+        holdSpaces(writing, &bytes, collapses);
+        try testing.expectEqual(null, std.mem.findScalar(u8, &bytes, ' '));
+        out.clearRetainingCapacity();
+        try testing.expectEqual(expected.len, try appendCombined(gpa, &out, &bytes));
+        try testing.expectEqualStrings(expected, out.items);
+    }
+}
+
+test dropBreaksInside {
+    const gpa = testing.allocator;
+    var breaks: std.ArrayList(line_break.Break) = .empty;
+    defer breaks.deinit(gpa);
+    for ([_]u32{ 2, 4, 6, 8 }) |offset| try breaks.append(gpa, .{ .offset = offset, .mandatory = false });
+    dropBreaksInside(.{ .mode = .vertical_rl, .combine = .all }, "a b c d ", 2, 6, &breaks);
+    try testing.expectEqual(3, breaks.items.len);
+    try testing.expectEqual(6, breaks.items[1].offset);
 }
 
 test centered {

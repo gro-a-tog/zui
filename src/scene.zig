@@ -3065,7 +3065,7 @@ fn paintStacked(
             },
             .floor => drawn: {
                 scratch.pending.appendAssumeCapacity(@intCast(out.clips.items.len));
-                openRun(out, .{}, aboveFloor(tape, step.index));
+                openRun(out, .{}, css_clamp.shownOf(tape, step.index).?);
                 out.stacking.sources.appendAssumeCapacity(position.none);
                 break :drawn null;
             },
@@ -3504,13 +3504,6 @@ const StackedGroup = struct {
     }
 };
 
-/// What `line-clamp` leaves of float `n` of `tape`: all above its floor. No
-/// edge is so far that adding one to it loses a fraction of a pixel.
-fn aboveFloor(tape: *const Tape, n: u32) Rect {
-    const far = 1 << 17;
-    return .{ .x = -far, .y = css_clamp.floorOf(tape, n).? - far, .w = 2 * far, .h = far };
-}
-
 /// Finds the stacking contexts of `tape`, painted into segment `index`,
 /// whose descendants blend with what is behind them, and which draw into a
 /// group so that nothing outside mixes (compositing-1 §csscompositingrules_CSS).
@@ -3708,7 +3701,7 @@ fn paintHeldStep(
             try openHeldRun(gpa, view, held, spatial, &scratch.pending, .sticky, offset, everywhere, position.none, false);
             view.stacking.stickies.?.appendAssumeCapacity(.{ .run = run, .clip = sticky.clip, .sticky = sticky, .port = port, .scale = scene.scale });
         },
-        .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, aboveFloor(tape, step.index), position.none, false),
+        .floor => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, css_clamp.shownOf(tape, step.index).?, position.none, false),
         .cut => try openHeldRun(gpa, view, held, spatial, &scratch.pending, .clip, .{}, position.cutOf(tape, step.index).?, position.none, false),
         .close => {
             const run = scratch.pending.pop().? & ~held_mark;
@@ -6064,7 +6057,9 @@ noinline fn paintVerticalText(
             const inset = tape.paragraphScratch().?.kept.items[p].inset;
             const corner = vertical.cornerOf(mode, nodes.items(.rect)[paragraph]);
             const start = vertical.penOf(mode, inset.x, inset.y, 0);
-            try text_element.paintRun(system, gpa, tape, p, @intCast(n), .{ .x = corner.x + start.x, .y = corner.y + start.y }, scene, &segment.records);
+            try text_element.paintRun(system, gpa, tape, p, @intCast(n), mode, true, .{ .x = corner.x + start.x, .y = corner.y + start.y }, scene, &segment.records);
+        } else if (tape.paragraphScratch().?.paints_anchors) {
+            return paintAnchor(scene, gpa, system, tape, segment, p, n);
         } else {
             run.first_record = @intCast(first);
             run.end_record = @intCast(first);
@@ -6187,8 +6182,7 @@ noinline fn paintAnchor(
     const paragraphs = tape.paragraphScratch().?;
     const kept = &paragraphs.kept.items[p];
     if (!kept.marks.cutsOff()) return rect;
-    const box = nodes.items(.rect)[paragraphs.declared.items[p].node];
-    const origin: Point = .{ .x = box.x + kept.inset.x, .y = box.y + kept.inset.y };
+    const origin = position.lineOrigin(tape, paragraphs.declared.items[p].node, kept.inset, @intCast(n));
     try text_element.paintMarks(system, gpa, tape, p, @intCast(n), origin, scene, &segment.records);
     for (segment.records.items[anchor.first_record..anchor.end_record]) |record| rect = hull(rect, record.rect);
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + room);
@@ -6224,9 +6218,7 @@ noinline fn paintInlineText(
     const box = nodes.items(.rect)[paragraph];
     const inset = tape.paragraphScratch().?.kept.items[p].inset;
     const origin: Point = .{ .x = box.x + inset.x, .y = box.y + inset.y };
-    // In line: the paint of vertical text calls it too, and with a second caller
-    // LLVM kept it out of line here.
-    try @call(.always_inline, text_element.paintRun, .{ system, gpa, tape, p, @as(u32, @intCast(n)), origin, scene, &segment.records });
+    try text_element.paintRun(system, gpa, tape, p, @intCast(n), .horizontal_tb, false, origin, scene, &segment.records);
     try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return rect;
 }
