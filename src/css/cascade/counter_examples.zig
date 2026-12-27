@@ -958,3 +958,24 @@ test "a generated box that is a list item has a marker of its own, which counts 
     const box = boxOf(core, Core.root, inside, .before).?;
     try testing.expectEqual(0, nodes.items(.rect)[boxOf(core, Core.root, box, .marker).?].w);
 }
+
+test "a counter property that is `inherit` takes the counters of the element around (css-cascade-4 §inherit)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{ "outer", "count" }) }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = examples.classes(&.{ "inner", "count" }) }, .children = &.{
+                .{ .box = .{ .id = .named("last"), .classes = examples.classes(&.{ "inner", "count" }) } },
+                .{ .box = .{ .id = .named("unset"), .classes = examples.classes(&.{ "unset", "count" }) } },
+            } },
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\.outer { counter-increment: n 5 }
+        \\.inner { counter-increment: inherit }
+        \\.unset { counter-increment: unset }
+        \\.count::before { content: counter(n) }
+    );
+    defer window.deinit();
+    for ([_]Tape.Id{ .named("outer"), .named("inner"), .named("last"), .named("unset") }, [_][]const u8{ "5", "10", "15", "15" }) |id, text| {
+        try testing.expectEqualStrings(text, shown(&window, id, .before));
+    }
+}

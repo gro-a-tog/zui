@@ -2646,7 +2646,7 @@ fn naturalOf(core: *const Core, shown: *const Tape.Image) geometry.Size {
 /// apply to it. Out of line, as few sheets replace an element.
 noinline fn replaceContent(styles: *Styles, core: *Core, element: tree.Element, applicable: []const u32, customs: Customs.Map, declared: *const Saved, contained: Tape.RareLayout.Contain.Size, computed: *Style) Allocator.Error!bool {
     const arena = styles.rare.allocator();
-    var content = styles.generated.winnerOf(&styles.rules, applicable, &.{ .core = core, .element = element }) orelse return false;
+    var content = styles.generated.winnerOf(&styles.rules, applicable, null, &.{ .core = core, .element = element }) orelse return false;
     if (content == .substituted) content = try styles.computeContent(core, element, customs, content.substituted);
     const picture = styles.generated.pictureAlone(content) orelse return false;
     var more = computed.rare(.more_layers).*;
@@ -2844,6 +2844,7 @@ fn styleGenerated(
     } else {
         made.content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner);
         if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
+        if (made.content == .inherited) made.content = try styles.inheritContent(core, owner.element);
     }
     switch (made.content) {
         .none, .normal => if (made.use == .none) {
@@ -2854,7 +2855,7 @@ fn styleGenerated(
             if (styles.generated.hasCounters(range)) made.use = .{ .parts = range };
             if (index.generated.holds_pictures) made.pictures = .{ .parts = range };
         },
-        .substituted => unreachable,
+        .inherited, .substituted => unreachable,
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
@@ -2888,9 +2889,10 @@ noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, par
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
     slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared, styles.rules.sets.contains(.white_space_collapse));
-    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
+    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, null, owner) orelse .normal;
     if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
     const item: tree.Element = .{ .view = element.view, .node = parent };
+    if (made.content == .inherited) made.content = try styles.inheritContent(core, item);
     const marker = try styles.counters.markerOf(styles, core, item);
     const tape = &core.views.items(.tape)[element.view];
     // The marker of an inline box is inside it (css-lists-3 §3.4).
@@ -2953,6 +2955,20 @@ noinline fn computeContent(styles: *Styles, core: *const Core, element: tree.Ele
     return styles.generated.compute(core.gpa, sheet, styles.customs.sourceOf(sheet.source), tokens);
 }
 
+/// What the `content` of `element` computes to, or where that is `inherit`,
+/// that of the nearest element around it of another value. Out of line, as few
+/// boxes inherit their content.
+noinline fn inheritContent(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!Generated.Content {
+    var at: ?tree.Element = element;
+    while (at) |around| : (at = tree.parent(core, around)) {
+        const now = styles.matched.input.of(around);
+        var content = styles.generated.winnerOf(&styles.rules, styles.matched.rulesOf(around), now, &.{ .core = core, .element = around }) orelse return .normal;
+        if (content == .substituted) content = try styles.computeContent(core, around, styles.customsOf(around), content.substituted);
+        if (content != .inherited) return content;
+    }
+    return .normal;
+}
+
 /// The value `tokens` of a declaration that applies to `element`, with what
 /// its custom properties `customs` hold in the place of each `var()` and what
 /// its attributes give each `attr()`, or null when that makes it invalid at
@@ -3002,7 +3018,7 @@ fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *Vie
             styles.generated.writeParts(range, tape.declaredBy(nodes.items(.parent)[node]), NoCounters{}, &w) catch {};
             break :text w.buffered();
         },
-        .substituted => unreachable,
+        .inherited, .substituted => unreachable,
     };
     return try Generated.writeText(gpa, tape, &view.rooms, node, text) or is_changed;
 }

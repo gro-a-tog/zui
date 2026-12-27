@@ -73,8 +73,11 @@ pub const Content = union(enum) {
     /// No box: `none`.
     none,
     /// No box on `::before` and `::after`, and on `::marker` the marker
-    /// that `list-style-type` gives. The CSS-wide keywords give it.
+    /// that `list-style-type` gives. The CSS-wide keywords but `inherit`
+    /// give it.
     normal,
+    /// The value of the element around: `inherit`.
+    inherited,
     /// A box with the text in `bytes`, which may be empty.
     text: Sheet.Range,
     /// A box with a text of its own for each element, from the parts in
@@ -440,7 +443,8 @@ const Reader = struct {
         if (tokens.len == 1 and tokens[0].tag == .ident and Part.Quote.of(tokens[0].loc.slice(source)) == null) {
             const word = tokens[0].loc.slice(source);
             if (tokenizer.eqlKeyword(word, "none")) return .none;
-            for ([_][]const u8{ "normal", "initial", "inherit", "unset", "revert", "revert-layer" }) |keyword| {
+            if (tokenizer.eqlKeyword(word, "inherit")) return .inherited;
+            for ([_][]const u8{ "normal", "initial", "unset", "revert", "revert-layer" }) |keyword| {
                 if (tokenizer.eqlKeyword(word, keyword)) return .normal;
             }
             return null;
@@ -662,18 +666,19 @@ fn orderSkipped(d: u32, skipped: Rules.Skipped) std.math.Order {
 /// to, from which an entry inside `@scope` ranks by the proximity of its
 /// scoping root, as `Rules.ranksAt` gives it.
 pub fn contentOf(generated: *const Generated, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Content {
-    return generated.winnerOf(rules, entries, subject) orelse .none;
+    return generated.winnerOf(rules, entries, null, subject) orelse .none;
 }
 
 /// The `content` of the declaration that wins among those of the rules of
-/// `entries`, or null where no rule sets it, which on a marker is
-/// `normal`.
-pub fn winnerOf(generated: *const Generated, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) ?Content {
+/// `entries`, of those that apply in the user action states `now` where it is
+/// not null. Null where no rule sets it, which on a marker is `normal`.
+pub fn winnerOf(generated: *const Generated, rules: *const Rules, entries: []const u32, now: ?Input.States, subject: ?*const Rules.Subject) ?Content {
     var best: ?Content = null;
     var best_rank: u64 = 0;
     for (entries) |entry| {
         const run = generated.runs[rules.index.entries[entry].rule];
         if (run.len() == 0) continue;
+        if (now) |states| if (!rules.index.entries[entry].requires.subsetOf(states)) continue;
         const ranks = rules.ranksAt(entry, subject);
         for (generated.declarations[run.start..run.end]) |declaration| {
             var rank = if (declaration.is_important) ranks.important else ranks.normal;
@@ -691,7 +696,7 @@ pub fn winnerOf(generated: *const Generated, rules: *const Rules, entries: []con
 /// null for no box and for a text of parts.
 pub fn textOf(generated: *const Generated, content: Content) ?[]const u8 {
     return switch (content) {
-        .none, .normal, .parts, .substituted => null,
+        .none, .normal, .inherited, .parts, .substituted => null,
         .text => |range| generated.bytes.items[range.start..range.end],
     };
 }
@@ -702,7 +707,7 @@ pub fn mayCount(generated: *const Generated) bool {
     for (generated.declarations) |declaration| switch (declaration.content) {
         .substituted => return true,
         .parts => |range| if (generated.hasCounters(range)) return true,
-        .none, .normal, .text => {},
+        .none, .normal, .inherited, .text => {},
     };
     return false;
 }
@@ -732,6 +737,7 @@ pub fn hasQuotes(generated: *const Generated, range: Sheet.Range) bool {
 pub fn picturesOf(generated: *const Generated, content: Content) u8 {
     const range = switch (content) {
         .none, .normal, .text => return 0,
+        .inherited => return if (generated.pictures.count() == 0) 0 else max_pictures,
         .substituted => return @intFromBool(generated.has_custom_pictures),
         .parts => |range| range,
     };
@@ -834,7 +840,7 @@ pub fn writeParts(generated: *const Generated, range: Sheet.Range, declared: Tap
 fn isOpen(generated: *const Generated, content: Content) bool {
     return switch (content) {
         .none, .normal, .text => false,
-        .substituted => true,
+        .inherited, .substituted => true,
         .parts => |range| generated.are_quotes_open and generated.hasQuotes(range),
     };
 }
@@ -845,9 +851,10 @@ fn roomOf(generated: *const Generated, content: Content, declared: Tape.Declared
     const range = switch (content) {
         .none, .normal => return null,
         .text => |text| return text.len(),
-        // What the element's custom properties hold is known only once the
-        // body has run, and `writeText` makes more room then.
-        .substituted => return open_room,
+        // What the element's custom properties or the elements around it hold
+        // is known only once the body has run, and `writeText` makes more room
+        // then.
+        .inherited, .substituted => return open_room,
         .parts => |range| range,
     };
     var room: usize = 0;
