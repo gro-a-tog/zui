@@ -1060,6 +1060,8 @@ pub noinline fn forget(styles: *Styles, core: *const Core, row: u32) void {
     view.directions.clearRetainingCapacity();
     view.handed_align = .start;
     view.handed_direction = .left_to_right;
+    // The tape keeps its memory for the next view, and this with it.
+    if (core.views.items(.tape)[row].layout_scratch) |scratch| scratch.is_right_to_left = false;
     view.handed_visibility = .visible;
     view.handed_pointer_events = .auto;
     if (styles.custom_motions.hasPlaces() or styles.custom_motions.sizes.count() != 0) {
@@ -5108,11 +5110,12 @@ fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
     return std.math.order(node, decor.node);
 }
 
-/// Puts back what the elements of `view` declared, and returns whether
-/// there was any.
+/// Puts back what the elements of `view` declared and takes away the
+/// direction its slot handed it, and returns whether there was any.
 fn restore(tape: *Tape, view: *View) bool {
     const nodes = tape.nodes.slice();
-    var has_direction = false;
+    var has_direction = view.handed_direction != .left_to_right;
+    view.handed_direction = .left_to_right;
     for (view.saved.items) |kept| {
         const saved = kept.saved(view.extras.items);
         nodes.items(.layout)[saved.node] = saved.layout;
@@ -5130,8 +5133,8 @@ fn restore(tape: *Tape, view: *View) bool {
         if (Style.Records.of(tape, saved.node).handed.direction != values.handed.direction) has_direction = true;
         Style.restoreRecords(tape, saved.node, values);
     }
-    if (has_direction) text_element.assignDirectionsFrom(tape, view.handed_direction);
-    const had_any = view.saved.items.len != 0;
+    if (has_direction) text_element.assignDirections(tape);
+    const had_any = has_direction or view.saved.items.len != 0;
     view.saved.clearRetainingCapacity();
     view.extras.clearRetainingCapacity();
     return had_any;
