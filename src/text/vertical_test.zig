@@ -284,6 +284,31 @@ fn expectUpright(comptime items: []const clamp_test.Item, comptime sheet: []cons
     try testing.expectEqualStrings(expected, found.items);
 }
 
+/// The glyphs of a paragraph that `items` make, whose elements in class `t` share
+/// the room of one character.
+fn combinedPlaces(comptime items: []const clamp_test.Item) ![]Rect {
+    const page = comptime [_]clamp_test.Item{.{ .paragraph = "c" }} ++ items[0..].* ++ [_]clamp_test.Item{.close};
+    var window: TestWindow = try .init(testing.allocator, testing.io, clamp_test.Page(&page), .{}, .{
+        .sheet = ".c { writing-mode: vertical-rl; font-size: 16px; white-space: normal; height: 200px } .t { text-combine-upright: all }",
+        .size = .{ .w = 100, .h = 200 },
+    });
+    defer window.deinit();
+    try window.frame();
+    return placesOf(&window, .glyph);
+}
+
+test "characters that share the room of one collapse their spaces apart from the text around them (css-writing-modes-4 9.1.2)" {
+    const expected = try combinedPlaces(&.{ .{ .text = "a " }, .{ .inside = "t" }, .{ .text = "12" }, .close, .{ .text = " b" } });
+    defer testing.allocator.free(expected);
+    try testing.expectEqual(4, expected.len);
+    try testing.expect(expected[3].y > expected[2].y + 16);
+    inline for (.{ "12 ", " 12", " 12 " }) |spaced| {
+        const places = try combinedPlaces(&.{ .{ .text = "a " }, .{ .inside = "t" }, .{ .text = spaced }, .close, .{ .text = " b" } });
+        defer testing.allocator.free(places);
+        try testing.expectEqualSlices(Rect, expected, places);
+    }
+}
+
 test "digits that the edge of a box cuts share no room, unless what is past it combines none (css-writing-modes-4 9.1.1)" {
     const four = ".t { text-combine-upright: digits 4 }";
     // The specification's own examples.

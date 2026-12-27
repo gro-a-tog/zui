@@ -208,7 +208,7 @@ pub noinline fn appendRun(gpa: Allocator, tape: *const Tape, declared: Tape.Para
     var collapsed: std.ArrayList(u8) = .empty;
     defer collapsed.deinit(gpa);
     const is_collapsing = own.wrapping.changesText();
-    if (is_collapsing) try element.collapseInto(gpa, &collapsed, source, own, shaped);
+    if (is_collapsing) try element.collapseInto(gpa, tape, &collapsed, source, own, shaped, declared.node);
     const bytes = if (is_collapsing) collapsed.items else source;
     const anchor = spacingOfRun(tape, tape.texts.items[declared.anchor]);
     const on_line = if (firsts.line) |line| lineSpacing(line.look, anchor, own) else own;

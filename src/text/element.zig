@@ -1748,9 +1748,9 @@ fn buildParagraph(
                     if (is_transforming)
                         try typographic.appendRun(own_gpa, tape, declared, firsts.?, n, bytes, shaped, typographic.lineEnd(kept, firsts.?))
                     else
-                        try appendShown(own_gpa, tape, run, bytes, shaped);
+                        try appendShown(own_gpa, tape, run, bytes, shaped, first);
                 } else if (run.spacing != .none) {
-                    try appendShown(own_gpa, tape, run, tape.textBytes(run), shaped);
+                    try appendShown(own_gpa, tape, run, tape.textBytes(run), shaped, first);
                 } else {
                     try shaped.text.appendSlice(own_gpa, tape.textBytes(run));
                 }
@@ -2121,16 +2121,16 @@ noinline fn shapeSpaced(
 
 /// Appends to the text of `shaped` what `run` shows of `bytes`, its text or
 /// what a trim leaves of it, with its transform, and ends its last unit,
-/// `run`'s, where that text ends. Out of line, as few runs set a spacing.
-noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes: []const u8, shaped: *inline_layout.Shaped) Allocator.Error!void {
+/// `run`'s, where that text ends. The first element of the paragraph is
+/// `first`. Out of line, as few runs set a spacing.
+noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes: []const u8, shaped: *inline_layout.Shaped, first: u32) Allocator.Error!void {
     const value: style.TextSpacing = if (run.spacing == .none) .{} else tape.spacings.?.get(run.spacing);
     const unit = &shaped.units.items[shaped.units.items.len - 1];
     if (value.wrapping.changesText()) {
-        var state = spaceBefore(shaped, value.variant.language);
+        var state = spaceBefore(tape, shaped, first, value);
         const before = state.before;
         // One that starts a line leaves no place for that line to end.
         const follows_space = std.mem.endsWith(u8, before, " ");
-        if (isCombinedBox(unit.*, value)) state.is_after_space = false;
         if (value.text_transform.isNone()) {
             try white_space.append(gpa, &shaped.text, bytes, value.wrapping.collapse, &state);
         } else {
@@ -2153,24 +2153,43 @@ fn isCombinedBox(unit: inline_layout.Unit, value: style.TextSpacing) bool {
     return unit.box != 0 and value.writing.combine == .all and vertical.combines(value.writing);
 }
 
-/// What the run that comes next in `shaped` collapses its white space after. A
-/// collapsible space after the paragraph's start or after another goes, the one
-/// before it in another run among them (css-text-3 §4.1.1). A float and an
-/// outside marker are out of flow and stand between neither, as Blink collapses
-/// spaces around a float.
-fn spaceBefore(shaped: *const inline_layout.Shaped, language: text.Language) white_space.State {
+/// What the last unit of `shaped`, a run of `value`, collapses its white space
+/// after. A collapsible space after the paragraph's start or after another goes,
+/// the one before it in another run among them (css-text-3 §4.1.1). A float and
+/// an outside marker are out of flow and stand between neither, as Blink
+/// collapses spaces around a float. A box whose text shares the room of one
+/// character collapses its own spaces alone, as an inline block does.
+fn spaceBefore(tape: *const Tape, shaped: *const inline_layout.Shaped, first: u32, value: style.TextSpacing) white_space.State {
+    const units = shaped.units.items;
     const before = shaped.text.items[0..flowingEnd(shaped)];
+    const is_after_space = before.len == 0 or before[before.len - 1] == '\n' or
+        (before[before.len - 1] == ' ' and !endsCombinedBox(tape, units[0 .. units.len - 1], before.len, first));
     return .{
-        .is_after_space = before.len == 0 or before[before.len - 1] == ' ' or before[before.len - 1] == '\n',
+        .is_after_space = is_after_space and !isCombinedBox(units[units.len - 1], value),
         .before = before,
-        .language = language,
+        .language = value.variant.language,
     };
 }
 
+/// Whether the byte before `end` in the text of a paragraph whose first element
+/// is `first` is that of a unit of `units` that `isCombinedBox` is true of.
+fn endsCombinedBox(tape: *const Tape, units: []const inline_layout.Unit, end: usize, first: u32) bool {
+    if (!tape.spacings.?.has_modes) return false;
+    var u = units.len;
+    while (u > 0) {
+        u -= 1;
+        if (units[u].text_start >= end) continue;
+        const run = tape.texts.items[tape.nodes.items(.payload)[first + units[u].element]];
+        return run.spacing != .none and isCombinedBox(units[u], tape.spacings.?.get(run.spacing));
+    }
+    return false;
+}
+
 /// Appends to `out` what `bytes`, of the last unit of `shaped`, show of their
-/// white space, and notes in the unit where a space that starts it went.
-pub noinline fn collapseInto(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8, value: style.TextSpacing, shaped: *inline_layout.Shaped) Allocator.Error!void {
-    var state = spaceBefore(shaped, value.variant.language);
+/// white space, and notes in the unit where a space that starts it went. The
+/// first element of the paragraph is `first`.
+pub noinline fn collapseInto(gpa: Allocator, tape: *const Tape, out: *std.ArrayList(u8), bytes: []const u8, value: style.TextSpacing, shaped: *inline_layout.Shaped, first: u32) Allocator.Error!void {
+    var state = spaceBefore(tape, shaped, first, value);
     const follows_space = std.mem.endsWith(u8, state.before, " ");
     try white_space.append(gpa, out, bytes, value.wrapping.collapse, &state);
     shaped.units.items[shaped.units.items.len - 1].has_lost_space = state.has_lost_space and follows_space;
