@@ -58,7 +58,7 @@ pub const Node = struct {
     pub const paddings = [_]f32{ 0, 2, 6, 13 };
     pub const gaps = [_]f32{ 0, 3, 8 };
     pub const backgrounds = [_]geometry.Color{ .transparent, .rgb(0x336699), .rgb(0xaa2200), .rgb(0x22aa44), .rgb(0xeeeeee) };
-    pub const words = [_][]const u8{ "a", "word", "two words", "a longer line of text", "", "\u{5d0}\u{5d1} ab" };
+    pub const words = [_][]const u8{ "a", "word", "two words", "a longer line of text", "", "\u{5d0}\u{5d1} ab", "\u{65e5}\u{672c} 12" };
     pub const text_sizes = [_]?f32{ null, 10, 16, 24 };
     pub const class_sets = [8][]const Tape.Class{
         &.{},
@@ -131,7 +131,24 @@ pub const Rule = struct {
         "direction: rtl",
         "display: block",
         "writing-mode: vertical-rl",
+        "writing-mode: vertical-lr",
+        "writing-mode: sideways-lr",
+        "writing-mode: horizontal-tb",
+        "text-orientation: upright",
+        "text-orientation: sideways",
+        "text-combine-upright: all",
+        "display: inline-block",
+        "float: left",
     };
+
+    /// The most bytes one takes in the source of a sheet.
+    const max_len = longest(&selectors) + longest(&declarations) + " { ; }\n".len;
+
+    fn longest(strings: []const []const u8) usize {
+        var max: usize = 0;
+        for (strings) |string| max = @max(max, string.len);
+        return max;
+    }
 };
 
 /// An edit of a case.
@@ -335,7 +352,7 @@ pub const Kept = struct {
 pub const Model = struct {
     kept: Kept,
     revisions: [max_nodes]u32 = @splat(0),
-    sheet: [max_rules * 40]u8 = undefined,
+    sheet: [max_rules * Rule.max_len]u8 = undefined,
 
     pub fn init(case: Case) Model {
         return .{ .kept = .init(case) };
