@@ -1960,8 +1960,7 @@ fn Pass(
                 }
                 const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
                 padded = content + padding;
-                const extent = try pass.extentOf(axis, i, padding, padded, context);
-                axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, &columns.rare_layouts[rare], extent, padded) else extent;
+                axis.extent(rect).* = if (has_flexbox) try pass.heldExtent(axis, i, &columns.rare_layouts[rare], padding, padded, context) else try pass.extentOf(axis, i, padding, padded, context);
             }
             // What a root that grows or is a percent takes where the space
             // has no bound.
@@ -2002,7 +2001,7 @@ fn Pass(
             const content = try pass.containedOr(axis, i, try pass.tableContent(axis, i));
             const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
             const padded = content + padding;
-            const held = try pass.heldExtent(axis, i, columns.rareLayoutOf(i), try pass.extentOf(axis, i, padding, padded, pass.context), padded);
+            const held = try pass.heldExtent(axis, i, columns.rareLayoutOf(i), padding, padded, pass.context);
             const given = pass.tableExtent(axis, i, if (axis == .horizontal and pass.isEndlessTable(i)) css_table.endless else held);
             axis.extent(&columns.rect[i]).* = given;
             if (axis == .horizontal) pass.tables.?.tableOf(i).measured_width = given;
@@ -2093,16 +2092,27 @@ fn Pass(
             return columns.clampResolved(axis, flexbox, padding, null, pass.sizedExtent(axis, i, flexbox, padding, extent));
         }
 
-        /// `ownExtent` for the pass going up, which also holds the element
-        /// to a limit that is a size of content: `padded` is its content and
-        /// padding. Most boxes have no limit, and ask no more than that.
-        /// `flexbox` is the element's rare layout record, which the pass
-        /// has read the place of.
-        inline fn heldExtent(pass: *const Self, comptime axis: Axis, i: usize, flexbox: *const Tape.RareLayout, extent: f32, padded: f32) Error!f32 {
+        /// `ownExtent` of what `extentOf` gives, for the pass going up, which
+        /// also holds the element to a limit that is a size of content. Most
+        /// boxes have no limit, and ask no more than that. `flexbox` is the
+        /// element's rare layout record, which the pass has read the place
+        /// of. The sizes most boxes have ask for the size once.
+        inline fn heldExtent(pass: *const Self, comptime axis: Axis, i: usize, flexbox: *const Tape.RareLayout, padding: f32, padded: f32, context: Context) Error!f32 {
             const columns = pass.columns;
             const layout = &columns.layout[i];
-            const padding = axis.leading(layout.padding) + axis.trailing(layout.padding);
-            const sized = if (axis == .horizontal) try pass.sizedExtent(axis, i, flexbox, padding, extent) else pass.sizedExtent(axis, i, flexbox, padding, extent);
+            const sized = switch (axis.sizing(layout)) {
+                .fixed => |length| length + boxExtra(flexbox, padding),
+                .fit => |fit| fit: {
+                    const extent = atLeast(atMost(padded, fit.max), fit.min);
+                    if (!flexbox.isDerived()) break :fit extent;
+                    break :fit if (axis == .horizontal) try pass.derivedWidth(i, extent) else pass.derivedHeight(i, extent);
+                },
+                .grow => if (axis.scrolls(layout.scroll)) padding else padded,
+                .percent, .min_content, .max_content, .fit_content => share: {
+                    const extent = try pass.extentOf(axis, i, padding, padded, context);
+                    break :share if (axis == .horizontal) try pass.sizedExtent(axis, i, flexbox, padding, extent) else pass.sizedExtent(axis, i, flexbox, padding, extent);
+                },
+            };
             const held = columns.clampResolved(axis, flexbox, padding, null, sized);
             if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) return held;
             return if (isLateLimit(axis.minimum(flexbox)) or isLateLimit(axis.maximum(flexbox))) try pass.noteLateLimits(axis, i, padded, held) else held;
@@ -5016,8 +5026,8 @@ fn Pass(
                     }
                 }
                 if (count == 0) break;
-                if (is_rare) try pass.whole.resolveRare(axis, line, count, used, gap, inner, basis, is_held) else try pass.resolve(axis, false, line, count, used, gap, inner, basis, false);
-                pass.place(axis, n, line, count, gap, start, inner, basis);
+                const taken = if (is_rare) try pass.whole.resolveRare(axis, line, count, used, gap, inner, basis, is_held) else try pass.resolve(axis, false, line, count, used, gap, inner, basis, false);
+                pass.place(axis, n, line, count, taken, gap, start, inner, basis);
                 if (!is_multi) break;
                 line = after;
             }
@@ -6226,7 +6236,7 @@ fn Pass(
         /// which reads what `prepare` measured of it, or in a row with one that
         /// `is_held`, which it lowers with `loosen`. Out of line, so that the
         /// lines without one pay nothing for it.
-        noinline fn resolveRare(pass: *const Self, comptime axis: Axis, first: Items, count: u32, used: f32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!void {
+        noinline fn resolveRare(pass: *const Self, comptime axis: Axis, first: Items, count: u32, used: f32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!Taken {
             return pass.resolve(axis, true, first, count, used, gap, inner, basis, is_held);
         }
 
@@ -6351,6 +6361,10 @@ fn Pass(
             return atLeast(columns.rareLayoutOf(c).flex.shrink, 0);
         }
 
+        /// What the children of a flex line take of it once `resolve` has sized
+        /// them, with their gaps and margins, and how many of those are `auto`.
+        const Taken = struct { size: f32, autos: u32 };
+
         /// Resolves the main sizes of the `count` children of one line from
         /// `first`, as CSS Flexible Box Layout section 9.7 does, and leaves
         /// each in the child's position. While it runs, a child that is
@@ -6361,9 +6375,10 @@ fn Pass(
         /// is a size of content. `is_held` says that a growing item of a row
         /// holds its content as its least width, which costs less than its
         /// automatic minimum and does as well where all have room.
-        fn resolve(pass: Self, comptime axis: Axis, comptime is_rare: bool, first: Items, count: u32, used: f32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!void {
+        fn resolve(pass: Self, comptime axis: Axis, comptime is_rare: bool, first: Items, count: u32, used: f32, gap: f32, inner: f32, basis: ?f32, is_held: bool) Error!Taken {
             const columns = pass.columns;
-            const space = inner - gap * @as(f32, @floatFromInt(count - 1));
+            const gaps = gap * @as(f32, @floatFromInt(count - 1));
+            const space = inner - gaps;
 
             // Step 1: grow when the hypothetical sizes leave room.
             var items = first;
@@ -6377,11 +6392,10 @@ fn Pass(
                 break :growing sum < space;
             } else used < inner;
 
-            // Steps 2 and 3: freeze what does not flex this way. What the first
-            // round of step 4 sums up is taken on the way, since most lines
-            // take one round.
+            // Steps 2 and 3: freeze what does not flex this way. Each walk sums
+            // up what the next step and `place` read.
             var initial = space;
-            var free = space;
+            var taken: Taken = .{ .size = gaps, .autos = 0 };
             var factors: f32 = 0;
             var scaled: f32 = 0;
             var unfrozen: u32 = 0;
@@ -6393,14 +6407,17 @@ fn Pass(
                 const target = pass.lineHypothetical(axis, is_rare, c, inner);
                 const flex = pass.factor(axis, c, is_growing);
                 const margin = pass.margins(axis, c, basis);
+                const sides = columns.rareLayoutOf(c).margin;
+                if (axis.marginLeading(sides) == .auto) taken.autos += 1;
+                if (axis.marginTrailing(sides) == .auto) taken.autos += 1;
                 if (flex == 0 or (is_growing and base > target) or (!is_growing and base < target)) {
                     axis.position(rect).* = target;
                     axis.extent(rect).* = std.math.nan(f32);
                     initial -= target;
-                    free -= target + margin;
+                    taken.size += target + margin;
                 } else {
                     initial -= base;
-                    free -= base + margin;
+                    taken.size += base + margin;
                     unfrozen += 1;
                     factors += flex;
                     if (!is_growing) scaled += flex * base;
@@ -6410,6 +6427,7 @@ fn Pass(
 
             // Step 4: share the free space until nothing is flexible.
             while (unfrozen != 0) {
+                var free = inner - taken.size;
                 if (factors < 1 and @abs(initial * factors) < @abs(free)) free = initial * factors;
 
                 var violation: f32 = 0;
@@ -6422,36 +6440,33 @@ fn Pass(
                     if (is_rare and axis == .horizontal and is_held and rect.w > pass.clampMost(axis, true, c, inner, target) + wrap.tolerance) try pass.whole.loosen(c, inner, basis);
                     violation += pass.clampMain(axis, is_rare, c, inner, target) - target;
                 }
-                items = first;
-                unfrozen = 0;
-                for (0..count) |_| {
-                    const c = items.next().?;
-                    const rect = &columns.rect[c];
-                    if (std.math.isNan(axis.extent(rect).*)) continue;
-                    const target = pass.share(axis, c, is_growing, free, factors, scaled);
-                    const clamped = pass.clampMain(axis, is_rare, c, inner, target);
-                    if (violation == 0 or (violation > 0 and clamped > target) or (violation < 0 and clamped < target)) {
-                        axis.position(rect).* = clamped;
-                        axis.extent(rect).* = std.math.nan(f32);
-                    } else {
-                        unfrozen += 1;
-                    }
-                }
-                if (unfrozen == 0) return;
-                free = space;
+                const shared_factors = factors;
+                const shared_scaled = scaled;
+                taken.size = gaps;
                 factors = 0;
                 scaled = 0;
+                unfrozen = 0;
                 items = first;
                 for (0..count) |_| {
                     const c = items.next().?;
                     const rect = &columns.rect[c];
-                    free -= axis.position(rect).* + pass.margins(axis, c, basis);
-                    if (std.math.isNan(axis.extent(rect).*)) continue;
-                    const flex = pass.factor(axis, c, is_growing);
-                    factors += flex;
-                    if (!is_growing) scaled += flex * axis.position(rect).*;
+                    if (!std.math.isNan(axis.extent(rect).*)) {
+                        const target = pass.share(axis, c, is_growing, free, shared_factors, shared_scaled);
+                        const clamped = pass.clampMain(axis, is_rare, c, inner, target);
+                        if (violation == 0 or (violation > 0 and clamped > target) or (violation < 0 and clamped < target)) {
+                            axis.position(rect).* = clamped;
+                            axis.extent(rect).* = std.math.nan(f32);
+                        } else {
+                            const flex = pass.factor(axis, c, is_growing);
+                            unfrozen += 1;
+                            factors += flex;
+                            if (!is_growing) scaled += flex * axis.position(rect).*;
+                        }
+                    }
+                    taken.size += axis.position(rect).* + pass.margins(axis, c, basis);
                 }
             }
+            return taken;
         }
 
         /// The target main size of flexible child `c` for one round of
@@ -6476,35 +6491,25 @@ fn Pass(
         }
 
         /// Places the `count` children of one line from `first`, `gap` apart, along
-        /// the direction of `n`, whose sizes `resolve` left in their positions:
-        /// auto margins first, then `align_main`, as CSS Flexible Box Layout
+        /// the direction of `n`, whose sizes `resolve` left in their positions
+        /// and which take `taken` of it: auto margins first, then `align_main`, as CSS Flexible Box Layout
         /// section 9.5 does. `reverse` places them from the far end.
-        fn place(pass: Self, comptime axis: Axis, n: usize, first: Items, count: u32, gap: f32, start: f32, inner: f32, basis: ?f32) void {
+        fn place(pass: Self, comptime axis: Axis, n: usize, first: Items, count: u32, taken: Taken, gap: f32, start: f32, inner: f32, basis: ?f32) void {
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const own = columns.rareLayoutOf(n);
             const is_reversed = own.reverse != (axis == .horizontal and own.is_rtl);
-            var used = gap * @as(f32, @floatFromInt(count - 1));
-            var autos: u32 = 0;
-            var items = first;
-            for (0..count) |_| {
-                const c = items.next().?;
-                const margin = columns.rareLayoutOf(c).margin;
-                used += axis.position(&columns.rect[c]).* + pass.margins(axis, c, basis);
-                if (axis.marginLeading(margin) == .auto) autos += 1;
-                if (axis.marginTrailing(margin) == .auto) autos += 1;
-            }
-            var free = inner - used;
+            var free = inner - taken.size;
             var auto: f32 = 0;
-            if (autos > 0 and free > 0) {
-                auto = free / @as(f32, @floatFromInt(autos));
+            if (taken.autos > 0 and free > 0) {
+                auto = free / @as(f32, @floatFromInt(taken.autos));
                 free = 0;
             }
             const spread = spreadMain(layout.align_main, free, count) orelse
                 Spread{ .offset = css_alignment.ofMain(layout.align_main, mainWay(can_turn, axis, own)).offset(free) };
             const between = gap + spread.between;
             var cursor = start + spread.offset;
-            items = first;
+            var items = first;
             for (0..count) |_| {
                 const c = items.next().?;
                 const rect = &columns.rect[c];
