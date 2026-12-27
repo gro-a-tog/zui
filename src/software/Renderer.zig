@@ -59,6 +59,7 @@ const atlas_max_pages = @import("../scene.zig").atlas_max_pages;
 const atlas_page_size = @import("../scene.zig").atlas_page_size;
 const intersect = @import("../scene.zig").intersect;
 const style = @import("../style.zig");
+const Player = @import("../video/Player.zig");
 const effects = @import("effects.zig");
 const ClipCoverage = @import("ClipCoverage.zig");
 
@@ -77,6 +78,11 @@ pages: std.EnumArray(AtlasFormat, [atlas_max_pages]std.ArrayList(u8)),
 is_kept: bool = false,
 /// The device pixels the last draw drew.
 pixels_drawn: u64 = 0,
+/// How many of them an opaque record hid all before it from.
+pixels_covered: u64 = 0,
+/// Whether a draw leaves out nothing that an opaque record hides, for a test
+/// that compares the two.
+is_exhaustive: bool = false,
 /// The rectangles the last draw drew: the scene's damage, and around it what
 /// the filters of the effect groups spread it to.
 areas_drawn: Damage = .{},
@@ -113,6 +119,10 @@ backdrop_cut: ClipCoverage = .{},
 /// took from what it kept.
 groups_drawn: u32 = 0,
 groups_kept: u32 = 0,
+/// The picture of a video that the draw under way asked last whether it is
+/// opaque, and the answer.
+asked_picture: ?*const Player.Picture = null,
+is_asked_opaque: bool = false,
 
 /// The renderer draws only the scene's damage, so the core works it out.
 pub const draws_damage = true;
@@ -173,8 +183,8 @@ pub fn resize(renderer: *Renderer, size: [2]u32) Allocator.Error!void {
 }
 
 /// Copies the scene's atlas uploads, then clears each rectangle of the scene's
-/// damage to the background and draws every item inside it, or only those from
-/// a backdrop filter on that holds all of it and has nothing new behind it. An
+/// damage to the background and draws the items inside it, but for those under
+/// an opaque record or behind a backdrop filter with nothing new behind it. An
 /// image with nothing kept is drawn whole, as the draw after an error is.
 /// Asserts that every upload lies inside an atlas page, and that every glyph
 /// and image names a page an atlas can hold.
@@ -195,6 +205,7 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     try renderer.prepareGroups(scene, &areas);
     renderer.areas_drawn = areas;
     renderer.pixels_drawn = 0;
+    renderer.pixels_covered = 0;
     renderer.groups_drawn = 0;
     renderer.groups_kept = 0;
     // The scene's curves are new each frame.
@@ -202,29 +213,237 @@ pub fn draw(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
     renderer.cut_rows_len = 0;
     renderer.cut_curve = Curve.none;
     renderer.cut_stop = Curve.none;
-    const background = toBytes(premultiply(scene.background));
+    renderer.asked_picture = null;
     for (areas.rects()) |area| {
         renderer.pixels_drawn += area.pixels();
-        renderer.fill(area, background);
-        // The area as a clip in logical pixels, whose edges land on the
-        // area's pixel boundaries again.
-        const cut: Rect = .{
-            .x = @as(f32, @floatFromInt(area.x)) / scene.scale,
-            .y = @as(f32, @floatFromInt(area.y)) / scene.scale,
-            .w = @as(f32, @floatFromInt(area.w)) / scene.scale,
-            .h = @as(f32, @floatFromInt(area.h)) / scene.scale,
-        };
-        const inside: filter_reach.Extent = .{ .x = @intCast(area.x), .y = @intCast(area.y), .w = area.w, .h = area.h };
-        try renderer.drawItems(scene, cut, renderer.lastKept(scene, null, inside) orelse .{});
-        // The records blended into premultiplied colors. The image leaves
-        // here with straight alpha.
-        renderer.unpremultiplyArea(area);
+        try renderer.drawArea(scene, area);
     }
     for (renderer.kept.items) |*kept| {
-        if (kept.is_patched) kept.is_drawn = true;
-        kept.is_patched = false;
+        defer kept.is_patched = false;
+        if (kept.is_drawn) continue;
+        var reached: u64 = 0;
+        for (areas.rects()) |area| reached += area.intersect(kept.held.inWindow(renderer.size)).pixels();
+        if (kept.patched == reached) {
+            if (kept.is_patched) kept.is_drawn = true;
+        } else {
+            kept.is_whole = false;
+            kept.is_behind = true;
+        }
     }
     renderer.is_kept = true;
+}
+
+/// Draws `area` of the image in parts, those that an opaque record covers and
+/// what is left around them, so that a part starts at the record that covers it.
+fn drawArea(renderer: *Renderer, scene: *const Scene, area: PixelRect) Allocator.Error!void {
+    const background = toBytes(premultiply(scene.background));
+    var parts: [16]PixelRect = undefined;
+    parts[0] = area;
+    var len: usize = 1;
+    while (len != 0) {
+        len -= 1;
+        var part = parts[len];
+        // What is left of a part is four more at most.
+        if (len + 4 <= parts.len) if (renderer.coveredPart(scene, part)) |covered| {
+            const below = covered.y + covered.h;
+            const past = covered.x + covered.w;
+            for ([4]PixelRect{
+                .{ .x = part.x, .y = part.y, .w = part.w, .h = covered.y - part.y },
+                .{ .x = part.x, .y = below, .w = part.w, .h = part.y + part.h - below },
+                .{ .x = part.x, .y = covered.y, .w = covered.x - part.x, .h = covered.h },
+                .{ .x = past, .y = covered.y, .w = part.x + part.w - past, .h = covered.h },
+            }) |rest| {
+                if (rest.isEmpty()) continue;
+                parts[len] = rest;
+                len += 1;
+            }
+            part = covered;
+            renderer.pixels_covered += part.pixels();
+        };
+        renderer.fill(part, background);
+        // The part as a clip in logical pixels, whose edges land on the
+        // part's pixel boundaries again.
+        const cut: Rect = .{
+            .x = @as(f32, @floatFromInt(part.x)) / scene.scale,
+            .y = @as(f32, @floatFromInt(part.y)) / scene.scale,
+            .w = @as(f32, @floatFromInt(part.w)) / scene.scale,
+            .h = @as(f32, @floatFromInt(part.h)) / scene.scale,
+        };
+        try renderer.drawItems(scene, cut, renderer.findStarts(scene, part) orelse .{});
+        // The records blended into premultiplied colors. The image leaves
+        // here with straight alpha.
+        renderer.unpremultiplyArea(part);
+    }
+}
+
+/// The fewest pixels that are worth a part of their own.
+const least_part = 256;
+
+/// The pixels of `part` that the last record covers which is opaque over half
+/// of it or more, or null where none is or a backdrop filter reads across
+/// their edge.
+fn coveredPart(renderer: *Renderer, scene: *const Scene, part: PixelRect) ?PixelRect {
+    if (part.pixels() < least_part or renderer.is_exhaustive) return null;
+    var found: ?PixelRect = null;
+    for (scene.items.items) |item| {
+        const placement = scene.placements.items[item.placement];
+        const curve = scene.curveOf(item.placement);
+        for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |*record| {
+            const covered = renderer.opaquePart(scene, record, placement, curve, part, part.pixels() / 2) orelse continue;
+            found = covered;
+        }
+    }
+    const covered = found orelse return null;
+    if (std.meta.eql(covered, part)) return covered;
+    for (renderer.kept.items) |*kept| {
+        const backdrop = &kept.backdrop;
+        if (!backdrop.is_there or backdrop.isKept()) continue;
+        for ([2]PixelRect{ backdrop.reads.inWindow(renderer.size), if (backdrop.is_held) kept.bounds else .{} }) |read| {
+            const inside = read.intersect(part);
+            if (!inside.isEmpty() and !covered.contains(inside)) return null;
+        }
+    }
+    return covered;
+}
+
+/// The pixels of `part` that `record` covers whole with an opaque color, as
+/// one rectangle, or null when they are fewer than `least` or none: a plain
+/// quad, or a video. `curve` cuts it, an index into the scene's curves.
+fn opaquePart(renderer: *Renderer, scene: *const Scene, record: *const Record, placement: Placement, curve: u32, part: PixelRect, least: u64) ?PixelRect {
+    if (record.kind != .quad or placement.opacity != 1) return null;
+    const scale = scene.scale;
+    // With room for the rounding of a scale.
+    if (record.rect.w * record.rect.h * scale * scale * 1.001 < @as(f32, @floatFromInt(least))) return null;
+    const box: Box = .init(record.rect, placement.offset, scale);
+    var shape = record.*;
+    if (record.videoIndex()) |index| {
+        if (!renderer.isOpaque(scene, record.*, index)) return null;
+        shape.rect = record.videoCut().box;
+        shape.b = @splat(0);
+        shape.padding = 0;
+    } else {
+        if (record.color.a != 255 or record.page != 0) return null;
+        if (record.groupOf() != null or record.contextIndex() != null) return null;
+    }
+    const quad: Quad = .init(shape, .init(shape.rect, placement.offset, scale), scale);
+    // Inside the straight sides of every edge that cuts it. Between the
+    // corners, either all of its rows or all of its columns.
+    var min = @max(box.min, quad.inner.center - quad.inner.half_size);
+    var max = @min(box.max, quad.inner.center + quad.inner.half_size);
+    var corner = quad.inner_corners.longest;
+    var at = curve;
+    while (at != Curve.none) : (at = scene.curves.items[at].parent) {
+        const edge: ClipCurve = .init(scene, scene.curves.items[at]);
+        if (edge.traced != null) return null;
+        min = @max(min, edge.inner.center - edge.inner.half_size);
+        max = @min(max, edge.inner.center + edge.inner.half_size);
+        corner = @max(corner, edge.corners[0], edge.corners[1], edge.corners[2], edge.corners[3]);
+    }
+    const clip: Box = .init(placement.clip, .{}, scale);
+    const across: PixelRange = PixelRange.of(@intCast(part.x), part.w).intersect(.scissored(clip.min[0], clip.max[0], .of(@intCast(part.x), part.w)));
+    const down: PixelRange = PixelRange.of(@intCast(part.y), part.h).intersect(.scissored(clip.min[1], clip.max[1], .of(@intCast(part.y), part.h)));
+    var best: ?PixelRect = null;
+    for ([2]Vec2{ .{ 0, corner[1] }, .{ corner[0], 0 } }) |inset| {
+        const covered = wholeInside(scene, &quad, curve, min + inset, max - inset, across, down) orelse continue;
+        if (covered.pixels() < @max(least, 1)) continue;
+        if (best) |other| if (other.pixels() >= covered.pixels()) continue;
+        best = covered;
+    }
+    return best;
+}
+
+/// The pixels of `across` and `down` between `min` and `max`, less the
+/// outermost where `quad` or a curve covers only a share of a corner.
+fn wholeInside(scene: *const Scene, quad: *const Quad, curve: u32, min: Vec2, max: Vec2, across: PixelRange, down: PixelRange) ?PixelRect {
+    var columns: PixelRange = .between(@ceil(min[0]), @floor(max[0]), across);
+    var rows: PixelRange = .between(@ceil(min[1]), @floor(max[1]), down);
+    for (0..2) |_| {
+        if (columns.start >= columns.end or rows.start >= rows.end) return null;
+        const is_whole = for ([2]i32{ rows.start, rows.end - 1 }) |y| {
+            const is_covered = for ([2]i32{ columns.start, columns.end - 1 }) |x| {
+                const center: Vec2 = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+                if (quad.coverageAt(center)[1] != 1) break false;
+                var at = curve;
+                while (at != Curve.none) : (at = scene.curves.items[at].parent) {
+                    if (ClipCurve.init(scene, scene.curves.items[at]).coverage(center) != 1) break;
+                }
+                if (at != Curve.none) break false;
+            } else true;
+            if (!is_covered) break false;
+        } else true;
+        if (is_whole) return .{
+            .x = @intCast(columns.start),
+            .y = @intCast(rows.start),
+            .w = @intCast(columns.end - columns.start),
+            .h = @intCast(rows.end - rows.start),
+        };
+        columns = .{ .start = columns.start + 1, .end = columns.end - 1 };
+        rows = .{ .start = rows.start + 1, .end = rows.end - 1 };
+    }
+    return null;
+}
+
+/// Whether every texel of the video that `record` draws, entry `index` of the
+/// scene's videos, is opaque.
+fn isOpaque(renderer: *Renderer, scene: *const Scene, record: Record, index: u32) bool {
+    const sampler = video.Sampler.init(scene, record, index) orelse return false;
+    if (sampler.alpha != 1) return false;
+    if (renderer.asked_picture == sampler.picture) return renderer.is_asked_opaque;
+    renderer.asked_picture = sampler.picture;
+    renderer.is_asked_opaque = sampler.isOpaque();
+    return renderer.is_asked_opaque;
+}
+
+/// Works out for each group where what it draws in `part` starts, and returns
+/// where what lies in no group does, or null for the first record: at the last
+/// opaque record that covers all of the part, or the last group that keeps all
+/// of what is behind it. Nothing before it shows there.
+fn findStarts(renderer: *Renderer, scene: *const Scene, part: PixelRect) ?Cursor {
+    for (renderer.kept.items) |*kept| kept.start = null;
+    if (renderer.is_exhaustive) return null;
+    const Level = struct {
+        /// The group, or null outside them all.
+        kept: ?*Kept,
+        /// What of the part it holds.
+        part: PixelRect,
+        start: ?Cursor = null,
+    };
+    var levels: [32]Level = undefined;
+    levels[0] = .{ .kept = null, .part = part };
+    var depth: usize = 0;
+    for (scene.items.items, 0..) |item, item_index| {
+        const placement = scene.placements.items[item.placement];
+        const curve = scene.curveOf(item.placement);
+        for (scene.segments.items[item.segment].records.items[item.first..][0..item.len], 0..) |*record, record_index| {
+            const level = &levels[depth];
+            const at: Cursor = .{ .item = item_index, .record = @intCast(record_index) };
+            if (record.groupOf()) |mark| switch (mark.part) {
+                .open => {
+                    const found = Kept.find(renderer.kept.items, item.segment, item.first + at.record) orelse return null;
+                    const kept = &renderer.kept.items[found];
+                    if (kept.backdrop.isKept() and holdsAll(kept.backdrop.reads.inWindow(renderer.size), level.part)) level.start = at;
+                    if (depth + 1 == levels.len) return null;
+                    depth += 1;
+                    levels[depth] = .{ .kept = kept, .part = level.part.intersect(kept.held.inWindow(renderer.size)) };
+                },
+                .mask => {},
+                .close => {
+                    if (depth == 0) continue;
+                    depth -= 1;
+                    level.kept.?.start = level.start;
+                },
+            } else if (!level.part.isEmpty()) {
+                const covered = renderer.opaquePart(scene, record, placement, curve, level.part, level.part.pixels()) orelse continue;
+                if (std.meta.eql(covered, level.part)) level.start = at;
+            }
+        }
+    }
+    return levels[0].start;
+}
+
+/// Whether `rect` holds every pixel of `part`, which has some.
+fn holdsAll(rect: PixelRect, part: PixelRect) bool {
+    return !part.isEmpty() and rect.contains(part);
 }
 
 /// Draws every item in order from `start`, cut to `cut`. An effect group's
@@ -376,8 +595,15 @@ const Kept = struct {
     /// Whether it holds what they drew before, so that a draw has to draw
     /// only its areas of a group that `patches`.
     is_whole: bool = false,
-    /// Whether the draw under way does.
+    /// Whether the draw under way does, and how many pixels it drew so.
     is_patched: bool = false,
+    patched: u64 = 0,
+    /// Whether `layer` misses some of what they draw, since a draw found it
+    /// under an opaque record, so that the next that reaches it draws it whole.
+    is_behind: bool = false,
+    /// Where what it draws in the part under way starts, or null for its open
+    /// record.
+    start: ?Cursor = null,
     /// Whether the draw under way reached it.
     is_seen: bool = false,
     /// Whether some of its records draw a mask, an element's or the one that
@@ -408,11 +634,6 @@ const Kept = struct {
         kept.total_pixels.deinit(gpa);
         kept.backdrop.deinit(gpa);
         kept.* = undefined;
-    }
-
-    /// Where the walk of the items meets the group's open record.
-    fn open(kept: *const Kept, scene: *const Scene) Cursor {
-        return .{ .item = kept.item, .record = kept.record - scene.items.items[kept.item].first };
     }
 
     /// Whether what `group` draws in a pixel of its texture is up to its
@@ -516,6 +737,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     const kept = &renderer.kept.items[found];
                     kept.is_seen = true;
                     kept.is_masked = false;
+                    kept.patched = 0;
                     const group = &scene.effects.items[item.segment].groups.items[mark.index];
                     const outer: ?*const Kept = if (depth == 0) null else &renderer.kept.items[stack[depth - 1]];
                     const around: filter_reach.Extent = if (outer) |held| held.held else .ofWindow(renderer.size);
@@ -574,7 +796,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                         kept.is_drawn = false;
                     }
                     const group = &scene.effects.items[item.segment].groups.items[mark.index];
-                    if (!kept.is_drawn and renderer.is_kept and !(kept.is_whole and kept.patches(group))) areas.add(kept.bounds);
+                    if (!kept.is_drawn and renderer.is_kept and !((kept.is_whole or kept.is_behind) and kept.patches(group))) areas.add(kept.bounds);
                 },
             }
         }
@@ -627,21 +849,6 @@ fn stampBackdrop(renderer: *Renderer, scene: *const Scene, kept: *Kept) Allocato
     hasher.update(std.mem.asBytes(&scene.scale));
     group_stamp.hashCurves(&hasher, scene, scene.curveOf(item.placement));
     kept.backdrop.now = hasher.final();
-}
-
-/// Where the last group opens of those right inside `around`, a group by its
-/// segment and its open record, or the window, that keep what is behind
-/// `inside`, or null for none. Nothing before it shows there.
-fn lastKept(renderer: *const Renderer, scene: *const Scene, around: ?[2]u32, inside: filter_reach.Extent) ?Cursor {
-    var last: ?Cursor = null;
-    for (renderer.kept.items) |*kept| {
-        if (!std.meta.eql(kept.around, around) or !kept.backdrop.isKept()) continue;
-        if (!std.meta.eql(kept.backdrop.reads.intersect(inside), inside)) continue;
-        const open = kept.open(scene);
-        if (last) |found| if (open.item < found.item or (open.item == found.item and open.record < found.record)) continue;
-        last = open;
-    }
-    return last;
 }
 
 fn hashItem(hasher: *std.hash.Wyhash, item: @import("../scene.zig").DrawItem, generation: u32, placement: Placement) void {
@@ -702,10 +909,11 @@ fn openGroup(
             kept.is_patched = true;
             const area = inside.intersect(kept.held);
             for (0..area.h) |row| @memset(rowOf(&kept.layer, area, row), @splat(0));
-            if (!area.isEmpty()) if (renderer.lastKept(scene, .{ kept.segment, kept.record }, area)) |last| {
-                next = last;
+            kept.patched += area.inWindow(renderer.size).pixels();
+            if (kept.start) |start| {
+                next = start;
                 next.record -%= 1;
-            };
+            }
         } else {
             const held = kept.held;
             try resizeExact(effects.Color, &kept.pixels, renderer.gpa, @as(usize, held.w) * held.h);
@@ -795,6 +1003,7 @@ fn closeGroup(renderer: *Renderer, scene: *const Scene) Allocator.Error!void {
         }
         kept.is_drawn = true;
         kept.is_whole = true;
+        kept.is_behind = false;
     }
     // The texture is cut where its open record's placement is, and the walk
     // cuts its next record by that record's own.
