@@ -418,6 +418,14 @@ test "an inline block whose lines are horizontal stands in the middle of a verti
     });
 }
 
+test "vertical-align: middle centers a box half an x-height over the central baseline (CSS 2.2 10.8.1)" {
+    // The baseline is 7 from the left of a line 15 wide, and the x-height is 7,
+    // so that the box starts 2.5 across the line, which rounds to 3.
+    var window = try openStyled(.inline_block, ".line { font-size: 14px; writing-mode: vertical-rl } .box { width: 4px; height: 4px; font-size: 0; vertical-align: middle; background: #ff0000 }");
+    defer window.deinit();
+    try expectRecords(&window, .quad, &.{.{ .x = 10 + 15 - 3 - 4, .y = 27, .w = 4, .h = 4 }});
+}
+
 test "the edges of an inline box on the top and the bottom of the screen take room along a vertical line, and those on its left and right none" {
     var window = try openStyled(.@"inline", ".line { font-size: 14px; margin-left: 10px; writing-mode: vertical-rl } .box { margin: 1px 9px 0; padding: 3px 4px 5px 6px; background: #ff0000 }");
     defer window.deinit();

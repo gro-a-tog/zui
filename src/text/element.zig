@@ -1524,16 +1524,13 @@ pub fn metricsIn(system: anytype, tape: *const Tape, face: text.FontId, run: Tap
 }
 
 /// `metricsIn` for a run that may set in a vertical line: from the baseline
-/// that its writing gives the line, with the middle of the font's letters as
-/// far from it as it is in the font. Out of line, as few runs set a spacing.
+/// that its writing gives the line. Out of line, as few runs set a spacing.
 noinline fn writtenMetrics(system: anytype, tape: *const Tape, face: text.FontId, run: Tape.Text, scale: f32) inline_layout.Box {
     var made = facedMetrics(system, face, run, scale);
     if (!vertical.isCentral(writingOf(tape, run))) return made;
-    const metrics: text.Metrics = .{ .ascent = made.ascent, .descent = made.descent, .line_gap = 0 };
-    const central = vertical.centered(metrics);
+    const central = vertical.centered(.{ .ascent = made.ascent, .descent = made.descent, .line_gap = 0 });
     made.ascent = central.ascent;
     made.descent = central.descent;
-    made.x_height -= 2 * vertical.alphabeticDrop(metrics);
     return made;
 }
 
