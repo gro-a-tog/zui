@@ -5330,8 +5330,8 @@ fn Pass(
                 else
                     padded,
                 // Margins below zero can leave the lines narrower than their
-                // widest part, which min-content is. A slot has no part here,
-                // and `leastContent` reads the extent this gives it.
+                // widest part, which min-content is. A slot has none, and
+                // `leastContent` would find the width it had before.
                 .max_content => if (pass.columns.kind[i] == .slot) padded else @max(padded, try pass.leastContent(i)),
                 .fit, .grow, .fixed, .percent => padded,
             };
