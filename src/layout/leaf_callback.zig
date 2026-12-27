@@ -205,6 +205,18 @@ pub fn Nested(comptime Error: type, comptime Innermost: type) type {
             };
         }
 
+        /// The region that element `node` stands for, or null for an element
+        /// that is of the flow of the tape.
+        pub fn region(leaf: Self, node: Tape.Node) ?*const regions.Region {
+            return switch (leaf) {
+                .nested_regions => |wrapper| wrapper.regionOf(node),
+                .nested_whole => |wrapper| wrapper.context.region(node),
+                .nested_float => |wrapper| wrapper.context.region(@fromBackingInt(wrapper.first + @backingInt(node))),
+                inline .nested_part, .nested_paragraphs, .nested_boxes => |wrapper| wrapper.context.region(@fromBackingInt(wrapper.nodes[@backingInt(node)])),
+                else => null,
+            };
+        }
+
         /// Whether the tape laid out is a float or an atomic inline.
         pub fn isFloat(leaf: Self) bool {
             return switch (leaf) {

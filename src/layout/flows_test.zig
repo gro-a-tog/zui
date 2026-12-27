@@ -531,3 +531,66 @@ test "an orthogonal cell aligns its content across its own lines (css-writing-mo
     try expectPlaces(&page, .vertical_rl, css, &names, &.{ middle, a, low, .{ .x = 56, .y = 0, .w = 10, .h = 30 } });
     try expectMixed(&page, css);
 }
+
+fn lettered(comptime name: []const u8) Element {
+    return .{ .box = .{ .id = .named(name), .classes = classes(&.{ name, "turned" }) }, .text = "a" };
+}
+
+test "items share the baselines of their own lines along each axis, at the end their blocks start from (css-align-3 §9.2)" {
+    const page = box("page", &.{ lettered("small"), lettered("large") });
+    // A letter of 16 stands 12 over its baseline and one of 32 stands 24 over
+    // it, or half of each where the baseline is the central one. Each case has
+    // the left edges of the two for `baseline` and for `last baseline`, in 100
+    // across.
+    const Edges = struct { WritingMode, []const u8, [2]f32, [2]f32 };
+    for ([_]Edges{
+        .{ .vertical_lr, "mixed", .{ 8, 0 }, .{ 76, 68 } },
+        .{ .vertical_rl, "mixed", .{ 76, 68 }, .{ 8, 0 } },
+        .{ .vertical_lr, "sideways", .{ 4, 0 }, .{ 72, 68 } },
+        .{ .vertical_rl, "sideways", .{ 72, 68 }, .{ 4, 0 } },
+        .{ .sideways_lr, "mixed", .{ 12, 0 }, .{ 80, 68 } },
+        .{ .sideways_rl, "mixed", .{ 72, 68 }, .{ 4, 0 } },
+    }) |case| {
+        const mode, const orientation, const first, const last = case;
+        for ([_]struct { WritingMode, []const u8 }{
+            .{ .horizontal_tb, ".page { display: grid; grid-template-columns: 100px; justify-items: var(--shared) }" },
+            .{ .horizontal_tb, ".page { display: flex; flex-direction: column; inline-size: 100px; align-items: var(--shared) }" },
+            .{ mode, ".page { display: grid; grid-template-rows: 100px; grid-auto-flow: column; align-items: var(--shared) }" },
+            .{ mode, ".page { display: flex; flex-direction: row; block-size: 100px; align-items: var(--shared) }" },
+        }) |container| for ([_][]const u8{ "baseline", "last baseline" }, [_][2]f32{ first, last }) |shared, expected| {
+            const outer, const layout = container;
+            errdefer std.debug.print("{t} {s}, {s}: {s}\n", .{ mode, orientation, shared, layout });
+            const css = try testing.allocator.printSentinel(
+                "{s}\n.page {{ --shared: {s}; text-orientation: {s}; line-height: 1 }}\n.small {{ font-size: 16px }} .large {{ font-size: 32px }}",
+                .{ layout, shared, orientation },
+                0,
+            );
+            defer testing.allocator.free(css);
+            var window = try openMixed(&page, outer, mode, css);
+            defer window.deinit();
+            try testing.expectEqual(expected, .{ placeOf(&window, .named("small")).x, placeOf(&window, .named("large")).x });
+        };
+    }
+}
+
+test "a box takes no baseline from one whose lines run across its own, and its border box gives it one (css-align-3 §9.1)" {
+    const page = box("page", &.{
+        box("small", &.{ lettered("across"), .{ .box = .{ .id = .named("words") }, .text = "a" } }),
+        box("large", &.{lettered("across")}),
+        .{ .box = .{ .id = .named("letter"), .classes = classes(&.{"letter"}) }, .text = "a" },
+    });
+    const css =
+        \\.page { display: flex; flex-direction: row; align-items: baseline; line-height: 1; font-size: 16px }
+        \\.small, .large, .across { display: block }
+        \\.across { block-size: 40px; inline-size: 30px }
+        \\.letter { font-size: 32px }
+    ;
+    var window = try openMixed(&page, .horizontal_tb, .vertical_rl, css);
+    defer window.deinit();
+    // The words under the first are on the line of the letter, and so is the
+    // under edge of the second, which holds no other line.
+    try testing.expectEqual(0, placeOf(&window, .named("small")).y);
+    try testing.expectEqual(30, placeOf(&window, .named("words")).y);
+    try testing.expectEqual(12, placeOf(&window, .named("large")).y);
+    try testing.expectEqual(18, placeOf(&window, .named("letter")).y);
+}

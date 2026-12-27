@@ -170,6 +170,16 @@ pub fn ofItem(alignment: grid.SelfAlignment, way: Way) Shares {
     };
 }
 
+/// `alignment` for a box that shares no baseline with others, as one out of
+/// flow or among blocks does not (css-align-3 §4.2).
+pub fn alone(alignment: grid.SelfAlignment) grid.SelfAlignment {
+    return switch (alignment) {
+        .baseline => .start,
+        .last_baseline => .end,
+        else => alignment,
+    };
+}
+
 /// Whether a box whose size is `auto` fills what it is aligned in, as it
 /// does by `justify-self` and `align-self` of these alone (css-align-3 §6.1).
 pub fn isFilling(alignment: grid.SelfAlignment) bool {

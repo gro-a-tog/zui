@@ -5036,7 +5036,7 @@ noinline fn tableBaseline(system: anytype, gpa: Allocator, tape: *const Tape, sc
 /// The first baseline inside element `n` of an atomic inline, or the last
 /// where `takes_last` is true, as `atomicBaseline` measures it.
 fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *const Scratch, kept: *const Kept, paragraph: u32, n: u32, takes_last: bool, scale: f32) @TypeOf(system.*).Error!?f32 {
-    if (hasNoBaseline(tape, n)) return null;
+    if (hasNoBaseline(tape, paragraph, n)) return null;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
@@ -5052,7 +5052,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 // box that its parent lays out as though it were not
                 // there, and so are their lines. A box with layout
                 // containment has no baseline (css-contain-2 section 3.2).
-                if (c != n and (floatOf(tape, c) != .none or isOutOfFlow(tape, c) or hasNoBaseline(tape, c))) {
+                if (c != n and (floatOf(tape, c) != .none or isOutOfFlow(tape, c) or hasNoBaseline(tape, paragraph, c))) {
                     c = ends[c];
                     continue;
                 }
@@ -5144,8 +5144,11 @@ fn hasPaddingShare(tape: *const Tape, n: u32) bool {
     return rare_layouts[found].has_padding_share;
 }
 
-/// Whether layout containment leaves element `n` with no baseline.
-fn hasNoBaseline(tape: *const Tape, n: u32) bool {
+/// Whether element `n`, in the paragraph at element `paragraph`, has no baseline
+/// for its line: one with layout containment, or one whose lines run across
+/// those of the paragraph (css-align-3 §9.1).
+fn hasNoBaseline(tape: *const Tape, paragraph: u32, n: u32) bool {
+    if (flows.hasRegions(tape.layout_scratch.?) and tape.modeOf(n).isOrthogonal(tape.modeOf(paragraph))) return true;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
     return rare_layouts[found].contain.layout;

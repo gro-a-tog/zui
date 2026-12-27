@@ -4802,8 +4802,7 @@ fn itemsAlignment(alignment: Alignment) ?struct { flex: style.AlignCross, grid: 
     };
 }
 
-/// What `justify-items` gives a grid container. A baseline takes its
-/// fallback (css-align-3 §4.2), since zui sets no text on its side.
+/// What `justify-items` gives a grid container.
 fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
     return switch (alignment.keyword) {
         .normal => .normal,
@@ -4815,8 +4814,8 @@ fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
         .self_end => alignment.pick(grid.SelfAlignment, .self_end, .self_end_unsafe),
         .left => alignment.pick(grid.SelfAlignment, .left, .left_unsafe),
         .right => alignment.pick(grid.SelfAlignment, .right, .right_unsafe),
-        .baseline => .start,
-        .last_baseline => .end,
+        .baseline => .baseline,
+        .last_baseline => .last_baseline,
         .auto, .space_between, .space_around, .space_evenly => null,
     };
 }

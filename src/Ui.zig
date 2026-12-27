@@ -1675,7 +1675,7 @@ noinline fn noteModes(ui: *Ui) Allocator.Error!void {
     const core = ui.core;
     const tape = ui.tapeOfCurrent();
     // The restyle hands a view what its slot does.
-    const base: style.WritingMode = if (core.styles != null) .horizontal_tb else core.groups.spacingOf(core.groups.get(core.handed.items[ui.current].group).spacing).writing.mode;
+    const base: style.Writing = if (core.styles != null) .{} else core.groups.spacingOf(core.groups.get(core.handed.items[ui.current].group).spacing).writing;
     try flows.noteModes(tape, core.gpa, base);
     if (tape.layout_scratch) |scratch| {
         if (scratch.apart.has_modes) if (core.styles) |styles| styles.rules.followModes();

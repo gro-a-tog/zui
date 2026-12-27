@@ -26,7 +26,7 @@ const WritingMode = style.WritingMode;
 const max_rounds = 4;
 
 /// A box of another mode than the one around it.
-const Region = struct {
+pub const Region = struct {
     node: u32,
     /// Its element in the copy, or for a table cell the leaf in it.
     leaf: u32,
@@ -55,6 +55,9 @@ const Region = struct {
     content: Size = .{},
     /// Its border box in its flow before its edges moved to device pixels.
     exact: Size = .{},
+    /// Where the baselines it holds lie below its top in its flow, where
+    /// something aligns by them.
+    baselines: ?layout.Baselines = null,
     /// How far its leaf stood from its device pixel, and how far, in its flow,
     /// the corner that its content starts from stands from its own.
     corner: LineCache.Corner = .{},
@@ -245,7 +248,7 @@ pub const Level = struct {
             css_flows.turnOutside(&record, lengths, outside[0], outside[1]);
             if (lengths) |held| css_flows.notePicture(tape.layout_scratch.?, &copy.nodes.items(.layout)[record.node], &record, held);
             if (is_turned) {
-                record.marks.mode = outer;
+                record.marks.lines = .of(outer, false);
                 if (level.regions.items[next_region].is_cell) {
                     // It aligns its content along its own lines and blocks.
                     record.vertical_align = .top;
@@ -278,7 +281,7 @@ pub const Level = struct {
                 const flow = modes[source.node];
                 record.is_turned = mode.isOrthogonal(flow);
                 held.is_rtl, record.is_upward = css_flows.isReversed(mode, held.is_rtl, flow);
-                held.marks.mode = flow;
+                held.marks.lines = .of(flow, held.marks.lines.isSideways());
             }
             try copy.grids.append(gpa, record);
         }
@@ -298,7 +301,7 @@ pub const Level = struct {
             var record: Tape.RareLayout = .bare(tape.nodes.slice(), region.node);
             record.node = level.before.items[region.node];
             record.display = .flow_root;
-            record.marks.mode = region.around;
+            record.marks.lines = .of(region.around, false);
             try level.copy.rare_layouts.append(gpa, record);
         }
     }
@@ -342,7 +345,7 @@ pub const Level = struct {
         if (from == records.len or records[from].node != first) {
             var root: Tape.RareLayout = .bare(nodes, first);
             root.node = 0;
-            root.marks.mode = region.mode;
+            root.marks.lines = .of(region.mode, false);
             try part.rare_layouts.append(gpa, root);
         }
         for (records[from..]) |source| {
@@ -662,12 +665,15 @@ fn lay(
     const part = &level.part;
     const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
     const leaf = leaf_callback.given(&own);
+    const gives_baselines = !region.is_cell and alignsByBaseline(&level.copy, region.leaf);
+    if (gives_baselines) tape.layout_scratch.?.grid_edges.is_asked = true;
     region.exact = try run(Error, part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale, .corner = region.start }, leaf, @TypeOf(leaf).size);
 
     const rects = part.nodes.items(.rect);
     @memcpy(tape.nodes.items(.rect)[region.node..][0..rects.len], rects);
     const padding = part.nodes.items(.layout)[0].padding;
     region.size = .{ .w = rects[0].w, .h = rects[0].h };
+    if (gives_baselines) region.baselines = layout.heldBaselines(part, leaf);
     // A size that the boxes around it give it says nothing of its content.
     var content = region.mode.sizeOf(region.around.sizeOf(region.content));
     if (region.inline_size == null) content.w = @max(region.exact.w - padding.left - padding.right, 0);
@@ -681,6 +687,22 @@ fn lay(
     leaf_record.has_padding_share = false;
     leaf_record.padding_added = .{};
     level.copy.nodes.items(.layout)[region.leaf].padding = css_flows.turned(geometry.Edges, padding, region.mode, region.around);
+}
+
+/// Whether leaf `n` of `copy` is an item that aligns by a baseline, along the
+/// lines of its container or across them.
+fn alignsByBaseline(copy: *const Tape, n: u32) bool {
+    const parent = copy.nodes.items(.parent)[n];
+    const record = recordOf(copy, n);
+    if (copy.nodes.items(.layout)[parent].align_cross.isBaseline()) return true;
+    if (record) |own| if (own.align_self == .baseline or own.align_self == .last_baseline) return true;
+    for ([_]u32{ n, parent }) |at| {
+        const found = std.sort.binarySearch(Tape.Grid, copy.grids.items, at, orderGrid) orelse continue;
+        const grid = &copy.grids.items[found];
+        const alignment = if (at == n) grid.justify_self else (grid.template orelse continue).justify_items;
+        if (alignment == .baseline or alignment == .last_baseline) return true;
+    }
+    return false;
 }
 
 /// Gives `region` the size and the padding of its leaf in `copy`, as the
@@ -902,7 +924,7 @@ pub fn Leaf(comptime Error: type, comptime Outer: type) type {
         pub const Around = Outer.Around;
         const Context = Outer.Context;
 
-        fn regionOf(leaf: @This(), node: Tape.Node) ?*Region {
+        pub fn regionOf(leaf: @This(), node: Tape.Node) ?*Region {
             const found = std.sort.binarySearch(Region, leaf.regions, @backingInt(node), Region.orderLeaf) orelse return null;
             return if (leaf.regions[found].is_orthogonal) &leaf.regions[found] else null;
         }
@@ -1012,6 +1034,10 @@ fn isParagraph(tape: *const Tape, n: u32) bool {
     const paragraphs: *const inline_layout.Scratch = tape.paragraphScratch() orelse return false;
     const found = paragraphs.paragraphOfAnchor(nodes.items(.payload)[n + 1]) orelse return false;
     return paragraphs.declared.items[found].key == nodes.items(.key)[n];
+}
+
+fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
+    return std.math.order(node, record.node);
 }
 
 fn orderRareLayout(node: u32, record: Tape.RareLayout) std.math.Order {

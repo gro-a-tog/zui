@@ -2052,7 +2052,15 @@ fn noteFlow(records: *Style.Records, tape: *const Tape, node: u32, computed: *co
     if (records.flexbox) |*record| {
         record.is_rtl = is_rtl;
         record.setMode(flow.mode, outer.mode);
+        if (flow.mode.isVertical()) record.marks.lines = .of(flow.mode, isSideways(tape, node, computed));
     }
+}
+
+/// Whether the text in element `node`, whose computed style is `computed`,
+/// stands on its side: as it declares, or as the element around it has it.
+fn isSideways(tape: *const Tape, node: u32, computed: *const Style) bool {
+    if (computed.text_spacing) |group| if (group.text_orientation) |orientation| return orientation == .sideways;
+    return tape.linesOf(tape.nodes.items(.parent)[node]).isSideways();
 }
 
 /// The writing mode that `computed` sets, or null for one that inherits its

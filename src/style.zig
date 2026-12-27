@@ -41,6 +41,7 @@ pub const line_height = @import("style/line_height.zig");
 pub const text_spacing = @import("style/text_spacing.zig");
 pub const writing_mode = @import("style/writing_mode.zig");
 pub const WritingMode = writing_mode.WritingMode;
+pub const Writing = writing_mode.Writing;
 /// How the content of a box breaks into columns, and how the box breaks.
 pub const columns = @import("style/columns.zig");
 pub const anchor = @import("style/anchor.zig");
