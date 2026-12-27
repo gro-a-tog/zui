@@ -52,16 +52,23 @@ fn expectGlyphs(window: *const TestWindow, expected: []const Rect) !void {
     return expectRecords(window, .glyph, expected);
 }
 
-/// The places on the screen of the records of `kind`, in the order they paint.
 fn expectRecords(window: *const TestWindow, kind: scene.Record.Kind, expected: []const Rect) !void {
+    const places = try placesOf(window, kind);
+    defer testing.allocator.free(places);
+    try testing.expectEqualSlices(Rect, expected, places);
+}
+
+/// The places on the screen of the records of `kind`, in the order they paint,
+/// which the caller frees with `testing.allocator`.
+fn placesOf(window: *const TestWindow, kind: scene.Record.Kind) ![]Rect {
     const records = try window.renderer.records(testing.allocator);
     defer testing.allocator.free(records);
     var rects: std.ArrayList(Rect) = .empty;
-    defer rects.deinit(testing.allocator);
+    errdefer rects.deinit(testing.allocator);
     for (records) |record| {
         if (record.kind == kind) try rects.append(testing.allocator, record.rect);
     }
-    try testing.expectEqualSlices(Rect, expected, rects.items);
+    return rects.toOwnedSlice(testing.allocator);
 }
 
 fn expectPage(comptime words: []const []const u8, comptime spacing: style.TextSpacing, expected: []const Rect) !void {
@@ -453,6 +460,27 @@ test "the edges of an inline box on the top and the bottom of the screen take ro
         .{ .x = 24, .y = 20, .w = 11, .h = 7 },
         .{ .x = 24, .y = 31, .w = 11, .h = 7 },
     });
+}
+
+test "an inline box of another text-orientation keeps the baseline of its paragraph (css-inline-3 4.2.1)" {
+    // A letter lies on its side in both, so that only the baseline differs.
+    inline for (.{ "vertical-rl", "vertical-lr" }) |mode| {
+        inline for (.{ "", "vertical-align: super;", "vertical-align: 3px;", "vertical-align: 20%;", "vertical-align: middle;", "vertical-align: top;", "font-size: 28px;" }) |look| {
+            inline for (.{ .{ "mixed", "sideways" }, .{ "sideways", "mixed" } }) |case| {
+                errdefer std.log.err("{s}: {s} in {s}, {s}", .{ mode, case[1], case[0], look });
+                const line = ".line { font-size: 14px; line-height: 30px; background: #ff0000; writing-mode: " ++ mode ++ "; text-orientation: " ++ case[0] ++ " }";
+                var alike = try openStyled(.@"inline", line ++ ".box {" ++ look ++ "}");
+                defer alike.deinit();
+                var other = try openStyled(.@"inline", line ++ ".box {" ++ look ++ "text-orientation: " ++ case[1] ++ "}");
+                defer other.deinit();
+                inline for (.{ .quad, .glyph }) |kind| {
+                    const expected = try placesOf(&alike, kind);
+                    defer testing.allocator.free(expected);
+                    try expectRecords(&other, kind, expected);
+                }
+            }
+        }
+    }
 }
 
 test "a warm frame of vertical text allocates nothing" {

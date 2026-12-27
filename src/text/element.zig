@@ -1188,6 +1188,24 @@ noinline fn trimBox(system: anytype, gpa: Allocator, tape: *const Tape, run: Tap
     if (box.trims_end and box.end_owner == owner) made.padding.bottom -= end - try edgeOf(system, gpa, tape, box, run, scale, .end);
 }
 
+/// Moves `made`, an inline box with the font of `run`, to where its baseline
+/// of the kind that the box around it in `boxes` has stands on the baseline of
+/// that box, when its own writing gives it the other kind (css-inline-3 §4.2.1).
+/// `first` is the paragraph's element.
+noinline fn matchBaseline(system: anytype, gpa: Allocator, tape: *const Tape, run: Tape.Text, first: u32, boxes: []const inline_layout.Box, scale: f32, made: *inline_layout.Box) @TypeOf(system.*).Error!void {
+    const writing = writingOf(tape, run);
+    if (!writing.mode.isVertical()) return;
+    // A box with no text has the metrics of the box around it.
+    var outer = made.parent;
+    const around = while (outer != 0) : (outer = boxes[outer].parent) {
+        if (boxRun(tape, first + boxes[outer].element)) |found| break found;
+    } else tape.texts.items[tape.nodes.items(.payload)[first + 1]];
+    const is_central = vertical.isCentral(writing);
+    if (is_central == vertical.isCentral(writingOf(tape, around))) return;
+    const drop = vertical.alphabeticDrop(system.fontMetrics(try faceOf(system, gpa, tape, run), run.size * scale));
+    made.vertical_align = made.vertical_align.lowered(if (is_central) -drop else drop, boxes[made.parent], made.line_height, scale);
+}
+
 /// `run`, the anchor of the paragraph that text `index` of `tape` anchors,
 /// as the root inline box of the paragraph's first line has it: in the
 /// look a sheet's `::first-line` gives the paragraph, or as it is.
@@ -1766,7 +1784,10 @@ fn buildParagraph(
                 made.vertical_align = if (is_out) .baseline else paragraphs.alignmentOf(n);
                 made.padding = scaled(own.padding, scale);
                 if (shown) |run| {
-                    if (run.spacing != .none) try trimBox(system, gpa, tape, run, n, scale, &made);
+                    if (run.spacing != .none) {
+                        try trimBox(system, gpa, tape, run, n, scale, &made);
+                        try matchBaseline(system, gpa, tape, run, first, shaped.boxes.items, scale, &made);
+                    }
                 }
                 made.margin_left = own.margin[0] * scale;
                 made.margin_right = own.margin[1] * scale;

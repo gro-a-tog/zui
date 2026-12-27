@@ -109,6 +109,16 @@ pub const VerticalAlign = bitpack struct(u16) {
             .top, .bottom => unreachable,
         };
     }
+
+    /// `vertical_align` for a box of `line_height` in `parent` whose baseline
+    /// stands `drop` device pixels further below its parent's, which the
+    /// keywords that put an edge of the box somewhere leave as it is.
+    pub fn lowered(vertical_align: VerticalAlign, drop: f32, parent: Box, line_height: f32, scale: f32) VerticalAlign {
+        return switch (vertical_align.kind) {
+            .baseline, .sub, .super, .length, .percent => .length(-(vertical_align.shiftIn(parent, .{ 0, 0 }, line_height, scale) + drop) / scale),
+            .middle, .top, .bottom, .text_top, .text_bottom => vertical_align,
+        };
+    }
 };
 
 /// How far below the baseline of the box of element `outer` the baseline
