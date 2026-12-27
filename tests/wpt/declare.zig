@@ -988,9 +988,10 @@ const Walk = struct {
     }
 
     /// Whether the walk declares `node` with no children: the head and
-    /// what lives in it, whose texts are not content.
+    /// what lives in it, whose texts are not content unless the page's sheet
+    /// gives them a box.
     fn isHidden(walk: *const Walk, node: Document.Index) bool {
-        if (walk.document.namespace(node) != .html) return false;
+        if (walk.document.namespace(node) != .html or walk.plan.displays[node].outer != .none) return false;
         const name = walk.document.name(node);
         return std.mem.eql(u8, name, "head") or std.mem.eql(u8, name, "style") or std.mem.eql(u8, name, "script") or std.mem.eql(u8, name, "title");
     }
