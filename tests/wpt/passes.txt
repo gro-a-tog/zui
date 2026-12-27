@@ -2218,6 +2218,7 @@ css/CSS2/lists/list-style-applies-to-013.xht
 css/CSS2/lists/list-style-applies-to-014.xht
 css/CSS2/lists/list-style-applies-to-015.xht
 css/CSS2/lists/list-style-applies-to-016.html
+css/CSS2/lists/list-style-applies-to-017.html
 css/CSS2/lists/list-style-image-005.xht
 css/CSS2/lists/list-style-image-applies-to-001.xht
 css/CSS2/lists/list-style-image-applies-to-002.xht
@@ -2234,6 +2235,7 @@ css/CSS2/lists/list-style-image-applies-to-013.xht
 css/CSS2/lists/list-style-image-applies-to-014.xht
 css/CSS2/lists/list-style-image-applies-to-015.xht
 css/CSS2/lists/list-style-image-applies-to-016.html
+css/CSS2/lists/list-style-image-applies-to-017.html
 css/CSS2/lists/list-style-position-018.xht
 css/CSS2/lists/list-style-position-023.xht
 css/CSS2/lists/list-style-position-024.xht
@@ -2266,6 +2268,7 @@ css/CSS2/lists/list-style-type-applies-to-013.xht
 css/CSS2/lists/list-style-type-applies-to-014.xht
 css/CSS2/lists/list-style-type-applies-to-015.xht
 css/CSS2/lists/list-style-type-applies-to-016.html
+css/CSS2/lists/list-style-type-applies-to-017.html
 css/CSS2/lists/reset-counter-001.xht
 css/CSS2/margin-padding-clear/margin-001.xht
 css/CSS2/margin-padding-clear/margin-002.xht
@@ -8894,7 +8897,6 @@ css/css-display/run-in/run-in-contains-table-inside-inline-001.xht
 css/css-display/run-in/run-in-inline-between-001.xht
 css/css-display/run-in/run-in-inline-block-between-001.xht
 css/css-display/run-in/run-in-inline-table-between-001.xht
-css/css-display/run-in/run-in-listitem-between-001.xht
 css/css-display/run-in/run-in-relpos-between-001.xht
 css/css-display/run-in/run-in-run-in-between-001.xht
 css/css-display/run-in/run-in-table-between-001.xht
@@ -18011,6 +18013,7 @@ css/selectors/has-style-sharing-pseudo-004.html
 css/selectors/has-style-sharing-pseudo-005.html
 css/selectors/has-style-sharing-pseudo-006.html
 css/selectors/has-style-sharing-pseudo-007.html
+css/selectors/has-style-sharing-pseudo-008.html
 css/selectors/has-visited.html
 css/selectors/historical-xmlid.xht
 css/selectors/is-default-ns-001.html

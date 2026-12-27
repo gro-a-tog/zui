@@ -344,6 +344,9 @@ pub const Plan = struct {
             if (collapse != plan.collapses[i] and holdsSpace(&plan.page.document, @intCast(i))) is_changed = true;
             plan.collapses[i] = collapse;
             var parts = try partsOf(arena, core, tape_node);
+            // The marker of an item that holds nothing makes the item's line
+            // (css-lists-3 §3.4).
+            if (parts.has_marker and !plan.hasContent(@intCast(i))) parts.has_inline = true;
             // The library lays a block in a ruby out as an inline block.
             if (parts.has_block and (kind != .none or (now.outer == .inline_box and plan.isInRuby(@intCast(i))))) parts = .{ .has_inline = true };
             if (parts.has_block != plan.has_block_part[i] or parts.has_inline != plan.has_inline_part[i]) is_changed = true;
@@ -650,6 +653,22 @@ pub const Plan = struct {
         }
         return false;
     }
+
+    /// Whether an element in flow or a text that is not white space alone is a
+    /// child of `node`.
+    fn hasContent(plan: *const Plan, node: Document.Index) bool {
+        const document = &plan.page.document;
+        var children = document.children(node);
+        while (children.next()) |child| {
+            if (document.kind(child) == .text) {
+                if (!isSpace(document.text(child))) return true;
+                continue;
+            }
+            const display = plan.displays[child];
+            if (display.outer != .none and !display.is_out_of_flow) return true;
+        }
+        return false;
+    }
 };
 
 /// The boxes of `::before` and `::after` in the flow of one element.
@@ -657,6 +676,8 @@ const Parts = struct {
     has_block: bool = false,
     has_inline: bool = false,
     starts_with_block: bool = false,
+    /// Whether it has an outside marker.
+    has_marker: bool = false,
 };
 
 /// Which boxes of `::before` and of `::after` the cascade of `core`'s last
@@ -669,9 +690,12 @@ fn partsOf(arena: Allocator, core: anytype, tape_node: u32) Allocator.Error!Part
         const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = node });
         const position: style.Position = if (computed.placement) |placement| placement.position else .static;
         const display: Display = .of(computed.display, computed.float, position);
+        // An outside marker needs no line of its own beside content.
+        if (kind == @backingInt(Tape.Generated.marker) and display.outer != .inline_box) {
+            parts.has_marker = display.outer != .none;
+            continue;
+        }
         if (display.is_out_of_flow) continue;
-        // An outside marker needs no line of its own.
-        if (kind == @backingInt(Tape.Generated.marker) and display.outer != .inline_box) continue;
         switch (display.outer) {
             .block => {
                 parts.has_block = true;
