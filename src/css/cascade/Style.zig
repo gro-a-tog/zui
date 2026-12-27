@@ -1739,7 +1739,7 @@ pub fn declared(arena: Allocator, tape: *const Tape, node: u32) Allocator.Error!
     const nodes = tape.nodes.slice();
     const decor: ?Tape.Decor = if (tape.decorOf(node)) |found| tape.decors.items[found] else null;
     var result = try fromColumns(arena, nodes.items(.layout)[node], nodes.items(.paint)[node], decor);
-    try result.putRecords(arena, .of(tape, node));
+    try result.putRecords(arena, &.of(tape, node));
     result.cursor = hit.handleOf(tape, node).cursor;
     return result;
 }
@@ -2202,8 +2202,8 @@ pub const Records = struct {
     /// The records with each rare one copied into `arena`, so that they
     /// outlive a write of the lists they were in. Inline, so that a caller
     /// copies the records once: out of line, it copied them in and out.
-    pub inline fn kept(records: Records, arena: Allocator) Allocator.Error!Records {
-        var result = records;
+    pub inline fn kept(records: *const Records, arena: Allocator) Allocator.Error!Records {
+        var result = records.*;
         inline for (rare_names) |name| {
             if (@field(records, name)) |found| @field(result, name) = try copyOne(arena, found.*);
         }
@@ -2253,7 +2253,7 @@ pub const Records = struct {
     };
 
     /// The records as values.
-    pub fn toValues(records: Records) Values {
+    pub fn toValues(records: *const Records) Values {
         var result: Values = undefined;
         inline for (@typeInfo(Values).@"struct".field_names) |name| {
             if (comptime isRare(name)) {
@@ -2280,8 +2280,8 @@ pub const Records = struct {
     /// and paint wrote in them since. An empty record, which a motion gives
     /// an element to write in, may stay where `a` asks for none, but one
     /// that `a` asks for has to be there, since layout reads that it is.
-    pub fn eql(a: Records, b: Records) bool {
-        return eqlRareLayout(a.flexbox, b.flexbox) and eqlLengths(a.lengths, b.lengths) and eqlGrid(a.grid, b.grid) and
+    pub fn eql(a: *const Records, b: *const Records) bool {
+        return eqlRareLayout(&a.flexbox, &b.flexbox) and eqlLengths(a.lengths, b.lengths) and eqlGrid(a.grid, b.grid) and
             eqlTransform(a.transform, b.transform) and eqlClip(a.clip, b.clip) and eqlPosition(a.position, b.position) and
             eqlInlineAlign(a.inline_align, b.inline_align) and a.text_align == b.text_align and
             a.handed == b.handed and a.paragraph_bidi == b.paragraph_bidi;
@@ -2289,16 +2289,17 @@ pub const Records = struct {
 
     /// Whether the element holds no record, nor a direction or a
     /// visibility.
-    pub fn isEmpty(records: Records) bool {
+    pub fn isEmpty(records: *const Records) bool {
         return records.flexbox == null and records.grid == null and records.transform == null and records.clip == null and records.position == null and
             records.inline_align == null and records.text_align == null and records.handed == Handed{};
     }
 
     /// `eql` for the rare layout record, past the place each names in its
     /// tape for its lengths, which `eqlLengths` compares.
-    fn eqlRareLayout(a: ?Tape.RareLayout, b: ?Tape.RareLayout) bool {
-        const y = b orelse return a == null;
-        const x = a orelse Tape.RareLayout{ .node = y.node };
+    fn eqlRareLayout(a: *const ?Tape.RareLayout, b: *const ?Tape.RareLayout) bool {
+        const y = if (b.*) |*found| found else return a.* == null;
+        const empty: Tape.RareLayout = .{ .node = y.node };
+        const x = if (a.*) |*found| found else &empty;
         inline for (@typeInfo(Tape.RareLayout).@"struct".field_names) |name| {
             if (comptime std.mem.eql(u8, name, "lengths")) continue;
             if (!std.meta.eql(@field(x, name), @field(y, name))) return false;
@@ -2364,7 +2365,7 @@ fn find(comptime T: type, records: []const T, node: u32) ?usize {
 
 /// Puts what `records` hold over this style, with its rare groups written
 /// into `arena`.
-pub fn putRecords(result: *Style, arena: Allocator, records: Records) Allocator.Error!void {
+pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) Allocator.Error!void {
     const s = result.*;
     if (records.flexbox) |flexbox| {
         result.display = switch (flexbox.display) {
@@ -3233,7 +3234,7 @@ noinline fn nextTransform(
     return if (declared_transform != null or is_transformed) try Records.copyOne(arena, transform) else null;
 }
 
-/// The records an element of this style keeps, over `declared_records`, what
+/// Gives `result` the records an element of this style keeps, over `declared_records`, what
 /// its body declared, and `current`, what the tape holds now, whose fields
 /// that layout and paint write it keeps. `outer_align` is the parent's
 /// `text-align`. A declared record stays, at its
@@ -3241,24 +3242,25 @@ noinline fn nextTransform(
 /// back never adds one.
 pub fn nextRecords(
     s: *const Style,
+    result: *Records,
     gpa: Allocator,
     arena: Allocator,
     rules: *Rules,
     tape: *const Tape,
     node: u32,
     declared_style: *const Style,
-    declared_records: Records,
-    current: Records,
+    declared_records: *const Records,
+    current: *const Records,
     outer_align: inline_layout.TextAlign,
-) Allocator.Error!Records {
-    var result: Records = .{};
+) Allocator.Error!void {
+    result.* = .{};
     const placement = s.rare(.placement);
     const clamp = s.clampOf();
     var gaps = s.flexGaps();
     // A gap between lines that the sheet left as the body declared it is
     // the body's own, which a gap declared alone reads as across too.
     if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
-        gaps.line_gap = if (declared_records.flexbox) |own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
+        gaps.line_gap = if (declared_records.flexbox) |*own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
     var flexbox: Tape.RareLayout = .{
         .node = node,
@@ -3285,8 +3287,8 @@ pub fn nextRecords(
         .context = if (s.overflow_x.isScrolling() or s.overflow_y.isScrolling()) .scroll_container else if (clamp.isCutting()) .own else .around,
         .table = if (s.table) |table| .init(table.*) else .{},
         .border_spacing = if (s.table) |table| table.border_spacing orelse .{} else .{},
-        .column_span = if (declared_records.flexbox) |own| own.column_span else 1,
-        .row_span = if (declared_records.flexbox) |own| own.row_span else 1,
+        .column_span = if (declared_records.flexbox) |*own| own.column_span else 1,
+        .row_span = if (declared_records.flexbox) |*own| own.row_span else 1,
         // Only a cell reads where its content sits, so no other element
         // keeps a record for it.
         .vertical_align = if (s.display == .table_cell) classes.cellAlignOf(s.vertical_align) else .baseline,
@@ -3397,18 +3399,17 @@ pub fn nextRecords(
     }
     const layers = s.layers orelse {
         result.handed = .of(s.text_direction, null, null);
-        return result;
+        return;
     };
     result.handed = .of(s.text_direction, layers.visibility, layers.pointer_events);
-    if (layers.scrollbars) |bars| try s.keepClipMargin(bars, &result, arena, node);
-    return result;
+    if (layers.scrollbars) |bars| try s.keepClipMargin(bars, result, arena, node);
 }
 
 /// A clip of the element at `node` that scrolls nowhere, with what paint and
 /// the window wrote in the clip it holds in `current` or held before its last
 /// render: a clip that scrolls keeps its offset across restyles and renders,
 /// as `Tape.appendClipAssumeCapacity` keeps it across renders.
-fn nextClip(tape: *const Tape, node: u32, current: Records) Tape.Clip {
+fn nextClip(tape: *const Tape, node: u32, current: *const Records) Tape.Clip {
     const key = tape.nodes.items(.key)[node];
     var clip: Tape.Clip = .{ .node = node, .key = key, .parent = Tape.Clip.none, .scroll = .none };
     const held: ?Tape.Clip = if (current.clip) |found| found.* else if (tape.clipByKey(key)) |_| null else last: {
@@ -3475,7 +3476,7 @@ pub noinline fn alignRecords(s: *const Style, records: *Records, arena: Allocato
 /// contains of it: its size, a formatting context, a containing block, a
 /// stacking context, and a clip (css-contain-2 §3). `current` is what the tape
 /// holds of it.
-pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, contain: Tape.RareLayout.Contain, current: Records) Allocator.Error!void {
+pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const Tape, node: u32, contain: Tape.RareLayout.Contain, current: *const Records) Allocator.Error!void {
     if (records.flexbox == null) records.flexbox = .{ .node = node };
     const record = &records.flexbox.?;
     const display = record.display;
@@ -3545,17 +3546,17 @@ fn isInlineBox(tape: *const Tape, node: u32, records: *const Records) bool {
 /// whose records are `current`: updates a record in place, adds one in
 /// declaration order, and takes one away. The clips find the clip around
 /// each again when one comes or goes.
-pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, current: Records) Allocator.Error!void {
-    if (next.flexbox) |record| {
+pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records, current: *const Records) Allocator.Error!void {
+    if (next.flexbox) |*record| {
         if (find(Tape.RareLayout, tape.rare_layouts.items, node)) |i| {
             // The record keeps the place its lengths have in this tape.
             const held = tape.rare_layouts.items[i].lengths;
-            tape.rare_layouts.items[i] = record;
+            tape.rare_layouts.items[i] = record.*;
             tape.rare_layouts.items[i].lengths = held;
             try tape.putLengths(gpa, i, next.lengths);
             if (record.display.isTableKind()) try tape.noteTable(gpa);
         } else {
-            try tape.appendRareLayout(gpa, record, next.lengths);
+            try tape.appendRareLayout(gpa, record.*, next.lengths);
             moveIntoPlace(Tape.RareLayout, tape.rare_layouts.items);
         }
     } else if (current.flexbox != null) _ = tape.rare_layouts.orderedRemove(find(Tape.RareLayout, tape.rare_layouts.items, node).?);
@@ -3645,7 +3646,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: Records, curre
 /// records away and writes others in place, and allocates nothing.
 pub fn restoreRecords(tape: *Tape, node: u32, saved: *const Records.Values) void {
     const current: Records = .of(tape, node);
-    writeRecords(tape, undefined, node, saved.borrow(), current) catch unreachable;
+    writeRecords(tape, undefined, node, &saved.borrow(), &current) catch unreachable;
 }
 
 /// Moves the record that was just appended to `items`, which are in
