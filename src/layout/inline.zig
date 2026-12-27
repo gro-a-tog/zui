@@ -110,9 +110,9 @@ pub const VerticalAlign = bitpack struct(u16) {
         };
     }
 
-    /// `vertical_align` for a box of `line_height` in `parent` whose baseline
-    /// stands `drop` device pixels further below its parent's, which the
-    /// keywords that put an edge of the box somewhere leave as it is.
+    /// `vertical_align` for a box of `line_height` whose baseline stands `drop`
+    /// device pixels further below that of `parent`, to an eighth of a logical
+    /// pixel. A keyword that places an edge of the box stays as it is.
     pub fn lowered(vertical_align: VerticalAlign, drop: f32, parent: Box, line_height: f32, scale: f32) VerticalAlign {
         return switch (vertical_align.kind) {
             .baseline, .sub, .super, .length, .percent => .length(-(vertical_align.shiftIn(parent, .{ 0, 0 }, line_height, scale) + drop) / scale),
@@ -5731,6 +5731,19 @@ test "an icon is an atomic inline whose box stands on the baseline, and a taller
         // "cd" follows the icon on the same baseline.
         try testing.expectEqual(Rect{ .x = 16 + size, .y = height - 16, .w = 16, .h = 16 }, rects[5]);
     }
+}
+
+test "a lowered box keeps where vertical-align puts it, to an eighth of a pixel" {
+    const parent: Box = .{ .element = 0, .parent = 0, .ascent = 11, .descent = 4, .line_height = 15, .x_height = 7, .size = 14, .first = 0, .end = 0, .start_x = 0, .end_x = 0 };
+    for ([_]f32{ 1, 1.5, 2 }) |scale| {
+        for ([_]VerticalAlign{ .baseline, .sub, .super, .length(-3), .percent(20) }) |vertical_align| {
+            const lowered = vertical_align.lowered(3.5, parent, 30, scale);
+            const expected = vertical_align.shiftIn(parent, .{ 0, 0 }, 30, scale) + 3.5;
+            try std.testing.expectApproxEqAbs(expected, lowered.shiftIn(parent, .{ 0, 0 }, 30, scale), scale / 16);
+        }
+    }
+    try std.testing.expectEqual(VerticalAlign.top, VerticalAlign.top.lowered(3.5, parent, 30, 1));
+    try std.testing.expectEqual(VerticalAlign.text_top, VerticalAlign.text_top.lowered(3.5, parent, 30, 1));
 }
 
 test "vertical-align places an icon by its middle, by the line's top and by the line's bottom" {

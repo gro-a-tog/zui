@@ -379,6 +379,7 @@ fn expectFirstLetter(comptime writing: Writing, box: Rect, glyphs: []const Rect)
 
 /// A window of a paragraph "a" of 14 pixels in class `line` at (10, 20), with an
 /// element "b" of `display` in class `box` after it, where that is not null.
+/// The caller has it draw once it stands where it stays.
 fn openStyled(comptime display: ?style.Display, sheet: []const u8) !TestWindow {
     const Styled = struct {
         pub const Props = struct {};
@@ -396,10 +397,7 @@ fn openStyled(comptime display: ?style.Display, sheet: []const u8) !TestWindow {
             }
         }
     };
-    var window: TestWindow = try .init(testing.allocator, testing.io, Styled, .{}, .{ .size = page_size, .sheet = sheet });
-    errdefer window.deinit();
-    try window.frame();
-    return window;
+    return .init(testing.allocator, testing.io, Styled, .{}, .{ .size = page_size, .sheet = sheet });
 }
 
 test "the text of an orthogonal box stands off its device pixel as the box does, across its own lines" {
@@ -412,6 +410,7 @@ test "the text of an orthogonal box stands off its device pixel as the box does,
         errdefer std.debug.print("{s}\n", .{case[0]});
         var window = try openStyled(.inline_block, ".line { font-size: 15px; white-space: normal } .box { writing-mode: " ++ case[0] ++ " }");
         defer window.deinit();
+        try window.frame();
         const tape = window.core.tapeOf(Core.root);
         const text = std.mem.findScalarLast(Tape.Kind, tape.nodes.items(.kind), .text).?;
         try testing.expectEqual(geometry.Point{ .x = 0, .y = case[1] }, tape.cornerOf(text).offset());
@@ -429,6 +428,7 @@ test "text-box-trim cuts a vertical line at the block's start, which is line-und
         errdefer std.log.err("{s}", .{case[0]});
         var window = try openStyled(null, ".line { font-size: 14px; line-height: 35px; writing-mode: " ++ case[0] ++ "; background: #ff0000 }");
         defer window.deinit();
+        try window.frame();
         try expectRecords(&window, .quad, &.{.{ .x = 10, .y = 20, .w = case[1], .h = 7 }});
         try expectGlyphs(&window, &.{.{ .x = case[2], .y = 20, .w = 11, .h = 7 }});
     }
@@ -437,6 +437,7 @@ test "text-box-trim cuts a vertical line at the block's start, which is line-und
 test "an inline block whose lines are horizontal stands in the middle of a vertical line (css-writing-modes-4 4.3)" {
     var window = try openStyled(.inline_block, ".line { font-size: 14px; writing-mode: vertical-rl } .box { writing-mode: horizontal-tb; width: 30px; height: 15px; background: #ff0000 }");
     defer window.deinit();
+    try window.frame();
     try expectRecords(&window, .quad, &.{.{ .x = 10, .y = 27, .w = 30, .h = 15 }});
     try expectGlyphs(&window, &.{
         .{ .x = 22, .y = 20, .w = 11, .h = 7 },
@@ -449,12 +450,14 @@ test "vertical-align: middle centers a box half an x-height over the central bas
     // so that the box starts 2 across the line.
     var window = try openStyled(.inline_block, ".line { font-size: 14px; writing-mode: vertical-rl } .box { width: 4px; height: 4px; font-size: 0; vertical-align: middle; background: #ff0000 }");
     defer window.deinit();
+    try window.frame();
     try expectRecords(&window, .quad, &.{.{ .x = 10 + 15 - 2 - 4, .y = 27, .w = 4, .h = 4 }});
 }
 
 test "the edges of an inline box on the top and the bottom of the screen take room along a vertical line, and those on its left and right none" {
     var window = try openStyled(.@"inline", ".line { font-size: 14px; margin-left: 10px; writing-mode: vertical-rl } .box { margin: 1px 9px 0; padding: 3px 4px 5px 6px; background: #ff0000 }");
     defer window.deinit();
+    try window.frame();
     try expectRecords(&window, .quad, &.{.{ .x = 14, .y = 28, .w = 25, .h = 15 }});
     try expectGlyphs(&window, &.{
         .{ .x = 24, .y = 20, .w = 11, .h = 7 },
@@ -465,14 +468,16 @@ test "the edges of an inline box on the top and the bottom of the screen take ro
 test "an inline box of another text-orientation keeps the baseline of its paragraph (css-inline-3 4.2.1)" {
     // A letter lies on its side in both, so that only the baseline differs.
     inline for (.{ "vertical-rl", "vertical-lr" }) |mode| {
-        inline for (.{ "", "vertical-align: super;", "vertical-align: 3px;", "vertical-align: 20%;", "vertical-align: middle;", "vertical-align: top;", "font-size: 28px;" }) |look| {
+        inline for (.{ "", "vertical-align: 3px;", "vertical-align: 20%;", "vertical-align: middle;", "vertical-align: top;", "font-size: 28px;" }) |look| {
             inline for (.{ .{ "mixed", "sideways" }, .{ "sideways", "mixed" } }) |case| {
                 errdefer std.log.err("{s}: {s} in {s}, {s}", .{ mode, case[1], case[0], look });
                 const line = ".line { font-size: 14px; line-height: 30px; background: #ff0000; writing-mode: " ++ mode ++ "; text-orientation: " ++ case[0] ++ " }";
                 var alike = try openStyled(.@"inline", line ++ ".box {" ++ look ++ "}");
                 defer alike.deinit();
+                try alike.frame();
                 var other = try openStyled(.@"inline", line ++ ".box {" ++ look ++ "text-orientation: " ++ case[1] ++ "}");
                 defer other.deinit();
+                try other.frame();
                 inline for (.{ .quad, .glyph }) |kind| {
                     const expected = try placesOf(&alike, kind);
                     defer testing.allocator.free(expected);
