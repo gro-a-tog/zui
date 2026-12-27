@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  img { display: block; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A picture and a layer take image-rendering from an element around them, also
+   through one that no rule matches (css-images-3 §the-image-rendering). */
+.page { padding: 16px; gap: 16px; width: 400px }
+.row { flex-direction: row; gap: 16px }
+.sharp { image-rendering: pixelated }
+.picture { width: 64px; height: 64px }
+.checks { width: 64px; height: 64px; background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAGElEQVR42mP4+8Bd1u8GhGSAs4AkA04ZAMPaGzkVt8u/AAAAAElFTkSuQmCC) 0 0 / 100% 100% }
+</style>
+<div class="page">
+  <div class="row sharp">
+    <img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAGElEQVR42mP4+8Bd1u8GhGSAs4AkA04ZAMPaGzkVt8u/AAAAAElFTkSuQmCC">
+    <div class="checks"></div>
+  </div>
+  <div class="row sharp">
+    <div><img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAGElEQVR42mP4+8Bd1u8GhGSAs4AkA04ZAMPaGzkVt8u/AAAAAElFTkSuQmCC"></div>
+    <div><div class="checks"></div></div>
+  </div>
+</div>

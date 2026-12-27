@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  img { display: block; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A picture whose file holds the profile of Display P3 beside one of the same
+   bytes with none, as an element and as a layer (css-color-4 §untagged). */
+.page { padding: 16px; gap: 16px; width: 400px }
+.row { flex-direction: row; gap: 16px }
+.picture, .layer { width: 144px; height: 96px; image-rendering: pixelated }
+.tagged { background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAA42lDQ1BQMwAAeNpjYGD8wAAELAYMDLl5JUVB7k4KEZFRCuwvGBiBEAwSk4sLGPCCb9cgai/rMpAOOFNSi5OBNMgdGskFRSUMDIwSIHZ5SQGI7QBkixQBHQVkh4DY6RB2BoidBGHXgNWEBDkD2ROAbIV0CHsDiJ0EYV8AsXNzSpOh9oJczJOaFxoMooFYhqGKoZQhk0GBIYDBmFh1oLBCDwOEWPN9Bgbb/f///9+NEPPaz8Cw0ZyBgWsnQkzDgoFBkJuB4cTOgsSiRLAQMxAzpaUxMHxazsDAG8nAIAx0P1c0pfIAdB5LuIslejgAAAApSURBVHjaYzhhowFHNlui4Egj4AQcMdBZUQMS+M/AAEe/7sjBEZ0VAQDMQYKRz8JL3AAAAABJRU5ErkJggg==) 0 0 / 100% 100% }
+.plain { background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAAKUlEQVR42mM4YaMBRzZbouBII+AEHDHQWVEDEvjPwABHv+7IwRGdFQEAzEGCkc/CS9wAAAAASUVORK5CYII=) 0 0 / 100% 100% }
+</style>
+<div class="page">
+  <div class="row">
+    <img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAA42lDQ1BQMwAAeNpjYGD8wAAELAYMDLl5JUVB7k4KEZFRCuwvGBiBEAwSk4sLGPCCb9cgai/rMpAOOFNSi5OBNMgdGskFRSUMDIwSIHZ5SQGI7QBkixQBHQVkh4DY6RB2BoidBGHXgNWEBDkD2ROAbIV0CHsDiJ0EYV8AsXNzSpOh9oJczJOaFxoMooFYhqGKoZQhk0GBIYDBmFh1oLBCDwOEWPN9Bgbb/f///9+NEPPaz8Cw0ZyBgWsnQkzDgoFBkJuB4cTOgsSiRLAQMxAzpaUxMHxazsDAG8nAIAx0P1c0pfIAdB5LuIslejgAAAApSURBVHjaYzhhowFHNlui4Egj4AQcMdBZUQMS+M/AAEe/7sjBEZ0VAQDMQYKRz8JL3AAAAABJRU5ErkJggg==">
+    <img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAICAIAAABChommAAAAKUlEQVR42mM4YaMBRzZbouBII+AEHDHQWVEDEvjPwABHv+7IwRGdFQEAzEGCkc/CS9wAAAAASUVORK5CYII=">
+  </div>
+  <div class="row">
+    <div class="layer tagged"></div>
+    <div class="layer plain"></div>
+  </div>
+</div>
