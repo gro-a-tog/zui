@@ -2685,8 +2685,8 @@ noinline fn moveTexts(scratch: *const Scratch, tape: *Tape, n: u32, rest: LineCa
     if (turnedFlows(tape)) |turned| if (turned.modes.items[n] != turned.frame) return;
     const corners: Corners = .{ .items = tape.layout_scratch.?.corners.items };
     if (corners.items.len < tape.nodes.len) return;
-    const paragraphs = tape.paragraphScratch() orelse return layout.moveCorners(null, tape, n, rest, corners);
-    layout.moveCorners(paragraphs, tape, n, rest, corners);
+    const paragraphs = tape.paragraphScratch() orelse return layout.moveCorners(null, tape, n, tape.modeOf(n), rest, corners);
+    layout.moveCorners(paragraphs, tape, n, tape.modeOf(n), rest, corners);
 
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);

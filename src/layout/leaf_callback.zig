@@ -209,6 +209,7 @@ pub fn Nested(comptime Error: type, comptime Innermost: type) type {
         pub fn isFloat(leaf: Self) bool {
             return switch (leaf) {
                 .float, .nested_float => true,
+                .nested_regions => |wrapper| wrapper.isFloat(),
                 else => false,
             };
         }

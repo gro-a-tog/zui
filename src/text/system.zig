@@ -795,19 +795,20 @@ pub fn System(comptime Stack: type) type {
             return try system.drawnAdvance(gpa, "0", face, scaled, .{}) orelse (scaled / 2);
         }
 
-        /// `zeroAdvance` along a vertical line in which "0" stands upright, or
-        /// the size when no face has the character.
+        /// `zeroAdvance` down a line in which "0" stands upright, or the size
+        /// when no face has the character.
         pub fn uprightZeroAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!f32 {
             const scaled = px * system.text_scale;
             return try system.drawnAdvance(gpa, "0", face, scaled, .{ .is_upright = true }) orelse scaled;
         }
 
         /// The advance of "水" in `face` at `px` device pixels, from the
-        /// face that draws it, or the size, as css-values-4 takes `1ic` to
-        /// be when no face has the character.
-        pub fn waterAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!f32 {
+        /// face that draws it, down the line when it stands upright, or the
+        /// size, as css-values-4 takes `1ic` to be when no face has the
+        /// character.
+        pub fn waterAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32, is_upright: bool) Error!f32 {
             const scaled = px * system.text_scale;
-            return try system.drawnAdvance(gpa, "水", face, scaled, .{}) orelse scaled;
+            return try system.drawnAdvance(gpa, "水", face, scaled, .{ .is_upright = is_upright }) orelse scaled;
         }
 
         /// The advance of `character` at `px` device pixels in the face that

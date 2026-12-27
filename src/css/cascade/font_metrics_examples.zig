@@ -73,6 +73,26 @@ test "an element's ch is the advance of an upright 0 down a vertical line where 
     try testing.expectEqual(20, examples.rect(&window, .named("sideways")).h);
 }
 
+test "an element's ic is the advance of 水 along its line (css-values-4 6.1.1)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("mixed"), .classes = classes(&.{"text"}) } },
+        .{ .box = .{ .id = .named("upright"), .classes = classes(&.{ "text", "upright" }) } },
+        .{ .box = .{ .id = .named("turned"), .classes = classes(&.{ "text", "turned" }) } },
+        .{ .box = .{ .id = .named("sideways"), .classes = classes(&.{ "text", "sideways" }) } },
+    } };
+    var window = try open(&root,
+        \\.text { font-size: 20px; writing-mode: vertical-lr; height: 2ic }
+        \\.upright { text-orientation: upright }
+        \\.turned { text-orientation: sideways }
+        \\.sideways { writing-mode: sideways-lr }
+    );
+    defer window.deinit();
+    try testing.expectEqual(40, examples.rect(&window, .named("mixed")).h);
+    try testing.expectEqual(40, examples.rect(&window, .named("upright")).h);
+    try testing.expectEqual(20, examples.rect(&window, .named("turned")).h);
+    try testing.expectEqual(20, examples.rect(&window, .named("sideways")).h);
+}
+
 test "rcap and rlh measure the font that the root's rule gives it" {
     const root: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"plain"}) } }} };
     for ([_][:0]const u8{

@@ -154,8 +154,8 @@ test "under ruby-overhang: spaces an annotation hangs over the spaces beside its
         .{ "a\u{a0}", "\u{2003}b", "", .{ 0, 8, 16, 24, 32 } },
         .{ "a\t", "\tb", ".c { white-space: pre; tab-size: 8px }", .{ 0, 16, 32 } },
         .{ "a\u{a0}", "\u{a0}b", ".c { ruby-align: start }", .{ 0, 8, 16, 32, 40 } },
-        // A middle dot is blank for a quarter em at each side.
-        .{ "a\u{b7}", "\u{b7}b", "", .{ 0, 8, 20, 32, 40 } },
+        // A middle dot is blank for a quarter of its advance at each side.
+        .{ "a\u{b7}", "\u{b7}b", "", .{ 0, 8, 22, 36, 44 } },
     }) |case| {
         errdefer std.debug.print("{s}\n", .{case[0]});
         var window = try open(comptime [_]Item{.{ .text = case[0] }} ++ wide ++ [_]Item{.{ .text = case[1] }}, case[2]);
@@ -166,10 +166,10 @@ test "under ruby-overhang: spaces an annotation hangs over the spaces beside its
     var beside = try open(comptime wide ++ [_]Item{.{ .text = "\u{a0}" }} ++ wide, "");
     defer beside.deinit();
     try expectRow(&beside, 8, &.{ 8, 16, 32 });
-    // A dot narrower than half an em has less for the second.
-    var dot = try open(comptime wide ++ [_]Item{.{ .text = "\u{b7}" }} ++ wide, ".c { letter-spacing: -2px } .t { letter-spacing: 0px }");
+    // Each takes its side of a dot between them.
+    var dot = try open(comptime wide ++ [_]Item{.{ .text = "\u{b7}" }} ++ wide, "");
     defer dot.deinit();
-    try expectRow(&dot, 8, &.{ 9, 20, 33 });
+    try expectRow(&dot, 8, &.{ 8, 22, 36 });
 }
 
 test "no line ends inside a base, whose annotation goes to the next line with it" {

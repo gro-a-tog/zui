@@ -1723,7 +1723,7 @@ pub noinline fn unitsAt(styles: *Styles, core: *const Core, element: tree.Elemen
     parent.font = own.font;
     const spacing = core.groups.spacingOf(own.spacing);
     parent.variant = spacing.variant.faceOnly();
-    parent.is_upright = vertical.isUpright(spacing.writing);
+    parent.upright = vertical.Upright.of(spacing.writing);
     const context = parent.contextOf(styles, .{ .declaration = 0, .property = .width, .needs = .empty });
     const container = unitsOf(core, element).sizes;
     return .{ .font = context.font, .root = context.root, .viewport = context.viewport, .container = .{ .width = container[0], .height = container[1] } };
@@ -3932,8 +3932,8 @@ pub const Fonts = struct {
         font: Font,
         /// What of its variant chooses its face (`text.Variant.faceOnly`).
         variant: Variant = .none,
-        /// Whether its "0" stands upright in a vertical line.
-        is_upright: bool = false,
+        /// What of its text stands upright, which its "0" and "水" measure.
+        upright: vertical.Upright = .none,
         /// Null for a font the text stack could not measure.
         proportions: ?css_values.Proportions = null,
         is_measured: bool = false,
@@ -4056,9 +4056,9 @@ pub const Parent = struct {
     /// What of its font's variant chooses its face. Undefined until `font` is
     /// known.
     variant: Variant = undefined,
-    /// Whether the element's text stands upright in a vertical line. False
-    /// until `font` is known.
-    is_upright: bool = false,
+    /// What of the element's text stands upright. `.none` until `font` is
+    /// known.
+    upright: vertical.Upright = .none,
     /// The effective zoom of the element's parent, once `zooming.enter` found
     /// it, by which what the element takes from it is divided.
     zoom: ?f32 = null,
@@ -4169,7 +4169,7 @@ pub const Parent = struct {
         const own = if (property == .font_size or parent.font == null)
             parent.proportionsIn(styles, around.font, groups.spacingOf(around.spacing))
         else
-            parent.proportionsOf(styles, parent.font.?, parent.variant, parent.is_upright);
+            parent.proportionsOf(styles, parent.font.?, parent.variant, parent.upright);
         return .{ own, parent.proportionsIn(styles, styles.root_font.font, groups.spacingOf(styles.root_font.spacing)) };
     }
 
@@ -4232,21 +4232,21 @@ pub const Parent = struct {
 
     /// The proportions of `font` in a text of `spacing`.
     fn proportionsIn(parent: *Parent, styles: *Styles, font: Font, spacing: style.TextSpacing) ?css_values.Proportions {
-        return parent.proportionsOf(styles, font, spacing.variant.faceOnly(), vertical.isUpright(spacing.writing));
+        return parent.proportionsOf(styles, font, spacing.variant.faceOnly(), vertical.Upright.of(spacing.writing));
     }
 
     /// The proportions of `font` in the face `variant` chooses: the window's
-    /// own for the window's font in a text that is not upright, and for
+    /// own for the window's font in a text with nothing upright, and for
     /// another what `styles.fonts` measured of it. A font it holds none of yet
     /// it adds for `Window.update` to measure, and measures the window's font
     /// meanwhile.
-    fn proportionsOf(parent: *Parent, styles: *Styles, font: Font, variant: Variant, is_upright: bool) ?css_values.Proportions {
+    fn proportionsOf(parent: *Parent, styles: *Styles, font: Font, variant: Variant, upright: vertical.Upright) ?css_values.Proportions {
         const window = parent.core.font_proportions;
-        if (std.meta.eql(font, Font{}) and variant.isNone() and !is_upright) return window;
+        if (std.meta.eql(font, Font{}) and variant.isNone() and upright == .none) return window;
         for (styles.fonts.list.items) |entry| {
-            if (entry.is_upright == is_upright and std.meta.eql(entry.font, font) and std.meta.eql(entry.variant, variant)) return if (entry.is_measured) entry.proportions else window;
+            if (entry.upright == upright and std.meta.eql(entry.font, font) and std.meta.eql(entry.variant, variant)) return if (entry.is_measured) entry.proportions else window;
         }
-        styles.fonts.list.append(parent.core.gpa, .{ .font = font, .variant = variant, .is_upright = is_upright }) catch |err| {
+        styles.fonts.list.append(parent.core.gpa, .{ .font = font, .variant = variant, .upright = upright }) catch |err| {
             parent.failure = err;
             return window;
         };
@@ -5144,7 +5144,7 @@ noinline fn resolveFont(rules: *const Rules, entries: []const u32, winners: *con
     const around = parent.core.groups.spacingOf(parent.around.spacing);
     const inherited = around.variant;
     const group: *const Style.Spacing = computed.text_spacing orelse &.{};
-    parent.is_upright = vertical.isUpright(.{
+    parent.upright = vertical.Upright.of(.{
         .mode = group.writing_mode orelse around.writing.mode,
         .orientation = group.text_orientation orelse around.writing.orientation,
     });
