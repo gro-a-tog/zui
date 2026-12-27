@@ -560,7 +560,7 @@ pub const Longhands = struct {
     /// places, tiling and boxes that the layers take in turn.
     background_image: ?[]const style.paint.Image = null,
     background_size: ?[]const style.paint.LayerSize = null,
-    background_position: ?[]const style.paint.Position = null,
+    background_position: ?[]const style.paint.LayerPosition = null,
     background_repeat: ?[]const Repeats = null,
     background_clip: ?[]const style.paint.BoxEdge = null,
     background_origin: ?[]const style.paint.BoxEdge = null,
@@ -568,7 +568,7 @@ pub const Longhands = struct {
     /// first image is the mask.
     mask_image: ?[]const style.paint.Image = null,
     mask_size: ?[]const style.paint.LayerSize = null,
-    mask_position: ?[]const style.paint.Position = null,
+    mask_position: ?[]const style.paint.LayerPosition = null,
     mask_repeat: ?[]const Repeats = null,
     /// The lists of css-masking-1's mask that the background has none of,
     /// and of css-backgrounds-3's background that the mask has none of.
@@ -582,8 +582,8 @@ pub const Longhands = struct {
     mask_composite: ?[]const style.paint.Composite = null,
     background_attachment: ?[]const style.paint.Attachment = null,
     background_blend_mode: ?[]const style.Blend = null,
-    background_position_x: ?[]const style.Distance = null,
-    background_position_y: ?[]const style.Distance = null,
+    background_position_x: ?[]const style.paint.LayerOffset = null,
+    background_position_y: ?[]const style.paint.LayerOffset = null,
     /// The longhands of css-backgrounds-3's `border-image` and of
     /// css-masking-1's `mask-border`, which make the border images of
     /// `style.Box.images`.
@@ -960,9 +960,9 @@ pub const Repeats = struct {
 pub const LayerLists = struct {
     images: []const style.paint.Image,
     sizes: []const style.paint.LayerSize = &.{},
-    positions: []const style.paint.Position = &.{},
-    positions_x: []const style.Distance = &.{},
-    positions_y: []const style.Distance = &.{},
+    positions: []const style.paint.LayerPosition = &.{},
+    positions_x: []const style.paint.LayerOffset = &.{},
+    positions_y: []const style.paint.LayerOffset = &.{},
     repeats: []const Repeats = &.{},
     clips: []const style.paint.BoxEdge = &.{},
     origins: []const style.paint.BoxEdge = &.{},
@@ -989,7 +989,7 @@ pub const blank_images: []const style.paint.Image = &.{.none};
 pub fn layersOf(out: []style.Background, lists: LayerLists) []style.Background {
     for (lists.images, out[0..lists.images.len], 0..) |image, *layer, i| {
         const repeat: Repeats = if (lists.repeats.len != 0) lists.repeats[i % lists.repeats.len] else .{};
-        var position: style.paint.Position = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
+        var position: style.paint.LayerPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
         if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
         if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
         layer.* = .{
@@ -1117,7 +1117,7 @@ pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
         else => return null,
     };
     if (linear.repeating or linear.stops.len != 2 or linear.to_corner != null or linear.interpolation.space != .srgb) return null;
-    if (!std.meta.eql(layer.size, style.paint.LayerSize.auto) or !std.meta.eql(layer.position, style.paint.Position.top_left) or
+    if (!std.meta.eql(layer.size, style.paint.LayerSize.auto) or !std.meta.eql(layer.position, style.paint.LayerPosition.top_left) or
         layer.repeat_x != .repeat or layer.repeat_y != .repeat or layer.clip != .border_box or layer.origin != .padding_box or
         layer.attachment != .scroll or layer.blend != .normal) return null;
     const first = linear.stops[0];
@@ -2578,7 +2578,7 @@ const Builder = struct {
                 return true;
             }
             if (eql(u8, property, owner ++ "-position")) {
-                setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.Position, Values.position) orelse return false, at);
+                setLonghand(entry, @field(Longhands.Name, owner ++ "_position"), values.list(style.paint.LayerPosition, Values.layerPosition) orelse return false, at);
                 if (comptime std.mem.eql(u8, owner, "background")) resetPositionAxes(entry, at);
                 return true;
             }
@@ -3871,9 +3871,9 @@ const Builder = struct {
         } else if (eql(u8, property, "background-blend-mode")) {
             setLonghand(entry, .background_blend_mode, values.list(style.Blend, Values.blendMode) orelse return false, at);
         } else if (eql(u8, property, "background-position-x")) {
-            setLonghand(entry, .background_position_x, values.list(style.Distance, Values.positionAcross) orelse return false, at);
+            setLonghand(entry, .background_position_x, values.list(style.paint.LayerOffset, Values.positionAcross) orelse return false, at);
         } else if (eql(u8, property, "background-position-y")) {
-            setLonghand(entry, .background_position_y, values.list(style.Distance, Values.positionDown) orelse return false, at);
+            setLonghand(entry, .background_position_y, values.list(style.paint.LayerOffset, Values.positionDown) orelse return false, at);
         } else if (eql(u8, property, "border-image") or eql(u8, property, "mask-border")) {
             const parsed = values.borderImageShorthand(eql(u8, property, "mask-border")) orelse return false;
             if (eql(u8, property, "border-image")) {
@@ -6978,17 +6978,32 @@ const Values = struct {
     /// with a distance from it after it, as css-values-4 §position reads
     /// them.
     fn position(v: *Values) ?style.paint.Position {
+        return distancesOf(v.placeIn(false) orelse return null);
+    }
+
+    fn distancesOf(place: style.paint.LayerPosition) style.paint.Position {
+        return .{ .x = place.x.distance, .y = place.y.distance };
+    }
+
+    /// A place of a layer's image, as `background-position` gives one.
+    fn layerPosition(v: *Values) ?style.paint.LayerPosition {
+        return v.placeIn(true);
+    }
+
+    /// What `position` reads, with the calculations that only the layer
+    /// resolves where it `is_layer`.
+    fn placeIn(v: *Values, comptime is_layer: bool) ?style.paint.LayerPosition {
         var parts: [4]PositionPart = undefined;
         var len: usize = 0;
-        while (len < parts.len and (len == 0 or v.isAtPositionPart())) : (len += 1) parts[len] = v.positionPart() orelse return null;
+        while (len < parts.len and (len == 0 or v.isAtPositionPart())) : (len += 1) parts[len] = v.positionPart(is_layer) orelse return null;
         if (len > 2) return edgePosition(parts[0..len]);
         return placeOf(parts[0], if (len > 1) parts[1] else null);
     }
 
     /// The place that one or two parts give, or null when both are of one
     /// axis or a distance stands on the axis of the other.
-    fn placeOf(first: PositionPart, second: ?PositionPart) ?style.paint.Position {
-        var result: style.paint.Position = .center;
+    fn placeOf(first: PositionPart, second: ?PositionPart) ?style.paint.LayerPosition {
+        var result: style.paint.LayerPosition = .center;
         if (second) |down| {
             // A vertical keyword first turns the pair around, and a
             // distance keeps the axis of where it stands.
@@ -7007,7 +7022,7 @@ const Values = struct {
     }
 
     const PositionPart = struct {
-        distance: style.Distance,
+        distance: style.paint.LayerOffset,
         axis: enum { x, y, either },
         /// The edge a keyword names, from which a distance after it
         /// measures in a place of three or four values: the near one for
@@ -7018,7 +7033,7 @@ const Values = struct {
     /// The place that three or four parts give, each edge keyword with a
     /// distance from that edge after it or none, or null when they do not
     /// make one across and one down.
-    fn edgePosition(parts: []const PositionPart) ?style.paint.Position {
+    fn edgePosition(parts: []const PositionPart) ?style.paint.LayerPosition {
         var places: [2]PositionPart = undefined;
         var count: usize = 0;
         var i: usize = 0;
@@ -7030,7 +7045,7 @@ const Values = struct {
                 if (named.edge == .center) return null;
                 const offset = parts[i].distance;
                 i += 1;
-                named.distance = if (named.edge == .far) .{ .px = -offset.px, .percent = 1 - offset.percent } else offset;
+                named.distance = if (named.edge == .far) layerFromFarEdge(offset) orelse return null else offset;
             }
             places[count] = named;
             count += 1;
@@ -7053,14 +7068,15 @@ const Values = struct {
         return false;
     }
 
-    fn positionPart(v: *Values) ?PositionPart {
+    fn positionPart(v: *Values, comptime is_layer: bool) ?PositionPart {
         if (v.isKeyword("left")) return .{ .distance = .share(0), .axis = .x, .edge = .near };
         if (v.isKeyword("right")) return .{ .distance = .share(1), .axis = .x, .edge = .far };
         if (v.isKeyword("top")) return .{ .distance = .share(0), .axis = .y, .edge = .near };
         if (v.isKeyword("bottom")) return .{ .distance = .share(1), .axis = .y, .edge = .far };
         if (v.isKeyword("center")) return .{ .distance = .share(0.5), .axis = .either, .edge = .center };
         if (!v.isAtDistance()) return null;
-        return .{ .distance = v.lengthPercentage() orelse return null, .axis = .either };
+        if (is_layer) if (v.calculation()) |found| return .{ .distance = .{ .calculation = found }, .axis = .either };
+        return .{ .distance = .{ .distance = v.lengthPercentage() orelse return null }, .axis = .either };
     }
 
     /// A list apart by commas of what `one` reads, kept.
@@ -7153,12 +7169,12 @@ const Values = struct {
     }
 
     /// A place across, as `background-position-x` gives one.
-    fn positionAcross(v: *Values) ?style.Distance {
+    fn positionAcross(v: *Values) ?style.paint.LayerOffset {
         return v.positionAlong("left", "right");
     }
 
     /// A place down, as `background-position-y` gives one.
-    fn positionDown(v: *Values) ?style.Distance {
+    fn positionDown(v: *Values) ?style.paint.LayerOffset {
         return v.positionAlong("top", "bottom");
     }
 
@@ -7166,18 +7182,23 @@ const Values = struct {
     /// `far`: `center`, a distance, or an edge with a distance from it
     /// after it, as css-backgrounds-4 §background-position-longhands reads
     /// one.
-    fn positionAlong(v: *Values, comptime near: []const u8, comptime far: []const u8) ?style.Distance {
+    fn positionAlong(v: *Values, comptime near: []const u8, comptime far: []const u8) ?style.paint.LayerOffset {
         if (v.isKeyword("center")) return .share(0.5);
         const is_near = v.isKeyword(near);
         const is_far = !is_near and v.isKeyword(far);
-        if (!is_near and !is_far) return v.lengthPercentage();
-        const offset: style.Distance = if (v.isAtDistance()) v.lengthPercentage() orelse return null else .{};
-        return if (is_far) fromFarEdge(offset) else offset;
+        if (!v.isAtDistance()) return if (is_far) .share(1) else if (is_near) .{} else null;
+        const offset: style.paint.LayerOffset = if (v.calculation()) |found| .{ .calculation = found } else .{ .distance = v.lengthPercentage() orelse return null };
+        return if (is_far) layerFromFarEdge(offset) else offset;
     }
 
     /// The distance from the other edge of a box of a place `offset` from one.
     fn fromFarEdge(offset: style.Distance) style.Distance {
         return .{ .px = -offset.px, .percent = 1 - offset.percent };
+    }
+
+    /// `fromFarEdge` for a layer, or null for a calculation.
+    fn layerFromFarEdge(offset: style.paint.LayerOffset) ?style.paint.LayerOffset {
+        return if (offset.calculation == null) .{ .distance = fromFarEdge(offset.distance) } else null;
     }
 
     /// A place of a picture in its box, as `object-position` gives one.
@@ -7319,7 +7340,7 @@ const Values = struct {
     const MaskParts = struct {
         images: []const style.paint.Image,
         sizes: []const style.paint.LayerSize,
-        positions: []const style.paint.Position,
+        positions: []const style.paint.LayerPosition,
         repeats: []const Repeats,
         clips: []const style.paint.BoxEdge,
         origins: []const style.paint.BoxEdge,
@@ -7336,7 +7357,7 @@ const Values = struct {
         const most = 16;
         var images_read: [most]style.paint.Image = undefined;
         var sizes: [most]style.paint.LayerSize = undefined;
-        var positions: [most]style.paint.Position = undefined;
+        var positions: [most]style.paint.LayerPosition = undefined;
         var repeat_list: [most]Repeats = undefined;
         var clips: [most]style.paint.BoxEdge = undefined;
         var origins: [most]style.paint.BoxEdge = undefined;
@@ -7348,7 +7369,7 @@ const Values = struct {
             if (len == most) return null;
             var layer_image: ?style.paint.Image = null;
             var size: style.paint.LayerSize = .auto;
-            var place: style.paint.Position = .top_left;
+            var place: style.paint.LayerPosition = .top_left;
             var tiling: Repeats = .{};
             var boxes: [2]style.paint.BoxEdge = undefined;
             var box_count: usize = 0;
@@ -7361,7 +7382,7 @@ const Values = struct {
                     if (layer_image != null) return null;
                     layer_image = v.borderSource() orelse return null;
                 } else if (v.isAtPositionPart()) {
-                    place = v.position() orelse return null;
+                    place = v.layerPosition() orelse return null;
                     if (v.isDelim('/')) size = v.layerSize() orelse return null;
                 } else if (v.isAtRepeat()) {
                     tiling = v.repeats() orelse return null;
@@ -7393,7 +7414,7 @@ const Values = struct {
         return .{
             .images = b.keep(style.paint.Image, images_read[0..len]) orelse return null,
             .sizes = b.keep(style.paint.LayerSize, sizes[0..len]) orelse return null,
-            .positions = b.keep(style.paint.Position, positions[0..len]) orelse return null,
+            .positions = b.keep(style.paint.LayerPosition, positions[0..len]) orelse return null,
             .repeats = b.keep(Repeats, repeat_list[0..len]) orelse return null,
             .clips = b.keep(style.paint.BoxEdge, clips[0..len]) orelse return null,
             .origins = b.keep(style.paint.BoxEdge, origins[0..len]) orelse return null,
@@ -7943,7 +7964,7 @@ const Values = struct {
         color: Color = .transparent,
         images: []const style.paint.Image = &.{},
         sizes: []const style.paint.LayerSize = &.{},
-        positions: []const style.paint.Position = &.{},
+        positions: []const style.paint.LayerPosition = &.{},
         repeats: []const Repeats = &.{},
         clips: []const style.paint.BoxEdge = &.{},
         origins: []const style.paint.BoxEdge = &.{},
@@ -7960,7 +7981,7 @@ const Values = struct {
         const most = 16;
         var images_read: [most]style.paint.Image = undefined;
         var sizes: [most]style.paint.LayerSize = undefined;
-        var positions: [most]style.paint.Position = undefined;
+        var positions: [most]style.paint.LayerPosition = undefined;
         var repeat_list: [most]Repeats = undefined;
         var clips: [most]style.paint.BoxEdge = undefined;
         var origins: [most]style.paint.BoxEdge = undefined;
@@ -7974,7 +7995,7 @@ const Values = struct {
         while (true) {
             var layer_image: ?style.paint.Image = null;
             var size: style.paint.LayerSize = .auto;
-            var place: style.paint.Position = .top_left;
+            var place: style.paint.LayerPosition = .top_left;
             var tiling: Repeats = .{};
             var boxes: [2]style.paint.BoxEdge = undefined;
             var box_count: usize = 0;
@@ -7989,7 +8010,7 @@ const Values = struct {
                     if (layer_image != null) return null;
                     layer_image = v.image() orelse return null;
                 } else if (v.isAtPositionPart()) {
-                    place = v.position() orelse return null;
+                    place = v.layerPosition() orelse return null;
                     if (v.isDelim('/')) size = v.layerSize() orelse return null;
                 } else if (v.isAtRepeat()) {
                     tiling = v.repeats() orelse return null;
@@ -8036,7 +8057,7 @@ const Values = struct {
             .color = final orelse .transparent,
             .images = b.keep(style.paint.Image, images_read[0..len]) orelse return null,
             .sizes = b.keep(style.paint.LayerSize, sizes[0..len]) orelse return null,
-            .positions = b.keep(style.paint.Position, positions[0..len]) orelse return null,
+            .positions = b.keep(style.paint.LayerPosition, positions[0..len]) orelse return null,
             .repeats = b.keep(Repeats, repeat_list[0..len]) orelse return null,
             .clips = b.keep(style.paint.BoxEdge, clips[0..len]) orelse return null,
             .origins = b.keep(style.paint.BoxEdge, origins[0..len]) orelse return null,
@@ -8957,10 +8978,10 @@ const Values = struct {
     /// length toward the viewer after two (css-transforms-1
     /// §transform-origin-property).
     fn pivot(v: *Values) ?style.Pivot {
-        const first = v.positionPart() orelse return null;
-        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart() orelse return null else null;
+        const first = v.positionPart(false) orelse return null;
+        const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart(false) orelse return null else null;
         return .{
-            .at = placeOf(first, second) orelse return null,
+            .at = distancesOf(placeOf(first, second) orelse return null),
             .z = if (second == null or v.isEnd()) 0 else v.signedLength() orelse return null,
         };
     }
@@ -10744,7 +10765,7 @@ test "a calc() of a length and a percentage places and sizes a layer and centers
         \\.center { background: radial-gradient(circle at calc(50px + 50%) 10px, red, blue) }
     );
     const layer = compiled.class("layer").box.backgrounds.?[0];
-    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = 50, .percent = 0.5 }, .y = .{ .px = -30, .percent = 1 } }, layer.position);
+    try std.testing.expectEqual(style.paint.LayerPosition{ .x = .{ .distance = .{ .px = 50, .percent = 0.5 } }, .y = .{ .distance = .{ .px = -30, .percent = 1 } } }, layer.position);
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = 10, .percent = -0.5 } }, layer.size.size.width);
     try std.testing.expectEqual(style.Distance{ .px = 50, .percent = 0.5 }, compiled.class("center").box.backgrounds.?[0].image.radial.center.x);
     try expectReasons(compiled, &.{});
@@ -10769,6 +10790,23 @@ test "a math function that is no sum sizes a layer, in the shorthand too (css-va
     const sum = compiled.class("sum").box.backgrounds.?[0].size.size;
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .pixels(10) }, sum.width);
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = -30, .percent = 1 } }, sum.height);
+}
+
+test "a math function that is no sum places a layer, by how much its area is larger or smaller (css-backgrounds-3 §background-position)" {
+    const compiled = comptime sheet(
+        \\.both { background-image: linear-gradient(red, blue), linear-gradient(red, blue); background-position: min(0%, 100%) 4px, max(10%, 20px) bottom }
+        \\.axes { background-image: linear-gradient(red, blue); background-position-x: left max(0%, 100%); background-position-y: min(0%, 100%) }
+        \\.short { background: linear-gradient(red, blue) center min(50%, 30px) / 20px 20px no-repeat }
+        \\.edge { background-image: linear-gradient(red, blue); background-position: right min(10%, 20px) top 0 }
+    );
+    try expectReasons(compiled, &.{.value});
+    const both = compiled.class("both").box.backgrounds.?;
+    try std.testing.expectEqual(.{ 0, -50, 4 }, .{ both[0].position.x.resolve(50), both[0].position.x.resolve(-50), both[0].position.y.resolve(-50) });
+    try std.testing.expectEqual(.{ 40, 20, 100 }, .{ both[1].position.x.resolve(400), both[1].position.x.resolve(100), both[1].position.y.resolve(100) });
+    const axes = compiled.class("axes").box.backgrounds.?[0].position;
+    try std.testing.expectEqual(.{ 0, -50 }, .{ axes.x.resolve(-50), axes.y.resolve(-50) });
+    const short = compiled.class("short").box.backgrounds.?[0].position;
+    try std.testing.expectEqual(.{ 20, 30 }, .{ short.x.resolve(40), short.y.resolve(100) });
 }
 
 test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {
@@ -10796,7 +10834,7 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     try std.testing.expect(radial.circle);
     try std.testing.expectEqual(style.paint.Position{ .x = .share(0.3), .y = .share(0.4) }, radial.center);
     try std.testing.expectEqual(style.Distance.share(0.7), radial.stops[1].at.?);
-    try std.testing.expectEqual(style.paint.Position{ .x = .pixels(10), .y = .share(0.2) }, two[0].position);
+    try std.testing.expectEqual(style.paint.LayerPosition{ .x = .pixels(10), .y = .share(0.2) }, two[0].position);
     try std.testing.expectEqual(style.paint.LayerSize{ .size = .{ .width = .{ .length = .pixels(20) }, .height = .auto } }, two[0].size);
     try std.testing.expectEqual(style.paint.Repeat.repeat, two[0].repeat_x);
     try std.testing.expectEqual(style.paint.Repeat.no_repeat, two[0].repeat_y);
@@ -10804,11 +10842,11 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     try std.testing.expectEqual(45, conic.from);
     try std.testing.expectEqual(style.Distance.share(0.25), conic.stops[1].at.?);
     try std.testing.expectEqual(style.paint.BoxEdge.padding_box, two[1].clip);
-    try std.testing.expectEqual(style.paint.Position.center, two[1].position);
+    try std.testing.expectEqual(style.paint.LayerPosition.center, two[1].position);
     const sized = compiled.class("sized").box.backgrounds.?[0];
     try std.testing.expectEqual(3, sized.image.linear.stops.len);
     try std.testing.expectEqual(style.paint.LayerSize.cover, sized.size);
-    try std.testing.expectEqual(style.paint.Position{ .x = .share(1), .y = .share(1) }, sized.position);
+    try std.testing.expectEqual(style.paint.LayerPosition{ .x = .share(1), .y = .share(1) }, sized.position);
     try std.testing.expectEqual(style.paint.Repeat.space, sized.repeat_x);
     try std.testing.expectEqual(style.paint.Repeat.round, sized.repeat_y);
     try std.testing.expectEqual(style.paint.BoxEdge.content_box, sized.clip);
@@ -10832,7 +10870,7 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     try std.testing.expectEqual(style.shape.Radius.farthest_side, compiled.class("round").box.clip_path.?.?.shape.?.circle.radius);
     const mask = compiled.class("masked").box.images.?.?.mask[0];
     try std.testing.expectEqual(style.paint.Repeat.no_repeat, mask.repeat_y);
-    try std.testing.expectEqual(style.paint.Position{ .x = .share(0), .y = .share(1) }, mask.position);
+    try std.testing.expectEqual(style.paint.LayerPosition{ .x = .share(0), .y = .share(1) }, mask.position);
     try std.testing.expectEqual(style.paint.BoxEdge.border_box, mask.origin);
     // Three colors give the left side the right's, as `margin` does.
     const sides = compiled.class("sides").box.border;

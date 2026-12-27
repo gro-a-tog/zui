@@ -207,6 +207,39 @@ pub const Position = struct {
     pub const top_left: Position = .{ .x = .{}, .y = .{} };
 };
 
+/// Where a background layer's image lies along one side of the area it is
+/// placed in, against how much larger the area is than the image, which is
+/// below zero for an image larger than the area.
+pub const LayerOffset = struct {
+    distance: Distance = .{},
+    /// The length that a math function gives, such as `min(0%, 100%)`, where
+    /// no `Distance` holds it.
+    calculation: ?*const Calculation = null,
+
+    pub fn pixels(px: f32) LayerOffset {
+        return .{ .distance = .pixels(px) };
+    }
+
+    pub fn share(percent: f32) LayerOffset {
+        return .{ .distance = .share(percent) };
+    }
+
+    /// The length, in logical pixels, against `basis`.
+    pub fn resolve(offset: LayerOffset, basis: f32) f32 {
+        const calculation = offset.calculation orelse return offset.distance.resolve(basis);
+        return calculation.resolve(basis, 0);
+    }
+};
+
+/// Where a background layer's image lies, as `background-position`.
+pub const LayerPosition = struct {
+    x: LayerOffset = .share(0.5),
+    y: LayerOffset = .share(0.5),
+
+    pub const center: LayerPosition = .{};
+    pub const top_left: LayerPosition = .{ .x = .{}, .y = .{} };
+};
+
 /// A color of a gradient, and where along it the color is. A stop with no
 /// position goes half way between its neighbors, the first at the start and
 /// the last at the end, as css-images-3 §color-stop-fixup places it.
@@ -653,7 +686,7 @@ pub const Composite = enum(u2) {
 pub const Background = struct {
     image: Image,
     size: LayerSize = .auto,
-    position: Position = .top_left,
+    position: LayerPosition = .top_left,
     repeat_x: Repeat = .repeat,
     repeat_y: Repeat = .repeat,
     /// The box the layer paints in, cut to its rounded corners.
