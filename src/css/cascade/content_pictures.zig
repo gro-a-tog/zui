@@ -22,6 +22,8 @@ const Sheet = @import("../Sheet.zig");
 const tree = @import("../tree.zig");
 const Generated = @import("Generated.zig");
 const Style = @import("Style.zig");
+const Styles = @import("Styles.zig");
+const zooming = @import("zoom.zig");
 
 /// What the picture boxes of one generated box show.
 pub const Shown = union(enum) {
@@ -90,9 +92,10 @@ pub fn fitted(picture: *const style.Background, look: *const Style.MoreLayers) s
 
 /// The style of the box `element` inside a generated box that shows `shown`,
 /// which declared `declared`: that of the line, or of a picture, which is as
-/// large as its image, drawn as `look` says, and hidden while it has none to
-/// show.
-pub fn styleOf(arena: Allocator, core: *Core, generated: *const Generated, element: tree.Element, shown: Shown, declared: *const Style, look: *const Style.MoreLayers) Allocator.Error!Style {
+/// large as its image at the zoom around it, drawn as `look` says, and hidden
+/// while it has none to show.
+pub fn styleOf(styles: *Styles, core: *Core, element: tree.Element, shown: Shown, declared: *const Style, look: *const Style.MoreLayers) Allocator.Error!Style {
+    const arena = styles.rare.allocator();
     var computed = declared.*;
     computed.display = .none;
     const tape = &core.views.items(.tape)[element.view];
@@ -107,11 +110,12 @@ pub fn styleOf(arena: Allocator, core: *Core, generated: *const Generated, eleme
         try setParagraph(core.gpa, tape, element.node, shown != .none and !is_inline);
         return computed;
     }
-    const picture = shown.at(generated, up, element.node) orelse return computed;
+    const picture = shown.at(&styles.generated, up, element.node) orelse return computed;
+    const zoom = if (styles.rules.has_zoom) zooming.insideOf(styles, core, element) else 1;
     switch (try extentOf(core, element.view, picture.image, look.image_orientation) orelse return computed) {
         .natural => |size| {
-            computed.width = .{ .fixed = size.w };
-            computed.height = .{ .fixed = size.h };
+            computed.width = .{ .fixed = size.w * zoom };
+            computed.height = .{ .fixed = size.h * zoom };
         },
         .open => {
             computed.width = .{ .percent = 1 };
@@ -120,7 +124,7 @@ pub fn styleOf(arena: Allocator, core: *Core, generated: *const Generated, eleme
     }
     computed.display = .inline_block;
     // As far from the item's content as browsers put it.
-    if (shown == .marker) computed.margin_right = .{ .fixed = 7 };
+    if (shown == .marker) computed.margin_right = .{ .fixed = 7 * zoom };
     var drawn = computed.rare(.layers).*;
     drawn.backgrounds = picture[0..1];
     try computed.setRare(arena, .layers, drawn);
@@ -411,6 +415,30 @@ test "the pictures of content turn and scale as the elements around them say (cs
     try testing.expectEqual(.none, element.turn);
     const own = tape.decors.items[tape.decorOf(examples.find(&window, .named("own"))).?].effect.images.?;
     try testing.expectEqual(.auto, own.rendering);
+}
+
+test "zoom multiplies the size of a picture in content and of one that replaces an element" {
+    const root: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"around"}) }, .children = &.{
+        .{ .box = .{ .id = .named("before"), .classes = examples.classes(&.{"before"}) } },
+        .{ .box = .{ .id = .named("element"), .classes = examples.classes(&.{"element"}) } },
+        .{ .box = .{ .id = .named("open"), .classes = examples.classes(&.{"open"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\.around { zoom: 2; display: block }
+        \\.before { zoom: 3 }
+        \\.before::before { content: 
+    ++ dot ++
+        \\ }
+        \\.element { content: 
+    ++ dot ++
+        \\ }
+        \\.open { content: linear-gradient(red, blue) }
+    );
+    defer window.deinit();
+    var buffer: [64]u8 = undefined;
+    try testing.expectEqualStrings("[12x12]", shownBy(&window, .named("before"), .before, &buffer));
+    try testing.expectEqual(geometry.Size{ .w = 4, .h = 4 }, sizeOf(&window, .named("element")));
+    try testing.expectEqual(geometry.Size{ .w = 600, .h = 300 }, sizeOf(&window, .named("open")));
 }
 
 const Pointed = struct {

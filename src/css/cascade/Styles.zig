@@ -2909,7 +2909,7 @@ noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, de
     slot.declared = try declared.style(styles.rare.allocator());
     var look: Style.MoreLayers = .{};
     styles.lookAround(core, element, &look);
-    slot.styled = .{ .computed = try content_pictures.styleOf(styles.rare.allocator(), core, &styles.generated, element, shown, &slot.declared, &look) };
+    slot.styled = .{ .computed = try content_pictures.styleOf(styles, core, element, shown, &slot.declared, &look) };
     if (slot.styled.computed.text_align == .start) slot.styled.computed.text_align = outer_align;
     slot.applicable.clearRetainingCapacity();
     slot.pointer = null;
