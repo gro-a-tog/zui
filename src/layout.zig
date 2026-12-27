@@ -4543,6 +4543,7 @@ fn Pass(
             if (flexible and pass.transferred(.horizontal, 0) != null) return width;
             const taken = @floor((x + width) * pass.scale + 0.5) - @floor(x * pass.scale + 0.5);
             if (hasRoom(taken / pass.scale, room, pass.scale)) return width;
+            pass.scratch.is_root_held = true;
             return atLeast(atMost(width, atLeast(try pass.minContent(0), room)), pass.columns.layout[0].width.fit.min);
         }
 
@@ -6919,6 +6920,7 @@ fn runParagraphs(
     // is laid out again with none, as the whole copy is, which happens on
     // the frame it leaves the last context with a float.
     if (floats != null and dropUnasked(paragraphs)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
+    if (has_parts and try freeParts(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
     // A paragraph asked for its least width the first time answered with the
     // atomic inlines as they were sized.
     if (has_parts and try findExtremes(Error, paragraphs, tape, space.scale, context, leafSize)) size = try runCopy(Error, copy, space, leaf, Leaf.size);
@@ -7091,6 +7093,7 @@ fn sizeFloats(
             kept.atomic_extremes.clearRetainingCapacity();
             kept.is_float_met = true;
             kept.has_height_share = false;
+            if (kept.is_widest_held) freeWidth(kept);
             met = 0;
             met_atomics = 0;
             reset = at;
@@ -7138,6 +7141,36 @@ fn sizeFloats(
             @memset(kept.float_extents.items, .{});
         }
     }
+}
+
+/// Has the parts of the paragraph that `kept` keeps sized in no width, as
+/// before layout knew any.
+fn freeWidth(kept: *inline_layout.Kept) void {
+    kept.is_widest_held = false;
+    kept.part_limit = std.math.inf(f32);
+}
+
+/// Sizes again, in no width, the parts of each paragraph that the copy's layout
+/// asked for its widest line while the width of the last layout held one of
+/// them, and returns whether it sized any. The copy lays out again after any,
+/// as after `boundParts`, which then holds them to the width it finds.
+fn freeParts(
+    comptime Error: type,
+    paragraphs: *inline_layout.Scratch,
+    tape: *Tape,
+    scale: f32,
+    context: anytype,
+    comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
+) Error!bool {
+    var is_sized = false;
+    for (paragraphs.found.items) |found| {
+        const kept = &paragraphs.kept.items[found.paragraph];
+        if (!kept.is_widest_held or !kept.is_float_met) continue;
+        freeWidth(kept);
+        is_sized = true;
+        try sizeParts(Error, paragraphs, tape, found.node, kept, false, scale, context, leafSize);
+    }
+    return is_sized;
 }
 
 /// Sizes again each float and atomic inline of each paragraph whose content
@@ -7560,6 +7593,9 @@ fn sizePartIn(
     const around = tape.layout_scratch.?.given_floats;
     tape.layout_scratch.?.given_floats = floats;
     defer tape.layout_scratch.?.given_floats = around;
+    const is_held = tape.layout_scratch.?.is_root_held;
+    tape.layout_scratch.?.is_root_held = false;
+    defer tape.layout_scratch.?.is_root_held = is_held;
     const space: Space = .{ .width = limit, .height = if (is_turned and !is_block) kept.part_height else std.math.inf(f32), .scale = scale };
     const size = if (holds_paragraph)
         try sizeParagraphPart(Error, paragraphs, tape, space, leaf, Leaf.size)
@@ -7567,6 +7603,7 @@ fn sizePartIn(
         try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
     extent.w = size.w;
     extent.h = size.h;
+    extent.is_held = tape.layout_scratch.?.is_root_held;
     if (extent.float != .none) extent.shape = try partShape(tape.layout_scratch.?, part, size, limit);
     if (tape.layout_scratch.?.has_padding_share) copyPartPadding(tape, part, base);
     return extent;
@@ -7678,11 +7715,13 @@ fn isTurned(part: *const Tape) bool {
     return part.modeOf(0).isOrthogonal(part.layout_scratch.?.flows.?.frame);
 }
 
-/// Gives the root of `part` a border box `width` wide.
+/// Gives the root of `part`, whose content is wider than its space, a border
+/// box `width` wide.
 fn fixWidth(part: *Tape, width: f32) void {
     const layout = &part.nodes.items(.layout)[0];
     const extra = if (part.rare_layouts.items.len != 0 and part.rare_layouts.items[0].node == 0) boxExtra(&part.rare_layouts.items[0], layout.padding.left + layout.padding.right) else 0;
     layout.width = .{ .fixed = width - extra };
+    part.layout_scratch.?.is_root_held = true;
 }
 
 /// `sizePart` for the part in the paragraph scratch of `tape` that holds
@@ -8024,6 +8063,7 @@ pub fn ParagraphLeaf(comptime Error: type, comptime Outer: type) type {
 /// The width of a paragraph whose lines are `width` wide, with each atomic
 /// inline on them as wide as it goes at `extreme`.
 fn extremeWidth(kept: *inline_layout.Kept, width: f32, extreme: Extreme) f32 {
+    if (extreme == .largest and kept.hasHeldPart()) kept.is_widest_held = true;
     if (kept.atomics.items.len == 0) return width;
     // A block-level box is as wide as the paragraph was the last time.
     if (extreme == .least or kept.lines.blocks.items.len != 0) kept.is_least_asked = true;

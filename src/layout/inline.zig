@@ -3280,6 +3280,8 @@ pub const PartSize = struct {
     clear: style.Clear = .none,
     /// What lines wrap around where that is not the margin box.
     shape: float.Shape.Ref = .none,
+    /// Whether the paragraph's width left it narrower than its content.
+    is_held: bool = false,
 
     pub fn of(extent: geometry.Size) PartSize {
         return .{ .w = extent.w, .h = extent.h };
@@ -4079,6 +4081,9 @@ pub const Kept = struct {
     /// layout asks for its least width, which `is_least_asked` tells, or none.
     atomic_extremes: std.ArrayList(Extremes) = .empty,
     is_least_asked: bool = false,
+    /// Whether layout asked the paragraph for its widest line while one of its
+    /// parts was held to `part_limit`, which that width is not of.
+    is_widest_held: bool = false,
     /// How far down a cell of a table holds its lines, for its
     /// `vertical-align`.
     fall: f32 = 0,
@@ -4106,6 +4111,15 @@ pub const Kept = struct {
     /// that of its atomic inlines.
     pub fn lacksExtremes(kept: *const Kept) bool {
         return kept.is_least_asked and kept.atomic_extremes.items.len != kept.atomics.items.len;
+    }
+
+    /// Whether `part_limit` left a float or an atomic inline of the paragraph
+    /// narrower than its content.
+    pub fn hasHeldPart(kept: *const Kept) bool {
+        for ([_][]const u32{ kept.atomics.items, kept.floats.items }) |offsets| {
+            for (offsets) |offset| if (kept.float_extents.items[offset - 1].is_held) return true;
+        }
+        return false;
     }
 
     /// The width of the lines, in logical pixels, with each atomic inline on

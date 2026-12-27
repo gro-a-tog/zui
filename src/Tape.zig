@@ -2299,6 +2299,9 @@ pub const LayoutScratch = struct {
     root_width: f32 = 0,
     /// `root_width` for the height, in a layout of vertical writing modes.
     root_height: f32 = 0,
+    /// Written by layout: whether the space it laid a root out in left the root
+    /// narrower than its content.
+    is_root_held: bool = false,
     /// Written by layout: whether an element of the last layout has an
     /// `order`, which paint follows too.
     is_ordered: bool = false,
