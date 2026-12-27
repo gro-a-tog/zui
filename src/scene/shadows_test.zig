@@ -96,6 +96,46 @@ test "a look recolors the first shadow and the background and leaves the later s
     try testing.expectEqualSlices(Record, rest[3..], hovered[3..]);
 }
 
+/// A box of an opaque color under a background layer, with an outer shadow
+/// and a look.
+const Layered = struct {
+    pub const Props = struct {};
+
+    const layers = [_]style.Background{.{ .image = .{ .linear = .{ .stops = &.{ .{ .color = .rgba(0xffffff40) }, .{ .color = .rgba(0xffffff00) } } } } }};
+
+    pub fn render(_: *Layered, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        ui.close(ui.open(.{
+            .width = .{ .fixed = 40 },
+            .height = .{ .fixed = 30 },
+            .background = gray,
+            .backgrounds = &layers,
+            .border = .{ .widths = .all(1), .color = dark },
+            .radius = .all(6),
+            .shadow = .{ .offset = .{ .y = 2 }, .blur = 4, .color = red },
+            .hover = .{ .background = dark },
+        }));
+    }
+};
+
+test "a look leaves the shadow of a box with background layers cut by the box" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Layered, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const rest = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(rest);
+    try testing.expectEqual(geometry.Rect{ .x = 10, .y = 10, .w = 40, .h = 30 }, rest[0].casterOf().?.rect);
+    for ([_]geometry.Point{ .{ .x = 20, .y = 20 }, .{ .x = 90, .y = 50 } }, [_]Color{ dark, gray }) |pointer, color| {
+        try window.dispatch(.{ .pointer_move = pointer });
+        try window.frame();
+        const shown = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(shown);
+        try testing.expectEqual(rest[0], shown[0]);
+        try testing.expectEqual(color, shown[1].color);
+    }
+}
+
 /// How far the layer of `Lifted` stands inside the page.
 const layer_inset: style.Inset = .all(10);
 
