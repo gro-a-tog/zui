@@ -1707,8 +1707,8 @@ fn queryHash(core: *const Core, element: tree.Element, opened: Opened) u64 {
 fn unitsOf(core: *const Core, element: tree.Element) query.Units {
     const styles = core.styles.?;
     const window = core.scene.viewport;
-    var inline_size: ?f32 = null;
-    var block_size: ?f32 = null;
+    var width: ?f32 = null;
+    var height: ?f32 = null;
     var ancestors: tree.Ancestors = .init(core, element);
     while (ancestors.next()) |up| {
         if (up.view >= styles.views.items.len) continue;
@@ -1718,11 +1718,18 @@ fn unitsOf(core: *const Core, element: tree.Element) query.Units {
         // A container not laid out yet is queried again after its layout.
         var size = record.size orelse geometry.Size{};
         if (styles.rules.has_zoom) size = zooming.unzoomed(core, up, size);
-        if (inline_size == null and record.container.kind != .normal) inline_size = size.w;
-        if (block_size == null and record.container.kind == .size) block_size = size.h;
-        if (inline_size != null and block_size != null) break;
+        const kind = record.container.kind;
+        const is_vertical = kind == .inline_size and isVertical(styles, core, up);
+        if (width == null and kind != .normal and !is_vertical) width = size.w;
+        if (height == null and (kind == .size or is_vertical)) height = size.h;
+        if (width != null and height != null) break;
     }
-    return .init(inline_size orelse window.w, block_size orelse window.h);
+    return .init(width orelse window.w, height orelse window.h);
+}
+
+/// Whether the lines of query container `element` run down.
+fn isVertical(styles: *const Styles, core: *const Core, element: tree.Element) bool {
+    return styles.rules.has_modes and core.views.items(.tape)[element.view].modeOf(element.node).isVertical();
 }
 
 /// What the relative lengths of `element` measure in its own pixels, which
@@ -1836,9 +1843,11 @@ const Finder = struct {
             if (up.view >= views.len) continue;
             const list = views[up.view].containers.items;
             const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
-            if (!list[at].container.answers(wanted)) continue;
+            const is_vertical = isVertical(finder.styles, finder.core, up);
+            if (!list[at].container.answers(wanted, is_vertical)) continue;
             const size = list[at].size;
             return .{
+                .is_vertical = is_vertical,
                 .size = if (size != null and finder.styles.rules.has_zoom) zooming.unzoomed(finder.core, up, size.?) else size,
                 .element = pack(up),
                 .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},

@@ -159,6 +159,8 @@ fn mediaQuery(nodes: []const Node, index: u32, environment: Environment) Truth {
 pub const Found = struct {
     /// The size of its content box, or null before its first layout.
     size: ?geometry.Size = null,
+    /// Whether its lines run down.
+    is_vertical: bool = false,
     /// Where it can scroll to, for a `scroll-state()` query.
     scrollable: Scrollable = .{},
     /// How far its scrollport moves it from where it lies in flow, for a
@@ -316,8 +318,10 @@ fn ContainerLeaf(comptime Finder: type) type {
             const width: f64 = size.w;
             const height: f64 = size.h;
             return switch (f.name) {
-                .width, .inline_size => numeric(width, f.check, context),
-                .height, .block_size => numeric(height, f.check, context),
+                .width => numeric(width, f.check, context),
+                .height => numeric(height, f.check, context),
+                .inline_size => numeric(if (leaf.found.is_vertical) height else width, f.check, context),
+                .block_size => numeric(if (leaf.found.is_vertical) width else height, f.check, context),
                 .aspect_ratio => numeric(width / height, f.check, context),
                 .orientation => discrete(f.name, @intFromBool(height < width), f.check),
                 else => .unknown,
