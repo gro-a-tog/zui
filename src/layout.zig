@@ -8694,6 +8694,7 @@ noinline fn prepareTables(scratch: *Tape.LayoutScratch, tape: *const Tape, colum
         .decors = tape.decors.items,
         .scale = scale,
         .tape = tape,
+        .frame = frameOf(scratch),
     }, &.{});
     if (!has_table) return null;
     if (tables.useInsets(columns.layout, columns.flexbox, columns.rare_layouts)) scratch.has_padding_share = true;

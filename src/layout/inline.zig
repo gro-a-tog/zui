@@ -5076,11 +5076,10 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                         continue;
                     }
                     // A flex or a grid container has the baseline of one
-                    // item, whose bottom edge stands in for one it has not
-                    // (css-align-3 section 9.1).
+                    // item (css-align-3 section 9.1).
                     if (css_baseline.edgeItem(tape, kept.float_rects.items, paragraph + 1, c, !takes_last)) |item| {
                         const own = kept.float_rects.items[item.node - paragraph - 1];
-                        baseline = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, !item.takes_first, scale) orelse ((own.y + own.h) * scale);
+                        baseline = try baselineWithin(system, gpa, tape, scratch, kept, paragraph, item.node, !item.takes_first, scale) orelse (standInBaseline(tape, scratch, paragraph, own) * scale);
                         if (css_baseline.isScroller(tape, c)) baseline = heldInside(rect, scale, baseline.?);
                         if (!takes_last) break;
                     }
@@ -5118,6 +5117,15 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
         }
     }
     return baseline;
+}
+
+/// The baseline of an item at `rect` that has none, for the line of the
+/// paragraph at node `paragraph`: its bottom edge, or its middle where the
+/// baseline of the line is the central one (css-align-3 §9.1).
+fn standInBaseline(tape: *const Tape, scratch: *const Scratch, paragraph: u32, rect: geometry.Rect) f32 {
+    const q = scratch.paragraphOfNode(paragraph) orelse return rect.y + rect.h;
+    const run = tape.texts.items[scratch.declared.items[q].anchor];
+    return if (text_vertical.isCentral(text_element.writingOf(tape, run))) rect.y + rect.h / 2 else rect.y + rect.h;
 }
 
 /// `baseline`, in device pixels, no farther up or down than the border edges

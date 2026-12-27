@@ -216,6 +216,13 @@ pub fn restore(tape: *Tape) void {
     turn(tape, .horizontal_tb);
 }
 
+/// The flow that `tape` is in, which is the screen for a tape with no vertical
+/// element.
+pub fn frameOf(tape: *const Tape) WritingMode {
+    const scratch = tape.layout_scratch orelse return .horizontal_tb;
+    return if (scratch.has_modes) scratch.flows.?.frame else .horizontal_tb;
+}
+
 /// Turns `tape` and its rectangles, whose space is `screen` large there, into
 /// the flow of `frame`.
 pub fn turnTo(tape: *Tape, frame: WritingMode, screen: geometry.Size) void {

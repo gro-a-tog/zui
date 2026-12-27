@@ -10,8 +10,10 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const css_alignment = @import("alignment.zig");
 const inherit = @import("../inherit.zig");
+const logical = @import("../css/logical.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
+const css_flows = @import("flows.zig");
 const css_fragments = @import("fragments.zig");
 const visibility = @import("../visibility.zig");
 const Color = geometry.Color;
@@ -1680,6 +1682,16 @@ pub const Table = struct {
         };
     }
 
+    /// The first element of a table that CSS makes, which holds only parts of
+    /// a table.
+    fn firstPart(table: *const Table) u32 {
+        var first: u32 = none;
+        for (table.row_groups.items) |group| first = @min(first, group.node);
+        for (table.rows.items) |row| first = @min(first, row.node);
+        for (table.cells.items) |cell| first = @min(first, cell.node);
+        return first;
+    }
+
     /// The row of `cell`, or its group where CSS made the row, or null where
     /// it made both.
     fn holderOf(table: *const Table, cell: Cell) ?u32 {
@@ -1953,6 +1965,9 @@ pub const Scratch = struct {
     /// Written by `position.plan`: whether it has a step for the borders of
     /// each collapsing table, which the last cell then leaves to it.
     has_border_steps: bool = false,
+    /// Whether the lines of the tables being prepared for paint start from the
+    /// right or the bottom of the screen, and whether their rows do.
+    is_reversed: [2]bool = @splat(false),
     /// Written by `preparePaint`: the cells that show nothing, since every
     /// row or every column they span is collapsed.
     collapsed: std.ArrayList(u32) = .empty,
@@ -1975,6 +1990,9 @@ pub const Scratch = struct {
     /// Scratch of `preparePaint`: where each element stands in the flow of the
     /// columns that break its table.
     flow_rects: std.ArrayList(geometry.Rect) = .empty,
+    /// The rectangles of the tape on the screen, while `preparePaint` has it
+    /// in the flow of a table.
+    shown_rects: std.ArrayList(geometry.Rect) = .empty,
     /// Written by `gather`: what each element of the tape takes of what CSS
     /// inherits and a table reads.
     handed: std.ArrayList(inherit.TableValues) = .empty,
@@ -1999,6 +2017,7 @@ pub const Scratch = struct {
         scratch.cell_rects.deinit(gpa);
         scratch.spans.deinit(gpa);
         scratch.flow_rects.deinit(gpa);
+        scratch.shown_rects.deinit(gpa);
         scratch.handed.deinit(gpa);
         scratch.missing.deinit(gpa);
         scratch.unseen.deinit(gpa);
@@ -2188,17 +2207,21 @@ pub const Scratch = struct {
                     break;
                 },
             };
-        } else {
-            // A table that CSS makes holds only parts of a table.
-            for (table.row_groups.items) |group| before = @min(before, group.node);
-            for (table.rows.items) |row| before = @min(before, row.node);
-            for (table.cells.items) |cell| before = @min(before, cell.node);
-        }
+        } else before = table.firstPart();
         for (painted) |substitute| {
             if (substitute.node < before) continue;
             table.has_late_columns = true;
             return scratch.late.append(scratch.gpa, .{ .before = before, .table = index });
         }
+    }
+
+    /// The writing mode of `table`, whose rows follow the lines of it: that of
+    /// the element around a table CSS makes.
+    fn modeOf(tape: *const Tape, table: *const Table) style.WritingMode {
+        const modes = tape.layout_scratch.?.flows.?.modes.items;
+        if (table.node != none) return modes[table.node];
+        const first = table.firstPart();
+        return if (first == none or first == 0) modes[0] else modes[tape.nodes.items(.parent)[first]];
     }
 
     /// Whether a block inside a cell of `table` reaches over the collapsed
@@ -2228,8 +2251,7 @@ pub const Scratch = struct {
     /// borders of each edge of a collapsing table, from the edges of its
     /// cells as layout left them, and the empty cells that hide. Returns
     /// whether any element paints a substitute.
-    pub fn preparePaint(scratch: *Scratch, tape: *const Tape, scale: f32) Allocator.Error!bool {
-        const gpa = scratch.gpa;
+    pub fn preparePaint(scratch: *Scratch, tape: *Tape, scale: f32) Allocator.Error!bool {
         scratch.substitutes.clearRetainingCapacity();
         scratch.segments.clearRetainingCapacity();
         scratch.borders.clearRetainingCapacity();
@@ -2239,6 +2261,56 @@ pub const Scratch = struct {
         scratch.collapsed.clearRetainingCapacity();
         scratch.cut.clearRetainingCapacity();
         scratch.late.clearRetainingCapacity();
+        scratch.is_reversed = @splat(false);
+        if (tape.layout_scratch.?.has_modes) try scratch.preparePaintOfModes(tape, scale) else try scratch.preparePaintIn(tape, scale, null);
+        std.mem.sort(Substitute, scratch.substitutes.items, {}, struct {
+            fn lessThan(_: void, a: Substitute, b: Substitute) bool {
+                return a.node < b.node;
+            }
+        }.lessThan);
+        if (scratch.collapsed.items.len != 0) try scratch.hideCollapsed(tape);
+        std.mem.sort(u32, scratch.cut.items, {}, std.sort.asc(u32));
+        if (scratch.late.items.len > 1) std.mem.sort(LateColumns, scratch.late.items, {}, LateColumns.isBefore);
+        return scratch.substitutes.items.len != 0;
+    }
+
+    /// `preparePaint` for a tape with boxes of several writing modes, which it
+    /// turns to the flow of the tables of each and back.
+    noinline fn preparePaintOfModes(scratch: *Scratch, tape: *Tape, scale: f32) Allocator.Error!void {
+        const flows = tape.layout_scratch.?.flows.?;
+        const rects = tape.nodes.items(.rect);
+        try scratch.shown_rects.resize(scratch.gpa, rects.len);
+        @memcpy(scratch.shown_rects.items, rects);
+        for (std.enums.values(style.WritingMode)) |mode| {
+            if (std.mem.findScalar(style.WritingMode, flows.modes.items, mode) == null) continue;
+            css_flows.turnTo(tape, mode, .{});
+            // The way back through the flow may round.
+            defer {
+                css_flows.restore(tape);
+                @memcpy(rects, scratch.shown_rects.items);
+            }
+            scratch.is_reversed = css_flows.isReversed(.horizontal_tb, false, mode);
+            const pieces = scratch.pieces.items.len;
+            const segments = scratch.segments.items.len;
+            const substitutes = scratch.substitutes.items.len;
+            try scratch.preparePaintIn(tape, scale, mode);
+            for (scratch.pieces.items[pieces..]) |*piece| piece.rect = mode.rectOf(piece.rect, .{});
+            for (scratch.segments.items[segments..]) |*segment| {
+                segment.rect = mode.rectOf(segment.rect, .{});
+                segment.is_down = segment.is_down != mode.isVertical();
+            }
+            for (scratch.substitutes.items[substitutes..]) |*substitute| {
+                substitute.rect = mode.rectOf(substitute.rect, .{});
+                substitute.halves = mode.edgesOf(substitute.halves);
+            }
+        }
+        for (scratch.late.items) |late| scratch.tables.items[late.table].has_late_columns = true;
+    }
+
+    /// `preparePaint` for the tables of `mode`, whose flow the tape is in, or
+    /// for all where null.
+    fn preparePaintIn(scratch: *Scratch, tape: *const Tape, scale: f32, mode: ?style.WritingMode) Allocator.Error!void {
+        const gpa = scratch.gpa;
         const nodes = tape.nodes.slice();
         try scratch.indexRecords(tape);
         try scratch.places.resize(gpa, nodes.len);
@@ -2255,12 +2327,14 @@ pub const Scratch = struct {
             .tape = tape,
             .positions = tape.declaredPositions(),
             .paragraphs = tape.declaredParagraphs(),
+            .frame = mode orelse .horizontal_tb,
         };
         markBlocks(scratch.places.items, &source);
         try scratch.findMissingOf(&source);
-        if (!try gather(scratch, source, scratch.missing.items)) return false;
+        if (!try gather(scratch, source, scratch.missing.items)) return;
         const rects = nodes.items(.rect);
         for (scratch.tables.items[0..scratch.count], 0..) |*table, index| {
+            if (mode) |own| if (modeOf(tape, table) != own) continue;
             const found: ?css_fragments.Breaks = if (table.node != none) .of(tape, table.node, scale) else null;
             const breaks: ?*const css_fragments.Breaks = if (found) |*columns| columns else null;
             if (breaks) |columns| try scratch.placeInFlow(&source, index, columns) else try scratch.placeCells(table, rects);
@@ -2302,15 +2376,6 @@ pub const Scratch = struct {
                 try scratch.substitutes.append(gpa, .{ .node = cell.node, .kind = .hidden });
             }
         }
-        std.mem.sort(Substitute, scratch.substitutes.items, {}, struct {
-            fn lessThan(_: void, a: Substitute, b: Substitute) bool {
-                return a.node < b.node;
-            }
-        }.lessThan);
-        if (scratch.collapsed.items.len != 0) try scratch.hideCollapsed(tape);
-        std.mem.sort(u32, scratch.cut.items, {}, std.sort.asc(u32));
-        if (scratch.late.items.len > 1) std.mem.sort(LateColumns, scratch.late.items, {}, LateColumns.isBefore);
-        return scratch.substitutes.items.len != 0;
     }
 
     /// Adds the collapsed cells to the elements of `tape` that paint passes
@@ -2467,6 +2532,8 @@ pub const Scratch = struct {
         const has_look = if (tape.targetOf(n)) |found| tape.targets.items[found].flags.hasAny(.looks) else false;
         if (paint.background.a == 0 and !has_look and !has_border and tape.decorOf(n) == null) return;
         const first: u32 = @intCast(scratch.pieces.items.len);
+        const frame = css_flows.frameOf(tape);
+        const flow: logical.Flow = .{ .mode = frame };
         var has_contour = false;
         for (table.cells.items, 0..) |cell, i| {
             if (!table.holds(part, cell)) continue;
@@ -2482,19 +2549,13 @@ pub const Scratch = struct {
             const fragments = fragmentsOf(tape, if (cell.node != none) cell.node else n);
             const radii: geometry.Corners = if (cell.node != none) nodes.items(.paint)[cell.node].radius else .{};
             for (fragments) |fragment| {
-                var piece: Piece = .{ .rect = fragment.rect, .radii = radii };
+                var piece: Piece = .{ .rect = frame.flowRect(fragment.rect, .{}), .radii = radii };
                 if (cell.node == none) {
                     piece.rect.x += table.cellLeft(i) - table.partLeft(part);
                     piece.rect.w = table.cellWidth(i);
                 }
-                if (!fragment.is_first) {
-                    piece.radii.top_left = 0;
-                    piece.radii.top_right = 0;
-                }
-                if (!fragment.is_last) {
-                    piece.radii.bottom_left = 0;
-                    piece.radii.bottom_right = 0;
-                }
+                if (!fragment.is_first) css_fragments.squareOff(&piece.radii, flow.sideOf(.top));
+                if (!fragment.is_last) css_fragments.squareOff(&piece.radii, flow.sideOf(.bottom));
                 try scratch.pieces.append(gpa, piece);
             }
             if (fragments.len != 0) continue;
@@ -2811,9 +2872,13 @@ pub const Scratch = struct {
             } else try scratch.appendSegment(edge, rect, .solid, is_down),
             .groove, .ridge => |kind| {
                 const start = if (is_down) rect.x else rect.y;
-                const middle = @ceil((start + thickness / 2) * scale) / scale - start;
-                const outer: style.BorderStyle = if (kind == .groove) .inset else .outset;
-                const inner: style.BorderStyle = if (kind == .groove) .outset else .inset;
+                const is_turned = scratch.is_reversed[@intFromBool(!is_down)];
+                const middle = if (is_turned)
+                    @floor((start + thickness / 2) * scale) / scale - start
+                else
+                    @ceil((start + thickness / 2) * scale) / scale - start;
+                const outer: style.BorderStyle = if ((kind == .groove) != is_turned) .inset else .outset;
+                const inner: style.BorderStyle = if (outer == .inset) .outset else .inset;
                 if (middle > 0) try scratch.appendSegment(edge, strip(rect, is_down, 0, middle), outer, is_down);
                 if (thickness > middle) try scratch.appendSegment(edge, strip(rect, is_down, middle, thickness - middle), inner, is_down);
             },
@@ -2880,6 +2945,8 @@ pub const Source = struct {
     /// their order, or none for a tape of layout, which has neither.
     positions: []const Tape.Position = &.{},
     paragraphs: []const Tape.Paragraph = &.{},
+    /// The flow that the tape is in. A decor stays as the screen has it.
+    frame: style.WritingMode = .horizontal_tb,
 
     fn isOutOfFlow(source: *const Source, n: u32) bool {
         const at = std.sort.binarySearch(Tape.Position, source.positions, n, struct {
@@ -2924,6 +2991,10 @@ pub const Source = struct {
         if (findDecor(source.decors, @intCast(n))) |decor| {
             styles = decor.effect.border_styles;
             if (decor.effect.border_colors) |own| colors = own;
+            if (source.frame != .horizontal_tb) {
+                styles = css_flows.turned(style.BorderStyles, styles, .horizontal_tb, source.frame);
+                colors = css_flows.turned(style.BorderColors, colors, .horizontal_tb, source.frame);
+            }
         }
         const widths = paint.border_widths;
         return .{
