@@ -545,7 +545,7 @@ test "a wake that a worker posts runs its view in an event pass, and the next fr
     defer window.deinit();
     try window.frame();
 
-    const child = window.core.by_key.get(Tape.hashKey(Tape.hashKey(Core.root_key, .none, 0), .named("a"), 0)).?;
+    const child = window.core.by_key.get(Tape.viewKey(Tape.hashKey(Tape.hashKey(Core.root_key, .none, 0), .named("a"), 0))).?;
     const invalidator: input.Invalidator = .{ .wake = &inbox.wake, .token = @fromBackingInt(@backingInt(window.core.views.items(.key)[child])) };
     try testing.expectEqual(@backingInt(invalidator.token) & 0xff, log.clicks['s']);
     invalidator.post(testing.io);

@@ -215,7 +215,7 @@ pub const Record = struct {
     /// the next view of the same type to take the row reuses. Only a row on
     /// the free list holds one.
     retired: ?*align(max_align) Header,
-    /// The key of the slot that mounts this view.
+    /// The view's key, by `Tape.viewKey` from that of the slot that mounts it.
     key: Tape.Key,
     /// The hash of the props the body last ran with.
     props_hash: u64,

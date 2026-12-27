@@ -84,8 +84,8 @@ const Counted = struct {
     }
 };
 
-/// The row of the one view of type `V`, whose key is that of the slot
-/// the page mounts it in.
+/// The row of the one view of type `V`, which the page mounts in a slot of
+/// its own.
 fn rowOf(driver: *const Harness.Driver, comptime V: type) u32 {
     const id: Tape.Id = .named(switch (V) {
         Button => "button-view",
@@ -96,7 +96,7 @@ fn rowOf(driver: *const Harness.Driver, comptime V: type) u32 {
         else => @compileError("the page mounts no " ++ @typeName(V)),
     });
     const slot = driver.find(.{ .id = id }) catch unreachable;
-    return driver.window.core.by_key.get(slot.key).?;
+    return driver.window.core.by_key.get(Tape.viewKey(slot.key)).?;
 }
 
 /// What the window keeps of the last run of the view of type `V`, whose

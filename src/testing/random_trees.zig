@@ -856,3 +856,20 @@ test "a view reads as its slot does where a sheet turned the one that went" {
         },
     });
 }
+
+test "a view inside boxes that take the place of a view with one inside is new" {
+    try checkCase(testing.allocator, testing.io, .{
+        .nodes = &.{
+            .{},
+            .{ .kind = .slot },
+            .{ .parent = 1, .kind = .slot },
+            .{},
+            .{ .parent = 3 },
+            .{ .parent = 4, .kind = .slot },
+        },
+        .edits = &.{
+            .{ .set = .{ .node = 1, .field = .is_gone, .value = 1 } },
+            .{ .set = .{ .node = 1, .field = .is_gone, .value = 0 } },
+        },
+    });
+}

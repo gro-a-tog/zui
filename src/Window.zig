@@ -93,10 +93,16 @@ const KeyContext = struct {
 gpa: Allocator,
 io: Io,
 views: Rows = .empty,
+/// Where the columns of `views` lie. `reserveView` finds them again when it
+/// adds a row, since a mount that found them itself spent more on that than
+/// on finding its view.
+columns: Rows.Slice = .empty,
 /// Rows whose view was destroyed. It always has room for every row, so that
 /// destroying a view cannot fail.
 free_views: std.ArrayList(u32) = .empty,
-by_key: std.hash_map.Custom(Tape.Key, u32, KeyContext, std.hash_map.default_max_load_percentage) = .empty,
+/// At most half full, since each mount of a frame looks its view up and a
+/// lookup walks past every taken slot between the key's own and where it is.
+by_key: std.hash_map.Custom(Tape.Key, u32, KeyContext, 50) = .empty,
 /// Keys removed from `by_key` since it was last rehashed. Each leaves a
 /// tombstone that later lookups probe past, as `rehash` in std/hash_map.zig
 /// says, which a virtual list that keeps scrolling makes many of.
@@ -1196,7 +1202,7 @@ fn isUnchanged(core: *const Self, index: u32) bool {
 
 /// The tape of view `index`. A mount that adds a row moves it.
 pub fn tapeOf(core: *Self, index: u32) *Tape {
-    return &core.views.items(.tape)[index];
+    return &core.columns.items(.tape)[index];
 }
 
 /// Styles the window from `source`, a sheet in CSS, or from no sheet when it
@@ -1216,11 +1222,11 @@ pub fn sheetDiagnostics(core: *const Self) cascade.Diagnostics {
     return styles.rules.sheet.diagnose();
 }
 
-/// Finds the view of type `V` that the slot with `key` mounted the last time
-/// the body of `parent` ran, or creates it, and returns its row.
+/// Finds the view of type `V` that had `key` the last time the body of
+/// `parent` ran, or creates it for the slot at `slot`, and returns its row.
 pub fn mountView(core: *Self, comptime V: type, key: Tape.Key, parent: u32, slot: u32) Allocator.Error!u32 {
     if (core.by_key.get(key)) |index| {
-        const views = core.views.slice();
+        const views = core.columns;
         if (view.Instance(V).owns(views.items(.header)[index])) {
             assert(views.items(.parent)[index] == parent);
             // Two mounts of one render with the same key need an `id` each.
@@ -1262,14 +1268,15 @@ fn reuseRetired(core: *Self, comptime V: type, index: u32) ?*align(view.max_alig
 /// Inline: out of line, it cost a frame of `table past` 199 instructions and
 /// one of the one-cell grid 38.
 pub inline fn beginRender(core: *Self, index: u32) *Tape {
-    core.views.items(.renders)[index] +%= 1;
+    const views = core.columns;
+    views.items(.renders)[index] +%= 1;
     core.stats.views_rendered += 1;
     const tape = core.tapeOf(index);
     if (core.keep_marks != 0) core.turnKeeping(index, tape) else tape.clearRetainingCapacity();
     // The rectangles are those of the elements that are about to go, which
     // is so even when the body fails halfway.
-    core.views.items(.dirty)[index].layout = true;
-    core.views.items(.watches)[index] = .{};
+    views.items(.dirty)[index].layout = true;
+    views.items(.watches)[index] = .{};
     return tape;
 }
 
@@ -1287,7 +1294,7 @@ pub fn beginEvent(core: *Self, depth: u32) Allocator.Error!*Tape {
 /// Ends a run of the body of view `index`: destroys the views it stopped
 /// mounting, and marks the view for layout.
 pub fn endRender(core: *Self, index: u32) void {
-    const views = core.views.slice();
+    const views = core.columns;
     const renders = views.items(.renders)[index];
     const seen = views.items(.seen);
     const children = &views.items(.children)[index];
@@ -2067,6 +2074,8 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
 
     if (comptime Runs.is_hooked) try core.runs.reserve(gpa, core.views.len + 1);
     try core.views.ensureUnusedCapacity(gpa, 1);
+    // The rows may have moved, also where what follows then fails.
+    core.columns = core.views.slice();
     try core.handed.ensureUnusedCapacity(gpa, 1);
     try core.free_views.ensureTotalCapacity(gpa, core.views.len + 1);
     try core.spares.ensureUnusedCapacity(gpa, 1);
@@ -2076,7 +2085,8 @@ fn reserveView(core: *Self) Allocator.Error!u32 {
     const index: u32 = @intCast(core.views.addOneAssumeCapacity());
     core.handed.appendAssumeCapacity(.{});
     core.spares.appendAssumeCapacity(.{});
-    const views = core.views.slice();
+    core.columns = core.views.slice();
+    const views = core.columns;
     views.items(.tape)[index] = .empty;
     views.items(.children)[index] = .empty;
     views.items(.retired)[index] = null;
@@ -2985,7 +2995,7 @@ test "invalidating a view runs it and every view above it, and nothing beside it
     defer core.deinit();
     try core.render();
 
-    const x = core.by_key.get(Tape.hashKey(Tape.hashKey(root_key, .none, 0), .named("x"), 0)).?;
+    const x = core.by_key.get(Tape.viewKey(Tape.hashKey(Tape.hashKey(root_key, .none, 0), .named("x"), 0))).?;
     core.stats = .{};
     core.invalidate(x);
     try core.render();
@@ -3065,6 +3075,41 @@ test "a view of another type in the same place replaces the view that was there"
     try testing.expectEqual(2, core.by_key.count());
 }
 
+test "a view inside boxes that take the place of a view with one inside starts anew" {
+    const Parent = struct {
+        pub const Props = struct { log: *Probe.Log, is_apart: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const node = ui.open(.{});
+            defer ui.close(node);
+            if (props.is_apart.*) {
+                _ = ui.mount(Probe, .{ .log = props.log, .name = 'p', .children = "x" }, .{});
+                return;
+            }
+            // The boxes that the slot and the first element of its view were.
+            const outer = ui.open(.{});
+            defer ui.close(outer);
+            const inner = ui.open(.{});
+            defer ui.close(inner);
+            _ = ui.mount(Probe, .{ .log = props.log, .name = 'x' }, .{ .id = .index('x') });
+        }
+    };
+
+    var log: Probe.Log = .{};
+    var is_apart = true;
+    var core: Self = try .init(testing.allocator, testing.io, Parent, .{ .log = &log, .is_apart = &is_apart }, .{});
+    defer core.deinit();
+    try core.render();
+    for ([_]bool{ false, true }, 1..) |now, dropped| {
+        is_apart = now;
+        core.invalidate(root);
+        try core.render();
+        try testing.expectEqual(dropped, log.dropped['x']);
+        try testing.expectEqual(dropped + 1, log.runs['x']);
+        try testing.expectEqual(@as(u32, if (now) 3 else 2), core.by_key.count());
+    }
+}
+
 test "a view that takes the row of a destroyed view of its type reuses its memory and starts from the defaults" {
     const Shelf = struct {
         pub const Props = struct { names: *const []const u8 };
@@ -3104,7 +3149,7 @@ test "a view that takes the row of a destroyed view of its type reuses its memor
     try testing.expectEqual(before.deallocations, failing.deallocations);
     const list = Tape.hashKey(root_key, .none, 0);
     for ("ef") |name| {
-        const index = core.by_key.get(Tape.hashKey(list, .index(name), 0)).?;
+        const index = core.by_key.get(Tape.viewKey(Tape.hashKey(list, .index(name), 0))).?;
         const item = view.Instance(Shelf.Item).stateOf(core.views.items(.header)[index]);
         try testing.expectEqual(1, item.renders);
     }
