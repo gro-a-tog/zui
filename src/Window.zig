@@ -29,6 +29,7 @@ const inherit = @import("inherit.zig");
 const input = @import("input.zig");
 const Keyboard = @import("Keyboard.zig");
 const layout = @import("layout.zig");
+const layout_position = @import("layout/position.zig");
 const css_clamp = @import("layout/clamp.zig");
 const float_image = @import("layout/float_image.zig");
 const flows = @import("layout/flows.zig");
@@ -823,6 +824,7 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
 }
 
@@ -839,6 +841,7 @@ fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
 }
 
 /// Starts the transitions of a size to a keyword that wait for the size
@@ -1556,6 +1559,7 @@ fn isLaidOut(core: *const Self, views: *const Rows.Slice, index: u32, width: f32
 noinline fn keepsLayout(core: *const Self, views: *const Rows.Slice, index: u32, width: f32) bool {
     const space = &views.items(.space)[index];
     if (views.items(.dirty)[index].takes_width or !core.keepsWidth(space.width, width, views.items(.size)[index].w)) return false;
+    if (layout_position.isAgainstSpace(&views.items(.tape)[index])) return false;
     space.width = width;
     return true;
 }
@@ -1690,6 +1694,7 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         errdefer if (has_modes) flows.restore(tape);
         // The views around this one ask only for its settled size, so that a
         // clamp lays none of them out again.
+        if (has_clamp) try css_clamp.begin(tape);
         defer if (has_clamp) css_clamp.restore(tape);
         var rounds: css_clamp.Rounds = .{};
         while (true) {
@@ -1884,14 +1889,16 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         const marks = &views.items(.dirty)[index];
         // A view listed by a frame that failed may have been destroyed since.
         if (!marks.paint) continue;
-        if (core.scene.has_damage) core.keepDrawn(segments[index]);
-        try paintSegment(&core.scene, core.gpa, system, core.frame, &views.items(.tape)[index], segments[index], segments);
-        if (core.scene.has_damage) try core.notePainted(system, &views.items(.tape)[index], segments[index]);
+        const tape = &views.items(.tape)[index];
+        const segment = segments[index];
+        if (core.scene.has_damage) core.keepDrawn(segment);
+        try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segment, segments);
+        if (core.scene.has_damage) try core.notePainted(system, tape, segment);
         if (@as(u8, @bitCast(core.scene.images.wants)) != 0) try core.tendImages(system, index);
         marks.paint = false;
         core.stats.segments_painted += 1;
         if (core.scene.is_lift_changed) try core.handUp(system, index);
-        core.checkLists(index);
+        core.checkLists(index, tape);
     }
     core.repaint.clearRetainingCapacity();
     if (core.scene.hiding.changed.items.len != 0) return core.paintInherited(system);
@@ -1934,9 +1941,10 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
 /// Marks view `index` to run when a virtual list of its tape, as paint just
 /// measured it, lacks some of the rows it shows: the list grew taller, or
 /// its body scrolled it, after the body chose the rows. A list of rows of
-/// different heights first takes in what paint measured of them.
-fn checkLists(core: *Self, index: u32) void {
-    for (core.views.items(.tape)[index].clips.items) |clip| {
+/// different heights first takes in what paint measured of them. `tape` is
+/// the view's.
+fn checkLists(core: *Self, index: u32, tape: *const Tape) void {
+    for (tape.clips.items) |clip| {
         const list = clip.list orelse continue;
         if (list.row_height == 0) return measured_list.settleAll(core, index);
         if (!list.covers(clip.offset.y, clip.rect.h)) return core.invalidate(index);
@@ -4741,6 +4749,54 @@ test "a view whose root takes a percent of its slot's width lays out again when 
             .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
         };
         try testing.expectEqual(expected, records[0].rect);
+    }
+}
+
+/// A slot of a width, mounting a view whose root has one of its own and holds an
+/// element pinned to the right edge of the slot until `is_pinned` says not.
+const Pinned = struct {
+    pub const Props = struct { width: *const f32, is_pinned: *const bool };
+
+    pub fn render(_: *Pinned, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        _ = ui.mount(Inner, .{ .is_pinned = props.is_pinned.* }, .{ .width = .{ .fixed = props.width.* } });
+    }
+
+    const Inner = struct {
+        pub const Props = struct { is_pinned: bool };
+
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            const root_box = ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 20 } });
+            defer ui.close(root_box);
+            if (props.is_pinned) ui.close(ui.open(.{ .position = .absolute, .inset = &.{ .top = .zero, .right = .zero }, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .background = .rgb(0xa) }));
+        }
+    };
+};
+
+test "an element placed against the slot of its view moves when the slot's width changes" {
+    const gpa = testing.allocator;
+    var width: f32 = 200;
+    var is_pinned = true;
+    var window: TestWindow = try .init(gpa, testing.io, Pinned, .{ .width = &width, .is_pinned = &is_pinned }, .{ .size = .{ .w = 400, .h = 50 } });
+    defer window.deinit();
+    for ([_]f32{ 200, 300 }) |now| {
+        width = now;
+        window.invalidate();
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(Rect{ .x = now - 10, .y = 0, .w = 10, .h = 10 }, records[0].rect);
+    }
+    // A view whose last such element went reads nothing of it.
+    is_pinned = false;
+    for ([_]f32{ 300, 350 }) |now| {
+        width = now;
+        window.invalidate();
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        try testing.expectEqual(0, records.len);
     }
 }
 

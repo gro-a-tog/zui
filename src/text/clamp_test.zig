@@ -467,6 +467,26 @@ test "a clamp lays out the view it is in and no other, and only when that view c
     }
 }
 
+test "a clamp counts no rows at a width that no layout wrote" {
+    var text: []const u8 = "aa\nbb\ncc";
+    var window: Window = try .init(testing.allocator, testing.io, Quote, .{ .text = &text, .blocks = 3 }, .{ .sheet = ".c { font-size: 16px; line-height: 24px; white-space: pre; line-clamp: 2 }" });
+    defer window.deinit();
+    try window.frame();
+    const core = &window.core;
+    const rects = core.tapeOf(Core.root).nodes.items(.rect);
+    const placed = try testing.allocator.dupe(@TypeOf(rects[0]), rects);
+    defer testing.allocator.free(placed);
+    // What the memory of an element holds that a body just declared.
+    for ([_]f32{ 0, 1e-40, 1000 }) |garbage| {
+        @memset(rects, .{ .w = garbage, .h = garbage });
+        core.views.items(.dirty)[Core.root].layout = true;
+        core.is_stale = true;
+        try window.frame();
+        try testing.expectEqual(2, core.stats.layouts);
+        try testing.expectEqualSlices(@TypeOf(rects[0]), placed, rects);
+    }
+}
+
 test "a clamp in an atomic inline counts the lines at the width before its edges move to device pixels" {
     // Five letters are 32.5 pixels wide, which are 33 from the corner that the
     // atomic inline is laid out from, and 32 after the 6.5 of the letter before.

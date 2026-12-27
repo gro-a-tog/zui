@@ -7,5 +7,6 @@ test {
     _ = @import("ClipCoverage.zig");
     _ = Renderer;
     _ = @import("effects.zig");
+    _ = @import("hidden_test.zig");
     _ = @import("paint_test.zig");
 }
