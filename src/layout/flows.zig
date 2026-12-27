@@ -146,11 +146,7 @@ fn takesMode(record: *const Tape.RareLayout) bool {
 /// the window.
 pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, window: geometry.Size) Allocator.Error!void {
     const flows = try tape.ensureFlows(gpa);
-    if (is_root and tape.nodes.len != 0 and tape.modeOf(0) != frame) {
-        const records = &tape.rare_layouts;
-        if (records.items.len == 0 or records.items[0].node != 0) try records.insert(gpa, 0, .bare(tape.nodes.slice(), 0));
-        records.items[0].marks.mode = frame;
-    }
+    if (is_root and tape.nodes.len != 0) try spreadPrincipal(tape, gpa, frame);
     try readModes(gpa, &flows.modes, tape, frame);
     flows.has_regions = for (flows.modes.items, tape.nodes.items(.parent), 0..) |mode, parent, n| {
         if (mode != if (n == 0) frame else flows.modes.items[parent]) break true;
@@ -163,6 +159,33 @@ pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, win
     }
     flows.frame = .horizontal_tb;
     turn(tape, frame);
+}
+
+/// Gives the first element of `tape`, that of a window's root view, the
+/// principal writing mode `frame`, by which each element in it has or has not
+/// a formatting context of its own.
+fn spreadPrincipal(tape: *Tape, gpa: Allocator, frame: WritingMode) Allocator.Error!void {
+    if (tape.modeOf(0) != frame) (try ensureRecord(tape, gpa, 0)).marks.mode = frame;
+    if (tape.declaredBy(0).tag != (comptime Tape.Tag.named("html"))) return;
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    var child: u32 = 1;
+    while (child < ends[0]) : (child = ends[child]) {
+        const mode = tape.modeOf(child);
+        if (nodes.items(.kind)[child] == .box) (try ensureRecord(tape, gpa, child)).setMode(mode, frame);
+    }
+}
+
+/// The rare layout record of element `n`, a bare one where it had none.
+fn ensureRecord(tape: *Tape, gpa: Allocator, n: u32) Allocator.Error!*Tape.RareLayout {
+    const records = &tape.rare_layouts;
+    const at = std.sort.lowerBound(Tape.RareLayout, records.items, n, orderRecord);
+    if (at == records.items.len or records.items[at].node != n) try records.insert(gpa, at, .bare(tape.nodes.slice(), n));
+    return &records.items[at];
+}
+
+fn orderRecord(n: u32, record: Tape.RareLayout) std.math.Order {
+    return std.math.order(n, record.node);
 }
 
 /// Whether an element of `tape` stands against another, for which the tape
@@ -272,6 +295,7 @@ fn turn(tape: *Tape, to: WritingMode) void {
         turnInside(record, lengths, from, to);
         turnOutside(record, lengths, from, to);
         if (lengths) |held| {
+            notePicture(tape.layout_scratch.?, &nodes.items(.layout)[record.node], record, held);
             held.inset = turned(geometry.Edges, held.inset, from, to);
             held.calculations.inset = turned(style.CalculatedSides, held.calculations.inset, from, to);
         }
@@ -348,6 +372,15 @@ pub noinline fn turnContent(tape: *Tape, paragraph: u32, is_back: bool) void {
 
 fn orderRecord(node: u32, record: Tape.RareLayout) std.math.Order {
     return std.math.order(node, record.node);
+}
+
+/// Notes again, once `held` and `record` are turned, how a picture that a
+/// sheet sizes takes its width from its height.
+pub fn notePicture(scratch: *Tape.LayoutScratch, held: *const Tape.Layout, record: *const Tape.RareLayout, lengths: *style.Lengths) void {
+    if (!lengths.is_replaced) return;
+    lengths.is_height_share = held.height == .percent or record.min_height == .percent or record.max_height == .percent;
+    lengths.is_width_natural = lengths.is_height_share and (held.width == .fit or held.width.isIntrinsic());
+    if (lengths.is_height_share) scratch.has_natural_width = true;
 }
 
 /// Turns the margins of an element from the flow of `from` to that of `to`.
