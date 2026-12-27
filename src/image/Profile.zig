@@ -193,6 +193,7 @@ pub fn convert(profile: *const Profile, pixels: []u8) void {
 }
 
 const testing = std.testing;
+const image = @import("../image.zig");
 
 /// A profile of `primaries`, each in XYZ, and of the tag `curve`.
 fn profileOf(comptime primaries: [3][3]f32, comptime curve: []const u8) []const u8 {
@@ -237,20 +238,30 @@ test "a picture in the colors of a wider screen shows them as sRGB has them, and
     try testing.expectEqual(null, try of(testing.allocator, "\xff\xd8\xff\xda"));
 }
 
-test "a PNG holds its profile packed" {
+test "a PNG holds its profile packed, and decodes to the colors that it gives" {
+    var chunk: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer chunk.deinit();
+    // A name, then one block that is kept as it is, and its checksum.
+    try chunk.writer.writeAll("iCCPa\x00\x00\x78\x01\x01");
+    try chunk.writer.writeInt(u16, display_p3.len, .little);
+    try chunk.writer.writeInt(u16, ~@as(u16, display_p3.len), .little);
+    try chunk.writer.writeAll(display_p3);
+    try chunk.writer.writeInt(u32, std.hash.Adler32.hash(display_p3), .big);
+
+    const plain = try image.encodePng(testing.allocator, 1, 1, &.{ 200, 100, 50, 255 });
+    defer testing.allocator.free(plain);
+    const header_len = 8 + 12 + 13;
     var file: std.Io.Writer.Allocating = .init(testing.allocator);
     defer file.deinit();
-    const len: u16 = @intCast(display_p3.len);
-    try file.writer.writeAll("\x89PNG\r\n\x1a\n");
-    try file.writer.writeInt(u32, "a\x00\x00\x78\x01\x01".len + 4 + len + 4, .big);
-    // One block that is kept as it is, and its checksum.
-    try file.writer.writeAll("iCCPa\x00\x00\x78\x01\x01");
-    try file.writer.writeInt(u16, len, .little);
-    try file.writer.writeInt(u16, ~len, .little);
-    try file.writer.writeAll(display_p3);
-    try file.writer.writeInt(u32, std.hash.Adler32.hash(display_p3), .big);
-    try file.writer.writeAll("crc.");
-    try testing.expect(try of(testing.allocator, file.written()) != null);
+    try file.writer.writeAll(plain[0..header_len]);
+    try file.writer.writeInt(u32, @intCast(chunk.written().len - 4), .big);
+    try file.writer.writeAll(chunk.written());
+    try file.writer.writeInt(u32, std.hash.Crc32.hash(chunk.written()), .big);
+    try file.writer.writeAll(plain[header_len..]);
+
+    var decoded = try image.decode(testing.allocator, file.written());
+    defer decoded.deinit(testing.allocator);
+    try testing.expectEqualSlices(u8, &.{ 215, 93, 31, 255 }, decoded.pixels);
 }
 
 test "a curve is a power, a table or a power with a line below it" {
