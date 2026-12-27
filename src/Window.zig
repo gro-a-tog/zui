@@ -821,6 +821,7 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
     if (core.overlays.is_active) try Layer.sync(core);
+    if (core.lists.states.count() != 0) measured_list.followScrolls(core);
     try core.paint(system);
 }
 

@@ -1436,6 +1436,33 @@ test "a list that follows its end and is scrolled back there still shows it afte
     }
 }
 
+test "a list that follows its end and is scrolled back there still shows it when a press comes before the first frame on a display of another scale" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Log.Data = try .init(testing.allocator, 20);
+    defer state.deinit(testing.allocator);
+    state.follow = .end;
+    const log = try openLog(&harness, &state);
+    try log.scroll(log_target, .{ .y = -30 });
+    log.window.invalidate();
+    try log.settle();
+    try log.scroll(log_target, .{ .y = 1e9 });
+
+    // A new scale lays out every view, which the press does ahead of the
+    // frame.
+    try log.window.resize(.{ .w = 200, .h = 180 }, 2);
+    const runs = state.runs;
+    try log.act(&.{
+        .{ .pointer_button = .{ .position = .{ .x = 10, .y = 60 }, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = 10, .y = 60 }, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(runs, state.runs);
+    try testing.expectEqual(180, bottomOf(try rowRect(log, 19)));
+    try log.window.resize(.{ .w = 200, .h = 120 }, 1);
+    try log.settle();
+    try testing.expectEqual(120, bottomOf(try rowRect(log, 19)));
+}
+
 test "a measured list scrolled near its end stands there again after its window grows and shrinks" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
