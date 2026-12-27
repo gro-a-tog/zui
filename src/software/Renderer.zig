@@ -1410,7 +1410,7 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
         .shadow => {
             if (record.isInset()) {
                 const inset: InsetShadow = .init(record, placement.offset, scale);
-                var it = renderer.pixelsInside(box.grown(0.5), clip);
+                var it: Ring = .init(renderer.pixelsInside(box.grown(0.5), clip), inset.empty());
                 while (it.next()) |pixel| {
                     renderer.blend(pixel, inset.colorAt(pixel.center) * opacity);
                 }
@@ -1418,7 +1418,7 @@ fn drawRecord(renderer: *Renderer, record: Record, placement: Placement, scale: 
             }
             if (record.casterOf()) |caster| {
                 const cast: CutShadow = .init(record, caster, placement.offset, scale);
-                var it = renderer.pixelsInside(box.grown(cast.reach() + 0.5), clip);
+                var it: Ring = .init(renderer.pixelsInside(box.grown(cast.reach() + 0.5), clip), cast.caster.hole());
                 while (it.next()) |pixel| {
                     renderer.blend(pixel, cast.colorAt(pixel.center) * opacity);
                 }
@@ -2231,6 +2231,31 @@ const PixelIterator = struct {
     }
 };
 
+/// Walks the pixels of a block but for those whose centers are in a hole in
+/// it: the rows above the hole and under it, then what is beside it.
+const Ring = struct {
+    sides: [4]PixelIterator,
+    side: usize = 0,
+
+    fn init(area: PixelIterator, hole: Box) Ring {
+        const columns: PixelRange = .covered(hole.min[0], hole.max[0], area.columns);
+        const rows: PixelRange = .covered(hole.min[1], hole.max[1], area.rows);
+        return .{ .sides = .{
+            .init(area.columns, .{ .start = area.rows.start, .end = rows.start }),
+            .init(area.columns, .{ .start = rows.end, .end = area.rows.end }),
+            .init(.{ .start = area.columns.start, .end = columns.start }, rows),
+            .init(.{ .start = columns.end, .end = area.columns.end }, rows),
+        } };
+    }
+
+    fn next(ring: *Ring) ?PixelIterator.Pixel {
+        while (ring.side < ring.sides.len) : (ring.side += 1) {
+            if (ring.sides[ring.side].next()) |pixel| return pixel;
+        }
+        return null;
+    }
+};
+
 /// What the coverage of a glyph becomes by the luminance of its color: Skia's
 /// correcting table (`SkTMaskGamma_build_correcting_lut`) with its defaults,
 /// the sRGB curve and a contrast of one half. Blended in sRGB over the ground
@@ -2486,6 +2511,13 @@ const Quad = struct {
         const outer, const inner = quad.coverageAt(point);
         const band = over(quad.edge, background);
         return background * splat4(inner) + band * splat4(outer - inner);
+    }
+
+    /// A box whose pixels the quad covers whole, clear of its edges and of its
+    /// corners' curves.
+    fn hole(quad: *const Quad) Box {
+        const inset: Vec2 = quad.outer_corners.longest + @as(Vec2, @splat(1));
+        return .{ .min = quad.outer.center - quad.outer.half_size + inset, .max = quad.outer.center + quad.outer.half_size - inset };
     }
 
     /// The share of the pixel centered on `point` that the quad covers, and
@@ -3209,6 +3241,15 @@ const InsetShadow = struct {
         };
     }
 
+    /// A box inside the hole where the shadow draws nothing: with a blur, all
+    /// but one part in ten thousand of it lies nearer to the hole's edges.
+    fn empty(inset: *const InsetShadow) Box {
+        if (inset.is_closed) return .{ .min = zero2, .max = zero2 };
+        const blurred = if (inset.blurred) |*blurred| blurred else return inset.sharp.hole();
+        const past: Vec2 = @splat(@max(blurred.reach * 4 / 3, @reduce(.Max, @as(@Vector(4, f32), blurred.radii))));
+        return .{ .min = blurred.center - blurred.half_size + past, .max = blurred.center + blurred.half_size - past };
+    }
+
     fn colorAt(inset: InsetShadow, point: Vec2) Premultiplied {
         _, const inside = inset.box.coverageAt(point);
         if (inside <= 0) return @splat(0);
@@ -3833,6 +3874,41 @@ test "a shadow cut by the box that casts it shows only outside the box, for any 
         }
     }
     try testing.expectEqual(null, cast.casterOf());
+}
+
+test "the pixels around a hole and those in it are all of a block's, once each" {
+    // Placed for each side of the block, past it, across it and with no area.
+    for ([_][4]f32{ .{ 3, 2, 7, 5 }, .{ -4, -4, 30, 30 }, .{ 0, 2, 5, 4 }, .{ 6, -3, 40, 4 }, .{ 5, 5, 5, 5 }, .{ 7, 5, 3, 2 }, .{ 20, 20, 30, 30 } }) |edges| {
+        var seen: [8][10]u8 = @splat(@splat(0));
+        var ring: Ring = .init(.init(.of(0, 10), .of(0, 8)), .{ .min = edges[0..2].*, .max = edges[2..4].* });
+        while (ring.next()) |pixel| seen[@intCast(pixel.y)][@intCast(pixel.x)] += 1;
+        for (seen, 0..) |row, y| for (row, 0..) |count, x| {
+            const at: [2]f32 = .{ @as(f32, @floatFromInt(x)) + 0.5, @as(f32, @floatFromInt(y)) + 0.5 };
+            const is_in = at[0] >= edges[0] and at[0] < edges[2] and at[1] >= edges[1] and at[1] < edges[3];
+            try testing.expectEqual(@intFromBool(!is_in), count);
+        };
+    }
+}
+
+test "a shadow draws nothing that shows where a draw leaves its middle out" {
+    const boxes = [_]Rect{ .{ .x = 0, .y = 0, .w = 200, .h = 120 }, .{ .x = 3.5, .y = 2.25, .w = 60, .h = 170 }, .{ .x = 0, .y = 0, .w = 30, .h = 24 } };
+    var left_out: u32 = 0;
+    for (boxes) |rect| for ([_]f32{ 0, 6, 24, 60 }) |blur| for ([_]f32{ 0, 8, 40 }) |radius| for ([_]f32{ -6, 0, 9 }) |spread| for ([_]f32{ 1, 1.5 }) |scale| {
+        const inset: InsetShadow = .init(.insetShadow(.{ .rect = rect, .corner_radii = .all(radius), .blur = blur, .spread = spread, .offset = .{ .x = 4, .y = -7 }, .color = .rgb(0x000000) }), .{}, scale);
+        const cast_record: Record = .shadow(.{ .rect = rect, .corner_radii = .all(radius), .blur = blur, .color = .rgb(0x000000) });
+        const cast: CutShadow = .init(cast_record, .{ .rect = rect, .corner_radii = .all(radius) }, .{}, scale);
+        const block: PixelIterator = .init(.of(-20, 360), .of(-20, 320));
+        for ([2]Box{ inset.empty(), cast.caster.hole() }, 0..) |hole, index| {
+            var it: PixelIterator = .init(.covered(hole.min[0], hole.max[0], block.columns), .covered(hole.min[1], hole.max[1], block.rows));
+            while (it.next()) |pixel| {
+                left_out += 1;
+                const color = if (index == 0) inset.colorAt(pixel.center) else cast.colorAt(pixel.center);
+                // Less than half a step of eight bits.
+                try testing.expect(color[3] < 0.5 / 255.0);
+            }
+        }
+    };
+    try testing.expect(left_out > 100_000);
 }
 
 test "a shadow with no blur is a quad with no border" {
