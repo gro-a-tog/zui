@@ -1036,10 +1036,13 @@ pub const Target = struct {
         /// pointer on it reaches the elements around it that `none` passes
         /// over.
         restores: bool = false,
-        _: u3 = 0,
+        /// A body asks whether a menu was asked for on the element, as
+        /// `Ui.askedForMenu` does.
+        menu: bool = false,
+        _: u2 = 0,
 
         /// What makes an element take the pointer.
-        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true, .droppable = true };
+        pub const pointer: Flags = .{ .clickable = true, .hover = true, .focusable = true, .handle = true, .droppable = true, .menu = true };
 
         /// The looks an element may have, and its motion, which rewrites
         /// its record as a look does.
