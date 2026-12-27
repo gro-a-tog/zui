@@ -512,8 +512,20 @@ const Builder = struct {
         const parts = b.sheet.selectors;
         b.prepared = try b.gpa.alloc(Prepared, parts.len);
         const source = b.sheet.source;
+        // Where the argument of the last `:has()` ends. Browsers take each link
+        // in one for a link not visited, so that it tells no page a user's
+        // history.
+        var has_end: usize = 0;
         for (parts, b.prepared, 0..) |part, *prepared, i| {
             const next = partEnd(parts, @intCast(i));
+            if (part == .pseudo_class) switch (part.pseudo_class.kind) {
+                .has => has_end = @max(has_end, next),
+                .link, .visited => |kind| if (i < has_end) {
+                    prepared.* = .{ .next = next, .kind = if (kind == .link) .pseudo else .never };
+                    continue;
+                },
+                else => {},
+            };
             prepared.* = switch (part) {
                 .type => |t| tag: {
                     if (t.namespace == .none or t.namespace == .prefix) b.has_namespaces = true;

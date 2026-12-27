@@ -531,7 +531,9 @@ pub const Context = struct {
                 return validity.has.subsetOf(states) and states.intersectWith(validity.lacks).count() == 0;
             },
             .target_within => context.isTargetWithin(element),
-            .any_link => context.declaredOf(element).states.intersectWith(.initMany(&.{ .link, .visited })).count() != 0,
+            // `:link` stays a pseudo-class to test only inside `:has()`, where a
+            // visited link is one too.
+            .any_link, .link => context.declaredOf(element).states.intersectWith(.initMany(&.{ .link, .visited })).count() != 0,
             else => false,
         };
     }

@@ -539,6 +539,11 @@ test "the declared states answer the input, display and location pseudo-classes"
     try outline.expect(":link {}", &.{"link"});
     try outline.expect(":visited {}", &.{"visited"});
     try outline.expect(":any-link {}", &.{ "link", "visited" });
+    // selectors-4 §relational says nothing of links. In a browser each is one
+    // not visited there.
+    try outline.expect(":has(+ :link) {}", &.{ "fits", "link" });
+    try outline.expect(":has(+ :visited) {}", &.{});
+    try outline.expect(":has(+ :link:not(:visited)) {}", &.{ "fits", "link" });
     try outline.expect(":target {}", &.{"target"});
     try outline.expect(":target-within {}", &.{ "form", "section", "target" });
     try outline.expect(":modal:popover-open {}", &.{"dialog"});
