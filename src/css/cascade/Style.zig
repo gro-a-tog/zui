@@ -1839,6 +1839,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         .text_decoration = try decorationIndex(gpa, tape, node, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;
+    var placed: [layers.len]style.paint.ComposedImage = undefined;
     // What the element paints now, whose lists a motion's next layers take
     // the place of (`MovingLayers`).
     const painting: ?*const Tape.Effect = if (tape.decorOf(node)) |index| &tape.decors.items[index].effect else null;
@@ -1846,7 +1847,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     // `none`, whose clip still clips the color.
     const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else &.{};
     if (images.len != 0) {
-        const made = classes.layersOf(&layers, .{
+        const made = classes.layersOf(&layers, &placed, .{
             .images = images[0..@min(images.len, layers.len)],
             .sizes = l.background_size,
             .positions = l.background_position,
@@ -1923,7 +1924,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     var group: style.Images = if (l.images) |own| own.* else .{};
     if (has_mask) {
         var layers: [16]style.Background = undefined;
-        const made = classes.layersOf(&layers, .{
+        var placed: [layers.len]style.paint.ComposedImage = undefined;
+        const made = classes.layersOf(&layers, &placed, .{
             .images = l.mask_image[0..@min(l.mask_image.len, layers.len)],
             .sizes = l.mask_size,
             .positions = l.mask_position,

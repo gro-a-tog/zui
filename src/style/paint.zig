@@ -238,6 +238,15 @@ pub const LayerPosition = struct {
 
     pub const center: LayerPosition = .{};
     pub const top_left: LayerPosition = .{ .x = .{}, .y = .{} };
+
+    pub fn isCalculated(position: LayerPosition) bool {
+        return position.x.calculation != null or position.y.calculation != null;
+    }
+
+    /// The place that its distances give, for one that no function gives.
+    pub fn distances(position: LayerPosition) Position {
+        return .{ .x = position.x.distance, .y = position.y.distance };
+    }
 };
 
 /// A color of a gradient, and where along it the color is. A stop with no
@@ -469,6 +478,9 @@ pub const ComposedImage = union(enum) {
     /// An `image()` that names a picture, and the color it fills its size
     /// with while the picture is not ready.
     fallback: FallbackImage,
+    /// An image that lies in its layer where a math function says, in place of
+    /// the layer's `position`.
+    placed: PlacedImage,
 
     /// `Image.namesPicture` for the images it is made of.
     pub fn namesPicture(composed: *const ComposedImage) bool {
@@ -478,6 +490,7 @@ pub const ComposedImage = union(enum) {
                 if (faded.image.namesPicture()) break true;
             } else false,
             .fallback => |backed| backed.image.namesPicture(),
+            .placed => |placed| placed.image.namesPicture(),
         };
     }
 
@@ -489,6 +502,7 @@ pub const ComposedImage = union(enum) {
                 if (faded.image.spreads()) break true;
             } else false,
             .fallback => |backed| backed.image.spreads(),
+            .placed => |placed| placed.image.spreads(),
         };
     }
 };
@@ -521,6 +535,12 @@ pub const FadedImage = struct {
 pub const FallbackImage = struct {
     image: Image,
     color: [1]Stop,
+};
+
+/// The image of a background layer or a mask, and where it lies.
+pub const PlacedImage = struct {
+    image: Image,
+    position: LayerPosition,
 };
 
 /// One image of an `image-set()`, and how many of its pixels lie in a logical
@@ -686,7 +706,7 @@ pub const Composite = enum(u2) {
 pub const Background = struct {
     image: Image,
     size: LayerSize = .auto,
-    position: LayerPosition = .top_left,
+    position: Position = .top_left,
     repeat_x: Repeat = .repeat,
     repeat_y: Repeat = .repeat,
     /// The box the layer paints in, cut to its rounded corners.

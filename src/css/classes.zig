@@ -985,17 +985,15 @@ pub const blank_images: []const style.paint.Image = &.{.none};
 /// of each other list, which repeats as often as the images need, written
 /// into `out`, which has room for them. Only the bottom layer of `none`
 /// stays, for its clip (`withoutBlankLayers`). A mask of `none` alone has
-/// no layers.
-pub fn layersOf(out: []style.Background, lists: LayerLists) []style.Background {
+/// no layers. `placed`, as long as `out`, holds the images that a math
+/// function places, which their layers point at.
+pub fn layersOf(out: []style.Background, placed: []style.paint.ComposedImage, lists: LayerLists) []style.Background {
+    const has_places = lists.positions.len != 0 or lists.positions_x.len != 0 or lists.positions_y.len != 0;
     for (lists.images, out[0..lists.images.len], 0..) |image, *layer, i| {
         const repeat: Repeats = if (lists.repeats.len != 0) lists.repeats[i % lists.repeats.len] else .{};
-        var position: style.paint.LayerPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
-        if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
-        if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
         layer.* = .{
             .image = image,
             .size = if (lists.sizes.len != 0) lists.sizes[i % lists.sizes.len] else .auto,
-            .position = position,
             .repeat_x = repeat.x,
             .repeat_y = repeat.y,
             .clip = if (lists.clips.len != 0) lists.clips[i % lists.clips.len] else if (lists.is_mask) lists.origin else .border_box,
@@ -1005,6 +1003,7 @@ pub fn layersOf(out: []style.Background, lists: LayerLists) []style.Background {
             .mode = if (lists.modes.len != 0) lists.modes[i % lists.modes.len] else .match_source,
             .composite = if (lists.composites.len != 0) lists.composites[i % lists.composites.len] else .add,
         };
+        if (has_places) placeLayer(layer, &placed[i], lists, i);
     }
     const made = out[0..lists.images.len];
     if (lists.is_mask) {
@@ -1014,6 +1013,20 @@ pub fn layersOf(out: []style.Background, lists: LayerLists) []style.Background {
         return made[0..0];
     }
     return withoutBlankLayers(made);
+}
+
+/// Gives `layer`, the one of index `i` that `lists` make, its place, in
+/// `placed` where a math function gives it.
+fn placeLayer(layer: *style.Background, placed: *style.paint.ComposedImage, lists: LayerLists, i: usize) void {
+    var position: style.paint.LayerPosition = if (lists.positions.len != 0) lists.positions[i % lists.positions.len] else .top_left;
+    if (lists.positions_x.len != 0) position.x = lists.positions_x[i % lists.positions_x.len];
+    if (lists.positions_y.len != 0) position.y = lists.positions_y[i % lists.positions_y.len];
+    if (!position.isCalculated() or layer.image == .none) {
+        layer.position = position.distances();
+        return;
+    }
+    placed.* = .{ .placed = .{ .image = layer.image, .position = position } };
+    layer.image = .{ .composed = placed };
 }
 
 /// The lists of a background whose images are `images` from the class's
@@ -1117,7 +1130,7 @@ pub fn simpleGradient(layers: []const style.Background) ?style.Gradient {
         else => return null,
     };
     if (linear.repeating or linear.stops.len != 2 or linear.to_corner != null or linear.interpolation.space != .srgb) return null;
-    if (!std.meta.eql(layer.size, style.paint.LayerSize.auto) or !std.meta.eql(layer.position, style.paint.LayerPosition.top_left) or
+    if (!std.meta.eql(layer.size, style.paint.LayerSize.auto) or !std.meta.eql(layer.position, style.paint.Position.top_left) or
         layer.repeat_x != .repeat or layer.repeat_y != .repeat or layer.clip != .border_box or layer.origin != .padding_box or
         layer.attachment != .scroll or layer.blend != .normal) return null;
     const first = linear.stops[0];
@@ -3788,13 +3801,14 @@ const Builder = struct {
         const background_images: ?[]const style.paint.Image = l.background_image orelse if (l.background_clip != null or l.background_attachment != null) blank_images else null;
         if (background_images) |images| {
             var layers: [16]style.Background = undefined;
-            const made = layersOf(&layers, backgroundLists(images, l.*));
+            var placed: [layers.len]style.paint.ComposedImage = undefined;
+            const made = layersOf(&layers, &placed, backgroundLists(images, l.*));
             if (simpleGradient(made)) |gradient| {
                 box.gradient = gradient;
                 box.backgrounds = &.{};
             } else {
                 box.gradient = @as(?style.Gradient, null);
-                box.backgrounds = b.keep(style.Background, made) orelse return;
+                box.backgrounds = b.keepLayers(made) orelse return;
             }
         } else b.skipLonghands(entry, &Longhands.of_background);
         b.composeImages(entry);
@@ -3816,7 +3830,8 @@ const Builder = struct {
         var is_set = false;
         if (l.mask_image) |images| {
             var layers: [16]style.Background = undefined;
-            group.mask = b.keep(style.Background, layersOf(&layers, maskLists(images, l.*))) orelse return;
+            var placed: [layers.len]style.paint.ComposedImage = undefined;
+            group.mask = b.keepLayers(layersOf(&layers, &placed, maskLists(images, l.*))) orelse return;
             is_set = true;
         } else b.skipLonghands(entry, &Longhands.of_mask);
         if (l.border_image_source) |source| {
@@ -3973,6 +3988,16 @@ const Builder = struct {
             b.is_out_of_memory = true;
             return null;
         };
+    }
+
+    /// `layers`, which `layersOf` made, with the images that it placed.
+    fn keepLayers(b: *Builder, layers: []style.Background) ?[]const style.Background {
+        for (layers) |*layer| {
+            if (layer.image != .composed or layer.image.composed.* != .placed) continue;
+            const kept = b.keepOne(style.paint.ComposedImage, layer.image.composed.*) orelse return null;
+            layer.image = .{ .composed = kept };
+        }
+        return b.keep(style.Background, layers);
     }
 
     /// `value` as one that outlives the build, as `keep` keeps a list.
@@ -6978,11 +7003,7 @@ const Values = struct {
     /// with a distance from it after it, as css-values-4 §position reads
     /// them.
     fn position(v: *Values) ?style.paint.Position {
-        return distancesOf(v.placeIn(false) orelse return null);
-    }
-
-    fn distancesOf(place: style.paint.LayerPosition) style.paint.Position {
-        return .{ .x = place.x.distance, .y = place.y.distance };
+        return (v.placeIn(false) orelse return null).distances();
     }
 
     /// A place of a layer's image, as `background-position` gives one.
@@ -8983,7 +9004,7 @@ const Values = struct {
         const first = v.positionPart(false) orelse return null;
         const second: ?PositionPart = if (v.isAtPositionPart()) v.positionPart(false) orelse return null else null;
         return .{
-            .at = distancesOf(placeOf(first, second) orelse return null),
+            .at = (placeOf(first, second) orelse return null).distances(),
             .z = if (second == null or v.isEnd()) 0 else v.signedLength() orelse return null,
         };
     }
@@ -10767,7 +10788,7 @@ test "a calc() of a length and a percentage places and sizes a layer and centers
         \\.center { background: radial-gradient(circle at calc(50px + 50%) 10px, red, blue) }
     );
     const layer = compiled.class("layer").box.backgrounds.?[0];
-    try std.testing.expectEqual(style.paint.LayerPosition{ .x = .{ .distance = .{ .px = 50, .percent = 0.5 } }, .y = .{ .distance = .{ .px = -30, .percent = 1 } } }, layer.position);
+    try std.testing.expectEqual(style.paint.Position{ .x = .{ .px = 50, .percent = 0.5 }, .y = .{ .px = -30, .percent = 1 } }, layer.position);
     try std.testing.expectEqual(style.paint.LayerLength{ .length = .{ .px = 10, .percent = -0.5 } }, layer.size.size.width);
     try std.testing.expectEqual(style.Distance{ .px = 50, .percent = 0.5 }, compiled.class("center").box.backgrounds.?[0].image.radial.center.x);
     try expectReasons(compiled, &.{});
@@ -10801,18 +10822,27 @@ test "a math function that is no sum places a layer, by how much its area is lar
         \\.short { background: linear-gradient(red, blue) center min(50%, 30px) / 20px 20px no-repeat }
         \\.edge { background-image: linear-gradient(red, blue); background-position: right min(10%, 20px) bottom max(50%, 30px) }
         \\.far { background-image: linear-gradient(red, blue); background-position-x: right min(10%, 20px); background-position-y: 0 }
+        \\.sum { background-image: linear-gradient(red, blue); background-position: min(10px, 20px) 0 }
+        \\.blank { background-image: none; background-position: min(0%, 100%) 0; background-clip: content-box }
     );
     try std.testing.expectEqual(0, compiled.unmapped.len);
     const both = compiled.class("both").box.backgrounds.?;
-    try std.testing.expectEqual(.{ 0, -50, 4 }, .{ both[0].position.x.resolve(50), both[0].position.x.resolve(-50), both[0].position.y.resolve(-50) });
-    try std.testing.expectEqual(.{ 40, 20, 100 }, .{ both[1].position.x.resolve(400), both[1].position.x.resolve(100), both[1].position.y.resolve(100) });
-    const axes = compiled.class("axes").box.backgrounds.?[0].position;
+    const first = both[0].image.composed.placed;
+    try std.testing.expectEqual(2, first.image.linear.stops.len);
+    try std.testing.expectEqual(.{ 0, -50, 4 }, .{ first.position.x.resolve(50), first.position.x.resolve(-50), first.position.y.resolve(-50) });
+    const second = both[1].image.composed.placed.position;
+    try std.testing.expectEqual(.{ 40, 20, 100 }, .{ second.x.resolve(400), second.x.resolve(100), second.y.resolve(100) });
+    const axes = compiled.class("axes").box.backgrounds.?[0].image.composed.placed.position;
     try std.testing.expectEqual(.{ 0, -50 }, .{ axes.x.resolve(-50), axes.y.resolve(-50) });
-    const short = compiled.class("short").box.backgrounds.?[0].position;
+    const short = compiled.class("short").box.backgrounds.?[0].image.composed.placed.position;
     try std.testing.expectEqual(.{ 20, 30 }, .{ short.x.resolve(40), short.y.resolve(100) });
-    const edge = compiled.class("edge").box.backgrounds.?[0].position;
+    const edge = compiled.class("edge").box.backgrounds.?[0].image.composed.placed.position;
     try std.testing.expectEqual(.{ 90, 380, 50, 10 }, .{ edge.x.resolve(100), edge.x.resolve(400), edge.y.resolve(100), edge.y.resolve(40) });
-    try std.testing.expectEqual(90, compiled.class("far").box.backgrounds.?[0].position.x.resolve(100));
+    try std.testing.expectEqual(90, compiled.class("far").box.backgrounds.?[0].image.composed.placed.position.x.resolve(100));
+    const sum = compiled.class("sum").box.backgrounds.?[0];
+    try std.testing.expectEqual(style.paint.Position{ .x = .pixels(10), .y = .{} }, sum.position);
+    try std.testing.expect(sum.image == .linear);
+    try std.testing.expect(compiled.class("blank").box.backgrounds.?[0].image == .none);
 }
 
 test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {
@@ -10840,7 +10870,7 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     try std.testing.expect(radial.circle);
     try std.testing.expectEqual(style.paint.Position{ .x = .share(0.3), .y = .share(0.4) }, radial.center);
     try std.testing.expectEqual(style.Distance.share(0.7), radial.stops[1].at.?);
-    try std.testing.expectEqual(style.paint.LayerPosition{ .x = .pixels(10), .y = .share(0.2) }, two[0].position);
+    try std.testing.expectEqual(style.paint.Position{ .x = .pixels(10), .y = .share(0.2) }, two[0].position);
     try std.testing.expectEqual(style.paint.LayerSize{ .size = .{ .width = .{ .length = .pixels(20) }, .height = .auto } }, two[0].size);
     try std.testing.expectEqual(style.paint.Repeat.repeat, two[0].repeat_x);
     try std.testing.expectEqual(style.paint.Repeat.no_repeat, two[0].repeat_y);
@@ -10848,11 +10878,11 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     try std.testing.expectEqual(45, conic.from);
     try std.testing.expectEqual(style.Distance.share(0.25), conic.stops[1].at.?);
     try std.testing.expectEqual(style.paint.BoxEdge.padding_box, two[1].clip);
-    try std.testing.expectEqual(style.paint.LayerPosition.center, two[1].position);
+    try std.testing.expectEqual(style.paint.Position.center, two[1].position);
     const sized = compiled.class("sized").box.backgrounds.?[0];
     try std.testing.expectEqual(3, sized.image.linear.stops.len);
     try std.testing.expectEqual(style.paint.LayerSize.cover, sized.size);
-    try std.testing.expectEqual(style.paint.LayerPosition{ .x = .share(1), .y = .share(1) }, sized.position);
+    try std.testing.expectEqual(style.paint.Position{ .x = .share(1), .y = .share(1) }, sized.position);
     try std.testing.expectEqual(style.paint.Repeat.space, sized.repeat_x);
     try std.testing.expectEqual(style.paint.Repeat.round, sized.repeat_y);
     try std.testing.expectEqual(style.paint.BoxEdge.content_box, sized.clip);
@@ -10876,7 +10906,7 @@ test "background layers, clip paths, masks, a border's sides and drop shadows ma
     try std.testing.expectEqual(style.shape.Radius.farthest_side, compiled.class("round").box.clip_path.?.?.shape.?.circle.radius);
     const mask = compiled.class("masked").box.images.?.?.mask[0];
     try std.testing.expectEqual(style.paint.Repeat.no_repeat, mask.repeat_y);
-    try std.testing.expectEqual(style.paint.LayerPosition{ .x = .share(0), .y = .share(1) }, mask.position);
+    try std.testing.expectEqual(style.paint.Position{ .x = .share(0), .y = .share(1) }, mask.position);
     try std.testing.expectEqual(style.paint.BoxEdge.border_box, mask.origin);
     // Three colors give the left side the right's, as `margin` does.
     const sides = compiled.class("sides").box.border;

@@ -68,6 +68,7 @@ pub const Pictures = struct {
                     if (!pictures.draws(faded.image)) break false;
                 } else true,
                 .fallback => true,
+                .placed => |placed| pictures.draws(placed.image),
             },
         };
     }
@@ -85,6 +86,7 @@ pub const Pictures = struct {
                 .filter => |filtered| pictures.hash(hasher, filtered.image),
                 .cross_fade => |all| for (all) |faded| pictures.hash(hasher, faded.image),
                 .fallback => |backed| pictures.hash(hasher, backed.image),
+                .placed => |placed| pictures.hash(hasher, placed.image),
             },
         }
     }
@@ -114,6 +116,7 @@ pub const Pictures = struct {
                     return;
                 },
                 .fallback => |backed| return pictures.add(target, gpa, io, wake, backed.image, key),
+                .placed => |placed| return pictures.add(target, gpa, io, wake, placed.image, key),
             },
         };
         switch (store.at(found).state) {
@@ -225,6 +228,7 @@ fn fillRow(row: []f32, pictures: *const Pictures, image: paint.Image, share: f32
             .fallback => |backed| if (pictures.draws(backed.image)) fillRow(row, pictures, backed.image, share, y, size) else {
                 for (row) |*alpha| alpha.* += share * alphaOf(backed.color[0]);
             },
+            .placed => |placed| fillRow(row, pictures, placed.image, share, y, size),
         },
     }
 }

@@ -1,6 +1,7 @@
 //! Images made of other images: `filter()` (filter-effects-1
 //! §FilterCSSImageValue), and `cross-fade()` and an `image()` with a color to
-//! fall back to (css-images-4).
+//! fall back to (css-images-4). `layers.zig` places the image of a layer whose
+//! place a math function gives.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -81,7 +82,7 @@ pub const Placement = struct {
                 try all.close(gpa, records, drawn);
                 return drawn;
             },
-            .fallback => unreachable,
+            .fallback, .placed => unreachable,
         }
     }
 
@@ -212,6 +213,7 @@ fn findComposed(pictures: Pictures, composed: *const ComposedImage) ?struct { Im
         },
         .fallback => |*backed| return find(pictures, backed.image) orelse
             .{ .{ .linear = .{ .stops = &backed.color } }, .{ .alone = .gradient } },
+        .placed => |*placed| return find(pictures, placed.image),
     }
 }
 
