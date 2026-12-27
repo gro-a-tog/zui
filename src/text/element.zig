@@ -1848,6 +1848,7 @@ fn buildParagraph(
         .keeps_offsets = byte_levels.len != 0,
         .ends_at_break = endsAtBreak(tape, declared.anchor),
     };
+    const may_join = shaped.units.items.len > 1 and (byte_levels.len != 0 or (tape.spacings != null and tape.spacings.?.has_modes));
     var u: usize = 0;
     while (u < shaped.units.items.len) {
         const unit = shaped.units.items[u];
@@ -1879,10 +1880,7 @@ fn buildParagraph(
             // too, and with a second caller LLVM kept it out of line here,
             // which cost a paragraph shaped again about 90 instructions an
             // item.
-            const joins: cursive.Joins = if (byte_levels.len != 0 and shaped.units.items.len > 1)
-                joinsOf(shaped, edges.items, byte_levels, unit.text_start, item_end)
-            else
-                .{};
+            const joins: cursive.Joins = if (may_join) joinsOf(shaped, edges.items, byte_levels, unit, item_end) else .{};
             const ref = if (!joins.isNone())
                 try shapeJoined(system, gpa, tape, paragraphs, declared, firsts, unit, run, bytes, scale, levels, joins)
             else if (run.spacing != .none or unit.pseudo != .none)
@@ -2258,6 +2256,7 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
     const shows_hyphen = anchor != .none and tape.spacings.?.get(anchor).wrapping.hyphens.showsHyphen();
     var words: Words = .{};
     var has_combined = false;
+    if (tape.spacings.?.has_modes) cutDigits(tape, declared, shaped);
     for (shaped.units.items) |*unit| {
         if (unit.is_atomic) continue;
         const n = declared.node + unit.element;
@@ -2275,7 +2274,7 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
         }
         const is_combined = vertical.combines(value.writing);
         has_combined = has_combined or is_combined;
-        if (is_combined) vertical.dropBreaksInside(value.writing, shaped.text.items, unit.text_start, unit.text_end, &paragraphs.opportunities);
+        if (is_combined) vertical.dropBreaksInside(value.writing, shaped.text.items, unit.text_start, unit.text_end, unit.cut, &paragraphs.opportunities);
         const hyphenation = spacing.Device.hyphenationOf(value);
         if (is_combined and value.writing.combine == .all) continue;
         if (!shows_hyphen or hyphenation.language == .none or rules.is_nowrap) continue;
@@ -2297,6 +2296,32 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
         const value = tape.spacings.?.get(tape.texts.items[payloads[n]].spacing);
         vertical.holdSpaces(value.writing, shaped.text.items[unit.text_start..unit.text_end], value.wrapping.collapse.isCollapsing());
     };
+}
+
+/// Notes on the units of the paragraph whose digits go on in the next one,
+/// where both and the box around them combine digits alike: such digits share
+/// no room (css-writing-modes-4 §9.1.1). Out of line, as few windows have a
+/// vertical text.
+noinline fn cutDigits(tape: *const Tape, declared: Tape.Paragraph, shaped: *inline_layout.Shaped) void {
+    const bytes = shaped.text.items;
+    var last: ?*inline_layout.Unit = null;
+    for (shaped.units.items) |*unit| {
+        const at = unit.text_start;
+        if (at == unit.text_end) continue;
+        defer last = unit;
+        const before = last orelse continue;
+        if (!std.ascii.isDigit(bytes[at - 1]) or !std.ascii.isDigit(bytes[at])) continue;
+        const combine = combineOf(tape, spacingOfBox(tape, declared, shaped, shaped.commonBox(before.box, unit.box)));
+        if (combine.digits() == null) continue;
+        if (combineOf(tape, spacingOfUnit(tape, declared, shaped, before.*)) != combine) continue;
+        if (combineOf(tape, spacingOfUnit(tape, declared, shaped, unit.*)) != combine) continue;
+        before.cut.after = true;
+        unit.cut.before = true;
+    }
+}
+
+fn combineOf(tape: *const Tape, id: style_text_spacing.Id) writing_mode.TextCombine {
+    return if (id == .none) .none else tape.spacings.?.writingOf(id).combine;
 }
 
 /// Decides again the place between each two units of paragraph `p` that
@@ -2780,20 +2805,25 @@ inline fn meetsAt(shaped: *const inline_layout.Shaped, edges: []const inline_lay
     return true;
 }
 
-/// The ends at which the text of a paragraph from byte `start` to `end`,
-/// which shapes by itself, joins with the runs beside it. `levels` has the
-/// level of each byte of the paragraph. Out of line, as few paragraphs read
-/// right to left.
-noinline fn joinsOf(shaped: *const inline_layout.Shaped, edges: []const inline_layout.Edge, levels: []const bidi.Level, start: u32, end: u32) cursive.Joins {
-    const bytes = shaped.text.items;
+/// How the text of a paragraph from the start of `unit` to `end`, which shapes
+/// by itself, goes on in the runs beside it. `levels` has the level of each
+/// byte of the paragraph, or nothing when all read left to right. Out of line,
+/// as few paragraphs read right to left or are vertical.
+noinline fn joinsOf(shaped: *const inline_layout.Shaped, edges: []const inline_layout.Edge, levels: []const bidi.Level, unit: inline_layout.Unit, end: u32) cursive.Joins {
     return .{
-        .before = cursive.joinsAt(bytes, levels, start) and meetsAt(shaped, edges, levels, start),
-        .after = cursive.joinsAt(bytes, levels, end) and meetsAt(shaped, edges, levels, end),
+        .before = if (unit.cut.before) .digits else neighborAt(shaped, edges, levels, unit.text_start),
+        // A unit whose digits go on shapes in no item with the one after it.
+        .after = if (unit.cut.after) .digits else neighborAt(shaped, edges, levels, end),
     };
 }
 
-/// Shapes `bytes` as `shapeSpaced` does, with a zero-width joiner in place of
-/// each neighbor that `joins` names, and leaves the glyphs of `bytes` in
+fn neighborAt(shaped: *const inline_layout.Shaped, edges: []const inline_layout.Edge, levels: []const bidi.Level, at: u32) cursive.Neighbor {
+    if (levels.len == 0) return .none;
+    return if (cursive.joinsAt(shaped.text.items, levels, at) and meetsAt(shaped, edges, levels, at)) .letter else .none;
+}
+
+/// Shapes `bytes` as `shapeSpaced` does, beside what stands in for each
+/// neighbor that `joins` names, and leaves the glyphs of `bytes` in
 /// `paragraphs.joined`.
 noinline fn shapeJoined(
     system: anytype,
@@ -2810,15 +2840,16 @@ noinline fn shapeJoined(
     joins: cursive.Joins,
 ) @TypeOf(system.*).Error!text.LineRef {
     const own_gpa = paragraphs.gpa;
-    const before: u32 = if (joins.before) cursive.joiner.len else 0;
-    const after: u32 = if (joins.after) cursive.joiner.len else 0;
-    const joined = try std.mem.concat(own_gpa, u8, &.{ cursive.joiner[0..before], bytes, cursive.joiner[0..after] });
+    const before: u32 = @intCast(joins.before.bytes().len);
+    const joined = try std.mem.concat(own_gpa, u8, &.{ joins.before.bytes(), bytes, joins.after.bytes() });
     defer own_gpa.free(joined);
-    const joined_levels = try own_gpa.alloc(bidi.Level, joined.len);
+    const joined_levels = try own_gpa.alloc(bidi.Level, if (levels.len == 0) 0 else joined.len);
     defer own_gpa.free(joined_levels);
-    @memset(joined_levels[0..before], levels[0]);
-    @memcpy(joined_levels[before..][0..levels.len], levels);
-    @memset(joined_levels[before + levels.len ..], levels[levels.len - 1]);
+    if (levels.len != 0) {
+        @memset(joined_levels[0..before], levels[0]);
+        @memcpy(joined_levels[before..][0..levels.len], levels);
+        @memset(joined_levels[before + levels.len ..], levels[levels.len - 1]);
+    }
     var breaks: std.ArrayList(line_break.Break) = .empty;
     defer breaks.deinit(own_gpa);
     for (paragraphs.opportunities.items) |opportunity| {

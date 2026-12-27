@@ -423,6 +423,8 @@ pub const Unit = struct {
     /// look moves glyphs and around a first letter. A first letter that
     /// floats is a float of its own whose glyphs `Typographic` keeps.
     pseudo: Pseudo = .none,
+    /// The ends at which digits of the run go on past the edge of a box.
+    cut: text_vertical.Cut = .{},
     /// The width of an outside marker (css-lists-3 §3.4), an atomic inline
     /// whose glyph has no advance, so that it takes no room on its line,
     /// and which `Kept.hangMarker` places. 0 for any other unit.

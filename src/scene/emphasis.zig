@@ -155,7 +155,7 @@ const Painter = struct {
                         .auto => unreachable,
                     };
                 }
-                try painter.paintRow(system, bytes, glyphs[unit.first..unit.end], .{ unit.text_start, unit.text_end }, rows.levels.items, .{ .x = left, .y = baseline });
+                try painter.paintRow(system, bytes, glyphs[unit.first..unit.end], .{ unit.text_start, unit.text_end }, unit.cut, rows.levels.items, .{ .x = left, .y = baseline });
             }
         }
         painter.end(run);
@@ -187,7 +187,7 @@ const Painter = struct {
             }
             const row_baseline = if (mode.hasFlippedLines()) line.flippedBaseline(i) else line.rowBaseline(i);
             const baseline = origin.y + painter.baselineOf(row_baseline + at.y);
-            try painter.paintRow(system, line.text, line.glyphs, .{ 0, @intCast(line.text.len) }, levels, .{ .x = origin.x + at.x, .y = baseline });
+            try painter.paintRow(system, line.text, line.glyphs, .{ 0, @intCast(line.text.len) }, .{}, levels, .{ .x = origin.x + at.x, .y = baseline });
         }
         painter.end(run);
     }
@@ -195,13 +195,15 @@ const Painter = struct {
     /// Draws the marks of the characters of `bytes` whose glyphs
     /// `mark_rows.glyphs` holds where they stand right of `origin`, which is on
     /// their baseline, in device pixels. `all` holds every glyph of the text,
-    /// which is from the first byte of `span` to the second.
+    /// which is from the first byte of `span` to the second, and whose digits
+    /// go on past the ends that `cut` names.
     fn paintRow(
         painter: *Painter,
         system: anytype,
         bytes: []const u8,
         all: []const text.ShapedGlyph,
         span: [2]u32,
+        cut: vertical.Cut,
         levels: []const text.bidi.Level,
         origin: Point,
     ) @TypeOf(system.*).Error!void {
@@ -219,7 +221,7 @@ const Painter = struct {
             if (count == 0) continue;
             // Characters that share the room of one take one mark, and no letter
             // spacing (css-writing-modes-4 §9.1.2).
-            const is_combined = vertical.isCombinedAt(painter.writing, bytes[span[0]..span[1]], cluster.start - span[0]);
+            const is_combined = vertical.isCombinedAt(painter.writing, bytes[span[0]..span[1]], cut, cluster.start - span[0]);
             if (is_combined) count = 1;
             // The characters of a ligature share its width, and none of them is
             // in the middle of the letter spacing right of it.

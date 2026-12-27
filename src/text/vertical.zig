@@ -60,17 +60,25 @@ pub fn appendCluster(gpa: Allocator, stretches: *std.ArrayList(Stretch), start: 
     try stretches.append(gpa, .{ .start = start, .end = end, .turn = turn });
 }
 
+/// The ends of a run at which its digits go on in the run beside it, past the
+/// edge of an inline box, and so share no room (css-writing-modes-4 §9.1.1).
+pub const Cut = struct {
+    before: bool = false,
+    after: bool = false,
+};
+
 /// The stretches of a text whose characters share the room of one, as
 /// `text-combine-upright` asks (css-writing-modes-4 §9.1).
 pub const CombinedIterator = struct {
     bytes: []const u8,
     combine: writing_mode.TextCombine,
+    cut: Cut,
     index: usize = 0,
 
     /// Those of `bytes`, a text of `writing`, which has none in a mode for
     /// text that reads horizontally.
-    pub fn init(bytes: []const u8, writing: Writing) CombinedIterator {
-        return .{ .bytes = bytes, .combine = if (combines(writing)) writing.combine else .none };
+    pub fn init(bytes: []const u8, writing: Writing, cut: Cut) CombinedIterator {
+        return .{ .bytes = bytes, .combine = if (combines(writing)) writing.combine else .none, .cut = cut };
     }
 
     pub fn next(it: *CombinedIterator) ?[2]u32 {
@@ -84,11 +92,15 @@ pub const CombinedIterator = struct {
             const end = it.index;
             if (end == start) {
                 it.index += 1;
-            } else if (most == null or end - start <= most.?) {
+            } else if (most == null or (end - start <= most.? and !it.isCut(start, end))) {
                 return .{ @intCast(start), @intCast(end) };
             }
         }
         return null;
+    }
+
+    fn isCut(it: *const CombinedIterator, start: usize, end: usize) bool {
+        return (it.cut.before and start == 0) or (it.cut.after and end == it.bytes.len);
     }
 };
 
@@ -99,13 +111,14 @@ pub fn combines(writing: Writing) bool {
 
 /// Whether the character at byte `at` of `bytes`, a text of `writing`, is one of
 /// those that share the room of one.
-pub fn isCombinedAt(writing: Writing, bytes: []const u8, at: usize) bool {
+pub fn isCombinedAt(writing: Writing, bytes: []const u8, cut: Cut, at: usize) bool {
     if (!combines(writing)) return false;
     const most = writing.combine.digits() orelse return true;
     var start = at;
     while (start > 0 and std.ascii.isDigit(bytes[start - 1])) start -= 1;
     var end = at;
     while (end < bytes.len and std.ascii.isDigit(bytes[end])) end += 1;
+    if ((cut.before and start == 0) or (cut.after and end == bytes.len)) return false;
     return end > at and end - start <= most;
 }
 
@@ -113,8 +126,8 @@ pub fn isCombinedAt(writing: Writing, bytes: []const u8, at: usize) bool {
 /// the characters that share the room of one in its bytes `start` to `end`,
 /// which are of `writing`: forced ones too, which those ignore
 /// (css-writing-modes-4 §9.1.1).
-pub fn dropBreaksInside(writing: Writing, bytes: []const u8, start: u32, end: u32, breaks: *std.ArrayList(line_break.Break)) void {
-    var combined: CombinedIterator = .init(bytes[start..end], writing);
+pub fn dropBreaksInside(writing: Writing, bytes: []const u8, start: u32, end: u32, cut: Cut, breaks: *std.ArrayList(line_break.Break)) void {
+    var combined: CombinedIterator = .init(bytes[start..end], writing, cut);
     while (combined.next()) |stretch| {
         var kept: usize = 0;
         for (breaks.items) |place| {
@@ -142,7 +155,7 @@ const HeldSpace = enum(u8) {
 /// `writing`, among characters that share the room of one. Those at the ends go
 /// where white space `collapses` (css-writing-modes-4 §9.1.2).
 pub fn holdSpaces(writing: Writing, bytes: []u8, collapses: bool) void {
-    var combined: CombinedIterator = .init(bytes, writing);
+    var combined: CombinedIterator = .init(bytes, writing, .{});
     while (combined.next()) |stretch| {
         const held = bytes[stretch[0]..stretch[1]];
         const start = std.mem.findNone(u8, held, " \t") orelse held.len;
@@ -388,20 +401,33 @@ test CombinedIterator {
         .{ "12", .{ .combine = .all }, &.{} },
     }) |case| {
         const bytes, const writing, const expected = case;
-        var it: CombinedIterator = .init(bytes, writing);
+        var it: CombinedIterator = .init(bytes, writing, .{});
         for (expected) |stretch| try testing.expectEqual(stretch, it.next());
         try testing.expectEqual(null, it.next());
     }
+}
+
+test Cut {
+    const writing: Writing = .{ .mode = .vertical_rl, .combine = .digits_2 };
+    var it: CombinedIterator = .init("12 34 5", writing, .{ .before = true, .after = true });
+    try testing.expectEqual([2]u32{ 3, 5 }, it.next());
+    try testing.expectEqual(null, it.next());
+    for ([_]bool{ false, false, false, true, true, false, false }, 0..) |expected, at| {
+        try testing.expectEqual(expected, isCombinedAt(writing, "12 34 5", .{ .before = true, .after = true }, at));
+    }
+    // Only digits decide by what stands beside them.
+    it = .init("12", .{ .mode = .vertical_rl, .combine = .all }, .{ .before = true });
+    try testing.expectEqual([2]u32{ 0, 2 }, it.next());
 }
 
 test isCombinedAt {
     const digits: Writing = .{ .mode = .vertical_rl, .combine = .digits_2 };
     const text_of_digits = "a12b345";
     for ([_]bool{ false, true, true, false, false, false, false }, 0..) |expected, at| {
-        try testing.expectEqual(expected, isCombinedAt(digits, text_of_digits, at));
+        try testing.expectEqual(expected, isCombinedAt(digits, text_of_digits, .{}, at));
     }
-    try testing.expect(isCombinedAt(.{ .mode = .vertical_lr, .combine = .all }, "a", 0));
-    try testing.expect(!isCombinedAt(.{ .combine = .all }, "a", 0));
+    try testing.expect(isCombinedAt(.{ .mode = .vertical_lr, .combine = .all }, "a", .{}, 0));
+    try testing.expect(!isCombinedAt(.{ .combine = .all }, "a", .{}, 0));
 }
 
 test appendCombined {
@@ -446,7 +472,7 @@ test dropBreaksInside {
     var breaks: std.ArrayList(line_break.Break) = .empty;
     defer breaks.deinit(gpa);
     for ([_]u32{ 2, 4, 6, 8 }) |offset| try breaks.append(gpa, .{ .offset = offset, .mandatory = true });
-    dropBreaksInside(.{ .mode = .vertical_rl, .combine = .all }, "a\nb\nc\nd\n", 2, 6, &breaks);
+    dropBreaksInside(.{ .mode = .vertical_rl, .combine = .all }, "a\nb\nc\nd\n", 2, 6, .{}, &breaks);
     const kept = [_]line_break.Break{ .{ .offset = 2, .mandatory = true }, .{ .offset = 6, .mandatory = false }, .{ .offset = 8, .mandatory = true } };
     try testing.expectEqualSlices(line_break.Break, &kept, breaks.items);
 }

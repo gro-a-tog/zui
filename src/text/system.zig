@@ -258,7 +258,7 @@ pub fn System(comptime Stack: type) type {
             const language = device.hyphenation.language;
             const has_patterns = language != .none and !device.breaks.is_nowrap and
                 try line_break.hyphenate(gpa, bytes, 0, @intCast(bytes.len), language, device.hyphenation.limits, &system.opportunities, 0);
-            if (vertical.combines(device.writing)) vertical.dropBreaksInside(device.writing, bytes, 0, @intCast(bytes.len), &system.opportunities);
+            if (vertical.combines(device.writing)) vertical.dropBreaksInside(device.writing, bytes, 0, @intCast(bytes.len), .{}, &system.opportunities);
             const fallbacks_before = system.fallbacks();
             const levels: Levels = if (vertical.isUpright(device.writing)) .left_to_right else .{ .resolve = properties };
             try system.shapeSegments(gpa, bytes, face, shaped_px, levels, .{ .device = device, .space = space, .has_patterns = has_patterns, .has_after_solidus = has_after_solidus });
@@ -908,7 +908,7 @@ pub fn System(comptime Stack: type) type {
         noinline fn shapeVertical(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, device: *const spacing.Device) !void {
             const writing = device.writing;
             system.stretches.clearRetainingCapacity();
-            var combined: vertical.CombinedIterator = .init(content, writing);
+            var combined: vertical.CombinedIterator = .init(content, writing, .{});
             var start: u32 = 0;
             while (combined.next()) |stretch| : (start = stretch[1]) {
                 try system.splitStretches(gpa, content, start, stretch[0], face, px, device);

@@ -14,6 +14,7 @@ const Writing = @import("../style/writing_mode.zig").Writing;
 const Core = @import("../Window.zig");
 const Tape = @import("../Tape.zig");
 const TestWindow = @import("../testing.zig").Window;
+const clamp_test = @import("clamp_test.zig");
 
 /// The window of a page, whose right edge is that of the box.
 const page_size: Size = .{ .w = 55, .h = 65 };
@@ -262,6 +263,43 @@ test "characters that share the room of one take no letter spacing, and have one
         .{ .x = 49, .y = 24, .w = 4, .h = 5 },
         .{ .x = 49, .y = 38, .w = 4, .h = 5 },
     });
+}
+
+/// Checks which glyphs of a vertical paragraph in class `c` that holds `items`
+/// stand upright, as those that share the room of one do and no other digit:
+/// a letter for each, `u` for one that does.
+fn expectUpright(comptime items: []const clamp_test.Item, comptime sheet: []const u8, expected: []const u8) !void {
+    const page = comptime [_]clamp_test.Item{.{ .paragraph = "c" }} ++ items[0..].* ++ [_]clamp_test.Item{.close};
+    var window: TestWindow = try .init(testing.allocator, testing.io, clamp_test.Page(&page), .{}, .{
+        .sheet = ".c { writing-mode: vertical-rl; font-size: 16px; white-space: pre; height: 200px }" ++ sheet,
+        .size = .{ .w = 100, .h = 200 },
+    });
+    defer window.deinit();
+    try window.frame();
+    const places = try placesOf(&window, .glyph);
+    defer testing.allocator.free(places);
+    var found: std.ArrayList(u8) = .empty;
+    defer found.deinit(testing.allocator);
+    for (places) |place| try found.append(testing.allocator, if (place.w < place.h) 'u' else '-');
+    try testing.expectEqualStrings(expected, found.items);
+}
+
+test "digits that the edge of a box cuts share no room, unless what is past it combines none (css-writing-modes-4 9.1.1)" {
+    const four = ".t { text-combine-upright: digits 4 }";
+    // The specification's own examples.
+    try expectUpright(&.{ .{ .inside = "t" }, .{ .text = "12" }, .{ .inside = "s" }, .{ .text = "34" }, .close, .close }, four, "----");
+    try expectUpright(&.{ .{ .text = "12" }, .{ .inside = "t" }, .{ .inside = "s" }, .{ .text = "34" }, .close, .close, .{ .text = "12" } }, four, "--uu--");
+    try expectUpright(&.{ .{ .text = "12" }, .{ .inside = "t" }, .{ .inside = "s" }, .close, .{ .text = "34" }, .close }, four, "--uu");
+    try expectUpright(&.{ .{ .text = "12" }, .{ .inside = "t" }, .{ .text = "34" }, .{ .inside = "s" }, .close, .close }, four, "--uu");
+    // Those a box cuts off from no digit still share theirs.
+    const two = ".c { text-combine-upright: digits 2 }";
+    try expectUpright(&.{ .{ .text = "a12 34" }, .{ .inside = "s" }, .{ .text = "5 6" }, .close, .{ .text = "\u{6f22}7" } }, two, "-uu---uuu");
+    // An element of another number of digits starts anew.
+    try expectUpright(&.{ .{ .text = "12" }, .{ .inside = "t" }, .{ .text = "34" }, .close }, two ++ four, "uuuu");
+    // Each that shares no room has a mark of its own, after the run.
+    const marked = ".c { text-emphasis: dot }";
+    try expectUpright(&.{ .{ .text = "12" }, .{ .inside = "s" }, .{ .text = "3" }, .close }, two ++ marked, "--uu" ++ "-u");
+    try expectUpright(&.{ .{ .text = "12" }, .{ .inside = "s" }, .{ .text = "a" }, .close }, two ++ marked, "uuu" ++ "-u");
 }
 
 test "white space alone in an inline box of its own keeps the room of one, and none beside a character there" {

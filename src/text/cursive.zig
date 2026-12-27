@@ -11,13 +11,32 @@ const bidi = @import("bidi.zig");
 /// U+200D, beside which a letter takes the form that joins on that side.
 pub const joiner = "\u{200d}";
 
-/// The ends at which a stretch of text joins with what stands beside it.
+/// What a stretch of text shapes beside, for something in the run next to it.
+pub const Neighbor = enum {
+    none,
+    /// A letter that joins with it.
+    letter,
+    /// Digits that go on with its own: more than ever share the room of one
+    /// character (css-writing-modes-4 §9.1.1).
+    digits,
+
+    /// The bytes that stand in for it.
+    pub fn bytes(neighbor: Neighbor) []const u8 {
+        return switch (neighbor) {
+            .none => "",
+            .letter => joiner,
+            .digits => "00000",
+        };
+    }
+};
+
+/// What stands at the two ends of a stretch of text.
 pub const Joins = struct {
-    before: bool = false,
-    after: bool = false,
+    before: Neighbor = .none,
+    after: Neighbor = .none,
 
     pub fn isNone(joins: Joins) bool {
-        return !joins.before and !joins.after;
+        return joins.before == .none and joins.after == .none;
     }
 };
 

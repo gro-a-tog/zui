@@ -159,7 +159,7 @@ pub fn apply(content: []const u8, glyphs: []text.ShapedGlyph, levels: []const bi
             advance += glyph.advance;
         }
         var extra: f32 = 0;
-        if (may_combine and vertical.isCombinedAt(device.writing, content, cluster)) {
+        if (may_combine and vertical.isCombinedAt(device.writing, content, .{}, cluster)) {
             // Characters that share the room of one take no spacing.
         } else if (unit.len != 0 and unit[0] == '\t') {
             // A tab advances to the next stop, and to the one after it
