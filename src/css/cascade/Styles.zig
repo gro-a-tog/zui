@@ -5348,7 +5348,7 @@ noinline fn settleComputed(rules: *const Rules, entries: []const u32, declared: 
     if (rules.snaps_lines) try line_snap.snap(parent.arena, computed, rules.scale.?);
     // The cascade that turned it settled it too, and some steps read what they
     // change.
-    if (rules.has_flow_relative) try turnFlow(rules, entries, declared, parent, computed);
+    if (rules.has_flow_relative and try turnFlow(rules, entries, declared, parent, computed)) return;
     if (rules.has_legacy_box) try computed.settleBox(parent.arena);
     if (rules.has_anchors) try anchors.settle(computed, parent.arena);
 }
@@ -5448,11 +5448,11 @@ fn resolveFirst(rules: *const Rules, entries: []const u32, winners: *const Winne
 /// the initial one, where one of `entries` follows it, with each such
 /// application offered to the side it names there
 /// (`Rules.Application.flowing`). The first pass computed the flow, which no
-/// flow-relative property sets. Out of line, as few sheets hold a
-/// flow-relative property.
-noinline fn turnFlow(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!void {
-    const own = parent.own orelse return;
-    if (own.flowing != null) return;
+/// flow-relative property sets. Returns whether it did. Out of line, as few
+/// sheets hold a flow-relative property.
+noinline fn turnFlow(rules: *const Rules, entries: []const u32, declared: *const Style, parent: *Parent, computed: *Style) Allocator.Error!bool {
+    const own = parent.own orelse return false;
+    if (own.flowing != null) return false;
     const flow: logical.Flow = .{
         .mode = modeOf(computed) orelse own.flow.mode,
         .is_rtl = if (computed.text_direction) |direction| direction == .right_to_left else own.flow.is_rtl,
@@ -5468,12 +5468,13 @@ noinline fn turnFlow(rules: *const Rules, entries: []const u32, declared: *const
             if (is_turned) break;
         } else continue;
         break;
-    } else return;
+    } else return false;
     var turned = own.*;
     turned.flowing = flow;
     parent.own = &turned;
     defer parent.own = own;
     try cascade(rules, entries, declared, parent, computed);
+    return true;
 }
 
 /// The property and the value that `application` gives the element of
