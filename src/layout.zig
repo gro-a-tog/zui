@@ -5017,7 +5017,7 @@ fn Pass(
                 }
                 if (count == 0) break;
                 if (is_rare) try pass.whole.resolveRare(axis, line, count, used, gap, inner, basis, is_held) else try pass.resolve(axis, false, line, count, used, gap, inner, basis, false);
-                pass.place(axis, n, line, count, start, inner, basis);
+                pass.place(axis, n, line, count, gap, start, inner, basis);
                 if (!is_multi) break;
                 line = after;
             }
@@ -6377,9 +6377,14 @@ fn Pass(
                 break :growing sum < space;
             } else used < inner;
 
-            // Steps 2 and 3: freeze what does not flex this way.
+            // Steps 2 and 3: freeze what does not flex this way. What the first
+            // round of step 4 sums up is taken on the way, since most lines
+            // take one round.
             var initial = space;
-            var is_flexible = false;
+            var free = space;
+            var factors: f32 = 0;
+            var scaled: f32 = 0;
+            var unfrozen: u32 = 0;
             items = first;
             for (0..count) |_| {
                 const c = items.next().?;
@@ -6387,35 +6392,24 @@ fn Pass(
                 const base = axis.position(rect).*;
                 const target = pass.lineHypothetical(axis, is_rare, c, inner);
                 const flex = pass.factor(axis, c, is_growing);
+                const margin = pass.margins(axis, c, basis);
                 if (flex == 0 or (is_growing and base > target) or (!is_growing and base < target)) {
                     axis.position(rect).* = target;
                     axis.extent(rect).* = std.math.nan(f32);
                     initial -= target;
+                    free -= target + margin;
                 } else {
                     initial -= base;
-                    is_flexible = true;
+                    free -= base + margin;
+                    unfrozen += 1;
+                    factors += flex;
+                    if (!is_growing) scaled += flex * base;
                 }
-                initial -= pass.margins(axis, c, basis);
+                initial -= margin;
             }
-            if (!is_flexible) return;
 
             // Step 4: share the free space until nothing is flexible.
-            while (true) {
-                var free = space;
-                var factors: f32 = 0;
-                var scaled: f32 = 0;
-                var unfrozen: u32 = 0;
-                items = first;
-                for (0..count) |_| {
-                    const c = items.next().?;
-                    const rect = &columns.rect[c];
-                    free -= axis.position(rect).* + pass.margins(axis, c, basis);
-                    if (std.math.isNan(axis.extent(rect).*)) continue;
-                    unfrozen += 1;
-                    factors += pass.factor(axis, c, is_growing);
-                    scaled += pass.factor(axis, c, false) * axis.position(rect).*;
-                }
-                if (unfrozen == 0) return;
+            while (unfrozen != 0) {
                 if (factors < 1 and @abs(initial * factors) < @abs(free)) free = initial * factors;
 
                 var violation: f32 = 0;
@@ -6429,6 +6423,7 @@ fn Pass(
                     violation += pass.clampMain(axis, is_rare, c, inner, target) - target;
                 }
                 items = first;
+                unfrozen = 0;
                 for (0..count) |_| {
                     const c = items.next().?;
                     const rect = &columns.rect[c];
@@ -6438,7 +6433,23 @@ fn Pass(
                     if (violation == 0 or (violation > 0 and clamped > target) or (violation < 0 and clamped < target)) {
                         axis.position(rect).* = clamped;
                         axis.extent(rect).* = std.math.nan(f32);
+                    } else {
+                        unfrozen += 1;
                     }
+                }
+                if (unfrozen == 0) return;
+                free = space;
+                factors = 0;
+                scaled = 0;
+                items = first;
+                for (0..count) |_| {
+                    const c = items.next().?;
+                    const rect = &columns.rect[c];
+                    free -= axis.position(rect).* + pass.margins(axis, c, basis);
+                    if (std.math.isNan(axis.extent(rect).*)) continue;
+                    const flex = pass.factor(axis, c, is_growing);
+                    factors += flex;
+                    if (!is_growing) scaled += flex * axis.position(rect).*;
                 }
             }
         }
@@ -6464,16 +6475,15 @@ fn Pass(
             return @min(target, if (with_maxima) pass.cappedMaximum(axis, c, inner) else pass.mainMaximum(axis, c, inner));
         }
 
-        /// Places the `count` children of one line from `first` along the
-        /// direction of `n`, whose sizes `resolve` left in their positions:
+        /// Places the `count` children of one line from `first`, `gap` apart, along
+        /// the direction of `n`, whose sizes `resolve` left in their positions:
         /// auto margins first, then `align_main`, as CSS Flexible Box Layout
         /// section 9.5 does. `reverse` places them from the far end.
-        fn place(pass: Self, comptime axis: Axis, n: usize, first: Items, count: u32, start: f32, inner: f32, basis: ?f32) void {
+        fn place(pass: Self, comptime axis: Axis, n: usize, first: Items, count: u32, gap: f32, start: f32, inner: f32, basis: ?f32) void {
             const columns = pass.columns;
             const layout = &columns.layout[n];
             const own = columns.rareLayoutOf(n);
             const is_reversed = own.reverse != (axis == .horizontal and own.is_rtl);
-            const gap = pass.mainGap(n, inner);
             var used = gap * @as(f32, @floatFromInt(count - 1));
             var autos: u32 = 0;
             var items = first;
