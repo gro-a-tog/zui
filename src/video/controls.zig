@@ -355,8 +355,10 @@ fn setVolume(player: *Player, level: f32) void {
 /// Where `player` is at the window's clock as the running body reads it,
 /// which is later than the frame `Player.position` speaks of: a timer
 /// that comes due between two frames finds the video past the second it
-/// waited for. No further than the end of the file.
-fn placeNow(ui: *const Ui, player: *const Player) Io.Duration {
+/// waited for. No further than the end of the file. A player told to pause
+/// stands from here on, so that what the body draws stays where it is.
+fn placeNow(ui: *const Ui, player: *Player) Io.Duration {
+    if (player.state != .playing and player.clock.isRunning()) player.sync(ui.now());
     const place = player.wanted_place orelse player.clock.placeAt(ui.now());
     const whole = player.duration() orelse return place;
     return .fromNanoseconds(std.math.clamp(place.nanoseconds, 0, whole.nanoseconds));
