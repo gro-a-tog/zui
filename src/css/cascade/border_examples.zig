@@ -157,6 +157,20 @@ test "a style whose width no rule sets draws medium, and an explicit 0 stays 0 (
     try testing.expectEqual(Edges.all(0), computed(&window, .named("off")).border_widths);
 }
 
+test "a side inherits the width that a rule gives a side of no style (css-borders-4 §border-width)" {
+    const child: Element = .{ .box = .{ .id = .named("child"), .classes = classes(&.{"child"}) } };
+    const middle: Element = .{ .box = .{ .classes = classes(&.{"middle"}) }, .children = &.{child} };
+    const root: Element = .{ .children = &.{.{ .box = .{ .classes = classes(&.{"root"}) }, .children = &.{middle} }} };
+    var window = try open(&root,
+        \\.root { font-size: 10px; border-style: none; border-width: 2em 7px 0; border-left: 5px dashed }
+        \\.middle, .child { border-width: inherit }
+        \\.middle { border-style: hidden }
+        \\.child { font-size: 20px; border-style: solid; border-bottom-width: 1px }
+    );
+    defer window.deinit();
+    try testing.expectEqual(Edges{ .top = 20, .right = 7, .bottom = 1, .left = 5 }, computed(&window, .named("child")).border_widths);
+}
+
 test "a side of no style draws nothing, so an element whose sides have none keeps no decor" {
     const root = comptime boxes(&.{ "none", "dashed" });
     var window = try open(&root,

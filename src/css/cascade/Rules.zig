@@ -112,6 +112,9 @@ has_zoom: bool = false,
 /// Whether a rule sets `border-spacing` or `border-collapse`, which a table
 /// inherits.
 hands_table: bool = false,
+/// Whether a rule sets `image-rendering` or `image-orientation`, which an
+/// element that shows a picture inherits.
+hands_look: bool = false,
 /// The `media()` and `supports()` tests of the `if()` functions of the
 /// contextual values and the custom properties (css-values-5 §if), sorted
 /// by where each is written, with whether each holds, which a
@@ -953,6 +956,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.sets_outline_parts = rules.sets.contains(.outline_width) or rules.sets.contains(.outline_color) or rules.sets.contains(.outline_offset);
     rules.has_zoom = rules.sets.contains(.zoom);
     rules.hands_table = rules.sets.contains(.border_spacing) or rules.sets.contains(.border_collapse);
+    rules.hands_look = rules.sets.contains(.image_rendering) or rules.sets.contains(.image_orientation);
     rules.has_legacy_box = hasLegacyBox(rules);
     rules.has_anchors = builder.is_anchoring;
     rules.follows_scroll = rules.has_anchors or rules.gates.has_scroll_state;
@@ -992,7 +996,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
 /// `has_rare_cascade` name.
 fn noteRareCascade(rules: *Rules) void {
     rules.settles = rules.has_zoom or rules.snaps_lines or rules.has_flow_relative or rules.has_legacy_box or rules.has_anchors;
-    rules.has_rare_cascade = rules.settles or rules.hands_table or rules.index.scopes.len != 0 or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
+    rules.has_rare_cascade = rules.settles or rules.hands_table or rules.hands_look or rules.index.scopes.len != 0 or rules.has_font_metrics or rules.has_calc_size or rules.has_widthless_borders or rules.hands_border_color;
 }
 
 /// Takes `scale` as the one that the widths of lines snap to. Returns whether

@@ -369,8 +369,7 @@ pub fn filterBit(atom: u64) u16 {
 pub const filter_bits = 8192;
 
 /// The positive pseudo-class of a declared state, or null for another
-/// pseudo-class. `:link` and `:any-link` read one state, since zui keeps no
-/// history of the links followed and so no element is visited.
+/// pseudo-class.
 pub fn stateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
     return switch (kind) {
         .disabled => .disabled,
@@ -386,7 +385,8 @@ pub fn stateOf(kind: selector.PseudoClass) ?Tape.Selectable.State {
         .in_range => .in_range,
         .out_of_range => .out_of_range,
         .blank => .blank,
-        .link, .any_link => .link,
+        .link => .link,
+        .visited => .visited,
         .target => .target,
         .modal => .modal,
         .fullscreen => .fullscreen,
@@ -428,7 +428,7 @@ pub fn isAnswered(kind: selector.PseudoClass) bool {
         .is, .not, .where, .has, .scope, .root, .empty => true,
         .nth_child, .nth_last_child, .first_child, .last_child, .only_child => true,
         .nth_of_type, .nth_last_of_type, .first_of_type, .last_of_type, .only_of_type => true,
-        .defined, .lang, .dir, .state, .target_within => true,
+        .defined, .lang, .dir, .state, .target_within, .any_link => true,
         .hover, .active, .focus, .focus_visible, .focus_within => true,
         else => false,
     };
@@ -512,8 +512,20 @@ const Builder = struct {
         const parts = b.sheet.selectors;
         b.prepared = try b.gpa.alloc(Prepared, parts.len);
         const source = b.sheet.source;
+        // Where the argument of the last `:has()` ends. Browsers take each link
+        // in one for a link not visited, so that it tells no page a user's
+        // history.
+        var has_end: usize = 0;
         for (parts, b.prepared, 0..) |part, *prepared, i| {
             const next = partEnd(parts, @intCast(i));
+            if (part == .pseudo_class) switch (part.pseudo_class.kind) {
+                .has => has_end = @max(has_end, next),
+                .link, .visited => |kind| if (i < has_end) {
+                    prepared.* = .{ .next = next, .kind = if (kind == .link) .pseudo else .never };
+                    continue;
+                },
+                else => {},
+            };
             prepared.* = switch (part) {
                 .type => |t| tag: {
                     if (t.namespace == .none or t.namespace == .prefix) b.has_namespaces = true;

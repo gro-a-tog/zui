@@ -2603,8 +2603,12 @@ fn hintSize(declared: *Style) void {
 
 /// Readies `computed`, the style of a picture's element, for layout to size it
 /// (CSS 2.2 §10.3.2): a side the sheet left unset is the body's, and one that is
-/// `contained` has neither a size nor a ratio of the picture's own.
-noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, natural: geometry.Size, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
+/// `contained` has neither a size nor a ratio of the picture's own, which
+/// `natural` is. `up` is what the element's parent computed.
+noinline fn sizePicture(up: *const Parent, computed: *Style, declared: Tape.Layout, left: Tape.Image.Sides, natural: geometry.Size, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
+    const zoom = if (up.zoom) |around| around * computed.rare(.transforms).zoom else 1;
+    var layout = declared;
+    if (zoom != 1) try zooming.scaleHint(up.arena, &layout, zoom);
     // A line holds a picture whole (css-display-3 §inner-model).
     if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
@@ -2641,7 +2645,7 @@ noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout,
         const view = shape.viewOf(size);
         size = .{ .w = view.w, .h = view.h };
     } else if (computed.rare(.layers).images) |images_declared| size = images_declared.viewSize(size);
-    const sized = Ui.replacedBox(box, size.w, size.h, try arena.create(style.Lengths));
+    const sized = Ui.replacedBox(box, size.w * zoom, size.h * zoom, try up.arena.create(style.Lengths));
     computed.width = sized.width;
     computed.height = sized.height;
     computed.min_width = sized.min_width;
@@ -2658,36 +2662,39 @@ fn naturalOf(core: *const Core, shown: *const Tape.Image) geometry.Size {
     return .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
 }
 
-/// Makes `computed`, the style of `element`, that of the picture its `content`
-/// names (css-content-3 §content-property), which paints over its backgrounds,
-/// and returns whether there is one that is ready. The rules `applicable` of
-/// its rules `entries` apply to it. Out of line, as few sheets replace an
-/// element.
-noinline fn replaceContent(styles: *Styles, core: *Core, element: tree.Element, entries: []const u32, applicable: []const u32, customs: Customs.Map, declared: *const Saved, computed: *Style) Allocator.Error!bool {
-    const arena = styles.rare.allocator();
+/// Makes `computed`, the style of the element whose parent is `up`, that of the
+/// picture its `content` names (css-content-3 §content-property), which paints
+/// over its backgrounds, and returns whether there is one that is ready. The
+/// rules `applicable` of its rules `entries` apply to it. Out of line, as few
+/// sheets replace an element.
+noinline fn replaceContent(styles: *Styles, core: *Core, up: *const Parent, entries: []const u32, applicable: []const u32, declared: *const Saved, computed: *Style) Allocator.Error!bool {
+    const arena = up.arena;
+    const element = up.element;
     var content = styles.generated.winnerOf(&styles.rules, applicable, null, &.{ .core = core, .element = element }) orelse return false;
-    if (content == .substituted) content = try styles.computeContent(core, element, customs, content.substituted);
+    if (content == .substituted) content = try styles.computeContent(core, element, up.customs, content.substituted);
     const picture = styles.generated.pictureAlone(content) orelse return false;
     var more = computed.rare(.more_layers).*;
-    styles.inheritLook(core, element, &more);
+    styles.lookAround(core, element, &more);
     switch (try content_pictures.extentOf(core, element.view, picture.image, more.image_orientation) orelse return false) {
         .natural => |size| {
             const left: Tape.Image.Sides = if (pictureOf(declared)) |shown| shown.left else .{ .width = true, .height = true };
             const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
-            try sizePicture(arena, computed, declared.layout, left, size, contained.contain.size);
+            try sizePicture(up, computed, declared.layout, left, size, contained.contain.size);
         },
         // The default size of an image with none (css-images-3 §4.3).
         .open => {
+            const zoom = if (up.zoom) |around| around * computed.rare(.transforms).zoom else 1;
             if (computed.display == .@"inline") computed.display = .inline_block;
-            if (std.meta.eql(computed.width, Style.agent.width)) computed.width = .{ .fixed = 300 };
-            if (std.meta.eql(computed.height, Style.agent.height)) computed.height = .{ .fixed = 150 };
+            if (std.meta.eql(computed.width, Style.agent.width)) computed.width = .{ .fixed = 300 * zoom };
+            if (std.meta.eql(computed.height, Style.agent.height)) computed.height = .{ .fixed = 150 * zoom };
         },
     }
     const painted = core.views.items(.tape)[element.view].decorOf(element.node);
     const current = if (painted) |index| core.views.items(.tape)[element.view].decors.items[index].effect.backgrounds else &.{};
     var painted_layers: [17]style.Background = undefined;
     painted_layers[0] = content_pictures.fitted(picture, computed.rare(.more_layers));
-    var under = computed.backgroundLayers(painted_layers[1..]);
+    var placed: [painted_layers.len - 1]style.paint.ComposedImage = undefined;
+    var under = computed.backgroundLayers(painted_layers[1..], &placed);
     if (under.len == 0) {
         // The lowest layer clips the color (css-backgrounds-3 §3.10).
         painted_layers[1] = .{ .image = .none };
@@ -2706,22 +2713,15 @@ noinline fn replaceContent(styles: *Styles, core: *Core, element: tree.Element, 
 
 /// Fills in what `look` leaves unset of the two properties that say how a
 /// picture draws, both inherited (css-images-3 §5.6 and §6.1), from the rules
-/// of the nearest element around `element` that sets each.
-noinline fn inheritLook(styles: *Styles, core: *const Core, element: tree.Element, look: *Style.MoreLayers) void {
+/// around `element`.
+noinline fn lookAround(styles: *Styles, core: *const Core, element: tree.Element, look: *Style.MoreLayers) void {
+    if (!styles.rules.hands_look) return;
+    var up: Parent = .init(styles, core, element, .{}, .empty);
     inline for (.{ .image_orientation, .image_rendering }) |property| {
         const field = &@field(look, @tagName(property));
-        if (field.* == null and styles.rules.sets.contains(property)) {
-            var above: Parent = .init(styles, core, element, .{}, .empty);
-            while (tree.parent(core, above.element)) |up| {
-                above.element = up;
-                const found = winnerNow(styles, property, &above) orelse continue;
-                const value = valueAt(&styles.rules, found.value, &above) orelse continue;
-                if (value == .initial) break;
-                if (value.isKeyword()) continue;
-                field.* = value.as(@TypeOf(field.*));
-                break;
-            }
-        }
+        if (field.* == null) if (inheritedFrom(&styles.rules, property, &up)) |value| {
+            field.* = value.as(@TypeOf(field.*));
+        };
     }
 }
 
@@ -2788,11 +2788,11 @@ fn shareOrCascade(
     if (extended and endsCascade(styles.rules.features)) {
         @branchHint(.unlikely);
         try styles.endCascade(core, applicable, &slot.declared, &up, &slot.styled);
-        if (styles.rules.features.contains(.replaced) and up.failure == null) slot.is_replaced = try styles.replaceContent(core, element, entries, applicable, customs, declared, &slot.styled.computed);
+        if (styles.rules.features.contains(.replaced) and up.failure == null) slot.is_replaced = try styles.replaceContent(core, &up, entries, applicable, declared, &slot.styled.computed);
     }
     if (up.failure) |err| return err;
     if (picture) |shown| if (!styles.rules.features.contains(.replaced) or !slot.is_replaced) {
-        try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, naturalOf(core, shown), contained.contain.size);
+        try sizePicture(&up, &slot.styled.computed, declared.layout, shown.left, naturalOf(core, shown), contained.contain.size);
     };
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
@@ -2908,7 +2908,7 @@ noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, de
     slot.generation = Sharing.Shared.never;
     slot.declared = try declared.style(styles.rare.allocator());
     var look: Style.MoreLayers = .{};
-    styles.inheritLook(core, element, &look);
+    styles.lookAround(core, element, &look);
     slot.styled = .{ .computed = try content_pictures.styleOf(styles.rare.allocator(), core, &styles.generated, element, shown, &slot.declared, &look) };
     if (slot.styled.computed.text_align == .start) slot.styled.computed.text_align = outer_align;
     slot.applicable.clearRetainingCapacity();
@@ -2990,7 +2990,7 @@ fn markerPicture(styles: *Styles, core: *Core, element: tree.Element, image: @im
     };
     const picture = styles.generated.listPicture(range) orelse return null;
     var look: Style.MoreLayers = .{};
-    styles.inheritLook(core, element, &look);
+    styles.lookAround(core, element, &look);
     return if (try content_pictures.extentOf(core, element.view, picture.image, look.image_orientation) != null) picture else null;
 }
 
@@ -3466,10 +3466,22 @@ pub fn isRestyled(styles: *const Styles, row: u32) bool {
 }
 
 /// Restyles `element` alone, as `restyleAlone` does, and then the elements
-/// inside it that take from it what CSS does not inherit.
+/// inside it that take from it what CSS does not inherit. One whose rules set
+/// what the pictures inside it inherit restyles its view and those under it.
 fn restyleElement(styles: *Styles, core: *Core, element: tree.Element) Allocator.Error!void {
+    if (styles.rules.hands_look and styles.setsLook(element)) return styles.restyleStale(core, element.view);
     try styles.restyleAlone(core, element);
     if (styles.rules.hands_down) try styles.handDown(core, element);
+}
+
+/// Whether a rule of `element` sets `image-rendering` or `image-orientation`,
+/// in whatever state the rule asks for.
+noinline fn setsLook(styles: *const Styles, element: tree.Element) bool {
+    for (styles.matched.rulesOf(element)) |entry| for (styles.rules.applicationsOf(entry)) |application| switch (application.property) {
+        .image_rendering, .image_orientation => return true,
+        else => {},
+    };
+    return false;
 }
 
 /// Restyles alone each child of `element` that takes another value from it
@@ -3641,7 +3653,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (endsCascade(styles.rules.features)) try styles.endCascade(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
-        if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
+        if (picture) |shown| try sizePicture(&up, &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets, those in the views mounted inside among them.
@@ -5252,6 +5264,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
     }
     if (is_rare and rules.hands_border_color) inheritCurrent(rules, &winners, parent, computed);
     if (is_rare and rules.hands_table) try inheritTable(rules, &winners, parent, computed);
+    if (is_rare and rules.hands_look) try inheritLook(rules, parent, computed);
     if (is_rare and rules.settles) try settleComputed(rules, entries, declared, parent, computed);
 }
 
@@ -5470,16 +5483,60 @@ fn inheritedAlign(parent: *const Parent) Style.Value {
 /// What the element of `parent` takes for `inherit` in `property`, which CSS
 /// does not inherit by itself. A tape keeps no value that does nothing on its
 /// element, such as an inset of a static one, so where the parent's reads as
-/// the initial value the rules around say what it is. The width of a border
-/// is computed by its style, and stays.
+/// the initial value the rules around say what it is.
 pub noinline fn inheritedByName(rules: *const Rules, property: Style.Property, parent: *Parent) Style.Value {
     const held = parent.get().inheritedOf(property);
-    if (property == .border_widths or property.whole() == .border_widths) return held;
+    switch (property) {
+        .border_widths => return .{ .edges = inheritedWidths(rules, parent) },
+        .border_top_width => return .{ .length = inheritedWidths(rules, parent).top },
+        .border_right_width => return .{ .length = inheritedWidths(rules, parent).right },
+        .border_bottom_width => return .{ .length = inheritedWidths(rules, parent).bottom },
+        .border_left_width => return .{ .length = inheritedWidths(rules, parent).left },
+        else => {},
+    }
     if (rules.hands_own_color) if (recoloredFrom(rules, property, parent)) |value| return value;
     // A tape keeps nothing of a property that only texts read.
     if (held == .inherit) return inheritedFrom(rules, property, parent) orelse Style.initial.get(property);
     if (!parent.get().eqlProperty(&Style.initial, property)) return held;
     return inheritedFrom(rules, property, parent) orelse held;
+}
+
+/// The border widths that the element of `parent` inherits. A side with no
+/// style is 0 wide only as it is used, and hands down the width that a rule
+/// gives it (css-borders-4 §border-width).
+noinline fn inheritedWidths(rules: *const Rules, parent: *Parent) geometry.Edges {
+    var widths = parent.get().border_widths;
+    inline for (Style.border_parts, .{ "top", "right", "bottom", "left" }) |part, side| {
+        if (@field(widths, side) == 0) if (widthAbove(rules, part, parent)) |width| {
+            @field(widths, side) = switch (width) {
+                .length => |length| length,
+                .edges => |edges| @field(edges, side),
+                else => 3,
+            };
+        };
+    }
+    return widths;
+}
+
+/// What the rules of the elements around the one of `parent` give `part`, a
+/// side of a border's width, or null where the nearest gives none.
+fn widthAbove(rules: *const Rules, part: Style.Property, parent: *Parent) ?Style.Value {
+    const styles = parent.styles orelse return null;
+    var above = parent.*;
+    // An `em` of the element above measures the font that the element inherits.
+    above.font_size = null;
+    above.font = null;
+    while (tree.parent(parent.core, above.element)) |up| {
+        above.element = up;
+        var found: Winners = .{};
+        for (styles.matched.rulesOf(up)) |entry| {
+            if (!styles.isApplying(parent.core, up, entry)) continue;
+            for ([_]Style.Property{ .border_widths, part }) |property| offerBelow(rules, entry, property, .highest, &above, &found);
+        }
+        const value = found.largestOf(part) orelse return null;
+        if (!rules.isInherit(value)) return valueAt(rules, value, &above);
+    }
+    return null;
 }
 
 /// What the rules of the elements around the one of `parent` hand down to it
@@ -5554,6 +5611,23 @@ noinline fn inheritTable(rules: *const Rules, winners: *const Winners, parent: *
     if (computed.display != .table and computed.display != .inline_table) return;
     for ([_]Style.Property{ .border_spacing, .border_collapse }) |property| {
         if (winners.has(property)) continue;
+        if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
+    }
+}
+
+/// Gives an element that a rule names and that may show a picture the
+/// `image-rendering` and the `image-orientation` that neither a rule nor its
+/// body gives it, which CSS inherits (css-images-3 §the-image-rendering). Out
+/// of line, as few sheets set either.
+noinline fn inheritLook(rules: *const Rules, parent: *Parent, computed: *Style) Allocator.Error!void {
+    const tape = &parent.core.views.items(.tape)[parent.element.view];
+    const is_picture = if (tape.decorOf(parent.element.node)) |found| tape.decors.items[found].image != null else false;
+    if (!is_picture and !computed.hasRare(.layers) and !computed.hasRare(.more_layers)) return;
+    const own = computed.rare(.more_layers).*;
+    const body: style.Images = if (computed.rare(.layers).images) |group| group.* else .{};
+    const are_own = [_]bool{ own.image_rendering != null or body.rendering != .auto, own.image_orientation != null or body.turn != .from_image };
+    for ([_]Style.Property{ .image_rendering, .image_orientation }, are_own) |property, is_own| {
+        if (is_own) continue;
         if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
     }
 }
