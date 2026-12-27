@@ -14,17 +14,20 @@ const Color = geometry.Color;
 
 /// A window of slabs one over another, each a view of its own.
 const Pile = struct {
+    insets: [6]style.Inset = undefined,
+
     pub const Props = struct { slabs: []const Slab.Props };
 
-    pub fn render(_: *Pile, ui: *Ui, props: Props) !void {
+    pub fn render(pile: *Pile, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill, .background = .rgb(0xf4f1ea) });
         defer ui.close(page);
-        for (props.slabs, 0..) |slab, index| {
+        for (props.slabs, pile.insets[0..props.slabs.len], 0..) |slab, *inset, index| {
             const place = slab.place;
+            inset.* = place.inset();
             _ = ui.mount(Slab, slab, .{
                 .id = .index(@intCast(index)),
                 .position = .absolute,
-                .inset = &.{ .left = .{ .fixed = half(place.x) }, .top = .{ .fixed = half(place.y) } },
+                .inset = inset,
                 .width = .{ .fixed = half(place.w) },
                 .height = .{ .fixed = half(place.h) },
             });
@@ -34,6 +37,8 @@ const Pile = struct {
 
 /// A box and three inside it, which may cut them, fade them or filter them.
 const Slab = struct {
+    insets: [3]style.Inset = undefined,
+
     pub const Props = struct {
         place: Place,
         effect: Effect,
@@ -63,10 +68,12 @@ const Slab = struct {
             };
         }
 
+        fn inset(place: Place) style.Inset {
+            return .{ .left = .{ .fixed = half(place.x) }, .top = .{ .fixed = half(place.y) } };
+        }
+
         fn box(place: Place) style.Box {
             return .{
-                .position = .absolute,
-                .inset = &.{ .left = .{ .fixed = half(place.x) }, .top = .{ .fixed = half(place.y) } },
                 .width = .{ .fixed = half(place.w) },
                 .height = .{ .fixed = half(place.h) },
                 .radius = .all(@floatFromInt(place.radius)),
@@ -89,10 +96,8 @@ const Slab = struct {
         return props;
     }
 
-    pub fn render(_: *Slab, ui: *Ui, props: Slab.Props) !void {
+    pub fn render(slab: *Slab, ui: *Ui, props: Slab.Props) !void {
         var box = props.place.box();
-        box.position = .static;
-        box.inset = null;
         box.width = .fill;
         box.height = .fill;
         box.clip = props.is_clip;
@@ -107,7 +112,13 @@ const Slab = struct {
         }
         const node = ui.open(box);
         defer ui.close(node);
-        for (props.inner) |inner| ui.close(ui.open(inner.box()));
+        for (props.inner, &slab.insets) |place, *inset| {
+            inset.* = place.inset();
+            var inner = place.box();
+            inner.position = .absolute;
+            inner.inset = inset;
+            ui.close(ui.open(inner));
+        }
     }
 };
 
@@ -162,14 +173,16 @@ test "a draw that leaves out what is under an opaque record draws the picture th
 const Shutters = struct {
     pub const Props = struct { look: *const Look };
 
+    const insets = [2]style.Inset{ .{ .left = .{ .fixed = 0 }, .top = .{ .fixed = 0 } }, .{ .left = .{ .fixed = 20 }, .top = .{ .fixed = 0 } } };
+
     const Look = struct { swatch: Color = .rgb(0xdc2626), is_shut: [2]bool = .{ true, true } };
 
     pub fn render(_: *Shutters, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(page);
         _ = ui.mount(Faded, .{ .color = props.look.swatch }, .{ .id = .named("faded"), .width = .fill, .height = .fill });
-        for (props.look.is_shut, [2]f32{ 0, 20 }, [2]Tape.Id{ .named("left"), .named("right") }) |is_shut, left, id| {
-            if (is_shut) _ = ui.mount(Fill, .{ .color = .rgb(0x000000) }, .{ .id = id, .position = .absolute, .inset = &.{ .left = .{ .fixed = left }, .top = .{ .fixed = 0 } }, .width = .{ .fixed = 20 }, .height = .fill });
+        for (props.look.is_shut, &insets, [2]Tape.Id{ .named("left"), .named("right") }) |is_shut, *inset, id| {
+            if (is_shut) _ = ui.mount(Fill, .{ .color = .rgb(0x000000) }, .{ .id = id, .position = .absolute, .inset = inset, .width = .{ .fixed = 20 }, .height = .fill });
         }
     }
 

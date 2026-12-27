@@ -46,17 +46,20 @@ const Card = struct {
         borders: geometry.Edges = .{},
     };
 
-    pub fn render(_: *Card, ui: *Ui, props: Props) !void {
+    /// The tape points at it until the next render.
+    images: style.Images = .{},
+
+    pub fn render(self: *Card, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .width = .fill, .height = .fill });
         defer ui.close(root);
-        const images: style.Images = .{ .contour = props.contour };
+        self.images = .{ .contour = props.contour };
         const look: style.Box = .{
             .id = .named("card"),
             .width = .{ .fixed = 40 },
             .height = .{ .fixed = 40 },
             .clip = true,
             .radius = props.radii,
-            .images = if (images.contour != null) &images else null,
+            .images = if (props.contour != null) &self.images else null,
             .border = .{ .widths = props.borders, .color = .transparent },
             .transform = .rotationZ(std.math.pi / 2.0),
         };
