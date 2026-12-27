@@ -1134,8 +1134,8 @@ pub const TextShadow = struct {
 /// one pointer, as `Box.more_shadows`, so that the many elements with one
 /// shadow or none carry eight bytes for them and not a slice's sixteen.
 pub const Shadows = struct {
-    /// Each is painted under the one before it. The list must outlive the
-    /// frame's paint, as `Box.backgrounds` must, so a list whose shadows
+    /// Each is painted under the one before it. The list must live until the
+    /// body runs again, as `Box.backgrounds` must, so a list whose shadows
     /// call a function, such as `Color.rgb`, is made `comptime`: built in
     /// the body, it would live on the body's stack.
     list: []const Shadow,
@@ -1975,8 +1975,9 @@ pub const Box = struct {
     box_sizing: BoxSizing = .border_box,
     /// Lays the children out in a grid by CSS Grid Layout, with this
     /// template: CSS's `display: grid`. The template's lists, and the
-    /// names in a child's placement, must outlive the frame's layout, as
-    /// constants do.
+    /// names in a child's placement, must live until the body runs again, as
+    /// constants do. One that calls a function, such as `fr`, is made
+    /// `comptime`.
     grid: ?*const grid.Template = null,
     /// Of a grid inside a grid, the axes whose tracks it takes from its
     /// parent: CSS's `subgrid`.
@@ -2018,7 +2019,7 @@ pub const Box = struct {
     outline: ?*const Outline = null,
     /// Layers of gradients and pictures over `background`, the first on
     /// top, as CSS's `background-image` lists them with their sizes,
-    /// positions and tiling. The slice must outlive the frame's paint.
+    /// positions and tiling. The slice must live until the body runs again.
     backgrounds: []const Background = &.{},
     /// The shape that cuts it and everything inside it: CSS's `clip-path`.
     clip_path: ?*const ClipPath = null,
@@ -2058,14 +2059,14 @@ pub const Box = struct {
     backface_visibility: BackfaceVisibility = .visible,
     /// How it moves to new values of the properties the transition names,
     /// as CSS's `transition`, or null to jump. A pointer, so that the box
-    /// does not grow by a transition's size, to a value that outlives the
-    /// frame, as constants do. One whose transition moves `transform` is a
-    /// plane of its own.
+    /// does not grow by a transition's size, to a value that lives until the
+    /// body runs again, as constants do. One whose transition moves
+    /// `transform` is a plane of its own.
     transition: ?*const Transition = null,
     /// The animations it runs through keyframes, as CSS's `animation`, or
-    /// null for none. A pointer to a value that outlives the frame, as for
-    /// `transition`. One whose animation sets `transform` is a plane of its
-    /// own.
+    /// null for none. A pointer to a value that lives until the body runs
+    /// again, as for `transition`. One whose animation sets `transform` is a
+    /// plane of its own.
     animation: ?*const Animation = null,
     /// What it paints while the pointer is over it or over an element
     /// inside it.
