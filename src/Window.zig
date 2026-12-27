@@ -4744,6 +4744,28 @@ test "a view whose root takes a percent of its slot's width lays out again when 
     }
 }
 
+test "a view that declares the same again still takes a percent of its slot's width" {
+    for ([_]Fraction.Root{ .minimum, .maximum, .margin }) |kind| {
+        const gpa = testing.allocator;
+        var window: TestWindow = try .init(gpa, testing.io, Fraction, .{ .root = kind }, .{ .size = .{ .w = 200, .h = 50 } });
+        defer window.deinit();
+        try window.frame();
+        const child = window.core.views.items(.children)[Self.root].items[0];
+        window.core.allowKeep(child);
+        window.core.invalidate(child);
+        try window.frame();
+        try window.dispatch(.{ .resize = .{ .size = .{ .w = 300, .h = 50 }, .scale = 1 } });
+        try window.frame();
+        const records = try window.renderer.records(gpa);
+        defer gpa.free(records);
+        const expected: Rect = switch (kind) {
+            .minimum, .maximum => .{ .x = 0, .y = 0, .w = 150, .h = 10 },
+            .margin => .{ .x = 150, .y = 0, .w = 20, .h = 10 },
+        };
+        try testing.expectEqual(expected, records[0].rect);
+    }
+}
+
 test "a scroll that a frame paints the scrolled view in damages the container too" {
     const Feed = struct {
         pub const Props = struct { tint: *const u8 };
