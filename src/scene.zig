@@ -8157,6 +8157,7 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
     const ends = tape.nodes.items(.end);
     const none = Tape.Transform.none;
     var hidden = hiddenOf(tape);
+    const lacks_boxes = if (tape.layout_scratch) |scratch| scratch.lacks_boxes else false;
     var innermost: u32 = none;
     // The last plane that joined a context.
     var joined: u32 = none;
@@ -8177,7 +8178,7 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
             declared.rests = false;
             continue;
         }
-        const parent = parents[declared.node];
+        const parent = if (lacks_boxes) boxAround(tape, declared.node) else parents[declared.node];
         const is_participant = parent != declared.node and if (tape.transformOf(parent)) |found|
             transforms[found].style == .preserve_3d and !isGrouping(tape, parent) and !isUntransformable(tape, parent)
         else
@@ -8194,7 +8195,7 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
         declared.outer = innermost;
         declared.plane = none;
         declared.role = if (is_participant)
-            (if (is_transformed or declared.backface == .hidden or (declared.style == .preserve_3d and isAfterPlane(transforms, joined, innermost))) .participant else .none)
+            (if (is_transformed or declared.backface == .hidden or declared.individual.will_change.transforms or (declared.style == .preserve_3d and isAfterPlane(transforms, joined, innermost))) .participant else .none)
         else if (is_transformed or (declared.style == .preserve_3d and !isGrouping(tape, declared.node)))
             (if (innermost == none) .root else .flattened)
         else
@@ -8202,6 +8203,15 @@ inline fn placePlanes(motions: *const animation.Table, tape: *Tape) void {
         if (declared.role != .none) innermost = @intCast(i);
         if (declared.role == .participant) joined = @intCast(i);
     }
+}
+
+/// The parent of element `node` in the box tree, which has no box of an element
+/// whose `display` is `contents`, or `node` for the first of its view.
+noinline fn boxAround(tape: *const Tape, node: u32) u32 {
+    const parents = tape.nodes.items(.parent);
+    var parent = parents[node];
+    while (parents[parent] != parent and displayOf(tape, parent) == .contents) parent = parents[parent];
+    return parent;
 }
 
 /// Whether `joined`, the last plane that joined a context, or a plane around
