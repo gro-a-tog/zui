@@ -632,3 +632,22 @@ test "a warm frame allocates nothing while a body changes the custom properties 
         try testing.expectEqualStrings(texts[step], textOf(&window.core, boxesOf(&window, .named("page"))[1].?));
     }
 }
+
+test "a box whose content is `inherit` shows that of the nearest element with another (css-content-3 §content-property)" {
+    const root: Element = .{ .box = .{ .classes = examples.classes(&.{"outer"}) }, .children = &.{
+        .{ .box = .{ .id = .named("near"), .classes = examples.classes(&.{ "near", "box" }) } },
+        .{ .box = .{ .id = .named("far"), .classes = examples.classes(&.{ "far", "box" }) } },
+        .{ .box = .{ .id = .named("plain"), .classes = examples.classes(&.{"box"}) } },
+    } };
+    var window = try examples.open(&root,
+        \\.outer { content: "a longer text than the others" }
+        \\.near { --near: "near"; content: var(--near) }
+        \\.far { content: inherit }
+        \\.box::before { content: inherit }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    try testing.expectEqualStrings("near", textOf(core, boxesOf(&window, .named("near"))[0].?));
+    try testing.expectEqualStrings("a longer text than the others", textOf(core, boxesOf(&window, .named("far"))[0].?));
+    try testing.expectEqual(.none, styleOf(core, boxesOf(&window, .named("plain"))[0].?).display);
+}

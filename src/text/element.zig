@@ -1837,6 +1837,7 @@ fn buildParagraph(
     else
         try floatOpportunities(own_gpa, shaped, opportunities);
     if (tape.spacings != null) try tailorBreaks(tape, paragraphs, p);
+    if (kept.atomics.items.len != 0) keepMarker(shaped, opportunities);
     // After `tailorBreaks`, which starts the marks from none. Its rules
     // may take the rank away again, which `markBreaks` then finds.
     shaped.tailored.after_solidus = has_after_solidus;
@@ -2225,6 +2226,18 @@ noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shap
         opportunity.offset += shift;
     }
     return has_after_solidus;
+}
+
+/// Has no line break between an outside marker, which takes no room, and what
+/// comes after it on the first line (css-lists-3 §3.4). Out of line, as few
+/// paragraphs have one.
+noinline fn keepMarker(shaped: *const inline_layout.Shaped, opportunities: *std.ArrayList(line_break.Break)) void {
+    for (shaped.units.items) |unit| {
+        if (unit.hang == 0) continue;
+        const found = std.sort.binarySearch(line_break.Break, opportunities.items, unit.text_end, orderOpportunity) orelse return;
+        if (!opportunities.items[found].mandatory) _ = opportunities.orderedRemove(found);
+        return;
+    }
 }
 
 /// Applies to the places a line of paragraph `p` may break what each run's
@@ -2717,8 +2730,8 @@ fn closeBoxes(
 /// Whether unit `u` of a paragraph's content shapes in one item with the
 /// unit before it: both are runs of one font at one size that meet, no
 /// edge that takes room stands between them, nor the edge of a box that
-/// stands off its parent's baseline, and no line may break there
-/// (css-text-3 §7.3).
+/// stands off its parent's baseline, and no line has to break there
+/// (css-text-3 §7.3). One may break there as it may inside a run.
 fn canJoin(
     tape: *const Tape,
     shaped: *const inline_layout.Shaped,
@@ -2736,7 +2749,15 @@ fn canJoin(
     const a = tape.texts.items[payloads[first + before.element]];
     const b = tape.texts.items[payloads[first + unit.element]];
     if (!std.meta.eql(a.font, b.font) or a.spacing != b.spacing) return false;
-    if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity) != null) return false;
+    if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity)) |found| {
+        if (opportunities[found].mandatory) return false;
+    }
+    if (tape.bullets) |bullets| {
+        // Paint draws the text of one alone as a shape.
+        for ([_]u32{ before.element, unit.element }) |element| {
+            if (inline_layout.bulletOf(bullets.items, first + element) != null) return false;
+        }
+    }
     // Characters share the room of one only within one box.
     if (a.spacing != .none and vertical.combines(tape.spacings.?.writingOf(a.spacing))) return false;
     return meetsAt(shaped, edges, levels, unit.text_start);
@@ -2884,7 +2905,11 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.floats.items.len != 0 or kept.lines.float_sizes.items.len != 0) try setFloatSizes(own_gpa, kept, scale);
     // In line, as LLVM took it before the clamp joined the check above.
     try @call(.always_inline, inline_layout.Lines.layOut, .{ &kept.lines, own_gpa, content_view, limit, declared.text_align });
-    if (kept.atomics.items.len != 0) kept.hangMarker(limit, scale);
+    if (kept.atomics.items.len != 0) {
+        const is_context = kept.lines.float_sizes.items.len != 0 and
+            !position.rareLayoutOf(tape, declared.node).isInContext(tape.nodes.items(.layout)[declared.node].scroll);
+        kept.hangMarker(limit, scale, is_context);
+    }
     kept.laid_contents = kept.contents;
     kept.limit = limit;
     kept.text_align = declared.text_align;

@@ -1585,6 +1585,12 @@ pub const Lines = struct {
         _ = try lines.cutAround(gpa, content, limit, text_align, low);
     }
 
+    /// The floats from outside the paragraph that its lines go around. None
+    /// counts in its max-content width (CSS 2.2 §10.3.5).
+    fn outside(lines: *const Lines, limit: f32) []const float.Area {
+        return if (std.math.isInf(limit)) &.{} else lines.around.items;
+    }
+
     /// `layOutAround` with each line cut `less` narrower than its room, and
     /// aligned in all of it. Returns the glyph that the lines end before.
     fn cutAround(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign, less: f32) Allocator.Error!u32 {
@@ -1592,7 +1598,7 @@ pub const Lines = struct {
         if (lines.float_sizes.items.len != 0) return lines.layOutFloating(gpa, content, limit, text_align, less);
         lines.lines.clearRetainingCapacity();
         try lines.lines.ensureTotalCapacity(gpa, content.breaks.len);
-        const around = lines.around.items;
+        const around = lines.outside(limit);
         const strut = content.boxes[0].line_height;
         var wraps: Wraps = .of(lines, content, limit);
         wraps.less = less;
@@ -1677,8 +1683,9 @@ pub const Lines = struct {
         lines.own.clearRetainingCapacity();
         try lines.own.ensureTotalCapacity(gpa, lines.float_sizes.items.len);
         lines.areas.clearRetainingCapacity();
-        try lines.areas.ensureTotalCapacity(gpa, lines.around.items.len + lines.float_sizes.items.len);
-        lines.areas.appendSliceAssumeCapacity(lines.around.items);
+        const around = lines.outside(limit);
+        try lines.areas.ensureTotalCapacity(gpa, around.len + lines.float_sizes.items.len);
+        lines.areas.appendSliceAssumeCapacity(around);
         const strut = content.boxes[0].line_height;
         var wraps: Wraps = .of(lines, content, limit);
         wraps.less = less;
@@ -1686,6 +1693,10 @@ pub const Lines = struct {
         var floats: FloatCursor = .{ .units = content.units };
         var top: f32 = 0;
         var widest: f32 = 0;
+        // The max-content width, and the floats of the lines before this one,
+        // which stand beside those lines alone in it.
+        var most: f32 = 0;
+        var own_count: usize = 0;
         var on: OnLine = .start;
         var height = strut;
         // Where the line may start, and whether it was cut again as short as it
@@ -1751,8 +1762,11 @@ pub const Lines = struct {
             height = strut;
             is_shortened = false;
             try lines.alignAndPlace(gpa, content, line, band.left, band.width(), text_align, is_last, is_last, on);
-            const beside = if (std.math.isInf(limit)) lines.rightFloats(top, top + line.height) else 0;
-            widest = @max(widest, line.offset + line.width + beside);
+            widest = @max(widest, line.offset + line.width);
+            if (std.math.isInf(limit)) {
+                most = @max(most, line.offset - band.left + indent.by + line.width + lines.floatsBeside(own_count, top, top + line.height));
+                own_count = lines.own.items.len;
+            }
             top += line.height;
             from = top;
             // The floats left on the line go to the top of the next one.
@@ -1774,7 +1788,7 @@ pub const Lines = struct {
             lines.placeFloat(unit.float, lines.float_sizes.items[floats.placed], top, limit);
             floats.advance();
         }
-        lines.size.w = widest;
+        lines.size.w = if (std.math.isInf(limit)) most else widest;
         lines.settleHeight();
         return cutter.first;
     }
@@ -1794,18 +1808,20 @@ pub const Lines = struct {
         lines.size.h = if (is_flow) lines.flow_height else @max(lines.flow_height, float.lowest(lines.own.items));
     }
 
-    /// The width of the right floats of the paragraph beside the line from
-    /// `top` down to `bottom`, which a box that shrinks to fit makes room for
+    /// The width of the paragraph's floats from the one at `first` on that
+    /// stand beside the line from `top` down to `bottom`, or of the widest of
+    /// them alone, which a box that shrinks to fit makes room for
     /// (CSS 2.2 §10.3.5).
-    noinline fn rightFloats(lines: *const Lines, top: f32, bottom: f32) f32 {
+    noinline fn floatsBeside(lines: *const Lines, first: usize, top: f32, bottom: f32) f32 {
         var width: f32 = 0;
-        for (lines.own.items, lines.float_sizes.items[0..lines.own.items.len]) |area, size| {
-            if (area.side != .right) continue;
-            // Both edges of the area are infinite.
-            const stood: float.Area = .{ .left = 0, .right = size.w, .top = area.top, .bottom = area.bottom, .side = .right };
+        var widest: f32 = 0;
+        for (lines.own.items[first..], lines.float_sizes.items[first..lines.own.items.len]) |area, size| {
+            widest = @max(widest, size.w);
+            // An edge of an area may be infinite.
+            const stood: float.Area = .{ .left = 0, .right = size.w, .top = area.top, .bottom = area.bottom, .side = area.side };
             if (stood.isBeside(top, bottom)) width += size.w;
         }
-        return width;
+        return @max(width, widest);
     }
 
     /// The indent of the line that comes next, as `text-indent` gives the
@@ -4185,8 +4201,10 @@ pub const Kept = struct {
     /// Stands the outside marker of the paragraph, if it has one, before the
     /// border box around the room of the first line, so that the padding, as
     /// `text-align` and `text-indent` do, moves the text alone. A paragraph
-    /// that reads right to left has it on its right.
-    pub noinline fn hangMarker(kept: *Kept, limit: f32, scale: f32) void {
+    /// that reads right to left has it on its right. The floats inside a
+    /// paragraph that `is_context`, a block formatting context, do not move the
+    /// marker, which stands outside of it.
+    pub noinline fn hangMarker(kept: *Kept, limit: f32, scale: f32, is_context: bool) void {
         const lines = &kept.lines;
         if (lines.lines.items.len == 0) return;
         const line = lines.lines.items[0];
@@ -4195,7 +4213,7 @@ pub const Kept = struct {
                 if (unit.end == 0) continue;
                 return;
             }
-            const areas = if (lines.float_sizes.items.len != 0) lines.areas.items else lines.around.items;
+            const areas = if (lines.float_sizes.items.len != 0 and !is_context) lines.areas.items else lines.around.items;
             const band = float.room(areas, line.top, line.top + line.height, 0, if (std.math.isInf(limit)) lines.size.w else limit);
             rect.x = if (kept.shaped.base_level & 1 == 1) band.right + kept.padding.right * scale else band.left - kept.padding.left * scale - unit.hang;
             rect.w = unit.hang;
@@ -4371,6 +4389,9 @@ pub const Scratch = struct {
     gpa: Allocator,
     /// The paragraphs the tape declares, in declaration order.
     declared: std.ArrayList(Tape.Paragraph) = .empty,
+    /// Whether a paragraph's anchor may come before that of one declared
+    /// before it, as that of the line of pictures in an `::after` box does.
+    has_early_anchors: bool = false,
     /// The elements inside paragraphs that declared a vertical alignment,
     /// in declaration order.
     alignments: std.ArrayList(Tape.InlineAlign) = .empty,
@@ -4681,8 +4702,11 @@ pub const Scratch = struct {
     /// The paragraph whose anchor is text `anchor` of the tape, as an index
     /// into `declared`, or null.
     pub fn paragraphOfAnchor(scratch: *const Scratch, anchor: u32) ?u32 {
-        const found = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, anchor, orderAnchor) orelse return null;
-        return @intCast(found);
+        const declared = scratch.declared.items;
+        if (std.sort.binarySearch(Tape.Paragraph, declared, anchor, orderAnchor)) |found| return @intCast(found);
+        if (!scratch.has_early_anchors) return null;
+        for (declared, 0..) |paragraph, p| if (paragraph.anchor == anchor) return @intCast(p);
+        return null;
     }
 
     /// What a sheet gives the first line and the first letter of the
@@ -5062,7 +5086,9 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 // box that its parent lays out as though it were not
                 // there, and so are their lines. A box with layout
                 // containment has no baseline (css-contain-2 section 3.2).
-                if (c != n and (floatOf(tape, c) != .none or isOutOfFlow(tape, c) or hasNoBaseline(tape, paragraph, c))) {
+                // A marker out of flow still gives its item a line
+                // (css-lists-3 §3.4).
+                if (c != n and (floatOf(tape, c) != .none or ((isOutOfFlow(tape, c) or hasNoBaseline(tape, paragraph, c)) and Tape.generatedOf(nodes, c) != .marker))) {
                     c = ends[c];
                     continue;
                 }
@@ -5113,6 +5139,19 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
             },
             .text => {
                 const run = tape.texts.items[nodes.items(.payload)[c]];
+                const up = nodes.items(.parent)[c];
+                const generated = Tape.generatedOf(nodes, up);
+                // The empty text of a generated box makes no line, but beside
+                // the pictures of a marker.
+                if (run.max_lines == 0 and generated != null and (generated != .marker or ends[up] == c + 1)) {
+                    c += 1;
+                    continue;
+                }
+                // Layout has yet to place a marker out of flow, whose line is
+                // the first of its item.
+                const hangs = generated == .marker and up != n;
+                const item = nodes.items(.parent)[up];
+                const top = if (hangs) kept.float_rects.items[item - paragraph - 1].y + layouts[item].padding.top else rect.y;
                 const px = run.size * scale;
                 const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, run), px);
                 const ascent = @round(metrics.ascent);
@@ -5122,7 +5161,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 const writing = text_element.writingOf(tape, run);
                 const over = if (text_vertical.isCentral(writing)) text_vertical.centered(metrics).ascent else ascent;
                 const above = (line_height - ascent - descent) / 2 + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
-                baseline = if (takes_last) (rect.y + rect.h) * scale - line_height + above else rect.y * scale + above;
+                baseline = if (takes_last and !hangs) (rect.y + rect.h) * scale - line_height + above else top * scale + above;
                 if (!takes_last) break;
                 c += 1;
             },
@@ -5155,13 +5194,13 @@ fn hasPaddingShare(tape: *const Tape, n: u32) bool {
 }
 
 /// Whether element `n`, in the paragraph at element `paragraph`, has no baseline
-/// for its line: one with layout containment, or one whose lines run across
-/// those of the paragraph (css-align-3 §9.1).
+/// for its line: one with layout containment, one that makes no box, or one
+/// whose lines run across those of the paragraph (css-align-3 §9.1).
 fn hasNoBaseline(tape: *const Tape, paragraph: u32, n: u32) bool {
     if (flows.hasRegions(tape.layout_scratch.?) and tape.modeOf(n).isOrthogonal(tape.modeOf(paragraph))) return true;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
-    return rare_layouts[found].contain.layout;
+    return rare_layouts[found].contain.layout or rare_layouts[found].display == .none;
 }
 
 /// The bottom margin of element `c` inside an atomic inline of the
@@ -5449,6 +5488,25 @@ test "runs of one font shape across their boundary, and runs of two fonts shape 
         // The ligature comes from the first run's "<", and takes its color.
         try testing.expectEqual(red, glyphs[1].color);
         try testing.expectEqual(blue, glyphs[glyphs.len - 1].color);
+    }
+}
+
+fn declareSpaced(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{ .color = red });
+    ui.write("bbb", .{ .color = blue });
+}
+
+test "runs of one font shape as one text where a line may break between them, so a space kerns with the letter after it (css-text-3 §7.3)" {
+    for ([_]f32{ 200, 40 }, [_]geometry.Point{ .{ .x = 32 }, .{ .y = 16 } }) |width, at| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareSpaced), .{ .width = width }, .{});
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(1, window.text.stack.shape_calls);
+        const glyphs = try glyphRecords(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(at.x, glyphs[3].rect.x);
+        try testing.expectEqual(at.y, glyphs[3].rect.y);
+        try testing.expectEqual(blue, glyphs[3].color);
     }
 }
 

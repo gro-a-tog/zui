@@ -60,15 +60,15 @@ pub const Display = struct {
             .none => .{ .outer = .none },
             // It has no box to float or to place.
             .contents => return .{ .outer = .contents },
-            .@"inline", .ruby, .ruby_base, .ruby_base_container, .ruby_text_container => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
-            .inline_block, .ruby_text => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
+            .@"inline", .inline_list_item, .ruby, .ruby_base, .ruby_base_container, .ruby_text_container => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
+            .inline_block, .inline_block_list_item, .ruby_text => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
             .inline_flex, .inline_grid, .webkit_inline_box => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
             .inline_table => .{ .outer = .atomic, .inner = .table, .is_out_of_flow = is_out_of_flow },
-            .block, .flow_root, .list_item => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
+            .block, .flow_root, .list_item, .flow_root_list_item => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
             .flex, .grid, .webkit_box => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
             .table => .{ .outer = .block, .inner = .table, .is_out_of_flow = is_out_of_flow },
             .table_cell, .table_caption => .{ .outer = .block, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
-            .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = .table, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
+            .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = if (is_out_of_flow) .flow else .table, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
         };
         var result = of_display;
         result.is_floating = result.outer != .none and float != .none and position != .absolute and position != .fixed;
@@ -414,7 +414,10 @@ pub const Plan = struct {
         const position: style.Position = if (computed.placement) |placement| placement.position else .static;
         const has_width = plan.may_have_width and computed.width != .fit;
         const is_table = computed.display == .table or computed.display == .inline_table;
-        const has_place = has_width or is_table or position != .static or computed.float != .none;
+        // A root that inherits its font takes the window's, which is not `serif`,
+        // the initial font here.
+        const inherits_font = core.groups.get(core.styles.?.groupAt(0, root).?).font.family == .sans and std.ascii.findIgnoreCase(plan.page.sheet, "inherit") != null;
+        const has_place = has_width or is_table or position != .static or computed.float != .none or inherits_font;
         // The images of a root belong to the canvas (css-backgrounds-3
         // §2.11.1), and zui paints them in its box, so such a root stays the
         // window's.
@@ -936,12 +939,21 @@ const later_anonymous: style.Box = anonymous.with(.{
 
 /// The window's root around a page's root that has a width or a place of its
 /// own (CSS 2.2 §10.1).
-const initial_containing_block: style.Box = anonymous.with(.{ .display = .flow_root, .width = .fill, .height = .fill });
+const initial_containing_block: style.Box = anonymous.with(.{
+    .display = .flow_root,
+    .width = .fill,
+    .height = .fill,
+    .attributes = &.{.{ .name = .named(window_attribute), .value = "" }},
+});
+
+/// The attribute by which the user agent sheet gives the window's root the
+/// initial font, which the page's root may inherit.
+const window_attribute = "zui-wpt-window";
 
 /// `initial_containing_block` around a root whose text runs from right to
 /// left, which it takes over (css-writing-modes-4 §8).
 const reversed_containing_block: style.Box = initial_containing_block.with(.{
-    .attributes = &.{.{ .name = .named(direction_attribute), .value = "rtl" }},
+    .attributes = &.{ .{ .name = .named(window_attribute), .value = "" }, .{ .name = .named(direction_attribute), .value = "rtl" } },
 });
 
 /// What the window's root takes from the page's root that stands inside it.
@@ -1131,9 +1143,10 @@ const Walk = struct {
     }
 
     /// Whether the walk declares `node` with no children: the head and
-    /// what lives in it, whose texts are not content.
+    /// what lives in it, whose texts are not content unless the page's sheet
+    /// gives them a box.
     fn isHidden(walk: *const Walk, node: Document.Index) bool {
-        if (walk.document.namespace(node) != .html) return false;
+        if (walk.document.namespace(node) != .html or walk.plan.displays[node].outer != .none) return false;
         const name = walk.document.name(node);
         return std.mem.eql(u8, name, "head") or std.mem.eql(u8, name, "style") or std.mem.eql(u8, name, "script") or std.mem.eql(u8, name, "title");
     }

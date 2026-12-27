@@ -2836,7 +2836,7 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         var at = parents[n];
         while (true) : (at = parents[at]) {
             if (tape.clipOf(at)) |found| {
-                if (tape.clips.items[found].scroll != .none) {
+                if (css_anchor.isScrollContainer(tape, at)) {
                     clip = found;
                     break;
                 }
@@ -5652,6 +5652,28 @@ const Headed = struct {
     }
 };
 
+test "a sticky box stays inside a box that clips what overflows it and does not scroll (css-position-3 3.4)" {
+    const Clipped = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(root);
+            const port = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .clip = true, .display = .block });
+            defer ui.close(port);
+            const wide = ui.open(.{ .width = .{ .fixed = 500 }, .display = .block });
+            defer ui.close(wide);
+            declare(ui, .{ .width = .{ .fixed = 60 }, .height = .{ .fixed = 20 }, .position = .sticky, .inset = &.{ .right = fixed(10) }, .margin = .{ .left = .{ .fixed = 400 } }, .background = red });
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Clipped, .{}, .{ .size = .{ .w = 800, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    const placed = try window.renderer.placed(testing.allocator);
+    defer testing.allocator.free(placed);
+    try testing.expectEqual(Rect{ .x = 30, .w = 60, .h = 20 }, placed[0].shown());
+}
+
 test "a sticky header stays at the top of its scroll container, and a scroll moves it with no body, layout or paint (css-position-3 3.4)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
@@ -6664,6 +6686,8 @@ const OutOfFlowSizes = struct {
         const edges: *const style.Inset = &.{ .left = fixed(10), .right = fixed(10), .top = fixed(0), .bottom = fixed(0) };
         declare(ui, .{ .id = .named("wide"), .aspect_ratio = 3, .position = .absolute, .inset = edges, .background = red });
         declare(ui, .{ .id = .named("high"), .aspect_ratio = 1.5, .align_self = .stretch, .position = .absolute, .inset = edges, .background = red });
+        const sides: *const style.Inset = &.{ .left = fixed(10), .top = fixed(0), .bottom = fixed(0) };
+        declare(ui, .{ .id = .named("tall"), .aspect_ratio = 0.5, .position = .absolute, .inset = sides, .background = red });
         declare(ui, .{ .id = .named("held"), .aspect_ratio = 2, .max_height = .{ .fixed = 40 }, .position = .absolute, .inset = edges, .background = red });
     }
 };
@@ -6675,13 +6699,14 @@ test "a box out of flow is no flex item, and shrinks to no containing block (css
     try testing.expectEqual(Rect{ .w = 20, .h = 50 }, (try driver.find(.{ .id = .named("rigid") })).rect);
 }
 
-test "an aspect ratio gives a box out of flow its height between its insets, unless it stretches down (css-position-3 §4.2)" {
+test "an aspect ratio gives a box out of flow its height between its insets, unless it stretches down or has no width (css-position-3 §4.2)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
     const driver = try harness.openWindow(OutOfFlowSizes, .{}, .{ .size = .{ .w = 300, .h = 200 } });
     try testing.expectEqual(Rect{ .x = 10, .w = 180, .h = 60 }, (try driver.find(.{ .id = .named("wide") })).rect);
     try testing.expectEqual(Rect{ .x = 10, .w = 150, .h = 100 }, (try driver.find(.{ .id = .named("high") })).rect);
     try testing.expectEqual(Rect{ .x = 10, .w = 80, .h = 40 }, (try driver.find(.{ .id = .named("held") })).rect);
+    try testing.expectEqual(Rect{ .x = 10, .w = 50, .h = 100 }, (try driver.find(.{ .id = .named("tall") })).rect);
 }
 
 /// A relative inline box that holds an absolute box, which holds another as
