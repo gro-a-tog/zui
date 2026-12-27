@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const grapheme = @import("edit/grapheme.zig");
 const word = @import("edit/word.zig");
+const css_flows = @import("layout/flows.zig");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
@@ -19,6 +20,7 @@ const caret = @import("text/caret.zig");
 const text_element = @import("text/element.zig");
 const typographic = @import("css/cascade/typographic.zig");
 const Core = @import("Window.zig");
+const WritingMode = @import("style.zig").WritingMode;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 const Color = geometry.Color;
@@ -75,6 +77,8 @@ const Source = struct {
     /// Where the corner of its box is drawn, in window coordinates.
     corner: Point,
     size: geometry.Size,
+    /// The writing mode of its lines, in whose flow its rows are.
+    mode: WritingMode,
     /// The part of the window that shows what is inside the clips around
     /// it, which is empty when they show none of it.
     visible: Rect,
@@ -89,6 +93,20 @@ const Source = struct {
     /// How many sources after it hold what is inside it up to its last
     /// annotation, or 0 for none.
     annotations: u32 = 0,
+
+    /// `point`, in window coordinates, in the flow of the lines, from the
+    /// corner of the box where they start.
+    fn flowPoint(source: Source, point: Point) Point {
+        const local: Rect = .{ .x = point.x - source.corner.x, .y = point.y - source.corner.y, .w = 0, .h = 0 };
+        const rect = source.mode.flowRect(local, source.mode.sizeOf(source.size));
+        return .{ .x = rect.x, .y = rect.y };
+    }
+
+    /// Where `rect` of the flow of the lines shows, in window coordinates.
+    fn shownRect(source: Source, rect: Rect) Rect {
+        const local = source.mode.rectOf(rect, source.mode.sizeOf(source.size));
+        return .{ .x = source.corner.x + local.x, .y = source.corner.y + local.y, .w = local.w, .h = local.h };
+    }
 };
 
 /// The place of an annotation in the text of its paragraph.
@@ -639,6 +657,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .key = keys[n],
             .corner = corner,
             .size = .{ .w = rect.w, .h = rect.h },
+            .mode = css_flows.Lines.of(tape, n).mode,
             .visible = shown,
             .used = context.used,
             .all = context.all,
@@ -672,8 +691,8 @@ fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?P
     const state = &core.selection;
     var best: ?usize = null;
     var best_column: ?u32 = null;
-    var best_dx = std.math.inf(f32);
-    var best_dy = std.math.inf(f32);
+    var best_along = std.math.inf(f32);
+    var best_across = std.math.inf(f32);
     for (state.sources.items, 0..) |source, i| {
         if (source.used == .none) continue;
         var column: ?u32 = null;
@@ -681,29 +700,30 @@ fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?P
         if (!(box.w > 0 and box.h > 0)) continue;
         const dx = if (point.x < box.x) box.x - point.x else if (point.x > box.x + box.w) point.x - (box.x + box.w) else 0;
         const dy = if (point.y < box.y) box.y - point.y else if (point.y > box.y + box.h) point.y - (box.y + box.h) else 0;
-        // The text level with the point takes it before one that is
-        // nearer and above or below, so that a pointer under the last
-        // line of a page stands at that line's end, as in a browser. Of
-        // two boxes that hold the point, the one declared later is inside
-        // the other or over it.
-        if (dy < best_dy or (dy == best_dy and dx <= best_dx)) {
+        const along, const across = if (source.mode.isVertical()) .{ dy, dx } else .{ dx, dy };
+        // The text whose lines are level with the point takes it before
+        // one that is nearer and before or after them, so that a pointer
+        // under the last line of a page stands at that line's end, as in a
+        // browser. Of two boxes that hold the point, the one declared later
+        // is inside the other or over it.
+        if (across < best_across or (across == best_across and along <= best_along)) {
             best = i;
             best_column = column;
-            best_dx = dx;
-            best_dy = dy;
+            best_along = along;
+            best_across = across;
         }
     }
     const index = best orelse return null;
     const source = state.sources.items[index];
     const bytes = try rowsOf(core, system, index);
+    const at = source.flowPoint(point);
     if (best_column) |column| {
         @branchHint(.unlikely);
-        const local: Point = .{ .x = point.x - source.corner.x, .y = point.y - source.corner.y };
-        return .{ .index = index, .offset = offsetInColumn(core, source, bytes, column, local) };
+        return .{ .index = index, .offset = offsetInColumn(core, source, bytes, column, at) };
     }
-    const row_index = state.rows.rowAt(point.y - source.corner.y) orelse return .{ .index = index, .offset = 0 };
+    const row_index = state.rows.rowAt(at.y) orelse return .{ .index = index, .offset = 0 };
     const row = state.rows.list.items[row_index];
-    return .{ .index = index, .offset = caret.offsetAt(state.rows.clustersOf(row), bytes[0..row.end], point.x - source.corner.x) };
+    return .{ .index = index, .offset = caret.offsetAt(state.rows.clustersOf(row), bytes[0..row.end], at.x) };
 }
 
 /// The box of `source`, in window coordinates, or where columns broke it, the
@@ -714,24 +734,25 @@ fn boxAt(core: *const Core, source: Source, point: Point, column: *?u32) Rect {
     const columns = tape.columnScratch() orelse return whole;
     const own = tape.nodes.items(.rect)[source.node];
     var nearest = whole;
-    var least_dx = std.math.inf(f32);
-    var least_dy = std.math.inf(f32);
+    var least_along = std.math.inf(f32);
+    var least_across = std.math.inf(f32);
     for (columns.cut.fragmentsOf(source.node)) |fragment| {
         const part: Rect = .{ .x = fragment.rect.x + whole.x - own.x, .y = fragment.rect.y + whole.y - own.y, .w = fragment.rect.w, .h = fragment.rect.h };
         const dx = @max(part.x - point.x, point.x - part.x - part.w, 0);
         const dy = @max(part.y - point.y, point.y - part.y - part.h, 0);
-        // The column that is level with the point across comes first.
-        if (dx > least_dx or (dx == least_dx and dy >= least_dy)) continue;
-        least_dx = dx;
-        least_dy = dy;
+        const along, const across = if (source.mode.isVertical()) .{ dy, dx } else .{ dx, dy };
+        // The column whose lines the point is level with comes first.
+        if (along > least_along or (along == least_along and across >= least_across)) continue;
+        least_along = along;
+        least_across = across;
         nearest = part;
         column.* = fragment.column;
     }
     return nearest;
 }
 
-/// The byte of the text of `source`, `bytes`, that shows nearest to `point`,
-/// from the corner of its box, in column `column`.
+/// The byte of the text of `source`, `bytes`, that shows nearest to `point` of
+/// the flow of its lines, in column `column`.
 fn offsetInColumn(core: *const Core, source: Source, bytes: []const u8, column: u32, point: Point) u32 {
     const state = &core.selection;
     var offset: u32 = 0;
@@ -1243,10 +1264,11 @@ fn highlightSource(core: *Core, system: anytype, range: Range, index: usize) @Ty
         const by: Point = if (rowMove(core, source, row.top, row.bottom)) |piece| piece.by else .{};
         for (state.spans.items) |span| {
             // Its edges stand on device pixels, as a box's do.
-            const left = @round((source.corner.x + by.x + span.left) * scale) / scale;
-            const right = @round((source.corner.x + by.x + span.right) * scale) / scale;
-            const top = @round((source.corner.y + by.y + row.top) * scale) / scale;
-            const bottom = @round((source.corner.y + by.y + row.bottom) * scale) / scale;
+            const shown = source.shownRect(.{ .x = by.x + span.left, .y = by.y + row.top, .w = span.right - span.left, .h = row.bottom - row.top });
+            const left = @round(shown.x * scale) / scale;
+            const right = @round((shown.x + shown.w) * scale) / scale;
+            const top = @round(shown.y * scale) / scale;
+            const bottom = @round((shown.y + shown.h) * scale) / scale;
             const rect = scene.intersect(source.visible, .{ .x = left, .y = top, .w = right - left, .h = bottom - top });
             if (!(rect.w > 0 and rect.h > 0)) continue;
             if (look.background.a != 0) try state.records.append(core.gpa, .quad(.{ .rect = rect, .background = look.background }));
@@ -1298,6 +1320,7 @@ test {
 }
 
 const testing = std.testing;
+const style = @import("style.zig");
 const Harness = @import("testing.zig").Harness;
 const Ui = @import("Ui.zig");
 
@@ -1404,6 +1427,28 @@ const Columned = struct {
     }
 };
 
+/// The two lines "aaaa" and "bbbb", with letters 10 along the line and lines
+/// 20 across, in a paragraph or in a text of its own, which a sheet turns.
+const Turned = struct {
+    pub const Props = struct { is_paragraph: bool };
+
+    pub fn render(_: *Turned, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const look: style.Text = .{ .size = 20, .line_height = 20, .wrap = .words };
+        const box: style.Box = .{ .classes = &.{.fromName("turned")}, .display = .block, .width = .{ .fixed = 40 }, .height = .{ .fixed = 50 } };
+        if (props.is_paragraph) {
+            const p = ui.openParagraph(box, .{});
+            defer ui.closeParagraph(p);
+            ui.write("aaaa bbbb", look);
+        } else {
+            const around = ui.open(box);
+            defer ui.close(around);
+            ui.write("aaaa bbbb", look);
+        }
+    }
+};
+
 /// Drags from `from` to `to`, points of the window, in two moves.
 fn dragBetween(w: *Harness.Driver, from: Point, to: Point) !void {
     try w.act(&.{
@@ -1433,6 +1478,27 @@ fn highlighted(w: *Harness.Driver) []const scene.Record {
     const state = stateOf(&w.window.core) orelse return &.{};
     if (state.segment == no_segment) return &.{};
     return w.window.core.scene.segments.items[state.segment].records.items;
+}
+
+test "a drag selects along the lines of a vertical text, and the highlight covers them where they stand (css-writing-modes-4 §3.1)" {
+    const Case = struct { mode: []const u8, from: Point, to: Point, quads: [2]Rect };
+    const cases = [_]Case{
+        .{ .mode = "vertical-rl", .from = .{ .x = 40, .y = 31 }, .to = .{ .x = 20, .y = 29 }, .quads = .{ .{ .x = 30, .y = 30, .w = 20, .h = 20 }, .{ .x = 10, .y = 10, .w = 20, .h = 20 } } },
+        .{ .mode = "vertical-lr", .from = .{ .x = 20, .y = 31 }, .to = .{ .x = 40, .y = 29 }, .quads = .{ .{ .x = 10, .y = 30, .w = 20, .h = 20 }, .{ .x = 30, .y = 10, .w = 20, .h = 20 } } },
+        .{ .mode = "sideways-lr", .from = .{ .x = 20, .y = 39 }, .to = .{ .x = 40, .y = 41 }, .quads = .{ .{ .x = 10, .y = 20, .w = 20, .h = 20 }, .{ .x = 30, .y = 40, .w = 20, .h = 20 } } },
+    };
+    for (cases) |case| for ([_]bool{ false, true }) |is_paragraph| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var buffer: [64]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, ".turned {{ writing-mode: {s} }}", .{case.mode});
+        const w = try harness.openWindow(Turned, .{ .is_paragraph = is_paragraph }, .{ .size = .{ .w = 100, .h = 100 }, .sheet = sheet });
+        try dragBetween(w, case.from, case.to);
+        try testing.expectEqualStrings("aa bb", try taken(w, .primary));
+        const quads = highlighted(w);
+        try testing.expectEqual(2, quads.len);
+        for (case.quads, quads) |expected, quad| try testing.expectEqual(expected, quad.rect);
+    };
 }
 
 test "a drag selects from the letter under the press to the one under the pointer, across texts, and a release puts it on the primary selection" {
