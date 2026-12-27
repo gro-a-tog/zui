@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  img { display: block; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A picture's own size, and the length of a layer's picture, grow with the zoom
+   around them (css-viewport-1 §zoom-property). */
+.page { flex-direction: row; padding: 10px; gap: 20px; width: 400px }
+.twice { zoom: 2 }
+.half { zoom: 0.5 }
+.picture { image-rendering: pixelated }
+.wide { width: 36px }
+.layer { width: 48px; height: 32px; image-rendering: pixelated; background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAJUlEQVR42mP4d+oUVnRHTQ0rwqWeYdSgEW0QqRpwqR81aEQbBACPyMufTktxeAAAAABJRU5ErkJggg==) no-repeat #e2e8f0 }
+</style>
+<div class="page">
+  <img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAJUlEQVR42mP4d+oUVnRHTQ0rwqWeYdSgEW0QqRpwqR81aEQbBACPyMufTktxeAAAAABJRU5ErkJggg==">
+  <div class="twice"><img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAJUlEQVR42mP4d+oUVnRHTQ0rwqWeYdSgEW0QqRpwqR81aEQbBACPyMufTktxeAAAAABJRU5ErkJggg=="><img class="picture wide" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAJUlEQVR42mP4d+oUVnRHTQ0rwqWeYdSgEW0QqRpwqR81aEQbBACPyMufTktxeAAAAABJRU5ErkJggg=="></div>
+  <div class="half"><img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAJUlEQVR42mP4d+oUVnRHTQ0rwqWeYdSgEW0QqRpwqR81aEQbBACPyMufTktxeAAAAABJRU5ErkJggg=="></div>
+  <div class="layer"></div>
+  <div class="twice"><div class="layer"></div></div>
+</div>

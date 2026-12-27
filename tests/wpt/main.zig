@@ -136,7 +136,7 @@ fn load(gpa: Allocator, path: []const u8, bytes: []const u8, why: *[]const u8) r
 
 /// The text options of every window: the machine's fonts, which a page
 /// names as a browser's, with Ahem added to each window by `run.zig`.
-const text_options: zui.text.System(NativeText).Options = .{};
+const text_options: zui.text.System(NativeText).Options = .{ .stack = .{ .stem_darkening = false } };
 
 fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void {
     var renderer: Renderer = try .init(gpa, io, root, load, text_options);

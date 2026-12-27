@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  img { display: block; flex-shrink: 0; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* Layers placed by min(), max() and clamp() of percentages, which are shares of
+   the box less the picture, from the near edges and from the far ones. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 10px; gap: 12px; width: 400px }
+.tile { width: 116px; height: 80px; background-color: #e2e8f0; background-image: linear-gradient(#1d4ed8, #93c5fd); background-size: 30px 20px; background-repeat: no-repeat }
+.least { background-position: min(50%, 30px) min(100%, 1000px) }
+.most { background-position: max(50%, 60px) max(10%, 25px) }
+.far { background-position: right max(10%, 12px) bottom min(50%, 8px) }
+.clamped { background-position: clamp(10px, 100%, 70px) 50% }
+.sum { background-position: calc(min(100%, 20px) + 25%) calc(100% - max(10%, 5px)) }
+.two { background-image: linear-gradient(#ea580c, #fdba74), linear-gradient(#1d4ed8, #93c5fd); background-position: left min(50%, 20px) top 5px, max(75%, 10px) 100% }
+</style>
+<div class="page">
+  <div class="tile least"></div>
+  <div class="tile most"></div>
+  <div class="tile far"></div>
+  <div class="tile clamped"></div>
+  <div class="tile sum"></div>
+  <div class="tile two"></div>
+</div>

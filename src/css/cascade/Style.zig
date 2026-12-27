@@ -225,8 +225,8 @@ pub const MoreLayers = struct {
     mask_composite: []const style.paint.Composite = &.{},
     background_attachment: []const style.paint.Attachment = &.{},
     background_blend_mode: []const style.Blend = &.{},
-    background_position_x: []const style.Distance = &.{},
-    background_position_y: []const style.Distance = &.{},
+    background_position_x: []const style.paint.LayerOffset = &.{},
+    background_position_y: []const style.paint.LayerOffset = &.{},
     border_image_source: style.paint.Image = .none,
     border_image_slice: classes.Slice = .{},
     border_image_width: classes.ImageWidths = @splat(.{ .times = 1 }),
@@ -268,7 +268,7 @@ pub const Layers = struct {
     more_shadows: []const style.Shadow = &.{},
     background_image: []const style.paint.Image = &.{},
     background_size: []const style.paint.LayerSize = &.{},
-    background_position: []const style.paint.Position = &.{},
+    background_position: []const style.paint.LayerPosition = &.{},
     background_repeat: []const classes.Repeats = &.{},
     background_clip: []const style.paint.BoxEdge = &.{},
     background_origin: []const style.paint.BoxEdge = &.{},
@@ -281,7 +281,7 @@ pub const Layers = struct {
     images: ?*const style.Images = null,
     mask_image: []const style.paint.Image = &.{},
     mask_size: []const style.paint.LayerSize = &.{},
-    mask_position: []const style.paint.Position = &.{},
+    mask_position: []const style.paint.LayerPosition = &.{},
     mask_repeat: []const classes.Repeats = &.{},
     /// The scrollbars of a scroll container, which few elements set, out of
     /// line.
@@ -1018,6 +1018,7 @@ pub const Property = enum(u16) {
             .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify => true,
             .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => true,
             .scrollbar_color => true,
+            .image_rendering, .image_orientation => true,
             .orphans, .widows => true,
             else => false,
         };
@@ -1351,7 +1352,7 @@ pub const Value = union(enum) {
     shadows: []const style.Shadow,
     images: []const style.paint.Image,
     layer_sizes: []const style.paint.LayerSize,
-    positions: []const style.paint.Position,
+    positions: []const style.paint.LayerPosition,
     repeats: []const classes.Repeats,
     box_edges: []const style.paint.BoxEdge,
     clip_path: ?*const style.ClipPath,
@@ -1362,7 +1363,7 @@ pub const Value = union(enum) {
     image_group: ?*const style.Images,
     attachments: []const style.paint.Attachment,
     blends: []const style.Blend,
-    distances: []const style.Distance,
+    layer_offsets: []const style.paint.LayerOffset,
     mask_modes: []const style.paint.MaskMode,
     composites: []const style.paint.Composite,
     image: style.paint.Image,
@@ -1594,12 +1595,12 @@ pub const Value = union(enum) {
             .{ style.Position, .position },                                     .{ ?i32, .level },
             .{ style.BorderStyle, .border_style },                              .{ ?Color, .side_color },
             .{ []const style.Background, .layers },                             .{ []const style.paint.Image, .images },
-            .{ []const style.paint.LayerSize, .layer_sizes },                   .{ []const style.paint.Position, .positions },
+            .{ []const style.paint.LayerSize, .layer_sizes },                   .{ []const style.paint.LayerPosition, .positions },
             .{ []const classes.Repeats, .repeats },                             .{ []const style.paint.BoxEdge, .box_edges },
             .{ ?*const style.ClipPath, .clip_path },                            .{ []const style.Filter, .filters },
             .{ ?*const style.Images, .image_group },                            .{ style.Blend, .blend },
             .{ []const style.paint.Attachment, .attachments },                  .{ []const style.Blend, .blends },
-            .{ []const style.Distance, .distances },                            .{ []const style.paint.MaskMode, .mask_modes },
+            .{ []const style.paint.LayerOffset, .layer_offsets },               .{ []const style.paint.MaskMode, .mask_modes },
             .{ []const style.paint.Composite, .composites },                    .{ style.paint.Image, .image },
             .{ classes.Slice, .slice },                                         .{ classes.ImageWidths, .image_widths },
             .{ classes.ImageRepeats, .image_repeats },                          .{ style.paint.MaskMode, .mask_mode },
@@ -1682,7 +1683,7 @@ pub const agent: Style = .{};
 pub const initial: Style = .{
     .table = &.{ .border_collapse = .separate, .border_spacing = .{}, .caption_side = .top, .empty_cells = .show, .columns = &.{ .orphans = 2, .widows = 2 } },
     .lengths = &.{},
-    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .pointer_events = .auto, .scrollbars = &.{ .scrollbar_color = .{} } },
+    .layers = &.{ .text_underline_offset = .auto, .text_underline_position = .auto, .text_decoration_skip_ink = .auto, .text_shadow = &.{}, .visibility = .visible, .pointer_events = .auto, .scrollbars = &.{ .scrollbar_color = .{} }, .more_layers = &.{ .image_rendering = .auto, .image_orientation = .from_image } },
     .text_spacing = &Spacing.initial,
     .direction = .row,
     .align_main = .start,
@@ -1838,6 +1839,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         .text_decoration = try decorationIndex(gpa, tape, node, l, declared_style.rare(.layers), declared_decor, current_color),
     };
     var layers: [16]style.Background = undefined;
+    var placed: [layers.len]style.paint.ComposedImage = undefined;
     // What the element paints now, whose lists a motion's next layers take
     // the place of (`MovingLayers`).
     const painting: ?*const Tape.Effect = if (tape.decorOf(node)) |index| &tape.decors.items[index].effect else null;
@@ -1845,7 +1847,7 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     // `none`, whose clip still clips the color.
     const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else &.{};
     if (images.len != 0) {
-        const made = classes.layersOf(&layers, .{
+        const made = classes.layersOf(&layers, &placed, .{
             .images = images[0..@min(images.len, layers.len)],
             .sizes = l.background_size,
             .positions = l.background_position,
@@ -1913,7 +1915,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     const has_border = p.border_image_source != .none;
     const has_mask_border = p.mask_border_source != .none;
     // How the pictures of the layers are drawn goes with the group.
-    const has_look = (p.image_rendering != null or p.image_orientation != null) and (has_mask or has_border or has_mask_border or decor.effect.backgrounds.len != 0);
+    const has_look = ((p.image_rendering != null or p.image_orientation != null) and (has_mask or has_border or has_mask_border or decor.effect.backgrounds.len != 0)) or
+        (p.image_orientation == .none and decor.image != null);
     const given = contourOf(p, rules, if (has_radii) computed.radius else .{});
     const contour: ?style.paint.Contour = if (std.meta.eql(given, .{})) null else given;
     const view_box = if (decor.image != null) p.object_view_box else null;
@@ -1921,7 +1924,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     var group: style.Images = if (l.images) |own| own.* else .{};
     if (has_mask) {
         var layers: [16]style.Background = undefined;
-        const made = classes.layersOf(&layers, .{
+        var placed: [layers.len]style.paint.ComposedImage = undefined;
+        const made = classes.layersOf(&layers, &placed, .{
             .images = l.mask_image[0..@min(l.mask_image.len, layers.len)],
             .sizes = l.mask_size,
             .positions = l.mask_position,
@@ -1940,8 +1944,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
     if (contour) |held| group.contour = held;
     if (view_box) |shape| group.view_box = shape;
-    group.rendering = p.image_rendering orelse .auto;
-    group.turn = p.image_orientation orelse .from_image;
+    if (p.image_rendering) |rendering| group.rendering = rendering;
+    if (p.image_orientation) |turn| group.turn = turn;
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);
 }
 
@@ -2887,7 +2891,7 @@ noinline fn setGrouped(s: *Style, arena: Allocator, property: Property, value: V
             group.text_shadow = list;
             try s.setRare(arena, .layers, group);
         },
-        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .pointer_events, .scrollbar_color, .orphans, .widows => |tag| {
+        inline .text_underline_offset, .text_underline_position, .text_decoration_skip_ink, .visibility, .pointer_events, .scrollbar_color, .image_rendering, .image_orientation, .orphans, .widows => |tag| {
             const name = comptime rareOf(tag).?;
             const field: FieldOf(tag) = if (value == .inherit) null else value.as(FieldOf(tag));
             if (!s.hasRare(name) and field == null) return;
