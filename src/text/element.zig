@@ -1352,7 +1352,7 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
         if (paragraphs.has_rubies) try ruby.visitInputs(tape, declared, sink);
     }
     try sinkValue(sink, scale);
-    try sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(declared.unicode_bidi), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
+    try sinkValue(sink, [3]u8{ @backingInt(declared.text_align), @backingInt(embeddingOf(tape, paragraphs, declared)), @as(u8, @bitCast(tape.texts.items[declared.anchor].bidi)) });
     // Where the bytes of the texts end, which follow the anchor's in one piece
     // unless something else kept bytes between two texts.
     const bytes_start = texts[declared.anchor].start;
@@ -2567,7 +2567,7 @@ fn resolveLevels(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) 
     const shaped = &paragraphs.kept.items[p].shaped;
     const properties: bidi.Properties = .{
         .direction = tape.texts.items[declared.anchor].bidi.direction,
-        .unicode_bidi = declared.unicode_bidi,
+        .unicode_bidi = embeddingOf(tape, paragraphs, declared),
     };
     const controls = &paragraphs.controls;
     controls.clearRetainingCapacity();
@@ -2588,6 +2588,15 @@ fn resolveLevels(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32) 
     // Where every level is 0, a break leaves each side of it as it is.
     if (paragraphs.byte_levels.items.len != 0 and std.mem.findAny(u8, shaped.text.items, "\n\r") != null) return resolveSplitLevels(paragraphs, p, properties);
     if (controls.items.len != 0) try bidi.appendIsolates(own_gpa, &paragraphs.bidi, 0, end, &shaped.isolates);
+}
+
+/// The `unicode-bidi` of the block container that holds the lines of
+/// `declared`, which for an anonymous block is the box around it
+/// (css-writing-modes-4 §2.2).
+fn embeddingOf(tape: *const Tape, paragraphs: *const inline_layout.Scratch, declared: Tape.Paragraph) bidi.UnicodeBidi {
+    if (!declared.is_anonymous) return declared.unicode_bidi;
+    const container = tape.nodes.items(.parent)[declared.node];
+    return if (position.isBlockContainer(tape, container)) paragraphs.embeddingOf(container) else .normal;
 }
 
 /// The controls that the inline box of `edge` places in the text of

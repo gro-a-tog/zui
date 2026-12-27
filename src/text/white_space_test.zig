@@ -192,6 +192,45 @@ test "under plaintext each forced break starts a bidi paragraph with a direction
     try testing.expectEqual(80 - 16, penOf(&window, 5).x);
 }
 
+test "under plaintext a block among the runs starts a bidi paragraph with a direction of its own (css-writing-modes-4 §2.4.2)" {
+    const runs: []const Item = &.{ .{ .text = "ab" }, .{ .open = "b" }, .{ .open = "block" }, .close, .close, .{ .text = "\u{5d0}\u{5d1}" } };
+    var window = try open(runs, ".p { width: 80px; unicode-bidi: plaintext; text-align: start } .block { display: block; height: 4px }");
+    defer window.deinit();
+    try testing.expectEqual(0, penOf(&window, 0).x);
+    try testing.expectEqual(80 - 16, penOf(&window, 9).x);
+}
+
+/// Text on both sides of a block in one of class `outer`, each side the lines
+/// of an anonymous block.
+const Around = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+        const outer = ui.open(.{ .classes = comptime &.{.fromName("outer")}, .display = .block });
+        defer ui.close(outer);
+        for (0..2) |index| {
+            const lines = ui.openParagraph(.{ .display = .block, .id = .index(index) }, .{ .is_anonymous = true });
+            defer ui.closeParagraph(lines);
+            ui.write("\u{5d0} a", .{});
+        }
+    }
+};
+
+test "the lines of an anonymous block take the unicode-bidi of the block container around it, and take it again when it changes" {
+    var window: Window = try .init(testing.allocator, testing.io, Around, .{}, .{
+        .sheet = ".outer { font-size: 16px; width: 80px; unicode-bidi: plaintext } @media (width < 400px) { .outer { unicode-bidi: normal } }",
+        .size = .{ .w = 800, .h = 600 },
+    });
+    defer window.deinit();
+    try window.frame();
+    const paragraphs = &window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items;
+    for (paragraphs.*) |*kept| try testing.expectEqual(1, kept.shaped.base_level);
+    try window.resize(.{ .w = 300, .h = 600 }, 1);
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    for (paragraphs.*) |*kept| try testing.expectEqual(0, kept.shaped.base_level);
+}
+
 test "the place between two inline boxes takes the white-space of the box around both, and breaks where either side allows it" {
     // The words are 32 wide.
     const words: []const Item = &.{ .{ .open = "b" }, .{ .text = "aaaa" }, .close, .{ .open = "c" }, .{ .text = "bbbb" }, .close };
