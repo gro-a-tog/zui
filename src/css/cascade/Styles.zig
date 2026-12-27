@@ -4830,26 +4830,27 @@ fn put(
     const decor: ?*const Tape.Decor = if (found) |index| &tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
     // what the element declared, and what changes it restyles it.
-    const current: Style.Records = if (is_fresh) declared.records else .of(tape, node);
+    const held: Style.Records = if (is_fresh) undefined else .of(tape, node);
+    const current: *const Style.Records = if (is_fresh) &declared.records else &held;
     // An element that declared no record and holds none gets one only from
     // what the style says, which is the same for each element that shares
     // it.
-    const is_bare = declared.isBare() and current.isEmpty();
+    const is_bare = declared.isBare() and (is_fresh or current.isEmpty());
     // Building and comparing the records cost each cell of the benchmark's
     // sheet about 450 instructions, the same for every cell of one style.
-    var next_records = if (is_bare and shared.bare_records != null) reused: {
-        var reused = shared.bare_records.?;
-        if (reused.flexbox) |*record| record.node = node;
-        break :reused reused;
-    } else next: {
-        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current, view.alignAround(tape, node));
-        if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
-        break :next next;
-    };
-    if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
+    // They are written in place, since a copy costs every element.
+    var next_records: Style.Records = undefined;
+    if (is_bare and shared.bare_records != null) {
+        next_records = shared.bare_records.?;
+        if (next_records.flexbox) |*record| record.node = node;
+    } else {
+        next_records = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current.*, view.alignAround(tape, node));
+        if (is_bare) shared.bare_records = if (isNodeFree(next_records)) next_records else null;
+    }
+    if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current.*);
     if (extended and rules.features.contains(.inline_align)) try computed.alignRecords(&next_records, arena, node);
     if (extended and view.flows.items.len != 0) noteFlow(&next_records, tape, view, node, computed);
-    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current);
+    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current.*);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
@@ -4868,8 +4869,8 @@ fn put(
     } else if (found) |index| {
         _ = tape.decors.orderedRemove(index);
     }
-    try Style.writeRecords(tape, gpa, node, next_records, current);
     if (next_records.handed.direction != current.handed.direction) has_new_direction.* = true;
+    try Style.writeRecords(tape, gpa, node, next_records, current.*);
     return true;
 }
 

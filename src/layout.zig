@@ -632,16 +632,17 @@ fn runAs(
     var has_share = false;
     var asked: u32 = 0;
     if (flexible) {
-        const index = &scratch.flexbox_index;
-        try index.resize(scratch.gpa, nodes.len);
-        @memset(index.items, Tape.RareLayout.none);
+        try scratch.flexbox_index.resize(scratch.gpa, nodes.len);
+        // The loop would read a pointer in the scratch again for each record.
+        const index = scratch.flexbox_index.items;
+        @memset(index, Tape.RareLayout.none);
         var alignments: std.EnumSet(style.AlignSelf) = .empty;
         // Each keeps the bits that any record sets, which takes no branch.
         var orders: i32 = 0;
         var shares: u1 = 0;
         var contained: u16 = 0;
         for (tape.rare_layouts.items, 0..) |*flexbox, i| {
-            index.items[flexbox.node] = @intCast(i);
+            index[flexbox.node] = @intCast(i);
             displays.insert(flexbox.display);
             alignments.insert(flexbox.align_self);
             orders |= flexbox.order;
