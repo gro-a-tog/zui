@@ -122,8 +122,9 @@ q::after { content: close-quote; }
    box, so the loader declares a `br` as an element that holds a preserved
    line break, and this rule gives it its parent's font and line height,
    which no rule of a page overrides: an important declaration of the
-   first layer beats every other. */
-br { white-space: pre; font: inherit !important; }
+   first layer beats every other. In quirks mode its line height counts. */
+br { white-space: pre; }
+:root:not([zui-wpt-quirks]) br { font: inherit !important; }
 br[clear=left i] { clear: left; }
 br[clear=right i] { clear: right; }
 br[clear=all i], br[clear=both i] { clear: both; }

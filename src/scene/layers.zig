@@ -200,6 +200,7 @@ fn waitFor(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, tape: *Ta
                 return;
             },
             .fallback => |backed| return waitFor(target, gpa, io, wake, tape, backed.image, turn, key),
+            .placed => |placed| return waitFor(target, gpa, io, wake, tape, placed.image, turn, key),
         },
         .none, .linear, .radial, .conic, .set => return,
     };
@@ -214,19 +215,32 @@ pub fn appendLayer(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pi
 /// Appends the records of one layer placed and sized in `area`, which
 /// paints inside `painted`, a box whose corners have `radii`.
 pub fn appendPlaced(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
-    return appendTiles(false, gpa, records, pictures, layer, area, painted, radii);
+    return appendTiles(false, gpa, records, pictures, layer, layer.position, area, painted, radii);
 }
 
-/// `appendPlaced`, with `is_rare` for an image made of others and for tiles
-/// that `round` fits. A copy of its own for those, since the calls they take
-/// would cost every other layer registers.
-fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+/// `appendPlaced` for a layer that is rare to `appendTiles`.
+noinline fn appendRare(gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
+    var inner = layer;
+    var spot: style.paint.LayerPosition = .{ .x = .{ .distance = layer.position.x }, .y = .{ .distance = layer.position.y } };
+    if (layer.image == .composed and layer.image.composed.* == .placed) {
+        const placed = layer.image.composed.placed;
+        inner.image = placed.image;
+        spot = placed.position;
+    }
+    return appendTiles(true, gpa, records, pictures, inner, spot, area, painted, radii);
+}
+
+/// `appendPlaced` of a layer that lies at `spot`, with `is_rare` for an image
+/// made of others, for a place that a math function gives and for tiles that
+/// `round` fits. A copy of its own for those, since the calls they take would
+/// cost every other layer registers.
+fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, layer: Background, spot: if (is_rare) style.paint.LayerPosition else style.paint.Position, area: Rect, painted: Rect, radii: geometry.Corners) Allocator.Error!?Rect {
     if (layer.image == .none) return null;
     if (!(painted.w > 0 and painted.h > 0)) return null;
     const image, const found = if (is_rare) composed_image.find(pictures, layer.image) orelse return null else find(pictures, layer.image);
     if (!is_rare) {
         if (found == .missing and image != .composed) return null;
-        if (found == .missing or layer.repeat_x == .round or layer.repeat_y == .round) return @call(.never_inline, appendTiles, .{ true, gpa, records, pictures, layer, area, painted, radii });
+        if (found == .missing or layer.repeat_x == .round or layer.repeat_y == .round) return appendRare(gpa, records, pictures, layer, area, painted, radii);
     }
     // A gradient that no size is given fills the area it is placed in.
     var tile: geometry.Size = if (!is_rare and found == .gradient and layer.size.isAuto()) .{ .w = area.w, .h = area.h } else tileSize(layer.size, found.size(), .{ .w = area.w, .h = area.h }) orelse return null;
@@ -234,8 +248,8 @@ fn appendTiles(comptime is_rare: bool, gpa: Allocator, records: *std.ArrayList(R
     if (!(tile.w > 0 and tile.h > 0)) return null;
 
     const position: geometry.Point = .{
-        .x = area.x + layer.position.x.resolve(area.w - tile.w),
-        .y = area.y + layer.position.y.resolve(area.h - tile.h),
+        .x = area.x + spot.x.resolve(area.w - tile.w),
+        .y = area.y + spot.y.resolve(area.h - tile.h),
     };
     var across = tilesAlong(layer.repeat_x, area.x, area.w, position.x, tile.w, painted.x, painted.w);
     var down = tilesAlong(layer.repeat_y, area.y, area.h, position.y, tile.h, painted.y, painted.h);

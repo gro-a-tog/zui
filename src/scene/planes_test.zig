@@ -232,3 +232,42 @@ test "a 3D element with no transform goes over the planes painted before it at t
     defer window.deinit();
     try testing.expectEqual(blue, at(&window, 30, 30));
 }
+
+/// A blue box in one or two others, by the classes `outer`, `middle` and
+/// `inner`.
+const Classed = struct {
+    pub const Props = struct { middle: ?style.Display };
+
+    pub fn render(_: *Classed, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(20) });
+        defer ui.close(root);
+        const outer = ui.open(.{ .classes = &.{.named("outer")} });
+        defer ui.close(outer);
+        const middle = if (props.middle) |display| ui.open(.{ .display = display }) else null;
+        defer if (middle) |holder| ui.close(holder);
+        ui.close(ui.open(sized(.{ .classes = &.{.named("inner")} })));
+    }
+};
+
+test "an element that makes no box leaves the 3D space of its parent to what it holds (css-display-3 §2.5)" {
+    for ([_]?style.Display{ null, .contents, .flex }, [_]Color{ blue, blue, white }) |middle, color| {
+        var window = try open(Classed, .{ .middle = middle });
+        defer window.deinit();
+        try window.setSheet(".outer { transform: rotateX(90deg); transform-style: preserve-3d } .inner { transform: rotateX(-90deg) }", null);
+        try window.frame();
+        try testing.expectEqual(color, at(&window, 30, 30));
+    }
+}
+
+test "an element that will take a transform has a side of its own in a 3D space (css-will-change-1 §3)" {
+    for ([_][:0]const u8{
+        ".outer { transform: rotateY(180deg); transform-style: preserve-3d; backface-visibility: hidden } .inner { will-change: transform }",
+        ".outer { transform: rotateY(180deg); transform-style: preserve-3d; backface-visibility: hidden } .inner { will-change: opacity }",
+    }, [_]Color{ blue, white }) |sheet, color| {
+        var window = try open(Classed, .{ .middle = null });
+        defer window.deinit();
+        try window.setSheet(sheet, null);
+        try window.frame();
+        try testing.expectEqual(color, at(&window, 30, 30));
+    }
+}

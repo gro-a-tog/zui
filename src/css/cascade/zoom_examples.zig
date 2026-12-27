@@ -48,7 +48,7 @@ test "zoom multiplies the lengths of its element and of what is inside, and no p
 test "zoom reaches the lengths inside a calculation, a track and a list, and leaves what counts something else" {
     var window = try open(&box("grid", &.{ box("first", &.{}), box("second", &.{}) }),
         \\.grid { zoom: 2; display: grid; width: 100px; height: 40px; grid-template-columns: calc(50% + 10px) 1fr; opacity: 0.5; line-height: 1.5 }
-        \\.first { margin-left: calc(10% + 1px); transform: translate(4px) perspective(100px); border-image: linear-gradient(red, blue) 3; background-image: linear-gradient(red 5px, blue), conic-gradient(red 90deg, blue), url(a.png), image-set(url(a.png) 1x, url(b.png) 3x); background-size: min(100%, 30px) 7px; text-decoration-thickness: calc(10% + 2px); text-autospace-size: 0.25 }
+        \\.first { margin-left: calc(10% + 1px); transform: translate(4px) perspective(100px); border-image: linear-gradient(red, blue) 3; background-image: linear-gradient(red 5px, blue), conic-gradient(red 90deg, blue), url(a.png), image-set(url(a.png) 1x, url(b.png) 3x); background-size: min(100%, 30px) 7px; background-position: max(10%, 5px) 3px, 0 0, 0 0, 0 0; text-decoration-thickness: calc(10% + 2px); text-autospace-size: 0.25 }
     );
     defer window.deinit();
     const grid = computed(&window, .named("grid"));
@@ -62,7 +62,7 @@ test "zoom reaches the lengths inside a calculation, a track and a list, and lea
     const matrix = first.rare(.transforms).transform.?;
     try testing.expectEqual(.{ 8, -1.0 / 200.0 }, .{ matrix.r0.w, matrix.r3.z });
     const layers = first.rare(.layers).backgrounds;
-    try testing.expectEqual(10, layers[0].image.linear.stops[0].at.?.px);
+    try testing.expectEqual(10, layers[0].image.composed.placed.image.linear.stops[0].at.?.px);
     try testing.expectEqual(90, layers[1].image.conic.stops[0].at.?.px);
     for (layers[2..4], [_][]const u8{ "a.png", "b.png" }, [_]f32{ 0.5, 1.5 }) |layer, name, resolution| {
         const shown = layer.image.resolved(1);
@@ -71,6 +71,8 @@ test "zoom reaches the lengths inside a calculation, a track and a list, and lea
     }
     const size = layers[0].size.size;
     try testing.expectEqual(.{ 20, 60, 14 }, .{ size.width.resolve(20).?, size.width.resolve(100).?, size.height.resolve(100).? });
+    const place = layers[0].image.composed.placed.position;
+    try testing.expectEqual(.{ 10, 20, 6 }, .{ place.x.resolve(20), place.x.resolve(200), place.y.resolve(20) });
     try testing.expectEqual(0.25, window.core.groups.spacingOf(examples.inherited(&window, .named("first")).spacing).autospace_size);
     const decorations = window.core.views.items(.tape)[Core.root].decorations.?.entries.items;
     try testing.expectEqual(style.Distance{ .px = 4, .percent = 0.1 }, decorations[0].declared.thickness.sum);
@@ -158,6 +160,20 @@ test "inherit takes what does nothing on the parent, at the zoom of the element"
     defer window.deinit();
     try testing.expectEqual(24, rect(&window, .named("placed")).x);
     try testing.expectEqual(10, computed(&window, .named("placed")).rare(.layers).outline_width);
+}
+
+test "zoom multiplies the length that raises a box in its line, and an inherited one" {
+    const VerticalAlign = @import("../../layout/inline.zig").VerticalAlign;
+    var window = try open(&box("outer", &.{ box("own", &.{}), box("taken", &.{}), box("share", &.{}) }),
+        \\.outer { vertical-align: 5px; display: inline-block }
+        \\.own { zoom: 2; vertical-align: -10px }
+        \\.taken { zoom: 2; vertical-align: inherit }
+        \\.share { zoom: 2; vertical-align: 50% }
+    );
+    defer window.deinit();
+    try testing.expectEqual(VerticalAlign.length(-20), computed(&window, .named("own")).vertical_align);
+    try testing.expectEqual(VerticalAlign.length(10), computed(&window, .named("taken")).vertical_align);
+    try testing.expectEqual(VerticalAlign.percent(50), computed(&window, .named("share")).vertical_align);
 }
 
 test "a table inherits border-spacing and border-collapse through what is no table" {

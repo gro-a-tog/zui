@@ -932,6 +932,8 @@ css/CSS2/borders/border-width-007.xht
 css/CSS2/borders/border-width-008.xht
 css/CSS2/borders/border-width-009.xht
 css/CSS2/borders/border-width-010.xht
+css/CSS2/borders/border-width-011.xht
+css/CSS2/borders/border-width-012.xht
 css/CSS2/borders/border-width-013.xht
 css/CSS2/borders/border-width-014.xht
 css/CSS2/borders/border-width-applies-to-008.xht
@@ -1133,6 +1135,7 @@ css/CSS2/css1/c534-bgre-000.xht
 css/CSS2/css1/c534-bgre-001.xht
 css/CSS2/css1/c534-bgreps-000.xht
 css/CSS2/css1/c534-bgreps-001.xht
+css/CSS2/css1/c534-bgreps-002.xht
 css/CSS2/css1/c534-bgreps-003.xht
 css/CSS2/css1/c534-bgreps-004.xht
 css/CSS2/css1/c534-bgreps-005.xht
@@ -1143,6 +1146,7 @@ css/CSS2/css1/c541-word-sp-001.xht
 css/CSS2/css1/c542-letter-sp-000.xht
 css/CSS2/css1/c542-letter-sp-001.xht
 css/CSS2/css1/c544-valgn-001.xht
+css/CSS2/css1/c545-txttrans-000.xht
 css/CSS2/css1/c547-indent-000.xht
 css/CSS2/css1/c548-leadin-000.xht
 css/CSS2/css1/c548-ln-ht-000.xht
@@ -3041,6 +3045,7 @@ css/CSS2/normal-flow/blocks-022.xht
 css/CSS2/normal-flow/blocks-025.xht
 css/CSS2/normal-flow/child-bottom-margin-in-unresolvable-percentage-height.html
 css/CSS2/normal-flow/clearance-covers-the-margin-of-a-collapsed-through-block-in-inline.html
+css/CSS2/normal-flow/float-percentage-resolution-quirks-mode.html
 css/CSS2/normal-flow/height-001.xht
 css/CSS2/normal-flow/height-002.xht
 css/CSS2/normal-flow/height-003.xht
@@ -5989,11 +5994,13 @@ css/compositing/mix-blend-mode/mix-blend-mode-intermediate-element-overflow-hidd
 css/compositing/mix-blend-mode/mix-blend-mode-mask.html
 css/compositing/mix-blend-mode/mix-blend-mode-overflowing-child-of-blended-element.html
 css/compositing/mix-blend-mode/mix-blend-mode-overflowing-child.html
+css/compositing/mix-blend-mode/mix-blend-mode-paragraph.html
 css/compositing/mix-blend-mode/mix-blend-mode-parent-element-overflow-hidden-and-border-radius-2.html
 css/compositing/mix-blend-mode/mix-blend-mode-parent-element-overflow-hidden-and-border-radius.html
 css/compositing/mix-blend-mode/mix-blend-mode-parent-element-overflow-scroll-blended-position-fixed.html
 css/compositing/mix-blend-mode/mix-blend-mode-parent-element-overflow-scroll.html
 css/compositing/mix-blend-mode/mix-blend-mode-parent-with-border-radius.html
+css/compositing/mix-blend-mode/mix-blend-mode-parent-with-text.html
 css/compositing/mix-blend-mode/mix-blend-mode-plus-lighter-basic.html
 css/compositing/mix-blend-mode/mix-blend-mode-root-element-group.html
 css/compositing/mix-blend-mode/mix-blend-mode-rotated-clip.html
@@ -6007,6 +6014,8 @@ css/compositing/root-element-background-image-transparency-002.html
 css/compositing/root-element-background-image-transparency-003.html
 css/compositing/root-element-background-image-transparency-004.html
 css/compositing/root-element-background-transparency.html
+css/compositing/root-element-blend-mode.html
+css/compositing/root-element-filter.html
 css/compositing/root-element-opacity.html
 css/css-align/abspos/align-items-static-position-001.tentative.html
 css/css-align/abspos/align-items-static-position-002.tentative.html
@@ -6128,6 +6137,7 @@ css/css-anchor-position/anchor-position-inline-001.html # positions
 css/css-anchor-position/anchor-position-inline-002.html # positions
 css/css-anchor-position/anchor-position-inline-003.html # positions
 css/css-anchor-position/anchor-position-inline-004.html
+css/css-anchor-position/anchor-position-inline-005.html
 css/css-anchor-position/anchor-position-inline-006.html
 css/css-anchor-position/anchor-position-multicol-001.html # positions
 css/css-anchor-position/anchor-position-multicol-002.html
@@ -6152,6 +6162,7 @@ css/css-anchor-position/anchor-size-css-zoom.html
 css/css-anchor-position/anchor-size-function-chain-pseudo-elements.html
 css/css-anchor-position/anchor-size-function-chain.html # positions
 css/css-anchor-position/anchor-size-minmax-001.html # positions
+css/css-anchor-position/anchor-size-replaced-001.html # positions
 css/css-anchor-position/anchored-c-v-hidden.html
 css/css-anchor-position/auto-margins-position-area.html
 css/css-anchor-position/grid-position-area-basic.html
@@ -6232,6 +6243,7 @@ css/css-animations/animate-font-size-with-margin-override.html
 css/css-animations/animation-delay-011.html
 css/css-animations/animation-delay-012.html
 css/css-animations/animation-duration-infinite.html
+css/css-animations/animation-important-002.html
 css/css-animations/animation-name-in-shadow-part-inner-match.html
 css/css-animations/animation-name-in-shadow-part-outer-match.html
 css/css-animations/animation-name-in-shadow-part.html
@@ -6293,6 +6305,7 @@ css/css-backgrounds/background-clip/clip-border-area-text-non-solid.html
 css/css-backgrounds/background-clip/clip-border-area-text.html
 css/css-backgrounds/background-clip/clip-border-shape-table-part-background.html
 css/css-backgrounds/background-clip/clip-rounded-corner.html
+css/css-backgrounds/background-clip/clip-text-blend-mode.html
 css/css-backgrounds/background-clip/clip-text-composited-descendant-with-bg-color.html
 css/css-backgrounds/background-clip/clip-text-descendants.html
 css/css-backgrounds/background-clip/clip-text-ellipsis.html
@@ -6363,6 +6376,9 @@ css/css-backgrounds/background-origin/origin-padding-box.html
 css/css-backgrounds/background-origin/origin-padding-box_with_position.html
 css/css-backgrounds/background-origin/origin-padding-box_with_size.html
 css/css-backgrounds/background-paint-order-001.html
+css/css-backgrounds/background-position-calc-minmax-001.html
+css/css-backgrounds/background-position-negative-percentage-comparison-002.html
+css/css-backgrounds/background-position-negative-percentage-comparison.html
 css/css-backgrounds/background-position-three-four-values.html
 css/css-backgrounds/background-position/background-position-bottom-right-repeat-round.html
 css/css-backgrounds/background-position/subpixel-position-center.tentative.html
@@ -6580,6 +6596,7 @@ css/css-borders/border-image-width-005.xht
 css/css-borders/border-image-width-006.xht
 css/css-borders/border-image-width-007.xht
 css/css-borders/border-image-width-008.html
+css/css-borders/border-image-width-009.html
 css/css-borders/border-image-width-should-extend-to-padding.html
 css/css-borders/border-left-width-medium.html
 css/css-borders/border-left-width-thick.html
@@ -6680,6 +6697,11 @@ css/css-borders/corner-shape/corner-shape-opposite-scale-mixed.html
 css/css-borders/corner-shape/corner-shape-opposite-scale-notch.html
 css/css-borders/corner-shape/corner-shape-opposite-scale-scoop.html
 css/css-borders/corner-shape/corner-shape-opposite-scale-superellipse.html
+css/css-borders/corner-shape/corner-shape-outline-negative-offset-bevel.html
+css/css-borders/corner-shape/corner-shape-outline-negative-offset-notch001.html
+css/css-borders/corner-shape/corner-shape-outline-negative-offset-notch002.html
+css/css-borders/corner-shape/corner-shape-outline-negative-offset-notch003.html
+css/css-borders/corner-shape/corner-shape-outline-negative-offset-square.html
 css/css-borders/corner-shape/corner-shape-overflow-clip-margin.html
 css/css-borders/corner-shape/corner-shape-overflow-clip-one-axis-composited.html
 css/css-borders/corner-shape/corner-shape-scoop.html
@@ -7664,6 +7686,7 @@ css/css-cascade/all-prop-001.html
 css/css-cascade/all-prop-002.html
 css/css-cascade/all-prop-inherit-color.html
 css/css-cascade/all-prop-initial-color.html
+css/css-cascade/all-prop-initial-visited.html
 css/css-cascade/all-prop-revert-color.html
 css/css-cascade/all-prop-revert-visited.html
 css/css-cascade/all-prop-unset-color.html
@@ -7685,12 +7708,14 @@ css/css-cascade/revert-layer-009.html
 css/css-cascade/revert-layer-010.html
 css/css-cascade/revert-layer-011.html
 css/css-cascade/revert-layer-012.html
+css/css-cascade/revert-val-001.html
 css/css-cascade/revert-val-002.html
 css/css-cascade/scope-featureless.html
 css/css-cascade/scope-pseudo-element.html
 css/css-cascade/unset-val-001.html
 css/css-cascade/unset-val-002.html
 css/css-color-adjust/rendering/dark-color-scheme/color-scheme-rule-cache.html
+css/css-color-adjust/rendering/dark-color-scheme/color-scheme-visited-link-initial.html
 css/css-color-adjust/rendering/dark-color-scheme/prefers-color-scheme-meta-light-dark.html
 css/css-color-hdr/rec2100-hlg-001.html
 css/css-color-hdr/rec2100-hlg-002.html
@@ -7734,6 +7759,7 @@ css/css-color/color-mix-currentcolor-001.html
 css/css-color/color-mix-currentcolor-002.html
 css/css-color/color-mix-currentcolor-003.html
 css/css-color/color-mix-currentcolor-nested-for-color-property.html
+css/css-color/color-mix-currentcolor-visited.html
 css/css-color/color-mix-percents-01.html
 css/css-color/color-mix-percents-02.html
 css/css-color/composited-filters-under-opacity.html
@@ -7741,6 +7767,7 @@ css/css-color/contrast-color-001.html
 css/css-color/contrast-color-style-query.html
 css/css-color/currentcolor-001.html
 css/css-color/currentcolor-002.html
+css/css-color/currentcolor-004.html
 css/css-color/currentcolor-visited-fallback.html
 css/css-color/deprecated-sameas-001.html
 css/css-color/deprecated-sameas-002.html
@@ -7993,7 +8020,11 @@ css/css-color/t43-svg-keywords-a.xht
 css/css-color/t44-currentcolor-background-b.xht
 css/css-color/t44-currentcolor-border-b.xht
 css/css-color/t44-currentcolor-inherited-c.xht
+css/css-color/tagged-images-001.html
 css/css-color/tagged-images-002.html
+css/css-color/tagged-images-003.html
+css/css-color/tagged-images-004.html
+css/css-color/untagged-images-001.html
 css/css-color/xyz-001.html
 css/css-color/xyz-002.html
 css/css-color/xyz-003.html
@@ -8089,6 +8120,7 @@ css/css-conditional/container-queries/container-units-gradient.html
 css/css-conditional/container-queries/container-units-rule-cache.html
 css/css-conditional/container-queries/container-units-sharing-via-rule-node.html
 css/css-conditional/container-queries/counters-in-container.html
+css/css-conditional/container-queries/display-in-container.html
 css/css-conditional/container-queries/flex-basis-with-container-type.html
 css/css-conditional/container-queries/inner-first-line-non-matching.html
 css/css-conditional/container-queries/multicol-inside-container.html
@@ -10813,6 +10845,8 @@ css/css-grid/placement/grid-placement-huge-negative-indexes-001.html # positions
 css/css-grid/placement/grid-placement-invalid-double-span-001.html # positions
 css/css-grid/placement/grid-placement-items-spanning-multiple-rows-001.html
 css/css-grid/placement/grid-placement-items-spanning-multiple-rows-002.html
+css/css-grid/placement/grid-placement-named-grid-area-resolution-001.html # positions
+css/css-grid/placement/grid-placement-named-lines-and-areas-001.html # positions
 css/css-grid/placement/grid-placement-negative-integer-explicit-grid-001.html # positions
 css/css-grid/placement/grid-placement-negative-position-resolution-001.html # positions
 css/css-grid/placement/grid-placement-unknown-named-area-001.html # positions
@@ -11049,6 +11083,7 @@ css/css-images/image-orientation/image-orientation-mask-image.html
 css/css-images/image-orientation/image-orientation-none-background-repeat.html
 css/css-images/image-orientation/image-orientation-none-border-image-repeat.html
 css/css-images/image-orientation/image-orientation-none-content-images.html
+css/css-images/image-orientation/image-orientation-none.html
 css/css-images/image-rendering-border-image.html
 css/css-images/image-set/image-set-all-options-invalid.html
 css/css-images/image-set/image-set-calc-x-rendering-2.html
@@ -11186,7 +11221,11 @@ css/css-images/tiled-radial-gradients.html
 css/css-inline/baseline-source/baseline-source-inline-box.html
 css/css-inline/baseline-source/baseline-source-last-004.html
 css/css-inline/br-font-size.html
+css/css-inline/br-line-height-inherited-quirks.html
+css/css-inline/br-line-height-shrink-quirks.html
 css/css-inline/br-line-height-shrink.html
+css/css-inline/br-line-height-stretch-quirks.html
+css/css-inline/br-line-height-zero-quirks.html
 css/css-inline/br-line-height-zero.html
 css/css-inline/br-line-height.html
 css/css-inline/firefox-bug-2073465.html
@@ -12398,6 +12437,7 @@ css/css-overflow/text-overflow-string-001.html
 css/css-overflow/text-overflow-string-002.html
 css/css-overflow/text-overflow-string-003.html
 css/css-overflow/text-overflow-string-004.html
+css/css-overflow/text-overflow-string-005.html
 css/css-overflow/text-overflow-string-006.html
 css/css-overflow/text-overflow-string-007.html
 css/css-overflow/text-overflow-string-008.html
@@ -13305,7 +13345,11 @@ css/css-sizing/intrinsic-percent-non-replaced-005.html
 css/css-sizing/intrinsic-percent-non-replaced-007.html
 css/css-sizing/intrinsic-percent-non-replaced-008.html
 css/css-sizing/intrinsic-percent-replaced-001.html
+css/css-sizing/intrinsic-percent-replaced-002.html
+css/css-sizing/intrinsic-percent-replaced-003.html
+css/css-sizing/intrinsic-percent-replaced-004.html
 css/css-sizing/intrinsic-percent-replaced-005.html
+css/css-sizing/intrinsic-percent-replaced-006.html
 css/css-sizing/intrinsic-percent-replaced-007.html
 css/css-sizing/intrinsic-percent-replaced-009.html
 css/css-sizing/intrinsic-percent-replaced-010.html
@@ -13326,6 +13370,9 @@ css/css-sizing/intrinsic-percent-replaced-029.tentative.html
 css/css-sizing/intrinsic-percent-replaced-031.html
 css/css-sizing/intrinsic-percent-replaced-032.html
 css/css-sizing/intrinsic-percent-replaced-033.html # positions
+css/css-sizing/intrinsic-percent-replaced-034.html
+css/css-sizing/intrinsic-percent-replaced-035.html
+css/css-sizing/intrinsic-percent-replaced-036.html
 css/css-sizing/intrinsic-size-min-content-box-sizing.html
 css/css-sizing/keyword-min-max-width-with-fixed-width-contribution.html # positions
 css/css-sizing/keyword-sizes-for-intrinsic-contributions-002.html # positions
@@ -15172,6 +15219,7 @@ css/css-transforms/backface-visibility-with-sibling-001.html
 css/css-transforms/composited-under-rotateY-180deg-clip-perspective.html
 css/css-transforms/composited-under-rotateY-180deg-clip.html
 css/css-transforms/composited-under-rotateY-180deg-perspective.html
+css/css-transforms/composited-under-rotateY-180deg-preserve-3d.html
 css/css-transforms/composited-under-rotateY-180deg.html
 css/css-transforms/css-rotate-2d-3d-001.html
 css/css-transforms/css-scale-nested-001.html
@@ -15455,6 +15503,7 @@ css/css-transforms/transform3d-preserve3d-010.html
 css/css-transforms/transform3d-preserve3d-011.html
 css/css-transforms/transform3d-preserve3d-012.html
 css/css-transforms/transform3d-preserve3d-013.html
+css/css-transforms/transform3d-preserve3d-014.html
 css/css-transforms/transform3d-rotate3d-001.html
 css/css-transforms/transform3d-rotate3d-002.html
 css/css-transforms/transform3d-rotatex-001.html
@@ -15672,6 +15721,7 @@ css/css-values/tree-counting/sibling-count-rule-cache.html
 css/css-values/urls/integrity/url-font-integrity-same-origin-negative.html
 css/css-values/urls/integrity/url-font-integrity-same-origin.html
 css/css-values/urls/integrity/url-image-integrity-same-origin-negative.html
+css/css-values/urls/integrity/url-image-integrity-same-origin.html
 css/css-values/vh-calc-support-pct.html
 css/css-values/vh-em-inherit.html
 css/css-values/vh-inherit.html
@@ -15913,6 +15963,7 @@ css/css-viewport/zoom/flex-item-margin.html # positions
 css/css-viewport/zoom/font-size-keyword-specified.html
 css/css-viewport/zoom/font-size.html
 css/css-viewport/zoom/grid.html
+css/css-viewport/zoom/image-intrinsic-size.html
 css/css-viewport/zoom/inherited-length.html
 css/css-viewport/zoom/inherited.html
 css/css-viewport/zoom/letter-spacing.html
@@ -15949,6 +16000,7 @@ css/css-viewport/zoom/translate-matrix-zoom-anim-accumulate.html
 css/css-viewport/zoom/translate-zoom-anim-calc.html
 css/css-viewport/zoom/translate-zoom-anim.html
 css/css-viewport/zoom/translate.html
+css/css-viewport/zoom/vertical-align.html
 css/css-viewport/zoom/word-spacing.html
 css/css-viewport/zoom/zoom-precision.html
 css/css-will-change/will-change-abspos-cb-001.html
@@ -16227,6 +16279,7 @@ css/css-writing-modes/percent-padding-vlr-003.xht
 css/css-writing-modes/percent-padding-vrl-002.xht
 css/css-writing-modes/percentage-padding-in-shrink-to-fit.html
 css/css-writing-modes/replaced-content-image-004.html
+css/css-writing-modes/sideways-inline-004.html
 css/css-writing-modes/sizing-orthog-htb-in-vlr-010.xht
 css/css-writing-modes/sizing-orthog-htb-in-vlr-016.xht
 css/css-writing-modes/sizing-orthog-htb-in-vlr-022.xht
@@ -16440,6 +16493,7 @@ css/filter-effects/fixed-pos-filter-clip-002.html
 css/filter-effects/grayscale-clip-border-radius.html
 css/filter-effects/hidpi-invert-filter-background.html
 css/filter-effects/invert-scale.html
+css/filter-effects/root-element-with-opacity-filter-001.html
 css/filter-effects/svg-relative-urls-002.html
 css/filter-effects/will-change-blur-filter-under-clip.html
 css/mediaqueries/aspect-ratio-001.html
@@ -16483,6 +16537,8 @@ css/mediaqueries/mq-negative-range-002.html
 css/mediaqueries/mq-range-001.html
 css/mediaqueries/negation-001.html
 css/mediaqueries/negation-002.html
+css/mediaqueries/scripting-print-noscript.html
+css/mediaqueries/scripting-print-script.html
 css/motion/offset-distance-001.html
 css/motion/offset-distance-002.html
 css/motion/offset-distance-003.html
@@ -16603,6 +16659,7 @@ css/selectors/has-visited.html
 css/selectors/historical-xmlid.xht
 css/selectors/is-default-ns-001.html
 css/selectors/is-where-pseudo-elements.html
+css/selectors/is-where-visited.html
 css/selectors/not-default-ns-001.html
 css/selectors/not-links.html
 css/selectors/nth-child-and-nth-last-child.html
