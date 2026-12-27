@@ -1880,8 +1880,9 @@ fn alignedBy(alignment: style.anchor.Alignment, span: style.anchor.Area.Span, wa
     return made;
 }
 
-/// Whether element `n` of `tape` is a scroll container.
-fn isScrollContainer(tape: *const Tape, n: u32) bool {
+/// Whether element `n` of `tape` is a scroll container, which one that hides
+/// what overflows it is too (css-overflow-3 §3.1).
+pub fn isScrollContainer(tape: *const Tape, n: u32) bool {
     return tape.nodes.items(.layout)[n].scroll != .none or position.rareLayoutOf(tape, n).context == .scroll_container;
 }
 
