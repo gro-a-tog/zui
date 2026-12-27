@@ -370,10 +370,6 @@ pub noinline fn turnContent(tape: *Tape, paragraph: u32, is_back: bool) void {
     }
 }
 
-fn orderRecord(node: u32, record: Tape.RareLayout) std.math.Order {
-    return std.math.order(node, record.node);
-}
-
 /// Notes again, once `held` and `record` are turned, how a picture that a
 /// sheet sizes takes its width from its height.
 pub fn notePicture(scratch: *Tape.LayoutScratch, held: *const Tape.Layout, record: *const Tape.RareLayout, lengths: *style.Lengths) void {
