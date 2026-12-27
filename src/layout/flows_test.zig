@@ -89,9 +89,8 @@ fn expectTurned(page: *const Element, css: []const u8) !void {
 }
 
 fn openIn(root: *const Element, mode: WritingMode, direction: []const u8, css: []const u8) !TestWindow {
-    const name = try testing.allocator.dupe(u8, @tagName(mode));
+    const name = try nameOf(mode);
     defer testing.allocator.free(name);
-    std.mem.replaceScalar(u8, name, '_', '-');
     const sheet = try testing.allocator.printSentinel(".root {{ writing-mode: {s}; direction: {s} }}\n{s}", .{ name, direction, css }, 0);
     defer testing.allocator.free(sheet);
     return examples.open(root, sheet);
@@ -268,4 +267,228 @@ test "the mode of the body is that of the page around it (css-writing-modes-4 §
     const size = window.core.scene.viewport;
     try testing.expectEqual(Rect{ .x = size.w - 36, .y = 0, .w = 36, .h = size.h }, examples.rect(&window, .named("page")));
     try testing.expectEqual(Rect{ .x = size.w - 28, .y = 8, .w = 20, .h = size.h - 16 }, examples.rect(&window, .named("body")));
+}
+
+test "a flex container lays out along and across the lines of each mode (css-flexbox-1 §3)" {
+    try expectTurned(&box("page", &.{
+        box("row", &.{ box("fixed", &.{}), box("grown", &.{}), box("end", &.{}), box("late", &.{}) }),
+        box("column", &.{ box("fixed", &.{}), box("grown", &.{}), box("pushed", &.{}) }),
+        box("lines", &.{ box("wide", &.{}), box("wide", &.{}), box("wide", &.{}) }),
+    }),
+        \\.page { display: flow-root; inline-size: 240px; block-size: 400px }
+        \\.row { display: flex; column-gap: 6px; padding-inline: 10px 4px; block-size: 60px; align-items: center }
+        \\.fixed { inline-size: 30px; block-size: 20px; order: 1 }
+        \\.grown { flex: 1 1 0; block-size: 10%; align-self: stretch; margin-block-start: 5px }
+        \\.end { inline-size: 14px; block-size: 8px; align-self: flex-end; margin-inline: 3px 7px }
+        \\.late { inline-size: 18px; align-self: stretch; order: 2 }
+        \\.column { display: flex; flex-direction: column-reverse; row-gap: 5px; block-size: 120px; align-items: flex-start }
+        \\.pushed { inline-size: 60px; block-size: 12px; margin-block-end: auto; align-self: flex-end }
+        \\.lines { display: flex; flex-wrap: wrap; justify-content: space-between; align-content: flex-end; row-gap: 4px; block-size: 90px }
+        \\.wide { inline-size: 100px; block-size: 24px }
+    );
+}
+
+test "a grid lays out along and across the lines of each mode (css-grid-2 §1.1)" {
+    try expectTurned(&box("page", &.{ box("a", &.{}), box("b", &.{}), box("c", &.{}), box("d", &.{}), box("sub", &.{ box("e", &.{}), box("f", &.{}) }) }),
+        \\.page { display: grid; inline-size: 240px; block-size: 300px; grid-template-columns: 40px 1fr [mark] 2fr; grid-template-rows: 30px auto minmax(20px, 1fr); gap: 4px 10px; align-content: start }
+        \\.a { grid-column: mark; grid-row: 1 / span 2; justify-self: end; inline-size: 50px; block-size: 70px }
+        \\.b { align-self: center; block-size: 10px; margin-inline-start: 5px }
+        \\.c { grid-row: 2; padding-block: 3px 9px }
+        \\.d { justify-self: center; align-self: end; inline-size: 20px; block-size: 25% }
+        \\.sub { grid-column: 1 / -1; grid-row: 3; display: grid; grid-template-columns: subgrid; padding-inline: 6px 2px }
+        \\.e { grid-column: 2 / 4; block-size: 22px }
+        \\.f { grid-column: 1; grid-row: 1; block-size: 11px }
+    );
+}
+
+test "a table lays out along and across the lines of each mode (css-writing-modes-4 §7.1)" {
+    const page = box("page", &.{box("table", &.{
+        box("caption", &.{}),
+        box("row", &.{ box("a", &.{}), box("b", &.{box("inner", &.{})}), box("c", &.{}) }),
+        box("row", &.{ box("wide", &.{box("inner", &.{})}), box("c", &.{box("inner", &.{})}) }),
+    })});
+    const css =
+        \\.page { display: flow-root; inline-size: 240px; block-size: 300px }
+        \\.caption { display: table-caption; block-size: 12px; caption-side: bottom }
+        \\.row { display: table-row }
+        \\.a, .b, .c, .wide { display: table-cell; padding: 0 }
+        \\.a { inline-size: 40px; block-size: 26px; vertical-align: bottom }
+        \\.b { padding-block: 4px 2px; padding-inline: 8px 6px; vertical-align: middle }
+        \\.c { vertical-align: top }
+        \\.wide { grid-column: auto; padding-inline-start: 20px }
+        \\.inner { display: block; inline-size: 30px; block-size: 14px }
+    ;
+    try expectTurned(&page, css ++
+        \\.table { display: table; border-spacing: 6px 4px; inline-size: 200px }
+    );
+    try expectTurned(&page, css ++
+        \\.table { display: table; border-collapse: collapse; border-block-start: 4px solid; border-inline-end: 8px solid }
+        \\.b { border-inline-start: 6px solid; border-block-end: 2px solid }
+    );
+}
+
+test "columns stand along the lines of each mode, and break across them (css-multicol-1 §3)" {
+    try expectTurned(&box("page", &.{ box("a", &.{}), box("b", &.{}), box("all", &.{}), box("c", &.{}), box("d", &.{}) }),
+        \\.page { display: block; inline-size: 230px; block-size: 200px; columns: 3; column-gap: 10px }
+        \\.a, .b, .c, .d, .all { display: block }
+        \\.a { block-size: 40px; margin-inline-start: 6px }
+        \\.b { block-size: 50px }
+        \\.all { column-span: all; block-size: 15px }
+        \\.c { block-size: 60px; break-inside: avoid }
+        \\.d { block-size: 30px; inline-size: 50% }
+    );
+}
+
+test "a ratio and the sizes of content turn with each mode (css-sizing-4 §5)" {
+    try expectTurned(&box("page", &.{
+        box("ratio", &.{}),
+        box("least", &.{ box("atom", &.{}), box("atom", &.{}) }),
+        box("most", &.{ box("atom", &.{}), box("atom", &.{}) }),
+        box("fit", &.{ box("atom", &.{}), box("atom", &.{}), box("atom", &.{}) }),
+    }),
+        \\.page { display: flow-root; inline-size: 100px; block-size: 300px; line-height: 0 }
+        \\.ratio { display: block; inline-size: 40px; block-size: 20px }
+        \\.least { display: block; inline-size: min-content }
+        \\.most { display: block; inline-size: max-content; min-block-size: 35px }
+        \\.fit { display: block; inline-size: fit-content; margin-inline-start: 10px }
+        \\.atom { display: inline-block; vertical-align: top; inline-size: 40px; block-size: 20px }
+    );
+}
+
+/// The mode that a box of `inner` has in the flow of `outer`, or null where no
+/// mode runs so.
+fn within(outer: WritingMode, inner: WritingMode) ?WritingMode {
+    const word: Rect = .{ .x = 1, .y = 2, .w = 5, .h = 3 };
+    for (std.enums.values(WritingMode)) |mode| {
+        if (std.meta.eql(mode.rectOf(word, .{}), outer.flowRect(inner.rectOf(word, .{}), .{}))) return mode;
+    }
+    return null;
+}
+
+fn openMixed(page: *const Element, outer: WritingMode, inner: WritingMode, css: []const u8) !TestWindow {
+    const around = try nameOf(outer);
+    defer testing.allocator.free(around);
+    const inside = try nameOf(inner);
+    defer testing.allocator.free(inside);
+    const sheet = try testing.allocator.printSentinel(".page {{ writing-mode: {s} }}\n.turned {{ writing-mode: {s} }}\n{s}", .{ around, inside, css }, 0);
+    defer testing.allocator.free(sheet);
+    return examples.open(page, sheet);
+}
+
+/// CSS's name of `mode`, which the caller owns.
+fn nameOf(mode: WritingMode) ![]u8 {
+    const name = try testing.allocator.dupe(u8, @tagName(mode));
+    std.mem.replaceScalar(u8, name, '_', '-');
+    return name;
+}
+
+/// Checks that `page`, which holds boxes of the class `turned`, lays out in
+/// each mode with those in each other one as it does horizontally with those
+/// in the mode that they have in its flow.
+fn expectMixed(page: *const Element, css: []const u8) !void {
+    const root = box("root", &.{page.*});
+    for (std.enums.values(WritingMode)[1..]) |outer| for (std.enums.values(WritingMode)) |inner| {
+        const seen = within(outer, inner) orelse continue;
+        errdefer std.debug.print("{t} in {t}, {t} in its flow\n", .{ inner, outer, seen });
+        var flat = try openMixed(&root, .horizontal_tb, seen, css);
+        defer flat.deinit();
+        const expected = flat.core.views.items(.tape)[0].nodes.items(.rect);
+        const size: geometry.Size = .{ .w = expected[1].w, .h = expected[1].h };
+        var window = try openMixed(&root, outer, inner, css);
+        defer window.deinit();
+        const rects = window.core.views.items(.tape)[0].nodes.items(.rect);
+        for (rects[2..], expected[2..], 2..) |own, flow, n| {
+            errdefer std.debug.print("element {d}\n", .{n});
+            try testing.expectEqual(
+                outer.rectOf(.{ .x = flow.x - expected[1].x, .y = flow.y - expected[1].y, .w = flow.w, .h = flow.h }, size),
+                Rect{ .x = own.x - rects[1].x, .y = own.y - rects[1].y, .w = own.w, .h = own.h },
+            );
+        }
+    };
+}
+
+/// The rectangles of `names` in a horizontal page with the boxes of class
+/// `turned` in `mode`.
+fn expectPlaces(page: *const Element, mode: WritingMode, css: []const u8, names: []const Tape.Id, expected: []const Rect) !void {
+    errdefer std.debug.print("{t}\n", .{mode});
+    var window = try openMixed(page, .horizontal_tb, mode, css);
+    defer window.deinit();
+    for (names, expected, 0..) |name, rect, i| {
+        errdefer std.debug.print("place {d}\n", .{i});
+        try testing.expectEqual(rect, placeOf(&window, name));
+    }
+}
+
+fn turned(comptime name: []const u8, children: []const Element) Element {
+    return .{ .box = .{ .id = .named(name), .classes = classes(&.{ name, "turned" }) }, .children = children };
+}
+
+test "an orthogonal block is as wide as its blocks and no longer than its content (css-writing-modes-4 §7.3)" {
+    const page = box("page", &.{ turned("inner", &.{ box("a", &.{}), box("b", &.{}) }), box("after", &.{}) });
+    const css =
+        \\.page { display: flow-root; inline-size: 240px; block-size: 200px; padding-block-start: 5px; padding-inline-start: 7px }
+        \\.inner { padding-block-start: 4px }
+        \\.inner, .a, .b, .after { display: block }
+        \\.a { inline-size: 40px; block-size: 20px }
+        \\.b { inline-size: 60px; block-size: 30px }
+        \\.after { block-size: 10px }
+    ;
+    const names = [_]Tape.Id{ .named("inner"), .named("a"), .named("b"), .named("after") };
+    const inner: Rect = .{ .x = 7, .y = 5, .w = 54, .h = 60 };
+    const after: Rect = .{ .x = 7, .y = 65, .w = 233, .h = 10 };
+    for ([_]WritingMode{ .vertical_rl, .sideways_rl }) |mode| {
+        try expectPlaces(&page, mode, css, &names, &.{ inner, .{ .x = 37, .y = 5, .w = 20, .h = 40 }, .{ .x = 7, .y = 5, .w = 30, .h = 60 }, after });
+    }
+    try expectPlaces(&page, .vertical_lr, css, &names, &.{ inner, .{ .x = 11, .y = 5, .w = 20, .h = 40 }, .{ .x = 31, .y = 5, .w = 30, .h = 60 }, after });
+    try expectPlaces(&page, .sideways_lr, css, &names, &.{ inner, .{ .x = 11, .y = 25, .w = 20, .h = 40 }, .{ .x = 31, .y = 5, .w = 30, .h = 60 }, after });
+    try expectMixed(&page, css);
+}
+
+test "an orthogonal item of a row, a grid and a table fills what they give it, in each mode" {
+    try expectMixed(&box("page", &.{
+        box("row", &.{ turned("item", &.{ box("share", &.{}), box("b", &.{}) }), box("grown", &.{turned("item", &.{box("b", &.{})})}) }),
+        box("grid", &.{ turned("item", &.{ box("share", &.{}), box("b", &.{}) }), turned("placed", &.{box("b", &.{})}) }),
+        box("table", &.{turned("cell", &.{ box("share", &.{}), box("b", &.{}) })}),
+    }),
+        \\.page { display: flow-root; inline-size: 240px; block-size: 400px }
+        \\.row { display: flex; block-size: 90px; column-gap: 5px }
+        \\.item { display: block; padding-block: 3px 1px; padding-inline-start: 2px }
+        \\.grown { flex: 1; display: block }
+        \\.share { display: block; inline-size: 50%; block-size: 12px }
+        \\.b { display: block; inline-size: 30px; block-size: 16px }
+        \\.grid { display: grid; grid-template-columns: 70px 1fr; grid-auto-rows: 80px }
+        \\.placed { display: block; justify-self: end; align-self: center }
+        \\.table { display: table; border-spacing: 4px }
+        \\.cell { display: table-cell; padding: 0 }
+    );
+}
+
+test "an orthogonal subgrid takes the tracks of the grid it is in (css-grid-2 §9)" {
+    const page = box("page", &.{turned("sub", &.{ box("a", &.{}), box("b", &.{}), box("c", &.{}) })});
+    const items = [_]Tape.Id{ .named("a"), .named("b"), .named("c") };
+    // Its rows are the columns of the page.
+    const rows =
+        \\.page { display: grid; inline-size: 60px; block-size: 40px; grid-template-columns: 10px 20px 30px; grid-template-rows: 40px }
+        \\.sub { display: grid; grid-column: 1 / -1; grid-template-rows: subgrid [x] [y] [z] }
+        \\.a { grid-row: x } .b { grid-row: y } .c { grid-row: z }
+    ;
+    const low: Rect = .{ .x = 0, .y = 0, .w = 10, .h = 40 };
+    const middle: Rect = .{ .x = 10, .y = 0, .w = 20, .h = 40 };
+    const high: Rect = .{ .x = 30, .y = 0, .w = 30, .h = 40 };
+    try expectPlaces(&page, .vertical_lr, rows, &items, &.{ low, middle, high });
+    try expectPlaces(&page, .vertical_rl, rows, &items, &.{ high, middle, low });
+    try expectMixed(&page, rows);
+    // Its columns are the rows of the page, from the bottom up where its lines
+    // run so. It takes the names of their lines in its own order.
+    const columns =
+        \\.page { display: grid; inline-size: 40px; block-size: 60px; grid-template-columns: 40px; grid-template-rows: [p] 10px 20px 30px [q] }
+        \\.sub { display: grid; grid-row: 1 / -1; grid-template-columns: subgrid }
+        \\.a { grid-column: p } .c { grid-column-end: q }
+    ;
+    const top: Rect = .{ .x = 0, .y = 0, .w = 40, .h = 10 };
+    const center: Rect = .{ .x = 0, .y = 10, .w = 40, .h = 20 };
+    const bottom: Rect = .{ .x = 0, .y = 30, .w = 40, .h = 30 };
+    try expectPlaces(&page, .vertical_rl, columns, &items, &.{ top, center, bottom });
+    try expectPlaces(&page, .sideways_lr, columns, &items, &.{ bottom, center, top });
+    try expectMixed(&page, columns);
 }

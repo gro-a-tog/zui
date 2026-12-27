@@ -178,7 +178,7 @@ fn spreadPrincipal(tape: *Tape, gpa: Allocator, frame: WritingMode) Allocator.Er
 }
 
 /// The rare layout record of element `n`, a bare one where it had none.
-fn ensureRecord(tape: *Tape, gpa: Allocator, n: u32) Allocator.Error!*Tape.RareLayout {
+pub fn ensureRecord(tape: *Tape, gpa: Allocator, n: u32) Allocator.Error!*Tape.RareLayout {
     const records = &tape.rare_layouts;
     const at = std.sort.lowerBound(Tape.RareLayout, records.items, n, orderRecord);
     if (at == records.items.len or records.items[at].node != n) try records.insert(gpa, at, .bare(tape.nodes.slice(), n));

@@ -264,12 +264,13 @@ pub const Level = struct {
                 record.template = null;
                 record.subgrid = .{};
             }
-            if (level.subgridMode(source.node)) |mode| if (recordOf(copy, record.node)) |held| {
+            if (level.subgridMode(source.node)) |mode| {
+                const held = try css_flows.ensureRecord(copy, gpa, record.node);
                 const flow = modes[source.node];
                 record.is_turned = mode.isOrthogonal(flow);
                 held.is_rtl, record.is_upward = css_flows.isReversed(mode, held.is_rtl, flow);
                 held.marks.mode = flow;
-            };
+            }
             try copy.grids.append(gpa, record);
         }
         try copy.copyDirections(gpa, tape, .{ .nodes = level.nodes.items });

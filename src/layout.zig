@@ -322,6 +322,10 @@ pub fn runStandingIn(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     try prepareCorners(Error, tape, context);
+    // The passes over a tape with writing modes give each slot a corner too.
+    if (comptime Corners.of(@TypeOf(context)) == .column) if (tape.layout_scratch) |scratch| if (scratch.has_modes) {
+        _ = try context.corners();
+    };
     const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
     const own: leaf_callback.StandIn(Error, Outer) = .{ .context = context };
     return run(Error, tape, space, Outer.Around.hold(&own), Outer.Around.size);
