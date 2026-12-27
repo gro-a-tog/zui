@@ -380,6 +380,9 @@ const Kept = struct {
     is_patched: bool = false,
     /// Whether the draw under way reached it.
     is_seen: bool = false,
+    /// Whether some of its records draw a mask, an element's or the one that
+    /// clips a background to its text.
+    is_masked: bool = false,
     /// The item of its open record, and the segment and the open record of
     /// the group around it.
     item: u32 = 0,
@@ -414,8 +417,8 @@ const Kept = struct {
 
     /// Whether what `group` draws in a pixel of its texture is up to its
     /// records there alone, so that its texture can be drawn in part.
-    fn patches(group: *const @import("../scene.zig").Group) bool {
-        return group.filter.len == 0 and group.clip_path == null and !group.has_mask and group.picture == null and !group.holdsBackdrop();
+    fn patches(kept: *const Kept, group: *const @import("../scene.zig").Group) bool {
+        return !kept.is_masked and group.filter.len == 0 and group.clip_path == null and group.picture == null and !group.holdsBackdrop();
     }
 
     fn find(list: []Kept, segment: u32, record: u32) ?u32 {
@@ -512,6 +515,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     };
                     const kept = &renderer.kept.items[found];
                     kept.is_seen = true;
+                    kept.is_masked = false;
                     const group = &scene.effects.items[item.segment].groups.items[mark.index];
                     const outer: ?*const Kept = if (depth == 0) null else &renderer.kept.items[stack[depth - 1]];
                     const around: filter_reach.Extent = if (outer) |held| held.held else .ofWindow(renderer.size);
@@ -557,7 +561,9 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                     if (group.picture) |shown| for (hashers[0 .. depth - 1]) |*hasher| group_stamp.hashPicture(hasher, shown);
                     if (group.alpha != 1) for (hashers[0 .. depth - 1]) |*hasher| hasher.update(std.mem.asBytes(&group.alpha));
                 },
-                .mask => {},
+                .mask => if (depth != 0) {
+                    renderer.kept.items[stack[depth - 1]].is_masked = true;
+                },
                 .close => {
                     if (depth == 0) continue;
                     depth -= 1;
@@ -568,7 +574,7 @@ fn prepareGroups(renderer: *Renderer, scene: *const Scene, areas: *Damage) Alloc
                         kept.is_drawn = false;
                     }
                     const group = &scene.effects.items[item.segment].groups.items[mark.index];
-                    if (!kept.is_drawn and renderer.is_kept and !(kept.is_whole and Kept.patches(group))) areas.add(kept.bounds);
+                    if (!kept.is_drawn and renderer.is_kept and !(kept.is_whole and kept.patches(group))) areas.add(kept.bounds);
                 },
             }
         }
@@ -692,7 +698,7 @@ fn openGroup(
     var next = at;
     if (!was_kept) {
         if (!kept.is_patched) renderer.groups_drawn += 1;
-        if (is_cut and kept.is_whole and Kept.patches(group)) {
+        if (is_cut and kept.is_whole and kept.patches(group)) {
             kept.is_patched = true;
             const area = inside.intersect(kept.held);
             for (0..area.h) |row| @memset(rowOf(&kept.layer, area, row), @splat(0));
@@ -4528,6 +4534,41 @@ test "a backdrop filter that the area of a later one reaches filters again" {
         var whole: Renderer = try .init(testing.allocator, testing.io, .headless, window.core.scene.pixelSize());
         defer whole.deinit();
         try whole.draw(&window.core.scene);
+        try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
+    }
+}
+
+/// A box whose text clips its background, in a color of its own.
+const ClippedText = struct {
+    pub const Props = struct { color: *const Color };
+
+    pub fn render(_: *ClippedText, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .width = .fill, .height = .fill, .background = props.color.*, .backgrounds = &.{.{ .image = .none, .clip = .text }} });
+        defer ui.close(box);
+        ui.write("A B", .{ .size = 20, .color = .transparent });
+    }
+};
+
+test "a new color of a background that its text clips draws inside the text alone" {
+    var color: Color = .rgb(0xdc2626);
+    var window: TestWindow = try .init(testing.allocator, testing.io, ClippedText, .{ .color = &color }, .{ .has_damage = true, .size = .{ .w = 40, .h = 24 } });
+    defer window.deinit();
+    var partial: Renderer = try .init(testing.allocator, testing.io, .headless, window.core.scene.pixelSize());
+    defer partial.deinit();
+    var whole: Renderer = try .init(testing.allocator, testing.io, .headless, window.core.scene.pixelSize());
+    defer whole.deinit();
+    for ([_]Color{ .rgb(0xdc2626), .rgb(0x000000) }) |next| {
+        color = next;
+        window.invalidate();
+        try testing.expect(try window.core.update(&window.text));
+        try partial.draw(&window.core.scene);
+        try testing.expectEqual(1, partial.kept.items.len);
+        whole.is_kept = false;
+        for (whole.kept.items) |*kept| kept.is_drawn = false;
+        try whole.draw(&window.core.scene);
+        window.core.scene.uploads.clearRetainingCapacity();
+        window.core.scene.upload_bytes.clearRetainingCapacity();
+        window.core.scene.damage.clear();
         try testing.expectEqualSlices(u8, whole.pixels(), partial.pixels());
     }
 }
