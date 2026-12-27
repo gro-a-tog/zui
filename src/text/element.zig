@@ -2507,8 +2507,8 @@ fn closeBoxes(
 /// Whether unit `u` of a paragraph's content shapes in one item with the
 /// unit before it: both are runs of one font at one size that meet, no
 /// edge that takes room stands between them, nor the edge of a box that
-/// stands off its parent's baseline, and no line may break there
-/// (css-text-3 §7.3).
+/// stands off its parent's baseline, and no line has to break there
+/// (css-text-3 §7.3). One may break there as it may inside a run.
 fn canJoin(
     tape: *const Tape,
     shaped: *const inline_layout.Shaped,
@@ -2526,7 +2526,15 @@ fn canJoin(
     const a = tape.texts.items[payloads[first + before.element]];
     const b = tape.texts.items[payloads[first + unit.element]];
     if (!std.meta.eql(a.font, b.font) or a.spacing != b.spacing) return false;
-    if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity) != null) return false;
+    if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity)) |found| {
+        if (opportunities[found].mandatory) return false;
+    }
+    if (tape.bullets) |bullets| {
+        // Paint draws the text of one alone as a shape.
+        for ([_]u32{ before.element, unit.element }) |element| {
+            if (inline_layout.bulletOf(bullets.items, first + element) != null) return false;
+        }
+    }
     return meetsAt(shaped, edges, levels, unit.text_start);
 }
 

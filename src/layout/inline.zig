@@ -5379,6 +5379,25 @@ test "runs of one font shape across their boundary, and runs of two fonts shape 
     }
 }
 
+fn declareSpaced(ui: *Ui, _: TestProps) void {
+    ui.write("aaa ", .{ .color = red });
+    ui.write("bbb", .{ .color = blue });
+}
+
+test "runs of one font shape as one text where a line may break between them, so a space kerns with the letter after it (css-text-3 §7.3)" {
+    for ([_]f32{ 200, 40 }, [_]geometry.Point{ .{ .x = 32 }, .{ .y = 16 } }) |width, at| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareSpaced), .{ .width = width }, .{});
+        defer window.deinit();
+        try window.frame();
+        try testing.expectEqual(1, window.text.stack.shape_calls);
+        const glyphs = try glyphRecords(&window, testing.allocator);
+        defer testing.allocator.free(glyphs);
+        try testing.expectEqual(at.x, glyphs[3].rect.x);
+        try testing.expectEqual(at.y, glyphs[3].rect.y);
+        try testing.expectEqual(blue, glyphs[3].color);
+    }
+}
+
 fn declareRaisedLigature(ui: *Ui, _: TestProps) void {
     ui.write("a<", .{});
     const raised = ui.open(.{});
