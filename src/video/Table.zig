@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const image = @import("../image.zig");
+const plane_views = @import("../scene/plane_views.zig");
 const scene = @import("../scene.zig");
 const Tape = @import("../Tape.zig");
 const Wake = @import("../input/Wake.zig");
@@ -232,7 +233,7 @@ fn findShown(entry: *Entry, index: u32, target: *scene.Scene, damages: bool) boo
             shows = true;
             continue;
         }
-        const rect = scene.shownRecord(target, place.segment, place.record);
+        const rect = plane_views.shownRecord(target, place.segment, place.record);
         if (!(rect.w > 0 and rect.h > 0)) continue;
         if (damages) target.damageRect(rect);
         shows = true;

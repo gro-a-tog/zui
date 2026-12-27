@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="sizes" content="480x400">
+<style>
+html, body { margin: 0; width: 100%; height: 100%; background: #ffffff; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+}
+/* The first picture of a made-up video, two flat colors. */
+.video { width: 100px; height: 60px; background-image: linear-gradient(to right, #0a00f5 50%, #0afff5 50%); }
+</style>
+<style id="sheet">
+/* A video in an element that a transform turns, scales, slants or moves
+   draws there as a box of the same colors does, with the element's
+   opacity, its rounded corners and the group of its filter. */
+.page { width: 100%; height: 100%; flex-direction: row; flex-wrap: wrap; gap: 40px; padding: 40px; background-color: #e5e7eb; }
+.card { padding: 10px; background-color: #ffffff; }
+.turned { transform: rotate(20deg); }
+.scaled { transform: scale(1.2, 0.8); }
+.slanted { transform: skewX(-20deg) translate(6px, 4px); }
+.faded { transform: rotate(-12deg); opacity: 0.5; }
+.faded .video { border-radius: 6px; }
+.rounded { transform: rotate(8deg) scale(1.1); }
+.rounded .video { border-radius: 20px; }
+.grouped { transform: rotate(8deg); filter: brightness(0.6); }
+</style>
+<div class="page">
+  <div class="card turned"><div class="video"></div></div>
+  <div class="card scaled"><div class="video"></div></div>
+  <div class="card slanted"><div class="video"></div></div>
+  <div class="card faded"><div class="video"></div></div>
+  <div class="card rounded"><div class="video"></div></div>
+  <div class="card grouped"><div class="video"></div></div>
+</div>

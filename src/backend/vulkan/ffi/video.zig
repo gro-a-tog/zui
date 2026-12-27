@@ -25,18 +25,19 @@ pub const deep_pair_format: vk.Format = @fromBackingInt(c.VK_FORMAT_R16G16_UNORM
 /// What the shaders read for one picture, as `shaders/video.vert` lays the
 /// block out.
 pub const Constants = extern struct {
-    /// Where the picture draws, in device pixels: x, y, width, height.
+    /// The box that cuts the picture, in device pixels, or in those of its
+    /// plane: x, y, width, height.
     rect: [4]f32,
     /// The target's size in device pixels.
     target: Size,
     /// Where the curves of the rounded clips that cut the picture start in
-    /// the frame's buffer of planes.
-    curves: u32,
+    /// the frame's buffer of planes, or where its plane's map does.
+    cuts: u32,
     how: How,
     /// How opaque the picture draws, from 0 to 1.
     alpha: f32,
-    /// The part of the video the rectangle shows: left, top, right and
-    /// bottom, each from 0 to 1.
+    /// The part of the video that would fill `rect`: left, top, right and
+    /// bottom.
     part: [4]f32,
     /// The radii of the corners the picture is cut by, in device pixels:
     /// top-left, top-right, bottom-right, bottom-left.
@@ -57,8 +58,8 @@ pub const Constants = extern struct {
         turns: u2,
         /// Whether the picture is stored as red, green, blue and alpha.
         is_rgba: bool,
-        /// How many curves cut the picture.
-        curves: u29,
+        /// How many curves cut the picture, or half-planes its plane.
+        cuts: u29,
     };
 };
 
@@ -70,10 +71,10 @@ comptime {
 /// The two planes of one picture, as the pipeline's shaders sample them.
 pub const Set = struct { handle: c.VkDescriptorSet };
 
-/// A pipeline that draws one rectangle from the planes a `Set` names, with
-/// premultiplied blending, as the record pipeline blends.
+/// What draws one rectangle from the planes a `Set` names, with
+/// premultiplied blending, as the record pipeline blends. Each of its
+/// variants is made on its own.
 pub const Pipeline = struct {
-    handle: c.VkPipeline,
     layout: c.VkPipelineLayout,
     set_layout: c.VkDescriptorSetLayout,
     pool: c.VkDescriptorPool,
@@ -89,6 +90,16 @@ pub const Pipeline = struct {
         /// How many sets `allocateSet` can hand out at once.
         sets: u32,
         cache: ?vk.PipelineCache = null,
+    };
+
+    /// The pipeline of one path through the shaders.
+    pub const Variant = struct {
+        handle: c.VkPipeline,
+
+        pub fn deinit(variant: *Variant, device: vk.Device) void {
+            c.vkDestroyPipeline(device.handle, variant.handle, null);
+            variant.* = undefined;
+        }
     };
 
     pub fn init(device: vk.Device, options: Options) vk.Error!Pipeline {
@@ -134,13 +145,23 @@ pub const Pipeline = struct {
         try check(c.vkCreateDescriptorPool(device.handle, &pool_info, null, &pool));
         errdefer c.vkDestroyDescriptorPool(device.handle, pool, null);
 
+        return .{ .layout = layout, .set_layout = set_layout, .pool = pool };
+    }
+
+    /// The pipeline that draws a picture flat, or through the map of a plane
+    /// of a 3D rendering context. `options` are those of `init`.
+    pub fn initVariant(pipeline: Pipeline, device: vk.Device, options: Options, variant: vk.Pipeline.Variant) vk.Error!Variant {
         const vertex = try createShaderModule(device, options.vertex);
         defer c.vkDestroyShaderModule(device.handle, vertex, null);
         const fragment = try createShaderModule(device, options.fragment);
         defer c.vkDestroyShaderModule(device.handle, fragment, null);
+        // A boolean specialization constant takes four bytes.
+        const is_projective: c.VkBool32 = if (variant == .projective) c.VK_TRUE else c.VK_FALSE;
+        const entry: c.VkSpecializationMapEntry = .{ .constantID = 0, .offset = 0, .size = @sizeOf(c.VkBool32) };
+        const specialization: c.VkSpecializationInfo = .{ .mapEntryCount = 1, .pMapEntries = &entry, .dataSize = @sizeOf(c.VkBool32), .pData = &is_projective };
         const shader_stages = [_]c.VkPipelineShaderStageCreateInfo{
-            .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main" },
-            .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main" },
+            .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_VERTEX_BIT, .module = vertex, .pName = "main", .pSpecializationInfo = &specialization },
+            .{ .sType = c.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = c.VK_SHADER_STAGE_FRAGMENT_BIT, .module = fragment, .pName = "main", .pSpecializationInfo = &specialization },
         };
         // The vertex stage makes the rectangle's corners from the vertex
         // index, so the pipeline reads no vertex buffer.
@@ -207,16 +228,15 @@ pub const Pipeline = struct {
             .pMultisampleState = &multisample,
             .pColorBlendState = &blend,
             .pDynamicState = &dynamic,
-            .layout = layout,
+            .layout = pipeline.layout,
         };
         var handle: c.VkPipeline = null;
         const cache: c.VkPipelineCache = if (options.cache) |given| given.handle else null;
         try check(c.vkCreateGraphicsPipelines(device.handle, cache, 1, &info, null, &handle));
-        return .{ .handle = handle, .layout = layout, .set_layout = set_layout, .pool = pool };
+        return .{ .handle = handle };
     }
 
     pub fn deinit(pipeline: *Pipeline, device: vk.Device) void {
-        c.vkDestroyPipeline(device.handle, pipeline.handle, null);
         // Destroying the pool frees the sets.
         c.vkDestroyDescriptorPool(device.handle, pipeline.pool, null);
         c.vkDestroyPipelineLayout(device.handle, pipeline.layout, null);
@@ -266,13 +286,13 @@ pub const Pipeline = struct {
         _ = c.vkFreeDescriptorSets(device.handle, pipeline.pool, 1, &set.handle);
     }
 
-    /// Draws the picture whose planes `set` names as `constants` say, inside
-    /// the scissor that is set, and cut by the curves in the buffer of set
-    /// `curves` of `records`. The pipeline the caller had bound is bound no
-    /// more.
-    pub fn draw(pipeline: Pipeline, commands: vk.CommandBuffer, set: Set, records: *const vk.Pipeline, curves: u32, constants: *const Constants) void {
-        c.vkCmdBindPipeline(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.handle);
-        const sets = [_]c.VkDescriptorSet{ set.handle, records.sets[curves] };
+    /// Draws with `variant` the picture whose planes `set` names as
+    /// `constants` say, inside the scissor that is set. Set `planes` of
+    /// `records` holds the curves and the maps. The pipeline the caller had
+    /// bound is bound no more.
+    pub fn draw(pipeline: Pipeline, variant: Variant, commands: vk.CommandBuffer, set: Set, records: *const vk.Pipeline, planes: u32, constants: *const Constants) void {
+        c.vkCmdBindPipeline(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, variant.handle);
+        const sets = [_]c.VkDescriptorSet{ set.handle, records.sets[planes] };
         c.vkCmdBindDescriptorSets(commands.handle, c.VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline.layout, 0, sets.len, &sets, 0, null);
         c.vkCmdPushConstants(commands.handle, pipeline.layout, stages, 0, @sizeOf(Constants), constants);
         c.vkCmdDraw(commands.handle, 4, 1, 0, 0);

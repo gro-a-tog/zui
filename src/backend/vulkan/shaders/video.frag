@@ -1,5 +1,6 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_terminate_invocation : require
 
 // Colors one pixel of a video's picture: samples its luma and its two
 // color differences, each from a texture of its own, turns them into red,
@@ -18,9 +19,12 @@
 // both. The turns are then four more than they are, and its colors are
 // read as they are.
 
+// Whether the picture is in a plane, as video.vert says.
+layout(constant_id = 0) const bool is_projective = false;
+
 layout(set = 0, binding = 0) uniform sampler2D luma;
 layout(set = 0, binding = 1) uniform sampler2D chroma;
-// The record pipeline's set, of which only the buffer is read.
+// The buffer of the record pipeline's set, which record.vert describes.
 layout(std430, set = 1, binding = 4) readonly buffer Planes {
     vec4 planes[];
 };
@@ -28,7 +32,7 @@ layout(std430, set = 1, binding = 4) readonly buffer Planes {
 layout(push_constant) uniform Frame {
     vec4 rect;
     uint target;
-    uint curves;
+    uint cuts;
     uint turns;
     float alpha;
     vec4 part;
@@ -45,8 +49,22 @@ layout(location = 1) in vec2 local;
 layout(location = 0) out vec4 color;
 
 #include "curves.glsl"
+#include "planes.glsl"
 
 void main() {
+    vec2 dx = vec2(0.0);
+    vec2 dy = vec2(0.0);
+    uvec2 curves = uvec2(frame.cuts, frame.turns >> 3);
+    if (is_projective) {
+        // How far the point of the plane under the pixel moves for a step of
+        // one device pixel, as record.frag measures it.
+        dx = dFdx(local);
+        dy = dFdy(local);
+        vec2 point = frame.rect.xy + frame.rect.zw * 0.5 + local;
+        if (isCutAway(uvec2(frame.cuts + 3u, frame.turns >> 3), point)) terminateInvocation;
+        curves = uvec2(planes[frame.cuts].w, planes[frame.cuts + 1u].w);
+    }
+
     // The picture is the top-left part of its planes, and a sample stays
     // half a texel inside it, so that it mixes in nothing of what a decoder
     // left beside the picture.
@@ -67,17 +85,16 @@ void main() {
 
     // The distance to a box with one radius for each corner, as the record
     // shader measures a quad's, and coverage over one device pixel.
-    float radius = local.x < 0.0
-        ? (local.y < 0.0 ? frame.radii.x : frame.radii.w)
-        : (local.y < 0.0 ? frame.radii.y : frame.radii.z);
+    float radius = cornerOf(frame.radii, local);
     float coverage = 1.0;
-    if (radius > 0.0) {
+    if (is_projective) {
+        if (frame.radii != vec4(0.0)) coverage = coverageInPlane(local, frame.rect.zw * 0.5, radius, dx, dy);
+    } else if (radius > 0.0) {
         vec2 from_corner = abs(local) - frame.rect.zw * 0.5 + radius;
         float distance = length(max(from_corner, 0.0)) + min(max(from_corner.x, from_corner.y), 0.0) - radius;
         coverage = clamp(0.5 - distance, 0.0, 1.0);
     }
-    uint curves = frame.turns >> 3;
-    if (curves != 0u) coverage *= clipCoverage(uvec2(frame.curves, curves), gl_FragCoord.xy);
+    if (curves.y != 0u) coverage *= clipCoverage(curves, gl_FragCoord.xy);
     // The target blends premultiplied colors.
     float alpha = frame.alpha * coverage * opacity;
     color = vec4(rgb * alpha, alpha);
