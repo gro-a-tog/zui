@@ -2545,7 +2545,7 @@ inline fn hasLifts(scene: *const Scene, tape: *const Tape) bool {
 /// Finds what the elements of the tables of `tape` paint in place of what
 /// they declared, as `css_table.Scratch.preparePaint` does, on a tape that
 /// ever laid a table out. Returns whether any does.
-fn prepareTables(tape: *Tape, scale: f32) Allocator.Error!bool {
+inline fn prepareTables(tape: *Tape, scale: f32) Allocator.Error!bool {
     const scratch = tape.layout_scratch orelse return false;
     const tables = scratch.tables orelse return false;
     return tables.preparePaint(tape, scale);

@@ -659,15 +659,15 @@ const Painter = struct {
                 }
                 span.x = origin.x + at.x + left;
                 span.width = right - left;
-                const own = origin.y + painter.baselineOf(positions[first].y + at.y);
-                span.baseline = if (shift == 0) own else origin.y + painter.baselineOf(positions[first].y - painter.underOf(shift) + at.y);
-                span.baseline += drop;
+                const y = positions[first].y + painter.underOf(drop) + at.y;
+                const own = origin.y + painter.baselineOf(y);
+                span.baseline = if (shift == 0) own else origin.y + painter.baselineOf(y - painter.underOf(shift));
                 try painter.paintSpan(system, span, .{
                     .shaped = glyphs[first..last],
                     .positions = positions[first..last],
                     .origin = origin,
                     .shift = -at.x,
-                    .rise = own - span.baseline,
+                    .rise = own - span.baseline - drop,
                     .size = unit.size,
                 });
             }
@@ -693,8 +693,8 @@ const Painter = struct {
             }
             span.x = origin.x + at.x + left;
             span.width = right - left;
-            const own = origin.y + painter.baselineOf((if (mode.hasFlippedLines()) line.flippedBaseline(index) else line.rowBaseline(index)) + at.y);
-            span.baseline = own + drop;
+            const y = if (mode.hasFlippedLines()) line.flippedBaseline(index) else line.rowBaseline(index);
+            span.baseline = origin.y + painter.baselineOf(y + painter.underOf(drop) + at.y);
             // A row that bidi reorders, or that shows an ellipsis at its
             // start or in its middle, puts its glyphs where only paint
             // knows, and skips no ink.
@@ -702,7 +702,7 @@ const Painter = struct {
                 .shaped = line.glyphs[row.first..row.end],
                 .origin = .{ .x = origin.x, .y = span.baseline },
                 .shift = row.x - at.x,
-                .rise = own - span.baseline,
+                .rise = -drop,
                 .size = line.key.size,
             };
             try painter.paintSpan(system, span, glyphs);

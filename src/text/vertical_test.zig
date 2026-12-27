@@ -78,32 +78,32 @@ fn expectPage(comptime words: []const []const u8, comptime spacing: style.TextSp
 const three_lines = "ab\u{6f22}\ncd\u{6f22}\nef\u{6f22}";
 
 test "a vertical line turns Latin and stands Han upright on the central baseline" {
-    // The first line is 40 to 55, with 8 of its pixels right of the baseline.
+    // The first line is 40 to 55, and its baseline is in the middle of it.
     try expectPage(&.{three_lines}, .{ .writing = .{ .mode = .vertical_rl } }, &.{
         .{ .x = 44, .y = 20, .w = 11, .h = 7 },
         .{ .x = 44, .y = 27, .w = 11, .h = 7 },
-        .{ .x = 43, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 34, .w = 7, .h = 11 },
         .{ .x = 29, .y = 20, .w = 11, .h = 7 },
         .{ .x = 29, .y = 27, .w = 11, .h = 7 },
-        .{ .x = 28, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 29, .y = 34, .w = 7, .h = 11 },
         .{ .x = 14, .y = 20, .w = 11, .h = 7 },
         .{ .x = 14, .y = 27, .w = 11, .h = 7 },
-        .{ .x = 13, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 14, .y = 34, .w = 7, .h = 11 },
     });
 }
 
 test "the ascenders of a line of vertical-lr point to the block's end" {
-    // The first line is 10 to 25, still with 8 pixels right of the baseline.
+    // The first line is 10 to 25, and its baseline is in the middle of it too.
     try expectPage(&.{three_lines}, .{ .writing = .{ .mode = .vertical_lr } }, &.{
         .{ .x = 14, .y = 20, .w = 11, .h = 7 },
         .{ .x = 14, .y = 27, .w = 11, .h = 7 },
-        .{ .x = 13, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 14, .y = 34, .w = 7, .h = 11 },
         .{ .x = 29, .y = 20, .w = 11, .h = 7 },
         .{ .x = 29, .y = 27, .w = 11, .h = 7 },
-        .{ .x = 28, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 29, .y = 34, .w = 7, .h = 11 },
         .{ .x = 44, .y = 20, .w = 11, .h = 7 },
         .{ .x = 44, .y = 27, .w = 11, .h = 7 },
-        .{ .x = 43, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 34, .w = 7, .h = 11 },
     });
 }
 
@@ -137,9 +137,9 @@ test "a sideways line turns every glyph on the alphabetic baseline" {
 
 test "text-orientation: upright stands Latin and Hebrew upright, from the top down (css-writing-modes-4 5.1)" {
     const upright = [_]Rect{
-        .{ .x = 43, .y = 20, .w = 7, .h = 11 },
-        .{ .x = 43, .y = 34, .w = 7, .h = 11 },
-        .{ .x = 43, .y = 48, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 48, .w = 7, .h = 11 },
     };
     try expectPage(&.{"abc"}, .{ .writing = .{ .mode = .vertical_rl, .orientation = .upright } }, &upright);
     try expectPage(&.{"\u{5d0}\u{5d1}\u{5d2}"}, .{ .writing = .{ .mode = .vertical_rl, .orientation = .upright } }, &upright);
@@ -150,7 +150,7 @@ test "a character of the orientation Tr lies on its side without a glyph for a v
     // The testing stack has one for the full stop, whose orientation is Tu, and
     // none for the bracket.
     try expectPage(&.{ "\u{3002}", "\u{300c}" }, .{ .writing = .{ .mode = .vertical_rl } }, &.{
-        .{ .x = 43, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 20, .w = 7, .h = 11 },
         .{ .x = 44, .y = 34, .w = 11, .h = 7 },
     });
 }
@@ -201,21 +201,21 @@ const dotted_left: Emphasis = .{ .mark = .of("x"), .position = .{ .vertical = .l
 test "the marks of a vertical line stand upright at its right or its left, each beside the middle of its character (css-text-decor-4 3.4)" {
     try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl }, .emphasis = &dotted }, &.{
         .{ .x = 37, .y = 20, .w = 11, .h = 7 },
-        .{ .x = 36, .y = 27, .w = 7, .h = 11 },
-        .{ .x = 49, .y = 20, .w = 4, .h = 5 },
-        .{ .x = 49, .y = 31, .w = 4, .h = 5 },
+        .{ .x = 37, .y = 27, .w = 7, .h = 11 },
+        .{ .x = 50, .y = 20, .w = 4, .h = 5 },
+        .{ .x = 50, .y = 31, .w = 4, .h = 5 },
     });
     try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl }, .emphasis = &dotted_left }, &.{
         .{ .x = 44, .y = 20, .w = 11, .h = 7 },
-        .{ .x = 43, .y = 27, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 27, .w = 7, .h = 11 },
         .{ .x = 34, .y = 20, .w = 4, .h = 5 },
         .{ .x = 34, .y = 31, .w = 4, .h = 5 },
     });
     try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .vertical_lr }, .emphasis = &dotted }, &.{
         .{ .x = 14, .y = 20, .w = 11, .h = 7 },
-        .{ .x = 13, .y = 27, .w = 7, .h = 11 },
-        .{ .x = 26, .y = 20, .w = 4, .h = 5 },
-        .{ .x = 26, .y = 31, .w = 4, .h = 5 },
+        .{ .x = 14, .y = 27, .w = 7, .h = 11 },
+        .{ .x = 27, .y = 20, .w = 4, .h = 5 },
+        .{ .x = 27, .y = 31, .w = 4, .h = 5 },
     });
     try expectPage(&.{"a\u{6f22}"}, .{ .writing = .{ .mode = .sideways_lr }, .emphasis = &dotted }, &.{
         .{ .x = 17, .y = 58, .w = 11, .h = 7 },
@@ -236,14 +236,14 @@ test "characters that share the room of one stand in the middle of its square, n
     });
     try expectPage(&.{"123"}, .{ .writing = all_combined }, &.{
         .{ .x = 40, .y = 20, .w = 5, .h = 11 },
-        .{ .x = 44, .y = 20, .w = 5, .h = 11 },
+        .{ .x = 45, .y = 20, .w = 5, .h = 11 },
         .{ .x = 49, .y = 20, .w = 5, .h = 11 },
     });
     try expectPage(&.{"\u{6f22}12\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl, .combine = .digits_2 } }, &.{
-        .{ .x = 43, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 20, .w = 7, .h = 11 },
         .{ .x = 40, .y = 34, .w = 7, .h = 11 },
         .{ .x = 47, .y = 34, .w = 7, .h = 11 },
-        .{ .x = 43, .y = 48, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 48, .w = 7, .h = 11 },
     });
 }
 
@@ -251,9 +251,9 @@ test "characters that share the room of one take no letter spacing, and have one
     try expectPage(&.{"12\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl, .combine = .digits_2 }, .letter_spacing = 3, .emphasis = &dotted }, &.{
         .{ .x = 33, .y = 20, .w = 7, .h = 11 },
         .{ .x = 40, .y = 20, .w = 7, .h = 11 },
-        .{ .x = 36, .y = 34, .w = 7, .h = 11 },
-        .{ .x = 49, .y = 24, .w = 4, .h = 5 },
-        .{ .x = 49, .y = 38, .w = 4, .h = 5 },
+        .{ .x = 37, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 50, .y = 24, .w = 4, .h = 5 },
+        .{ .x = 50, .y = 38, .w = 4, .h = 5 },
     });
 }
 
@@ -281,8 +281,8 @@ test "white space alone in an inline box of its own keeps the room of one, and n
     defer window.deinit();
     try window.frame();
     try expectGlyphs(&window, &.{
-        .{ .x = 43, .y = 34, .w = 7, .h = 11 },
-        .{ .x = 43, .y = 48, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 48, .w = 7, .h = 11 },
     });
 }
 
@@ -291,9 +291,9 @@ test "a line cut short ends in an ellipsis that turns with it" {
     for (&turned, 0..) |*rect, i| rect.* = .{ .x = 44, .y = 20 + 7 * @as(f32, @floatFromInt(i)), .w = 11, .h = 7 };
     try expectCut(.{ .mode = .vertical_rl }, &turned);
     try expectCut(.{ .mode = .vertical_rl, .orientation = .upright }, &.{
-        .{ .x = 43, .y = 20, .w = 7, .h = 11 },
-        .{ .x = 43, .y = 34, .w = 7, .h = 11 },
-        .{ .x = 43, .y = 48, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 44, .y = 48, .w = 7, .h = 11 },
     });
 }
 
@@ -438,11 +438,11 @@ test "an inline block whose lines are horizontal stands in the middle of a verti
 }
 
 test "vertical-align: middle centers a box half an x-height over the central baseline (CSS 2.2 10.8.1)" {
-    // The baseline is 7 from the left of a line 15 wide, and the x-height is 7,
-    // so that the box starts 2.5 across the line, which rounds to 3.
+    // The baseline is in the middle of a line 15 wide, and the x-height is 7,
+    // so that the box starts 2 across the line.
     var window = try openStyled(.inline_block, ".line { font-size: 14px; writing-mode: vertical-rl } .box { width: 4px; height: 4px; font-size: 0; vertical-align: middle; background: #ff0000 }");
     defer window.deinit();
-    try expectRecords(&window, .quad, &.{.{ .x = 10 + 15 - 3 - 4, .y = 27, .w = 4, .h = 4 }});
+    try expectRecords(&window, .quad, &.{.{ .x = 10 + 15 - 2 - 4, .y = 27, .w = 4, .h = 4 }});
 }
 
 test "the edges of an inline box on the top and the bottom of the screen take room along a vertical line, and those on its left and right none" {

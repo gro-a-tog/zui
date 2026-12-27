@@ -232,11 +232,16 @@ pub fn isCentral(writing: Writing) bool {
 }
 
 /// `metrics` from the central baseline, which stands halfway between the
-/// ascent and the descent, in whole pixels, with the odd one above it.
+/// ascent and the descent, each in whole pixels.
 pub fn centered(metrics: text.Metrics) text.Metrics {
-    const height = @round(metrics.ascent) + @round(metrics.descent);
-    const below = @floor(height / 2);
-    return .{ .ascent = height - below, .descent = below, .line_gap = metrics.line_gap };
+    const half = (@round(metrics.ascent) + @round(metrics.descent)) / 2;
+    return .{ .ascent = half, .descent = half, .line_gap = metrics.line_gap };
+}
+
+/// `reach`, how far a line reaches from its baseline, in whole pixels, or in
+/// halves from a baseline that `is_central`.
+pub inline fn rounded(reach: f32, is_central: bool) f32 {
+    return if (is_central) @round(2 * reach) / 2 else @round(reach);
 }
 
 /// How far under the central baseline of a font of `metrics` its alphabetic
@@ -447,10 +452,10 @@ test dropBreaksInside {
 }
 
 test centered {
-    // 15 pixels, whose odd one stands above the baseline.
+    // 15 pixels, half of them on each side of the baseline.
     const metrics: text.Metrics = .{ .ascent = 11.6, .descent = 3.4, .line_gap = 1 };
-    try testing.expectEqual(text.Metrics{ .ascent = 8, .descent = 7, .line_gap = 1 }, centered(metrics));
-    try testing.expectEqual(4, alphabeticDrop(metrics));
+    try testing.expectEqual(text.Metrics{ .ascent = 7.5, .descent = 7.5, .line_gap = 1 }, centered(metrics));
+    try testing.expectEqual(4.5, alphabeticDrop(metrics));
 }
 
 test rectOf {

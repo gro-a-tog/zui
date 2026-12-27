@@ -284,7 +284,8 @@ pub noinline fn growRows(system: anytype, gpa: Allocator, ref: text.LineRef, wri
     if (mark.glyphs.len == 0) return;
     const own = system.fontMetrics(try system.matchFont(gpa, key.font), px);
     const metrics = if (vertical.isCentral(writing)) vertical.centered(own) else own;
-    const above, const below = reachOf(@round(metrics.ascent), @round(metrics.descent), mark, emphasis.position.side);
+    const is_central = vertical.isCentral(writing);
+    const above, const below = reachOf(vertical.rounded(metrics.ascent, is_central), vertical.rounded(metrics.descent, is_central), mark, emphasis.position.side);
     system.lines.at(ref).reach(above, below);
 }
 
