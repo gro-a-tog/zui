@@ -237,10 +237,11 @@ const Painter = struct {
         }
     }
 
-    /// The whole device pixel of a baseline at `y` of the lines, where the
-    /// glyphs on it stand.
+    /// Where the glyphs on a baseline at `y` of the lines stand: on a whole device
+    /// pixel, which in a vertical line `System.verticalRecord` finds, since an
+    /// upright glyph stands on a quarter of one.
     fn baselineOf(painter: *const Painter, y: f32) f32 {
-        return if (painter.flow) |flow| flow.baselineOf(y) else @floor(y + 0.5);
+        return if (painter.flow) |flow| flow.underOf(y) else @floor(y + 0.5);
     }
 
     /// The record of `glyph` of the mark whose left end and baseline are at `pen`.
