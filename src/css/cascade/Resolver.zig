@@ -468,6 +468,9 @@ fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
     }
 }
 
+/// The stack room for the sheet of one class and what it compiles into.
+const scratch_size = 16384;
+
 /// Reads `tokens`, the value of the declaration of `contextual`, with what
 /// `context` knows put in place, from a sheet of one class.
 /// `has_substituted` says that a `var()` made the tokens, which makes a
@@ -481,13 +484,17 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     const invalid: Outcome = if (has_substituted) .unset else .skip;
     const written = out.written();
     const one_class: [:0]const u8 = written[0 .. written.len - 1 :0];
-    var parsed = Sheet.parse(gpa, one_class, null) catch |err| return switch (err) {
+    // A value that changes in every frame comes here in every frame.
+    var buffer: [scratch_size]u8 = undefined;
+    var bfa_state: std.heap.BufferFirstAllocator = .init(&buffer, gpa);
+    const bfa = bfa_state.allocator();
+    var parsed = Sheet.parse(bfa, one_class, null) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.ParseCss => invalid,
     };
-    defer parsed.deinit(gpa);
-    var compiled = try classes.compile(gpa, &parsed);
-    defer compiled.deinit(gpa);
+    defer parsed.deinit(bfa);
+    var compiled = try classes.compile(bfa, &parsed);
+    defer compiled.deinit(bfa);
     if (has_substituted) switch (contextual.property) {
         .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
             if (resolver.named == null) resolver.named = .init(gpa);
@@ -747,4 +754,32 @@ test "a value that a contextual unit or a var() computes keeps its lists, and pa
     try std.testing.expect(Style.eqlDeep(written.effect.clip_path.?.*, computed.effect.clip_path.?.*));
     try std.testing.expect(Style.eqlDeep(written.effect.filter, computed.effect.filter));
     try std.testing.expect(Style.eqlDeep(written.effect.images.?.*, computed.effect.images.?.*));
+}
+
+test "a computed value that holds no list takes no memory but its text's" {
+    const examples = @import("examples.zig");
+    const root: examples.Element = .{ .children = &.{.{ .box = .{ .classes = examples.classes(&.{"box"}) } }} };
+    var window = try examples.open(&root, ".box { font-size: calc(1em + 2vw); width: min(10em, 50vw) }");
+    defer window.deinit();
+    const styles = window.core.styles.?;
+    const rules = &styles.rules;
+    try std.testing.expectEqual(2, rules.contextual.len);
+    const context: Context = .{
+        .font = .{ .size = 20 },
+        .root = .{ .size = 16 },
+        .viewport = .init(.{ .width = 800, .height = 600 }),
+        .color = .transparent,
+        .customs = .empty,
+    };
+    var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
+    var resolver: Resolver = .{};
+    defer resolver.deinit(failing.allocator());
+    try resolver.text.ensureTotalCapacity(failing.allocator(), 256);
+    const allocations = failing.allocations;
+    for (rules.contextual) |contextual| {
+        const value = rules.sheet.declarations[contextual.declaration].value;
+        const outcome = try resolver.read(failing.allocator(), &rules.sheet, &rules.corner_radii, rules.sheet.source, contextual, rules.sheet.tokens[value.start..value.end], false, context, .regular);
+        try std.testing.expect(outcome == .value);
+    }
+    try std.testing.expectEqual(allocations, failing.allocations);
 }
