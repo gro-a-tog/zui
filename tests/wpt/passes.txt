@@ -5368,6 +5368,8 @@ css/CSS2/text/white-space-generated-content-before-001.xht
 css/CSS2/text/white-space-mixed-003.xht
 css/CSS2/text/white-space-normal-001.xht
 css/CSS2/text/white-space-normal-002.xht
+css/CSS2/text/white-space-normal-003.xht
+css/CSS2/text/white-space-normal-004.xht
 css/CSS2/text/white-space-normal-005.xht
 css/CSS2/text/white-space-normal-006.xht
 css/CSS2/text/white-space-normal-007.xht
