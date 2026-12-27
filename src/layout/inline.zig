@@ -4002,6 +4002,9 @@ pub const Kept = struct {
     /// counts, so that the glyphs inside round from where they stand on
     /// the page as those of the line around the box do.
     shift: LineCache.Corner = .{},
+    /// The shift that the last layout of that box put its elements with, which
+    /// a line placed since may have changed.
+    laid_shift: LineCache.Corner = .{},
     /// The pens of the glyphs moved by `corner`, while the records of a
     /// paragraph that stands off a device pixel are made.
     corner_pens: std.ArrayList(geometry.Point) = .empty,

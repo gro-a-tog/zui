@@ -867,7 +867,11 @@ const Beside = struct {
             return sum / 2;
         }
         while (g > beside.from and beside.isSpace(g - 1)) : (g -= 1) sum += glyphs[g - 1].advance;
-        return if (g == beside.from) sum - hung else sum + beside.blankOf(g - 1)[1];
+        if (g == beside.from) return sum - hung;
+        // The annotation before may hang over the other side of a narrow dot.
+        var all = sum - hung;
+        for (glyphs[beside.from..g]) |glyph| all += glyph.advance;
+        return @min(all, sum + beside.blankOf(g - 1)[1]);
     }
 
     /// How far an annotation may hang over the text after its base.
@@ -919,8 +923,8 @@ const Beside = struct {
     }
 
     /// The parts of the punctuation at glyph `g` that §5.1 counts as spaces, at
-    /// its start and at its end: half of the advance of an opening or a closing
-    /// mark as wide as its font, and a quarter on both sides of a middle dot.
+    /// its start and at its end: half of an opening or a closing mark as wide as
+    /// its font, and a quarter on both sides of a middle dot.
     fn blankOf(beside: *const Beside, g: u32) [2]f32 {
         const glyph = beside.shaped.glyphs.items[g];
         const unit = beside.shaped.units.items[beside.shaped.owners.items[g]];
@@ -928,7 +932,8 @@ const Beside = struct {
         const em = @as(f32, @floatFromInt(unit.size)) / 64;
         const char = beside.characterOf(g);
         switch (char) {
-            0x00b7, 0x2027, 0x30fb, 0xff1a, 0xff1b => return @splat(glyph.advance / 4),
+            // A narrow one counts as wide as the font, as in browsers.
+            0x00b7, 0x2027, 0x30fb, 0xff1a, 0xff1b => return @splat(@min(@max(em, glyph.advance) / 4, glyph.advance)),
             else => {},
         }
         // Chrome's test for a full-width mark.
