@@ -427,7 +427,7 @@ pub noinline fn noteModes(tape: *Tape, gpa: Allocator, base: WritingMode) Alloca
         scratch.has_modes = has_modes;
     }
     if (!has_modes) {
-        for (tape.rare_layouts.items) |*record| record.marks.mode = .horizontal_tb;
+        for (tape.rare_layouts.items) |*record| record.setMode(.horizontal_tb, .horizontal_tb);
         return;
     }
     const flows = try tape.ensureFlows(gpa);
@@ -443,13 +443,14 @@ pub noinline fn noteModes(tape: *Tape, gpa: Allocator, base: WritingMode) Alloca
     var next_record: usize = 0;
     for (modes, kinds, parents, 0..) |*mode, kind, parent, i| {
         const n: u32 = @intCast(i);
-        mode.* = if (parent == n) base else modes[parent];
+        const around = if (parent == n) base else modes[parent];
+        mode.* = around;
         if (next < records.len and records[next].node == n) {
             mode.* = declaredMode(records[next]) orelse mode.*;
             next += 1;
         }
         if (next_record < recorded and tape.rare_layouts.items[next_record].node == n) {
-            tape.rare_layouts.items[next_record].marks.mode = mode.*;
+            tape.rare_layouts.items[next_record].setMode(mode.*, around);
             next_record += 1;
         } else if (mode.isVertical() and (kind == .box or kind == .slot)) {
             var record: Tape.RareLayout = .bare(nodes, n);

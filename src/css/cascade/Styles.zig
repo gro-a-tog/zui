@@ -2048,7 +2048,7 @@ fn noteFlow(records: *Style.Records, tape: *const Tape, node: u32, computed: *co
     if (flow != logical.Flow.initial and records.flexbox == null) records.flexbox = .bare(tape.nodes.slice(), node);
     if (records.flexbox) |*record| {
         record.is_rtl = is_rtl;
-        record.marks.mode = flow.mode;
+        record.setMode(flow.mode, outer.mode);
     }
 }
 

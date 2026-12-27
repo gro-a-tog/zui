@@ -426,8 +426,27 @@ pub const RareLayout = struct {
         /// `writing-mode`, or the one it inherits. An element without a record
         /// is horizontal.
         mode: style.WritingMode = .horizontal_tb,
-        _: u1 = 0,
+        /// Whether `setMode` gave it another `display` than the declared one.
+        is_apart: bool = false,
     };
+
+    /// Gives the element the writing mode `mode`, and one inside an element of
+    /// another, `around`, a formatting context of its own
+    /// (css-writing-modes-4 §3.2).
+    pub fn setMode(record: *RareLayout, mode: style.WritingMode, around: style.WritingMode) void {
+        const declared: style.Display = if (!record.marks.is_apart) record.display else switch (record.display) {
+            .flow_root => .block,
+            .inline_block => .@"inline",
+            else => |display| display,
+        };
+        record.display = if (mode == around) declared else switch (declared) {
+            .block => .flow_root,
+            .@"inline" => .inline_block,
+            else => declared,
+        };
+        record.marks.is_apart = record.display != declared;
+        record.marks.mode = mode;
+    }
 
     /// The aspect ratio of an element that has none and a `calc-size()`
     /// over a size of content. Less than zero, it is no ratio, and layout
