@@ -37,6 +37,9 @@ const Region = struct {
     /// screen that bounds those of a region inside it.
     limit: f32 = 0,
     room: Size = .{},
+    /// What a share of its containing block along its lines is of, or null
+    /// where only layout tells.
+    basis: ?f32 = null,
     /// The size of its border box in its flow that the boxes around it give
     /// it, where its content does not.
     inline_size: ?f32 = null,
@@ -353,6 +356,16 @@ fn standAlone(held: *Tape.Layout, record: *Tape.RareLayout, lengths: ?*style.Len
         record.has_padding_share = false;
         record.padding_added = .{};
     }
+    // A share of a size that is not known before layout is none.
+    if (region.basis == null and held.width == .percent) held.width = .auto;
+    const extra = layout.boxExtra(record, held.padding.left + held.padding.right);
+    inline for (.{ .min_width, .max_width }) |name| {
+        const limit = &@field(record, @tagName(name));
+        if (limit.* == .percent) {
+            const length = if (region.basis) |basis| layout.sumOf(.horizontal, name, record, lengths orelse &no_lengths, limit.percent, basis, extra) else null;
+            limit.* = if (length) |known| .{ .fixed = known - extra } else .auto;
+        }
+    }
     if (region.inline_size) |length| {
         held.width = .{ .fixed = length - layout.boxExtra(record, held.padding.left + held.padding.right) };
         record.min_width = .auto;
@@ -572,10 +585,11 @@ fn lay(
     @memcpy(tape.nodes.items(.rect)[region.node..][0..rects.len], rects);
     const padding = part.nodes.items(.layout)[0].padding;
     region.size = .{ .w = rects[0].w, .h = rects[0].h };
-    region.content = region.around.sizeOf(region.mode.sizeOf(.{
-        .w = @max(rects[0].w - padding.left - padding.right, 0),
-        .h = @max(rects[0].h - padding.top - padding.bottom, 0),
-    }));
+    // A size that the boxes around it give it says nothing of its content.
+    var content = region.mode.sizeOf(region.around.sizeOf(region.content));
+    if (region.inline_size == null) content.w = @max(rects[0].w - padding.left - padding.right, 0);
+    if (region.block_size == null) content.h = @max(rects[0].h - padding.top - padding.bottom, 0);
+    region.content = region.around.sizeOf(region.mode.sizeOf(content));
     keepPadding(tape, part, level.part_nodes.items, level.modes.items, frames, null);
 }
 
@@ -597,7 +611,9 @@ fn adopt(copy: *const Tape, region: *Region, scale: f32) bool {
     const slack = 1.01 / scale;
     if (@abs(wanted.w - region.size.w) > slack) {
         region.inline_size = wanted.w;
-        is_changed = true;
+        // Its content says anew how large it is across them.
+        region.block_size = null;
+        return true;
     }
     if (@abs(wanted.h - region.size.h) > slack) {
         region.block_size = wanted.h;
@@ -630,10 +646,13 @@ fn bound(copy: *const Tape, region: *Region, height: f32) void {
     var limit = room.h;
     if (region.leaf == 0) {
         if (std.math.isFinite(height)) limit = height;
+        region.basis = limit;
     } else {
         var parent = parents[region.leaf];
         while (parent != 0 and displayOf(copy, parent) == .contents) parent = parents[parent];
         limit = definiteHeight(copy, parent, height) orelse @min(limit, largestHeight(copy, parent) orelse limit);
+        // The area of a grid item comes of the tracks.
+        region.basis = if (isGrid(copy, parent)) null else limit;
     }
     region.limit = limit;
     const held = nodes.items(.layout)[region.leaf];
@@ -828,10 +847,14 @@ fn isInBlocks(tape: *const Tape, n: u32) bool {
     const parents = tape.nodes.items(.parent);
     var at = parents[n];
     while (at != 0 and displayOf(tape, at) == .contents) at = parents[at];
-    if (!displayOf(tape, at).isBlockContainer()) return false;
+    return displayOf(tape, at).isBlockContainer() and !isGrid(tape, at);
+}
+
+/// Whether element `n` of `tape` lays out its children in a grid.
+fn isGrid(tape: *const Tape, n: u32) bool {
     return for (tape.grids.items) |*grid| {
-        if (grid.node == at) break grid.template == null;
-    } else true;
+        if (grid.node == n) break grid.template != null;
+    } else false;
 }
 
 /// Whether element `n` of `tape` is a paragraph, whose lines hold what is
