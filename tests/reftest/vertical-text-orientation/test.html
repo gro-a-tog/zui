@@ -26,6 +26,10 @@ i.letter b { top: 1.5px }
 .sideways { writing-mode: vertical-rl; text-orientation: sideways }
 .lr { writing-mode: vertical-lr }
 .sideways-rl { writing-mode: sideways-rl }
+.lying { text-orientation: sideways; color: #c00000 }
+.small { font-size: 10px }
+.raised { vertical-align: 4px }
+.standing { text-orientation: mixed; color: #c00000 }
 .sideways-lr { writing-mode: sideways-lr }
 </style>
 <div class="page">
@@ -35,4 +39,8 @@ i.letter b { top: 1.5px }
 <p class="line lr"><i><b>日</b></i><i><b>本</b></i><i><b>語</b></i>abc<i><b>、</b></i><i><b>「</b></i><i><b>縦</b></i><i><b>書</b></i><i><b>」</b></i><i><b>。</b></i>x<i><b>ー</b></i></p>
 <p class="line sideways-rl">日本 sideways</p>
 <p class="line sideways-lr">日本 sideways</p>
+<p class="line rl">ab<span class="lying">日本語cd</span>ef<span class="lying small">日本gh</span>ij</p>
+<p class="line rl">ab<span class="lying raised">日本語cd</span>ef</p>
+<p class="line sideways">日本<span class="standing">abcd</span>文字</p>
+<p class="line lr">ab<span class="lying">日本語cd</span>ef<span class="lying small">日本gh</span>ij</p>
 </div>
