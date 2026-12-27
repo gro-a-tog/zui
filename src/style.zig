@@ -224,6 +224,12 @@ pub const Display = enum(u5) {
         return if (alignment != .stretch and display == .block) .flow_root else display;
     }
 
+    /// The `display` that a box which floats as `float` says lays out as: a
+    /// part of a table is then a block (css-display-3 §2.7).
+    pub inline fn floated(display: Display, float: Float) Display {
+        return if (float != .none and display.isTablePart()) .block else display;
+    }
+
     /// Whether it is a block container: its children stack as blocks,
     /// which a table cell's and a caption's do too (CSS 2.2 section 17.4),
     /// and an `inline` and an `inline_block` outside a paragraph.

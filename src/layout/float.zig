@@ -1349,6 +1349,67 @@ test "a float wider than its containing block stands clear of a float on the oth
     try testing.expectEqual(Rect{ .y = 40, .w = 95, .h = 10 }, rects[4]);
 }
 
+/// A box as wide as its text beside a float from outside it.
+fn declareAsWideAsText(ui: *Ui) void {
+    ui.close(ui.open(box(20, 40, .{ .float = .left })));
+    const wide = ui.open(.{ .display = .block, .width = .max_content });
+    defer ui.close(wide);
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.write("aaaa", .{});
+}
+
+test "the max-content width of a box counts no float from outside it, in any frame (CSS 2.2 §10.3.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareAsWideAsText), .{}, .{});
+    defer window.deinit();
+    for (0..3) |_| {
+        window.invalidate();
+        try window.frame();
+        try testing.expectEqual(32, rectsOf(&window)[3].w);
+        const corners = try glyphCorners(&window);
+        defer testing.allocator.free(corners);
+        // 12 pixels beside the float hold no "aaaa", which goes below it.
+        try testing.expectEqual([2]f32{ 0, 40 }, corners[0]);
+    }
+}
+
+/// A box as wide as its paragraph, whose second line follows a tall float of
+/// its first and holds a float of its own.
+fn declareFloatsOfLines(ui: *Ui) void {
+    const wide = ui.open(.{ .display = .block, .width = .max_content });
+    defer ui.close(wide);
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.close(ui.open(box(20, 40, .{ .float = .left })));
+    ui.write("aa\nb", .{});
+    ui.close(ui.open(box(10, 10, .{ .float = .right })));
+}
+
+test "the max-content width counts each float on its own line alone (CSS 2.2 §10.3.5)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareFloatsOfLines), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(20 + 2 * 8, rectsOf(&window)[2].w);
+}
+
+/// A box as wide as its paragraph, whose indented line stands beside a float.
+fn declareIndented(ui: *Ui) void {
+    const wide = ui.open(.{ .display = .block, .width = .max_content });
+    defer ui.close(wide);
+    ui.styleText(.{ .spacing = &.{ .text_indent = .{ .length = .pixels(12) } } });
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.close(ui.open(box(20, 40, .{ .float = .left })));
+    ui.write("aa", .{});
+}
+
+test "the max-content width of a line beside a float counts its indent (css-text-3 §7.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Flow(declareIndented), .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(20 + 12 + 2 * 8, rectsOf(&window)[2].w);
+}
+
 /// A block of each class around a float 30 high.
 fn declareContexts(ui: *Ui) void {
     inline for (.{ "hidden", "clip", "plain" }) |name| {

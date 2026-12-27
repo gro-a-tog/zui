@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  ::before, ::after, ::marker { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* The marker of each item of the first three lists is a picture, and so is what
+   stands before and after each line of the fourth. A picture stands in the place
+   of each of the last two boxes, whose own content goes. */
+.page { flex-direction: row; flex-wrap: wrap; padding: 12px; gap: 16px 20px }
+.ul { display: block; width: 160px; padding-left: 30px; background: #f3f4f6 }
+.li { display: list-item }
+.image .li { list-style-image: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAAG0lEQVR42mNQTX79Hxv+Oo8bK2YY1TCqAbsGAHNHbEjaRYDGAAAAAElFTkSuQmCC) }
+.inside .li { list-style-position: inside }
+.marked .li::marker { content: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAAG0lEQVR42mNQTX79Hxv+Oo8bK2YY1TCqAbsGAHNHbEjaRYDGAAAAAElFTkSuQmCC) " " }
+.large { font-size: 24px }
+.lines { display: block; width: 160px }
+.line::before { content: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAYAAABWdVznAAAAG0lEQVR42mNQTX79Hxv+Oo8bK2YY1TCqAbsGAHNHbEjaRYDGAAAAAElFTkSuQmCC) " " }
+.line::after { content: " " url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAYAAAD/Rn+7AAAANElEQVR42mMQW+z1fzBjhlEHjjpw1IGjDhx14CB34D4hm/+DGY86cNSBow4cdeCoAwe5AwHQG1SrdSuGZQAAAABJRU5ErkJggg==) "." }
+.swap { content: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAAUCAYAAAD/Rn+7AAAANElEQVR42mMQW+z1fzBjhlEHjjpw1IGjDhx14CB34D4hm/+DGY86cNSBow4cdeCoAwe5AwHQG1SrdSuGZQAAAABJRU5ErkJggg==); background: #e5e7eb; padding: 4px }
+.sized { width: 100px; height: 30px }
+</style>
+<div class="page">
+  <div class="ul image">
+    <p class="li">outside</p>
+    <p class="li large">large</p>
+  </div>
+  <div class="ul image inside">
+    <p class="li">inside</p>
+    <p class="li large">large</p>
+  </div>
+  <div class="ul marked">
+    <p class="li">outside</p>
+    <p class="li large">large</p>
+  </div>
+  <div class="lines">
+    <p class="line">one</p>
+    <p class="line large">two</p>
+  </div>
+  <div class="swap">
+    <p>This goes.</p>
+  </div>
+  <div class="swap sized">
+    <p>And this.</p>
+  </div>
+</div>

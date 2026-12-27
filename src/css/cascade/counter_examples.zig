@@ -14,6 +14,7 @@ const Harness = @import("../../testing/Harness.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 const Style = @import("Style.zig");
+const style = @import("../../style.zig");
 const Element = examples.Element;
 const Color = geometry.Color;
 
@@ -397,6 +398,26 @@ test "a marker takes the properties of its text alone, and stands where its item
     try testing.expectEqual(3 * (7 + 2), tape.nodes.items(.rect)[marker].w);
 }
 
+test "an inline box, an inline block and a flow root are list items too, and the marker of an inline box is inside it (css-display-3 §2.3, css-lists-3 §3.4)" {
+    const root: Element = .{ .children = &.{ item("box", &.{ "li", "box" }), item("block", &.{ "li", "block" }), item("root", &.{ "li", "root" }) } };
+    var window = try examples.open(&root,
+        \\.li { list-style-type: decimal }
+        \\.box { display: inline list-item }
+        \\.block { display: inline flow-root list-item }
+        \\.root { display: flow-root list-item }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    const Expected = struct { []const u8, style.Display, style.Position };
+    inline for (.{ "box", "block", "root" }, [_]Expected{ .{ "1. ", .@"inline", .static }, .{ "2. ", .block, .absolute }, .{ "3. ", .block, .absolute } }) |name, expected| {
+        const id: Tape.Id = .named(name);
+        try testing.expectEqualStrings(expected[0], shown(&window, id, .marker));
+        const made = styleAt(core, Core.root, boxOf(core, Core.root, examples.find(&window, id), .marker).?);
+        try testing.expectEqual(expected[1], made.display.box());
+        try testing.expectEqual(expected[2], made.rare(.placement).position);
+    }
+}
+
 /// A list in two views: the first holds `count` items and a button that
 /// adds one, the second three, and each counts its renders.
 const Lists = struct {
@@ -620,6 +641,107 @@ test "an outside marker hangs before its item's first line and takes no room on 
     const words = boxOf(core, Core.root, block, .marker).? + 2;
     try testing.expectEqual(.text, nodes.items(.kind)[words]);
     try testing.expectApproxEqAbs(rects[block].y, rects[words].y, 1);
+}
+
+/// An item of one long word, and a formatting context that holds a float.
+const Crowded = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Crowded, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .classes = &.{.named("list")}, .width = .fill });
+        defer ui.close(list);
+        {
+            const p = ui.openParagraph(.{ .id = .named("word"), .classes = examples.classes(&.{ "li", "narrow" }) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("incomprehensibilities", .{});
+        }
+        {
+            const p = ui.openParagraph(.{ .id = .named("context"), .classes = examples.classes(&.{ "li", "context" }) }, .{});
+            defer ui.closeParagraph(p);
+            ui.close(ui.open(.{ .classes = examples.classes(&.{"float"}) }));
+            ui.write("x", .{});
+        }
+    }
+};
+
+test "an outside marker stays on the line of a word that is wider than its item, and before a formatting context that holds a float (css-lists-3 §3.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Crowded, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.list { padding-left: 40px }
+        \\.li { display: list-item; list-style-type: decimal; font-size: 16px; line-height: 20px }
+        \\.narrow { width: 20px }
+        \\.context { overflow: hidden }
+        \\.float { float: left; width: 15px; height: 15px }
+    });
+    defer window.deinit();
+    try window.frame();
+    const rects = window.core.views.items(.tape)[Core.root].nodes.items(.rect);
+    try testing.expectEqual(20, rects[examples.find(&window, .named("word"))].h);
+    for ([_]Tape.Id{ .named("word"), .named("context") }) |id| {
+        const marker = rects[boxOf(&window.core, Core.root, examples.find(&window, id), .marker).?];
+        try testing.expectEqual(40, marker.x + marker.w);
+    }
+}
+
+/// An item beside a float, and one under it.
+const Pushed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pushed, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .classes = &.{.named("list")}, .width = .fill });
+        defer ui.close(list);
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"float"}) }));
+        for ([_]Tape.Id{ .named("beside"), .named("under") }) |id| {
+            const p = ui.openParagraph(.{ .id = id, .classes = examples.classes(&.{"li"}) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("x", .{});
+        }
+    }
+};
+
+test "the bullet of an outside marker that a float pushes into its item is as far before the text as any other (css-lists-3 §3.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Pushed, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.list { display: block; padding-left: 40px }
+        \\.li { display: list-item; list-style-type: disc; font-size: 16px; line-height: 20px }
+        \\.float { float: left; width: 60px; height: 20px }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var bullets: [2]f32 = undefined;
+    var count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .quad or record.rect.w == 0 or record.rect.w != record.rect.h) continue;
+        bullets[count] = record.rect.x;
+        count += 1;
+    }
+    try testing.expectEqual(2, count);
+    try testing.expectApproxEqAbs(60, bullets[0] - bullets[1], 0.01);
+}
+
+/// An empty item in the only cell of a table that stands on a line.
+const Celled = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Celled, ui: *Ui, _: Props) !void {
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        const table = ui.open(.{ .id = .named("table"), .display = .inline_table });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        const cell = ui.open(.{ .display = .table_cell });
+        defer ui.close(cell);
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"li"}) }));
+    }
+};
+
+test "an empty list item gives its table the baseline of its outside marker (css-lists-3 §3.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Celled, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet = ".li { display: list-item; list-style-type: disc }" });
+    defer window.deinit();
+    try window.frame();
+    const rects = window.core.views.items(.tape)[Core.root].nodes.items(.rect);
+    try testing.expectEqual(0, rects[examples.find(&window, .named("table"))].y);
 }
 
 test "an outside marker starts between two device pixels, as far before an item that is a paragraph as before one that is a box (css-lists-3 §3.4)" {
@@ -860,4 +982,62 @@ test "the properties that number and mark take a `var()`, and what it makes inva
     const core = &window.core;
     try testing.expectEqual(.@"inline", styleAt(core, Core.root, boxOf(core, Core.root, examples.find(&window, .named("t1")), .marker).?).display);
     try testing.expectEqualStrings("7", shown(&window, .named("n"), .after));
+}
+
+test "a generated box that is a list item has a marker of its own, which counts it and takes no rule of ::marker (css-lists-3 §3.1)" {
+    const root: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"list"}) }, .children = &.{
+        .{ .box = .{ .id = .named("li"), .classes = examples.classes(&.{"li"}) }, .text = "x" },
+        .{ .box = .{ .id = .named("inside"), .classes = examples.classes(&.{ "li", "inside" }) }, .text = "x" },
+    } };
+    var window = try examples.open(&root,
+        \\.list { padding-left: 40px; white-space: normal }
+        \\.li { display: list-item; list-style-type: decimal; font-size: 16px; line-height: 20px; color: #000000 }
+        \\::marker { color: #ff0000 }
+        \\.li::before, .li::after { display: list-item; content: "y" }
+        \\.inside::before, .inside::after { list-style-position: inside }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    const tape = &core.views.items(.tape)[Core.root];
+    const nodes = tape.nodes.slice();
+    const li = examples.find(&window, .named("li"));
+    try testing.expectEqualStrings("1. ", textAt(core, Core.root, boxOf(core, Core.root, li, .marker).?));
+    for ([_]Tape.Generated{ .before, .after }, [_][]const u8{ "2. ", "3. " }) |which, text| {
+        const box = boxOf(core, Core.root, li, which).?;
+        const marker = boxOf(core, Core.root, box, .marker).?;
+        try testing.expectEqualStrings(text, textAt(core, Core.root, marker));
+        try testing.expectEqual(Color.rgb(0x000000), tape.texts.items[nodes.items(.payload)[marker + 1]].color);
+        const rects = nodes.items(.rect);
+        // The space at the end of the marker's text is a part of it.
+        try testing.expectEqual(24, rects[marker].w);
+        try testing.expectEqual(20, rects[box].h);
+        try testing.expectEqual(rects[box].y, rects[marker].y);
+        try testing.expectApproxEqAbs(40, rects[marker].x + rects[marker].w, 1);
+    }
+    // A marker inside a generated box is not drawn, and counts.
+    const inside = examples.find(&window, .named("inside"));
+    try testing.expectEqualStrings("4. ", textAt(core, Core.root, boxOf(core, Core.root, inside, .marker).?));
+    const box = boxOf(core, Core.root, inside, .before).?;
+    try testing.expectEqual(0, nodes.items(.rect)[boxOf(core, Core.root, box, .marker).?].w);
+}
+
+test "a counter property that is `inherit` takes the counters of the element around (css-cascade-4 §inherit)" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("outer"), .classes = examples.classes(&.{ "outer", "count" }) }, .children = &.{
+            .{ .box = .{ .id = .named("inner"), .classes = examples.classes(&.{ "inner", "count" }) }, .children = &.{
+                .{ .box = .{ .id = .named("last"), .classes = examples.classes(&.{ "inner", "count" }) } },
+                .{ .box = .{ .id = .named("unset"), .classes = examples.classes(&.{ "unset", "count" }) } },
+            } },
+        } },
+    } };
+    var window = try examples.open(&root,
+        \\.outer { counter-increment: n 5 }
+        \\.inner { counter-increment: inherit }
+        \\.unset { counter-increment: unset }
+        \\.count::before { content: counter(n) }
+    );
+    defer window.deinit();
+    for ([_]Tape.Id{ .named("outer"), .named("inner"), .named("last"), .named("unset") }, [_][]const u8{ "5", "10", "15", "15" }) |id, text| {
+        try testing.expectEqualStrings(text, shown(&window, id, .before));
+    }
 }

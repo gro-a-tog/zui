@@ -367,9 +367,9 @@ pub const Line = struct {
 };
 
 /// What box a rule asks for, as CSS's `display` names it: the values of
-/// `style.Display`, `list_item`, a block that makes a marker, and `grid`
-/// and `inline_grid`, which zui makes as a box of its default display, or
-/// of `inline_flex`, with a grid template (css-display-3
+/// `style.Display`, those that `isListItem` names, which make a marker, and
+/// `grid` and `inline_grid`, which zui makes as a box of its default display,
+/// or of `inline_flex`, with a grid template (css-display-3
 /// §the-display-properties).
 pub const Display = enum(u5) {
     flex,
@@ -399,6 +399,12 @@ pub const Display = enum(u5) {
     /// and increments the `list-item` counter (css-display-3 §2.3,
     /// css-lists-3 §3).
     list_item,
+    /// The list items whose inside starts a formatting context, that are an
+    /// inline box, and that are an atomic inline: `flow-root list-item`,
+    /// `inline list-item` and `inline flow-root list-item`.
+    flow_root_list_item,
+    inline_list_item,
+    inline_block_list_item,
     /// `-webkit-box` and `-webkit-inline-box`, which the cascade computes to a
     /// block that clamps its lines or to a flex container
     /// (css-overflow-4 §webkit-line-clamp).
@@ -415,6 +421,9 @@ pub const Display = enum(u5) {
             .grid => .flex,
             .inline_grid => .inline_flex,
             .list_item => .block,
+            .flow_root_list_item => .flow_root,
+            .inline_list_item => .@"inline",
+            .inline_block_list_item => .inline_block,
             inline else => |tag| @field(style.Display, @tagName(tag)),
         };
     }
@@ -424,6 +433,14 @@ pub const Display = enum(u5) {
     /// pays one compare.
     pub fn isGrid(display: Display) bool {
         return @backingInt(display) >= @backingInt(Display.grid);
+    }
+
+    /// Whether it makes a list item, whatever box that is.
+    pub fn isListItem(display: Display) bool {
+        return switch (display) {
+            .list_item, .flow_root_list_item, .inline_list_item, .inline_block_list_item => true,
+            else => false,
+        };
     }
 
     /// Whether it is a table or the columns, rows and groups of one, which
@@ -1520,7 +1537,12 @@ fn compileIn(comptime parsed_sheet: Sheet, comptime outcome: Outcome) Compiled {
 pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
-    const arena = arena_state.allocator();
+    return compileUsing(gpa, arena_state.allocator(), parsed);
+}
+
+/// Compiles as `compile` does with `arena` for what it needs only while it
+/// works, whose room a caller that compiles often can keep.
+pub fn compileUsing(gpa: Allocator, arena: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
     var data: std.heap.ArenaAllocator = .init(gpa);
     errdefer data.deinit();
     const bounds: Bounds = .of(parsed);
@@ -8289,11 +8311,10 @@ const Values = struct {
 
     /// A value of `display` zui lays out: one keyword, or the two of
     /// css-display-3 §the-display-properties, an outer display of `block`
-    /// or `inline` and an inner one, in either order. A list item that is
-    /// a block, as `listItem` reads it, is `list_item`, and an inline one
-    /// and `run-in` read as null.
+    /// or `inline` and an inner one, in either order, or a list item as
+    /// `listItem` reads it. `run-in` reads as null.
     fn display(v: *Values) ?Display {
-        if (v.isListItem()) return if (listItem(v)) .list_item else null;
+        if (v.isListItem()) return listItem(v);
         const outer = v.next() orelse return null;
         if (outer.tag != .ident) return null;
         const first = keywordEnum(DisplayKeyword, v.textOf(outer)) orelse {
@@ -8354,32 +8375,35 @@ const Values = struct {
     }
 
     /// Reads a value of `display` that names `list-item`: with it, at most
-    /// one outer display of `block` and one inner display of `flow` or
-    /// `flow-root`, in any order (css-display-3 §2.3). Whether the list
-    /// item is a block, since zui lays out no inline one.
-    fn listItem(v: *Values) bool {
+    /// one outer display of `block` or `inline` and one inner display of
+    /// `flow` or `flow-root`, in any order (css-display-3 §2.3).
+    fn listItem(v: *Values) ?Display {
         var has_item = false;
-        var has_outer = false;
-        var has_inner = false;
+        var outer: ?DisplayKeyword = null;
+        var inner: ?DisplayKeyword = null;
         while (v.next()) |token| {
-            if (token.tag != .ident) return false;
-            switch (keywordEnum(DisplayKeyword, v.textOf(token)) orelse return false) {
+            if (token.tag != .ident) return null;
+            const word = keywordEnum(DisplayKeyword, v.textOf(token)) orelse return null;
+            switch (word) {
                 .list_item => {
-                    if (has_item) return false;
+                    if (has_item) return null;
                     has_item = true;
                 },
-                .block => {
-                    if (has_outer) return false;
-                    has_outer = true;
+                .block, .@"inline" => {
+                    if (outer != null) return null;
+                    outer = word;
                 },
                 .flow, .flow_root => {
-                    if (has_inner) return false;
-                    has_inner = true;
+                    if (inner != null) return null;
+                    inner = word;
                 },
-                else => return false,
+                else => return null,
             }
         }
-        return has_item;
+        if (!has_item) return null;
+        const is_root = inner == .flow_root;
+        if (outer == .@"inline") return if (is_root) .inline_block_list_item else .inline_list_item;
+        return if (is_root) .flow_root_list_item else .list_item;
     }
 
     const DisplayKeyword = enum {
@@ -10194,7 +10218,7 @@ test "a sum of a share and a negative length is a gap, and an infinite flex fact
     try std.testing.expectEqual(style.Flex{ .grow = 2, .shrink = 3, .basis = .{ .percent = 0.1 } }, app.class("sums").box.flex.?);
 }
 
-test "display maps each box zui lays out, the inline kinds among them and a list item, and lists an inline list item" {
+test "display maps each box zui lays out, the inline kinds and the list items among them" {
     const app = comptime sheet(
         \\.a { display: flex } .b { display: block } .c { display: flow-root } .d { display: contents }
         \\.e { display: none } .f { display: block flex } .g { display: flow-root block } .h { display: block flow }
@@ -10204,13 +10228,18 @@ test "display maps each box zui lays out, the inline kinds among them and a list
         \\.s { display: inline-grid } .t { display: inline flow } .u { display: flow list-item block } .v { display: inline list-item }
         \\.w { display: -webkit-flex } .x { display: -WebKit-inline-flex } .y { display: -webkit-box } .z { display: -webkit-inline-box }
         \\.aa { display: math } .ab { display: block math }
+        \\.ac { display: list-item flow-root } .ad { display: flow-root inline list-item } .ae { display: inline list-item block }
+        \\.af { display: list-item flex }
     );
     const expected = [_]style.Display{ .flex, .block, .flow_root, .contents, .none, .flex, .flow_root, .block, .@"inline", .inline_block, .table, .block, .inline_flex, .inline_block, .inline_flex, .inline_table, .inline_flex, .@"inline", .block, .flex, .inline_flex, .flex, .inline_flex };
     inline for (expected, "abcdefghijklopqrstuwxyz") |display, name| try expectSome(style.Display, display, app.class(&.{name}).box.display);
+    try expectSome(style.Display, .@"inline", app.class("v").box.display);
+    try expectSome(style.Display, .flow_root, app.class("ac").box.display);
+    try expectSome(style.Display, .inline_block, app.class("ad").box.display);
     try expectSome(style.Display, .@"inline", app.class("aa").box.display);
     try expectSome(style.Display, .block, app.class("ab").box.display);
-    // A list item lays out as a block, and an inline one waits.
-    try expectReasons(app, &.{.value});
+    // A list item has one outer display, and flow layout inside.
+    try expectReasons(app, &.{ .value, .value });
     // `inline-grid` is an inline flex box with a template.
     try std.testing.expectEqualDeep(grid.Template{ .column_gap = .auto, .row_gap = .auto }, app.class("s").box.grid.?.?.*);
     // `grid` is a flex box with a template, and a later display takes the

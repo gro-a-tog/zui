@@ -695,3 +695,27 @@ test "an inline box with a block first in it is a containing block from the line
         .{ .x = 20, .y = 48, .w = 4, .h = 4 },
     });
 }
+
+fn declareAbsoluteInBlock(ui: *Ui) void {
+    const p = ui.openParagraph(.{ .display = .block }, .{});
+    defer ui.closeParagraph(p);
+    const inner = ui.open(block(40, .{ .position = .relative }));
+    defer ui.close(inner);
+    const away = ui.open(.{ .display = .block, .position = .absolute, .width = .{ .fixed = 50 } });
+    defer ui.close(away);
+    const lines = ui.openParagraph(.{ .display = .block }, .{});
+    defer ui.closeParagraph(lines);
+    ui.close(ui.open(.{ .display = .inline_block, .width = .{ .fixed = 10 }, .height = .{ .fixed = 30 } }));
+}
+
+test "the inline blocks of a paragraph inside an absolute box, in a block of a paragraph, are laid out with the absolute box (CSS 2.2 10.6.4)" {
+    try expectRects(declareAbsoluteInBlock, &.{
+        .{ .x = 0, .y = 0, .w = 100, .h = 40 },
+        null,
+        .{ .x = 0, .y = 0, .w = 100, .h = 40 },
+        null,
+        null,
+        null,
+        null,
+    });
+}

@@ -25,6 +25,9 @@ is_unkeyed: bool = false,
 /// `filings` are, each with `generated` set to `marker`.
 items: []const Filing = &.{},
 is_unkeyed_item: bool = false,
+/// Whether a generated box may have boxes for pictures inside it, which no
+/// selector matches.
+holds_pictures: bool = false,
 
 pub const empty: Generated = .{};
 
@@ -34,6 +37,9 @@ pub const Filing = struct {
     /// As an index into the index's `entries`.
     entry: u32,
     generated: Tape.Generated,
+    /// Whether its rule may make the box a list item, which has a marker of its
+    /// own.
+    is_item: bool = false,
 };
 
 /// Where an entry is filed: as `Index` files the entries of elements.
@@ -48,6 +54,9 @@ pub const Key = struct {
 pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Generated {
     const scoped = try scopedRules(gpa, index);
     defer gpa.free(scoped);
+    const makes = try gpa.alloc(bool, index.sheet.rules.len);
+    defer gpa.free(makes);
+    findItems(index.sheet, makes);
     var filings: std.ArrayList(Filing) = .empty;
     defer filings.deinit(gpa);
     for (index.entries, 0..) |entry, i| {
@@ -55,12 +64,12 @@ pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Generated {
         const generated = complex.generates orelse continue;
         if (complex.is_never or isOutOfScope(index, scoped, entry.rule)) continue;
         const subject = index.compounds[complex.compounds.end - 1];
-        try filings.append(gpa, .{ .key = keyOf(index, subject.start, subject.end - 1), .entry = @intCast(i), .generated = generated });
+        try filings.append(gpa, .{ .key = keyOf(index, subject.start, subject.end - 1), .entry = @intCast(i), .generated = generated, .is_item = makes[entry.rule] });
     }
     std.mem.sort(Filing, filings.items, {}, orderFiling);
     const owned = try filings.toOwnedSlice(gpa);
     errdefer gpa.free(owned);
-    const items = try itemFilings(gpa, index, scoped);
+    const items = try itemFilings(gpa, index, scoped, makes);
     return .{ .filings = owned, .is_unkeyed = hasUnkeyed(owned), .items = items, .is_unkeyed_item = hasUnkeyed(items) };
 }
 
@@ -68,6 +77,14 @@ pub fn deinit(generated: *Generated, gpa: Allocator) void {
     gpa.free(generated.filings);
     gpa.free(generated.items);
     generated.* = undefined;
+}
+
+/// Whether an element or a generated box may be a list item.
+pub fn makesItems(generated: *const Generated) bool {
+    if (generated.items.len != 0) return true;
+    return for (generated.filings) |filing| {
+        if (filing.is_item) break true;
+    } else false;
 }
 
 /// Whether the sheet makes no box, and no list item.
@@ -82,13 +99,10 @@ fn hasUnkeyed(filings: []const Filing) bool {
     return false;
 }
 
-/// Files the entries of elements whose rule declares a `display` that
-/// names `list-item`, which may make them list items, by key.
-fn itemFilings(gpa: Allocator, index: *const Index, scoped: []const bool) Allocator.Error![]const Filing {
-    const sheet = index.sheet;
+/// Writes to `makes` whether each rule of `sheet` declares a `display` that
+/// names `list-item`, which may make what it matches a list item.
+fn findItems(sheet: *const Sheet, makes: []bool) void {
     const display = comptime properties.lookup("display").?;
-    const makes = try gpa.alloc(bool, sheet.rules.len);
-    defer gpa.free(makes);
     for (sheet.rules, makes, 0..) |rule, *made, r| {
         made.* = false;
         if (rule.kind != .style) continue;
@@ -98,6 +112,10 @@ fn itemFilings(gpa: Allocator, index: *const Index, scoped: []const bool) Alloca
             if (sheet.rules[child].kind == .nested_declarations) made.* = made.* or declaresItem(sheet, display, sheet.rules[child].declarations);
         }
     }
+}
+
+/// Files the entries of elements whose rule `makes` list items, by key.
+fn itemFilings(gpa: Allocator, index: *const Index, scoped: []const bool, makes: []const bool) Allocator.Error![]const Filing {
     var filings: std.ArrayList(Filing) = .empty;
     defer filings.deinit(gpa);
     for (index.entries, 0..) |entry, i| {
