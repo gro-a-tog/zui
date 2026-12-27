@@ -1841,22 +1841,8 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     // What the element paints now, whose lists a motion's next layers take
     // the place of (`MovingLayers`).
     const painting: ?*const Tape.Effect = if (tape.decorOf(node)) |index| &tape.decors.items[index].effect else null;
-    // css-backgrounds-3 §background-image: no image is one layer of
-    // `none`, whose clip still clips the color.
-    const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else &.{};
-    if (images.len != 0) {
-        const made = classes.layersOf(&layers, .{
-            .images = images[0..@min(images.len, layers.len)],
-            .sizes = l.background_size,
-            .positions = l.background_position,
-            .positions_x = p.background_position_x,
-            .positions_y = p.background_position_y,
-            .repeats = l.background_repeat,
-            .clips = l.background_clip,
-            .origins = l.background_origin,
-            .attachments = p.background_attachment,
-            .blends = p.background_blend_mode,
-        });
+    if (l.background_image.len != 0 or l.background_clip.len != 0 or p.background_attachment.len != 0) {
+        const made = computed.backgroundLayers(&layers);
         if (classes.simpleGradient(made)) |gradient| {
             decor.gradient = gradient;
             decor.effect.backgrounds = &.{};
@@ -1879,6 +1865,32 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
         decor.effect.outline = null;
     }
     return decor;
+}
+
+/// The background layers that a sheet's longhands give, written to `out`, or
+/// those of the body where the sheet sets none.
+pub inline fn backgroundLayers(computed: *const Style, out: []style.Background) []style.Background {
+    const l = computed.rare(.layers);
+    const p = computed.rare(.more_layers);
+    // css-backgrounds-3 §background-image: no image is one layer of
+    // `none`, whose clip still clips the color.
+    const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else {
+        const len = @min(l.backgrounds.len, out.len);
+        @memcpy(out[0..len], l.backgrounds[0..len]);
+        return out[0..len];
+    };
+    return classes.layersOf(out, .{
+        .images = images[0..@min(images.len, out.len)],
+        .sizes = l.background_size,
+        .positions = l.background_position,
+        .positions_x = p.background_position_x,
+        .positions_y = p.background_position_y,
+        .repeats = l.background_repeat,
+        .clips = l.background_clip,
+        .origins = l.background_origin,
+        .attachments = p.background_attachment,
+        .blends = p.background_blend_mode,
+    });
 }
 
 /// Whether a corner of this style's radius is a number of

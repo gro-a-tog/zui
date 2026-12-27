@@ -185,9 +185,10 @@ pub fn waitForPictures(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wak
     if (images.mask_border) |border| try waitFor(target, gpa, io, wake, tape, border.source, turn, key);
 }
 
-/// Does for `image` alone what `waitForPictures` does for each layer.
-pub fn waitForPicture(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, tape: *Tape, image: style.paint.Image, key: Tape.Key) Allocator.Error!void {
-    return waitFor(target, gpa, io, wake, tape, image, .from_image, key);
+/// Does for `image` alone, turned as `turn` says, what `waitForPictures` does
+/// for each layer.
+pub fn waitForPicture(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, tape: *Tape, image: style.paint.Image, turn: Store.Turn, key: Tape.Key) Allocator.Error!void {
+    return waitFor(target, gpa, io, wake, tape, image, turn, key);
 }
 
 fn waitFor(target: *scene.Scene, gpa: Allocator, io: Io, wake: ?*Wake, tape: *Tape, image: style.paint.Image, turn: Store.Turn, key: Tape.Key) Allocator.Error!void {

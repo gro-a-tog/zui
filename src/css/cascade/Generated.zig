@@ -10,6 +10,7 @@ const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 const lists = @import("../lists.zig");
 const Index = @import("../match/Index.zig");
+const Input = @import("../match/Input.zig");
 const properties = @import("../properties.zig");
 const Sheet = @import("../Sheet.zig");
 const style = @import("../../style.zig");
@@ -200,8 +201,8 @@ pub const Plan = struct {
 /// Reads the declarations of `content` of `rules`, those of its style rules
 /// and of the group rules nested in them that hold declarations.
 pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Generated {
-    // A sheet that makes no box reads no `content`.
-    if (rules.index.generated.isEmpty()) return .empty;
+    // A sheet that makes no box and replaces no element reads no `content`.
+    if (rules.index.generated.isEmpty() and !rules.features.contains(.replaced)) return .empty;
     const sheet = &rules.sheet;
     var generated: Generated = .{ .quote_room = 4 };
     errdefer generated.deinit(gpa);
@@ -732,6 +733,60 @@ pub fn picturesOf(generated: *const Generated, content: Content) u8 {
         if (part == .picture and count < max_pictures) count += 1;
     }
     return count;
+}
+
+/// The picture that `content` is where it is one and nothing else, which stands
+/// in place of an element that has it.
+pub fn pictureAlone(generated: *const Generated, content: Content) ?*const style.Background {
+    if (content != .parts or content.parts.len() != 1) return null;
+    const part = generated.parts.items[content.parts.start];
+    return if (part == .picture) generated.pictures.values()[part.picture] else null;
+}
+
+/// Whether some of `entries` sets a `content`.
+pub fn mayReplace(generated: *const Generated, entries: []const u32, rules: *const Rules) bool {
+    for (entries) |entry| {
+        if (generated.runs[rules.index.entries[entry].rule].len() != 0) return true;
+    }
+    return false;
+}
+
+/// The user action states that the entries among `entries` that set a `content`
+/// require.
+pub fn statesOf(generated: *const Generated, entries: []const u32, rules: *const Rules) Input.States {
+    var states: Input.States = .empty;
+    for (entries) |entry| {
+        const filed = rules.index.entries[entry];
+        if (generated.runs[filed.rule].len() != 0) states = states.unionWith(filed.requires);
+    }
+    return states;
+}
+
+/// Whether a rule of `rules` for elements sets a `content` that names an image,
+/// or may once it is substituted.
+pub fn replacesElements(rules: *const Rules) bool {
+    const sheet = &rules.sheet;
+    if (!holdsPicture(sheet, .{ .start = 0, .end = @intCast(sheet.declarations.len) })) return false;
+    for (rules.index.entries) |entry| {
+        const complex = rules.index.complexes[entry.selector];
+        if (complex.generates != null or complex.typographic != null) continue;
+        if (holdsPicture(sheet, sheet.rules[entry.rule].declarations)) return true;
+        var inside = sheet.children(entry.rule);
+        while (inside.next()) |child| {
+            if (sheet.rules[child].kind == .nested_declarations and holdsPicture(sheet, sheet.rules[child].declarations)) return true;
+        }
+    }
+    return false;
+}
+
+fn holdsPicture(sheet: *const Sheet, range: Sheet.Range) bool {
+    for (sheet.declarations[range.start..range.end]) |declaration| {
+        if (declaration.property != names.content) continue;
+        const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
+        if (css_values.hasVar(tokens, sheet.source)) return true;
+        for (tokens) |token| if (lists.isImage(sheet.source, token)) return true;
+    }
+    return false;
 }
 
 /// Whether a part in `range` shows an attribute, whose value a body may

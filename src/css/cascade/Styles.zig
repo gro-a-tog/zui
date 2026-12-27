@@ -466,6 +466,9 @@ const Sharing = struct {
         /// it. Siblings that share the style share their parent and so the color,
         /// so `put` reads it here.
         current_color: Color = .transparent,
+        /// Whether the picture of its `content` stands in place of the element,
+        /// which only the extended copy of the restyle asks.
+        is_replaced: bool = false,
 
         const never = std.math.maxInt(u64);
 
@@ -2315,7 +2318,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (contained.container) |found| {
             try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
         }
-        const contain = contained.contain;
+        var contain = contained.contain;
         var looks: ?state_looks.Looks = null;
         var pointer: ?Pointer = null;
         // What the cascade aligned the element to, when a rule names it.
@@ -2355,7 +2358,14 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             } else shared: {
                 if (tracks_align) styles.outer_align = outer_align;
                 if (outer_direction) |direction| styles.outer_direction = direction;
-                break :shared try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
+                const slot = try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
+                if (extended and slot.is_replaced) {
+                    @branchHint(.unlikely);
+                    contain.layout = true;
+                    contain.paint = true;
+                    contain.skips_contents = true;
+                }
+                break :shared slot;
             };
             const is_styled = entries.len != 0 or generated != null or is_picture;
             const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
@@ -2576,7 +2586,7 @@ fn hintSize(declared: *Style) void {
 /// Readies `computed`, the style of a picture's element, for layout to size it
 /// (CSS 2.2 §10.3.2): a side the sheet left unset is the body's, and one that is
 /// `contained` has neither a size nor a ratio of the picture's own.
-noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
+noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout, left: Tape.Image.Sides, natural: geometry.Size, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
     // A line holds a picture whole (css-display-3 §inner-model).
     if (computed.display == .@"inline") computed.display = .inline_block;
     var box: style.Box = .{};
@@ -2592,8 +2602,8 @@ noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout,
     }
     // A picture with no size gives no ratio. The store's state says nothing
     // here, since a video's slot has a size and never counts as ready.
-    var size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
-    if (picture.width == 0 or picture.height == 0) {
+    var size = natural;
+    if (size.w == 0 or size.h == 0) {
         if (!is_width_set) computed.width = layout.width;
         if (!is_height_set) computed.height = layout.height;
         return;
@@ -2624,6 +2634,72 @@ noinline fn sizePicture(arena: Allocator, computed: *Style, layout: Tape.Layout,
     computed.lengths = sized.lengths;
 }
 
+/// The size that `sizePicture` takes of picture `shown`.
+fn naturalOf(core: *const Core, shown: *const Tape.Image) geometry.Size {
+    const picture = &core.scene.images.pictures.items[shown.picture];
+    return .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
+}
+
+/// Makes `computed`, the style of `element`, that of the picture its `content`
+/// names (css-content-3 §content-property), which paints over its backgrounds,
+/// and returns whether there is one that is ready. The rules `applicable`
+/// apply to it. Out of line, as few sheets replace an element.
+noinline fn replaceContent(styles: *Styles, core: *Core, element: tree.Element, applicable: []const u32, customs: Customs.Map, declared: *const Saved, contained: Tape.RareLayout.Contain.Size, computed: *Style) Allocator.Error!bool {
+    const arena = styles.rare.allocator();
+    var content = styles.generated.winnerOf(&styles.rules, applicable, &.{ .core = core, .element = element }) orelse return false;
+    if (content == .substituted) content = try styles.computeContent(core, element, customs, content.substituted);
+    const picture = styles.generated.pictureAlone(content) orelse return false;
+    var more = computed.rare(.more_layers).*;
+    styles.inheritLook(core, element, &more);
+    switch (try content_pictures.extentOf(core, element.view, picture.image, more.image_orientation) orelse return false) {
+        .natural => |size| {
+            const left: Tape.Image.Sides = if (pictureOf(declared)) |shown| shown.left else .{ .width = true, .height = true };
+            try sizePicture(arena, computed, declared.layout, left, size, contained);
+        },
+        // The default size of an image with none (css-images-3 §4.3).
+        .open => {
+            if (computed.display == .@"inline") computed.display = .inline_block;
+            if (std.meta.eql(computed.width, Style.agent.width)) computed.width = .{ .fixed = 300 };
+            if (std.meta.eql(computed.height, Style.agent.height)) computed.height = .{ .fixed = 150 };
+        },
+    }
+    const painted = core.views.items(.tape)[element.view].decorOf(element.node);
+    const current = if (painted) |index| core.views.items(.tape)[element.view].decors.items[index].effect.backgrounds else &.{};
+    var painted_layers: [17]style.Background = undefined;
+    painted_layers[0] = content_pictures.fitted(picture, computed.rare(.more_layers));
+    const under = computed.backgroundLayers(painted_layers[1..]);
+    var drawn = computed.rare(.layers).*;
+    drawn.backgrounds = try styles.rules.moving.intern(core.gpa, &styles.rules, current, painted_layers[0 .. under.len + 1]);
+    drawn.background_image = &.{};
+    drawn.background_clip = &.{};
+    more.background_attachment = &.{};
+    drawn.more_layers = null;
+    try computed.setRare(arena, .layers, drawn);
+    try computed.setRare(arena, .more_layers, more);
+    return true;
+}
+
+/// Fills in what `look` leaves unset of the two properties that say how a
+/// picture draws, both inherited (css-images-3 §5.6 and §6.1), from the rules
+/// of the nearest element around `element` that sets each.
+noinline fn inheritLook(styles: *Styles, core: *const Core, element: tree.Element, look: *Style.MoreLayers) void {
+    inline for (.{ .image_orientation, .image_rendering }) |property| {
+        const field = &@field(look, @tagName(property));
+        if (field.* == null and styles.rules.sets.contains(property)) {
+            var above: Parent = .init(styles, core, element, .{}, .empty);
+            while (tree.parent(core, above.element)) |up| {
+                above.element = up;
+                const found = winnerNow(styles, property, &above) orelse continue;
+                const value = valueAt(&styles.rules, found.value, &above) orelse continue;
+                if (value == .initial) break;
+                if (value.isKeyword()) continue;
+                field.* = value.as(@TypeOf(field.*));
+                break;
+            }
+        }
+    }
+}
+
 /// What the body of view `tape` declared for the element at `node`, with
 /// its rare groups in the arena of the restyles, which the next restyle
 /// takes back.
@@ -2639,7 +2715,7 @@ pub fn declaredOf(styles: *Styles, tape: *const Tape, node: u32) Allocator.Error
 fn shareOrCascade(
     styles: *Styles,
     comptime extended: bool,
-    core: *const Core,
+    core: *Core,
     element: tree.Element,
     parent: u32,
     outer: inherit.Group,
@@ -2682,13 +2758,15 @@ fn shareOrCascade(
         up.own = &own;
     }
     // Before `styleOne`, whose result may be in the scratch that this writes.
-    const contained: Contained = if (picture == null or styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
+    const replaces = extended and styles.rules.features.contains(.replaced);
+    const contained: Contained = if ((picture == null and !replaces) or styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
     const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
     if (extended and stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
-    if (picture) |shown| {
-        try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contained.contain.size);
-    }
+    if (extended) slot.is_replaced = replaces and try styles.replaceContent(core, element, applicable, customs, declared, contained.contain.size, &slot.styled.computed);
+    if (picture) |shown| if (!slot.is_replaced) {
+        try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, naturalOf(core, shown), contained.contain.size);
+    };
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
@@ -2791,7 +2869,9 @@ noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, de
     const slot = styles.sharing.alone();
     slot.generation = Sharing.Shared.never;
     slot.declared = try declared.style(styles.rare.allocator());
-    slot.styled = .{ .computed = try content_pictures.styleOf(styles.rare.allocator(), core, &styles.generated, element, shown, &slot.declared) };
+    var look: Style.MoreLayers = .{};
+    styles.inheritLook(core, element, &look);
+    slot.styled = .{ .computed = try content_pictures.styleOf(styles.rare.allocator(), core, &styles.generated, element, shown, &slot.declared, &look) };
     if (slot.styled.computed.text_align == .start) slot.styled.computed.text_align = outer_align;
     slot.applicable.clearRetainingCapacity();
     slot.pointer = null;
@@ -2813,7 +2893,7 @@ noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, par
     const item: tree.Element = .{ .view = element.view, .node = parent };
     const marker = try styles.counters.markerOf(styles, core, item);
     if (made.content == .normal) {
-        if (try styles.markerPicture(core, element.view, marker.image)) |picture| {
+        if (try styles.markerPicture(core, element, marker.image)) |picture| {
             made.content = .{ .text = .empty };
             made.pictures = .{ .marker = picture };
         } else {
@@ -2845,16 +2925,18 @@ fn isInlineBox(tape: *const Tape, node: u32) bool {
     return record.display == .@"inline" and record.float == .none and !inline_layout.isOutOfFlow(tape, node);
 }
 
-/// The picture that `image` gives a marker of view `row`, or null where it
+/// The picture that `image` gives the marker `element`, or null where it
 /// gives none or is not ready, whose marker `list-style-type` gives
 /// (css-lists-3 §3.2).
-fn markerPicture(styles: *Styles, core: *Core, row: u32, image: @import("../lists.zig").Image) Allocator.Error!?*const style.Background {
+fn markerPicture(styles: *Styles, core: *Core, element: tree.Element, image: @import("../lists.zig").Image) Allocator.Error!?*const style.Background {
     const range = switch (image) {
         .none => return null,
         .tokens => |range| range,
     };
     const picture = styles.generated.listPicture(range) orelse return null;
-    return if (try content_pictures.extentOf(core, row, picture.image) != null) picture else null;
+    var look: Style.MoreLayers = .{};
+    styles.inheritLook(core, element, &look);
+    return if (try content_pictures.extentOf(core, element.view, picture.image, look.image_orientation) != null) picture else null;
 }
 
 /// What `value`, the tokens of a `content` in the sheet, computes to for the
@@ -2973,7 +3055,7 @@ fn styleOne(
     try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, is_look_short, &styles.scratch, styled);
     // A custom property that a state's rule sets reaches what no look
     // rewrites, the `var()` of the element and of what is inside it, and so
-    // does a containment or a motion, so the element follows that state and a
+    // does a containment, a motion or a picture in place of the element, so the element follows that state and a
     // change of it restyles it.
     if (styles.rules.may_state_unlooked) {
         for (entries) |entry| {
@@ -2982,6 +3064,7 @@ fn styleOne(
         }
         if (styles.rules.has_stated_containment) styled.follows = styled.follows.unionWith(styles.rules.containmentStatesOf(entries));
         if (styles.motions.has_stated) styled.follows = styled.follows.unionWith(styles.motions.statesOf(&styles.rules, entries));
+        if (styles.rules.features.contains(.replaced)) styled.follows = styled.follows.unionWith(styles.generated.statesOf(entries, &styles.rules));
     }
     // So does a counter or a list style that a state's rule sets, which
     // changes the numbers and the markers that no look rewrites.
@@ -3472,6 +3555,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         use = made.use;
         own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
     } else if (entries.len != 0) {
+        // A picture in place of the element is laid out and painted anew.
+        if (styles.rules.features.contains(.replaced) and styles.generated.mayReplace(entries, &styles.rules)) return styles.restyleView(core, row);
         const conditional = conditionalOf(&styles.rules.index, entries);
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
         var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
@@ -3487,7 +3572,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
-        if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
+        if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets, those in the views mounted inside among them.
@@ -4808,7 +4893,9 @@ fn put(
     const has_radii = extended and computed.hasRadii(rules);
     var made: Tape.Decor = undefined;
     const next_decor = if (!has_radii and declared_style.paintsAs(computed)) own_decor else next: {
-        made = try computed.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared.decor, shared.current_color) orelse break :next own_decor;
+        // The body's picture goes where another stands in place of the element.
+        const kept_decor = if (extended and shared.is_replaced) null else declared.decor;
+        made = try computed.nextDecor(has_radii, gpa, rules, tape, declared_style, node, kept_decor, shared.current_color) orelse break :next own_decor;
         break :next &made;
     };
 

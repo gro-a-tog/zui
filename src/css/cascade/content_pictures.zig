@@ -14,6 +14,7 @@ const geometry = @import("../../geometry.zig");
 const composed_image = @import("../../scene/composed_image.zig");
 const layers = @import("../../scene/layers.zig");
 const inline_layout = @import("../../layout/inline.zig");
+const pictures = @import("../../image.zig");
 const position = @import("../../layout/position.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -57,21 +58,41 @@ pub const Extent = union(enum) {
     natural: geometry.Size,
 };
 
-/// The size `image` has in view `row`, or null for one that is loading or
-/// gives no picture. Starts a picture that is not loaded, and runs the view
-/// again once it arrives.
-pub fn extentOf(core: *Core, row: u32, image: style.paint.Image) Allocator.Error!?Extent {
+/// The size `image`, turned as `orientation` says, has in view `row`, or null
+/// for one that is loading or gives no picture. Starts a picture that is not
+/// loaded, and runs the view again once it arrives.
+pub fn extentOf(core: *Core, row: u32, image: style.paint.Image, orientation: ?pictures.Store.Turn) Allocator.Error!?Extent {
     const views = core.views.slice();
-    try layers.waitForPicture(&core.scene, core.gpa, core.io, core.wake, &views.items(.tape)[row], image, views.items(.key)[row]);
+    const look: style.Images = .{ .turn = orientation orelse .from_image };
+    try layers.waitForPicture(&core.scene, core.gpa, core.io, core.wake, &views.items(.tape)[row], image, look.turn, views.items(.key)[row]);
     // Finding an image reads no atlas.
-    _, const found = composed_image.find(.{ .target = &core.scene, .atlas = undefined }, image) orelse return null;
+    _, const found = composed_image.find(.{ .target = &core.scene, .atlas = undefined, .images = &look }, image) orelse return null;
     return if (found.size()) |size| .{ .natural = size } else .open;
+}
+
+/// `picture`, which stands in place of an element, as `look` fits and places it
+/// in the element's content box (css-images-3 §5.5). `scale-down` contains it.
+pub fn fitted(picture: *const style.Background, look: *const Style.MoreLayers) style.Background {
+    var layer = picture.*;
+    if (look.object_fit) |fit| switch (fit) {
+        .fill => {},
+        .contain, .scale_down => layer.size = .contain,
+        .cover => layer.size = .cover,
+        .none => layer.size = .auto,
+    };
+    const place = look.object_position orelse pictures.Position.center;
+    layer.position = .{
+        .x = .{ .px = place.x.fixed, .percent = place.x.percent },
+        .y = .{ .px = place.y.fixed, .percent = place.y.percent },
+    };
+    return layer;
 }
 
 /// The style of the box `element` inside a generated box that shows `shown`,
 /// which declared `declared`: that of the line, or of a picture, which is as
-/// large as its image and hidden while it has none to show.
-pub fn styleOf(arena: Allocator, core: *Core, generated: *const Generated, element: tree.Element, shown: Shown, declared: *const Style) Allocator.Error!Style {
+/// large as its image, drawn as `look` says, and hidden while it has none to
+/// show.
+pub fn styleOf(arena: Allocator, core: *Core, generated: *const Generated, element: tree.Element, shown: Shown, declared: *const Style, look: *const Style.MoreLayers) Allocator.Error!Style {
     var computed = declared.*;
     computed.display = .none;
     const tape = &core.views.items(.tape)[element.view];
@@ -87,7 +108,7 @@ pub fn styleOf(arena: Allocator, core: *Core, generated: *const Generated, eleme
         return computed;
     }
     const picture = shown.at(generated, up, element.node) orelse return computed;
-    switch (try extentOf(core, element.view, picture.image) orelse return computed) {
+    switch (try extentOf(core, element.view, picture.image, look.image_orientation) orelse return computed) {
         .natural => |size| {
             computed.width = .{ .fixed = size.w };
             computed.height = .{ .fixed = size.h };
@@ -103,6 +124,7 @@ pub fn styleOf(arena: Allocator, core: *Core, generated: *const Generated, eleme
     var drawn = computed.rare(.layers).*;
     drawn.backgrounds = picture[0..1];
     try computed.setRare(arena, .layers, drawn);
+    try computed.setRare(arena, .more_layers, look.*);
     return computed;
 }
 
@@ -160,6 +182,7 @@ pub fn hasBoxes(nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) bool {
 
 const testing = std.testing;
 const examples = @import("examples.zig");
+const Harness = @import("../../testing/Harness.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 
@@ -286,4 +309,109 @@ test "the picture of a list item that breaks a line is laid out with its marker 
     });
     defer window.deinit();
     try window.frame();
+}
+
+/// The layers that paint in the element `id` of a window of any backend, the
+/// first on top.
+fn layersOf(window: anytype, id: Tape.Id) []const style.Background {
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const found = tape.decorOf(examples.find(window, id)) orelse return &.{};
+    return tape.decors.items[found].effect.backgrounds;
+}
+
+/// The size layout gave the element `id` of a window of any backend.
+fn sizeOf(window: anytype, id: Tape.Id) geometry.Size {
+    const rect = window.core.views.items(.tape)[Core.root].nodes.items(.rect)[examples.find(window, id)];
+    return .{ .w = rect.w, .h = rect.h };
+}
+
+test "an element whose content is one image is a picture as large as it, with nothing inside, over its own background (css-content-3 §content-property)" {
+    const inside: []const examples.Element = &.{.{ .box = .{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 50 } } }};
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("alone"), .classes = examples.classes(&.{"dot"}) }, .children = inside },
+        .{ .box = .{ .id = .named("wide"), .classes = examples.classes(&.{ "dot", "wide" }) }, .children = inside },
+        .{ .box = .{ .id = .named("gradient"), .classes = examples.classes(&.{"gradient"}) }, .children = inside },
+        .{ .box = .{ .id = .named("string"), .classes = examples.classes(&.{"string"}) }, .children = inside },
+        .{ .box = .{ .id = .named("missing"), .classes = examples.classes(&.{"missing"}) }, .children = inside },
+    } };
+    var window = try examples.open(&root,
+        \\.dot { content: 
+    ++ dot ++
+        \\ }
+        \\.wide { width: 20px; object-fit: none; object-position: right 3px top; background: linear-gradient(red, blue) }
+        \\.gradient { content: linear-gradient(red, blue) }
+        \\.string { content: "text" }
+        \\.missing { content: url(missing.png) }
+    );
+    defer window.deinit();
+    try testing.expectEqual(geometry.Size{ .w = 2, .h = 2 }, sizeOf(&window, .named("alone")));
+    try testing.expectEqual(geometry.Size{ .w = 20, .h = 20 }, sizeOf(&window, .named("wide")));
+    // The default size of an image that has none (css-images-3 §4.3).
+    try testing.expectEqual(geometry.Size{ .w = 300, .h = 150 }, sizeOf(&window, .named("gradient")));
+    try testing.expectEqual(1, layersOf(&window, .named("alone")).len);
+    const wide = layersOf(&window, .named("wide"));
+    try testing.expectEqual(2, wide.len);
+    try testing.expect(wide[0].image == .url);
+    try testing.expectEqual(style.paint.LayerSize.auto, wide[0].size);
+    try testing.expectEqual(style.Distance{ .px = -3, .percent = 1 }, wide[0].position.x);
+    try testing.expect(wide[1].image != .url);
+    // A string replaces nothing, and neither does an image that does not load.
+    for ([_]Tape.Id{ .named("string"), .named("missing") }) |id| {
+        try testing.expectEqual(50, sizeOf(&window, id).h);
+        try testing.expectEqual(0, layersOf(&window, id).len);
+    }
+}
+
+test "the pictures of content turn and scale as the elements around them say (css-images-3 §5.6 and §6.1)" {
+    const root: examples.Element = .{ .box = .{ .classes = examples.classes(&.{"around"}) }, .children = &.{
+        .{ .box = .{ .id = .named("element"), .classes = examples.classes(&.{"element"}) } },
+        .{ .box = .{ .id = .named("own"), .classes = examples.classes(&.{ "element", "own" }) } },
+    } };
+    var window = try examples.open(&root,
+        \\.around { image-rendering: pixelated; image-orientation: none }
+        \\.element { content: 
+    ++ dot ++
+        \\ }
+        \\.own { image-rendering: auto }
+    );
+    defer window.deinit();
+    const tape = &window.core.views.items(.tape)[Core.root];
+    const element = tape.decors.items[tape.decorOf(examples.find(&window, .named("element"))).?].effect.images.?;
+    try testing.expectEqual(.pixelated, element.rendering);
+    try testing.expectEqual(.none, element.turn);
+    const own = tape.decors.items[tape.decorOf(examples.find(&window, .named("own"))).?].effect.images.?;
+    try testing.expectEqual(.auto, own.rendering);
+}
+
+const Pointed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pointed, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block });
+        defer ui.close(root);
+        const box = ui.open(.{ .id = .named("box"), .classes = examples.classes(&.{"box"}), .display = .block, .clickable = true });
+        defer ui.close(box);
+        const inside = ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 50 } });
+        ui.close(inside);
+    }
+};
+
+test "a picture that a hover puts in place of an element comes and goes with no body run (css-content-3 §content-property)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Pointed, .{}, .{ .size = .{ .w = 320, .h = 240 }, .sheet =
+        \\.box { width: 40px }
+        \\.box:hover { content: linear-gradient(red, blue) }
+    });
+    const window = driver.window;
+    try testing.expectEqual(50, sizeOf(window, .named("box")).h);
+    try driver.moveTo(.{ .x = 20, .y = 10 });
+    try harness.advance(.zero);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+    try testing.expectEqual(150, sizeOf(window, .named("box")).h);
+    try testing.expectEqual(1, layersOf(window, .named("box")).len);
+    try driver.moveTo(.{ .x = 300, .y = 200 });
+    try harness.advance(.zero);
+    try testing.expectEqual(50, sizeOf(window, .named("box")).h);
+    try testing.expectEqual(0, layersOf(window, .named("box")).len);
 }

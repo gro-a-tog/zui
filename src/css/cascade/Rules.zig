@@ -12,6 +12,7 @@ const imports = @import("../imports.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
 const Customs = @import("Customs.zig");
+const Generated = @import("Generated.zig");
 const Index = @import("../match/Index.zig");
 const Input = @import("../match/Input.zig");
 const Look = @import("Look.zig");
@@ -209,8 +210,8 @@ trims_margins: bool = false,
 /// only in that state.
 has_stated_containment: bool = false,
 /// Whether a rule may set in a user action state what no look stands for: a
-/// custom property, a property of `container_applications`, or how its
-/// element moves, for which `Styles` sets it.
+/// custom property, a property of `container_applications`, a picture in place
+/// of its element, or how its element moves, for which `Styles` sets it.
 may_state_unlooked: bool = false,
 /// Whether a rule may change `color` in a user action state in a sheet
 /// where a box may draw in the color of an element around it, which no look
@@ -983,6 +984,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.line_widths = .of(rules);
     rules.noteRareCascade();
     rules.features = featuresOf(rules);
+    if (rules.features.contains(.replaced)) rules.may_state_unlooked = true;
     try rules.findTests(gpa);
 }
 
@@ -1167,6 +1169,9 @@ pub const Feature = enum {
     direction,
     /// A rule makes boxes for `::before`, `::after` or `::marker`.
     generated,
+    /// A rule for an element may set `content` to a picture, which then stands
+    /// in place of the element.
+    replaced,
     /// A rule styles a first line or a first letter.
     firsts,
     /// A rule or a keyframe sets `text-shadow`, which the texts take from
@@ -1231,6 +1236,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .text_align => rules.sets.contains(.text_align),
         .direction => rules.sets.contains(.text_direction) or rules.has_flow_relative,
         .generated => !rules.index.generated.isEmpty(),
+        .replaced => Generated.replacesElements(rules),
         .firsts => !rules.index.typographic.isEmpty(),
         // Keyframes give shadows to an element that no rule gives any.
         .text_shadows => rules.sets.contains(.text_shadow) or for (rules.sheet.declarations) |d| {
