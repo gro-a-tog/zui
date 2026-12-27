@@ -5023,7 +5023,9 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 // box that its parent lays out as though it were not
                 // there, and so are their lines. A box with layout
                 // containment has no baseline (css-contain-2 section 3.2).
-                if (c != n and (floatOf(tape, c) != .none or isOutOfFlow(tape, c) or hasNoBaseline(tape, c))) {
+                // A marker out of flow still gives its item a line
+                // (css-lists-3 §3.4).
+                if (c != n and (floatOf(tape, c) != .none or ((isOutOfFlow(tape, c) or hasNoBaseline(tape, c)) and Tape.generatedOf(nodes, c) != .marker))) {
                     c = ends[c];
                     continue;
                 }
@@ -5075,11 +5077,19 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
             },
             .text => {
                 const run = tape.texts.items[nodes.items(.payload)[c]];
-                // An empty text of `::before` or `::after` makes no line.
-                if (run.max_lines == 0 and (Tape.generatedOf(nodes, nodes.items(.parent)[c]) orelse .marker) != .marker) {
+                const up = nodes.items(.parent)[c];
+                const generated = Tape.generatedOf(nodes, up);
+                // The empty text of a generated box makes no line, but beside
+                // the pictures of a marker.
+                if (run.max_lines == 0 and generated != null and (generated != .marker or ends[up] == c + 1)) {
                     c += 1;
                     continue;
                 }
+                // Layout has yet to place a marker out of flow, whose line is
+                // the first of its item.
+                const hangs = generated == .marker and up != n;
+                const item = nodes.items(.parent)[up];
+                const top = if (hangs) kept.float_rects.items[item - paragraph - 1].y + layouts[item].padding.top else rect.y;
                 const px = run.size * scale;
                 const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, run), px);
                 const ascent = @round(metrics.ascent);
@@ -5087,7 +5097,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 const distance = style.line_height.of(run.line_height, run.size);
                 const line_height = if (distance > 0) @round(distance * scale * system.text_scale) else ascent + descent + @round(metrics.line_gap);
                 const above = (line_height - ascent - descent) / 2 + ascent;
-                baseline = if (takes_last) (rect.y + rect.h) * scale - line_height + above else rect.y * scale + above;
+                baseline = if (takes_last and !hangs) (rect.y + rect.h) * scale - line_height + above else top * scale + above;
                 if (!takes_last) break;
                 c += 1;
             },

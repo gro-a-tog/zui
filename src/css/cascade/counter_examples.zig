@@ -719,6 +719,31 @@ test "the bullet of an outside marker that a float pushes into its item is as fa
     try testing.expectApproxEqAbs(60, bullets[0] - bullets[1], 0.01);
 }
 
+/// An empty item in the only cell of a table that stands on a line.
+const Celled = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Celled, ui: *Ui, _: Props) !void {
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(p);
+        const table = ui.open(.{ .id = .named("table"), .display = .inline_table });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        const cell = ui.open(.{ .display = .table_cell });
+        defer ui.close(cell);
+        ui.close(ui.open(.{ .classes = examples.classes(&.{"li"}) }));
+    }
+};
+
+test "an empty list item gives its table the baseline of its outside marker (css-lists-3 §3.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Celled, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet = ".li { display: list-item; list-style-type: disc }" });
+    defer window.deinit();
+    try window.frame();
+    const rects = window.core.views.items(.tape)[Core.root].nodes.items(.rect);
+    try testing.expectEqual(0, rects[examples.find(&window, .named("table"))].y);
+}
+
 test "an outside marker starts between two device pixels, as far before an item that is a paragraph as before one that is a box (css-lists-3 §3.4)" {
     // The marker "1. " is 22.5 wide, so its pens stand at 17.5 and 25. From a
     // whole pixel they would stand at 17 and 24.5 or at 18 and 25.5.
