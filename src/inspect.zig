@@ -433,10 +433,12 @@ fn boardKeys(core: *const Core) struct {
     header: u64,
     row: u64,
     left: u64,
+    left_view: u64,
     left_body: u64,
     left_swatch: u64,
     left_filler: u64,
     right: u64,
+    right_view: u64,
     right_body: u64,
     right_swatch: u64,
     right_filler: u64,
@@ -446,18 +448,22 @@ fn boardKeys(core: *const Core) struct {
     const row = Tape.hashKey(page, .none, 1);
     const left = Tape.hashKey(row, .named("left"), 0);
     const right = Tape.hashKey(row, .named("right"), 1);
-    const left_body = Tape.hashKey(left, .none, 0);
-    const right_body = Tape.hashKey(right, .none, 0);
+    const left_view = Tape.viewKey(left);
+    const right_view = Tape.viewKey(right);
+    const left_body = Tape.hashKey(left_view, .none, 0);
+    const right_body = Tape.hashKey(right_view, .none, 0);
     return .{
         .root = @backingInt(root),
         .page = @backingInt(page),
         .header = @backingInt(Tape.hashKey(page, .named("header"), 0)),
         .row = @backingInt(row),
         .left = @backingInt(left),
+        .left_view = @backingInt(left_view),
         .left_body = @backingInt(left_body),
         .left_swatch = @backingInt(Tape.hashKey(left_body, .named("swatch"), 0)),
         .left_filler = @backingInt(Tape.hashKey(left_body, .none, 1)),
         .right = @backingInt(right),
+        .right_view = @backingInt(right_view),
         .right_body = @backingInt(right_body),
         .right_swatch = @backingInt(Tape.hashKey(right_body, .named("swatch"), 0)),
         .right_filler = @backingInt(Tape.hashKey(right_body, .none, 1)),
@@ -477,12 +483,12 @@ test "a window prints each view and element, and a mounted view's tree inside it
         \\    box key={[header]x:0>16} 10,10 180x20 w=grow(1) h=fixed(20) bg=#111111
         \\    box key={[row]x:0>16} 10,35 180x27 w=grow(1) h=fit
         \\      slot key={[left]x:0>16} 10,35 116x27 w=grow(1) h=fit border=1 #ffffff
-        \\        view 1 key={[left]x:0>16} size=110x21
+        \\        view 1 key={[left_view]x:0>16} size=110x21
         \\          box key={[left_body]x:0>16} 13,38 110x21 w=grow(1) h=fit bg=#222222
         \\            box key={[left_swatch]x:0>16} 15,40 10x10 w=fixed(10) h=fixed(10) bg=#ee0000
         \\            box key={[left_filler]x:0>16} 15,51 106x6 w=grow(1) h=fit(6..inf)
         \\      slot key={[right]x:0>16} 130,35 60x21 w=fixed(60) h=fit bg=#44444480 radius=4
-        \\        view 2 key={[right]x:0>16} size=60x21
+        \\        view 2 key={[right_view]x:0>16} size=60x21
         \\          box key={[right_body]x:0>16} 130,35 60x21 w=grow(1) h=fit bg=#333333
         \\            box key={[right_swatch]x:0>16} 132,37 10x10 w=fixed(10) h=fixed(10) bg=#ee0000
         \\            box key={[right_filler]x:0>16} 132,48 56x6 w=grow(1) h=fit(6..inf)

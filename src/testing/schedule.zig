@@ -363,7 +363,7 @@ fn wakeBoth(seed: u64) ![2]u8 {
     const driver = try harness.openWindow(Pair, .{ .order = &order }, .{ .wake = &schedule.queue });
     const column = Tape.hashKey(root_key, .none, 0);
     for ([_]Tape.Id{ .named("a"), .named("b") }) |id| {
-        const key = Tape.hashKey(column, id, 0);
+        const key = Tape.viewKey(Tape.hashKey(column, id, 0));
         try schedule.spawn(.{ .invalidator = .{ .wake = &schedule.queue, .token = @fromBackingInt(@backingInt(key)) } });
     }
     try schedule.run(&driver.window, .zero);

@@ -555,10 +555,10 @@ pub fn mount(ui: *Ui, comptime V: type, props: V.Props, box: style.Box) Node {
     const slot = ui.append(.slot, box, 0) catch |err| return ui.fail(err);
     const core = ui.core;
     if (ui.mode == .event) {
-        ui.pass(V, props, slot.key) catch |err| return ui.fail(err);
+        ui.pass(V, props, Tape.viewKey(slot.key)) catch |err| return ui.fail(err);
         return @fromBackingInt(slot.index);
     }
-    const mounted = core.mountView(V, slot.key, ui.current, slot.index);
+    const mounted = core.mountView(V, Tape.viewKey(slot.key), ui.current, slot.index);
     // The rows may have moved even where the mount then failed, and the body's
     // end writes through this pointer.
     const views = core.views.slice();
@@ -1635,8 +1635,8 @@ pub fn printCustom(ui: *Ui, node: Node, name: []const u8, comptime fmt: []const 
     };
 }
 
-/// In an event pass, runs the body of the view of type `V` that the slot with
-/// `key` mounts, when the event is for that view or one under it.
+/// In an event pass, runs the body of the view of type `V` with `key`, when
+/// the event is for that view or one under it.
 fn pass(ui: *Ui, comptime V: type, props: V.Props, key: Tape.Key) Allocator.Error!void {
     const core = ui.core;
     // A body may declare a view now that its last render did not mount.
@@ -3305,7 +3305,7 @@ fn declaredRows(driver: *const Harness.Driver) !Tape.List.Rows {
 /// How many times the segment of the sheet's row `row` was painted.
 fn rowGeneration(sheet: *Harness.Driver, row: usize) u32 {
     const core = &sheet.window.core;
-    const index = core.by_key.get(Tape.hashKey(core.tapeOf(Core.root).nodes.items(.key)[2], .index(row), 0)).?;
+    const index = core.by_key.get(Tape.viewKey(Tape.hashKey(core.tapeOf(Core.root).nodes.items(.key)[2], .index(row), 0))).?;
     return core.scene.segments.items[core.views.items(.segment)[index]].generation;
 }
 

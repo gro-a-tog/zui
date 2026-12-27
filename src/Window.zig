@@ -1215,8 +1215,8 @@ pub fn sheetDiagnostics(core: *const Self) cascade.Diagnostics {
     return styles.rules.sheet.diagnose();
 }
 
-/// Finds the view of type `V` that the slot with `key` mounted the last time
-/// the body of `parent` ran, or creates it, and returns its row.
+/// Finds the view of type `V` that had `key` the last time the body of
+/// `parent` ran, or creates it for the slot at `slot`, and returns its row.
 pub fn mountView(core: *Self, comptime V: type, key: Tape.Key, parent: u32, slot: u32) Allocator.Error!u32 {
     if (core.by_key.get(key)) |index| {
         const views = core.views.slice();
@@ -2952,7 +2952,7 @@ test "invalidating a view runs it and every view above it, and nothing beside it
     defer core.deinit();
     try core.render();
 
-    const x = core.by_key.get(Tape.hashKey(Tape.hashKey(root_key, .none, 0), .named("x"), 0)).?;
+    const x = core.by_key.get(Tape.viewKey(Tape.hashKey(Tape.hashKey(root_key, .none, 0), .named("x"), 0))).?;
     core.stats = .{};
     core.invalidate(x);
     try core.render();
@@ -3032,6 +3032,41 @@ test "a view of another type in the same place replaces the view that was there"
     try testing.expectEqual(2, core.by_key.count());
 }
 
+test "a view inside boxes that take the place of a view with one inside starts anew" {
+    const Parent = struct {
+        pub const Props = struct { log: *Probe.Log, is_apart: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const node = ui.open(.{});
+            defer ui.close(node);
+            if (props.is_apart.*) {
+                _ = ui.mount(Probe, .{ .log = props.log, .name = 'p', .children = "x" }, .{});
+                return;
+            }
+            // The boxes that the slot and the first element of its view were.
+            const outer = ui.open(.{});
+            defer ui.close(outer);
+            const inner = ui.open(.{});
+            defer ui.close(inner);
+            _ = ui.mount(Probe, .{ .log = props.log, .name = 'x' }, .{ .id = .index('x') });
+        }
+    };
+
+    var log: Probe.Log = .{};
+    var is_apart = true;
+    var core: Self = try .init(testing.allocator, testing.io, Parent, .{ .log = &log, .is_apart = &is_apart }, .{});
+    defer core.deinit();
+    try core.render();
+    for ([_]bool{ false, true }, 1..) |now, dropped| {
+        is_apart = now;
+        core.invalidate(root);
+        try core.render();
+        try testing.expectEqual(dropped, log.dropped['x']);
+        try testing.expectEqual(dropped + 1, log.runs['x']);
+        try testing.expectEqual(@as(u32, if (now) 3 else 2), core.by_key.count());
+    }
+}
+
 test "a view that takes the row of a destroyed view of its type reuses its memory and starts from the defaults" {
     const Shelf = struct {
         pub const Props = struct { names: *const []const u8 };
@@ -3071,7 +3106,7 @@ test "a view that takes the row of a destroyed view of its type reuses its memor
     try testing.expectEqual(before.deallocations, failing.deallocations);
     const list = Tape.hashKey(root_key, .none, 0);
     for ("ef") |name| {
-        const index = core.by_key.get(Tape.hashKey(list, .index(name), 0)).?;
+        const index = core.by_key.get(Tape.viewKey(Tape.hashKey(list, .index(name), 0))).?;
         const item = view.Instance(Shelf.Item).stateOf(core.views.items(.header)[index]);
         try testing.expectEqual(1, item.renders);
     }

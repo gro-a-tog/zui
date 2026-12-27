@@ -102,14 +102,19 @@ pub const Key = enum(u64) { _ };
 
 /// The key of an element whose parent has the key `parent`: named by `id`,
 /// or by `ordinal`, its place among its siblings, when `id` is `none`. A
-/// view's first element takes the key of the slot that mounts the view as
-/// its parent's.
+/// view's first element takes the view's key, `viewKey`, as its parent's.
 pub fn hashKey(parent: Key, id: Id, ordinal: u32) Key {
     // An id has its lowest bit set, so a place shifted left never equals one.
     const salt = if (id != .none) @backingInt(id) else @as(u64, ordinal) << 1;
     // The constant keeps 0 from hashing to itself, which would give a first
     // child its parent's key.
     return @fromBackingInt(std.hash.int((@backingInt(parent) +% 0x9e3779b97f4a7c15) ^ salt));
+}
+
+/// The key of the view that the slot with `slot_key` mounts. It is not the
+/// slot's own, which a box in the slot's place would hand its children.
+pub fn viewKey(slot_key: Key) Key {
+    return @fromBackingInt(~@backingInt(slot_key));
 }
 
 /// A box that a sheet's `::before`, `::after` or `::marker` makes. `Ui`
@@ -3480,6 +3485,13 @@ test hashKey {
     try std.testing.expect(hashKey(root, .named("save"), 0) != first);
     try std.testing.expectEqual(hashKey(root, .named("save"), 0), hashKey(root, .named("save"), 7));
     try std.testing.expectEqual(hashKey(root, .index(3), 0), hashKey(root, .index(3), 1));
+}
+
+test viewKey {
+    const slot = hashKey(@fromBackingInt(0), .none, 0);
+    for ([_]Id{ .none, .named("save") }) |id| {
+        try std.testing.expect(hashKey(viewKey(slot), id, 0) != hashKey(slot, id, 0));
+    }
 }
 
 test "a clip reveals a rectangle by the least scroll, and shows the top of one taller than itself" {
