@@ -1172,6 +1172,9 @@ pub const Feature = enum {
     /// A rule for an element may set `content` to a picture, which then stands
     /// in place of the element.
     replaced,
+    /// A rule sets `float`, or displays an element as a part of a table, which
+    /// is a block where it floats.
+    floats,
     /// A rule styles a first line or a first letter.
     firsts,
     /// A rule or a keyframe sets `text-shadow`, which the texts take from
@@ -1237,6 +1240,9 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .direction => rules.sets.contains(.text_direction) or rules.has_flow_relative,
         .generated => !rules.index.generated.isEmpty(),
         .replaced => Generated.replacesElements(rules),
+        .floats => rules.sets.contains(.float) or for (rules.values) |value| {
+            if (value == .display and value.display.box().isTablePart()) break true;
+        } else false,
         .firsts => !rules.index.typographic.isEmpty(),
         // Keyframes give shadows to an element that no rule gives any.
         .text_shadows => rules.sets.contains(.text_shadow) or for (rules.sheet.declarations) |d| {

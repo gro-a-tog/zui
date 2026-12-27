@@ -3296,10 +3296,6 @@ pub fn nextRecords(
         s.align_main.isRare() or s.align_cross.isRare() or !flexbox.isPlain())
     {
         result.flexbox = flexbox;
-        if (s.float != .none) {
-            @branchHint(.unlikely);
-            result.flexbox.?.display = flexbox.display.floated(s.float);
-        }
         if (lengths) |found| {
             result.lengths = found;
             if (s.hasRare(.float_shape)) found.float_shape = try s.recordShape(gpa, rules, declared_records.lengths);

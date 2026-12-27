@@ -9,6 +9,7 @@ const testing = std.testing;
 const Ui = @import("../../Ui.zig");
 const Tape = @import("../../Tape.zig");
 const TestWindow = @import("../../testing.zig").Window;
+const position = @import("../../layout/position.zig");
 const Rules = @import("Rules.zig");
 
 /// A copy of `source` in `bench/zui/sheet.zig`, the benchmark's sheet,
@@ -132,6 +133,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .direction => ".a { direction: rtl }",
         .generated => ".a::before { content: \"x\" }",
         .replaced => ".a { content: linear-gradient(#ff0000, #0000ff) }",
+        .floats => ".a { float: left; display: table-cell; align-content: center }",
         .firsts => ".p::first-line { color: #ff0000 }",
         .text_shadows => ".a { text-shadow: 1px 1px #000000 }",
         .text_fill => ".a { -webkit-text-fill-color: #00ff00 }",
@@ -170,6 +172,8 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .direction => view.directions.items.len != 0,
         .generated => view.rooms.list.items.len != 0,
         .replaced => if (tape.decorOf(0)) |decor| tape.decors.items[decor].effect.backgrounds.len != 0 else false,
+        // The block that the cell becomes aligns what is inside it.
+        .floats => position.rareLayoutOf(tape, 0).display == .flow_root,
         .firsts => if (tape.paragraphScratch()) |paragraphs| paragraphs.firsts.items.len != 0 else false,
         .text_shadows => if (tape.text_shadows) |shadows| shadows.entries.items.len != 0 else false,
         .text_fill => std.meta.eql(tape.texts.items[0].color, .rgb(0x00ff00)),

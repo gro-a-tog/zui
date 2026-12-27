@@ -467,7 +467,7 @@ const Sharing = struct {
         /// so `put` reads it here.
         current_color: Color = .transparent,
         /// Whether the picture of its `content` stands in place of the element,
-        /// which only the extended copy of the restyle asks.
+        /// in a sheet of `Rules.Feature.replaced`.
         is_replaced: bool = false,
 
         const never = std.math.maxInt(u64);
@@ -538,6 +538,7 @@ const Sharing = struct {
         const slot = &sharing.lone;
         slot.bare_records = null;
         slot.current_color = .transparent;
+        slot.is_replaced = false;
         return slot;
     }
 };
@@ -1167,6 +1168,22 @@ noinline fn noteStepping(styles: *Styles) void {
 /// test for them all.
 fn stepsProperties(features: std.EnumSet(Rules.Feature)) bool {
     return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions })).count() != 0;
+}
+
+/// Whether a sheet that uses `features` has work left for `endCascade`, which
+/// one test keeps out of every other.
+fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .floats, .replaced })).count() != 0;
+}
+
+/// Does to `styled`, which the cascade just made of the entries `entries` over
+/// `declared` for the element of `up`, what few sheets ask: it steps what
+/// moves, and makes a block of a part of a table that floats
+/// (css-display-3 §2.7).
+noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
+    if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, entries, declared, up, styled);
+    const computed = &styled.computed;
+    if (computed.float != .none and computed.display.box().isTablePart()) computed.display = .block;
 }
 
 /// Steps what moves the properties of `Motions.Stepped` of the element of
@@ -2360,7 +2377,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 if (tracks_align) styles.outer_align = outer_align;
                 if (outer_direction) |direction| styles.outer_direction = direction;
                 const slot = try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
-                if (extended and slot.is_replaced) {
+                if (features.contains(.replaced) and slot.is_replaced) {
                     @branchHint(.unlikely);
                     contain.layout = true;
                     contain.paint = true;
@@ -2643,9 +2660,10 @@ fn naturalOf(core: *const Core, shown: *const Tape.Image) geometry.Size {
 
 /// Makes `computed`, the style of `element`, that of the picture its `content`
 /// names (css-content-3 §content-property), which paints over its backgrounds,
-/// and returns whether there is one that is ready. The rules `applicable`
-/// apply to it. Out of line, as few sheets replace an element.
-noinline fn replaceContent(styles: *Styles, core: *Core, element: tree.Element, applicable: []const u32, customs: Customs.Map, declared: *const Saved, contained: Tape.RareLayout.Contain.Size, computed: *Style) Allocator.Error!bool {
+/// and returns whether there is one that is ready. The rules `applicable` of
+/// its rules `entries` apply to it. Out of line, as few sheets replace an
+/// element.
+noinline fn replaceContent(styles: *Styles, core: *Core, element: tree.Element, entries: []const u32, applicable: []const u32, customs: Customs.Map, declared: *const Saved, computed: *Style) Allocator.Error!bool {
     const arena = styles.rare.allocator();
     var content = styles.generated.winnerOf(&styles.rules, applicable, null, &.{ .core = core, .element = element }) orelse return false;
     if (content == .substituted) content = try styles.computeContent(core, element, customs, content.substituted);
@@ -2655,7 +2673,8 @@ noinline fn replaceContent(styles: *Styles, core: *Core, element: tree.Element, 
     switch (try content_pictures.extentOf(core, element.view, picture.image, more.image_orientation) orelse return false) {
         .natural => |size| {
             const left: Tape.Image.Sides = if (pictureOf(declared)) |shown| shown.left else .{ .width = true, .height = true };
-            try sizePicture(arena, computed, declared.layout, left, size, contained);
+            const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
+            try sizePicture(arena, computed, declared.layout, left, size, contained.contain.size);
         },
         // The default size of an image with none (css-images-3 §4.3).
         .open => {
@@ -2764,13 +2783,15 @@ fn shareOrCascade(
         up.own = &own;
     }
     // Before `styleOne`, whose result may be in the scratch that this writes.
-    const replaces = extended and styles.rules.features.contains(.replaced);
-    const contained: Contained = if ((picture == null and !replaces) or styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
+    const contained: Contained = if (picture == null or styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
     const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
-    if (extended and stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &slot.declared, &up, &slot.styled);
+    if (extended and endsCascade(styles.rules.features)) {
+        @branchHint(.unlikely);
+        try styles.endCascade(core, applicable, &slot.declared, &up, &slot.styled);
+        if (styles.rules.features.contains(.replaced) and up.failure == null) slot.is_replaced = try styles.replaceContent(core, element, entries, applicable, customs, declared, &slot.styled.computed);
+    }
     if (up.failure) |err| return err;
-    if (extended) slot.is_replaced = replaces and try styles.replaceContent(core, element, applicable, customs, declared, contained.contain.size, &slot.styled.computed);
-    if (picture) |shown| if (!slot.is_replaced) {
+    if (picture) |shown| if (!styles.rules.features.contains(.replaced) or !slot.is_replaced) {
         try sizePicture(styles.rare.allocator(), &slot.styled.computed, declared.layout, shown.left, naturalOf(core, shown), contained.contain.size);
     };
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
@@ -3103,8 +3124,8 @@ fn styleOne(
     try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, is_look_short, &styles.scratch, styled);
     // A custom property that a state's rule sets reaches what no look
     // rewrites, the `var()` of the element and of what is inside it, and so
-    // does a containment, a motion or a picture in place of the element, so the element follows that state and a
-    // change of it restyles it.
+    // does a containment, a motion or a picture in place of the element, so
+    // the element follows that state and a change of it restyles it.
     if (styles.rules.may_state_unlooked) {
         for (entries) |entry| {
             const requires = index.entries[entry].requires;
@@ -3618,7 +3639,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         const picture = pictureOf(&declared);
         if (picture != null) hintSize(&declared_style);
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
-        if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &declared_style, &up, &styled);
+        if (endsCascade(styles.rules.features)) try styles.endCascade(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
         if (picture) |shown| try sizePicture(styles.rare.allocator(), &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
@@ -4941,9 +4962,12 @@ fn put(
     const has_radii = extended and computed.hasRadii(rules);
     var made: Tape.Decor = undefined;
     const next_decor = if (!has_radii and declared_style.paintsAs(computed)) own_decor else next: {
+        made = try computed.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared.decor, shared.current_color) orelse break :next own_decor;
         // The body's picture goes where another stands in place of the element.
-        const kept_decor = if (extended and shared.is_replaced) null else declared.decor;
-        made = try computed.nextDecor(has_radii, gpa, rules, tape, declared_style, node, kept_decor, shared.current_color) orelse break :next own_decor;
+        if (extended and rules.features.contains(.replaced) and shared.is_replaced) {
+            made.image = null;
+            made.path = Tape.Decor.none;
+        }
         break :next &made;
     };
 
