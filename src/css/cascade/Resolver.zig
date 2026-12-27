@@ -27,6 +27,7 @@ const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const zooming = @import("zoom.zig");
 const line_snap = @import("line_snap.zig");
+const examples = @import("examples.zig");
 const Color = geometry.Color;
 const Token = tokenizer.Token;
 const Resolver = @This();
@@ -58,6 +59,9 @@ templates: std.ArrayList(Template) = .empty,
 /// Room for the lists of the values built from holes, which hold until the
 /// next `trim`.
 scratch: ?std.heap.ArenaAllocator = null,
+/// Room for the class that a value is read from, which holds until the next
+/// one, so that a value that changes in every frame allocates nothing.
+workspace: ?std.heap.ArenaAllocator = null,
 /// What the element whose value `resolve` computes declares, where the value
 /// holds an `attr()`.
 declared: Tape.Declared = .{},
@@ -175,6 +179,7 @@ pub fn deinit(resolver: *Resolver, gpa: Allocator) void {
     resolver.forgetTemplates(gpa);
     resolver.templates.deinit(gpa);
     if (resolver.scratch) |arena| arena.deinit();
+    if (resolver.workspace) |arena| arena.deinit();
     if (resolver.named) |*named| named.deinit();
     resolver.* = undefined;
 }
@@ -468,9 +473,6 @@ fn hashGlyphMetrics(hasher: *std.hash.Wyhash, font: css_values.Font) void {
     }
 }
 
-/// The stack room for the sheet of one class and what it compiles into.
-const scratch_size = 16384;
-
 /// Reads `tokens`, the value of the declaration of `contextual`, with what
 /// `context` knows put in place, from a sheet of one class.
 /// `has_substituted` says that a `var()` made the tokens, which makes a
@@ -484,17 +486,14 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     const invalid: Outcome = if (has_substituted) .unset else .skip;
     const written = out.written();
     const one_class: [:0]const u8 = written[0 .. written.len - 1 :0];
-    // A value that changes in every frame comes here in every frame.
-    var buffer: [scratch_size]u8 = undefined;
-    var bfa_state: std.heap.BufferFirstAllocator = .init(&buffer, gpa);
-    const bfa = bfa_state.allocator();
-    var parsed = Sheet.parse(bfa, one_class, null) catch |err| return switch (err) {
+    if (resolver.workspace == null) resolver.workspace = .init(gpa);
+    _ = resolver.workspace.?.reset(.retain_capacity);
+    const arena = resolver.workspace.?.allocator();
+    const parsed = Sheet.parse(arena, one_class, null) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.ParseCss => invalid,
     };
-    defer parsed.deinit(bfa);
-    var compiled = try classes.compile(bfa, &parsed);
-    defer compiled.deinit(bfa);
+    const compiled = try classes.compileUsing(arena, arena, &parsed);
     if (has_substituted) switch (contextual.property) {
         .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
             if (resolver.named == null) resolver.named = .init(gpa);
@@ -733,7 +732,6 @@ test "a value in ex, cap or ch is kept apart for fonts of one size and line heig
 }
 
 test "a value that a contextual unit or a var() computes keeps its lists, and paints as the same value written in pixels" {
-    const examples = @import("examples.zig");
     const root: examples.Element = .{ .children = &.{
         .{ .box = .{ .id = .named("computed"), .classes = examples.classes(&.{ "box", "computed" }) } },
         .{ .box = .{ .id = .named("written"), .classes = examples.classes(&.{ "box", "written" }) } },
@@ -756,8 +754,7 @@ test "a value that a contextual unit or a var() computes keeps its lists, and pa
     try std.testing.expect(Style.eqlDeep(written.effect.images.?.*, computed.effect.images.?.*));
 }
 
-test "a computed value that holds no list takes no memory but its text's" {
-    const examples = @import("examples.zig");
+test "a computed value that holds no list allocates nothing once another was computed" {
     const root: examples.Element = .{ .children = &.{.{ .box = .{ .classes = examples.classes(&.{"box"}) } }} };
     var window = try examples.open(&root, ".box { font-size: calc(1em + 2vw); width: min(10em, 50vw) }");
     defer window.deinit();
@@ -774,12 +771,15 @@ test "a computed value that holds no list takes no memory but its text's" {
     var failing: std.testing.FailingAllocator = .init(std.testing.allocator, .{});
     var resolver: Resolver = .{};
     defer resolver.deinit(failing.allocator());
-    try resolver.text.ensureTotalCapacity(failing.allocator(), 256);
-    const allocations = failing.allocations;
-    for (rules.contextual) |contextual| {
-        const value = rules.sheet.declarations[contextual.declaration].value;
-        const outcome = try resolver.read(failing.allocator(), &rules.sheet, &rules.corner_radii, rules.sheet.source, contextual, rules.sheet.tokens[value.start..value.end], false, context, .regular);
-        try std.testing.expect(outcome == .value);
+    var allocations: usize = 0;
+    // The third time finds the room that the second put in one piece.
+    for (0..3) |_| {
+        allocations = failing.allocations;
+        for (rules.contextual) |contextual| {
+            const value = rules.sheet.declarations[contextual.declaration].value;
+            const outcome = try resolver.read(failing.allocator(), &rules.sheet, &rules.corner_radii, rules.sheet.source, contextual, rules.sheet.tokens[value.start..value.end], false, context, .regular);
+            try std.testing.expect(outcome == .value);
+        }
     }
     try std.testing.expectEqual(allocations, failing.allocations);
 }

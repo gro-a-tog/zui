@@ -1537,7 +1537,12 @@ fn compileIn(comptime parsed_sheet: Sheet, comptime outcome: Outcome) Compiled {
 pub fn compile(gpa: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     defer arena_state.deinit();
-    const arena = arena_state.allocator();
+    return compileUsing(gpa, arena_state.allocator(), parsed);
+}
+
+/// Compiles as `compile` does with `arena` for what it needs only while it
+/// works, whose room a caller that compiles often can keep.
+pub fn compileUsing(gpa: Allocator, arena: Allocator, parsed: *const Sheet) Allocator.Error!Compiled {
     var data: std.heap.ArenaAllocator = .init(gpa);
     errdefer data.deinit();
     const bounds: Bounds = .of(parsed);
