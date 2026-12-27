@@ -660,11 +660,6 @@ fn settle(core: *Core, index: u32, at: u32) void {
     const clip = &tape.clips.items[at];
     const list = &clip.list.?;
     const state = core.lists.states.getPtr(clip.key) orelse return;
-    // A scroll since the last paint moved the anchor, by where that paint
-    // put the rows, which the heights below change. Paint cuts the offset
-    // to content that leaves out the rows not declared, which is no scroll.
-    const cut = @max(clip.content.h - clip.rect.h, 0);
-    if (!(clip.offset.y == cut and state.anchored_at > cut)) state.followScroll(clip.offset.y);
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     const rects = nodes.items(.rect);
@@ -781,6 +776,18 @@ fn settle(core: *Core, index: u32, at: u32) void {
     }
     state.anchored_at = clip.offset.y;
     if (glide_to) |y| _ = scroll.to(core, index, at, .{ .x = clip.offset.x, .y = y }, .smooth);
+}
+
+/// Takes the anchor of each measured list from a scroll since its last
+/// paint. `Window` calls it after a layout and before the paint that cuts the
+/// list's offset to its new size and to content that leaves out the rows not
+/// declared. Out of line for the reason `settleAll` is.
+pub noinline fn followScrolls(core: *Core) void {
+    for (core.lists.states.keys(), core.lists.states.values()) |key, *state| {
+        if (state.went != null) continue;
+        const tape = core.tapeOf(state.view);
+        if (tape.clipByKey(key)) |clip| state.followScroll(tape.clips.items[clip].offset.y);
+    }
 }
 
 /// Settles every measured list of view `index` that paint just measured,
@@ -1397,6 +1404,98 @@ test "a list that follows its end stays there as rows arrive, stops when scrolle
     log.window.invalidate();
     try log.settle();
     try testing.expectEqual(120, bottomOf(try rowRect(log, 24)));
+}
+
+test "a list that follows its end and is scrolled back there still shows it after its window grows and shrinks" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Log.Data = try .init(testing.allocator, 20);
+    defer state.deinit(testing.allocator);
+    state.follow = .end;
+    const log = try openLog(&harness, &state);
+
+    for ([_]f32{ 121, 180 }) |taller| {
+        // A frame with the list above its end, and a scroll down from there
+        // that runs no body.
+        try log.scroll(log_target, .{ .y = -30 });
+        log.window.invalidate();
+        try log.settle();
+        const runs = state.runs;
+        try log.scroll(log_target, .{ .y = 1e9 });
+        try testing.expectEqual(runs, state.runs);
+
+        try log.window.resize(.{ .w = 200, .h = taller }, 1);
+        try log.settle();
+        try testing.expectEqual(taller, bottomOf(try rowRect(log, 19)));
+        try log.window.resize(.{ .w = 200, .h = 120 }, 1);
+        try log.settle();
+        try testing.expectEqual(120, bottomOf(try rowRect(log, 19)));
+    }
+}
+
+test "a list that follows its end and is scrolled back there still shows it when a press comes before the first frame on a display of another scale" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Log.Data = try .init(testing.allocator, 20);
+    defer state.deinit(testing.allocator);
+    state.follow = .end;
+    const log = try openLog(&harness, &state);
+    try log.scroll(log_target, .{ .y = -30 });
+    log.window.invalidate();
+    try log.settle();
+    try log.scroll(log_target, .{ .y = 1e9 });
+
+    // A new scale lays out every view, which the press does ahead of the
+    // frame.
+    try log.window.resize(.{ .w = 200, .h = 180 }, 2);
+    const runs = state.runs;
+    try log.act(&.{
+        .{ .pointer_button = .{ .position = .{ .x = 10, .y = 60 }, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = .{ .x = 10, .y = 60 }, .button = .left, .pressed = false } },
+    });
+    try testing.expectEqual(runs, state.runs);
+    try testing.expectEqual(180, bottomOf(try rowRect(log, 19)));
+    try log.window.resize(.{ .w = 200, .h = 120 }, 1);
+    try log.settle();
+    try testing.expectEqual(120, bottomOf(try rowRect(log, 19)));
+}
+
+test "a measured list scrolled near its end stands there again after its window grows and shrinks" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Log.Data = try .init(testing.allocator, 20);
+    defer state.deinit(testing.allocator);
+    const log = try openLog(&harness, &state);
+    try log.scroll(log_target, .{ .y = 1e9 });
+    log.window.invalidate();
+    try log.settle();
+
+    try log.scroll(log_target, .{ .y = -20 });
+    const kept = try rowRect(log, 17);
+    try log.window.resize(.{ .w = 200, .h = 180 }, 1);
+    try log.settle();
+    try testing.expectEqual(180, bottomOf(try rowRect(log, 19)));
+    try log.window.resize(.{ .w = 200, .h = 120 }, 1);
+    try log.settle();
+    try testing.expectEqual(kept, try rowRect(log, 17));
+}
+
+test "a list that follows its end and is scrolled up from it stays there after its window grows and shrinks" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var state: Log.Data = try .init(testing.allocator, 20);
+    defer state.deinit(testing.allocator);
+    state.follow = .end;
+    const log = try openLog(&harness, &state);
+
+    try log.scroll(log_target, .{ .y = -30 });
+    const kept = try rowRect(log, 17);
+    try log.window.resize(.{ .w = 200, .h = 130 }, 1);
+    try log.settle();
+    try testing.expectEqual(kept, try rowRect(log, 17));
+    try log.window.resize(.{ .w = 200, .h = 120 }, 1);
+    try log.settle();
+    try testing.expectEqual(kept, try rowRect(log, 17));
 }
 
 fn bottomOf(rect: geometry.Rect) f32 {
