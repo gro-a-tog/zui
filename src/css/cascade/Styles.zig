@@ -2909,6 +2909,7 @@ noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, par
     if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
     const item: tree.Element = .{ .view = element.view, .node = parent };
     if (made.content == .inherited) made.content = try styles.inheritContent(core, item);
+    if (styles.generated.picturesOf(made.content) != 0) try styles.keepSpaces(&slot.styled.computed);
     const marker = try styles.counters.markerOf(styles, core, item);
     const tape = &core.views.items(.tape)[element.view];
     // The marker of an inline box is inside it (css-lists-3 §3.4).
@@ -2939,6 +2940,16 @@ noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, par
         try computed.setRare(styles.rare.allocator(), .placement, placement);
     }
     return made;
+}
+
+/// Has the marker of `computed`, which holds pictures and so is a paragraph,
+/// keep its spaces on one line, unless it says otherwise
+/// (css-lists-3 §ua-stylesheet).
+noinline fn keepSpaces(styles: *Styles, computed: *Style) Allocator.Error!void {
+    const arena = styles.rare.allocator();
+    const own = computed.rare(.text_wrap).*;
+    if (own.white_space_collapse == null) try computed.set(arena, .white_space_collapse, .{ .white_space_collapse = .preserve });
+    if (own.text_wrap_mode == null) try computed.set(arena, .text_wrap_mode, .{ .text_wrap_mode = .nowrap });
 }
 
 /// Whether the element at `node` of `tape` is an inline box, which one that

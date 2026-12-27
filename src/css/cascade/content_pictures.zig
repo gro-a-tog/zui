@@ -285,6 +285,32 @@ test "list-style-image is the marker, and list-style-type where the image does n
     try testing.expectEqualStrings("[2x2]", shownBy(&window, .named("d"), .marker, &buffer));
 }
 
+test "a marker with a picture keeps the space at its end, unless it says otherwise (css-lists-3 §ua-stylesheet)" {
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("tight"), .classes = examples.classes(&.{ "item", "tight" }) }, .text = "x" },
+        .{ .box = .{ .id = .named("spaced"), .classes = examples.classes(&.{ "item", "spaced" }) }, .text = "x" },
+        .{ .box = .{ .id = .named("normal"), .classes = examples.classes(&.{ "item", "spaced", "normal" }) }, .text = "x" },
+    } };
+    var window = try examples.open(&root,
+        \\.item { display: list-item; font-size: 16px }
+        \\.tight::marker { content: 
+    ++ dot ++
+        \\ }
+        \\.spaced::marker { content: 
+    ++ dot ++
+        \\ " " }
+        \\.normal::marker { white-space: normal }
+    );
+    defer window.deinit();
+    const nodes = window.core.views.items(.tape)[Core.root].nodes.slice();
+    var widths: [3]f32 = undefined;
+    for (&widths, [_]Tape.Id{ .named("tight"), .named("spaced"), .named("normal") }) |*width, id| {
+        const box = Tape.generatedBoxes(nodes, examples.find(&window, id))[@backingInt(Tape.Generated.marker)].?;
+        width.* = nodes.items(.rect)[box].w;
+    }
+    try testing.expectEqual([3]f32{ 2, 10, 2 }, widths);
+}
+
 const Broken = struct {
     pub const Props = struct {};
 
