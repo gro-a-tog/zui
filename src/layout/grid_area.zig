@@ -98,7 +98,7 @@ pub fn markEmpty(positions: *const position.Scratch, tape: *Tape, n: u32) Alloca
     }
     const gpa = tape.layout_scratch.?.gpa;
     const layout = &scratch.empty_grid;
-    layout.is_rtl = position.rareLayoutOf(tape, around).is_rtl;
+    layout.is_reversed = .{ position.rareLayoutOf(tape, around).is_rtl, false };
     _ = try layout.place(gpa, record.template.?, &.{}, .{ .definite(sizes[0]), .definite(sizes[1]) });
     for ([2]grid.Axis{ .horizontal, .vertical }, sizes) |axis, size| {
         _ = try layout.sizeTracks(gpa, axis, record.template.?, &.{}, .definite(size));

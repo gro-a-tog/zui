@@ -63,9 +63,15 @@ const Region = struct {
     }
 };
 
+/// A subgrid of another mode than the grid it is in, whose tracks it takes, so
+/// that it lays out in the flow of that.
+const Subgrid = struct { node: u32, mode: WritingMode };
+
 /// What a tape with regions lays out in.
 pub const Level = struct {
+    /// The mode that what is in each element stands in.
     modes: std.ArrayList(WritingMode) = .empty,
+    subgrids: std.ArrayList(Subgrid) = .empty,
     regions: std.ArrayList(Region) = .empty,
     /// The copy without the insides of orthogonal regions, which element of
     /// the tape each of its elements is, and how many of its elements come
@@ -81,6 +87,7 @@ pub const Level = struct {
         assert(level.copy.layout_scratch == null);
         assert(level.part.layout_scratch == null);
         level.modes.deinit(gpa);
+        level.subgrids.deinit(gpa);
         level.regions.deinit(gpa);
         level.copy.deinit(gpa);
         level.nodes.deinit(gpa);
@@ -99,13 +106,14 @@ pub const Level = struct {
     /// the copy. Returns false where the tape lays out as it is.
     fn gather(level: *Level, gpa: Allocator, tape: *const Tape, frames: Frames, around: WritingMode) Allocator.Error!bool {
         try css_flows.readModes(gpa, &level.modes, tape, around);
+        try level.joinSubgrids(gpa, tape);
         level.regions.clearRetainingCapacity();
         const nodes = tape.nodes.slice();
         const ends = nodes.items(.end);
         const modes = level.modes.items;
         const is_mixed = for (modes, 0..) |mode, n| {
             if (mode != level.modeAround(tape, @intCast(n), around)) break true;
-        } else false;
+        } else level.subgrids.items.len != 0;
         if (!is_mixed) return false;
 
         level.nodes.clearRetainingCapacity();
@@ -142,9 +150,45 @@ pub const Level = struct {
             n += 1;
         }
         before[nodes.len] = @intCast(level.nodes.items.len);
-        if (level.regions.items.len == 0 and frames == .local) return false;
+        if (level.regions.items.len == 0 and level.subgrids.items.len == 0 and frames == .local) return false;
         try level.gatherCopy(gpa, tape, frames, around);
         return true;
+    }
+
+    /// Finds the subgrids of `tape` of another mode than the grid they are in,
+    /// and has what is in each stand in the flow of that grid.
+    fn joinSubgrids(level: *Level, gpa: Allocator, tape: *const Tape) Allocator.Error!void {
+        level.subgrids.clearRetainingCapacity();
+        const parents = tape.nodes.items(.parent);
+        const ends = tape.nodes.items(.end);
+        const modes = level.modes.items;
+        for (tape.grids.items) |*record| {
+            const n = record.node;
+            if (n == 0 or record.template == null or !record.subgrid.isAny()) continue;
+            var parent = parents[n];
+            while (parent != 0 and displayOf(tape, parent) == .contents) parent = parents[parent];
+            if (modes[n] == modes[parent] or !isGrid(tape, parent)) continue;
+            if (recordOf(tape, n)) |held| if (held.contain.isIndependent()) continue;
+            try level.subgrids.append(gpa, .{ .node = n, .mode = modes[n] });
+            modes[n] = modes[parent];
+            var child = n + 1;
+            while (child < ends[n]) {
+                const is_contents = displayOf(tape, child) == .contents;
+                if (is_contents) modes[child] = modes[n];
+                child = if (is_contents) child + 1 else ends[child];
+            }
+        }
+    }
+
+    /// The mode of element `n` as a subgrid that lays out in another, or null
+    /// for any other element.
+    fn subgridMode(level: *const Level, n: u32) ?WritingMode {
+        const found = std.sort.binarySearch(Subgrid, level.subgrids.items, n, struct {
+            fn order(node: u32, subgrid: Subgrid) std.math.Order {
+                return std.math.order(node, subgrid.node);
+            }
+        }.order) orelse return null;
+        return level.subgrids.items[found].mode;
     }
 
     fn gatherCopy(level: *Level, gpa: Allocator, tape: *const Tape, frames: Frames, around: WritingMode) Allocator.Error!void {
@@ -220,6 +264,12 @@ pub const Level = struct {
                 record.template = null;
                 record.subgrid = .{};
             }
+            if (level.subgridMode(source.node)) |mode| if (recordOf(copy, record.node)) |held| {
+                const flow = modes[source.node];
+                record.is_turned = mode.isOrthogonal(flow);
+                held.is_rtl, record.is_upward = css_flows.isReversed(mode, held.is_rtl, flow);
+                held.marks.mode = flow;
+            };
             try copy.grids.append(gpa, record);
         }
         try copy.copyDirections(gpa, tape, .{ .nodes = level.nodes.items });
@@ -609,6 +659,13 @@ fn lay(
     if (region.block_size == null) content.h = @max(region.exact.h - padding.top - padding.bottom, 0);
     region.content = region.around.sizeOf(region.mode.sizeOf(content));
     keepPadding(tape, part, level.part_nodes.items, level.modes.items, frames, null);
+    const laid = recordOf(part, 0) orelse return;
+    if (!laid.display.isTable() or !laid.hasAddedPadding()) return;
+    // The halves of its collapsed borders stand in for what the table declares.
+    const leaf_record = recordOf(&level.copy, region.leaf).?;
+    leaf_record.has_padding_share = false;
+    leaf_record.padding_added = .{};
+    level.copy.nodes.items(.layout)[region.leaf].padding = css_flows.turned(geometry.Edges, padding, region.mode, region.around);
 }
 
 /// Gives `region` the size and the padding of its leaf in `copy`, as the
@@ -868,7 +925,7 @@ fn dropLengths(scratch: *Tape.LayoutScratch, count: usize) void {
     if (scratch.columns_use == .running) scratch.columns.?.roles.shrinkRetainingCapacity(count);
 }
 
-fn recordOf(tape: *const Tape, n: u32) ?*const Tape.RareLayout {
+fn recordOf(tape: *const Tape, n: u32) ?*Tape.RareLayout {
     const found = std.sort.binarySearch(Tape.RareLayout, tape.rare_layouts.items, n, orderRareLayout) orelse return null;
     return &tape.rare_layouts.items[found];
 }
