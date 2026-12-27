@@ -230,11 +230,7 @@ pub const Numeric = struct {
     /// `value` in `unit`, where a length past `longest` is as long as that
     /// (§numeric-ranges).
     fn held(value: f64, unit: Unit) Numeric {
-        if (unit == .px and @abs(value) > longest) {
-            @branchHint(.cold);
-            return .init(std.math.copysign(@as(f64, longest), value), .px);
-        }
-        return .init(value, unit);
+        return .init(if (unit == .px) std.math.clamp(value, -longest, longest) else value, unit);
     }
 
     /// The same quantity in its canonical unit, with what `context` knows,
