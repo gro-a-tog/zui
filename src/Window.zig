@@ -1673,11 +1673,13 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
     const has_modes = apart.has_modes;
     const frame: style.WritingMode = if (!has_modes) .horizontal_tb else if (index == root) flows.principalMode(tape) else tape.layout_scratch.?.mode;
     const space = if (index == root) frame.sizeOf(.{ .w = width, .h = height }) else geometry.Size{ .w = width, .h = height };
+    defer if (has_modes) field.turnSizes(core, index, true);
     if (has_modes) {
         // Its blocks may start at the far edge of its slot.
         const dirty = &views.items(.dirty)[index];
         dirty.takes_width = true;
         dirty.takes_height = true;
+        field.turnSizes(core, index, false);
         try flows.enter(tape, core.gpa, frame, index == root, core.scene.viewport);
     }
     const settled_size = settled: {

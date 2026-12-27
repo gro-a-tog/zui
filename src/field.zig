@@ -15,6 +15,8 @@ const utf8 = @import("edit/utf8.zig");
 const word = @import("edit/word.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const Keyboard = @import("Keyboard.zig");
+const css_flows = @import("layout/flows.zig");
 const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
 const scene = @import("scene.zig");
@@ -56,8 +58,45 @@ pub const area_context: Tape.Id = .named(area_context_name);
 /// Whether `id` is the key context of a text field, of one line or of
 /// several.
 pub fn isContext(id: Tape.Id) bool {
-    return id == context or id == area_context;
+    return id == context or id == area_context or std.mem.findScalar(Tape.Id, &turned_contexts, id) != null;
 }
+
+/// How the lines of a field lie that run up or down the screen, which its
+/// key context sets as the value of `lines` beside its name.
+const Turned = enum {
+    /// They run down and follow each other leftward.
+    leftward,
+    /// They run down and follow each other rightward.
+    rightward,
+    /// They run up and follow each other rightward.
+    upward,
+
+    fn of(mode: style.WritingMode) ?Turned {
+        return switch (mode) {
+            .horizontal_tb => null,
+            .vertical_rl, .sideways_rl => .leftward,
+            .vertical_lr => .rightward,
+            .sideways_lr => .upward,
+        };
+    }
+
+    fn contextOf(turned: Turned, is_area: bool) input.Context {
+        return switch (turned) {
+            inline else => |tag| if (is_area) .init(area_context_name ++ " lines=" ++ @tagName(tag)) else .init(context_name ++ " lines=" ++ @tagName(tag)),
+        };
+    }
+};
+
+/// The key contexts of the fields whose lines run up or down.
+const turned_contexts = ids: {
+    @setEvalBranchQuota(10_000);
+    var ids: [2 * std.enums.values(Turned).len]Tape.Id = undefined;
+    for (std.enums.values(Turned), 0..) |turned, i| {
+        ids[2 * i] = turned.contextOf(false).id();
+        ids[2 * i + 1] = turned.contextOf(true).id();
+    }
+    break :ids ids;
+};
 
 /// The actions a text field takes, which a keymap binds in `context`, and
 /// a text area, in `area_context`.
@@ -103,8 +142,9 @@ pub const actions = struct {
 
 /// The editing keys of the text fields of GTK and Qt, bound in `context`.
 /// The clipboard's keys are bound here too, so that a field keeps them in a
-/// window whose own bindings give them other work.
-pub const keymap = editingKeys(context_name) ++ input.keymap(.{
+/// window whose own bindings give them other work. In a field whose lines run
+/// down the screen, the up and down arrows go along them.
+pub const keymap = editingKeys(context_name) ++ turnedKeys(context_name) ++ input.keymap(.{
     .{ "enter", actions.submit, context_name },
     .{ "space", .none, context_name },
 });
@@ -112,14 +152,15 @@ pub const keymap = editingKeys(context_name) ++ input.keymap(.{
 /// The editing keys of a text area, bound in `area_context`: those of
 /// `keymap`, and the up and down arrows by drawn rows. Enter is bound to
 /// nothing here, since a chat sends on it and a form breaks the line:
-/// `enter_sends` and `enter_breaks` bind it either way.
+/// `enter_sends` and `enter_breaks` bind it either way. Where the lines run
+/// down the screen, up and down go along them and left and right across.
 pub const area_keymap = editingKeys(area_context_name) ++ input.keymap(.{
     .{ "up", actions.moveRow(.up), area_context_name },
     .{ "down", actions.moveRow(.down), area_context_name },
     .{ "shift+up", actions.selectRow(.up), area_context_name },
     .{ "shift+down", actions.selectRow(.down), area_context_name },
     .{ "space", .none, area_context_name },
-});
+}) ++ turnedKeys(area_context_name);
 
 /// Enter submits a text area and shift with Enter breaks its line, as a
 /// chat's composer does.
@@ -175,6 +216,43 @@ fn editingKeys(comptime where: []const u8) [editing_key_count]input.Binding {
 }
 
 const editing_key_count = 29;
+
+/// The arrow keys of a field whose lines run up or down, over those that
+/// `editingKeys` binds in the key context named `where`.
+fn turnedKeys(comptime where: []const u8) [turned_key_count * std.enums.values(Turned).len]input.Binding {
+    return comptime keys: {
+        var keys: [turned_key_count * std.enums.values(Turned).len]input.Binding = undefined;
+        for (std.enums.values(Turned), 0..) |turned, i| keys[turned_key_count * i ..][0..turned_key_count].* = arrowKeys(where, turned);
+        break :keys keys;
+    };
+}
+
+fn arrowKeys(comptime where: []const u8, comptime turned: Turned) [turned_key_count]input.Binding {
+    const when = where ++ " && lines == " ++ @tagName(turned);
+    const up, const down, const word_up, const word_down = if (turned == .upward)
+        .{ .forward, .backward, .word_forward, .word_backward }
+    else
+        .{ .backward, .forward, .word_backward, .word_forward };
+    const left: Rows.Direction, const right: Rows.Direction = if (turned == .leftward) .{ .down, .up } else .{ .up, .down };
+    // A field of one line has no other to go to.
+    const is_area = comptime std.mem.eql(u8, where, area_context_name);
+    return input.keymap(.{
+        .{ "up", actions.move(up), when },
+        .{ "down", actions.move(down), when },
+        .{ "ctrl+up", actions.move(word_up), when },
+        .{ "ctrl+down", actions.move(word_down), when },
+        .{ "shift+up", actions.select(up), when },
+        .{ "shift+down", actions.select(down), when },
+        .{ "ctrl+shift+up", actions.select(word_up), when },
+        .{ "ctrl+shift+down", actions.select(word_down), when },
+        .{ "left", if (is_area) actions.moveRow(left) else .none, when },
+        .{ "right", if (is_area) actions.moveRow(right) else .none, when },
+        .{ "shift+left", if (is_area) actions.selectRow(left) else .none, when },
+        .{ "shift+right", if (is_area) actions.selectRow(right) else .none, when },
+    });
+}
+
+const turned_key_count = 12;
 
 /// How a field looks. The defaults suit a light page. In a window with a
 /// sheet, `Look{}` comes as the rules of `sheet_look`, under every rule of
@@ -445,6 +523,9 @@ pub const State = struct {
     caret_x: f32 = 0,
     /// The text read right to left when it was last placed.
     is_rtl: bool = false,
+    /// The writing mode of the lines when they were last placed. The lengths
+    /// kept here are along them and across them.
+    mode: style.WritingMode = .horizontal_tb,
     /// Where a caret can stand, as the last layout shaped the text, in
     /// logical pixels from the text's origin, the shaped clusters, and the
     /// stretches of the line the selection covers.
@@ -504,6 +585,10 @@ const Area = struct {
     /// The caret the rows were last scrolled to show, so that a wheel may
     /// scroll it out of view until it moves.
     revealed: ?Revealed = null,
+    /// How far the rows reached past the area when they were last placed, in
+    /// logical pixels, from which rows that follow each other leftward count
+    /// how far they are scrolled.
+    overflow: f32 = 0,
 
     const Revealed = struct {
         offset: usize,
@@ -917,6 +1002,7 @@ fn keep(ui: *Ui, is_area: bool, declared: State) void {
         next.aligned = kept.aligned;
         next.caret_x = kept.caret_x;
         next.is_rtl = kept.is_rtl;
+        next.mode = kept.mode;
         next.edges = kept.edges;
         next.clusters = kept.clusters;
         next.spans = kept.spans;
@@ -1237,9 +1323,11 @@ fn reportCaret(core: *Core, key: Tape.Key, state: *const State) void {
     const box = rects[state.box];
     var shown = rects[state.caret];
     // An area's rows scroll inside its box, and its caret with them.
-    if (state.lines != null) {
-        if (tape.clipOf(state.area)) |clip| shown.y -= tape.clips.items[clip].placed(core.scene.scale).y;
-    }
+    if (state.lines != null) if (tape.clipOf(state.area)) |clip| {
+        const moved = tape.clips.items[clip].placed(core.scene.scale);
+        shown.x -= moved.x;
+        shown.y -= moved.y;
+    };
     TextInput.reportCaret(core, state.view, key, .{ .x = shown.x - box.x, .y = shown.y - box.y, .w = shown.w, .h = shown.h });
 }
 
@@ -1488,8 +1576,8 @@ fn clusterUnder(core: *const Core, key: Tape.Key, state: *const State, pointer: 
 }
 
 /// Where the window's point `pointer` is among the rows of the area with
-/// `key`, from the left of the rows and the top of the first, as the area
-/// was last laid out and scrolled. Null when the area's view has not laid
+/// `key`, along them and from the first across them, as the area was last
+/// laid out and scrolled. Null when the area's view has not laid
 /// it out since the area was declared.
 fn rowsPoint(core: *const Core, key: Tape.Key, state: *const State, pointer: Point) ?Point {
     const views = core.views.slice();
@@ -1499,8 +1587,10 @@ fn rowsPoint(core: *const Core, key: Tape.Key, state: *const State, pointer: Poi
     // The scroll containers around the text, of which the area's own box
     // is the innermost, moved it this far.
     const moved = hit.shift(tape, state.text, core.scene.scale);
-    const rows = tape.nodes.items(.rect)[state.text];
-    return .{ .x = ((pointer.x - origin.x) + moved.x) - rows.x, .y = ((pointer.y - origin.y) + moved.y) - rows.y };
+    const flow: Flow = .of(tape, state);
+    const at = flow.flowRect(.{ .x = (pointer.x - origin.x) + moved.x, .y = (pointer.y - origin.y) + moved.y });
+    const rows = flow.flowRect(tape.nodes.items(.rect)[state.text]);
+    return .{ .x = at.x - rows.x, .y = at.y - rows.y };
 }
 
 /// The run of grapheme clusters of one kind, as `edit.word` tells them
@@ -1535,8 +1625,9 @@ fn textX(core: *const Core, key: Tape.Key, state: *const State, pointer: Point) 
     const tape = &views.items(.tape)[state.view];
     const origin = viewOrigin(core, state.view);
     const moved = hit.shift(tape, state.area, core.scene.scale);
-    const area = tape.nodes.items(.rect)[state.area];
-    return ((pointer.x - origin.x) + moved.x - area.x - state.aligned) + state.scroll;
+    const flow: Flow = .of(tape, state);
+    const at = flow.flowRect(.{ .x = (pointer.x - origin.x) + moved.x, .y = (pointer.y - origin.y) + moved.y });
+    return (at.x - flow.area().x - state.aligned) + state.scroll;
 }
 
 /// Where view `index` has its origin in the window, through the slots it
@@ -1602,6 +1693,69 @@ noinline fn placeAll(core: *Core, system: anytype) @TypeOf(system.*).Error!void 
     }
 }
 
+/// How the lines of a field lie in the element that clips them, whose
+/// rectangle is `clip`. Lines that run up or down are placed in their flow,
+/// from the corner of that element where it starts, and all others where they
+/// stand in the view.
+const Flow = struct {
+    mode: style.WritingMode,
+    clip: geometry.Rect,
+
+    fn of(tape: *const Tape, state: *const State) Flow {
+        return .{ .mode = css_flows.Lines.of(tape, state.text).mode, .clip = tape.nodes.items(.rect)[state.area] };
+    }
+
+    /// The element that clips the lines, in their flow.
+    fn area(flow: Flow) geometry.Rect {
+        return flow.flowRect(flow.clip);
+    }
+
+    /// `rect` of the view, in the flow of the lines.
+    fn flowRect(flow: Flow, rect: geometry.Rect) geometry.Rect {
+        if (!flow.mode.isVertical()) return rect;
+        const local: geometry.Rect = .{ .x = rect.x - flow.clip.x, .y = rect.y - flow.clip.y, .w = rect.w, .h = rect.h };
+        return flow.mode.flowRect(local, flow.size());
+    }
+
+    /// Where `rect` of the flow of the lines stands in the view.
+    fn shownRect(flow: Flow, rect: geometry.Rect) geometry.Rect {
+        if (!flow.mode.isVertical()) return rect;
+        const local = flow.mode.rectOf(rect, flow.size());
+        return .{ .x = flow.clip.x + local.x, .y = flow.clip.y + local.y, .w = local.w, .h = local.h };
+    }
+
+    fn size(flow: Flow) geometry.Size {
+        return flow.mode.sizeOf(.{ .w = flow.clip.w, .h = flow.clip.h });
+    }
+};
+
+/// Turns what the fields of view `index` declare of the sizes of their text,
+/// along its lines and across them, onto the screen, or back where `is_back`.
+/// `Window` calls this around the layout of a view with vertical lines.
+pub noinline fn turnSizes(core: *Core, index: u32, is_back: bool) void {
+    const views = core.views.slice();
+    const tape = &views.items(.tape)[index];
+    const nodes = tape.nodes.slice();
+    for (core.text_fields.states.keys(), core.text_fields.states.values()) |key, *state| {
+        if (state.view != index or !isDeclared(core, views, key, state)) continue;
+        const mode = tape.modeOf(state.area);
+        const from: style.WritingMode, const to: style.WritingMode = if (is_back) .{ .horizontal_tb, mode } else .{ mode, .horizontal_tb };
+        for ([_]u32{ state.area, state.text }) |n| css_flows.turnElement(&nodes.items(.layout)[n], &nodes.items(.paint)[n], from, to);
+    }
+}
+
+/// Keeps `mode` as that of the lines of the field of `state`, and gives its
+/// box the key context by which the arrow keys go along them and across.
+noinline fn turnKeys(core: *Core, state: *State, mode: style.WritingMode) Allocator.Error!void {
+    state.mode = mode;
+    const tape = &core.views.items(.tape)[state.view];
+    const target = tape.targetOf(state.box) orelse return;
+    const is_area = state.lines != null;
+    tape.targets.items[target].key_context = if (Turned.of(mode)) |turned|
+        try Keyboard.declareContext(core, turned.contextOf(is_area))
+    else if (is_area) area_context else context;
+}
+
 fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(system.*).Error!void {
     const gpa = core.gpa;
     const tape = &core.views.items(.tape)[state.view];
@@ -1631,11 +1785,13 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     const edges = state.edges.items;
 
     const rects = nodes.items(.rect);
-    const area = rects[state.area];
+    const flow: Flow = .of(tape, state);
+    if (flow.mode.isVertical() or state.mode.isVertical()) try turnKeys(core, state, flow.mode);
+    const area = flow.area();
     const caret_x = caret.xOf(edges, state.caret_offset);
     const width = state.caret_width;
-    // The text starts at the left of the clip, or ends at its right in a
-    // field that reads right to left. It scrolls the least that shows the
+    // The text starts at the line-left of the clip, or ends at its line-right
+    // in a field that reads right to left. It scrolls the least that shows the
     // caret, and never so far that room past an end of the text shows.
     const aligned = if (state.is_rtl) area.w - high else -low;
     const content = high - low;
@@ -1653,11 +1809,12 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     state.caret_x = caret_x;
 
     const origin = (area.x + aligned) - scroll;
-    const line = &rects[state.text];
+    var line = flow.flowRect(rects[state.text]);
     line.x = origin;
     // Layout gave the text the width of the clip. What reads the window finds
     // it as wide as its line.
     line.w = (try text_element.measure(system, gpa, tape, payload, scale, core.frame, null)).w;
+    rects[state.text] = flow.shownRect(line);
     // WebKit's text input centres a line as tall as the font's ascent and
     // descent in its content box, a half pixel down, and its caret and its
     // selection cover that line. A line of the text system keeps the half
@@ -1667,18 +1824,18 @@ fn placeOne(core: *Core, system: anytype, key: Tape.Key, state: *State) @TypeOf(
     const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, shaped), shaped.size * scale);
     const font_height = @round(metrics.ascent) + @round(metrics.descent);
     const half = ((line.h * scale) - font_height) / 2;
-    var marks = line.*;
+    var marks = line;
     marks.y = line.y + (@round(half) / scale);
     marks.h = font_height / scale;
     // A caret at the right end of the clip stands inside it, as WebKit
     // draws one there.
     const caret_left = @max(@min(snap(origin + caret_x, scale), (area.x + area.w) - width), area.x);
-    rects[state.caret] = .{ .x = caret_left, .y = marks.y, .w = width, .h = marks.h };
-    placeSelection(rects, state, origin, marks, scale);
-    var underline = rectOver(edges, state.composed, origin, line.*, scale);
+    rects[state.caret] = flow.shownRect(.{ .x = caret_left, .y = marks.y, .w = width, .h = marks.h });
+    placeSelection(rects, state, flow, origin, marks, scale);
+    var underline = rectOver(edges, state.composed, origin, line, scale);
     underline.y = (line.y + line.h) - underline_width;
     underline.h = underline_width;
-    rects[state.underline] = underline;
+    rects[state.underline] = flow.shownRect(underline);
     reportCaret(core, key, state);
 }
 
@@ -1694,8 +1851,10 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
     const payload = nodes.items(.payload)[state.text];
     if (core.styles) |styles| try followSheet(core, styles, tape, payload, state);
     const rects = nodes.items(.rect);
-    const box = rects[state.area];
-    const block = &rects[state.text];
+    const flow: Flow = .of(tape, state);
+    if (flow.mode.isVertical() or state.mode.isVertical()) try turnKeys(core, state, flow.mode);
+    const box = flow.area();
+    var block = flow.flowRect(rects[state.text]);
 
     // The line, with its rows cut by the rule that paint cuts them by, so that
     // the rows here are the rows drawn.
@@ -1714,6 +1873,12 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
     // Rows that read right to left end at the right of the area.
     const width = line.wrapped.w / scale;
     if (state.is_rtl) block.x = snap((box.x + box.w) - width, scale);
+    // A clip scrolls from its left, so rows that follow each other leftward
+    // reach from there to past its right, where the first one starts.
+    const overflow = @max(block.h - box.h, 0);
+    const is_leftward = Turned.of(flow.mode) == .leftward;
+    if (is_leftward) block.y = -overflow;
+    rects[state.text] = flow.shownRect(block);
     const origin: Point = .{ .x = block.x, .y = block.y };
     var marks: SelectionMarks = .{ .left = box.x - origin.x, .right = (box.x + box.w) - origin.x };
     try fillRows(gpa, state, area, line, scale, &marks);
@@ -1731,18 +1896,18 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
     const half = ((row.height * scale) - font_height) / 2;
     const caret_width = state.caret_width;
     const caret_left = @max(@min(snap(origin.x + caret_x, scale), (box.x + box.w) - caret_width), box.x);
-    rects[state.caret] = .{ .x = caret_left, .y = (origin.y + row.top) + (@round(half) / scale), .w = caret_width, .h = font_height / scale };
+    rects[state.caret] = flow.shownRect(.{ .x = caret_left, .y = (origin.y + row.top) + (@round(half) / scale), .w = caret_width, .h = font_height / scale });
 
     for (0..state.selection_slots) |k| {
         const node = state.selection + k;
         if (k >= marks.len) {
-            rects[node] = .{ .x = origin.x, .y = origin.y + row.top, .w = 0, .h = row.height };
+            rects[node] = flow.shownRect(.{ .x = origin.x, .y = origin.y + row.top, .w = 0, .h = row.height });
             continue;
         }
         const mark = marks.rects[k];
         const left = snap(origin.x + mark.x, scale);
         const right = snap(origin.x + mark.x + mark.w, scale);
-        rects[node] = .{ .x = left, .y = origin.y + mark.y, .w = right - left, .h = mark.h };
+        rects[node] = flow.shownRect(.{ .x = left, .y = origin.y + mark.y, .w = right - left, .h = mark.h });
     }
 
     // What an input method composes is underlined on the caret's row.
@@ -1755,18 +1920,23 @@ fn placeArea(core: *Core, system: anytype, key: Tape.Key, state: *State, area: *
     var underline = rectOver(edges, composed, origin.x, row_rect, scale);
     underline.y = (row_rect.y + row_rect.h) - underline_width;
     underline.h = underline_width;
-    rects[state.underline] = underline;
+    rects[state.underline] = flow.shownRect(underline);
 
     if (tape.clipOf(state.area)) |clip_index| {
         const clip = &tape.clips.items[clip_index];
-        var scrolled = clip.offset.y;
+        const is_vertical = flow.mode.isVertical();
+        clip.scroll = if (is_vertical) .horizontal else .vertical;
+        const offset = if (is_vertical) &clip.offset.x else &clip.offset.y;
+        var scrolled = if (is_leftward) area.overflow - offset.* else offset.*;
         const revealed: Area.Revealed = .{ .offset = state.caret_offset, .len = line.text.len, .is_upstream = area.is_upstream };
         if (area.revealed == null or !std.meta.eql(area.revealed.?, revealed)) {
             area.revealed = revealed;
             if (row.top < scrolled) scrolled = row.top;
             if (row.top + row.height > scrolled + box.h) scrolled = (row.top + row.height) - box.h;
         }
-        clip.offset.y = snap(std.math.clamp(scrolled, 0, @max(block.h - box.h, 0)), scale);
+        scrolled = snap(std.math.clamp(scrolled, 0, overflow), scale);
+        offset.* = if (is_leftward) overflow - scrolled else scrolled;
+        area.overflow = overflow;
     }
     reportCaret(core, key, state);
 }
@@ -1989,21 +2159,21 @@ fn followSheet(core: *Core, styles: *Styles, tape: *Tape, payload: u32, state: *
 }
 
 /// Puts each element of the selection of the field of `state` over one
-/// stretch of the line laid out at `line` and moved to `origin`, left to
-/// right, and the rest out of sight. The last one covers every stretch
-/// that has no element of its own.
-fn placeSelection(rects: []geometry.Rect, state: *const State, origin: f32, line: geometry.Rect, scale: f32) void {
+/// stretch of the line laid out at `line` of `flow` and moved to `origin`,
+/// left to right, and the rest out of sight. The last one covers every
+/// stretch that has no element of its own.
+fn placeSelection(rects: []geometry.Rect, state: *const State, flow: Flow, origin: f32, line: geometry.Rect, scale: f32) void {
     const spans = state.spans.items;
     for (0..state.selection_slots) |k| {
         const node = state.selection + k;
         if (k >= spans.len) {
-            rects[node] = .{ .x = origin, .y = line.y, .w = 0, .h = line.h };
+            rects[node] = flow.shownRect(.{ .x = origin, .y = line.y, .w = 0, .h = line.h });
             continue;
         }
         const last = if (k + 1 == state.selection_slots) spans[spans.len - 1] else spans[k];
         const left = snap(origin + spans[k].left, scale);
         const right = snap(origin + last.right, scale);
-        rects[node] = .{ .x = left, .y = line.y, .w = right - left, .h = line.h };
+        rects[node] = flow.shownRect(.{ .x = left, .y = line.y, .w = right - left, .h = line.h });
     }
 }
 
@@ -4176,4 +4346,236 @@ test "a tool that reads the window finds an area as a text input by its name, wi
     try window.typeText("hello");
     _ = try window.findAccessible(area);
     _ = try window.findAccessible(.{ .role = .label, .name = "hello" });
+}
+
+/// A field or an area whose lines a sheet turns, with 200 of room along them.
+const TurnedForm = struct {
+    pub const Props = struct { log: *Log, is_area: bool };
+
+    pub fn render(_: *TurnedForm, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        log.form_runs += 1;
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        const classes: []const Tape.Class = &.{.fromName("turned")};
+        if (props.is_area) {
+            _ = ui.textArea(.named("message"), &log.model, .{ .text = &log.text, .gpa = log.gpa, .width = .{ .fit = .{} }, .classes = classes, .rows = .{ .least = 1, .most = 3 } });
+        } else {
+            _ = ui.textField(.named("name"), &log.model, .{ .text = &log.text, .gpa = log.gpa, .width = .{ .fit = .{} }, .classes = classes });
+        }
+    }
+
+    fn open(harness: *Harness, log: *Log, is_area: bool, comptime mode: []const u8) !*Harness.Driver {
+        return harness.openWindow(TurnedForm, .{ .log = log, .is_area = is_area }, .{
+            .size = .{ .w = 400, .h = 300 },
+            .sheet = ".turned { box-sizing: border-box; height: 214px; writing-mode: " ++ mode ++ " }",
+        });
+    }
+
+    /// `rect` of the window in the flow of the lines of the field `target`,
+    /// from the corner of its content where that starts.
+    fn inFlow(driver: *const Harness.Driver, target: Harness.Target, mode: style.WritingMode, rect: Rect) !Rect {
+        const box = (try driver.find(target)).rect;
+        const room = mode.sizeOf(.{ .w = box.w - 18, .h = box.h - 14 });
+        return mode.flowRect(.{ .x = rect.x - box.x - 9, .y = rect.y - box.y - 7, .w = rect.w, .h = rect.h }, room);
+    }
+
+    /// The column and the row that the caret of the field `target` is drawn at,
+    /// counted from the first row that shows.
+    fn caretAt(driver: *const Harness.Driver, target: Harness.Target, mode: style.WritingMode) ![2]f32 {
+        const drawn = try inFlow(driver, target, mode, (try quadOf(driver, (Look{}).caret)) orelse return error.TestExpectedEqual);
+        try testing.expectEqual(1, drawn.w);
+        return .{ drawn.x / 7, @floor(drawn.y / row_height) };
+    }
+
+    /// The point `x`, `y` of the flow of the lines of the field `target`, from
+    /// the corner of its box.
+    fn pointIn(driver: *const Harness.Driver, target: Harness.Target, mode: style.WritingMode, x: f32, y: f32) !Point {
+        const box = (try driver.find(target)).rect;
+        const at = mode.pointOf(.{ .x = x, .y = y }, mode.sizeOf(.{ .w = box.w - 18, .h = box.h - 14 }));
+        return .{ .x = at.x + 9, .y = at.y + 7 };
+    }
+};
+
+const turned_modes = .{
+    .{ "vertical-rl", style.WritingMode.vertical_rl },
+    .{ "vertical-lr", style.WritingMode.vertical_lr },
+    .{ "sideways-rl", style.WritingMode.sideways_rl },
+    .{ "sideways-lr", style.WritingMode.sideways_lr },
+};
+
+test "the arrows along the lines of a field move its caret, whichever way they run (css-writing-modes-4 §3.1)" {
+    inline for (turned_modes) |turned| {
+        const name, const mode = turned;
+        var log: Log = .{ .gpa = testing.allocator };
+        defer log.deinit();
+        var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+        defer harness.deinit();
+        const window = try TurnedForm.open(&harness, &log, false, name);
+
+        try window.click(name_field);
+        try window.typeText("one two");
+        try testing.expectEqual([2]f32{ 7, 0 }, try TurnedForm.caretAt(window, name_field, mode));
+        const back, const on = if (mode == .sideways_lr) .{ "down", "up" } else .{ "up", "down" };
+        const moves = [_]struct { []const u8, usize, usize }{
+            .{ back, 6, 6 },
+            .{ "ctrl+" ++ back, 4, 4 },
+            .{ on, 5, 5 },
+            .{ "left", 5, 5 },
+            .{ "right", 5, 5 },
+            .{ "shift+" ++ on, 6, 5 },
+            .{ "ctrl+shift+" ++ back, 4, 5 },
+            .{ "home", 0, 0 },
+            .{ "ctrl+" ++ on, 3, 3 },
+            .{ "end", 7, 7 },
+        };
+        inline for (moves) |step| {
+            try window.key(step[0]);
+            try testing.expectEqual(step[1], log.model.caret);
+            try testing.expectEqual(step[2], log.model.anchor);
+            if (step[1] == step[2]) try testing.expectEqual(step[1], (try TurnedForm.caretAt(window, name_field, mode))[0]);
+        }
+
+        try window.clickAt(name_field, try TurnedForm.pointIn(window, name_field, mode, 2 * 7 + 1, 5));
+        try testing.expectEqual(2, log.model.caret);
+        try window.key("shift+" ++ on);
+        const selected = try TurnedForm.inFlow(window, name_field, mode, (try quadOf(window, (Look{}).selection)).?);
+        try testing.expectEqual(2 * 7, selected.x);
+        try testing.expectEqual(7, selected.w);
+    }
+}
+
+test "a field whose lines run down the screen scrolls along them to keep the caret in view" {
+    inline for (turned_modes) |turned| {
+        const name, const mode = turned;
+        var log: Log = .{ .gpa = testing.allocator };
+        defer log.deinit();
+        var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+        defer harness.deinit();
+        const window = try TurnedForm.open(&harness, &log, false, name);
+
+        const before = (try window.find(name_field)).rect;
+        try window.click(name_field);
+        try window.typeText("a line of text that is longer than the field");
+        try testing.expectEqual(before, (try window.find(name_field)).rect);
+        const caret_at = try TurnedForm.inFlow(window, name_field, mode, (try quadOf(window, (Look{}).caret)).?);
+        try testing.expectEqual(199, caret_at.x);
+        try window.key("home");
+        try testing.expectEqual([2]f32{ 0, 0 }, try TurnedForm.caretAt(window, name_field, mode));
+    }
+}
+
+test "the arrows across the lines of an area move its caret by rows, and the rows scroll to show it" {
+    inline for (turned_modes) |turned| {
+        const name, const mode = turned;
+        var log: Log = .{ .gpa = testing.allocator };
+        defer log.deinit();
+        var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+        defer harness.deinit();
+        const window = try TurnedForm.open(&harness, &log, true, name);
+
+        const empty = (try window.find(message)).rect;
+        try testing.expectEqual(214, empty.h);
+        try testing.expectEqual(row_height + 18, empty.w);
+        try window.click(message);
+        try window.key("ctrl+v");
+        try window.paste(.clipboard, "a long first row\nab\n\na long last row");
+        try testing.expectEqual((3 * row_height) + 18, (try window.find(message)).rect.w);
+        try testing.expectEqual([2]f32{ 15, 2 }, try TurnedForm.caretAt(window, message, mode));
+        try window.key("ctrl+home");
+        try testing.expectEqual([2]f32{ 0, 0 }, try TurnedForm.caretAt(window, message, mode));
+
+        const back, const on = if (mode == .sideways_lr) .{ "down", "up" } else .{ "up", "down" };
+        const before, const after = if (mode == .vertical_rl or mode == .sideways_rl) .{ "right", "left" } else .{ "left", "right" };
+        for (0..11) |_| try window.key(on);
+        const moves = [_]struct { []const u8, usize, [2]f32 }{
+            .{ after, 19, .{ 2, 1 } },
+            .{ after, 20, .{ 0, 2 } },
+            .{ after, 32, .{ 11, 2 } },
+            .{ after, 36, .{ 15, 2 } },
+            .{ before, 20, .{ 0, 1 } },
+            .{ before, 19, .{ 2, 0 } },
+            .{ before, 11, .{ 11, 0 } },
+            .{ back, 10, .{ 10, 0 } },
+            .{ "home", 0, .{ 0, 0 } },
+        };
+        inline for (moves) |step| {
+            try window.key(step[0]);
+            try testing.expectEqual(step[1], log.model.caret);
+            try testing.expectEqual(step[2], try TurnedForm.caretAt(window, message, mode));
+        }
+
+        // A wheel moves the rows across the screen, and a click then finds the
+        // place under it.
+        const runs = log.form_runs;
+        try window.scroll(message, .{ .x = if (mode == .vertical_rl or mode == .sideways_rl) -row_height else row_height, .y = 0 });
+        try testing.expectEqual(runs, log.form_runs);
+        try harness.advance(.fromSeconds(1));
+        try window.clickAt(message, try TurnedForm.pointIn(window, message, mode, 5 * 7 + 1, 50));
+        try testing.expectEqual(26, log.model.caret);
+        try testing.expectEqual([2]f32{ 5, 2 }, try TurnedForm.caretAt(window, message, mode));
+
+        try window.key("shift+" ++ before);
+        try window.key("shift+" ++ before);
+        try testing.expectEqualStrings("\n\na lon", window.takeCopy(.primary).?);
+        const drawn = try quadsOf(window, (Look{}).selection);
+        defer testing.allocator.free(drawn);
+        try testing.expectEqual(3, drawn.len);
+        const covered = [_]Rect{ .{ .x = 14, .y = 0, .w = 186, .h = 20 }, .{ .x = 0, .y = 20, .w = 200, .h = 20 }, .{ .x = 0, .y = 40, .w = 35, .h = 20 } };
+        for (covered) |expected| {
+            var found = false;
+            for (drawn) |quad| found = found or std.meta.eql(expected, try TurnedForm.inFlow(window, message, mode, quad));
+            try testing.expect(found);
+        }
+    }
+}
+
+test "a field whose lines turn with a sheet's rule takes the arrows of its new lines, with no body run" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(TurnedForm, .{ .log = &log, .is_area = true }, .{
+        .size = .{ .w = 400, .h = 300 },
+        .sheet = ".turned { box-sizing: border-box; height: 214px } @media (prefers-color-scheme: dark) { .turned { writing-mode: vertical-rl } }",
+    });
+
+    try window.click(message);
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "one\ntwo");
+    const level = (try window.find(message)).rect;
+    try window.key("up");
+    try testing.expectEqual(3, log.model.caret);
+    const runs = log.form_runs;
+    window.window.setDesktopPreferences(.{ .color_scheme = .dark });
+    try window.settle();
+    try testing.expectEqual(runs, log.form_runs);
+    try testing.expectEqual([2]f32{ 3, 0 }, try TurnedForm.caretAt(window, message, .vertical_rl));
+    try window.key("up");
+    try testing.expectEqual(2, log.model.caret);
+    try window.key("left");
+    try testing.expectEqual(6, log.model.caret);
+    try testing.expectEqual([2]f32{ 2, 1 }, try TurnedForm.caretAt(window, message, .vertical_rl));
+    window.window.setDesktopPreferences(.{ .color_scheme = .light });
+    try window.settle();
+    try testing.expectEqual(level, (try window.find(message)).rect);
+    try window.key("up");
+    try testing.expectEqual(2, log.model.caret);
+}
+
+test "a warm frame of a window with an area whose lines run down the screen allocates nothing" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &chat_keymap });
+    defer harness.deinit();
+    const window = try TurnedForm.open(&harness, &log, true, "vertical-rl");
+
+    try window.click(message);
+    try window.key("ctrl+v");
+    try window.paste(.clipboard, "one\naaaa bbbb cccc dddd eeee ffff\nthree");
+    inline for (.{ "ctrl+home", "left", "shift+left", "right", "end", "ctrl+end", "ctrl+home", "left", "shift+left", "right", "end", "ctrl+end" }, 0..) |spec, index| {
+        try window.key(spec);
+        try testing.expect(window.lastFrame().stats.views_rendered != 0);
+        if (index >= 6) try testing.expectEqual(0, window.lastFrame().allocated_bytes);
+    }
 }
