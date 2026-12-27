@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+.page { padding: 8px; gap: 8px; font-family: Inter; font-size: 14px; line-height: 20px }
+.row { flex-direction: row; gap: 6px }
+.line { height: 138px; background: #e2e8f0 }
+.rl { writing-mode: vertical-rl }
+.lr { writing-mode: vertical-lr }
+.up { writing-mode: sideways-lr }
+.first::first-letter { font-size: 28px; color: #2563eb }
+.letters { letter-spacing: 4px }
+.words { word-spacing: 8px }
+.indent { text-indent: 30px }
+.end { text-align: end }
+.justify { text-align: justify }
+.hyphen { height: 70px; hyphens: manual }
+.rtl { direction: rtl }
+.override { direction: rtl; unicode-bidi: bidi-override }
+.box { width: 26px; height: 50px; background: #f59e0b }
+.left { float: left }
+.right { float: right }
+.ruby { display: ruby; ruby-overhang: none; ruby-align: center }
+.annotation { display: ruby-text; font-size: 50%; line-height: normal; white-space: nowrap }
+</style>
+<div class="page">
+<div class="row">
+<p class="line rl first">First letter</p>
+<p class="line rl">to <ruby class="ruby">words<rt class="annotation">a note</rt></ruby></p>
+<p class="line rl letters">letters</p>
+<p class="line rl words">a few words</p>
+<p class="line rl indent">words after an indent</p>
+<p class="line rl end">at the end</p>
+<p class="line lr justify">words that reach both ends of their line</p>
+<p class="line rl hyphen">an extra&shy;ordinary word</p>
+</div>
+<div class="row">
+<p class="line rl"><i class="box left"></i>words that run past a box and take the room under it</p>
+<p class="line lr"><i class="box right"></i>words that run past a box and take the room under it</p>
+<p class="line up"><i class="box left"></i>words that run past a box and take the room under it</p>
+<p class="line rl rtl">(words) from the end, 12!</p>
+<p class="line lr override">words read backwards 12</p>
+<p class="line up rtl">up, then down.</p>
+</div>
+</div>
