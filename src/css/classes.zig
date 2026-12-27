@@ -6996,7 +6996,7 @@ const Values = struct {
         var parts: [4]PositionPart = undefined;
         var len: usize = 0;
         while (len < parts.len and (len == 0 or v.isAtPositionPart())) : (len += 1) parts[len] = v.positionPart(is_layer) orelse return null;
-        if (len > 2) return edgePosition(parts[0..len]);
+        if (len > 2) return v.edgePosition(parts[0..len]);
         return placeOf(parts[0], if (len > 1) parts[1] else null);
     }
 
@@ -7033,7 +7033,7 @@ const Values = struct {
     /// The place that three or four parts give, each edge keyword with a
     /// distance from that edge after it or none, or null when they do not
     /// make one across and one down.
-    fn edgePosition(parts: []const PositionPart) ?style.paint.LayerPosition {
+    fn edgePosition(v: *Values, parts: []const PositionPart) ?style.paint.LayerPosition {
         var places: [2]PositionPart = undefined;
         var count: usize = 0;
         var i: usize = 0;
@@ -7045,7 +7045,7 @@ const Values = struct {
                 if (named.edge == .center) return null;
                 const offset = parts[i].distance;
                 i += 1;
-                named.distance = if (named.edge == .far) layerFromFarEdge(offset) orelse return null else offset;
+                named.distance = if (named.edge == .far) v.layerFromFarEdge(offset) orelse return null else offset;
             }
             places[count] = named;
             count += 1;
@@ -7188,7 +7188,7 @@ const Values = struct {
         const is_far = !is_near and v.isKeyword(far);
         if (!v.isAtDistance()) return if (is_far) .share(1) else if (is_near) .{} else null;
         const offset: style.paint.LayerOffset = if (v.calculation()) |found| .{ .calculation = found } else .{ .distance = v.lengthPercentage() orelse return null };
-        return if (is_far) layerFromFarEdge(offset) else offset;
+        return if (is_far) v.layerFromFarEdge(offset) else offset;
     }
 
     /// The distance from the other edge of a box of a place `offset` from one.
@@ -7196,9 +7196,11 @@ const Values = struct {
         return .{ .px = -offset.px, .percent = 1 - offset.percent };
     }
 
-    /// `fromFarEdge` for a layer, or null for a calculation.
-    fn layerFromFarEdge(offset: style.paint.LayerOffset) ?style.paint.LayerOffset {
-        return if (offset.calculation == null) .{ .distance = fromFarEdge(offset.distance) } else null;
+    /// `fromFarEdge` for a layer, or null when out of memory.
+    fn layerFromFarEdge(v: *Values, offset: style.paint.LayerOffset) ?style.paint.LayerOffset {
+        const calc = offset.calculation orelse return .{ .distance = fromFarEdge(offset.distance) };
+        const less: style.Calculation = .{ .mix = .{ .px = 0, .percent = 1, .weights = .{ -1, 0 }, .parts = .{ calc.nodes, &.{} } } };
+        return .{ .calculation = v.builder.keepOne(style.Calculation, less) orelse return null };
     }
 
     /// A place of a picture in its box, as `object-position` gives one.
@@ -10797,9 +10799,10 @@ test "a math function that is no sum places a layer, by how much its area is lar
         \\.both { background-image: linear-gradient(red, blue), linear-gradient(red, blue); background-position: min(0%, 100%) 4px, max(10%, 20px) bottom }
         \\.axes { background-image: linear-gradient(red, blue); background-position-x: left max(0%, 100%); background-position-y: min(0%, 100%) }
         \\.short { background: linear-gradient(red, blue) center min(50%, 30px) / 20px 20px no-repeat }
-        \\.edge { background-image: linear-gradient(red, blue); background-position: right min(10%, 20px) top 0 }
+        \\.edge { background-image: linear-gradient(red, blue); background-position: right min(10%, 20px) bottom max(50%, 30px) }
+        \\.far { background-image: linear-gradient(red, blue); background-position-x: right min(10%, 20px); background-position-y: 0 }
     );
-    try expectReasons(compiled, &.{.value});
+    try std.testing.expectEqual(0, compiled.unmapped.len);
     const both = compiled.class("both").box.backgrounds.?;
     try std.testing.expectEqual(.{ 0, -50, 4 }, .{ both[0].position.x.resolve(50), both[0].position.x.resolve(-50), both[0].position.y.resolve(-50) });
     try std.testing.expectEqual(.{ 40, 20, 100 }, .{ both[1].position.x.resolve(400), both[1].position.x.resolve(100), both[1].position.y.resolve(100) });
@@ -10807,6 +10810,9 @@ test "a math function that is no sum places a layer, by how much its area is lar
     try std.testing.expectEqual(.{ 0, -50 }, .{ axes.x.resolve(-50), axes.y.resolve(-50) });
     const short = compiled.class("short").box.backgrounds.?[0].position;
     try std.testing.expectEqual(.{ 20, 30 }, .{ short.x.resolve(40), short.y.resolve(100) });
+    const edge = compiled.class("edge").box.backgrounds.?[0].position;
+    try std.testing.expectEqual(.{ 90, 380, 50, 10 }, .{ edge.x.resolve(100), edge.x.resolve(400), edge.y.resolve(100), edge.y.resolve(40) });
+    try std.testing.expectEqual(90, compiled.class("far").box.backgrounds.?[0].position.x.resolve(100));
 }
 
 test "background layers, clip paths, masks, a border's sides and drop shadows map as css-backgrounds-3, css-images-3, css-masking-1 and filter-effects-1 read them" {
