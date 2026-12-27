@@ -219,7 +219,11 @@ pub fn restore(tape: *Tape) void {
 /// The flow that `tape` is in, which is the screen for a tape with no vertical
 /// element.
 pub fn frameOf(tape: *const Tape) WritingMode {
-    const scratch = tape.layout_scratch orelse return .horizontal_tb;
+    return frameIn(tape.layout_scratch orelse return .horizontal_tb);
+}
+
+/// `frameOf` for the tape that `scratch` is of.
+pub fn frameIn(scratch: *const Tape.LayoutScratch) WritingMode {
     return if (scratch.apart.has_modes) scratch.flows.?.frame else .horizontal_tb;
 }
 

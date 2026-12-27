@@ -7447,7 +7447,9 @@ noinline fn partShape(scratch: *Tape.LayoutScratch, part: *const Tape, size: geo
     const nodes = part.nodes.slice();
     const root = nodes.items(.rect)[0];
     const left = leadingMargin(part, scratch, width);
-    return (try css_float.scratchOf(scratch)).shapes.of(scratch.gpa, declared, .{
+    const shapes = &(try css_float.scratchOf(scratch)).shapes;
+    shapes.mode = css_flows.frameIn(scratch);
+    return shapes.of(scratch.gpa, declared, .{
         .border = .{ .x = left, .y = root.y, .w = root.w, .h = root.h },
         .widths = nodes.items(.paint)[0].border_widths,
         .insets = nodes.items(.layout)[0].padding,
@@ -8293,6 +8295,7 @@ fn prepareBlocks(scratch: *Tape.LayoutScratch, tape: *const Tape, columns: Colum
 noinline fn prepareFloats(scratch: *Tape.LayoutScratch, rare_layouts: []const Tape.RareLayout, columns: Columns, parents: []const u32, keys: []const Tape.Key) Allocator.Error!void {
     const gpa = scratch.gpa;
     const floats = try css_float.scratchOf(scratch);
+    floats.shapes.mode = css_flows.frameIn(scratch);
     const count = columns.end.len;
     try floats.roots.resize(gpa, count);
     @memset(floats.roots.items, false);
