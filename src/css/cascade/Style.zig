@@ -2202,8 +2202,8 @@ pub const Records = struct {
     /// The records with each rare one copied into `arena`, so that they
     /// outlive a write of the lists they were in. Inline, so that a caller
     /// copies the records once: out of line, it copied them in and out.
-    pub inline fn kept(records: *const Records, arena: Allocator) Allocator.Error!Records {
-        var result = records.*;
+    pub inline fn kept(records: Records, arena: Allocator) Allocator.Error!Records {
+        var result = records;
         inline for (rare_names) |name| {
             if (@field(records, name)) |found| @field(result, name) = try copyOne(arena, found.*);
         }

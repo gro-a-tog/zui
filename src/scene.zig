@@ -2499,7 +2499,8 @@ inline fn paintPositionedTape(
     index: u32,
     segments: []const u32,
 ) @TypeOf(system.*).Error!void {
-    const tabled = try prepareTables(tape, scene.scale);
+    // What the elements of its tables paint in place of what they declared.
+    const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     if (tape.columnScratch() != null) return paintBroken(scene, gpa, system, frame, tape, index, segments);
     if (tape.hasRoundClip()) return paintRounded(scene, gpa, system, frame, tape, index, segments);
@@ -2542,13 +2543,11 @@ inline fn hasLifts(scene: *const Scene, tape: *const Tape) bool {
     return scratch.has_lifts;
 }
 
-/// Finds what the elements of the tables of `tape` paint in place of what
-/// they declared, as `css_table.Scratch.preparePaint` does, on a tape that
-/// ever laid a table out. Returns whether any does.
-inline fn prepareTables(tape: *Tape, scale: f32) Allocator.Error!bool {
-    const scratch = tape.layout_scratch orelse return false;
-    const tables = scratch.tables orelse return false;
-    return tables.preparePaint(tape, scale);
+/// What layout keeps for the tables of `tape`, or null for a tape that never
+/// laid one out.
+inline fn tablesOf(tape: *const Tape) ?*css_table.Scratch {
+    const scratch = tape.layout_scratch orelse return null;
+    return scratch.tables;
 }
 
 /// How many records element `n` of `tape` paints its background color with,
@@ -2572,7 +2571,7 @@ pub fn paintsUnderCells(tape: *const Tape) bool {
 }
 
 /// What the elements of the tables of `tape` paint in place of what they
-/// declared, once `prepareTables` found some, or null.
+/// declared, once `preparePaint` found some, or null.
 pub fn substitutesOf(tape: *const Tape) ?*const css_table.Scratch {
     const scratch = tape.layout_scratch orelse return null;
     const tables = scratch.tables orelse return null;
@@ -8147,7 +8146,7 @@ noinline fn paintSpatial(
     // where a scroll moves this segment's runs by their indices again.
     if (isUnmarkedBroken(tape)) try tape.markStepped(gpa);
     // Before `isLayered`, which reads what the tables of this paint need.
-    const tabled = try prepareTables(tape, scene.scale);
+    const tabled = if (tablesOf(tape)) |tables| try tables.preparePaint(tape, scene.scale) else false;
     var is_stacked = broken or tape.declaredPositions().len != 0 or tape.isStepped() or hasLifts(scene, tape);
     if (!is_stacked and (isOutOfTreeOrder(tape) or mayRootBackdrops(tape))) {
         try tape.markStepped(gpa);
