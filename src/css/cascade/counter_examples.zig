@@ -807,6 +807,32 @@ test "a counter behind a media query counts from when the window opens it, with 
     try testing.expectEqualStrings("2", shown(&window, .named("b"), .before));
 }
 
+test "a counter of a style that extends a disclosure triangle turns with its element's flow, and again when a media query changes it" {
+    const root: Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("plain"), .classes = examples.classes(&.{"c"}) } },
+        .{ .box = .{ .id = .named("leftward"), .classes = examples.classes(&.{ "c", "rtl" }) } },
+        .{ .box = .{ .id = .named("down"), .classes = examples.classes(&.{ "c", "vertical" }) } },
+        .{ .box = .{ .id = .named("turning"), .classes = examples.classes(&.{ "c", "turning" }) } },
+    } };
+    var window = try examples.open(&root,
+        \\@counter-style closed { system: extends disclosure-closed }
+        \\.c::before { content: counter(x, closed) }
+        \\.rtl { direction: rtl }
+        \\.vertical { writing-mode: vertical-rl }
+        \\@media (width < 400px) { .turning { writing-mode: vertical-lr; direction: rtl } }
+    );
+    defer window.deinit();
+    try testing.expectEqualStrings("\u{25B8}", shown(&window, .named("plain"), .before));
+    try testing.expectEqualStrings("\u{25C2}", shown(&window, .named("leftward"), .before));
+    try testing.expectEqualStrings("\u{25BE}", shown(&window, .named("down"), .before));
+    try testing.expectEqualStrings("\u{25B8}", shown(&window, .named("turning"), .before));
+    try window.resize(.{ .w = 300, .h = 300 }, 1);
+    try window.frame();
+    try testing.expectEqual(0, window.core.stats.views_rendered);
+    try testing.expectEqualStrings("\u{25B4}", shown(&window, .named("turning"), .before));
+    try testing.expectEqualStrings("\u{25B8}", shown(&window, .named("plain"), .before));
+}
+
 test "a marker takes the counter style of the sheet that replaced the one before it, after the frame that took it too" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
