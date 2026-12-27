@@ -10,6 +10,7 @@ const assert = std.safety.assert;
 const options = @import("debug_options");
 const Tape = @import("../Tape.zig");
 const view = @import("../view.zig");
+const Generated = @import("cascade/Generated.zig");
 const Core = @import("../Window.zig");
 const Rows = std.MultiArrayList(view.Record);
 
@@ -119,6 +120,14 @@ pub fn isGenerated(nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) boo
     return Tape.generatedOf(nodes, node) != null;
 }
 
+/// Whether the element at `node` of `nodes` is a box inside a generated box:
+/// that of the line that holds its pictures, or one of the pictures.
+pub fn isInGenerated(nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) bool {
+    const up = nodes.items(.parent)[node];
+    if (nodes.items(.kind)[node] != .box or up == node) return false;
+    return isGenerated(nodes, up) or isGenerated(nodes, nodes.items(.parent)[up]);
+}
+
 /// The element that `element` is generated for, where `::before`,
 /// `::after` or `::marker` generates it, or else `element`
 /// (css-pseudo-4 §generated-content).
@@ -140,7 +149,7 @@ fn generates(core: *const Core) bool {
 /// text that a paragraph declares first, the marker and its text before
 /// the box of `::before`.
 fn isGeneratedFirst(core: *const Core, nodes: std.MultiArrayList(Tape.Element).Slice, up: u32, node: u32) bool {
-    return node <= up + 4 and generates(core) and isGenerated(nodes, node);
+    return node <= up + Generated.Plan.first_reach and generates(core) and isGenerated(nodes, node);
 }
 
 /// The nearest sibling declared before `element` that is no text, or null

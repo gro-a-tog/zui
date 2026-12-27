@@ -4311,6 +4311,9 @@ pub const Scratch = struct {
     gpa: Allocator,
     /// The paragraphs the tape declares, in declaration order.
     declared: std.ArrayList(Tape.Paragraph) = .empty,
+    /// Whether a paragraph's anchor may come before that of one declared
+    /// before it, as that of the line of pictures in an `::after` box does.
+    has_early_anchors: bool = false,
     /// The elements inside paragraphs that declared a vertical alignment,
     /// in declaration order.
     alignments: std.ArrayList(Tape.InlineAlign) = .empty,
@@ -4618,8 +4621,11 @@ pub const Scratch = struct {
     /// The paragraph whose anchor is text `anchor` of the tape, as an index
     /// into `declared`, or null.
     pub fn paragraphOfAnchor(scratch: *const Scratch, anchor: u32) ?u32 {
-        const found = std.sort.binarySearch(Tape.Paragraph, scratch.declared.items, anchor, orderAnchor) orelse return null;
-        return @intCast(found);
+        const declared = scratch.declared.items;
+        if (std.sort.binarySearch(Tape.Paragraph, declared, anchor, orderAnchor)) |found| return @intCast(found);
+        if (!scratch.has_early_anchors) return null;
+        for (declared, 0..) |paragraph, p| if (paragraph.anchor == anchor) return @intCast(p);
+        return null;
     }
 
     /// What a sheet gives the first line and the first letter of the
@@ -5051,6 +5057,11 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
             },
             .text => {
                 const run = tape.texts.items[nodes.items(.payload)[c]];
+                // An empty text of `::before` or `::after` makes no line.
+                if (run.max_lines == 0 and (Tape.generatedOf(nodes, nodes.items(.parent)[c]) orelse .marker) != .marker) {
+                    c += 1;
+                    continue;
+                }
                 const px = run.size * scale;
                 const metrics = system.fontMetrics(try text_element.faceOf(system, gpa, tape, run), px);
                 const ascent = @round(metrics.ascent);
@@ -5081,11 +5092,12 @@ fn hasPaddingShare(tape: *const Tape, n: u32) bool {
     return rare_layouts[found].has_padding_share;
 }
 
-/// Whether layout containment leaves element `n` with no baseline.
+/// Whether layout containment leaves element `n` with no baseline, or it makes
+/// no box.
 fn hasNoBaseline(tape: *const Tape, n: u32) bool {
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
-    return rare_layouts[found].contain.layout;
+    return rare_layouts[found].contain.layout or rare_layouts[found].display == .none;
 }
 
 /// The bottom margin of element `c` inside an atomic inline of the

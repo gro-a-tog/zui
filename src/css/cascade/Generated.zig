@@ -12,12 +12,14 @@ const lists = @import("../lists.zig");
 const Index = @import("../match/Index.zig");
 const properties = @import("../properties.zig");
 const Sheet = @import("../Sheet.zig");
+const style = @import("../../style.zig");
 const tokenizer = @import("../tokenizer.zig");
 const css_values = @import("../values.zig");
 const Tape = @import("../../Tape.zig");
 const attributes = @import("attributes.zig");
 const Customs = @import("Customs.zig");
 const Rules = @import("Rules.zig");
+const classes = @import("../classes.zig");
 const Token = tokenizer.Token;
 const Generated = @This();
 
@@ -52,6 +54,16 @@ quote_room: u32 = 0,
 are_quotes_open: bool = false,
 /// The counter styles of the sheet.
 counter_styles: lists.Registry = .empty,
+/// The pictures that the values name, by a hash of their tokens, in memory
+/// of `picture_memory`, which the tapes point into while the sheet lasts.
+pictures: std.array_hash_map.Auto(u64, *const style.Background) = .empty,
+picture_memory: std.heap.ArenaAllocator.State = .init,
+/// The pictures that the values of `list-style-image` name, by their first
+/// token in the sheet, as indices into `pictures`.
+list_pictures: std.hash_map.Auto(u32, u32) = .empty,
+/// Whether a custom property of the sheet holds an image, which a `var()` may
+/// put into a value.
+has_custom_pictures: bool = false,
 
 pub const empty: Generated = .{};
 
@@ -87,6 +99,8 @@ pub const Part = union(enum) {
     attr: Attr,
     /// A quote, or a change of the depth of quotes that shows none.
     quote: Quote,
+    /// An image, as an index into `Generated.pictures`.
+    picture: u32,
 
     pub const Counter = struct {
         name: lists.Name,
@@ -123,6 +137,9 @@ pub const Part = union(enum) {
 /// a box: a longer one is cut.
 pub const max_room = 1024;
 
+/// The most pictures that one box shows: those after them are left out.
+const max_pictures = 8;
+
 /// What fills the room of a text whose bytes are not known until the
 /// cascade or the walk over counters writes them.
 const blanks: [max_room]u8 = @splat(' ');
@@ -152,6 +169,10 @@ pub const Plan = struct {
     after: ?Box = null,
     marker: ?Box = null,
 
+    /// How far past an element its `::before` box may be: past an anchor text,
+    /// and past a marker with its text and the line of a picture.
+    pub const first_reach = 9;
+
     pub const Box = struct {
         /// The longest text a rule that may make the box gives, which its
         /// text child holds until the cascade writes the winner's. Null
@@ -164,6 +185,8 @@ pub const Plan = struct {
         /// Whether what the text will be is known only once the body has run,
         /// so that `text` is the least room it takes.
         is_open: bool = false,
+        /// How many pictures the line in it has boxes for, or 0 for no line.
+        pictures: u8 = 0,
 
         pub const no_record = std.math.maxInt(u32);
     };
@@ -183,6 +206,7 @@ pub fn init(gpa: Allocator, rules: *const Rules) Allocator.Error!Generated {
     var generated: Generated = .{ .quote_room = 4 };
     errdefer generated.deinit(gpa);
     generated.counter_styles = try .init(gpa, sheet, rules.layers);
+    generated.has_custom_pictures = holdsCustomPicture(sheet);
     generated.marker_room = @intCast(@max(min_marker_room, generated.counter_styles.markerRoom(.disc)));
     const runs = try gpa.alloc(Sheet.Range, sheet.rules.len);
     generated.runs = runs;
@@ -217,7 +241,26 @@ pub fn deinit(generated: *Generated, gpa: Allocator) void {
     generated.parts.deinit(gpa);
     generated.computed.deinit(gpa);
     generated.counter_styles.deinit(gpa);
+    generated.pictures.deinit(gpa);
+    generated.picture_memory.promote(gpa).deinit();
+    generated.list_pictures.deinit(gpa);
     generated.* = undefined;
+}
+
+/// Whether a declaration of a custom property of `sheet` holds an image.
+fn holdsCustomPicture(sheet: *const Sheet) bool {
+    for (sheet.declarations) |declaration| {
+        if (!std.mem.startsWith(u8, sheet.propertyName(declaration), "--")) continue;
+        for (sheet.tokens[declaration.value.start..declaration.value.end]) |token| {
+            if (lists.isImage(sheet.source, token)) return true;
+        }
+    }
+    return false;
+}
+
+/// Whether a generated box may take boxes for pictures.
+pub fn mayHoldPictures(generated: *const Generated) bool {
+    return generated.pictures.count() != 0 or generated.has_custom_pictures;
 }
 
 /// The properties `init` reads, looked up while compiling, each in a
@@ -226,6 +269,7 @@ const names = struct {
     const content = properties.lookup("content").?;
     const list_style_type = properties.lookup("list-style-type").?;
     const list_style = properties.lookup("list-style").?;
+    const list_style_image = properties.lookup("list-style-image").?;
     const quotes = properties.lookup("quotes").?;
 };
 
@@ -240,13 +284,16 @@ fn readRun(generated: *Generated, gpa: Allocator, rules: *const Rules, range: Sh
         if (!isLive(rules, @intCast(d))) continue;
         const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
         const has_substitution = css_values.hasVar(tokens, sheet.source);
+        if (declaration.property == names.list_style_image or declaration.property == names.list_style) {
+            try generated.readListPicture(gpa, sheet, declaration.value);
+        }
         if (declaration.property == names.list_style_type or declaration.property == names.list_style) {
             if (has_substitution) generated.is_marker_open = true;
             for (tokens) |token| {
                 const room: usize = if (token.tag == .string)
                     token.loc.end - token.loc.start
-                else if (generated.counter_styles.styleOf(sheet.source, token)) |style|
-                    generated.counter_styles.markerRoom(style)
+                else if (generated.counter_styles.styleOf(sheet.source, token)) |counter_style|
+                    generated.counter_styles.markerRoom(counter_style)
                 else
                     0;
                 generated.marker_room = @max(generated.marker_room, @as(u32, @intCast(@min(room, max_room))));
@@ -265,6 +312,77 @@ fn readRun(generated: *Generated, gpa: Allocator, rules: *const Rules, range: Sh
         const content: Content = try reader.read(tokens) orelse if (has_substitution) .{ .substituted = declaration.value } else continue;
         try declarations.append(gpa, .{ .order = @intCast(d), .is_important = declaration.important, .content = content });
     }
+}
+
+/// Reads the picture that `value`, the tokens of a `list-style-image` or a
+/// `list-style` of `sheet`, names by `url()`. A gradient, which has no size of
+/// its own, leaves the marker to `list-style-type`.
+noinline fn readListPicture(generated: *Generated, gpa: Allocator, sheet: *const Sheet, value: Sheet.Range) Allocator.Error!void {
+    const tokens = sheet.tokens[value.start..value.end];
+    for (tokens, 0..) |token, i| {
+        if (!lists.isImage(sheet.source, token)) continue;
+        const end = if (token.tag == .url) i + 1 else (closeOf(tokens, i + 1) orelse return) + 1;
+        const picture = try generated.readPicture(gpa, sheet.source, tokens[i..end]) orelse return;
+        if (!generated.pictures.values()[picture].image.namesPicture()) return;
+        return generated.list_pictures.put(gpa, value.start + @as(u32, @intCast(i)), picture);
+    }
+}
+
+/// The picture of the `list-style-image` that `lists.Image` read from the
+/// tokens of the sheet in `range`, or null for an image zui does not read.
+pub fn listPicture(generated: *const Generated, range: Sheet.Range) ?*const style.Background {
+    return generated.pictures.values()[generated.list_pictures.get(range.start) orelse return null];
+}
+
+/// The index in `pictures` of the image that `tokens` of `source` name, or
+/// null for one zui does not read. It draws once, as large as the content box
+/// of its element.
+noinline fn readPicture(generated: *Generated, gpa: Allocator, source: []const u8, tokens: []const Token) Allocator.Error!?u32 {
+    const found = try generated.pictures.getOrPut(gpa, Customs.hashTokens(source, tokens));
+    if (found.found_existing) return @intCast(found.index);
+    errdefer _ = generated.pictures.pop();
+    var arena_state = generated.picture_memory.promote(gpa);
+    defer generated.picture_memory = arena_state.state;
+    const image = try readImage(arena_state.allocator(), source, tokens) orelse {
+        _ = generated.pictures.pop();
+        return null;
+    };
+    const picture = try arena_state.allocator().create(style.Background);
+    const whole: style.paint.LayerLength = .{ .length = .share(1) };
+    picture.* = .{
+        .image = image,
+        .size = .{ .size = .{ .width = whole, .height = whole } },
+        .repeat_x = .no_repeat,
+        .repeat_y = .no_repeat,
+        .clip = .content_box,
+        .origin = .content_box,
+    };
+    found.value_ptr.* = picture;
+    return @intCast(found.index);
+}
+
+/// The image that `tokens` of `source` name, read from a sheet of one class
+/// that `arena` keeps, or null for one that is no image.
+fn readImage(arena: Allocator, source: []const u8, tokens: []const Token) Allocator.Error!?style.paint.Image {
+    var out: Writer.Allocating = .init(arena);
+    writeImage(&out.writer, source, tokens) catch return error.OutOfMemory;
+    const text = try out.toOwnedSliceSentinel(0);
+    const sheet = Sheet.parse(arena, text, null) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.ParseCss => null,
+    };
+    const compiled = try classes.compile(arena, &sheet);
+    if (compiled.classes.len != 1) return null;
+    const value = Rules.valueOf(.background_image, compiled.classes[0]) orelse return null;
+    return if (value.images.len == 1) value.images[0] else null;
+}
+
+fn writeImage(w: *Writer, source: []const u8, tokens: []const Token) Writer.Error!void {
+    try w.writeAll(".d { background-image:");
+    for (tokens) |token| {
+        if (token.tag != .whitespace) try w.writeAll(token.loc.slice(source)) else try w.writeByte(' ');
+    }
+    try w.writeAll(" }");
 }
 
 /// What a value of `content` computes to whose substitution made `tokens` of
@@ -332,6 +450,10 @@ const Reader = struct {
             i += 1;
             switch (token.tag) {
                 .whitespace => {},
+                .url => {
+                    if (!try reader.readPicturePart(tokens[i - 1 .. i], &run)) return reader.unread(start, first_part);
+                    pieces += 1;
+                },
                 .string => {
                     try Index.decodeValue(gpa, bytes, token.loc.slice(source));
                     pieces += 1;
@@ -346,6 +468,12 @@ const Reader = struct {
                 },
                 .function => {
                     const close = closeOf(tokens, i) orelse return reader.unread(start, first_part);
+                    if (lists.isImage(source, token)) {
+                        if (!try reader.readPicturePart(tokens[i - 1 .. close + 1], &run)) return reader.unread(start, first_part);
+                        pieces += 1;
+                        i = close + 1;
+                        continue;
+                    }
                     // The strings before the function end where its own
                     // arguments' strings start.
                     const end: u32 = @intCast(bytes.items.len);
@@ -367,6 +495,19 @@ const Reader = struct {
         if (parts.items.len == first_part) return .{ .text = .{ .start = start, .end = end } };
         if (end > run) try parts.append(gpa, .{ .text = .{ .start = run, .end = end } });
         return .{ .parts = .{ .start = first_part, .end = @intCast(parts.items.len) } };
+    }
+
+    /// Appends the string before the image that `tokens` name, whose bytes
+    /// start at `run`, and the image, to the parts. Returns false for an image
+    /// zui does not read.
+    fn readPicturePart(reader: *Reader, tokens: []const Token, run: *u32) Allocator.Error!bool {
+        const generated = reader.generated;
+        const picture = try generated.readPicture(reader.gpa, reader.source, tokens) orelse return false;
+        const end: u32 = @intCast(generated.bytes.items.len);
+        if (end > run.*) try generated.parts.append(reader.gpa, .{ .text = .{ .start = run.*, .end = end } });
+        try generated.parts.append(reader.gpa, .{ .picture = picture });
+        run.* = end;
+        return true;
     }
 
     /// Reads `counter()`, `counters()` or `attr()`, whose name and `(` are
@@ -564,7 +705,7 @@ pub fn hasCounters(generated: *const Generated, range: Sheet.Range) bool {
     for (generated.parts.items[range.start..range.end]) |part| {
         switch (part) {
             .counter, .counters, .quote => return true,
-            .text, .attr => {},
+            .text, .attr, .picture => {},
         }
     }
     return false;
@@ -576,6 +717,21 @@ pub fn hasQuotes(generated: *const Generated, range: Sheet.Range) bool {
         if (part == .quote) return true;
     }
     return false;
+}
+
+/// How many pictures the parts of `content` show, at most `max_pictures`.
+pub fn picturesOf(generated: *const Generated, content: Content) u8 {
+    const range = switch (content) {
+        .none, .normal, .text => return 0,
+        .substituted => return @intFromBool(generated.has_custom_pictures),
+        .parts => |range| range,
+    };
+    if (generated.pictures.count() == 0) return 0;
+    var count: u8 = 0;
+    for (generated.parts.items[range.start..range.end]) |part| {
+        if (part == .picture and count < max_pictures) count += 1;
+    }
+    return count;
 }
 
 /// Whether a part in `range` shows an attribute, whose value a body may
@@ -606,6 +762,7 @@ pub fn writeParts(generated: *const Generated, range: Sheet.Range, declared: Tap
                 try counter_styles.write(counter.style, value, w);
             },
             .quote => |quote| try w.writeAll(values.quote(quote)),
+            .picture => {},
         }
     }
 }
@@ -639,6 +796,7 @@ fn roomOf(generated: *const Generated, content: Content, declared: Tape.Declared
             // Room for eight counters deep, which is cut past that.
             .counters => |counter| 8 * (generated.counter_styles.room(counter.style) + counter.separator.len()),
             .quote => generated.quote_room,
+            .picture => 0,
         };
     }
     return @min(room, max_room);
@@ -657,7 +815,8 @@ pub fn plan(generated: *const Generated, index: *const Index, declared: Tape.Dec
     }
     const room = @max(planner.marker_room, generated.marker_room);
     const is_open = generated.is_marker_open or (if (planner.plan.marker) |marker| marker.is_open else false);
-    planner.plan.marker = .{ .text = blanks[0..if (is_open) @max(room, open_room) else room], .is_open = is_open };
+    const pictures: u8 = if (generated.list_pictures.count() != 0) 1 else if (planner.plan.marker) |marker| marker.pictures else 0;
+    planner.plan.marker = .{ .text = blanks[0..if (is_open) @max(room, open_room) else room], .is_open = is_open, .pictures = pictures };
     return planner.plan;
 }
 
@@ -681,6 +840,8 @@ const Planner = struct {
             // makes none.
             if (box.* == null) box.* = .{};
             if (planner.generated.isOpen(declaration.content)) box.*.?.is_open = true;
+            const most: u8 = if (filing.generated == .marker) 1 else max_pictures;
+            box.*.?.pictures = @max(box.*.?.pictures, @min(planner.generated.picturesOf(declaration.content), most));
             if (filing.generated == .marker) planner.marker_room = @max(planner.marker_room, room);
             const longest: usize = if (box.*.?.text) |held| held.len else 0;
             if (room > longest) {
@@ -744,6 +905,37 @@ pub fn writeText(gpa: Allocator, tape: *Tape, rooms: *Rooms, node: u32, text: []
     const nodes = tape.nodes.slice();
     const child = node + 1;
     if (nodes.items(.end)[node] <= child or nodes.items(.kind)[child] != .text) return false;
+    return writeInto(gpa, tape, rooms, child, text);
+}
+
+/// Writes the parts in `range` into the texts of the line of pictures inside
+/// the generated box at `node` of `tape`, as `writeParts` and `writeText` do,
+/// each run of parts between two pictures into a text of its own. Returns
+/// whether a text changed.
+pub noinline fn writeRuns(generated: *const Generated, gpa: Allocator, tape: *Tape, rooms: *Rooms, node: u32, range: Sheet.Range, declared: Tape.Declared, values: anytype) Allocator.Error!bool {
+    const end = tape.nodes.items(.end)[node];
+    var is_changed = try writeInto(gpa, tape, rooms, node + 1, "");
+    // Past the text child, the box of the line and its anchor.
+    var child = node + 4;
+    var start = range.start;
+    while (child < end) : (child += 2) {
+        var at = start;
+        while (at < range.end and generated.parts.items[at] != .picture) at += 1;
+        // The texts past the last picture that shows take the rest.
+        if (child + 2 >= end) at = range.end;
+        var buffer: [max_room]u8 = undefined;
+        var w: Writer = .fixed(&buffer);
+        // A text longer than its room is cut, so a full buffer is no failure.
+        generated.writeParts(.{ .start = start, .end = at }, declared, values, &w) catch {};
+        if (try writeInto(gpa, tape, rooms, child, w.buffered())) is_changed = true;
+        start = @min(at + 1, range.end);
+    }
+    return is_changed;
+}
+
+/// `writeText` for the text at `child`, inside a generated box.
+fn writeInto(gpa: Allocator, tape: *Tape, rooms: *Rooms, child: u32, text: []const u8) Allocator.Error!bool {
+    const nodes = tape.nodes.slice();
     const run = &tape.texts.items[nodes.items(.payload)[child]];
     var room = rooms.of(child);
     if (text.len > room and room < max_room) room = try rooms.grow(gpa, tape, child, run, @intCast(@min(text.len, max_room)));

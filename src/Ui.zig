@@ -2996,7 +2996,7 @@ noinline fn generate(ui: *Ui, index: u32) Allocator.Error!void {
     try styles.afters.ensureUnusedCapacity(ui.core.gpa, 1);
     // The text takes its record and its bytes now: put in with the box, they
     // would follow a text that the next append already wrote.
-    if (after.text != null) after.record = try ui.appendGeneratedText(after);
+    if (after.text != null or after.pictures != 0) after.record = try ui.appendGeneratedText(after);
     styles.afters.appendAssumeCapacity(.{
         .view = ui.current,
         .node = index,
@@ -3040,8 +3040,9 @@ noinline fn closeAfters(ui: *Ui) Allocator.Error!void {
 }
 
 /// Appends the box `which` of the element at `parent`, with a text child
-/// that holds `box.text` where it has one. The two take what an element
-/// that sets nothing declares, as `style.Box` and `style.Text` default.
+/// that holds `box.text` where it has one, and a line with its pictures where
+/// it has any. All take what an element that sets nothing declares, as
+/// `style.Box` and `style.Text` default.
 fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.Plan.Box) Allocator.Error!void {
     const gpa = ui.core.gpa;
     const tape = ui.tape;
@@ -3052,22 +3053,55 @@ fn appendGenerated(ui: *Ui, parent: u32, which: Tape.Generated, box: Generated.P
     const index: u32 = @intCast(ui.nodes.len);
     ui.nodes.len += 1;
     ui.nodes.set(index, defaultElement(.box, parent, index, key));
-    if (box.text == null) return;
+    if (box.text == null and box.pictures == 0) return;
     const record = if (box.record != Generated.Plan.Box.no_record) box.record else try ui.appendGeneratedText(box);
     const child = index + 1;
     ui.nodes.len += 1;
     ui.nodes.set(child, defaultElement(.text, index, child, Tape.hashKey(key, .none, 0)));
     ui.nodes.items(.payload)[child] = record;
-    ui.nodes.items(.end)[index] = child + 1;
+    if (box.pictures != 0) try ui.appendPictures(index, box.pictures, record + 1);
+    ui.nodes.items(.end)[index] = @intCast(ui.nodes.len);
 }
 
-/// Puts in the record and the bytes of the text child of generated box
-/// `box`, which has a text and takes what an element that sets nothing
-/// declares, and returns the record's index.
+/// Appends to the generated box at `parent` the box of a line for `count`
+/// pictures: the text that anchors its paragraph, a text, and for each picture
+/// a box and the text after it. Their texts are the records from `first` on.
+noinline fn appendPictures(ui: *Ui, parent: u32, count: u8, first: u32) Allocator.Error!void {
+    const tape = ui.tape;
+    tape.nodes.len = ui.nodes.len;
+    try tape.nodes.ensureUnusedCapacity(ui.core.gpa, 3 + 2 * @as(usize, count));
+    ui.nodes = tape.nodes.slice();
+    const key = Tape.hashKey(ui.nodes.items(.key)[parent], .none, 1);
+    const line: u32 = @intCast(ui.nodes.len);
+    ui.nodes.len += 3 + 2 * @as(usize, count);
+    ui.nodes.set(line, defaultElement(.box, parent, line, key));
+    ui.nodes.items(.end)[line] = @intCast(ui.nodes.len);
+    var text = first;
+    for (line + 1..ui.nodes.len) |i| {
+        const node: u32 = @intCast(i);
+        const is_picture = (node - line) % 2 == 1 and node != line + 1;
+        ui.nodes.set(node, defaultElement(if (is_picture) .box else .text, line, node, Tape.hashKey(key, .none, node - line)));
+        if (is_picture) continue;
+        ui.nodes.items(.payload)[node] = text;
+        text += 1;
+    }
+}
+
+/// Puts in the records and the bytes of the texts of generated box `box`:
+/// that of its text child, and where it has pictures, those of their line,
+/// each with the room of `box.text`. Returns the first record's index.
 fn appendGeneratedText(ui: *Ui, box: Generated.Plan.Box) Allocator.Error!u32 {
+    const first = try ui.appendOneGeneratedText(box);
+    if (box.pictures != 0) for (0..@as(usize, box.pictures) + 2) |_| {
+        _ = try ui.appendOneGeneratedText(box);
+    };
+    return first;
+}
+
+fn appendOneGeneratedText(ui: *Ui, box: Generated.Plan.Box) Allocator.Error!u32 {
     const gpa = ui.core.gpa;
     const tape = ui.tape;
-    var text = box.text.?;
+    var text = box.text orelse "";
     if (box.is_open) {
         const last = tape.last_texts.items;
         const index = tape.texts.items.len;

@@ -327,7 +327,7 @@ fn matchViewIn(matched: *Matched, gpa: Allocator, core: *const Core, index: *con
             context.subject_siblings = null;
             try matchGenerated(gpa, &context, .{ .view = row, .node = nodes.items(.parent)[node] }, which, &results.rules);
             continue;
-        };
+        } else if (index.generated.holds_pictures and tree.isInGenerated(nodes, node)) continue;
         const element: tree.Element = .{ .view = row, .node = node };
         context.subject = element;
         context.subject_siblings = if (matched.stack.items.len > 0) &matched.stack.items[matched.stack.items.len - 1].children else null;

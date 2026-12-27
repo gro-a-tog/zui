@@ -699,7 +699,8 @@ fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape:
     for (view.steps.items) |step| {
         switch (step.use) {
             .none => continue,
-            .parts => |range| if (generated.hasAttr(range)) return false,
+            // A text among pictures is one of several, which only a walk writes.
+            .parts => |range| if (generated.hasAttr(range) or generated.picturesOf(.{ .parts = range }) != 0) return false,
             .marker => {},
         }
         if (at == view.shown.items.len or view.shown.items[at].node != step.node) return false;
@@ -1175,6 +1176,7 @@ fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core
         .parts => |range| {
             const element = nodes.items(.parent)[step.node];
             if (styles.generated.hasQuotes(range)) values.quoting = try counters.quotingOf(styles, core, .{ .view = row, .node = step.node });
+            if (styles.generated.picturesOf(.{ .parts = range }) != 0) return styles.generated.writeRuns(gpa, tape, &styles.views.items[row].rooms, step.node, range, tape.declaredBy(element), &values);
             styles.generated.writeParts(range, tape.declaredBy(element), &values, &w) catch {};
         },
     }

@@ -1546,7 +1546,7 @@ pub const Image = union(enum) {
 };
 
 /// Whether `token` starts an image: a `url()`, or a function of one.
-fn isImage(source: []const u8, token: Token) bool {
+pub fn isImage(source: []const u8, token: Token) bool {
     if (token.tag == .url) return true;
     if (token.tag != .function) return false;
     const raw = token.loc.slice(source);
@@ -1728,6 +1728,7 @@ const testing = std.testing;
 test {
     _ = @import("cascade/Counters.zig");
     _ = @import("cascade/Generated.zig");
+    _ = @import("cascade/content_pictures.zig");
 }
 
 fn expectWritten(expected: []const u8, style: Style, value: i32) !void {

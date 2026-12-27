@@ -25,6 +25,9 @@ is_unkeyed: bool = false,
 /// `filings` are, each with `generated` set to `marker`.
 items: []const Filing = &.{},
 is_unkeyed_item: bool = false,
+/// Whether a generated box may have boxes for pictures inside it, which no
+/// selector matches.
+holds_pictures: bool = false,
 
 pub const empty: Generated = .{};
 
