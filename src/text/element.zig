@@ -1690,6 +1690,7 @@ fn buildParagraph(
     else
         try floatOpportunities(own_gpa, shaped, opportunities);
     if (tape.spacings != null) try tailorBreaks(tape, paragraphs, p);
+    if (kept.atomics.items.len != 0) keepMarker(shaped, opportunities);
     // After `tailorBreaks`, which starts the marks from none. Its rules
     // may take the rank away again, which `markBreaks` then finds.
     shaped.tailored.after_solidus = has_after_solidus;
@@ -2068,6 +2069,18 @@ noinline fn floatOpportunities(gpa: Allocator, shaped: *const inline_layout.Shap
         opportunity.offset += shift;
     }
     return has_after_solidus;
+}
+
+/// Has no line break between an outside marker, which takes no room, and what
+/// comes after it on the first line (css-lists-3 §3.4). Out of line, as few
+/// paragraphs have one.
+noinline fn keepMarker(shaped: *const inline_layout.Shaped, opportunities: *std.ArrayList(line_break.Break)) void {
+    for (shaped.units.items) |unit| {
+        if (unit.hang == 0) continue;
+        const found = std.sort.binarySearch(line_break.Break, opportunities.items, unit.text_end, orderOpportunity) orelse return;
+        if (!opportunities.items[found].mandatory) _ = opportunities.orderedRemove(found);
+        return;
+    }
 }
 
 /// Applies to the places a line of paragraph `p` may break what each run's
@@ -2678,7 +2691,11 @@ fn layOutParagraph(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32
     if (kept.floats.items.len != 0 or kept.lines.float_sizes.items.len != 0) try setFloatSizes(own_gpa, kept, scale);
     // In line, as LLVM took it before the clamp joined the check above.
     try @call(.always_inline, inline_layout.Lines.layOut, .{ &kept.lines, own_gpa, content_view, limit, declared.text_align });
-    if (kept.atomics.items.len != 0) kept.hangMarker(limit, scale);
+    if (kept.atomics.items.len != 0) {
+        const is_context = kept.lines.float_sizes.items.len != 0 and
+            !position.rareLayoutOf(tape, declared.node).isInContext(tape.nodes.items(.layout)[declared.node].scroll);
+        kept.hangMarker(limit, scale, is_context);
+    }
     kept.laid_contents = kept.contents;
     kept.limit = limit;
     kept.text_align = declared.text_align;

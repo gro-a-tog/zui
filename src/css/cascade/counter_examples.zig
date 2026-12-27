@@ -643,6 +643,45 @@ test "an outside marker hangs before its item's first line and takes no room on 
     try testing.expectApproxEqAbs(rects[block].y, rects[words].y, 1);
 }
 
+/// An item of one long word, and a formatting context that holds a float.
+const Crowded = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Crowded, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .classes = &.{.named("list")}, .width = .fill });
+        defer ui.close(list);
+        {
+            const p = ui.openParagraph(.{ .id = .named("word"), .classes = examples.classes(&.{ "li", "narrow" }) }, .{});
+            defer ui.closeParagraph(p);
+            ui.write("incomprehensibilities", .{});
+        }
+        {
+            const p = ui.openParagraph(.{ .id = .named("context"), .classes = examples.classes(&.{ "li", "context" }) }, .{});
+            defer ui.closeParagraph(p);
+            ui.close(ui.open(.{ .classes = examples.classes(&.{"float"}) }));
+            ui.write("x", .{});
+        }
+    }
+};
+
+test "an outside marker stays on the line of a word that is wider than its item, and before a formatting context that holds a float (css-lists-3 §3.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Crowded, .{}, .{ .size = .{ .w = 400, .h = 300 }, .sheet =
+        \\.list { padding-left: 40px }
+        \\.li { display: list-item; list-style-type: decimal; font-size: 16px; line-height: 20px }
+        \\.narrow { width: 20px }
+        \\.context { overflow: hidden }
+        \\.float { float: left; width: 15px; height: 15px }
+    });
+    defer window.deinit();
+    try window.frame();
+    const rects = window.core.views.items(.tape)[Core.root].nodes.items(.rect);
+    try testing.expectEqual(20, rects[examples.find(&window, .named("word"))].h);
+    for ([_]Tape.Id{ .named("word"), .named("context") }) |id| {
+        const marker = rects[boxOf(&window.core, Core.root, examples.find(&window, id), .marker).?];
+        try testing.expectEqual(40, marker.x + marker.w);
+    }
+}
+
 test "an outside marker starts between two device pixels, as far before an item that is a paragraph as before one that is a box (css-lists-3 §3.4)" {
     // The marker "1. " is 22.5 wide, so its pens stand at 17.5 and 25. From a
     // whole pixel they would stand at 17 and 24.5 or at 18 and 25.5.

@@ -4125,8 +4125,10 @@ pub const Kept = struct {
     /// Stands the outside marker of the paragraph, if it has one, before the
     /// border box around the room of the first line, so that the padding, as
     /// `text-align` and `text-indent` do, moves the text alone. A paragraph
-    /// that reads right to left has it on its right.
-    pub noinline fn hangMarker(kept: *Kept, limit: f32, scale: f32) void {
+    /// that reads right to left has it on its right. The floats inside a
+    /// paragraph that `is_context`, a block formatting context, do not move the
+    /// marker, which stands outside of it.
+    pub noinline fn hangMarker(kept: *Kept, limit: f32, scale: f32, is_context: bool) void {
         const lines = &kept.lines;
         if (lines.lines.items.len == 0) return;
         const line = lines.lines.items[0];
@@ -4135,7 +4137,7 @@ pub const Kept = struct {
                 if (unit.end == 0) continue;
                 return;
             }
-            const areas = if (lines.float_sizes.items.len != 0) lines.areas.items else lines.around.items;
+            const areas = if (lines.float_sizes.items.len != 0 and !is_context) lines.areas.items else lines.around.items;
             const band = float.room(areas, line.top, line.top + line.height, 0, if (std.math.isInf(limit)) lines.size.w else limit);
             rect.x = if (kept.shaped.base_level & 1 == 1) band.right + kept.padding.right * scale else band.left - kept.padding.left * scale - unit.hang;
             rect.w = unit.hang;
