@@ -215,7 +215,7 @@ const Around = struct {
 };
 
 fn openAround(gpa: std.mem.Allocator, mode: []const u8) !TestWindow {
-    const sheet = try std.fmt.allocPrintSentinel(testing.allocator,
+    const sheet = try testing.allocator.printSentinel(
         \\.page {{ display: flow-root; inline-size: 200px; block-size: 150px; writing-mode: {s} }}
         \\.slot {{ display: block; margin-inline-start: 10px; padding-block-start: 4px }}
         \\.column {{ display: block; box-sizing: border-box; inline-size: 100%; padding-inline: 3px 7px }}

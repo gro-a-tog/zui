@@ -146,8 +146,9 @@ fn reverseRun(glyphs: []text.ShapedGlyph) void {
 }
 
 /// A solid box as wide as the advance and as tall as the ascent, standing on
-/// the baseline, and turned as the face turns it. White space is empty. A code point from
-/// `first_color_code_point` up is `rgba8`, and every other is `a8`.
+/// the baseline, and turned or narrowed as the face says. White space is empty.
+/// A code point from `first_color_code_point` up is `rgba8`, and every other is
+/// `a8`.
 pub fn rasterize(
     stack: *Text,
     gpa: Allocator,
@@ -155,23 +156,46 @@ pub fn rasterize(
     out: *std.ArrayList(u8),
 ) Allocator.Error!text.GlyphImage {
     stack.rasterize_calls += 1;
-    const format: scene.AtlasFormat = if (key.glyph >= first_color_code_point) .rgba8 else .a8;
-    if (isSpace(key.glyph)) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
+    if (key.font.turn() != .none) return rasterizeTurned(gpa, key, out);
+    return appendBox(gpa, key.glyph, key.size, 1, out);
+}
 
-    const px = @as(f32, @floatFromInt(key.size)) / 64;
-    const width = @max(1, @as(u16, @round(px / 2)));
+/// `rasterize` for a glyph of a vertical line.
+noinline fn rasterizeTurned(gpa: Allocator, key: text.GlyphKey, out: *std.ArrayList(u8)) Allocator.Error!text.GlyphImage {
+    if (key.font.turn() == .upright) {
+        const narrow: text.NarrowGlyph = @bitCast(key.glyph);
+        return appendBox(gpa, narrow.glyph, key.size, narrow.width(), out);
+    }
+    const upright = try appendBox(gpa, key.glyph, key.size, 1, out);
+    const is_clockwise = key.font.turn() == .clockwise;
+    return .{
+        .width = upright.height,
+        .height = upright.width,
+        .bearing_x = if (is_clockwise) 0 else upright.bearing_y,
+        .bearing_y = if (is_clockwise) 0 else -@as(i16, @intCast(upright.width)),
+        .format = upright.format,
+    };
+}
+
+/// Appends the texels of `glyph`, a box at `share` of its width.
+inline fn appendBox(gpa: Allocator, glyph: u32, size: u32, share: f32, out: *std.ArrayList(u8)) Allocator.Error!text.GlyphImage {
+    const format: scene.AtlasFormat = if (glyph >= first_color_code_point) .rgba8 else .a8;
+    if (isSpace(glyph)) return .{ .width = 0, .height = 0, .bearing_x = 0, .bearing_y = 0, .format = format };
+
+    const px = @as(f32, @floatFromInt(size)) / 64;
+    const width = @max(1, @as(u16, @round(px / 2 * share)));
     const height = @max(1, @as(u16, @round(px * 0.75)));
     const texel_bytes: usize = switch (format) {
         .a8 => 1,
         .rgba8 => 4,
     };
     try out.appendNTimes(gpa, 0xff, @as(usize, width) * height * texel_bytes);
-    const up: i16 = @intCast(height);
-    const along: i16 = @intCast(width);
-    return switch (key.font.turn()) {
-        .none, .upright => .{ .width = width, .height = height, .bearing_x = 0, .bearing_y = -up, .format = format },
-        .clockwise => .{ .width = height, .height = width, .bearing_x = 0, .bearing_y = 0, .format = format },
-        .counterclockwise => .{ .width = height, .height = width, .bearing_x = -up, .bearing_y = -along, .format = format },
+    return .{
+        .width = width,
+        .height = height,
+        .bearing_x = 0,
+        .bearing_y = -@as(i16, @intCast(height)),
+        .format = format,
     };
 }
 

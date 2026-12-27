@@ -2036,6 +2036,7 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
         const before = state.before;
         // One that starts a line leaves no place for that line to end.
         const follows_space = std.mem.endsWith(u8, before, " ");
+        if (isCombinedBox(unit.*, value)) state.is_after_space = false;
         if (value.text_transform.isNone()) {
             try white_space.append(gpa, &shaped.text, bytes, value.wrapping.collapse, &state);
         } else {
@@ -2049,6 +2050,13 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
         try transform.appendAfter(gpa, &shaped.text, flowingEnd(shaped), bytes, value.text_transform);
     }
     unit.text_end = @intCast(shaped.text.items.len);
+}
+
+/// Whether all of the inline box that holds the run `unit` of `value` shares the
+/// room of one character, which it takes even where it is blank
+/// (css-writing-modes-4 §9.1.2). White space between boxes has no such box.
+fn isCombinedBox(unit: inline_layout.Unit, value: style.TextSpacing) bool {
+    return unit.box != 0 and value.writing.combine == .all and vertical.combines(value.writing);
 }
 
 /// What the run that comes next in `shaped` collapses its white space after. A
@@ -2084,7 +2092,9 @@ noinline fn trimLastSpace(tape: *const Tape, shaped: *inline_layout.Shaped, edge
     if (last.is_atomic) return;
     const run = tape.texts.items[tape.nodes.items(.payload)[first + last.element]];
     if (run.spacing == .none) return;
-    white_space.trimEnd(&shaped.text, last.text_start, tape.spacings.?.get(run.spacing).wrapping.collapse);
+    const value = tape.spacings.?.get(run.spacing);
+    if (isCombinedBox(last.*, value)) return;
+    white_space.trimEnd(&shaped.text, last.text_start, value.wrapping.collapse);
     last.text_end = @intCast(shaped.text.items.len);
     for (edges) |*edge| edge.offset = @min(edge.offset, last.text_end);
 }
@@ -2155,6 +2165,7 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
     const anchor = tape.texts.items[declared.anchor].spacing;
     const shows_hyphen = anchor != .none and tape.spacings.?.get(anchor).wrapping.hyphens.showsHyphen();
     var words: Words = .{};
+    var has_combined = false;
     for (shaped.units.items) |*unit| {
         if (unit.is_atomic) continue;
         const n = declared.node + unit.element;
@@ -2170,7 +2181,11 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
             try line_break.tailor(own_gpa, shaped.text.items, unit.text_start, unit.text_end, rules, &paragraphs.opportunities, 0);
             if (rules.emergency != .none) shaped.tailored.emergency = true;
         }
+        const is_combined = vertical.combines(value.writing);
+        has_combined = has_combined or is_combined;
+        if (is_combined) vertical.dropBreaksInside(value.writing, shaped.text.items, unit.text_start, unit.text_end, &paragraphs.opportunities);
         const hyphenation = spacing.Device.hyphenationOf(value);
+        if (is_combined and value.writing.combine == .all) continue;
         if (!shows_hyphen or hyphenation.language == .none or rules.is_nowrap) continue;
         // Runs that stand end to end under one language break together,
         // so that a word that an inline box cuts breaks as one word.
@@ -2183,6 +2198,13 @@ noinline fn tailorBreaks(tape: *const Tape, paragraphs: *inline_layout.Scratch, 
     const kept = &paragraphs.kept.items[p];
     if (shaped.boxes.items.len > 1 or kept.atomics.items.len != 0 or kept.floats.items.len != 0) try tailorBoundaries(tape, paragraphs, p);
     try words.hyphenate(paragraphs, shaped);
+    // Once the places to break are known, which the characters themselves say.
+    if (has_combined) for (shaped.units.items) |unit| {
+        const n = declared.node + unit.element;
+        if (unit.is_atomic or kinds[n] != .text or tape.texts.items[payloads[n]].spacing == .none) continue;
+        const value = tape.spacings.?.get(tape.texts.items[payloads[n]].spacing);
+        vertical.holdSpaces(value.writing, shaped.text.items[unit.text_start..unit.text_end], value.wrapping.collapse.isCollapsing());
+    };
 }
 
 /// Decides again the place between each two units of paragraph `p` that
@@ -2611,6 +2633,8 @@ fn canJoin(
     const b = tape.texts.items[payloads[first + unit.element]];
     if (!std.meta.eql(a.font, b.font) or a.spacing != b.spacing) return false;
     if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity) != null) return false;
+    // Characters share the room of one only within one box.
+    if (a.spacing != .none and vertical.combines(tape.spacings.?.writingOf(a.spacing))) return false;
     return meetsAt(shaped, edges, levels, unit.text_start);
 }
 
@@ -2962,8 +2986,9 @@ pub fn snapped(rect: geometry.Rect, scale: f32, at: geometry.Point) geometry.Rec
 }
 
 /// Appends the glyph records of text element `n` of `tape`, a run of
-/// paragraph `p`, to `out`, with the paragraph's content box corner at
-/// `origin`, or that of the corner where its flow starts in a vertical one.
+/// paragraph `p` of `mode`, which `is_vertical` where it is vertical, to
+/// `out`, with the paragraph's content box corner at `origin`, or that of the
+/// corner where its flow starts in a vertical one.
 /// The run learns where its records are, which a look that colors
 /// it rewrites. New glyph bitmaps go to `target` as uploads. The paragraph's
 /// records are made once for each layout, scale and atlas, and each run copies
@@ -2974,6 +2999,8 @@ pub fn paintRun(
     tape: *Tape,
     p: u32,
     n: u32,
+    mode: style.WritingMode,
+    comptime is_vertical: bool,
     origin: geometry.Point,
     target: *scene.Scene,
     out: *std.ArrayList(scene.Record),
@@ -2988,12 +3015,7 @@ pub fn paintRun(
     if (kept.records_layouts != kept.layouts or kept.records_scale != target.scale or kept.records_generation != system.atlas.generation or
         !kept.records_corner.eql(kept.corner))
     {
-        const mode = if (kept.spacing == .none) .horizontal_tb else tape.spacings.?.writingOf(kept.spacing).mode;
-        if (mode.isVertical())
-            try @call(.never_inline, makeParagraphRecords, .{ system, gpa, paragraphs.gpa, kept, target, mode, true })
-        else
-            // In line, as LLVM takes it with no vertical text beside it.
-            try @call(.always_inline, makeParagraphRecords, .{ system, gpa, paragraphs.gpa, kept, target, .horizontal_tb, false });
+        try makeParagraphRecords(system, gpa, paragraphs.gpa, kept, target, mode, is_vertical);
         if (target.has_damage) noteOverhang(system, kept, mode);
     }
     if (paragraphs.firsts.items.len != 0) return typographic.paintRun(gpa, tape, paragraphs, p, n, origin, target.scale, out);

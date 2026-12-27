@@ -78,6 +78,8 @@ pub fn System(comptime Stack: type) type {
         emphases: std.array_hash_map.Auto(EmphasisKey, emphasis.Shaped) = .empty,
         /// Room for the stretches of a vertical run that stand one way.
         stretches: std.ArrayList(vertical.Stretch) = .empty,
+        /// Room for characters that share the room of one, as they show there.
+        combined: std.ArrayList(u8) = .empty,
         /// Room for the glyphs of one row that paint marks for emphasis.
         mark_rows: SelectionRows = .empty,
         /// The last number `nextOwn` gave.
@@ -151,6 +153,7 @@ pub fn System(comptime Stack: type) type {
             system.emphases.deinit(gpa);
             system.mark_rows.deinit(gpa);
             system.stretches.deinit(gpa);
+            system.combined.deinit(gpa);
             system.transformed.deinit(gpa);
             system.* = undefined;
         }
@@ -255,10 +258,11 @@ pub fn System(comptime Stack: type) type {
             const language = device.hyphenation.language;
             const has_patterns = language != .none and !device.breaks.is_nowrap and
                 try line_break.hyphenate(gpa, bytes, 0, @intCast(bytes.len), language, device.hyphenation.limits, &system.opportunities, 0);
+            if (vertical.combines(device.writing)) vertical.dropBreaksInside(device.writing, bytes, 0, @intCast(bytes.len), &system.opportunities);
             const fallbacks_before = system.fallbacks();
             const levels: Levels = if (vertical.isUpright(device.writing)) .left_to_right else .{ .resolve = properties };
             try system.shapeSegments(gpa, bytes, face, shaped_px, levels, .{ .device = device, .space = space, .has_patterns = has_patterns, .has_after_solidus = has_after_solidus });
-            if (rooms) |found| try autospace.openLine(gpa, bytes, device.autospace, found, system.glyphs.items, system.breaks.items);
+            if (rooms) |found| try autospace.openLine(gpa, bytes, device.autospace, found, device.writing.mode.isVertical(), system.glyphs.items, system.breaks.items);
             var breaking: wrap.Breaking = .{ .emergency = device.breaks.emergency, .style = device.style };
             if (has_patterns) breaking = breaking.withPatterns();
             if (has_after_solidus) breaking = breaking.withAfterSolidus();
@@ -874,27 +878,27 @@ pub fn System(comptime Stack: type) type {
         noinline fn shapeVertical(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, device: *const spacing.Device) !void {
             const writing = device.writing;
             system.stretches.clearRetainingCapacity();
-            if (vertical.isUniform(writing)) {
-                try system.stretches.append(gpa, .{ .start = 0, .end = @intCast(content.len), .turn = writing.mode.turnOf(writing.orientation, true) });
-            } else {
-                var clusters = grapheme.iterator(content);
-                var start: u32 = 0;
-                while (clusters.next()) |cluster| : (start += @intCast(cluster.len)) {
-                    const orientation = vertical.orientationOf(cluster);
-                    const is_upright = orientation != .rotated and
-                        (orientation != .transformed_rotated or try system.hasUprightForm(gpa, cluster, face, px, device));
-                    try vertical.appendCluster(gpa, &system.stretches, start, cluster, writing.mode.turnOf(writing.orientation, is_upright));
-                }
+            var combined: vertical.CombinedIterator = .init(content, writing);
+            var start: u32 = 0;
+            while (combined.next()) |stretch| : (start = stretch[1]) {
+                try system.splitStretches(gpa, content, start, stretch[0], face, px, device);
+                try system.stretches.append(gpa, .{ .start = stretch[0], .end = stretch[1], .turn = .upright, .is_combined = true });
             }
+            try system.splitStretches(gpa, content, start, @intCast(content.len), face, px, device);
             const is_central = vertical.isCentral(writing);
             const stretches = system.stretches.items;
             var pen: f32 = 0;
             for (0..stretches.len) |position| {
                 const stretch = stretches[if (direction == .right_to_left) stretches.len - 1 - position else position];
                 const first = system.glyphs.items.len;
-                var options = optionsOf(device);
-                options.is_upright = stretch.turn == .upright;
-                try system.stack.shapeWith(gpa, content[stretch.start..stretch.end], face, px, direction, options, &system.glyphs);
+                const part = content[stretch.start..stretch.end];
+                if (stretch.is_combined) {
+                    try system.shapeCombined(gpa, part, face, px, direction, device);
+                } else {
+                    var options = optionsOf(device);
+                    options.is_upright = stretch.turn == .upright;
+                    try system.stack.shapeWith(gpa, part, face, px, direction, options, &system.glyphs);
+                }
                 var width: f32 = 0;
                 for (system.glyphs.items[first..]) |*glyph| {
                     glyph.x += pen;
@@ -906,6 +910,88 @@ pub fn System(comptime Stack: type) type {
                 }
                 pen += width;
             }
+        }
+
+        /// Appends to `stretches` those of bytes `start` to `end` of `content`, none
+        /// of which share the room of one character.
+        fn splitStretches(system: *Self, gpa: Allocator, content: []const u8, start: u32, end: u32, face: text.FontId, px: f32, device: *const spacing.Device) !void {
+            if (start == end) return;
+            const writing = device.writing;
+            if (vertical.isUniform(writing)) return system.stretches.append(gpa, .{ .start = start, .end = end, .turn = writing.mode.turnOf(writing.orientation, true) });
+            var clusters = grapheme.iterator(content[start..end]);
+            var at = start;
+            while (clusters.next()) |cluster| : (at += @intCast(cluster.len)) {
+                const orientation = vertical.orientationOf(cluster);
+                const is_upright = orientation != .rotated and
+                    (orientation != .transformed_rotated or try system.hasUprightForm(gpa, cluster, face, px, device));
+                try vertical.appendCluster(gpa, &system.stretches, at, cluster, writing.mode.turnOf(writing.orientation, is_upright));
+            }
+        }
+
+        /// Shapes `content` along a horizontal line and stands it as one upright
+        /// character: in the middle of a square of an em, in the middle of the
+        /// line, and narrowed where it is wider (css-writing-modes-4 §9.1.2 and
+        /// §9.1.3). Its glyphs share one cluster, and the first has the advance.
+        fn shapeCombined(system: *Self, gpa: Allocator, content: []const u8, face: text.FontId, px: f32, direction: text.Direction, device: *const spacing.Device) !void {
+            system.combined.clearRetainingCapacity();
+            const count = try vertical.appendCombined(gpa, &system.combined, content);
+            // Characters that show nothing take the room too.
+            const shown = if (count == 0) " " else system.combined.items;
+            const first = system.glyphs.items.len;
+            var options = optionsOf(device);
+            try system.stack.shapeWith(gpa, shown, face, px, direction, options, &system.glyphs);
+            var width = widthOf(system.glyphs.items[first..]);
+            if (count > 1 and count <= 4 and width > px) {
+                const plain_end = system.glyphs.items.len;
+                options.width = switch (count) {
+                    2 => .half,
+                    3 => .third,
+                    else => .quarter,
+                };
+                try system.stack.shapeWith(gpa, shown, face, px, direction, options, &system.glyphs);
+                const plain = system.glyphs.items[first..plain_end];
+                const narrow = system.glyphs.items[plain_end..];
+                if (haveOwnForms(plain, narrow)) {
+                    width = widthOf(narrow);
+                    @memcpy(plain, narrow);
+                }
+                system.glyphs.shrinkRetainingCapacity(plain_end);
+            }
+            const share = @min(px / width, 1);
+            const metrics = system.stack.metrics(face, px);
+            // From the top of the square to the baseline of its text.
+            const drop = (px + metrics.ascent - metrics.descent) / 2;
+            const middle = if (vertical.isCentral(device.writing)) 0 else vertical.alphabeticDrop(metrics);
+            for (system.glyphs.items[first..], 0..) |*placed, index| {
+                const glyph = placed.*;
+                const narrow: ?text.NarrowGlyph = if (share < 1) .of(glyph.glyph, share) else null;
+                placed.* = .{
+                    .glyph = if (narrow) |made| @bitCast(made) else glyph.glyph,
+                    .font = if (narrow != null) glyph.font.narrowed() else glyph.font,
+                    .x = 0,
+                    .drop = @floatCast(drop + glyph.y),
+                    .y = (width / 2 - glyph.x) * share - middle,
+                    .advance = if (index == 0) px else 0,
+                    .cluster = 0,
+                };
+            }
+        }
+
+        fn widthOf(glyphs: []const text.ShapedGlyph) f32 {
+            var width: f32 = 0;
+            for (glyphs) |glyph| width += glyph.advance;
+            return width;
+        }
+
+        /// Whether each of the glyphs `narrow` is another than the one of `plain` in
+        /// its place, as a font has them that draws each character of a run at the
+        /// width asked for.
+        fn haveOwnForms(plain: []const text.ShapedGlyph, narrow: []const text.ShapedGlyph) bool {
+            if (plain.len != narrow.len) return false;
+            for (plain, narrow) |a, b| {
+                if (a.glyph == b.glyph and a.font == b.font) return false;
+            }
+            return true;
         }
 
         /// Whether the face that draws `cluster` has a glyph of its own for it in
@@ -1382,7 +1468,10 @@ pub fn System(comptime Stack: type) type {
             target: *scene.Scene,
         ) !?scene.Record {
             const at = vertical.penOf(mode, x + shaped.drop, baseline, shaped.y);
-            const is_turned = shaped.font.turn() != .none;
+            const is_turned = switch (shaped.font.turn()) {
+                .none, .upright => false,
+                .clockwise, .counterclockwise => true,
+            };
             const quarters = quartersOf(if (is_turned) at.y else at.x);
             const glyph = try system.atlas.get(gpa, &system.stack, .{
                 .font = shaped.font,

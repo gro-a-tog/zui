@@ -6063,7 +6063,7 @@ noinline fn paintVerticalText(
             const inset = tape.paragraphScratch().?.kept.items[p].inset;
             const corner = vertical.cornerOf(mode, nodes.items(.rect)[paragraph]);
             const start = vertical.penOf(mode, inset.x, inset.y, 0);
-            try text_element.paintRun(system, gpa, tape, p, @intCast(n), .{ .x = corner.x + start.x, .y = corner.y + start.y }, scene, &segment.records);
+            try text_element.paintRun(system, gpa, tape, p, @intCast(n), mode, true, .{ .x = corner.x + start.x, .y = corner.y + start.y }, scene, &segment.records);
         } else {
             run.first_record = @intCast(first);
             run.end_record = @intCast(first);
@@ -6223,9 +6223,7 @@ noinline fn paintInlineText(
     const box = nodes.items(.rect)[paragraph];
     const inset = tape.paragraphScratch().?.kept.items[p].inset;
     const origin: Point = .{ .x = box.x + inset.x, .y = box.y + inset.y };
-    // In line: the paint of vertical text calls it too, and with a second caller
-    // LLVM kept it out of line here.
-    try @call(.always_inline, text_element.paintRun, .{ system, gpa, tape, p, @as(u32, @intCast(n)), origin, scene, &segment.records });
+    try text_element.paintRun(system, gpa, tape, p, @intCast(n), .horizontal_tb, false, origin, scene, &segment.records);
     try ensureUnusedRecords(&segment.records, gpa, nodes.len - n + tape.decors.items.len);
     return rect;
 }

@@ -222,6 +222,67 @@ test "the marks of a vertical line stand upright at its right or its left, each 
     });
 }
 
+const all_combined: Writing = .{ .mode = .vertical_rl, .combine = .all };
+
+test "characters that share the room of one stand in the middle of its square, narrowed where they are wider (css-writing-modes-4 9.1.2)" {
+    // Two are as wide as the square. Three are half as wide again, and each has
+    // two thirds of its width.
+    try expectPage(&.{"12"}, .{ .writing = all_combined }, &.{
+        .{ .x = 40, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 47, .y = 20, .w = 7, .h = 11 },
+    });
+    try expectPage(&.{"123"}, .{ .writing = all_combined }, &.{
+        .{ .x = 40, .y = 20, .w = 5, .h = 11 },
+        .{ .x = 44, .y = 20, .w = 5, .h = 11 },
+        .{ .x = 49, .y = 20, .w = 5, .h = 11 },
+    });
+    try expectPage(&.{"\u{6f22}12\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl, .combine = .digits_2 } }, &.{
+        .{ .x = 43, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 40, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 47, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 43, .y = 48, .w = 7, .h = 11 },
+    });
+}
+
+test "characters that share the room of one take no letter spacing, and have one mark over them" {
+    try expectPage(&.{"12\u{6f22}"}, .{ .writing = .{ .mode = .vertical_rl, .combine = .digits_2 }, .letter_spacing = 3, .emphasis = &dotted }, &.{
+        .{ .x = 33, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 40, .y = 20, .w = 7, .h = 11 },
+        .{ .x = 36, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 49, .y = 24, .w = 4, .h = 5 },
+        .{ .x = 49, .y = 38, .w = 4, .h = 5 },
+    });
+}
+
+test "white space alone in an inline box of its own keeps the room of one, and none beside a character there" {
+    const Blank = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const collapsing: @FieldType(style.TextSpacing, "wrapping") = .{ .collapse = .collapse };
+            const root = ui.open(.{ .padding = .{ .left = 10, .top = 20 } });
+            defer ui.close(root);
+            ui.styleText(.{ .size = 14, .spacing = &.{ .writing = .{ .mode = .vertical_rl }, .wrapping = collapsing } });
+            const paragraph = ui.openParagraph(.{ .width = .{ .fixed = 45 }, .height = .{ .fixed = 45 } }, .{});
+            defer ui.closeParagraph(paragraph);
+            for ([_][]const u8{ " ", " 1 " }) |word| {
+                const box = ui.open(.{ .display = .@"inline" });
+                defer ui.close(box);
+                ui.styleText(.{ .spacing = &.{ .writing = all_combined, .wrapping = collapsing } });
+                ui.write(word, .{});
+            }
+            ui.write("\u{6f22}", .{});
+        }
+    };
+    var window: TestWindow = try .init(testing.allocator, testing.io, Blank, .{}, .{ .size = page_size });
+    defer window.deinit();
+    try window.frame();
+    try expectGlyphs(&window, &.{
+        .{ .x = 43, .y = 34, .w = 7, .h = 11 },
+        .{ .x = 43, .y = 48, .w = 7, .h = 11 },
+    });
+}
+
 test "a line cut short ends in an ellipsis that turns with it" {
     var turned: [6]Rect = undefined;
     for (&turned, 0..) |*rect, i| rect.* = .{ .x = 44, .y = 20 + 7 * @as(f32, @floatFromInt(i)), .w = 11, .h = 7 };
