@@ -79,7 +79,7 @@ test "each value of the three properties computes, and one that is none of them 
     }) |case| {
         const declaration, const expected = case;
         const root: Element = .{ .box = .{ .classes = classes(&.{"a"}) }, .text = "a" };
-        const css = try std.fmt.allocPrintSentinel(testing.allocator, ".a {{ {s} }}", .{declaration}, 0);
+        const css = try testing.allocator.printSentinel(".a {{ {s} }}", .{declaration}, 0);
         defer testing.allocator.free(css);
         var window = try open(&root, css);
         defer window.deinit();

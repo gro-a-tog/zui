@@ -25,7 +25,7 @@ fn box(comptime name: []const u8, children: []const Element) Element {
 }
 
 fn open(root: *const Element, mode: []const u8, css: []const u8) !TestWindow {
-    const sheet = try std.fmt.allocPrintSentinel(testing.allocator, ".page {{ {s} }}\n{s}", .{ mode, css }, 0);
+    const sheet = try testing.allocator.printSentinel(".page {{ {s} }}\n{s}", .{ mode, css }, 0);
     defer testing.allocator.free(sheet);
     return examples.open(root, sheet);
 }
@@ -92,7 +92,7 @@ fn openIn(root: *const Element, mode: WritingMode, direction: []const u8, css: [
     const name = try testing.allocator.dupe(u8, @tagName(mode));
     defer testing.allocator.free(name);
     std.mem.replaceScalar(u8, name, '_', '-');
-    const sheet = try std.fmt.allocPrintSentinel(testing.allocator, ".root {{ writing-mode: {s}; direction: {s} }}\n{s}", .{ name, direction, css }, 0);
+    const sheet = try testing.allocator.printSentinel(".root {{ writing-mode: {s}; direction: {s} }}\n{s}", .{ name, direction, css }, 0);
     defer testing.allocator.free(sheet);
     return examples.open(root, sheet);
 }
@@ -175,7 +175,7 @@ test "a sticky box stays where the flow of each mode puts it" {
         .{ "vertical-lr", .{ .x = 30, .y = 0, .w = 10, .h = 100 } },
     }) |case| {
         const mode, const stuck = case;
-        const css = try std.fmt.allocPrint(testing.allocator, "writing-mode: {s}", .{mode});
+        const css = try testing.allocator.print("writing-mode: {s}", .{mode});
         defer testing.allocator.free(css);
         var window = try open(&page, css,
             \\.page { display: block; overflow: auto; inline-size: 100px; block-size: 200px }
