@@ -13,6 +13,7 @@ const text = @import("../text.zig");
 const trace = @import("../trace.zig");
 const bidi = @import("bidi.zig");
 const utf8 = @import("../edit/utf8.zig");
+const vertical = @import("vertical.zig");
 const wrap = @import("wrap.zig");
 const LineCache = @This();
 
@@ -598,6 +599,8 @@ pub const Fallback = struct {
 pub const Faces = struct {
     /// The metrics of the font alone.
     own: text.Metrics,
+    /// Whether they are from a central baseline.
+    is_central: bool = false,
     /// Each stretch drawn in another face, in the order of the glyphs.
     fallbacks: []const Fallback,
 };
@@ -678,6 +681,8 @@ pub const Shaped = struct {
     breaks: []const wrap.Break,
     /// Of the font the text asked for, at its size.
     metrics: text.Metrics,
+    /// Whether they are from a central baseline.
+    is_central: bool = false,
     /// The level of each glyph, or nothing when all are 0.
     levels: []const bidi.Level = &.{},
     base_level: bidi.Level = 0,
@@ -838,8 +843,8 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
     };
     const index: u32 = if (slot != none) slot else @intCast(cache.slots.items.len - 1);
 
-    const ascent = @round(shaped.metrics.ascent);
-    const descent = @round(shaped.metrics.descent);
+    const ascent = vertical.rounded(shaped.metrics.ascent, shaped.is_central);
+    const descent = vertical.rounded(shaped.metrics.descent, shaped.is_central);
     // A line height the key states keeps its fraction, as WebKit keeps
     // 17.5 for 1.25 at 14 pixels, so that rows start where its lines do and
     // paint rounds each baseline.
@@ -1018,8 +1023,8 @@ fn createTall(gpa: Allocator, faces: Faces, break_count: usize) Allocator.Error!
     errdefer gpa.free(fallbacks);
     const marks = try gpa.alloc(f32, 2 * break_count);
     tall.* = .{
-        .ascent = @round(faces.own.ascent),
-        .descent = @round(faces.own.descent),
+        .ascent = vertical.rounded(faces.own.ascent, faces.is_central),
+        .descent = vertical.rounded(faces.own.descent, faces.is_central),
         .gap = @round(faces.own.line_gap),
         .fallbacks = fallbacks,
         .marks = marks,

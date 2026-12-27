@@ -273,6 +273,7 @@ pub fn System(comptime Stack: type) type {
                     .glyphs = system.glyphs.items,
                     .breaks = system.breaks.items,
                     .metrics = system.metricsFrom(face, shaped_px, device.writing),
+                    .is_central = vertical.isCentral(device.writing),
                     .levels = system.glyph_levels.items,
                     .base_level = system.base_level,
                     .breaking = breaking,
@@ -294,6 +295,7 @@ pub fn System(comptime Stack: type) type {
                 .glyphs = system.glyphs.items,
                 .breaks = system.breaks.items,
                 .metrics = system.fallbackMetrics(face, px, writing),
+                .is_central = vertical.isCentral(writing),
                 .levels = system.glyph_levels.items,
                 .base_level = system.base_level,
                 .breaking = breaking,
@@ -301,6 +303,7 @@ pub fn System(comptime Stack: type) type {
             system.lines.at(inserted).has_fallback = true;
             if (cuts_rows) try system.lines.growRows(gpa, system.lines.at(inserted), .{
                 .own = system.metricsFrom(face, px, writing),
+                .is_central = vertical.isCentral(writing),
                 .fallbacks = try system.fallbackRuns(gpa, face, px, writing),
             });
             return inserted;
@@ -347,6 +350,7 @@ pub fn System(comptime Stack: type) type {
         /// call.
         fn fallbackRuns(system: *Self, gpa: Allocator, face: text.FontId, px: f32, writing: Writing) Allocator.Error![]const LineCache.Fallback {
             const own = system.metricsFrom(face, px, writing);
+            const is_central = vertical.isCentral(writing);
             const half = own.line_gap / 2;
             system.fallback_runs.clearRetainingCapacity();
             const glyphs = system.glyphs.items;
@@ -363,8 +367,8 @@ pub fn System(comptime Stack: type) type {
                 try system.fallback_runs.append(gpa, .{
                     .first = @intCast(at),
                     .end = @intCast(end),
-                    .ascent = @round(@max(own.ascent + half, other.ascent + other.line_gap / 2) - half),
-                    .descent = @round(@max(own.descent + half, other.descent + other.line_gap / 2) - half),
+                    .ascent = vertical.rounded(@max(own.ascent + half, other.ascent + other.line_gap / 2) - half, is_central),
+                    .descent = vertical.rounded(@max(own.descent + half, other.descent + other.line_gap / 2) - half, is_central),
                 });
                 at = end;
             }
@@ -383,8 +387,9 @@ pub fn System(comptime Stack: type) type {
             const found = system.metricsFrom(other, shaped_px, writing);
             if (std.meta.eql(own, found)) return null;
             const half = own.line_gap / 2;
-            const ascent = @round(@max(own.ascent + half, found.ascent + found.line_gap / 2) - half);
-            const descent = @round(@max(own.descent + half, found.descent + found.line_gap / 2) - half);
+            const is_central = vertical.isCentral(writing);
+            const ascent = vertical.rounded(@max(own.ascent + half, found.ascent + found.line_gap / 2) - half, is_central);
+            const descent = vertical.rounded(@max(own.descent + half, found.descent + found.line_gap / 2) - half, is_central);
             const leading = @round(own.line_gap) / 2;
             return .{ -ascent - leading, descent + leading };
         }
