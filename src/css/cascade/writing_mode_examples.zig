@@ -8,6 +8,7 @@ const testing = std.testing;
 const geometry = @import("../../geometry.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
+const Harness = @import("../../testing/Harness.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Ui = @import("../../Ui.zig");
 const examples = @import("examples.zig");
@@ -253,4 +254,36 @@ test "a sheet that gives no element a vertical mode turns no block side" {
     const rules = &window.core.styles.?.rules;
     try testing.expect(!rules.has_flow_relative);
     try testing.expect(!rules.features.contains(.flow));
+}
+
+test "a direction shrinks an item of a row as it shrinks without one, however the row comes to be" {
+    const root: Element = .{ .children = &.{.{
+        .box = .{ .id = .named("row"), .classes = classes(&.{"row"}) },
+        .children = &.{
+            .{ .box = .{ .id = .named("fixed"), .classes = classes(&.{ "turned", "fixed" }) } },
+            .{ .box = .{ .id = .named("fit"), .classes = classes(&.{ "turned", "fit" }) }, .children = &.{
+                .{ .box = .{ .classes = classes(&.{"inner"}) } },
+                .{ .box = .{ .classes = classes(&.{"inner"}) } },
+            } },
+        },
+    }} };
+    const sheet = ".row { width: 60px; height: 40px } .fixed { width: 50px; height: 10px } .fit { flex-flow: row wrap } .inner { width: 20px; height: 10px }";
+    for ([_][]const u8{ ".row { flex-direction: row }", ".row:hover { flex-direction: row }" }) |row| {
+        var expected: [2][2]f32 = undefined;
+        for ([_][]const u8{ "", ".turned { direction: rtl }" }, 0..) |turn, i| {
+            errdefer std.debug.print("{s} {s}\n", .{ row, turn });
+            const text = try testing.allocator.printSentinel("{s} {s} {s}", .{ sheet, row, turn }, 0);
+            defer testing.allocator.free(text);
+            var harness: Harness = .init(testing.allocator, testing.io, .{});
+            defer harness.deinit();
+            const driver = try harness.openWindow(examples.Page, .{ .root = &root }, .{ .size = .{ .w = 320, .h = 240 }, .sheet = text });
+            for ([_]geometry.Point{ .{ .x = 10, .y = 30 }, .{ .x = 300, .y = 200 } }, 0..) |pointer, k| {
+                try driver.moveTo(pointer);
+                try harness.advance(.zero);
+                const widths = [2]f32{ examples.rect(driver.window, .named("fixed")).w, examples.rect(driver.window, .named("fit")).w };
+                if (i == 0) expected[k] = widths;
+                try testing.expectEqual(expected[k], widths);
+            }
+        }
+    }
 }

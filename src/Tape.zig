@@ -212,6 +212,11 @@ pub const Layout = struct {
     padding: geometry.Edges,
     gap: f32,
     scroll: style.Scroll,
+
+    /// The size along the lines of `mode`.
+    pub fn along(layout: *const Layout, mode: style.WritingMode) style.Sizing {
+        return if (mode.isVertical()) layout.height else layout.width;
+    }
 };
 
 /// What an element declares of CSS grid: a template as a grid container,
@@ -344,11 +349,10 @@ pub const RareLayout = struct {
     pub const none = std.math.maxInt(u32);
 
     /// The record of element `node`, which declared none, that lays it out as
-    /// it is without one.
-    pub fn bare(nodes: std.MultiArrayList(Element).Slice, node: u32) RareLayout {
-        const layouts = nodes.items(.layout);
+    /// it is without one, where `along` is its size along the lines around it.
+    pub fn bare(nodes: std.MultiArrayList(Element).Slice, node: u32, along: style.Sizing) RareLayout {
         // A row shrinks an item without a record that fits its content.
-        const is_shrinking = layouts[nodes.items(.parent)[node]].direction == .row and layouts[node].width == .fit;
+        const is_shrinking = nodes.items(.layout)[nodes.items(.parent)[node]].direction == .row and along == .fit;
         return .{ .node = node, .flex = .{ .shrink = if (is_shrinking) 1 else 0 } };
     }
 

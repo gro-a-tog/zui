@@ -240,7 +240,7 @@ pub const Level = struct {
         next_region = 0;
         var next_bare: usize = 0;
         for (tape.rare_layouts.items) |*source| {
-            try level.appendBare(gpa, tape, &next_bare, source.node);
+            try level.appendBare(gpa, &next_bare, source.node);
             const n = source.node;
             if (before[n + 1] == before[n]) continue;
             var record = source.*;
@@ -280,7 +280,7 @@ pub const Level = struct {
             }
             try copy.rare_layouts.append(gpa, record);
         }
-        try level.appendBare(gpa, tape, &next_bare, @intCast(nodes.len));
+        try level.appendBare(gpa, &next_bare, @intCast(nodes.len));
         next_region = 0;
         for (tape.grids.items) |source| {
             if (before[source.node + 1] == before[source.node]) continue;
@@ -296,7 +296,7 @@ pub const Level = struct {
                 if (modes[source.node] != outer) record.justify_self = css_alignment.ofOwnFlow(record.justify_self, level.isOpposed(tape, source.node, outer)[0]);
             }
             if (level.subgridMode(source.node)) |mode| {
-                const held = try css_flows.ensureRecord(copy, gpa, record.node);
+                const held = try css_flows.ensureRecord(copy, gpa, record.node, .horizontal_tb);
                 const flow = modes[source.node];
                 record.is_turned = mode.isOrthogonal(flow);
                 held.is_rtl, record.is_upward = css_flows.isReversed(mode, held.is_rtl, flow);
@@ -316,9 +316,9 @@ pub const Level = struct {
         return .{ own[0] != around.is_rtl, own[1] };
     }
 
-    /// Gives each region from `next` on that comes before element `end` of
-    /// `tape` and is a leaf without a record there one in the copy.
-    fn appendBare(level: *Level, gpa: Allocator, tape: *const Tape, next: *usize, end: u32) Allocator.Error!void {
+    /// Gives each region from `next` on that comes before element `end` of the
+    /// tape and is a leaf without a record there one in the copy.
+    fn appendBare(level: *Level, gpa: Allocator, next: *usize, end: u32) Allocator.Error!void {
         while (next.* < level.regions.items.len) : (next.* += 1) {
             const region = &level.regions.items[next.*];
             if (region.node >= end) {
@@ -326,8 +326,8 @@ pub const Level = struct {
                 return;
             }
             if (!region.is_orthogonal) continue;
-            var record: Tape.RareLayout = .bare(tape.nodes.slice(), region.node);
-            record.node = level.before.items[region.node];
+            const n = level.before.items[region.node];
+            var record: Tape.RareLayout = .bare(level.copy.nodes.slice(), n, level.copy.nodes.items(.layout)[n].width);
             record.display = .flow_root;
             record.marks.lines = .of(region.around, false);
             try level.copy.rare_layouts.append(gpa, record);
@@ -371,7 +371,7 @@ pub const Level = struct {
         const records = tape.rare_layouts.items;
         const from = std.sort.lowerBound(Tape.RareLayout, records, first, orderRareLayout);
         if (from == records.len or records[from].node != first) {
-            var root: Tape.RareLayout = .bare(nodes, first);
+            var root: Tape.RareLayout = .bare(nodes, first, nodes.items(.layout)[first].width);
             root.node = 0;
             root.marks.lines = .of(region.mode, false);
             try part.rare_layouts.append(gpa, root);

@@ -178,22 +178,23 @@ pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, win
 /// principal writing mode `frame`, by which each element in it has or has not
 /// a formatting context of its own.
 fn spreadPrincipal(tape: *Tape, gpa: Allocator, frame: WritingMode) Allocator.Error!void {
-    if (tape.modeOf(0) != frame) (try ensureRecord(tape, gpa, 0)).marks.lines = .of(frame, false);
+    if (tape.modeOf(0) != frame) (try ensureRecord(tape, gpa, 0, frame)).marks.lines = .of(frame, false);
     if (tape.declaredBy(0).tag != (comptime Tape.Tag.named("html"))) return;
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
     var child: u32 = 1;
     while (child < ends[0]) : (child = ends[child]) {
         const mode = tape.modeOf(child);
-        if (nodes.items(.kind)[child] == .box) (try ensureRecord(tape, gpa, child)).setMode(mode, frame);
+        if (nodes.items(.kind)[child] == .box) (try ensureRecord(tape, gpa, child, frame)).setMode(mode, frame);
     }
 }
 
-/// The rare layout record of element `n`, a bare one where it had none.
-pub fn ensureRecord(tape: *Tape, gpa: Allocator, n: u32) Allocator.Error!*Tape.RareLayout {
+/// The rare layout record of element `n`, whose sizes are on the screen of
+/// the lines of `around`, a bare one where it had none.
+pub fn ensureRecord(tape: *Tape, gpa: Allocator, n: u32, around: WritingMode) Allocator.Error!*Tape.RareLayout {
     const records = &tape.rare_layouts;
     const at = std.sort.lowerBound(Tape.RareLayout, records.items, n, orderRecord);
-    if (at == records.items.len or records.items[at].node != n) try records.insert(gpa, at, .bare(tape.nodes.slice(), n));
+    if (at == records.items.len or records.items[at].node != n) try records.insert(gpa, at, .bare(tape.nodes.slice(), n, tape.nodes.items(.layout)[n].along(around)));
     return &records.items[at];
 }
 
@@ -597,7 +598,7 @@ pub noinline fn noteModes(tape: *Tape, gpa: Allocator, base: style.Writing) Allo
             record.marks.lines = .of(mode.*, is_sideways.*);
             next_record += 1;
         } else if (mode.isVertical() and (kind == .box or kind == .slot)) {
-            var record: Tape.RareLayout = .bare(nodes, n);
+            var record: Tape.RareLayout = .bare(nodes, n, nodes.items(.layout)[n].along(around));
             record.marks.lines = .of(mode.*, is_sideways.*);
             try tape.appendRareLayout(gpa, record, null);
         }

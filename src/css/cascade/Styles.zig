@@ -2097,14 +2097,14 @@ fn isNodeFree(records: *const Style.Records) bool {
 }
 
 /// Notes in `records` of element `node` of `view`, whose computed style is
-/// `computed`, its flow: its own direction and writing mode, or those it
-/// inherits. Gives one whose flow is not the initial one a rare layout record.
-/// Out of line, as few views keep a flow.
-noinline fn noteFlow(records: *Style.Records, tape: *const Tape, view: *const View, node: u32, computed: *const Style) void {
+/// `computed` and lays it out as `layout`, its flow: its own direction and
+/// writing mode, or those it inherits. Gives one whose flow is not the initial
+/// one a rare layout record. Out of line, as few views keep a flow.
+noinline fn noteFlow(records: *Style.Records, tape: *const Tape, view: *const View, node: u32, layout: *const Tape.Layout, computed: *const Style) void {
     const outer = view.flowAround(tape, node).?;
     const is_rtl = if (records.handed.direction.unwrap()) |direction| direction == .right_to_left else outer.is_rtl;
     const flow: logical.Flow = .{ .mode = modeOf(computed) orelse outer.mode, .is_rtl = is_rtl };
-    if (flow != logical.Flow.initial and records.flexbox == null) records.flexbox = .bare(tape.nodes.slice(), node);
+    if (flow != logical.Flow.initial and records.flexbox == null) records.flexbox = .bare(tape.nodes.slice(), node, layout.along(outer.mode));
     if (records.flexbox) |*record| {
         record.is_rtl = is_rtl;
         record.setMode(flow.mode, outer.mode);
@@ -3758,7 +3758,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         try styled.computed.nextRecords(&next_records, gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, &declared.records, &current, outer_align);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, &current);
         if (styles.rules.features.contains(.inline_align)) try styled.computed.alignRecords(&next_records, styles.rare.allocator(), node);
-        if (view.flows.items.len > node) noteFlow(&next_records, tape, view, node, &styled.computed);
+        if (view.flows.items.len > node) noteFlow(&next_records, tape, view, node, &styled.computed.layoutColumn(declared.layout), &styled.computed);
         is_records_restyled = !next_records.eql(&declared.records);
         if (!next_records.eql(&current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -5086,7 +5086,7 @@ fn put(
         }
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(next_records, arena, tape, node, contain, current);
         if (is_aligned) try computed.alignRecords(next_records, arena, node);
-        if (is_flowed) noteFlow(next_records, tape, view, node, computed);
+        if (is_flowed) noteFlow(next_records, tape, view, node, &next_layout, computed);
     }
     const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor) or !next_records.eql(&declared.records);

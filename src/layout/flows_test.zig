@@ -407,8 +407,13 @@ test "a flex container lays out along and across the lines of each mode (css-fle
         box("row", &.{ box("fixed", &.{}), box("grown", &.{}), box("end", &.{}), box("late", &.{}) }),
         box("column", &.{ box("fixed", &.{}), box("grown", &.{}), box("pushed", &.{}) }),
         box("lines", &.{ box("wide", &.{}), box("wide", &.{}), box("wide", &.{}) }),
+        box("tight", &.{ box("sized", &.{}), box("loose", &.{ box("chip", &.{}), box("chip", &.{}) }) }),
     }),
         \\.page { display: flow-root; inline-size: 240px; block-size: 400px }
+        \\.tight { display: flex; inline-size: 80px; block-size: 30px }
+        \\.sized { inline-size: 50px; block-size: 8px }
+        \\.loose { display: flex; flex-wrap: wrap }
+        \\.chip { inline-size: 20px; block-size: 8px }
         \\.row { display: flex; column-gap: 6px; padding-inline: 10px 4px; block-size: 60px; align-items: center }
         \\.fixed { inline-size: 30px; block-size: 20px; order: 1 }
         \\.grown { flex: 1 1 0; block-size: 10%; align-self: stretch; margin-block-start: 5px }
