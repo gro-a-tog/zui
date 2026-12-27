@@ -55,6 +55,15 @@ pub const Sampler = struct {
         return sampler;
     }
 
+    /// Whether every texel of the picture is opaque.
+    pub fn isOpaque(sampler: Sampler) bool {
+        if (sampler.picture.format != .rgba) return true;
+        const texels = std.mem.bytesAsSlice([4]u8, sampler.picture.bytes[0 .. @as(usize, sampler.picture.width) * sampler.picture.height * 4]);
+        var least: u8 = 255;
+        for (texels) |texel_bytes| least = @min(least, texel_bytes[3]);
+        return least == 255;
+    }
+
     /// The color under `at`, a point of the record from 0 at its left and
     /// top to 1 at its right and bottom: red, green, blue and alpha, each
     /// from 0 to 1, with straight alpha.
