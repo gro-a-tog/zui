@@ -23,6 +23,7 @@ test {
     _ = @import("manifest.zig");
     _ = @import("query.zig");
     _ = @import("rewrite.zig");
+    _ = @import("scrolls.zig");
     _ = @import("shadow.zig");
     _ = @import("waiting.zig");
 }

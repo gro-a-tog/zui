@@ -398,3 +398,20 @@ test "a steady frame of contained boxes allocates nothing" {
     }
     try testing.expectEqual(0, driver.lastFrame().allocated_bytes);
 }
+
+test "a break before the first box or after the last one of a box whose layout is contained breaks no column around it (css-contain-2 §containment-layout)" {
+    const root = box("columns", &.{ box("first", &.{}), box("contained", &.{ box("breaks", &.{}), box("second", &.{}), box("breaks_after", &.{}) }), box("last", &.{}) });
+    var window = try examples.open(&root,
+        \\.columns { display: block; columns: 2; column-gap: 0; column-fill: auto; width: 200px; height: 100px }
+        \\.first, .breaks, .second, .breaks_after, .last { display: block; height: 10px }
+        \\.contained { display: block; contain: layout }
+        \\.breaks { break-before: column }
+        \\.breaks_after { break-after: column }
+    );
+    defer window.deinit();
+    inline for (.{ "first", "breaks", "second", "breaks_after", "last" }, 0..) |name, n| {
+        const rect = examples.rect(&window, .named(name));
+        try testing.expectEqual(0, rect.x);
+        try testing.expectEqual(10 * n, rect.y);
+    }
+}

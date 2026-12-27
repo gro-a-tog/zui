@@ -34,6 +34,7 @@ const CustomMotions = @import("CustomMotions.zig");
 const Counters = @import("Counters.zig");
 const Customs = @import("Customs.zig");
 const Generated = @import("Generated.zig");
+const content_pictures = @import("content_pictures.zig");
 const LiveReaders = @import("LiveReaders.zig");
 const Resolver = @import("Resolver.zig");
 const Rules = @import("Rules.zig");
@@ -141,6 +142,9 @@ outer_align: inline_layout.TextAlign = .start,
 /// `restyleView` sets for `shareOrCascade` only while it tracks one, as it
 /// sets `outer_align`.
 outer_direction: bidi.Direction = .left_to_right,
+/// What the picture boxes inside the generated box that `styleGenerated`
+/// styled last show, which `restyleView` styles after it.
+shown_pictures: content_pictures.Shown = .none,
 /// What the last run of each body read with `Ui.inherited` inside its own
 /// elements, which each restyle of its view compares with what it computes.
 reads: std.ArrayList(Read) = .empty,
@@ -465,6 +469,9 @@ const Sharing = struct {
         /// it. Siblings that share the style share their parent and so the color,
         /// so `put` reads it here.
         current_color: Color = .transparent,
+        /// Whether the picture of its `content` stands in place of the element,
+        /// in a sheet of `Rules.Feature.replaced`.
+        is_replaced: bool = false,
 
         const never = std.math.maxInt(u64);
 
@@ -534,6 +541,7 @@ const Sharing = struct {
         const slot = &sharing.lone;
         slot.bare_records = null;
         slot.current_color = .transparent;
+        slot.is_replaced = false;
         return slot;
     }
 };
@@ -722,6 +730,7 @@ pub fn create(gpa: Allocator, source: []const u8, diagnostics: ?*Diagnostics) Er
     styles.customs.tests = styles.rules.tests;
     styles.generated = try .init(gpa, &styles.rules);
     errdefer styles.generated.deinit(gpa);
+    styles.rules.index.generated.holds_pictures = styles.generated.mayHoldPictures();
     styles.counters = try .init(gpa, &styles.rules, &styles.generated);
     errdefer styles.counters.deinit(gpa);
     errdefer styles.linear_points.deinit(gpa);
@@ -909,8 +918,9 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
     // The boxes of `::before` and `::after` are declared by the bodies,
     // for the elements the sheet may give one.
     if (styles.makesBoxes() or !next.index.generated.isEmpty()) runAll(core, Core.root);
-    styles.generated.deinit(gpa);
+    var last_generated = styles.generated;
     styles.generated = next_generated;
+    next.index.generated.holds_pictures = next_generated.mayHoldPictures();
     styles.counters.deinit(gpa);
     styles.counters = next_counters;
     @memset(next_open, false);
@@ -930,6 +940,7 @@ fn replaceSheet(core: *Core, source: ?[]const u8, diagnostics: ?*Diagnostics, ke
         styles.resolver.freeForgotten(gpa);
         styles.own_keyframes.freeForgotten(gpa);
         last_motions.deinit(gpa);
+        last_generated.deinit(gpa);
         if (keeps_text) {
             core.component_looks.retired.appendAssumeCapacity(last_rules.deinitKeepingText(gpa));
         } else {
@@ -1162,11 +1173,21 @@ fn stepsProperties(features: std.EnumSet(Rules.Feature)) bool {
     return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions })).count() != 0;
 }
 
-/// Steps what moves the properties of `Motions.Stepped` of the element of
-/// `up`, whose style `styled` the cascade just made of the entries `entries`
-/// over `declared`. Out of line, as few sheets move one.
-noinline fn stepProperties(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
+/// Whether a sheet that uses `features` has work left for `endCascade`, which
+/// one test keeps out of every other.
+fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .floats, .replaced })).count() != 0;
+}
+
+/// Does to `styled`, which the cascade just made of the entries `entries` over
+/// `declared` for the element of `up`, what few sheets ask: it makes a block of
+/// a part of a table that floats (css-display-3 §2.7), and steps what moves the
+/// properties of `Motions.Stepped`. Out of line, as few sheets ask for either.
+noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32, declared: *const Style, up: *Parent, styled: *state_looks.Styled) Allocator.Error!void {
     if (up.failure != null) return;
+    const computed = &styled.computed;
+    if (computed.float != .none and computed.display.box().isTablePart()) computed.display = .block;
+    if (!stepsProperties(styles.rules.features)) return;
     const gpa = core.gpa;
     const motions = &styles.custom_motions;
     // `CustomMotions.follow` steps the animations in a sheet whose custom
@@ -2309,15 +2330,15 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (contained.container) |found| {
             try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
         }
-        const contain = contained.contain;
+        var contain = contained.contain;
         var looks: ?state_looks.Looks = null;
         var pointer: ?Pointer = null;
         // What the cascade aligned the element to, when a rule names it.
         var own_align: ?inline_layout.TextAlign = null;
-        const generated: ?Tape.Generated = if (generates) Tape.generatedOf(nodes, node) else null;
+        const made: Made = if (generates) styles.madeOf(nodes, node) else .element;
         const outer_direction: ?bidi.Direction = if (!tracks_direction) null else if (parent == node) view.handed_direction else view.directions.items[parent];
         const is_in_rtl = tracks_direction and outer_direction.? == .right_to_left;
-        if (entries.len != 0 or was_saved or takes_align or generated != null or is_in_rtl) {
+        if (entries.len != 0 or was_saved or takes_align or made != .element or is_in_rtl) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
             const found = tape.decorOf(node);
@@ -2330,11 +2351,15 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             };
             var content: Generated.Content = .none;
             var use: Counters.Use = .none;
-            const shared = if (generated) |which| shared: {
-                const made = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, declared, attached);
-                content = made.content;
-                use = made.use;
-                break :shared made.shared;
+            const shared = if (made != .element) switch (made) {
+                .element => unreachable,
+                .picture => try styles.stylePicture(core, element, declared, outer_align),
+                .box => |which| shared: {
+                    const box = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, declared, attached);
+                    content = box.content;
+                    use = box.use;
+                    break :shared box.shared;
+                },
             } else if (entries.len == 0) shared: {
                 const slot = styles.sharing.alone();
                 slot.declared = try declared.style(styles.rare.allocator());
@@ -2345,15 +2370,22 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             } else shared: {
                 if (tracks_align) styles.outer_align = outer_align;
                 if (outer_direction) |direction| styles.outer_direction = direction;
-                break :shared try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
+                const slot = try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
+                if (features.contains(.replaced) and slot.is_replaced) {
+                    @branchHint(.unlikely);
+                    contain.layout = true;
+                    contain.paint = true;
+                    contain.skips_contents = true;
+                }
+                break :shared slot;
             };
-            const is_styled = entries.len != 0 or generated != null;
+            const is_styled = entries.len != 0 or made != .element;
             const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
             if (tracks_align and is_styled) own_align = computed.text_align;
             if (counts) try styles.counters.noteElement(gpa, styles, row, if (is_styled) shared.applicable.items else &.{}, .{
                 .node = node,
                 .end = nodes.items(.end)[node],
-                .is_item = computed.display == .list_item,
+                .is_item = computed.display.isListItem(),
                 .has_box = computed.display != .none,
                 .is_contents = computed.display == .contents,
                 .is_scope = contain.style and computed.display != .contents,
@@ -2388,7 +2420,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
             }
-            if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
+            if (made == .box and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
             if (writes_anchors) {
                 var fields_own: Own = .init(fields, outer_align);
@@ -2565,9 +2597,9 @@ fn hintSize(declared: *Style) void {
 
 /// Readies `computed`, the style of a picture's element, for layout to size it
 /// (CSS 2.2 §10.3.2): a side the sheet left unset is the body's, and one that is
-/// `contained` has neither a size nor a ratio of the picture's own. `up` is what
-/// the element's parent computed.
-noinline fn sizePicture(up: *const Parent, computed: *Style, declared: Tape.Layout, left: Tape.Image.Sides, picture: *const images.Store.Picture, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
+/// `contained` has neither a size nor a ratio of the picture's own, which
+/// `natural` is. `up` is what the element's parent computed.
+noinline fn sizePicture(up: *const Parent, computed: *Style, declared: Tape.Layout, left: Tape.Image.Sides, natural: geometry.Size, contained: Tape.RareLayout.Contain.Size) Allocator.Error!void {
     const zoom = if (up.zoom) |around| around * computed.rare(.transforms).zoom else 1;
     var layout = declared;
     if (zoom != 1) try zooming.scaleHint(up.arena, &layout, zoom);
@@ -2586,8 +2618,8 @@ noinline fn sizePicture(up: *const Parent, computed: *Style, declared: Tape.Layo
     }
     // A picture with no size gives no ratio. The store's state says nothing
     // here, since a video's slot has a size and never counts as ready.
-    var size: geometry.Size = .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
-    if (picture.width == 0 or picture.height == 0) {
+    var size = natural;
+    if (size.w == 0 or size.h == 0) {
         if (!is_width_set) computed.width = layout.width;
         if (!is_height_set) computed.height = layout.height;
         return;
@@ -2618,6 +2650,79 @@ noinline fn sizePicture(up: *const Parent, computed: *Style, declared: Tape.Layo
     computed.lengths = sized.lengths;
 }
 
+/// The size that `sizePicture` takes of picture `shown`.
+fn naturalOf(core: *const Core, shown: *const Tape.Image) geometry.Size {
+    const picture = &core.scene.images.pictures.items[shown.picture];
+    return .{ .w = @floatFromInt(picture.width), .h = @floatFromInt(picture.height) };
+}
+
+/// Ends the cascade of `slot` as `endCascade` does, and makes its style, of the
+/// element whose parent is `up`, that of the picture its `content` names
+/// (css-content-3 §content-property), which paints over its backgrounds.
+/// Returns whether there is one that is ready. The rules `applicable` of the
+/// element's rules `entries` apply to it. Out of line, as few sheets replace an
+/// element.
+noinline fn replaceContent(styles: *Styles, core: *Core, up: *Parent, entries: []const u32, applicable: []const u32, declared: *const Saved, slot: *Sharing.Shared) Allocator.Error!bool {
+    try styles.endCascade(core, applicable, &slot.declared, up, &slot.styled);
+    if (up.failure) |err| return err;
+    const computed = &slot.styled.computed;
+    const arena = up.arena;
+    const element = up.element;
+    var content = styles.generated.winnerOf(&styles.rules, applicable, null, &.{ .core = core, .element = element }) orelse return false;
+    if (content == .substituted) content = try styles.computeContent(core, element, up.customs, content.substituted);
+    const picture = styles.generated.pictureAlone(content) orelse return false;
+    var more = computed.rare(.more_layers).*;
+    styles.lookAround(core, element, &more);
+    switch (try content_pictures.extentOf(core, element.view, picture.image, more.image_orientation) orelse return false) {
+        .natural => |size| {
+            const left: Tape.Image.Sides = if (pictureOf(declared)) |shown| shown.left else .{ .width = true, .height = true };
+            const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
+            try sizePicture(up, computed, declared.layout, left, size, contained.contain.size);
+        },
+        // The default size of an image with none (css-images-3 §4.3).
+        .open => {
+            const zoom = if (up.zoom) |around| around * computed.rare(.transforms).zoom else 1;
+            if (computed.display == .@"inline") computed.display = .inline_block;
+            if (std.meta.eql(computed.width, Style.agent.width)) computed.width = .{ .fixed = 300 * zoom };
+            if (std.meta.eql(computed.height, Style.agent.height)) computed.height = .{ .fixed = 150 * zoom };
+        },
+    }
+    const painted = core.views.items(.tape)[element.view].decorOf(element.node);
+    const current = if (painted) |index| core.views.items(.tape)[element.view].decors.items[index].effect.backgrounds else &.{};
+    var painted_layers: [17]style.Background = undefined;
+    painted_layers[0] = content_pictures.fitted(picture, computed.rare(.more_layers));
+    var placed: [painted_layers.len - 1]style.paint.ComposedImage = undefined;
+    var under = computed.backgroundLayers(painted_layers[1..], &placed);
+    if (under.len == 0) {
+        // The lowest layer clips the color (css-backgrounds-3 §3.10).
+        painted_layers[1] = .{ .image = .none };
+        under = painted_layers[1..2];
+    }
+    var drawn = computed.rare(.layers).*;
+    drawn.backgrounds = try styles.rules.moving.intern(core.gpa, &styles.rules, current, painted_layers[0 .. under.len + 1]);
+    drawn.background_image = &.{};
+    drawn.background_clip = &.{};
+    more.background_attachment = &.{};
+    drawn.more_layers = null;
+    try computed.setRare(arena, .layers, drawn);
+    try computed.setRare(arena, .more_layers, more);
+    return true;
+}
+
+/// Fills in what `look` leaves unset of the two properties that say how a
+/// picture draws, both inherited (css-images-3 §5.6 and §6.1), from the rules
+/// around `element`.
+noinline fn lookAround(styles: *Styles, core: *const Core, element: tree.Element, look: *Style.MoreLayers) void {
+    if (!styles.rules.hands_look) return;
+    var up: Parent = .init(styles, core, element, .{}, .empty);
+    inline for (.{ .image_orientation, .image_rendering }) |property| {
+        const field = &@field(look, @tagName(property));
+        if (field.* == null) if (inheritedFrom(&styles.rules, property, &up)) |value| {
+            field.* = value.as(@TypeOf(field.*));
+        };
+    }
+}
+
 /// What the body of view `tape` declared for the element at `node`, with
 /// its rare groups in the arena of the restyles, which the next restyle
 /// takes back.
@@ -2633,7 +2738,7 @@ pub fn declaredOf(styles: *Styles, tape: *const Tape, node: u32) Allocator.Error
 fn shareOrCascade(
     styles: *Styles,
     comptime extended: bool,
-    core: *const Core,
+    core: *Core,
     element: tree.Element,
     parent: u32,
     outer: inherit.Group,
@@ -2678,11 +2783,16 @@ fn shareOrCascade(
     // Before `styleOne`, whose result may be in the scratch that this writes.
     const contained: Contained = if (picture == null or styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &.{ .core = core, .element = element });
     const applicable = try styles.styleOne(core, entries, conditional, now, is_look_short, &slot.declared, &up, &slot.styled);
-    if (extended and stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &slot.declared, &up, &slot.styled);
-    if (up.failure) |err| return err;
-    if (picture) |shown| {
-        try sizePicture(&up, &slot.styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contained.contain.size);
+    if (extended and endsCascade(styles.rules.features)) {
+        @branchHint(.unlikely);
+        if (styles.rules.features.contains(.replaced)) {
+            slot.is_replaced = try styles.replaceContent(core, &up, entries, applicable, declared, slot);
+        } else try styles.endCascade(core, applicable, &slot.declared, &up, &slot.styled);
     }
+    if (up.failure) |err| return err;
+    if (picture) |shown| if (!styles.rules.features.contains(.replaced) or !slot.is_replaced) {
+        try sizePicture(&up, &slot.styled.computed, declared.layout, shown.left, naturalOf(core, shown), contained.contain.size);
+    };
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
     slot.applicable.clearRetainingCapacity();
@@ -2701,6 +2811,16 @@ fn shareOrCascade(
         slot.generation = sharing.generation;
     }
     return slot;
+}
+
+/// What an element of a tape is made of: an element that a body declares, a
+/// generated box, or a box that shows a picture inside one.
+const Made = union(enum) { element, box: Tape.Generated, picture };
+
+/// What the element at `node` of `nodes` is, in a sheet that generates boxes.
+fn madeOf(styles: *const Styles, nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) Made {
+    if (Tape.generatedOf(nodes, node)) |which| return .{ .box = which };
+    return if (styles.rules.index.generated.holds_pictures and tree.isInGenerated(nodes, node)) .picture else .element;
 }
 
 /// What the sheet gives a box that `::before`, `::after` or `::marker`
@@ -2722,7 +2842,7 @@ const GeneratedStyle = struct {
 /// `none` (css-content-3 §2). The box follows every state its rules read.
 fn styleGenerated(
     styles: *Styles,
-    core: *const Core,
+    core: *Core,
     element: tree.Element,
     which: Tape.Generated,
     parent: u32,
@@ -2749,29 +2869,51 @@ fn styleGenerated(
     try cascade(&styles.rules, slot.applicable.items, &slot.declared, &up, &slot.styled.computed);
     slot.styled.looks = null;
     slot.styled.follows = conditional;
-    if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, slot.applicable.items, &slot.declared, &up, &slot.styled);
+    if (stepsProperties(styles.rules.features)) try styles.endCascade(core, slot.applicable.items, &slot.declared, &up, &slot.styled);
     if (up.failure) |err| return err;
     const owner: Rules.Subject = .{ .core = core, .element = .{ .view = element.view, .node = parent } };
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
+    if (index.generated.holds_pictures) styles.shown_pictures = .none;
     if (which == .marker) {
         made = try styles.styleMarker(core, element, parent, slot, customs, &owner);
     } else {
         made.content = styles.generated.contentOf(&styles.rules, slot.applicable.items, &owner);
         if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
+        if (made.content == .inherited) made.content = try styles.inheritContent(core, owner.element);
     }
     switch (made.content) {
         .none, .normal => if (made.use == .none) {
             slot.styled.computed.display = .none;
         },
         .text => {},
-        .parts => |range| if (styles.generated.hasCounters(range)) {
-            made.use = .{ .parts = range };
+        .parts => |range| {
+            if (styles.generated.hasCounters(range)) made.use = .{ .parts = range };
+            if (index.generated.holds_pictures) styles.shown_pictures = .{ .parts = range };
         },
-        .substituted => unreachable,
+        .inherited, .substituted => unreachable,
     }
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
     return made;
+}
+
+/// Writes to the lone slot of `styles.sharing` the style of the box `element`
+/// inside a generated box that shows `styles.shown_pictures`: that of the line
+/// of its pictures, or one of them. It declared `declared`, and `outer_align`
+/// is the alignment around it. Out of line, as few sheets put a picture into
+/// content.
+noinline fn stylePicture(styles: *Styles, core: *Core, element: tree.Element, declared: *const Saved, outer_align: inline_layout.TextAlign) Allocator.Error!*Sharing.Shared {
+    const slot = styles.sharing.alone();
+    slot.generation = Sharing.Shared.never;
+    slot.declared = try declared.style(styles.rare.allocator());
+    var look: Style.MoreLayers = .{};
+    styles.lookAround(core, element, &look);
+    slot.styled = .{ .computed = try content_pictures.styleOf(styles, core, element, styles.shown_pictures, &slot.declared, &look) };
+    if (slot.styled.computed.text_align == .start) slot.styled.computed.text_align = outer_align;
+    slot.applicable.clearRetainingCapacity();
+    slot.pointer = null;
+    slot.current_color = .transparent;
+    return slot;
 }
 
 /// What the sheet gives the marker `element` of its list item `parent`,
@@ -2779,26 +2921,37 @@ fn styleGenerated(
 /// `normal`, what `list-style-type` gives (css-lists-3 §3.3). An element
 /// that is no list item, or whose type is `none`, has no marker. Out of
 /// line, as few sheets make a list item.
-noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
+noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, parent: u32, slot: *Sharing.Shared, customs: Customs.Map, owner: *const Rules.Subject) Allocator.Error!GeneratedStyle {
     var made: GeneratedStyle = .{ .shared = slot, .content = .none };
     if (!styles.counters.isItem(element.view, parent)) return made;
-    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared);
-    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, owner) orelse .normal;
+    slot.styled.computed = try slot.styled.computed.ofMarker(styles.rare.allocator(), &slot.declared, styles.rules.sets.contains(.white_space_collapse));
+    made.content = styles.generated.winnerOf(&styles.rules, slot.applicable.items, null, owner) orelse .normal;
     if (made.content == .substituted) made.content = try styles.computeContent(core, element, customs, made.content.substituted);
     const item: tree.Element = .{ .view = element.view, .node = parent };
+    if (made.content == .inherited) made.content = try styles.inheritContent(core, item);
+    if (styles.generated.picturesOf(made.content) != 0) try styles.keepSpaces(&slot.styled.computed);
     const marker = try styles.counters.markerOf(styles, core, item);
+    const tape = &core.views.items(.tape)[element.view];
+    // The marker of an inline box is inside it (css-lists-3 §3.4).
+    const is_outside = marker.position == .outside and !isInlineBox(tape, parent);
+    // The text of a generated box is no paragraph, which could hold a marker.
+    const is_nested = tree.isGenerated(tape.nodes.slice(), parent);
+    if (is_nested and !is_outside) return .{ .shared = slot, .content = .none };
     if (made.content == .normal) {
-        if (marker.marker == .style and marker.marker.style == .none) return .{ .shared = slot, .content = .none };
-        made.use = .{ .marker = marker.marker };
+        const drawn = if (is_nested) null else try styles.markerPicture(core, element, marker.image);
+        if (drawn) |picture| {
+            made.content = .{ .text = .empty };
+            styles.shown_pictures = .{ .marker = picture };
+        } else {
+            if (marker.marker == .style and marker.marker.style == .none) return .{ .shared = slot, .content = .none };
+            made.use = .{ .marker = marker.marker };
+        }
     }
-    slot.styled.computed.display = switch (marker.position) {
-        .outside => .inline_block,
-        .inside => .@"inline",
-    };
+    slot.styled.computed.display = if (is_outside) .inline_block else .@"inline";
     // The marker of an item that is no paragraph, which follows no anchor,
     // has no line to hang from: it leaves the flow, and layout stands it
     // before the item's content box where its static position would be.
-    if (marker.position == .outside and element.node != parent + 2) {
+    if (is_outside and (is_nested or element.node != parent + 2)) {
         const computed = &slot.styled.computed;
         // A box out of flow is a block (css-display-3 §2.7).
         computed.display = .block;
@@ -2809,6 +2962,37 @@ noinline fn styleMarker(styles: *Styles, core: *const Core, element: tree.Elemen
     return made;
 }
 
+/// Has the marker of `computed`, which holds pictures and so is a paragraph,
+/// keep its spaces on one line, unless it says otherwise
+/// (css-lists-3 §ua-stylesheet).
+noinline fn keepSpaces(styles: *Styles, computed: *Style) Allocator.Error!void {
+    const arena = styles.rare.allocator();
+    const own = computed.rare(.text_wrap).*;
+    if (own.white_space_collapse == null) try computed.set(arena, .white_space_collapse, .{ .white_space_collapse = .preserve });
+    if (own.text_wrap_mode == null) try computed.set(arena, .text_wrap_mode, .{ .text_wrap_mode = .nowrap });
+}
+
+/// Whether the element at `node` of `tape` is an inline box, which one that
+/// floats or leaves the flow is not (css-display-3 §2.7).
+fn isInlineBox(tape: *const Tape, node: u32) bool {
+    const record = position.rareLayoutOf(tape, node);
+    return record.display == .@"inline" and record.float == .none and !inline_layout.isOutOfFlow(tape, node);
+}
+
+/// The picture that `image` gives the marker `element`, or null where it
+/// gives none or is not ready, whose marker `list-style-type` gives
+/// (css-lists-3 §3.2).
+fn markerPicture(styles: *Styles, core: *Core, element: tree.Element, image: @import("../lists.zig").Image) Allocator.Error!?*const style.Background {
+    const range = switch (image) {
+        .none => return null,
+        .tokens => |range| range,
+    };
+    const picture = styles.generated.listPicture(range) orelse return null;
+    var look: Style.MoreLayers = .{};
+    styles.lookAround(core, element, &look);
+    return if (try content_pictures.extentOf(core, element.view, picture.image, look.image_orientation) != null) picture else null;
+}
+
 /// What `value`, the tokens of a `content` in the sheet, computes to for the
 /// generated box `element`, whose custom properties are `customs`. Out of
 /// line, as few sheets have a `content` that waits for them.
@@ -2816,6 +3000,20 @@ noinline fn computeContent(styles: *Styles, core: *const Core, element: tree.Ele
     const sheet = &styles.rules.sheet;
     const tokens = try styles.substituteFor(core, element, customs, sheet.tokens[value.start..value.end]);
     return styles.generated.compute(core.gpa, sheet, styles.customs.sourceOf(sheet.source), tokens);
+}
+
+/// What the `content` of `element` computes to, or where that is `inherit`,
+/// that of the nearest element around it of another value. Out of line, as few
+/// boxes inherit their content.
+noinline fn inheritContent(styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!Generated.Content {
+    var at: ?tree.Element = element;
+    while (at) |around| : (at = tree.parent(core, around)) {
+        const now = styles.matched.input.of(around);
+        var content = styles.generated.winnerOf(&styles.rules, styles.matched.rulesOf(around), now, &.{ .core = core, .element = around }) orelse return .normal;
+        if (content == .substituted) content = try styles.computeContent(core, around, styles.customsOf(around), content.substituted);
+        if (content != .inherited) return content;
+    }
+    return .normal;
 }
 
 /// The value `tokens` of a declaration that applies to `element`, with what
@@ -2846,23 +3044,30 @@ fn writeGenerated(styles: *const Styles, gpa: Allocator, tape: *Tape, view: *Vie
     const nodes = tape.nodes.slice();
     const child = node + 1;
     if (nodes.items(.end)[node] <= child or nodes.items(.kind)[child] != .text) return false;
-    if (has_run) try view.rooms.list.append(gpa, .{ .node = child, .len = tape.texts.items[nodes.items(.payload)[child]].len });
+    if (has_run) {
+        for (child..nodes.items(.end)[node]) |text| {
+            if (nodes.items(.kind)[text] == .text) try view.rooms.list.append(gpa, .{ .node = @intCast(text), .len = tape.texts.items[nodes.items(.payload)[text]].len });
+        }
+    }
+    const has_pictures = styles.generated.picturesOf(content) != 0;
+    const is_changed = !has_pictures and content_pictures.hasBoxes(nodes, node) and try styles.generated.writeRuns(gpa, tape, &view.rooms, node, .empty, .{}, NoCounters{});
     var buffer: [Generated.max_room]u8 = undefined;
     const text = switch (content) {
         .none => "",
-        .normal => return false,
+        .normal => return is_changed,
         .text => styles.generated.textOf(content).?,
         .parts => |range| text: {
-            if (styles.generated.hasCounters(range)) return false;
+            if (styles.generated.hasCounters(range)) return is_changed;
+            if (has_pictures) return styles.generated.writeRuns(gpa, tape, &view.rooms, node, range, tape.declaredBy(nodes.items(.parent)[node]), NoCounters{});
             var w: std.Io.Writer = .fixed(&buffer);
             // A text longer than its room is cut, so a full buffer is no
             // failure.
             styles.generated.writeParts(range, tape.declaredBy(nodes.items(.parent)[node]), NoCounters{}, &w) catch {};
             break :text w.buffered();
         },
-        .substituted => unreachable,
+        .inherited, .substituted => unreachable,
     };
-    return Generated.writeText(gpa, tape, &view.rooms, node, text);
+    return try Generated.writeText(gpa, tape, &view.rooms, node, text) or is_changed;
 }
 
 /// The counters of a text that shows none, for `Generated.writeParts`.
@@ -2918,8 +3123,8 @@ fn styleOne(
     try state_looks.resolve(gpa, &styles.rules, entries, conditional, now, declared, up, is_look_short, &styles.scratch, styled);
     // A custom property that a state's rule sets reaches what no look
     // rewrites, the `var()` of the element and of what is inside it, and so
-    // does a containment or a motion, so the element follows that state and a
-    // change of it restyles it.
+    // does a containment, a motion or a picture in place of the element, so
+    // the element follows that state and a change of it restyles it.
     if (styles.rules.may_state_unlooked) {
         for (entries) |entry| {
             const requires = index.entries[entry].requires;
@@ -2927,6 +3132,7 @@ fn styleOne(
         }
         if (styles.rules.has_stated_containment) styled.follows = styled.follows.unionWith(styles.rules.containmentStatesOf(entries));
         if (styles.motions.has_stated) styled.follows = styled.follows.unionWith(styles.motions.statesOf(&styles.rules, entries));
+        if (styles.rules.features.contains(.replaced)) styled.follows = styled.follows.unionWith(styles.generated.statesOf(entries, &styles.rules));
     }
     // So does a counter or a list style that a state's rule sets, which
     // changes the numbers and the markers that no look rewrites.
@@ -3364,6 +3570,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         .text, .icon => return,
         .box, .slot => {},
     }
+    // A picture's box takes its style from the generated box around it.
+    if (styles.rules.index.generated.holds_pictures and tree.isInGenerated(nodes, node)) return;
     // The first line and the first letter of a paragraph take what the
     // blocks around it hand down, which the walk of the view finds.
     if (firsts_cascade.isStyling(styles) and try firsts_cascade.isReached(styles, core, tape, element)) return styles.restyleView(core, row);
@@ -3417,6 +3625,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // What the body declared paints as it did, and needs no color.
     var current_color: Color = .transparent;
     if (generated) |which| {
+        // The boxes inside it show the pictures of the content it has now.
+        if (content_pictures.hasBoxes(nodes, node)) return styles.restyleView(core, row);
         const made = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, &declared, attached);
         styled = made.shared.styled;
         current_color = made.shared.current_color;
@@ -3425,6 +3635,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         use = made.use;
         own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
     } else if (entries.len != 0) {
+        // A picture in place of the element is laid out and painted anew.
+        if (styles.rules.features.contains(.replaced) and styles.generated.mayReplace(entries, &styles.rules)) return styles.restyleView(core, row);
         const conditional = conditionalOf(&styles.rules.index, entries);
         const now: Input.States = if (conditional.count() == 0) .empty else styles.matched.input.of(element);
         var up: Parent = .init(styles, core, element, core.groups.get(outer), own_customs);
@@ -3438,9 +3650,9 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         const picture = pictureOf(&declared);
         if (picture != null) hintSize(&declared_style);
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
-        if (stepsProperties(styles.rules.features)) try styles.stepProperties(core, applicable, &declared_style, &up, &styled);
+        if (endsCascade(styles.rules.features)) try styles.endCascade(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
-        if (picture) |shown| try sizePicture(&up, &styled.computed, declared.layout, shown.left, &core.scene.images.pictures.items[shown.picture], contain.size);
+        if (picture) |shown| try sizePicture(&up, &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
         // The markers of the list items inside read the list style that a
         // state's rule sets, those in the views mounted inside among them.
@@ -3454,7 +3666,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (styles.counters.is_active) try styles.counters.noteAlone(gpa, styles, row, applicable, .{
         .node = node,
         .end = nodes.items(.end)[node],
-        .is_item = styled.computed.display == .list_item,
+        .is_item = styled.computed.display.isListItem(),
         .has_box = styled.computed.display != .none,
         .is_contents = styled.computed.display == .contents,
         .is_scope = contain.style and styled.computed.display != .contents,
@@ -4762,6 +4974,11 @@ fn put(
     var made: Tape.Decor = undefined;
     const next_decor = if (!has_radii and declared_style.paintsAs(computed)) own_decor else next: {
         made = try computed.nextDecor(has_radii, gpa, rules, tape, declared_style, node, declared.decor, shared.current_color) orelse break :next own_decor;
+        // The body's picture goes where another stands in place of the element.
+        if (extended and rules.features.contains(.replaced) and shared.is_replaced) {
+            made.image = null;
+            made.path = Tape.Decor.none;
+        }
         break :next &made;
     };
 

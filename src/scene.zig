@@ -2353,16 +2353,15 @@ fn paintBullet(scene: *Scene, gpa: Allocator, system: anytype, tape: *Tape, reco
     const metrics = try text_element.boxMetrics(system, gpa, tape, run, scene.scale);
     const box = nodes.items(.parent)[n];
     const rect = nodes.items(.rect)[box];
-    // An outside marker hangs before its item's border box, and an
-    // inside one stands in it.
-    const item = nodes.items(.rect)[nodes.items(.parent)[box]];
     const reads_left = run.bidi.direction == .right_to_left;
     // One out of flow may stand in a later column than its item starts in.
     const is_out = if (tape.positionScratch()) |scratch| scratch.records.items.len != 0 and scratch.positionOf(box).isOutOfFlow() else false;
     const drawn = bulletRecord(bullet.shape, .{
         .rect = rect,
         .text = nodes.items(.rect)[n],
-        .is_inside = !is_out and (if (reads_left) rect.x < item.x + item.w - 0.5 else rect.x + rect.w > item.x + 0.5),
+        // The cascade displays an outside marker as an inline block. A float
+        // beside its line may leave it inside its item's box.
+        .is_inside = !is_out and !inline_layout.isAtomic(tape, box),
         .reads_left = reads_left,
         .metrics = metrics,
         .scale = scene.scale,

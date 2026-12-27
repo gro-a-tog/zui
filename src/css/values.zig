@@ -224,7 +224,13 @@ pub const Numeric = struct {
     /// is fixed, or in the unit it has otherwise.
     pub fn canonical(numeric: Numeric) Numeric {
         const ratio = numeric.unit.factor() orelse return numeric;
-        return .init(numeric.value * ratio, Unit.canonical(numeric.unit.baseType()));
+        return .held(numeric.value * ratio, Unit.canonical(numeric.unit.baseType()));
+    }
+
+    /// `value` in `unit`, where a length past `longest` is as long as that
+    /// (§numeric-ranges).
+    fn held(value: f64, unit: Unit) Numeric {
+        return .init(if (unit == .px) std.math.clamp(value, -longest, longest) else value, unit);
     }
 
     /// The same quantity in its canonical unit, with what `context` knows,
@@ -233,8 +239,13 @@ pub const Numeric = struct {
     pub fn resolve(numeric: Numeric, context: Context) ?Numeric {
         if (numeric.unit.factor() != null) return numeric.canonical();
         const px = context.pixels(numeric.unit) orelse return null;
-        return .init(numeric.value * px, .px);
+        return .held(numeric.value * px, .px);
     }
+
+    /// The longest length a sheet writes, in pixels, which is that of browsers.
+    /// A rectangle as far out as it still keeps its other edge within a few
+    /// pixels in `f32`.
+    pub const longest = 1 << 25;
 };
 
 /// What a value that needs context needs, each field null until the stage
@@ -1142,7 +1153,7 @@ fn finish(value: Numeric, accepts: Accepts) Numeric {
     var v = value.value;
     if (std.math.isNan(v)) v = 0;
     if (v == 0) v = 0;
-    const largest: f64 = std.math.floatMax(f32);
+    const largest: f64 = if (value.unit == .px) Numeric.longest else std.math.floatMax(f32);
     v = std.math.clamp(v, @max(accepts.min, -largest), @min(accepts.max, largest));
     if (accepts.integer and value.unit == .number) v = @floor(v + 0.5);
     return .init(v, value.unit);
@@ -2462,6 +2473,14 @@ test "absolute lengths follow the table of §absolute-lengths" {
     try expectInvalid("1px", .angle);
 }
 
+test "a length past the longest is as long as that (§numeric-ranges)" {
+    for ([_][:0]const u8{ "99999999999px", "1e30in", "calc(infinity * 1px)", "calc(1e10px * 2)" }) |source| {
+        try expectNumeric(Numeric.longest, .px, source, .length);
+    }
+    try expectNumeric(-Numeric.longest, .px, "-1e10px", .length);
+    try std.testing.expectEqual(Numeric.init(-Numeric.longest, .px), Numeric.init(-1e12, .em).resolve(.{ .font = .{ .size = 16 } }));
+}
+
 test "angles, times, frequencies, resolutions and flex follow §other-units" {
     for ([_][:0]const u8{ "90deg", "100grad", "0.25turn" }) |source| try expectNumeric(90, .deg, source, .angle);
     try expectNumeric(std.math.pi / 2.0 * 180.0 / std.math.pi, .deg, "1.5707963267948966rad", .angle);
@@ -2566,8 +2585,8 @@ test "math functions clamp to the range of where they are used" {
     try expectNumeric(0, .px, "calc(5px - 10px)", Accepts.length.nonNegative());
     try expectNumeric(0, .px, "calc(-5px)", Accepts.length.nonNegative());
     try expectInvalid("-5px", Accepts.length.nonNegative());
-    try expectNumeric(std.math.floatMax(f32), .px, "calc(infinity * 1px)", .length);
-    try expectNumeric(-std.math.floatMax(f32), .px, "calc(-infinity * 1px)", .length);
+    try expectNumeric(Numeric.longest, .px, "calc(infinity * 1px)", .length);
+    try expectNumeric(-Numeric.longest, .px, "calc(-infinity * 1px)", .length);
     try expectNumeric(0, .number, "calc(NaN)", .number);
     try expectNumeric(0, .number, "calc(InFiNiTy - infinity)", .number);
 }

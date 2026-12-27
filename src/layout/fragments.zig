@@ -1885,6 +1885,9 @@ const Walk = struct {
     /// `joint` with what the children of `n` at that edge of it ask.
     fn edge(walk: *const Walk, n: u32, comptime which: Edge, joint: Joint) Joint {
         if (walk.kinds[n] != .box or walk.isMonolithic(n)) return joint;
+        // Layout containment keeps the breaks inside from the box
+        // (css-contain-2 §3.2).
+        if (walk.recordOf(n)) |record| if (record.contain.layout) return joint;
         const step = if (which == .first) before else after;
         if (walk.paragraphOf(n)) |p| return step(walk, walk.edgeBlock(n, p, which) orelse return joint, joint);
         if (walk.scratch.containerAt(n)) |m| {

@@ -84,7 +84,8 @@ pub const Declaration = struct {
     /// element.
     is_substituted: bool = false,
     /// Whether it is a CSS-wide keyword that takes the value of the parent, so
-    /// that `value` says only which property it sets.
+    /// that `value` says only which property it sets. On `counter-reset`,
+    /// `counter-increment` and `counter-set` only `inherit` does.
     is_inherited: bool = false,
     value: Value,
 
@@ -117,6 +118,8 @@ pub const Found = struct {
     position: ?lists.Position = null,
     image: ?lists.Image = null,
     quotes: ?lists.Quotes = null,
+    /// The properties whose winner takes the value of the parent.
+    inherits: std.EnumSet(Which) = .empty,
     /// The properties whose winner holds a `var()`, for `settle`, and the
     /// index of the winner in `Sheet.declarations`.
     waiting: std.EnumSet(Which) = .empty,
@@ -169,6 +172,9 @@ pub const Step = struct {
     reset: Sheet.Range = .empty,
     increment: Sheet.Range = .empty,
     set: Sheet.Range = .empty,
+    /// Those of the three that are `inherit`, which the walk reads from the
+    /// element's parent.
+    inherits: std.EnumSet(Which) = .empty,
     /// It is a list item, which increments `list-item` where its own
     /// increments name no such counter.
     is_item: bool = false,
@@ -181,7 +187,7 @@ pub const Step = struct {
     use: Use = .none,
 
     fn isEmpty(step: Step) bool {
-        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none;
+        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none;
     }
 };
 
@@ -336,7 +342,7 @@ pub fn init(gpa: Allocator, rules: *const Rules, generated: *const Generated) Al
         }
         runs[r] = .{ .start = start, .end = @intCast(declarations.items.len) };
     }
-    if (declarations.items.len == 0 and rules.index.generated.items.len == 0 and !generated.mayCount()) {
+    if (declarations.items.len == 0 and !rules.index.generated.makesItems() and !generated.mayCount()) {
         counters.deinit(gpa);
         return .empty;
     }
@@ -432,10 +438,9 @@ fn blank(which: Which) Declaration.Value {
 /// an inherited property to the element around.
 fn read(counters: *Counters, gpa: Allocator, registry: *const lists.Registry, which: Which, is_shorthand: bool, source: []const u8, tokens: []const Token, first: u32) Allocator.Error!?Declaration.Value {
     if (tokens.len == 1 and tokens[0].tag == .ident) if (Keyword.of(tokens[0].loc.slice(source))) |keyword| return switch (which) {
-        // None of the three inherits, and each CSS-wide keyword gives its
-        // initial value, `none`, but `revert`, which takes what a user agent
-        // gives it, which is none here too.
-        .reset, .increment, .set => blank(which),
+        // None of the three inherits by itself, and `revert` takes what a user
+        // agent gives, which is `none` here too.
+        .reset, .increment, .set => if (keyword == .inherit) null else blank(which),
         .marker, .position, .image, .quotes => if (keyword == .initial) blank(which) else null,
     };
     const bytes = &counters.bytes;
@@ -565,6 +570,7 @@ fn winnersIn(counters: *const Counters, rules: *const Rules, entries: []const u3
             is_set[at] = true;
             ranks[at] = @backingInt(rank);
             if (declaration.is_inherited) found.unset(declaration.value) else found.put(declaration.value);
+            found.inherits.setPresent(declaration.value, declaration.is_inherited);
             found.waiting.setPresent(declaration.value, declaration.is_substituted);
             found.orders.set(declaration.value, declaration.order);
         }
@@ -664,6 +670,7 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
         .reset = found.reset orelse .empty,
         .increment = found.increment orelse .empty,
         .set = found.set orelse .empty,
+        .inherits = found.inherits.intersectWith(.initMany(&.{ .reset, .increment, .set })),
         .is_item = noted.is_item,
         .is_scope = noted.is_scope,
         .use = noted.use,
@@ -699,7 +706,8 @@ fn restore(gpa: Allocator, view: *const View, generated: *const Generated, tape:
     for (view.steps.items) |step| {
         switch (step.use) {
             .none => continue,
-            .parts => |range| if (generated.hasAttr(range)) return false,
+            // A text among pictures is one of several, which only a walk writes.
+            .parts => |range| if (generated.hasAttr(range) or generated.picturesOf(.{ .parts = range }) != 0) return false,
             .marker => {},
         }
         if (at == view.shown.items.len or view.shown.items[at].node != step.node) return false;
@@ -981,10 +989,29 @@ fn innermostPast(counters: *const Counters, outside: usize, name: lists.Name) ?u
     return null;
 }
 
-/// Applies the steps of element `step.node` of view `row`, and writes the
+/// `step` of view `row` with the counters of its parent for each property that
+/// is `inherit`. Out of line, as few sheets write it.
+noinline fn inherited(counters: *const Counters, core: *const Core, row: u32, step: Step) Step {
+    var own = step;
+    var element: tree.Element = .{ .view = row, .node = step.node };
+    while (own.inherits.count() != 0) {
+        element = tree.parent(core, element) orelse break;
+        if (element.view >= counters.views.items.len) break;
+        const steps = counters.views.items[element.view].steps.items;
+        const around = steps[std.sort.binarySearch(Step, steps, element.node, orderStep) orelse break];
+        if (own.inherits.contains(.reset)) own.reset = around.reset;
+        if (own.inherits.contains(.increment)) own.increment = around.increment;
+        if (own.inherits.contains(.set)) own.set = around.set;
+        own.inherits = own.inherits.intersectWith(around.inherits);
+    }
+    return own;
+}
+
+/// Applies the steps of element `noted.node` of view `row`, and writes the
 /// text it shows. Returns whether that text changed.
-fn apply(counters: *Counters, styles: *Styles, core: *Core, row: u32, step: Step) Allocator.Error!bool {
+fn apply(counters: *Counters, styles: *Styles, core: *Core, row: u32, noted: Step) Allocator.Error!bool {
     const gpa = core.gpa;
+    const step = if (noted.inherits.count() == 0) noted else counters.inherited(core, row, noted);
     const tape = &core.views.items(.tape)[row];
     const nodes = tape.nodes.slice();
     const node = step.node;
@@ -1175,6 +1202,7 @@ fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core
         .parts => |range| {
             const element = nodes.items(.parent)[step.node];
             if (styles.generated.hasQuotes(range)) values.quoting = try counters.quotingOf(styles, core, .{ .view = row, .node = step.node });
+            if (styles.generated.picturesOf(.{ .parts = range }) != 0) return styles.generated.writeRuns(gpa, tape, &styles.views.items[row].rooms, step.node, range, tape.declaredBy(element), &values);
             styles.generated.writeParts(range, tape.declaredBy(element), &values, &w) catch {};
         },
     }
