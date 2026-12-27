@@ -2198,6 +2198,20 @@ fn ownerOf(stack: *const Text, font: FontId) FontId {
     return stack.faces.items[@backingInt(font)].owner orelse font;
 }
 
+/// Whether `drawn`, the face of a glyph of a run in `font`, is of the family
+/// list of `font`, and no installed font that the run fell back on.
+pub fn isListed(stack: *const Text, font: FontId, drawn: FontId) bool {
+    if (stack.ownerOf(font) == drawn) return true;
+    const face = stack.faces.items[@backingInt(font)];
+    for (face.fallbacks) |id| if (stack.ownerOf(id) == drawn) return true;
+    const list = face.ranged orelse return false;
+    for (list.members) |member| switch (member.slot) {
+        .untried, .unusable => {},
+        .loaded => |id| if (stack.ownerOf(id) == drawn) return true,
+    };
+    return false;
+}
+
 /// How many runs `shape` drew in a face other than the one asked for, which
 /// wraps around. A line shaped between two equal counts drew every glyph in
 /// the face asked for, or in one scaled from it.
@@ -5708,6 +5722,16 @@ test "1ch measures the face that draws the 0 where the first available font's ra
     const roboto_face = try stack.matchFont(.{ .family = .named("Roboto") });
     try testing.expectEqual(null, stack.zeroAdvance(try stack.matchFont(list), 20));
     try testing.expectApproxEqAbs(stack.zeroAdvance(roboto_face, 20).?, try system.zeroAdvance(gpa, try system.matchFont(gpa, list), 20), 1.0 / 64.0);
+
+    try testing.expect(stack.isListed(try stack.matchFont(list), roboto_face));
+
+    // No face of this list has a 0, so 1ch is half the size, or the size where a
+    // 0 would stand upright.
+    _ = try stack.addFamily(.named("Digitless"), &.{.{ .name = "Digitless" }});
+    const digitless = try system.matchFont(gpa, .{ .family = .named("Digitless") });
+    try testing.expect(!stack.isListed(digitless, roboto_face));
+    try testing.expectEqual(10, try system.zeroAdvance(gpa, digitless, 20));
+    try testing.expectEqual(20, try system.uprightZeroAdvance(gpa, digitless, 20));
 }
 
 test "where the ranges of a family's faces overlap, the last declared draws" {

@@ -785,21 +785,32 @@ pub fn System(comptime Stack: type) type {
         }
 
         /// The advance of "0" in `face` at `px` device pixels: what a stack
-        /// that declares `zeroAdvance` reports, or what the face that draws
-        /// it in the place of `face` gives, or half the size, as css-values-4
-        /// takes `1ch` to be when no face has the character.
+        /// that declares `zeroAdvance` reports, or what the face of its family
+        /// list that draws it gives, or half the size, as css-values-4 takes
+        /// `1ch` to be when none has the character.
         pub fn zeroAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!f32 {
             const scaled = px * system.text_scale;
             if (comptime !@hasDecl(Stack, "zeroAdvance")) return scaled / 2;
             if (system.stack.zeroAdvance(face, scaled)) |advance| return advance;
-            return try system.drawnAdvance(gpa, "0", face, scaled, .{}) orelse (scaled / 2);
+            return try system.listedZeroAdvance(gpa, face, scaled, .{}) orelse (scaled / 2);
         }
 
         /// `zeroAdvance` down a line in which "0" stands upright, or the size
-        /// when no face has the character.
+        /// when no face of the list has the character.
         pub fn uprightZeroAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32) Error!f32 {
             const scaled = px * system.text_scale;
-            return try system.drawnAdvance(gpa, "0", face, scaled, .{ .is_upright = true }) orelse scaled;
+            return try system.listedZeroAdvance(gpa, face, scaled, .{ .is_upright = true }) orelse scaled;
+        }
+
+        /// The advance of "0" at `px` device pixels in the face that draws it for
+        /// a run in `face` shaped with `options`, or null when that is an
+        /// installed font outside the family list, or none.
+        fn listedZeroAdvance(system: *Self, gpa: Allocator, face: text.FontId, px: f32, options: text.ShapeOptions) Error!?f32 {
+            const advance = try system.drawnAdvance(gpa, "0", face, px, options) orelse return null;
+            if (comptime @hasDecl(Stack, "isListed")) {
+                if (!system.stack.isListed(face, system.glyphs.items[0].font.face())) return null;
+            }
+            return advance;
         }
 
         /// The advance of "水" in `face` at `px` device pixels, from the
