@@ -294,6 +294,11 @@ pub const SelfAlignment = enum(u8) {
     left_unsafe,
     right,
     right_unsafe,
+    /// The side that the items of `grid-lanes` stack from, and `start` in a
+    /// grid: CSS's `flow-start` and `flex-start` (css-align-3 §4.1).
+    flow_start,
+    flow_end,
+    flow_end_safe,
 
     fn isBaseline(alignment: SelfAlignment) bool {
         return alignment == .baseline or alignment == .last_baseline;
@@ -337,6 +342,41 @@ pub const ContentAlignment = enum(u8) {
     left_unsafe,
     right,
     right_unsafe,
+    /// As `SelfAlignment` says.
+    flow_start,
+    flow_end,
+    flow_end_safe,
+};
+
+/// How a container of `grid-lanes` packs its items into the tracks of its
+/// grid axis (css-grid-3 §grid-lanes-model). Its stacking axis has no
+/// tracks: each item goes after those before it in the same tracks.
+pub const Lanes = struct {
+    direction: Direction = .normal,
+    /// CSS's `fill-reverse`: the items stack from the end of the stacking
+    /// axis.
+    is_fill_reversed: bool = false,
+    /// CSS's `track-reverse`: placement takes the last tracks first.
+    is_track_reversed: bool = false,
+    /// CSS's `dense` in `grid-lanes-pack`: an item fills a space that a
+    /// spanning item left before it.
+    is_dense: bool = false,
+    /// CSS's `fit-tolerance`: how much further along the stacking axis one
+    /// place may lie than another and still count as level with it. A
+    /// percent is of the content box along the grid axis, and `auto` is
+    /// `infinite`.
+    tolerance: Length = .{ .fixed = 16 },
+
+    /// CSS's `grid-lanes-direction` (§grid-lanes-direction-property).
+    pub const Direction = enum {
+        /// `row` where the template gives rows and no columns, and `column`
+        /// elsewhere.
+        normal,
+        /// The tracks are rows, and the items stack across.
+        row,
+        /// The tracks are columns, and the items stack down.
+        column,
+    };
 };
 
 /// What a grid container declares for its grid.
@@ -369,10 +409,32 @@ pub const Template = struct {
     align_items: SelfAlignment = .normal,
     justify_content: ContentAlignment = .normal,
     align_content: ContentAlignment = .normal,
+    /// What CSS's `display: grid-lanes` declares past a grid, or null for a
+    /// grid.
+    lanes: ?Lanes = null,
 
-    /// The same grid with its rows as columns and its columns as rows.
-    pub fn turned(template: *const Template) Template {
+    /// The axis along which the items of `grid-lanes` stack where the axes
+    /// `subgrid` are its parent's, or null for a grid (css-grid-3
+    /// §grid-lanes-direction-property).
+    pub fn stackingAxis(template: *const Template, subgrid: Axes) ?Axis {
+        const lanes = template.lanes orelse return null;
+        return switch (lanes.direction) {
+            .normal => if (template.columns.len == 0 and !subgrid.columns and (template.rows.len != 0 or subgrid.rows)) .horizontal else .vertical,
+            .row => .horizontal,
+            .column => .vertical,
+        };
+    }
+
+    /// The same grid with its rows as columns and its columns as rows, where
+    /// the axes `subgrid` are its parent's.
+    pub fn turned(template: *const Template, subgrid: Axes) Template {
+        var lanes = template.lanes;
+        if (template.stackingAxis(subgrid)) |axis| lanes.?.direction = switch (axis) {
+            .horizontal => .column,
+            .vertical => .row,
+        };
         return .{
+            .lanes = lanes,
             .columns = template.rows,
             .rows = template.columns,
             .areas = template.areas,
@@ -3482,8 +3544,8 @@ pub const Layout = struct {
                 .is_self_reversed = item.is_reversed[index],
             }).offset(free);
         } else switch (alignment) {
-            .auto, .normal, .stretch, .start => {},
-            .end => offset += free,
+            .auto, .normal, .stretch, .start, .flow_start => {},
+            .end, .flow_end => offset += free,
             .center => offset += free / 2,
             else => offset += layout.baselineOffset(axis, placed, free) orelse css_alignment.ofItem(alignment, .{
                 .is_leftward = if (axis == .horizontal) false else null,
@@ -3556,7 +3618,7 @@ const Spread = struct { offset: f32 = 0, between: f32 = 0 };
 fn distributeContent(alignment: ContentAlignment, free: f32, count: u32, way: css_alignment.Way) Spread {
     const tracks: f32 = @floatFromInt(count);
     return switch (alignment) {
-        .normal, .stretch, .start => .{},
+        .normal, .stretch, .start, .flow_start => .{},
         .end => .{ .offset = free },
         .center => .{ .offset = free / 2 },
         .space_between => if (free > 0 and count > 1) .{ .between = free / (tracks - 1) } else .{},

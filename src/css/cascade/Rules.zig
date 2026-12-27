@@ -629,8 +629,9 @@ const needs_of_one: Needs = .initMany(&.{ .attributes, .siblings });
 /// and the window that a `media()` test of `if()` reads. A shadow, an
 /// outline or a column rule that names no color takes the element's.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
-    // `column-gap: normal` is the font size of the container.
-    var needs: Needs = if (takesOwnColor(property)) .initOne(.color) else if (property == .column_em) .initOne(.font) else .empty;
+    // `column-gap: normal` and `fit-tolerance: normal` are the font size of
+    // the container.
+    var needs: Needs = if (takesOwnColor(property)) .initOne(.color) else if (property == .column_em or property == .lanes_em) .initOne(.font) else .empty;
     for (tokens) |token| {
         const raw = token.loc.slice(source);
         switch (token.tag) {
@@ -2303,6 +2304,9 @@ const Builder = struct {
     /// Whether a declaration aligns the last line of a block by itself. Where
     /// none does, the `auto` that `text-align` resets it to applies nothing.
     aligns_last: bool = false,
+    /// Whether the sheet names `grid-lanes`, without which no container
+    /// reads its font size for `fit-tolerance`.
+    names_lanes: bool = false,
     has_control_colors: bool = false,
     keyframe_needs: Needs = .empty,
     record_rules: std.bit_set.Dynamic = .{},
@@ -2725,6 +2729,7 @@ const Builder = struct {
             if (isTrimming(sheet, d)) b.is_trimming = true;
             if (!b.is_anchoring and anchors.isAnchoring(sheet, d)) b.is_anchoring = true;
             if (isAligningLast(sheet, d)) b.aligns_last = true;
+            if (!b.names_lanes and isNamingLanes(sheet, d)) b.names_lanes = true;
             if (d.property != .custom) continue;
             const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
             if (needs.contains(.viewport)) b.has_viewport_customs = true;
@@ -3157,6 +3162,7 @@ const Builder = struct {
             .white_space_trim => !b.is_trimming,
             .text_align_last => !b.aligns_last,
             .align_anchored, .justify_anchored => !b.is_anchoring,
+            .lanes_em => !b.names_lanes,
             else => false,
         };
     }
@@ -3291,6 +3297,20 @@ fn isTrimming(sheet: *const Sheet, d: Sheet.Declaration) bool {
     }
     for (sheet.tokens[d.value.start..d.value.end]) |token| {
         if (token.tag == .ident and std.ascii.startsWithIgnoreCase(token.loc.slice(sheet.source), "discard-")) return true;
+    }
+    return false;
+}
+
+/// Whether `d`, which is `display` or a custom property, names `grid-lanes`.
+fn isNamingLanes(sheet: *const Sheet, d: Sheet.Declaration) bool {
+    if (d.property != .custom) {
+        const name = d.property.text() orelse return false;
+        if (!std.mem.eql(u8, name, "display")) return false;
+    }
+    for (sheet.tokens[d.value.start..d.value.end]) |token| {
+        if (token.tag != .ident) continue;
+        const word = token.loc.slice(sheet.source);
+        if (tokenizer.eqlKeyword(word, "grid-lanes") or tokenizer.eqlKeyword(word, "inline-grid-lanes")) return true;
     }
     return false;
 }

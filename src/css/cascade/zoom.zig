@@ -201,8 +201,9 @@ pub noinline fn scaleStyle(parent: *Styles.Parent, computed: *Style, factor: f32
     for (std.enums.values(Style.Property)) |property| {
         // The field holds the sides, which `property` is one of.
         if (property.whole() != null) continue;
-        // These two start above 0, which would give each element columns.
+        // These start above 0, which would give each element columns or a grid.
         if ((property == .column_em or property == .column_rule_width) and !computed.hasRare(.columns)) continue;
+        if (property == .lanes_em and !computed.hasRare(.grid_template)) continue;
         const value = computed.get(property);
         const scaled: Style.Value = switch (value) {
             // A line height below 0 is a number.

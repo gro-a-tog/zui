@@ -62,10 +62,10 @@ pub const Display = struct {
             .contents => return .{ .outer = .contents },
             .@"inline", .inline_list_item, .ruby, .ruby_base, .ruby_base_container, .ruby_text_container => .{ .outer = .inline_box, .is_out_of_flow = is_out_of_flow },
             .inline_block, .inline_block_list_item, .ruby_text => .{ .outer = .atomic, .is_out_of_flow = is_out_of_flow },
-            .inline_flex, .inline_grid, .webkit_inline_box => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .inline_flex, .inline_grid, .inline_grid_lanes, .webkit_inline_box => .{ .outer = .atomic, .inner = .direct, .is_out_of_flow = is_out_of_flow },
             .inline_table => .{ .outer = .atomic, .inner = .table, .is_out_of_flow = is_out_of_flow },
             .block, .flow_root, .list_item, .flow_root_list_item => .{ .outer = .block, .is_out_of_flow = is_out_of_flow },
-            .flex, .grid, .webkit_box => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
+            .flex, .grid, .grid_lanes, .webkit_box => .{ .outer = .block, .inner = .direct, .is_out_of_flow = is_out_of_flow },
             .table => .{ .outer = .block, .inner = .table, .is_out_of_flow = is_out_of_flow },
             .table_cell, .table_caption => .{ .outer = .block, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
             .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => .{ .outer = .block, .inner = if (is_out_of_flow) .flow else .table, .is_out_of_flow = is_out_of_flow, .is_part = !is_out_of_flow },
@@ -904,7 +904,7 @@ const display_names = std.StaticStringMap(ComputedDisplay).initComptime(.{
     .{ "list-item", .list_item },                     .{ "flow-root", .flow_root },             .{ "contents", .contents },
     .{ "table-caption", .table_caption },             .{ "table-row-group", .table_row_group }, .{ "ruby", .ruby },
     .{ "ruby-base", .ruby_base },                     .{ "ruby-text", .ruby_text },             .{ "ruby-base-container", .ruby_base_container },
-    .{ "ruby-text-container", .ruby_text_container },
+    .{ "ruby-text-container", .ruby_text_container }, .{ "grid-lanes", .grid_lanes },           .{ "inline-grid-lanes", .inline_grid_lanes },
 });
 
 /// Whether an element of the style `computed` has an image behind it.

@@ -131,17 +131,19 @@ pub fn ofBlocks(alignment: style.AlignContent) Shares {
     };
 }
 
-/// CSS's `align-self` as a grid reads it, where `start` and `flex-start` are
-/// one (css-align-3 §4.1).
+/// CSS's `align-self` as a grid reads it.
 pub fn inGrid(alignment: style.AlignSelf) grid.SelfAlignment {
     return switch (alignment) {
         .auto => .auto,
         .stretch, .fill => .stretch,
-        .start, .start_safe, .flow_start => .start,
+        .start, .start_safe => .flow_start,
+        .flow_start => .start,
         .center => .center_safe,
         .center_unsafe => .center,
-        .end, .flow_end => .end_safe,
-        .end_unsafe, .flow_end_unsafe => .end,
+        .end => .flow_end_safe,
+        .end_unsafe => .flow_end,
+        .flow_end => .end_safe,
+        .flow_end_unsafe => .end,
         .baseline => .baseline,
         .last_baseline => .last_baseline,
         .self_start => .self_start,
@@ -151,14 +153,15 @@ pub fn inGrid(alignment: style.AlignSelf) grid.SelfAlignment {
     };
 }
 
-/// Of `justify-self` and `align-self` in a grid area.
+/// Of `justify-self` and `align-self` in a grid area, where `flow-start` is
+/// `start` (css-align-3 §4.1).
 pub fn ofItem(alignment: grid.SelfAlignment, way: Way) Shares {
     return switch (alignment) {
-        .auto, .normal, .stretch, .start => .unsafe(flowStart(way)),
+        .auto, .normal, .stretch, .start, .flow_start => .unsafe(flowStart(way)),
         .center => .unsafe(0.5),
         .center_safe => .safe(0.5, way),
-        .end => .unsafe(1 - flowStart(way)),
-        .end_safe => .safe(1 - flowStart(way), way),
+        .end, .flow_end => .unsafe(1 - flowStart(way)),
+        .end_safe, .flow_end_safe => .safe(1 - flowStart(way), way),
         .self_start, .baseline => .safe(selfStart(way), way),
         .self_start_unsafe => .unsafe(selfStart(way)),
         .self_end => .safe(1 - selfStart(way), way),
@@ -250,11 +253,11 @@ pub fn outOfReach(shares: Shares, size: f32, start: f32, extent: f32) f32 {
 /// one box.
 pub fn ofTracks(alignment: grid.ContentAlignment, way: Way) Shares {
     return switch (alignment) {
-        .normal, .stretch, .start, .space_between => .{},
+        .normal, .stretch, .start, .flow_start, .space_between => .{},
         .center => .unsafe(0.5),
         .center_safe, .space_around, .space_evenly => .safe(0.5, way),
-        .end => .unsafe(1),
-        .end_safe => .safe(1, way),
+        .end, .flow_end => .unsafe(1),
+        .end_safe, .flow_end_safe => .safe(1, way),
         .left => .safe(leftEdge(way), way),
         .left_unsafe => .unsafe(leftEdge(way)),
         .right => .safe(rightEdge(way), way),

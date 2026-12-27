@@ -8978,7 +8978,7 @@ fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) All
         const record = columns.gridOf(c).?;
         const padding = columns.layout[c].padding;
         scratch.grid_subgrids.appendAssumeCapacity(.{
-            .template = if (record.is_turned) record.template.?.turned() else record.template.?.*,
+            .template = if (record.is_turned) record.template.?.turned(record.subgrid) else record.template.?.*,
             .columns = if (record.is_turned) record.subgrid.rows else record.subgrid.columns,
             .rows = if (record.is_turned) record.subgrid.columns else record.subgrid.rows,
             .insets = .{ .top = padding.top, .right = padding.right, .bottom = padding.bottom, .left = padding.left },

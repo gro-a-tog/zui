@@ -162,7 +162,8 @@ text_spacing: ?*const Spacing = null,
 lengths: ?*const style.Lengths = null,
 
 /// The template of a grid container, which its longhands set one by one:
-/// CSS's `grid-template-*` and `grid-auto-*`.
+/// CSS's `grid-template-*`, `grid-auto-*`, `grid-lanes-*` and
+/// `fit-tolerance`.
 pub const GridTemplate = struct {
     grid_template_columns: classes.Tracks = .{},
     grid_template_rows: classes.Tracks = .{},
@@ -170,6 +171,11 @@ pub const GridTemplate = struct {
     grid_auto_columns: []const grid.TrackSize = &.{grid.TrackSize.auto},
     grid_auto_rows: []const grid.TrackSize = &.{grid.TrackSize.auto},
     grid_auto_flow: classes.AutoFlow = .{},
+    grid_lanes_direction: classes.LanesDirection = .{},
+    grid_lanes_pack: classes.LanesPack = .normal,
+    fit_tolerance: classes.FitTolerance = .normal,
+    /// What `fit-tolerance: normal` is.
+    lanes_em: f32 = 16,
 };
 
 /// Where an item goes in its grid: the lines of CSS's `grid-column` and
@@ -739,6 +745,10 @@ pub const Property = enum(u16) {
     grid_auto_columns,
     grid_auto_rows,
     grid_auto_flow,
+    grid_lanes_direction,
+    grid_lanes_pack,
+    fit_tolerance,
+    lanes_em,
     justify_items,
     grid_align_items,
     grid_justify_content,
@@ -1040,6 +1050,7 @@ pub const Property = enum(u16) {
             .align_main, .grid_justify_content => "justify-content",
             .align_cross, .grid_align_items => "align-items",
             .grid_align_content => "align-content",
+            .lanes_em => "display",
             .background => "background-color",
             .gradient => "background-image",
             .border_widths => "border-width",
@@ -1366,6 +1377,9 @@ pub const Value = union(enum) {
     areas: []const []const u8,
     track_sizes: []const grid.TrackSize,
     auto_flow: classes.AutoFlow,
+    lanes_direction: classes.LanesDirection,
+    lanes_pack: classes.LanesPack,
+    fit_tolerance: classes.FitTolerance,
     self_alignment: grid.SelfAlignment,
     content_alignment: grid.ContentAlignment,
     line: grid.Line,
@@ -1623,6 +1637,8 @@ pub const Value = union(enum) {
             .{ style.BoxSizing, .box_sizing },                                  .{ classes.Tracks, .tracks },
             .{ []const []const u8, .areas },                                    .{ []const grid.TrackSize, .track_sizes },
             .{ classes.AutoFlow, .auto_flow },                                  .{ grid.SelfAlignment, .self_alignment },
+            .{ classes.LanesDirection, .lanes_direction },                      .{ classes.LanesPack, .lanes_pack },
+            .{ classes.FitTolerance, .fit_tolerance },
             .{ grid.ContentAlignment, .content_alignment },                     .{ grid.Line, .line },
             .{ ?space.Mat4, .matrix },                                          .{ style.Pivot, .pivot },
             .{ style.TransformStyle, .transform_style },                        .{ ?f32, .distance },
@@ -2458,7 +2474,8 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
     }
     if (records.grid) |record| {
         if (record.template) |template| {
-            result.display = result.display.withGrid();
+            result.display = result.display.withGrid(template);
+            const lanes = template.lanes orelse grid.Lanes{};
             try result.setRare(arena, .grid_template, .{
                 .grid_template_columns = .{ .parts = template.columns, .is_subgrid = record.subgrid.columns },
                 .grid_template_rows = .{ .parts = template.rows, .is_subgrid = record.subgrid.rows },
@@ -2466,6 +2483,9 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
                 .grid_auto_columns = template.auto_columns,
                 .grid_auto_rows = template.auto_rows,
                 .grid_auto_flow = .{ .flow = template.flow, .is_dense = template.is_dense },
+                .grid_lanes_direction = .{ .direction = lanes.direction, .is_fill_reversed = lanes.is_fill_reversed, .is_track_reversed = lanes.is_track_reversed },
+                .grid_lanes_pack = if (lanes.is_dense) .dense else .normal,
+                .fit_tolerance = if (template.lanes == null) .normal else if (lanes.tolerance == .auto) .infinite else .{ .distance = distanceOf(lanes.tolerance) },
             });
             result.justify_items = template.justify_items;
             result.grid_align_items = template.align_items;
@@ -3144,6 +3164,7 @@ pub fn hasDecor(s: *const Style) bool {
 fn gridLonghands(s: *const Style) classes.Longhands {
     const t = s.rare(.grid_template);
     return .{
+        .display = s.display,
         .row_gap = s.row_gap,
         .column_gap = s.column_gap,
         .grid_template_columns = t.grid_template_columns,
@@ -3152,6 +3173,10 @@ fn gridLonghands(s: *const Style) classes.Longhands {
         .grid_auto_columns = t.grid_auto_columns,
         .grid_auto_rows = t.grid_auto_rows,
         .grid_auto_flow = t.grid_auto_flow,
+        .grid_lanes_direction = t.grid_lanes_direction,
+        .grid_lanes_pack = t.grid_lanes_pack,
+        .fit_tolerance = t.fit_tolerance,
+        .lanes_em = t.lanes_em,
         .justify_items = s.justify_items,
         .grid_align_items = s.grid_align_items,
         .grid_justify_content = s.grid_justify_content,
