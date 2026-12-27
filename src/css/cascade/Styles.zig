@@ -2363,7 +2363,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if (counts) try styles.counters.noteElement(gpa, styles, row, if (is_styled) shared.applicable.items else &.{}, .{
                 .node = node,
                 .end = nodes.items(.end)[node],
-                .is_item = computed.display == .list_item,
+                .is_item = computed.display.isListItem(),
                 .has_box = computed.display != .none,
                 .is_contents = computed.display == .contents,
                 .is_scope = contain.style and computed.display != .contents,
@@ -2821,14 +2821,13 @@ noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, par
             made.use = .{ .marker = marker.marker };
         }
     }
-    slot.styled.computed.display = switch (marker.position) {
-        .outside => .inline_block,
-        .inside => .@"inline",
-    };
+    // The marker of an inline box is inside it (css-lists-3 §3.4).
+    const is_outside = marker.position == .outside and !isInlineBox(&core.views.items(.tape)[element.view], parent);
+    slot.styled.computed.display = if (is_outside) .inline_block else .@"inline";
     // The marker of an item that is no paragraph, which follows no anchor,
     // has no line to hang from: it leaves the flow, and layout stands it
     // before the item's content box where its static position would be.
-    if (marker.position == .outside and element.node != parent + 2) {
+    if (is_outside and element.node != parent + 2) {
         const computed = &slot.styled.computed;
         // A box out of flow is a block (css-display-3 §2.7).
         computed.display = .block;
@@ -2837,6 +2836,13 @@ noinline fn styleMarker(styles: *Styles, core: *Core, element: tree.Element, par
         try computed.setRare(styles.rare.allocator(), .placement, placement);
     }
     return made;
+}
+
+/// Whether the element at `node` of `tape` is an inline box, which one that
+/// floats or leaves the flow is not (css-display-3 §2.7).
+fn isInlineBox(tape: *const Tape, node: u32) bool {
+    const record = position.rareLayoutOf(tape, node);
+    return record.display == .@"inline" and record.float == .none and !inline_layout.isOutOfFlow(tape, node);
 }
 
 /// The picture that `image` gives a marker of view `row`, or null where it
@@ -3495,7 +3501,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (styles.counters.is_active) try styles.counters.noteAlone(gpa, styles, row, applicable, .{
         .node = node,
         .end = nodes.items(.end)[node],
-        .is_item = styled.computed.display == .list_item,
+        .is_item = styled.computed.display.isListItem(),
         .has_box = styled.computed.display != .none,
         .is_contents = styled.computed.display == .contents,
         .is_scope = contain.style and styled.computed.display != .contents,

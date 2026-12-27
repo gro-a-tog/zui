@@ -14,6 +14,7 @@ const Harness = @import("../../testing/Harness.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const examples = @import("examples.zig");
 const Style = @import("Style.zig");
+const style = @import("../../style.zig");
 const Element = examples.Element;
 const Color = geometry.Color;
 
@@ -395,6 +396,26 @@ test "a marker takes the properties of its text alone, and stands where its item
     try testing.expectEqualStrings("1. ", shown(&window, .named("one"), .marker));
     // Two characters and a space of 7 each, with 2 after each of them.
     try testing.expectEqual(3 * (7 + 2), tape.nodes.items(.rect)[marker].w);
+}
+
+test "an inline box, an inline block and a flow root are list items too, and the marker of an inline box is inside it (css-display-3 §2.3, css-lists-3 §3.4)" {
+    const root: Element = .{ .children = &.{ item("box", &.{ "li", "box" }), item("block", &.{ "li", "block" }), item("root", &.{ "li", "root" }) } };
+    var window = try examples.open(&root,
+        \\.li { list-style-type: decimal }
+        \\.box { display: inline list-item }
+        \\.block { display: inline flow-root list-item }
+        \\.root { display: flow-root list-item }
+    );
+    defer window.deinit();
+    const core = &window.core;
+    const Expected = struct { []const u8, style.Display, style.Position };
+    inline for (.{ "box", "block", "root" }, [_]Expected{ .{ "1. ", .@"inline", .static }, .{ "2. ", .block, .absolute }, .{ "3. ", .block, .absolute } }) |name, expected| {
+        const id: Tape.Id = .named(name);
+        try testing.expectEqualStrings(expected[0], shown(&window, id, .marker));
+        const made = styleAt(core, Core.root, boxOf(core, Core.root, examples.find(&window, id), .marker).?);
+        try testing.expectEqual(expected[1], made.display.box());
+        try testing.expectEqual(expected[2], made.rare(.placement).position);
+    }
 }
 
 /// A list in two views: the first holds `count` items and a button that
