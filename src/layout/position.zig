@@ -1717,7 +1717,19 @@ fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leadi
 /// direction the axis runs by. Out of line, as few boxes out of flow are
 /// aligned.
 noinline fn alignedBetween(tape: *const Tape, between: alignment.Between, extent: f32, margins: [2]?f32, self: grid.SelfAlignment, around: u32, is_across: bool, n: u32) f32 {
-    return between.place(extent, margins, alignment.ofItem(self, if (is_across) wayIn(tape, around, n) else wayDown(tape, around, n)));
+    const way = if (is_across) wayIn(tape, around, n) else wayDown(tape, around, n);
+    return between.place(extent, margins, alignment.ofItem(self, way), way.is_reversed);
+}
+
+/// Whether `justify-self` of element `n`, which is out of flow by `position`,
+/// runs down and `align-self` across: by the axes of its containing block, or
+/// of its parent along an axis where it stands at its static position.
+noinline fn areSwapped(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, position: style.Position, is_static: [2]bool) [2]bool {
+    const turned = turnedFlows(tape) orelse return .{ false, false };
+    const modes = turned.modes.items;
+    const around = modes[containerAround(scratch, tape, n, position) orelse 0].isOrthogonal(turned.frame);
+    const static = modes[parent].isOrthogonal(turned.frame);
+    return .{ if (is_static[0]) static else around, if (is_static[1]) static else around };
 }
 
 /// The way across element `container`, from its left, for element `n`, which is
@@ -1990,8 +2002,12 @@ fn placeOut(
         grid_area.staticJustify(tape, n, parent)
     else
         grid_area.justifySelf(tape, n);
+    // Where lines run down the containing block, the two change places.
+    const is_swapped: [2]bool = if (turned != null) areSwapped(scratch, tape, n, parent, record.position, .{ left == null and right == null, top == null and bottom == null }) else .{ false, false };
+    const self_across: grid.SelfAlignment = if (is_swapped[0]) alignment.inGrid(flexbox.align_self) else justify;
     const held = if (against == .grids or against == .columns) heldOf(scratch) else null;
-    var fills: [2]bool = .{ against != .grids or alignment.isFilling(justify), is_top or flexbox.align_self == .auto or alignment.isFilling(alignment.inGrid(flexbox.align_self)) };
+    var fills: [2]bool = .{ against != .grids or alignment.isFilling(self_across), is_top or flexbox.align_self == .auto or alignment.isFilling(alignment.inGrid(flexbox.align_self)) };
+    if (turned != null) fills = .{ is_top or alignment.isFilling(self_across), is_top or alignment.isFilling(if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self)) };
     if (held) |taken| fills = .{ taken.isFilling(0, fills[0]), taken.isFilling(1, fills[1]) };
 
     const root = &scratch.part.nodes.items(.layout)[0];
@@ -2013,7 +2029,7 @@ fn placeOut(
     const lead_across = left orelse if (right != null)
         0
     else if (!fills[0] and is_static_block)
-        alignment.outOfReach(alignment.ofItem(justify, wayIn(tape, parent, n)), cb.w, start.x, content.w)
+        alignment.outOfReach(alignment.ofItem(self_across, wayIn(tape, parent, n)), cb.w, start.x, content.w)
     else if (is_reversed) cb.w - (start.x + content.w) else start.x;
     const lead_down = top orelse if (bottom != null) 0 else if (reversed[1]) cb.h - (start.y + content.h) else start.y;
     const margins_across = (margin_left orelse 0) + (margin_right orelse 0);
@@ -2074,13 +2090,13 @@ fn placeOut(
     const x = cb.x + if (anchored[0]) |across_by|
         across_by
     else if (!fills[0] and left != null and right != null)
-        alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, justify, containerAround(scratch, tape, n, record.position) orelse 0, true, n)
+        alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, self_across, containerAround(scratch, tape, n, record.position) orelse 0, true, n)
     else
         placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position, comptime leaf_callback.isNested(@TypeOf(context))));
     const y = cb.y + if (anchored[1]) |down_by|
         down_by
     else if (!fills[1] and top != null and bottom != null)
-        alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, alignment.inGrid(flexbox.align_self), if (turned != null) containerAround(scratch, tape, n, record.position) orelse 0 else 0, false, n)
+        alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), if (turned != null) containerAround(scratch, tape, n, record.position) orelse 0 else 0, false, n)
     else
         placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, turned != null and top != null and bottom != null and startsReversed(tape, containerAround(scratch, tape, n, record.position) orelse 0)[1]);
     // A box with a text is laid out again from where it stands between

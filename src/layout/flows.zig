@@ -8,6 +8,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
+const anchor = @import("anchor.zig");
 const fragments = @import("fragments.zig");
 const geometry = @import("../geometry.zig");
 const layout = @import("../layout.zig");
@@ -150,7 +151,7 @@ pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, win
     try readModes(gpa, &flows.modes, tape, frame);
     flows.has_regions = for (flows.modes.items, tape.nodes.items(.parent), 0..) |mode, parent, n| {
         if (mode != if (n == 0) frame else flows.modes.items[parent]) break true;
-    } else false;
+    } else frame.isVertical() and takesAnchors(tape);
     flows.room = window;
     flows.ratios.clearRetainingCapacity();
     try flows.ratios.ensureUnusedCapacity(gpa, tape.rare_layouts.items.len);
@@ -159,6 +160,13 @@ pub fn enter(tape: *Tape, gpa: Allocator, frame: WritingMode, is_root: bool, win
     }
     flows.frame = .horizontal_tb;
     turn(tape, frame);
+}
+
+/// Whether an element of `tape` stands against another, for which the tape
+/// turns to the screen.
+fn takesAnchors(tape: *const Tape) bool {
+    const scratch = tape.positionScratch() orelse return false;
+    return anchor.Declared.taking(scratch) != null;
 }
 
 /// Puts the rectangles of `tape`, laid out in a space `box` large in the flow,
