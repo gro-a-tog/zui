@@ -392,12 +392,21 @@ pub const Kept = struct {
 
     const none = std.math.maxInt(u32);
 
-    /// What the element declared, with its decor and records from `extras`,
-    /// whose rare records it points at, good while `extras` stands.
-    fn saved(kept: Kept, extras: []const Extra) Saved {
-        if (kept.extra == none) return .{ .node = kept.node, .layout = kept.layout, .paint = kept.paint, .decor = null };
+    /// Gives `result` what the element declared, with its decor and records
+    /// from `extras`, whose rare records it points at, good while `extras`
+    /// stands.
+    fn read(kept: *const Kept, extras: []const Extra, result: *Saved) void {
+        result.node = kept.node;
+        result.layout = kept.layout;
+        result.paint = kept.paint;
+        if (kept.extra == none) {
+            result.decor = null;
+            result.records = .{};
+            return;
+        }
         const extra = &extras[kept.extra];
-        return .{ .node = kept.node, .layout = kept.layout, .paint = kept.paint, .decor = extra.decor, .records = extra.records.borrow() };
+        result.decor = extra.decor;
+        result.records = extra.records.borrow();
     }
 };
 
@@ -2359,7 +2368,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         var declared: *const Saved = &fresh;
         const was_saved = last < view.last_saved.items.len and view.last_saved.items[last].node == node;
         if (was_saved) {
-            fresh = view.last_saved.items[last].saved(view.last_extras.items);
+            view.last_saved.items[last].read(view.last_extras.items, &fresh);
             declared = &fresh;
             last += 1;
         }
@@ -3636,7 +3645,8 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
 
     const saved_at = std.sort.binarySearch(Kept, view.saved.items, node, orderSaved);
     const found = tape.decorOf(node);
-    const declared: Saved = if (saved_at) |i| view.saved.items[i].saved(view.extras.items) else .{
+    var declared: Saved = undefined;
+    if (saved_at) |i| view.saved.items[i].read(view.extras.items, &declared) else declared = .{
         .node = node,
         .layout = nodes.items(.layout)[node],
         .paint = nodes.items(.paint)[node],
@@ -5187,8 +5197,9 @@ fn orderDecor(node: u32, decor: Tape.Decor) std.math.Order {
 fn restore(tape: *Tape, view: *View) bool {
     const nodes = tape.nodes.slice();
     var has_direction = false;
-    for (view.saved.items) |kept| {
-        const saved = kept.saved(view.extras.items);
+    for (view.saved.items) |*kept| {
+        var saved: Saved = undefined;
+        kept.read(view.extras.items, &saved);
         nodes.items(.layout)[saved.node] = saved.layout;
         nodes.items(.paint)[saved.node] = saved.paint;
         const found = tape.decorOf(saved.node);
@@ -5235,9 +5246,10 @@ pub fn bodyDeclared(styles: *const Styles, core: *const Core, arena: Allocator, 
     if (element.view < styles.views.items.len) {
         const view = &styles.views.items[element.view];
         if (view.renders == core.views.items(.renders)[element.view]) {
-            for (view.saved.items) |kept| {
+            for (view.saved.items) |*kept| {
                 if (kept.node != element.node) continue;
-                const saved = kept.saved(view.extras.items);
+                var saved: Saved = undefined;
+                kept.read(view.extras.items, &saved);
                 var result = try saved.style(arena);
                 result.cursor = hit.handleOf(tape, element.node).cursor;
                 return result;
