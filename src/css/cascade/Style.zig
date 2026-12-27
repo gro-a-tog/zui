@@ -1846,8 +1846,9 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
     // What the element paints now, whose lists a motion's next layers take
     // the place of (`MovingLayers`).
     const painting: ?*const Tape.Effect = if (tape.decorOf(node)) |index| &tape.decors.items[index].effect else null;
-    if (l.background_image.len != 0 or l.background_clip.len != 0 or p.background_attachment.len != 0) {
-        const made = computed.backgroundLayers(&layers);
+    const images = backgroundImages(l, p);
+    if (images.len != 0) {
+        const made = layersFrom(images, l, p, &layers);
         if (classes.simpleGradient(made)) |gradient| {
             decor.gradient = gradient;
             decor.effect.backgrounds = &.{};
@@ -1874,16 +1875,24 @@ pub fn nextDecor(computed: *const Style, has_radii: bool, gpa: Allocator, rules:
 
 /// The background layers that a sheet's longhands give, written to `out`, or
 /// those of the body where the sheet sets none.
-pub inline fn backgroundLayers(computed: *const Style, out: []style.Background) []style.Background {
+pub fn backgroundLayers(computed: *const Style, out: []style.Background) []style.Background {
     const l = computed.rare(.layers);
     const p = computed.rare(.more_layers);
-    // css-backgrounds-3 §background-image: no image is one layer of
-    // `none`, whose clip still clips the color.
-    const images = if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else {
-        const len = @min(l.backgrounds.len, out.len);
-        @memcpy(out[0..len], l.backgrounds[0..len]);
-        return out[0..len];
-    };
+    const images = backgroundImages(l, p);
+    if (images.len != 0) return layersFrom(images, l, p, out);
+    const len = @min(l.backgrounds.len, out.len);
+    @memcpy(out[0..len], l.backgrounds[0..len]);
+    return out[0..len];
+}
+
+/// The images of the layers that a sheet's longhands give, none where it sets
+/// none. No image is one layer of `none`, whose clip still clips the color
+/// (css-backgrounds-3 §background-image).
+inline fn backgroundImages(l: *const Layers, p: *const MoreLayers) []const style.paint.Image {
+    return if (l.background_image.len != 0) l.background_image else if (l.background_clip.len != 0 or p.background_attachment.len != 0) classes.blank_images else &.{};
+}
+
+inline fn layersFrom(images: []const style.paint.Image, l: *const Layers, p: *const MoreLayers, out: []style.Background) []style.Background {
     return classes.layersOf(out, .{
         .images = images[0..@min(images.len, out.len)],
         .sizes = l.background_size,
@@ -3244,7 +3253,7 @@ pub fn nextRecords(
     }
     var flexbox: Tape.RareLayout = .{
         .node = node,
-        .display = s.display.box().floated(s.float),
+        .display = s.display.box(),
         .reverse = s.reverse,
         .wrap = s.wrap,
         .line_gap = gaps.line_gap.px,
@@ -3287,6 +3296,10 @@ pub fn nextRecords(
         s.align_main.isRare() or s.align_cross.isRare() or !flexbox.isPlain())
     {
         result.flexbox = flexbox;
+        if (s.float != .none) {
+            @branchHint(.unlikely);
+            result.flexbox.?.display = flexbox.display.floated(s.float);
+        }
         if (lengths) |found| {
             result.lengths = found;
             if (s.hasRare(.float_shape)) found.float_shape = try s.recordShape(gpa, rules, declared_records.lengths);

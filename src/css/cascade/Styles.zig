@@ -2323,11 +2323,10 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         var pointer: ?Pointer = null;
         // What the cascade aligned the element to, when a rule names it.
         var own_align: ?inline_layout.TextAlign = null;
-        const generated: ?Tape.Generated = if (generates) Tape.generatedOf(nodes, node) else null;
-        const is_picture = generates and generated == null and styles.rules.index.generated.holds_pictures and tree.isInGenerated(nodes, node);
+        const made: Made = if (generates) styles.madeOf(nodes, node) else .element;
         const outer_direction: ?bidi.Direction = if (!tracks_direction) null else if (parent == node) view.handed_direction else view.directions.items[parent];
         const is_in_rtl = tracks_direction and outer_direction.? == .right_to_left;
-        if (entries.len != 0 or was_saved or takes_align or generated != null or is_picture or is_in_rtl) {
+        if (entries.len != 0 or was_saved or takes_align or made != .element or is_in_rtl) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
             const found = tape.decorOf(node);
@@ -2340,15 +2339,17 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             };
             var content: Generated.Content = .none;
             var use: Counters.Use = .none;
-            const shared = if (generated) |which| shared: {
-                const made = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, declared, attached);
-                content = made.content;
-                use = made.use;
-                shown_pictures = made.pictures;
-                break :shared made.shared;
-            } else if (is_picture)
-                try styles.stylePicture(core, element, declared, shown_pictures, outer_align)
-            else if (entries.len == 0) shared: {
+            const shared = if (made != .element) switch (made) {
+                .element => unreachable,
+                .picture => try styles.stylePicture(core, element, declared, shown_pictures, outer_align),
+                .box => |which| shared: {
+                    const box = try styles.styleGenerated(core, element, which, parent, outer, entries, own_customs, declared, attached);
+                    content = box.content;
+                    use = box.use;
+                    shown_pictures = box.pictures;
+                    break :shared box.shared;
+                },
+            } else if (entries.len == 0) shared: {
                 const slot = styles.sharing.alone();
                 slot.declared = try declared.style(styles.rare.allocator());
                 slot.pointer = null;
@@ -2367,7 +2368,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 }
                 break :shared slot;
             };
-            const is_styled = entries.len != 0 or generated != null or is_picture;
+            const is_styled = entries.len != 0 or made != .element;
             const computed = if (!is_styled) &shared.declared else &shared.styled.computed;
             if (tracks_align and is_styled) own_align = computed.text_align;
             if (counts) try styles.counters.noteElement(gpa, styles, row, if (is_styled) shared.applicable.items else &.{}, .{
@@ -2408,7 +2409,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
             }
-            if (generated != null and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
+            if (made == .box and try styles.writeGenerated(gpa, tape, view, node, content, has_run)) change = .layout;
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
             if (writes_anchors) {
                 var fields_own: Own = .init(fields, outer_align);
@@ -2785,6 +2786,16 @@ fn shareOrCascade(
         slot.generation = sharing.generation;
     }
     return slot;
+}
+
+/// What an element of a tape is made of: an element that a body declares, a
+/// generated box, or a box that shows a picture inside one.
+const Made = union(enum) { element, box: Tape.Generated, picture };
+
+/// What the element at `node` of `nodes` is, in a sheet that generates boxes.
+fn madeOf(styles: *const Styles, nodes: std.MultiArrayList(Tape.Element).Slice, node: u32) Made {
+    if (Tape.generatedOf(nodes, node)) |which| return .{ .box = which };
+    return if (styles.rules.index.generated.holds_pictures and tree.isInGenerated(nodes, node)) .picture else .element;
 }
 
 /// What the sheet gives a box that `::before`, `::after` or `::marker`
