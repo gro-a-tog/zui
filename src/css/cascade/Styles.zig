@@ -5398,15 +5398,17 @@ noinline fn inheritTable(rules: *const Rules, winners: *const Winners, parent: *
 }
 
 /// Gives an element that a rule names and that may show a picture the
-/// `image-rendering` and the `image-orientation` it has none of its own of,
-/// which CSS inherits (css-images-3 §the-image-rendering). Out of line, as few
-/// sheets set either.
+/// `image-rendering` and the `image-orientation` that neither a rule nor its
+/// body gives it, which CSS inherits (css-images-3 §the-image-rendering). Out
+/// of line, as few sheets set either.
 noinline fn inheritLook(rules: *const Rules, parent: *Parent, computed: *Style) Allocator.Error!void {
     const tape = &parent.core.views.items(.tape)[parent.element.view];
     const is_picture = if (tape.decorOf(parent.element.node)) |found| tape.decors.items[found].image != null else false;
     if (!is_picture and !computed.hasRare(.layers) and !computed.hasRare(.more_layers)) return;
     const own = computed.rare(.more_layers).*;
-    for ([_]Style.Property{ .image_rendering, .image_orientation }, [_]bool{ own.image_rendering != null, own.image_orientation != null }) |property, is_own| {
+    const body: style.Images = if (computed.rare(.layers).images) |group| group.* else .{};
+    const are_own = [_]bool{ own.image_rendering != null or body.rendering != .auto, own.image_orientation != null or body.turn != .from_image };
+    for ([_]Style.Property{ .image_rendering, .image_orientation }, are_own) |property, is_own| {
         if (is_own) continue;
         if (inheritedFrom(rules, property, parent)) |value| try computed.set(parent.arena, property, value);
     }

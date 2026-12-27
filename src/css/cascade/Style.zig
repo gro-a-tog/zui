@@ -1942,8 +1942,8 @@ fn composeImages(l: *const Layers, p: *const MoreLayers, gpa: Allocator, rules: 
     if (has_mask_border) group.mask_border = classes.borderImageOf(p.mask_border_source, p.mask_border_slice, p.mask_border_width, p.mask_border_outset, p.mask_border_repeat, p.mask_border_mode, true);
     if (contour) |held| group.contour = held;
     if (view_box) |shape| group.view_box = shape;
-    group.rendering = p.image_rendering orelse .auto;
-    group.turn = p.image_orientation orelse .from_image;
+    if (p.image_rendering) |rendering| group.rendering = rendering;
+    if (p.image_orientation) |turn| group.turn = turn;
     decor.effect.images = if (group.isEmpty()) null else try rules.internImages(gpa, group);
 }
 
