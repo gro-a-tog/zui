@@ -177,11 +177,12 @@ pub inline fn isKeepingRects(context: anytype) bool {
     return (comptime keepsRects(@TypeOf(context))) orelse context.isKeepingRects();
 }
 
-/// Asks `context` for its column of corners, where it keeps one, before a
-/// layout whose passes run on copies of the tape and ask a context that wraps
-/// this one for the corner of a text or a slot at a time.
-fn prepareCorners(comptime Error: type, context: anytype) Error!void {
-    if (comptime Corners.of(@TypeOf(context)) == .column) _ = try context.corners();
+/// Asks `context` for its column of corners, where it keeps one and `tape`
+/// has texts, before a layout whose passes run on copies of the tape and
+/// ask a context that wraps this one for a corner at a time.
+fn prepareCorners(comptime Error: type, tape: *const Tape, context: anytype) Error!void {
+    if (comptime Corners.of(@TypeOf(context)) != .column) return;
+    if (tape.texts.items.len != 0) _ = try context.corners();
 }
 
 /// How the passes of a tape keep the corners of its texts.
@@ -362,7 +363,8 @@ pub fn runStandingIn(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
-    try prepareCorners(Error, context);
+    // A slot has a corner here too, on a tape with no text.
+    if (comptime Corners.of(@TypeOf(context)) == .column) _ = try context.corners();
     const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
     const own: leaf_callback.StandIn(Error, Outer) = .{ .context = context };
     return run(Error, tape, space, Outer.Around.hold(&own), Outer.Around.size);
@@ -450,7 +452,7 @@ fn runRegions(
     if (scratch.columns_use == .declared and tape.rare_layouts.items.len != 0) return runColumns(Error, tape, space, context, leafSize);
     if (tape.declaredPositions().len != 0) return runPositioned(Error, tape, space, context, leafSize);
     try forgetLast(tape);
-    try prepareCorners(Error, context);
+    try prepareCorners(Error, tape, context);
     var size = try css_regions.run(Error, tape, frames, tape.declaredParagraphs().len != 0, space, context, leafSize);
     if (tape.declaredParagraphs().len != 0) size.w = @ceil(size.w * space.scale - wrap.tolerance) / space.scale;
     const hidden = &scratch.block.hidden;
@@ -562,7 +564,7 @@ fn runPositioned(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     try forgetLast(tape);
-    try prepareCorners(Error, context);
+    try prepareCorners(Error, tape, context);
     return css_position.run(Error, tape, space, context, leafSize);
 }
 
@@ -599,7 +601,7 @@ noinline fn runScratch(
 ) Error!geometry.Size {
     if (is_whole) try forgetLast(tape);
     if (try needsCopy(tape)) {
-        try prepareCorners(Error, context);
+        try prepareCorners(Error, tape, context);
         return runBoxes(Error, tape, space, context, leafSize);
     }
     tape.layout_scratch.?.block.hidden.clearRetainingCapacity();
@@ -1809,14 +1811,12 @@ fn spreadLines(alignment: style.AlignContent, free: f32, count: u32, way: css_al
 }
 
 /// How the main axis of a container with the record `flexbox` runs, along
-/// `axis`. Only blocks that follow each other to a side have a left down a
-/// column.
-fn mainWay(axis: Axis, flexbox: *const Tape.RareLayout) css_alignment.Way {
-    const is_flipped = if (axis == .horizontal) flexbox.is_rtl else switch (flexbox.writingMode()) {
-        .horizontal_tb => return .{ .is_reversed = flexbox.reverse },
-        .vertical_rl, .sideways_rl => true,
-        .vertical_lr, .sideways_lr => false,
-    };
+/// `axis`. Only blocks that follow each other to a side, which `can_turn` says
+/// there may be, have a left down a column.
+fn mainWay(comptime can_turn: bool, axis: Axis, flexbox: *const Tape.RareLayout) css_alignment.Way {
+    const mode: style.WritingMode = if (can_turn) flexbox.writingMode() else .horizontal_tb;
+    if (axis == .vertical and !mode.isVertical()) return .{ .is_reversed = flexbox.reverse };
+    const is_flipped = if (axis == .horizontal) flexbox.is_rtl else mode == .vertical_rl or mode == .sideways_rl;
     return .{ .is_reversed = flexbox.reverse, .is_leftward = flexbox.reverse != is_flipped };
 }
 
@@ -1910,6 +1910,10 @@ fn Pass(
         // lets LLVM keep the columns in registers as long as nothing takes
         // the copy's address, as a call by pointer does.
         const Self = @This();
+
+        /// Whether the boxes may have a vertical writing mode, which only the
+        /// passes that stand in for the program's lay out.
+        const can_turn = flexible and leaf_callback.isNested(Context);
 
         /// The pass going up, over the elements from `begin` up to `end`,
         /// which hold whole subtrees. It leaves in each `rect` the extent
@@ -2222,7 +2226,7 @@ fn Pass(
             // A share of a width not known yet is of zero for a picture, which
             // may then be as narrow as its container (css-sizing-3 §5.2.2),
             // unless the share is of what its own mode has as a height.
-            if (flexbox.isReplaced() and (width == .percent or flexbox.max_width == .percent) and !flexbox.writingMode().isOrthogonal(frameOf(pass.scratch))) {
+            if (flexbox.isReplaced() and (width == .percent or flexbox.max_width == .percent) and !(can_turn and flexbox.writingMode().isOrthogonal(frameOf(pass.scratch)))) {
                 const padding = pass.paddingAcross(i);
                 const sized = if (width == .percent) pass.columns.shareOf(.horizontal, .width, flexbox, width.percent, 0, padding) else own;
                 return pass.columns.clampLimits(.horizontal, flexbox, padding, 0, sized);
@@ -3945,7 +3949,7 @@ fn Pass(
                 // (css-flexbox-1 §8.1).
                 if (alignment.isBaseline() and margin.top != .auto and margin.bottom != .auto) {
                     @branchHint(.unlikely);
-                    return pass.addBaseline(axis, n, c, alignment, size, if (mirror) trailing else leading, outer, mirror, line);
+                    return pass.addBaseline(axis, c, alignment, size, if (mirror) trailing else leading, outer, mirror, line);
                 }
             }
             line.size = atLeast(line.size, outer);
@@ -3962,15 +3966,15 @@ fn Pass(
             const size = pass.limitedAcross(.horizontal, c, inner, pass.crossExtent(.horizontal, n, c, inner));
             const left = columns.marginOn(flexbox, .left, basis, 0);
             const right = columns.marginOn(flexbox, .right, basis, 0);
-            pass.addBaseline(.horizontal, n, c, alignment, size, if (mirror) right else left, size + left + right, mirror, line);
+            pass.addBaseline(.horizontal, c, alignment, size, if (mirror) right else left, size + left + right, mirror, line);
         }
 
-        /// Adds item `c` of `n` to `line`, `size` long across it and `outer` long
+        /// Adds item `c` to `line`, `size` long across it and `outer` long
         /// with its margins, of which `before` lies before it, whose first
         /// or last baseline `alignment` lines up. Out of line, as few items
         /// align so.
-        noinline fn addBaseline(pass: Self, comptime axis: Axis, n: usize, c: usize, alignment: style.AlignCross, size: f32, before: f32, outer: f32, mirror: bool, line: *LineCross) void {
-            const shared = pass.shareOf(axis, n, c, alignment, size, mirror);
+        noinline fn addBaseline(pass: Self, comptime axis: Axis, c: usize, alignment: style.AlignCross, size: f32, before: f32, outer: f32, mirror: bool, line: *LineCross) void {
+            const shared = pass.shareOf(axis, c, alignment == .baseline, size, mirror);
             if (shared.is_at_start) {
                 const ascent = before + shared.reach;
                 line.ascent = @max(line.ascent, ascent);
@@ -3982,17 +3986,24 @@ fn Pass(
             }
         }
 
-        /// Whether the items that share the baseline of item `c` of `n` stand
-        /// at the start of the line, as its cross axis runs, and how far from
-        /// the edge of the item there the baseline lies.
+        /// Whether the items that share the baseline of an item stand at the
+        /// start of the line, as its cross axis runs, and how far from the edge
+        /// of the item there the baseline lies.
         const LineShare = struct { is_at_start: bool, reach: f32 };
 
-        /// The `LineShare` of item `c` of `n`, `size` long across, for its
-        /// `alignment` by a baseline. `wrap-reverse` turns the cross axis
-        /// around without the item, and so what it aligns to.
-        fn shareOf(pass: *const Self, comptime axis: Axis, n: usize, c: usize, alignment: style.AlignCross, size: f32, mirror: bool) LineShare {
-            const edge = pass.sharedEdge(axis, c, size, alignment == .baseline);
-            const is_turned = pass.columns.rareLayoutOf(n).wrap == .wrap_reverse;
+        /// The `LineShare` of item `c`, `size` long across, for its alignment by
+        /// its first baseline or its last. Inline, for the loop over the items
+        /// of a line.
+        inline fn shareOf(pass: *const Self, comptime axis: Axis, c: usize, is_first: bool, size: f32, mirror: bool) LineShare {
+            if (!can_turn) {
+                // Down a column its left border edge gives it (css-align-3 §9.1).
+                const own = if (axis == .horizontal) (if (is_first) 0 else size) else if (is_first) pass.ascentOf(c) else pass.descentOf(c);
+                return .{ .is_at_start = is_first, .reach = if (mirror) size - own else own };
+            }
+            const edge = pass.sharedEdge(axis, c, size, is_first);
+            // `wrap-reverse` turns the cross axis around without the item, and
+            // so what it aligns to.
+            const is_turned = pass.columns.rareLayoutOf(pass.scratch.parents[c]).wrap == .wrap_reverse;
             return .{
                 .is_at_start = (edge.is_high != is_turned) == mirror,
                 .reach = if (is_turned) size - edge.reach else edge.reach,
@@ -4070,9 +4081,14 @@ fn Pass(
         /// central baseline (css-align-3 §9.1).
         fn standInEdge(pass: *const Self, e: usize) f32 {
             const height = pass.columns.rect[e].h;
-            if (comptime !leaf_callback.isNested(@TypeOf(pass.context))) return height;
+            if (!can_turn) return height;
             const around = pass.columns.rareLayoutOf(pass.scratch.parents[e]).marks.lines;
             return underEdge(edgeLines(pass.columns.rareLayoutOf(e).marks.lines, around), height);
+        }
+
+        /// `standInEdge`, from the bottom of the border box up.
+        fn overStandInEdge(pass: *const Self, e: usize) f32 {
+            return if (can_turn) pass.columns.rect[e].h - pass.standInEdge(e) else 0;
         }
 
         /// The baseline that item `c` of a grid or of a flex line, `extent` long
@@ -4083,7 +4099,7 @@ fn Pass(
         /// css-align-3 §9.1 has it assume. Out of line, as few items align so.
         noinline fn sharedEdge(pass: *const Self, comptime axis: Axis, c: usize, extent: f32, is_first: bool) css_grid.Baseline {
             const flexbox = pass.columns.rareLayoutOf(c);
-            if (comptime !flexible or !leaf_callback.isNested(@TypeOf(pass.context))) return switch (axis) {
+            if (!can_turn) return switch (axis) {
                 .vertical => .{ .is_high = !is_first, .reach = if (is_first) pass.ascentOf(c) else pass.descentOf(c) },
                 .horizontal => .{ .is_high = is_first == flexbox.is_rtl, .reach = if (is_first == flexbox.is_rtl) extent else 0 },
             };
@@ -4158,7 +4174,7 @@ fn Pass(
             var e = c;
             var offset: f32 = 0;
             while (columns.kind[e] == .box and columns.end[e] > e + 1) {
-                if (pass.hasNoBaseline(e)) return offset + columns.rect[e].h - pass.standInEdge(e);
+                if (pass.hasNoBaseline(e)) return offset + pass.overStandInEdge(e);
                 if (flexible) return offset + columns.rect[e].h - (pass.innerBaseline(e, false) orelse pass.standInEdge(e));
                 const layout = &columns.layout[e];
                 var last = e + 1;
@@ -4179,7 +4195,7 @@ fn Pass(
                 }
                 e = last;
             }
-            const found = pass.baselinesOf(e) orelse return offset + columns.rect[e].h - pass.standInEdge(e);
+            const found = pass.baselinesOf(e) orelse return offset + pass.overStandInEdge(e);
             return offset + @max(columns.rect[e].h - columns.layout[e].padding.top - found.last, 0);
         }
 
@@ -4294,7 +4310,7 @@ fn Pass(
             if (grow > 0 and free > 0) {
                 extent += free * own.flex.grow / @max(grow, 1);
             } else {
-                spread = spreadMain(columns.layout[n].align_main, free, count) orelse .{ .offset = css_alignment.ofMain(columns.layout[n].align_main, mainWay(.vertical, flexbox)).offset(free) };
+                spread = spreadMain(columns.layout[n].align_main, free, count) orelse .{ .offset = css_alignment.ofMain(columns.layout[n].align_main, mainWay(can_turn, .vertical, flexbox)).offset(free) };
             }
             const rest = if (takes_first) spread.offset else if (grow > 0 and free > 0) 0 else free - spread.offset - spread.between * @as(f32, @floatFromInt(count - 1));
             return .{
@@ -5292,7 +5308,7 @@ fn Pass(
         /// The least height that item `c` needs where its lines run down, which
         /// more of them make shorter, or null where its content has one height.
         inline fn leastDown(pass: *const Self, c: usize) ?f32 {
-            if (comptime !leaf_callback.isNested(@TypeOf(pass.context))) return null;
+            if (!can_turn) return null;
             const region = pass.context.region(@fromBackingInt(@intCast(c))) orelse return null;
             return region.least;
         }
@@ -6476,7 +6492,7 @@ fn Pass(
                 free = 0;
             }
             const spread = spreadMain(layout.align_main, free, count) orelse
-                Spread{ .offset = css_alignment.ofMain(layout.align_main, mainWay(axis, own)).offset(free) };
+                Spread{ .offset = css_alignment.ofMain(layout.align_main, mainWay(can_turn, axis, own)).offset(free) };
             const between = gap + spread.between;
             var cursor = start + spread.offset;
             items = first;
@@ -6597,7 +6613,6 @@ fn Pass(
             const columns = pass.columns;
             // Few tapes have either, and one test finds both.
             const has_late = pass.scratch.has_content_limit or pass.tables != null;
-            var has_shared = false;
             var items = first;
             for (0..line.count) |_| {
                 const c = items.next() orelse break;
@@ -6676,13 +6691,11 @@ fn Pass(
                         .center_unsafe => offset = free / 2,
                         .end_unsafe => offset = free,
                         .center => offset = if (free >= 0) free / 2 else crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
-                        .baseline, .last_baseline => if (axis == .vertical) {
-                            const shared = pass.whole.shareOf(axis, n, c, alignment, size, mirror);
+                        inline .baseline, .last_baseline => |tag| if (axis == .vertical) {
+                            const shared = pass.whole.shareOf(axis, c, tag == .baseline, size, mirror);
                             offset = if (shared.is_at_start) line.ascent - before - shared.reach else line_size - line.last_descent - before - size + shared.reach;
                         } else {
-                            // The line that holds it is known once each item
-                            // has its width.
-                            has_shared = true;
+                            offset = pass.whole.edgeOffset(n, first, c, line_start + before, size, free, bounds, mirror);
                         },
                         else => offset = crossOffset(axis, alignment, columns.rareLayoutOf(n), flexbox, free),
                     }
@@ -6691,35 +6704,35 @@ fn Pass(
                 axis.extent(rect).* = size;
                 axis.position(rect).* = if (mirror) bounds.start + bounds.start + bounds.inner - at - size else at;
             }
-            if (axis == .horizontal and has_shared) pass.whole.shareDown(n, first, line.count, line_start, line_size, bounds, basis, mirror);
         }
 
-        /// Moves each of the `count` items from `first` of column `n` that align
-        /// by a baseline across their line, to where it lines up with those
-        /// that share it (css-flexbox-1 §8.3). The arguments are as those of
-        /// `alignLine`. Out of line, as few columns align so.
-        noinline fn shareDown(pass: *const Self, n: usize, first: Items, count: u32, line_start: f32, line_size: f32, bounds: Bounds, basis: ?f32, mirror: bool) void {
+        /// How far item `c` of column `n`, `size` wide, goes across its line
+        /// from `start`, with `free` room beside it, for an alignment by
+        /// baseline. Those of the line from `first` that share its baseline have
+        /// it as far from the edge they align to as one of them needs
+        /// (css-flexbox-1 §8.3). Moves the ones before `c` when it is that one.
+        /// Out of line, as few columns align so.
+        noinline fn edgeOffset(pass: *const Self, n: usize, first: Items, c: usize, start: f32, size: f32, free: f32, bounds: Bounds, mirror: bool) f32 {
             const columns = pass.columns;
-            var line: LineCross = .{};
-            for ([_]bool{ true, false }) |is_measuring| {
-                var items = first;
-                for (0..count) |_| {
-                    const c = items.next() orelse break;
-                    const alignment = columns.alignOf(n, c);
-                    const flexbox = columns.rareLayoutOf(c);
-                    if (!alignment.isBaseline() or flexbox.margin.left == .auto or flexbox.margin.right == .auto) continue;
-                    const rect = &columns.rect[c];
-                    const left = columns.marginOn(flexbox, .left, basis, 0);
-                    const right = columns.marginOn(flexbox, .right, basis, 0);
-                    if (is_measuring) {
-                        pass.addBaseline(.horizontal, n, c, alignment, rect.w, if (mirror) right else left, rect.w + left + right, mirror, &line);
-                        continue;
-                    }
-                    const shared = pass.shareOf(.horizontal, n, c, alignment, rect.w, mirror);
-                    const at = line_start + if (shared.is_at_start) line.ascent - shared.reach else line_size - line.last_descent + shared.reach - rect.w;
-                    rect.x = if (mirror) bounds.start + bounds.start + bounds.inner - at - rect.w else at;
-                }
+            const own = pass.shareOf(.horizontal, c, columns.alignOf(n, c) == .baseline, size, mirror);
+            const alone = crossOffset(.horizontal, if (own.is_at_start) .baseline else .last_baseline, columns.rareLayoutOf(n), columns.rareLayoutOf(c), free);
+            const wanted = start + alone + if (own.is_at_start) own.reach else size - own.reach;
+            var shared = wanted;
+            var items = first;
+            while (items.next()) |e| {
+                if (e == c) break;
+                const alignment = columns.alignOf(n, e);
+                const margin = columns.rareLayoutOf(e).margin;
+                if (!alignment.isBaseline() or margin.left == .auto or margin.right == .auto) continue;
+                const rect = &columns.rect[e];
+                const other = pass.shareOf(.horizontal, e, alignment == .baseline, rect.w, mirror);
+                if (other.is_at_start != own.is_at_start) continue;
+                const at = if (mirror) bounds.start + bounds.start + bounds.inner - rect.x - rect.w else rect.x;
+                const stands = at + if (own.is_at_start) other.reach else rect.w - other.reach;
+                shared = if (own.is_at_start) @max(stands, wanted) else @min(stands, wanted);
+                rect.x += if (mirror) stands - shared else shared - stands;
             }
+            return alone + shared - wanted;
         }
 
         /// `value` within the limits of item `c` across a line, those that
@@ -6850,7 +6863,7 @@ fn runParagraphs(
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
     if (positioned) try forgetLast(tape);
-    try prepareCorners(Error, context);
+    try prepareCorners(Error, tape, context);
     if (positioned and tape.declaredPositions().len != 0) return css_position.run(Error, tape, space, context, leafSize);
     const paragraphs = tape.paragraphScratch().?;
     try gatherParagraphs(paragraphs, tape);

@@ -327,6 +327,22 @@ pub const View = struct {
         return if (parent == node) view.handed_align else view.aligns.items[parent];
     }
 
+    /// The flow of the element around element `node` of `tape`, the view's
+    /// tape, or null while no element's is kept. Out of line, as few views
+    /// keep any.
+    noinline fn flowAround(view: *const View, tape: *const Tape, node: u32) ?logical.Flow {
+        if (view.flows.items.len <= node) return null;
+        const parent = tape.nodes.items(.parent)[node];
+        return if (parent == node) view.handed_flow else view.flows.items[parent];
+    }
+
+    /// Whether element `node` of `tape` lies in another flow than the initial
+    /// one, or has a mode that its body declared, which the rules around it may
+    /// take back.
+    noinline fn isFlowed(view: *const View, tape: *const Tape, node: u32) bool {
+        return view.flowAround(tape, node).? != logical.Flow.initial or tape.modeOf(node).isVertical();
+    }
+
     /// Makes the list of this restyle that of the restyle before, and
     /// empties it. Empties both when the view's body ran, since its tape
     /// holds what it declared.
@@ -2041,11 +2057,12 @@ fn isNodeFree(records: Style.Records) bool {
     return records.grid == null and records.transform == null and records.clip == null and records.position == null and records.inline_align == null;
 }
 
-/// Notes in `records` of element `node`, whose computed style is `computed`,
-/// its flow: its own direction and writing mode, or those of `outer`, which
-/// it inherits. Gives one whose flow is not the initial one a rare layout
-/// record.
-fn noteFlow(records: *Style.Records, tape: *const Tape, node: u32, computed: *const Style, outer: logical.Flow) void {
+/// Notes in `records` of element `node` of `view`, whose computed style is
+/// `computed`, its flow: its own direction and writing mode, or those it
+/// inherits. Gives one whose flow is not the initial one a rare layout record.
+/// Out of line, as few views keep a flow.
+noinline fn noteFlow(records: *Style.Records, tape: *const Tape, view: *const View, node: u32, computed: *const Style) void {
+    const outer = view.flowAround(tape, node).?;
     const is_rtl = if (records.handed.direction.unwrap()) |direction| direction == .right_to_left else outer.is_rtl;
     const flow: logical.Flow = .{ .mode = modeOf(computed) orelse outer.mode, .is_rtl = is_rtl };
     if (flow != logical.Flow.initial and records.flexbox == null) records.flexbox = .bare(tape.nodes.slice(), node);
@@ -2339,9 +2356,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         // What the cascade aligned the element to, when a rule names it.
         var own_align: ?inline_layout.TextAlign = null;
         const generated: ?Tape.Generated = if (generates) Tape.generatedOf(nodes, node) else null;
-        const outer_flow: ?logical.Flow = if (!tracks_flow) null else if (parent == node) view.handed_flow else view.flows.items[parent];
-        // A body may have declared a mode that the rules around it take back.
-        const is_flowed = tracks_flow and (outer_flow.? != logical.Flow.initial or tape.modeOf(node).isVertical());
+        const is_flowed = tracks_flow and view.isFlowed(tape, node);
         if (entries.len != 0 or was_saved or takes_align or generated != null or is_flowed) {
             // The decor the element has now: what the last sheet gave it, or
             // what it declared.
@@ -2369,7 +2384,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 break :shared slot;
             } else shared: {
                 if (tracks_align) styles.outer_align = outer_align;
-                if (outer_flow) |flow| styles.outer_flow = flow;
+                if (tracks_flow) styles.outer_flow = view.flowAround(tape, node).?;
                 break :shared try styles.shareOrCascade(extended, core, element, parent, outer, entries, own_customs, declared, attached, fields);
             };
             const is_styled = entries.len != 0 or generated != null;
@@ -2408,7 +2423,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 });
             }
             const directions = tape.inherited.items.len;
-            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, outer_flow, &has_new_direction)) {
+            if (try put(extended, gpa, styles.rare.allocator(), &styles.rules, tape, view, declared, !was_saved, shared, computed, found, contain, &has_new_direction)) {
                 styles.stats.changed += 1;
                 change = .layout;
                 if (styles.rules.has_pictures) try loadPictures(core, row, node);
@@ -2417,7 +2432,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if (writes_shadows) try text_shadows.note(gpa, tape, node, computed);
             if (writes_anchors) {
                 var fields_own: Own = .init(fields, outer_align);
-                if (outer_flow) |flow| fields_own.flow = flow;
+                if (tracks_flow) fields_own.flow = view.flowAround(tape, node).?;
                 try anchors.note(&.{
                     .styles = styles,
                     .core = core,
@@ -2436,7 +2451,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // where the next one was to be read.
             next_record += tape.inherited.items.len - directions;
         }
-        if (tracks_line) noteLine(view, tape, node, parent, own_align orelse declaredAlign(tape, node) orelse outer_align);
+        if (tracks_line) noteLine(view, tape, node, own_align orelse declaredAlign(tape, node) orelse outer_align);
         var needed = styles.neededFlags(core, tape, element);
         if (restores) needed.restores = tape.pointerEventsOf(node) == .auto;
         if (looks != null or @backingInt(needed) != 0 or pointer != null) try applyTarget(gpa, tape, view, node, looks, needed, pointer);
@@ -3461,7 +3476,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         var asked: Own = undefined;
         if (tracks_align or tracks_flow or !fields.eql(.empty)) {
             asked = .init(fields, outer_align);
-            if (tracks_flow) asked.flow = if (parent == node) view.handed_flow else view.flows.items[parent];
+            if (tracks_flow) asked.flow = view.flowAround(tape, node).?;
             up.own = &asked;
         }
         const picture = pictureOf(&declared);
@@ -3508,11 +3523,10 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     const is_flattened = styles.rules.sets.contains(.opacity) and tape.transformOf(node) != null;
     if (generated != null or is_unrecorded or is_flattened or styles.setsRecords(element)) {
         const current: Style.Records = .of(tape, node);
-        const outer_flow: ?logical.Flow = if (view.flows.items.len <= node) null else if (parent == node) view.handed_flow else view.flows.items[parent];
         var next_records = try styled.computed.nextRecords(gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, declared.records, current, outer_align);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, current);
         if (styles.rules.features.contains(.inline_align)) try styled.computed.alignRecords(&next_records, styles.rare.allocator(), node);
-        if (outer_flow) |outer_of| noteFlow(&next_records, tape, node, &styled.computed, outer_of);
+        if (view.flows.items.len > node) noteFlow(&next_records, tape, view, node, &styled.computed);
         is_records_restyled = !next_records.eql(declared.records);
         if (!next_records.eql(current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -3584,9 +3598,8 @@ noinline fn noteAnchors(styles: *Styles, core: *Core, element: tree.Element, app
     const view = &styles.views.items[element.view];
     const node = element.node;
     const tape = &core.views.items(.tape)[element.view];
-    const parent = tape.nodes.items(.parent)[node];
     var own: Own = .init(fields, view.alignAround(tape, node));
-    if (view.flows.items.len > node) own.flow = if (parent == node) view.handed_flow else view.flows.items[parent];
+    if (view.flowAround(tape, node)) |flow| own.flow = flow;
     return anchors.noteAlone(&.{
         .styles = styles,
         .core = core,
@@ -4377,10 +4390,10 @@ fn orderSizes(node: u32, set: SizesSet) std.math.Order {
 /// inherits, since only a paragraph keeps one in its tape, and its flow: the
 /// direction it or a sheet declared, or else the one it inherits, and the
 /// writing mode of its record. Out of line, as most views track neither.
-noinline fn noteLine(view: *View, tape: *const Tape, node: u32, parent: u32, aligned: inline_layout.TextAlign) void {
+noinline fn noteLine(view: *View, tape: *const Tape, node: u32, aligned: inline_layout.TextAlign) void {
     if (view.aligns.items.len != 0) view.aligns.items[node] = aligned;
     if (view.flows.items.len != 0) {
-        const outer = if (parent == node) view.handed_flow else view.flows.items[parent];
+        const outer = view.flowAround(tape, node).?;
         view.flows.items[node] = .{
             .mode = tape.modeOf(node),
             .is_rtl = if (directionOf(tape, node)) |direction| direction == .right_to_left else outer.is_rtl,
@@ -4786,7 +4799,6 @@ fn put(
     computed: *const Style,
     found: ?u32,
     contain: Tape.RareLayout.Contain,
-    outer_flow: ?logical.Flow,
     has_new_direction: *bool,
 ) Allocator.Error!bool {
     const declared_style = &shared.declared;
@@ -4809,27 +4821,26 @@ fn put(
     const decor: ?*const Tape.Decor = if (found) |index| &tape.decors.items[index] else null;
     // A fresh `declared` was read from the tape just now, so the tape holds
     // what the element declared, and what changes it restyles it.
-    var held: Style.Records = undefined;
-    if (!is_fresh) held = .of(tape, node);
-    const current: *const Style.Records = if (is_fresh) &declared.records else &held;
+    const current: Style.Records = if (is_fresh) declared.records else .of(tape, node);
     // An element that declared no record and holds none gets one only from
     // what the style says, which is the same for each element that shares
     // it.
     const is_bare = declared.isBare() and current.isEmpty();
     // Building and comparing the records cost each cell of the benchmark's
     // sheet about 450 instructions, the same for every cell of one style.
-    var next_records: Style.Records = undefined;
-    if (is_bare and shared.bare_records != null) {
-        next_records = shared.bare_records.?;
-        if (next_records.flexbox) |*record| record.node = node;
-    } else {
-        next_records = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current.*, view.alignAround(tape, node));
-        if (is_bare) shared.bare_records = if (isNodeFree(next_records)) next_records else null;
-    }
-    if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current.*);
+    var next_records = if (is_bare and shared.bare_records != null) reused: {
+        var reused = shared.bare_records.?;
+        if (reused.flexbox) |*record| record.node = node;
+        break :reused reused;
+    } else next: {
+        const next = try computed.nextRecords(gpa, arena, rules, tape, node, declared_style, declared.records, current, view.alignAround(tape, node));
+        if (is_bare) shared.bare_records = if (isNodeFree(next)) next else null;
+        break :next next;
+    };
+    if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, arena, tape, node, contain, current);
     if (extended and rules.features.contains(.inline_align)) try computed.alignRecords(&next_records, arena, node);
-    if (outer_flow) |outer| noteFlow(&next_records, tape, node, computed, outer);
-    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current.*);
+    if (extended and view.flows.items.len != 0) noteFlow(&next_records, tape, view, node, computed);
+    const is_changed = !std.meta.eql(next_layout, layout.*) or !std.meta.eql(next_paint, paint.*) or !Style.eqlDecor(decor, next_decor) or !next_records.eql(current);
     const is_restyled = if (is_fresh) is_changed else !std.meta.eql(next_layout, declared.layout) or !std.meta.eql(next_paint, declared.paint) or !Style.eqlDecor(own_decor, next_decor) or !next_records.eql(declared.records);
     if (is_restyled) try view.ensureUnusedSaved(gpa, declared);
     if (found == null and next_decor != null) try tape.decors.ensureUnusedCapacity(gpa, 1);
@@ -4848,7 +4859,7 @@ fn put(
     } else if (found) |index| {
         _ = tape.decors.orderedRemove(index);
     }
-    try Style.writeRecords(tape, gpa, node, next_records, current.*);
+    try Style.writeRecords(tape, gpa, node, next_records, current);
     if (next_records.handed.direction != current.handed.direction) has_new_direction.* = true;
     return true;
 }
