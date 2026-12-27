@@ -6,6 +6,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
+const PlaneGroups = @import("PlaneGroups.zig");
 const scenes = @import("../scene.zig");
 const Rect = geometry.Rect;
 const Scene = scenes.Scene;
@@ -181,4 +182,93 @@ fn hold(scene: *Scene, index: u32, covered: Rect) void {
     const spatial = &scene.spatial.items[index];
     if (spatial.gpa == null) return;
     for (scene.segments.items[spatial.segment].children.items) |child| hold(scene, child.segment, covered);
+}
+
+/// What a plane holds in the segment of its view's planes: one of the
+/// records, or one of the children.
+const Held = union(enum) {
+    record: u32,
+    child: u32,
+
+    fn isIn(held: Held, run: scenes.PlaneRun) bool {
+        return switch (held) {
+            .record => |record| record >= run.first and record < run.end,
+            .child => |child| child >= run.first_child and child < run.end_child,
+        };
+    }
+};
+
+/// Where record `record` of segment `index` shows, as `scene.shownRecord`
+/// says, but for one inside a plane no more than that plane does. Walks every
+/// view in a plane, so it is for what changes once a frame at most, as the
+/// picture of a video does.
+pub fn shownRecord(scene: *const Scene, index: u32, record: u32) Rect {
+    if (!scene.isMounted(index)) return scenes.shownRecord(scene, index, record);
+    const view = scene.segments.items[index].planes_of;
+    if (view == scenes.Plane.none) return shownView(scene, index);
+    return shownHeld(scene, view, .{ .record = record });
+}
+
+/// Where the planes around view segment `index` show.
+noinline fn shownView(scene: *const Scene, index: u32) Rect {
+    var shown: ?Rect = null;
+    // The planes of a view that is gone stay until another takes its row, and
+    // may name a segment that is in use again, so the first is not enough.
+    for (scene.spatial.items, 0..) |*spatial, view| {
+        if (spatial.gpa == null) continue;
+        for (scene.segments.items[spatial.segment].children.items, 0..) |child, at| {
+            if (isAround(scene, child.segment, index)) shown = add(shown orelse .{}, shownHeld(scene, @intCast(view), .{ .child = @intCast(at) }));
+        }
+    }
+    return shown orelse scene.drawn.items[index].covered;
+}
+
+/// Whether view segment `index` is `around` or draws inside it, outside any
+/// plane of a view there.
+fn isAround(scene: *const Scene, around: u32, index: u32) bool {
+    if (around == index) return true;
+    for (scene.segments.items[around].children.items) |child| {
+        if (isAround(scene, child.segment, index)) return true;
+    }
+    return false;
+}
+
+/// Where the plane of view segment `view` that holds `held` shows.
+noinline fn shownHeld(scene: *const Scene, view: u32, held: Held) Rect {
+    const spatial = &scene.spatial.items[view];
+    for (spatial.contexts.items, 0..) |context, which| {
+        if (!held.isIn(spatial.runs.items[spatial.planes.items[context.root].run])) continue;
+        const box = boxAround(spatial, @intCast(which), held, scene.scale);
+        if (!(box.w > 0 and box.h > 0)) return .{};
+        if (scene.isMounted(view)) return shownView(scene, view);
+        return scenes.placeRecord(scene, view, context.record, box);
+    }
+    return .{};
+}
+
+/// A rectangle that holds what the innermost plane around `held` draws, in
+/// the coordinates of the view that context `which` of `spatial` is in, and
+/// for a plane drawn flat into another, what that one does too, whose groups
+/// may spread it.
+fn boxAround(spatial: *const scenes.Spatial, which: u32, held: Held, scale: f32) Rect {
+    const planes = spatial.planes.items;
+    const runs = spatial.runs.items;
+    const root = spatial.contexts.items[which].root;
+    const end = runs[planes[root].run].end_run;
+    // A plane comes after the one around it.
+    var innermost = root;
+    for (planes[root..], root..) |plane, at| {
+        if (plane.run >= end) break;
+        if (held.isIn(runs[plane.run])) innermost = @intCast(at);
+    }
+    var box: Rect = .{};
+    var plane = planes[innermost];
+    while (true) : (plane = planes[plane.outer]) {
+        const is_sorted = plane.context == which;
+        if (plane.is_collapsed or (is_sorted and plane.isHidden())) return .{};
+        const reach = PlaneGroups.Map.init(plane.placed, scale).bounds(add(plane.outline, plane.mounted));
+        // An edge is smoothed over a pixel on each side.
+        if (reach.w > 0 and reach.h > 0) box = add(box, .{ .x = reach.x - 1, .y = reach.y - 1, .w = reach.w + 2, .h = reach.h + 2 });
+        if (is_sorted) return box;
+    }
 }

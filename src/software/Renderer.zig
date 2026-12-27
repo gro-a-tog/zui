@@ -266,8 +266,9 @@ fn drawItems(renderer: *Renderer, scene: *const Scene, cut: Rect) Allocator.Erro
 
 /// Draws the picture of the video that `record` stands for, entry `index`
 /// of the scene's videos, over the record's rectangle, cut by the rounded
-/// corners of its box, as `video.zig` reads it from the player.
-fn drawVideo(renderer: *Renderer, scene: *const Scene, record: Record, index: u32, placement: Placement) void {
+/// corners of its box, as `video.zig` reads it from the player. Out of line,
+/// so that its loops keep their registers whatever is around them.
+noinline fn drawVideo(renderer: *Renderer, scene: *const Scene, record: Record, index: u32, placement: Placement) void {
     const sampler = video.Sampler.init(scene, record, index) orelse return;
     const box: Box = .init(record.rect, placement.offset, scene.scale);
     const clip: Box = .init(placement.clip, .{}, scene.scale);
@@ -1159,6 +1160,30 @@ const ContextDrawer = struct {
     }
 };
 
+/// Draws the video that `record` of `item` stands for, entry `index` of the
+/// scene's videos, over `area`, where `back` takes a pixel to the plane. Out
+/// of line, so that it takes no register of the loops around it.
+noinline fn drawPlaneVideo(renderer: *Renderer, scene: *const Scene, record: Record, index: u32, item: PlaneItem, back: space.Homography, area: PixelIterator, placed_opacity: f32) void {
+    const sampler = video.Sampler.init(scene, record, index) orelse return;
+    const opacity = splat4(placed_opacity * item.opacity * sampler.alpha);
+    const box: Box = .{ .min = .{ record.rect.x, record.rect.y }, .max = .{ record.rect.x + record.rect.w, record.rect.y + record.rect.h } };
+    const is_cut = !std.mem.allEqual(u16, &record.a, 0);
+    var cut = record;
+    cut.rect = record.videoCut().box;
+    cut.b = @splat(0);
+    const corners: Projected = .init(cut);
+    var it = area;
+    while (it.next()) |pixel| {
+        const local = planeAt(back, pixel.center) orelse continue;
+        const p = local.point;
+        if (p[0] < box.min[0] or p[1] < box.min[1] or p[0] >= box.max[0] or p[1] >= box.max[1]) continue;
+        if (!holds(item.half_planes, p)) continue;
+        const covered: f32 = if (is_cut) Projected.coverage(local, corners.center, corners.half, corners.radii) else 1;
+        const color = premultiplyUnit(sampler.colorAt((p - box.min) / (box.max - box.min)));
+        renderer.blend(pixel, color * splat4(covered) * opacity);
+    }
+}
+
 /// Draws the records of `item` through its matrix, inside its half-planes
 /// and the placement's clip.
 fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, placement: Placement) void {
@@ -1166,11 +1191,16 @@ fn drawPlaneItem(renderer: *Renderer, scene: *const Scene, item: PlaneItem, plac
     const back = map.inverse();
     const clip: Box = .init(placement.clip, .{}, scene.scale);
     const opacity = splat4(placement.opacity * item.opacity);
+    const has_videos = scene.videos.entries.items.len != 0;
     for (scene.segments.items[item.segment].records.items[item.first..][0..item.len]) |record| {
         const drawn = drawnRect(record);
         const reach = reachOf(map, drawn) orelse continue;
         const box: Box = .{ .min = .{ record.rect.x, record.rect.y }, .max = .{ record.rect.x + record.rect.w, record.rect.y + record.rect.h } };
         var it = renderer.pixelsInside(reach, clip);
+        if (has_videos) if (record.videoIndex()) |index| {
+            renderer.drawPlaneVideo(scene, record, index, item, back, it, placement.opacity);
+            continue;
+        };
         switch (record.kind) {
             .quad => {
                 const quad: Projected = .init(record);
