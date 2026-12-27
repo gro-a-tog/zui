@@ -232,6 +232,20 @@ pub const Level = struct {
         }
     }
 
+    /// Gives each leaf that is a region the size it laid out at, which a table,
+    /// a grid and a box of the size of its content find in its rectangle.
+    fn holdLeaves(level: *Level) void {
+        const nodes = level.copy.nodes.slice();
+        for (level.regions.items) |*region| {
+            if (!region.is_orthogonal) continue;
+            const padding = nodes.items(.layout)[region.leaf].padding;
+            nodes.items(.rect)[region.leaf] = .{
+                .w = region.content.w + padding.left + padding.right,
+                .h = region.content.h + padding.top + padding.bottom,
+            };
+        }
+    }
+
     /// Makes the tape of `region`, whose first element stands alone.
     fn gatherPart(level: *Level, gpa: Allocator, tape: *const Tape, frames: Frames, region: *const Region) Allocator.Error!void {
         const nodes = tape.nodes.slice();
@@ -429,13 +443,7 @@ pub fn least(
         level.copy.texts = .empty;
     }
     try layRegions(Error, level, tape, frames, has_paragraphs, space, context, leafSize);
-    // A table and a grid ask for the width that a leaf was measured at.
-    const nodes = level.copy.nodes.slice();
-    for (level.regions.items) |*region| {
-        if (!region.is_orthogonal) continue;
-        const padding = nodes.items(.layout)[region.leaf].padding;
-        nodes.items(.rect)[region.leaf] = .{ .w = region.content.w + padding.left + padding.right, .h = region.content.h + padding.top + padding.bottom };
-    }
+    level.holdLeaves();
     return layout.leastGathered(Error, &level.copy, has_paragraphs, space, leaf, @TypeOf(leaf).size);
 }
 
