@@ -3009,18 +3009,20 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
         defer while (q < declared.len and declared[q].node < next) : (q += 1) {};
         const lie = css_flows.Lines.between(tape, node, paragraph);
         const own: LineCache.Corner = if (lie.isPlain()) shift else lie.cornerFromTape(shift);
-        if (inner.shift.eql(own)) continue;
+        if (inner.shift.eql(own) and inner.laid_shift.eql(own)) continue;
         const before = inner.shift.offset();
         const now = own.offset();
         const base = inner.corner.offset();
         inner.shift = own;
         inner.corner = .fromParts(.{ @floatCast(base.x - before.x + now.x), @floatCast(base.y - before.y + now.y) });
-        if (!inner.is_shaped or std.math.isNan(inner.limit) or inner.placed_corner.eql(inner.corner)) continue;
-        inner.layouts +%= 1;
-        try placeInside(tape, paragraphs, q, inner.limit, scale);
+        if (!inner.is_shaped or std.math.isNan(inner.limit)) continue;
+        if (!inner.placed_corner.eql(inner.corner)) {
+            inner.layouts +%= 1;
+            try placeInside(tape, paragraphs, q, inner.limit, scale);
+        }
+        if (inner.laid_shift.eql(own)) continue;
         // What is inside it goes where its lines now put it, as
-        // `placeParagraphs` of layout.zig put it in the box's own layout,
-        // whose rectangles serve again when the lines around are placed anew.
+        // `placeParagraphs` of layout.zig put it in the box's own layout.
         const kept = &paragraphs.kept.items[p];
         const at = node - paragraph;
         if (at - 1 >= kept.placed.items.len) continue;
@@ -3030,9 +3032,7 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
             if (e >= kept.placed.items.len) break;
             const inside: geometry.Rect = .{ .x = inner.inset.x + placed.x, .y = inner.inset.y + placed.y, .w = placed.w, .h = placed.h };
             const rect = if (lie.isPlain()) inside else lie.toTape(inside);
-            const to: geometry.Rect = .{ .x = start.x + rect.x, .y = start.y + rect.y, .w = rect.w, .h = rect.h };
-            kept.placed.items[e] = to;
-            if (e < kept.float_rects.items.len) kept.float_rects.items[e] = .{ .x = to.x - stands[0] / scale, .y = to.y - stands[1] / scale, .w = to.w, .h = to.h };
+            kept.placed.items[e] = .{ .x = start.x + rect.x, .y = start.y + rect.y, .w = rect.w, .h = rect.h };
         }
     }
 }

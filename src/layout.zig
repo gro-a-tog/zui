@@ -8135,7 +8135,10 @@ fn placeParagraphs(
         // What is inside rounds from where the paragraph stands on the
         // page, so a paragraph that moved off the device pixel it was
         // placed for places it again.
-        if (comptime keepsCorners(@TypeOf(context))) kept.corner = leafCorner(context, @fromBackingInt(n)).*;
+        if (comptime keepsCorners(@TypeOf(context))) {
+            kept.corner = leafCorner(context, @fromBackingInt(n)).*;
+            kept.laid_shift = kept.shift;
+        }
         if (has_tables and !found.is_table_part) rects[n].w = roundedWidth(rect, kept.corner.offset().x, scale);
         // Inside a float or an atomic inline, the corner counts how far
         // that box stands from its device pixel on its line.
