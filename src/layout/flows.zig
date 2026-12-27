@@ -8,6 +8,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const assert = std.safety.assert;
+const fragments = @import("fragments.zig");
 const geometry = @import("../geometry.zig");
 const layout = @import("../layout.zig");
 const logical = @import("../css/logical.zig");
@@ -31,6 +32,9 @@ pub const Scratch = struct {
     /// that holds what overflows it, which bounds the lines of an orthogonal
     /// flow (css-writing-modes-4 §7.3.1).
     room: geometry.Size = .{},
+    /// The size on screen of the space of the whole tape, in which its
+    /// rectangles turn from one flow to another.
+    screen: geometry.Size = .{},
     /// The aspect ratios of the whole tape on screen, since a ratio turned
     /// twice may not come back to the bit.
     ratios: std.ArrayList(Ratio) = .empty,
@@ -121,12 +125,12 @@ pub fn readModes(gpa: Allocator, modes: *std.ArrayList(WritingMode), tape: *cons
 }
 
 /// Whether the element of `record` lays out in the mode of the one around it,
-/// whatever its own is.
+/// whatever its own is. A replaced element does, as what it shows does not turn.
 fn takesMode(record: *const Tape.RareLayout) bool {
     return switch (record.display) {
         .contents, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column => true,
         .@"inline", .ruby, .ruby_base, .ruby_base_container, .ruby_text_container => record.float == .none,
-        else => false,
+        else => record.isReplaced(),
     };
 }
 
@@ -164,6 +168,7 @@ pub fn leave(tape: *Tape, box: geometry.Size) Allocator.Error!void {
     if (frame.isVertical()) for (tape.nodes.items(.rect)) |*rect| {
         rect.* = frame.rectOf(rect.*, box);
     };
+    fragments.show(tape, frame, box);
     restore(tape);
     const positions = tape.positionScratch() orelse return;
     if (positions.stickies.items.len == 0) return;
@@ -192,6 +197,54 @@ pub fn turnTo(tape: *Tape, frame: WritingMode, screen: geometry.Size) void {
 pub fn rectBetween(rect: geometry.Rect, from: WritingMode, to: WritingMode, screen: geometry.Size) geometry.Rect {
     return to.flowRect(from.rectOf(rect, from.sizeOf(screen)), to.sizeOf(screen));
 }
+
+/// `vector` from the flow of `from` to that of `to`.
+pub fn vectorBetween(vector: geometry.Point, from: WritingMode, to: WritingMode) geometry.Point {
+    const rect = rectBetween(.{ .x = vector.x, .y = vector.y, .w = 0, .h = 0 }, from, to, .{});
+    return .{ .x = rect.x, .y = rect.y };
+}
+
+/// How the lines of a paragraph lie in the flow that its tape is in, which is
+/// the screen once the tape is laid out.
+pub const Lines = struct {
+    mode: WritingMode = .horizontal_tb,
+    frame: WritingMode = .horizontal_tb,
+
+    /// The lines of element `paragraph` of `tape`.
+    pub fn of(tape: *const Tape, paragraph: u32) Lines {
+        const scratch = tape.layout_scratch orelse return .{};
+        if (!scratch.has_modes) return .{};
+        const flows = scratch.flows.?;
+        return .{ .mode = flows.modes.items[paragraph], .frame = flows.frame };
+    }
+
+    /// Whether the lines lie along the flow of the tape.
+    pub fn isPlain(lines: Lines) bool {
+        return lines.mode == lines.frame;
+    }
+
+    /// `rect` of the lines in the flow of the tape, both from the corner where
+    /// the lines start.
+    pub fn toTape(lines: Lines, rect: geometry.Rect) geometry.Rect {
+        return rectBetween(rect, lines.mode, lines.frame, .{});
+    }
+
+    /// The inverse of `toTape`.
+    pub fn fromTape(lines: Lines, rect: geometry.Rect) geometry.Rect {
+        return rectBetween(rect, lines.frame, lines.mode, .{});
+    }
+
+    /// `toTape` for how far something moves.
+    pub fn vectorToTape(lines: Lines, vector: geometry.Point) geometry.Point {
+        return vectorBetween(vector, lines.mode, lines.frame);
+    }
+
+    /// The corner of `rect`, a box of the tape, where lines in it start.
+    pub fn cornerOf(lines: Lines, rect: geometry.Rect) geometry.Point {
+        const corner = rectBetween(.{ .x = 0, .y = 0, .w = 0, .h = 0 }, lines.mode, lines.frame, lines.frame.sizeOf(.{ .w = rect.w, .h = rect.h }));
+        return .{ .x = rect.x + corner.x, .y = rect.y + corner.y };
+    }
+};
 
 /// Turns what the elements of `tape` declare from the flow it is in to that of
 /// `to`.
@@ -307,18 +360,26 @@ pub fn isReversed(mode: WritingMode, is_rtl: bool, frame: WritingMode) [2]bool {
 
 /// The writing mode of the canvas and of a window whose root view is `tape`:
 /// that of its first element, or for an HTML page that of the first `body`
-/// in it (css-writing-modes-4 §8). The first element takes it too.
+/// in it (css-writing-modes-4 §8), where neither has containment
+/// (css-contain-2 §2). The first element takes it too.
 pub fn principalMode(tape: *Tape) WritingMode {
     const nodes = tape.nodes.slice();
     if (nodes.len == 0) return .horizontal_tb;
     const mode = tape.modeOf(0);
-    if (tape.declaredBy(0).tag != comptime Tape.Tag.named("html")) return mode;
+    if (tape.declaredBy(0).tag != (comptime Tape.Tag.named("html")) or isContained(tape, 0)) return mode;
     const ends = nodes.items(.end);
     var child: u32 = 1;
     while (child < ends[0]) : (child = ends[child]) {
-        if (nodes.items(.kind)[child] == .box and tape.declaredBy(child).tag == comptime Tape.Tag.named("body")) return tape.modeOf(child);
+        if (nodes.items(.kind)[child] == .box and tape.declaredBy(child).tag == comptime Tape.Tag.named("body")) return if (isContained(tape, child)) mode else tape.modeOf(child);
     }
     return mode;
+}
+
+/// Whether element `n` has a `contain` other than `none`.
+fn isContained(tape: *const Tape, n: u32) bool {
+    if (tape.rare_layouts.items.len == 0) return false;
+    const contain = position.rareLayoutOf(tape, n).contain;
+    return contain.size != .none or contain.layout or contain.paint or contain.style;
 }
 
 test turned {

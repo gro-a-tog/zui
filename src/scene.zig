@@ -39,6 +39,7 @@ const Tape = @import("Tape.zig");
 const trace = @import("trace.zig");
 const scene_fragments = @import("scene/fragments.zig");
 const css_fragments = @import("layout/fragments.zig");
+const css_flows = @import("layout/flows.zig");
 const text_decoration = @import("scene/text_decoration.zig");
 const text_shadow = @import("scene/text_shadow.zig");
 const scrollable_overflow = @import("scene/scrollable_overflow.zig");
@@ -6253,6 +6254,15 @@ fn fragmentQuad(look: Tape.Paint, rect: Rect, has_left: bool, has_right: bool) R
     });
 }
 
+/// `fragmentQuad` for a line of `mode`, whose left and right are the sides
+/// where it starts and ends on screen.
+noinline fn turnedQuad(look: Tape.Paint, rect: Rect, mode: style.WritingMode, has_left: bool, has_right: bool) Record {
+    var cut = look;
+    if (!has_left) scene_fragments.squareOff(&cut.border_widths, &cut.radius, scene_fragments.sideOf(mode, .left));
+    if (!has_right) scene_fragments.squareOff(&cut.border_widths, &cut.radius, scene_fragments.sideOf(mode, .right));
+    return fragmentQuad(cut, rect, true, true);
+}
+
 /// Appends a quad for each fragment of inline box `n` of paragraph `p`, as
 /// css-break-3 §5.4 slices a box across lines: the border and the corners of
 /// an edge only on the fragment that has it, unless `box-decoration-break`
@@ -6280,6 +6290,7 @@ noinline fn paintInlineBox(
     var b: u32 = 1;
     while (b < boxes.len and boxes[b].element != element) b += 1;
     if (b == boxes.len or !kept.is_shaped) return null;
+    const lines: css_flows.Lines = .of(tape, paragraph);
     const origin = position.lineOrigin(tape, paragraph, kept.inset, @intCast(n));
     const at = kept.corner.offset();
     const scale = scene.scale;
@@ -6296,9 +6307,12 @@ noinline fn paintInlineBox(
         const is_first = seen == 0;
         seen += 1;
         // The record of a look comes first, at its element's rectangle.
-        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectOf(fragment, origin, at, scale);
+        const rect: Rect = if (is_first) nodes.items(.rect)[n] else inline_layout.Fragments.rectIn(lines, fragment, origin, at, scale);
         record.* = @intCast(segment.records.items.len);
-        segment.records.appendAssumeCapacity(fragmentQuad(look, rect, fragment.has_left, fragment.has_right));
+        segment.records.appendAssumeCapacity(if (lines.isPlain())
+            fragmentQuad(look, rect, fragment.has_left, fragment.has_right)
+        else
+            turnedQuad(look, rect, lines.mode, fragment.has_left, fragment.has_right));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
     return drawn;

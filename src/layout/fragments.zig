@@ -13,6 +13,7 @@ const Allocator = std.mem.Allocator;
 const block_item = @import("block_item.zig");
 const css_alignment = @import("alignment.zig");
 const css_columns = @import("columns.zig");
+const css_flows = @import("flows.zig");
 const css_grid = @import("grid.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
@@ -55,7 +56,7 @@ pub const Column = struct {
     /// Where in the flow the rows before a forced break of a table end it.
     stop: f32 = inf,
     /// How far what stands in it moves from the flow to the view, and its
-    /// top left corner there.
+    /// top left corner there, both in the flow of its container.
     by: Point = .{},
     at: Point = .{},
 
@@ -178,9 +179,9 @@ pub const Fragment = struct {
     column: u32,
     /// Where it stands in the view.
     rect: Rect,
-    /// How much of the box stands before it.
+    /// How much of the box stands before it in its flow.
     offset: f32,
-    /// The height of the whole box.
+    /// The height of the whole box there.
     whole: f32,
     is_first: bool,
     is_last: bool,
@@ -584,6 +585,8 @@ const Walk = struct {
     rects: []const Rect,
     positions: ?*const position.Scratch,
     paragraphs: ?*const inline_layout.Scratch,
+    /// The writing modes of the elements where they have more than one.
+    turned: ?*const css_flows.Scratch,
     state: State = .{},
     /// Whether what it walks is out of flow, which changes the height of no
     /// row.
@@ -606,7 +609,15 @@ const Walk = struct {
             .rects = nodes.items(.rect),
             .positions = if (tape.declaredPositions().len != 0) tape.positionScratch() else null,
             .paragraphs = if (tape.declaredParagraphs().len != 0) tape.paragraphScratch() else null,
+            .turned = position.turnedFlows(tape),
         };
+    }
+
+    /// Whether element `n` lays out in another mode than the flow that is cut,
+    /// which no break of that flow goes through.
+    fn isTurned(walk: *const Walk, n: u32) bool {
+        const turned = walk.turned orelse return false;
+        return turned.modes.items[n] != turned.frame;
     }
 
     fn gpaOf(walk: *const Walk) Allocator {
@@ -1272,7 +1283,8 @@ const Walk = struct {
         var i = n;
         while (i < walk.ends[n]) {
             const rect = walk.rects[i];
-            if (walk.scratch.containerAt(i)) |m| {
+            const own = if (walk.isTurned(i)) null else walk.scratch.containerAt(i);
+            if (own) |m| {
                 const was = walk.state;
                 walk.state.is_whole = true;
                 _ = try walk.columns(m, i, rect.y + shift, k, true);
@@ -1412,6 +1424,7 @@ const Walk = struct {
     }
 
     fn inside(walk: *Walk, n: u32, declared: *const style.columns.Columns, top: f32, k: u32, is_pinned: bool) Error!?End {
+        if (walk.isTurned(n)) return walk.whole(n, top, k, is_pinned);
         if (walk.scratch.containerAt(n)) |m| return walk.columns(m, n, top, k, is_pinned);
         switch (walk.kinds[n]) {
             // A text here is outside a paragraph, and moves whole.
@@ -1431,9 +1444,10 @@ const Walk = struct {
     }
 
     /// Whether css-break-3 §3 has no break go through element `n`: a scroll
-    /// container, a box sized without its content, and a picture.
+    /// container, a box sized without its content, a picture, and as browsers
+    /// have it a box with a writing mode of its own.
     fn isMonolithic(walk: *const Walk, n: u32) bool {
-        if (walk.layouts[n].scroll != .none) return true;
+        if (walk.layouts[n].scroll != .none or walk.isTurned(n)) return true;
         const record = walk.recordOf(n) orelse return walk.hasPicture(n);
         if (record.contain.size == .size or record.context == .scroll_container) return true;
         return record.display.isAtomicInline() or walk.hasPicture(n);
@@ -3755,6 +3769,7 @@ pub noinline fn cutFlow(tape: *Tape, scale: f32) Allocator.Error!void {
     cut.floats.clearRetainingCapacity();
     cut.lows.clearRetainingCapacity();
     cut.broken.clearRetainingCapacity();
+    if (position.turnedFlows(tape)) |turned| return cutTurned(turned, tape, scale, none, false);
     var walk: Walk = .init(tape, scale);
     for (scratch.all(), 0..) |*container, m| {
         if (container.outer == none and container.out == none) try cutOne(&walk, @intCast(m));
@@ -3765,13 +3780,40 @@ pub noinline fn cutFlow(tape: *Tape, scale: f32) Allocator.Error!void {
     putDown(tape, 0, @intCast(tape.nodes.len), 0);
 }
 
+/// `cutFlow` for the containers inside `out`, of a tape with more than one
+/// writing mode: cuts each in its own flow once those around it are cut. Where
+/// `is_cut`, those that no box of another mode holds are cut already.
+noinline fn cutTurned(turned: *const css_flows.Scratch, tape: *Tape, scale: f32, out: u32, is_cut: bool) Allocator.Error!void {
+    const scratch = tape.layout_scratch.?.columns.?;
+    const places = scratch.cut.places.items;
+    const frame = turned.frame;
+    defer css_flows.turnTo(tape, frame, turned.screen);
+    for (scratch.all(), 0..) |*container, m| {
+        if (container.out != out or (container.outer != none and scratch.all()[container.outer].out == out)) continue;
+        if (is_cut and container.mode == frame and css_columns.isInMode(turned.modes.items, tape.nodes.items(.parent), container.node, out)) continue;
+        css_flows.turnTo(tape, container.mode, turned.screen);
+        const n = container.node;
+        const end = tape.nodes.items(.end)[n];
+        const place = places[n];
+        @memset(places[n + 1 .. end], .{});
+        var walk: Walk = .init(tape, scale);
+        try cutOne(&walk, @intCast(m));
+        container.is_apart = true;
+        noteHeights(&walk, out);
+        try dropFloats(&walk, n + 1, end);
+        noteBaselines(&walk, out);
+        putDown(tape, n + 1, end, 0);
+        places[n] = place;
+    }
+}
+
 /// Notes whether a container inside `out`, the nearest element out of flow
 /// around it, has another height than the layout gave it.
 fn noteHeights(walk: *const Walk, out: u32) void {
     for (walk.scratch.all()) |*container| {
         const held = container.held orelse continue;
         const n = container.node;
-        if (container.out != out) continue;
+        if (container.out != out or walk.isTurned(n)) continue;
         // The walk moves what is under a container in a column, but the line
         // or the row that holds one takes its height from layout.
         if (container.outer != none and walk.scratch.all()[container.outer].out == out and !isInLine(walk, n, walk.scratch.all()[container.outer].node)) continue;
@@ -3865,7 +3907,7 @@ fn holderOf(walk: *const Walk, f: u32) ?struct { paragraph: u32, index: usize } 
 fn noteBaselines(walk: *const Walk, out: u32) void {
     if (walk.paragraphs == null) return;
     for (walk.scratch.all()) |*container| {
-        if (!container.is_aligned or container.out != out) continue;
+        if (!container.is_aligned or container.out != out or walk.isTurned(container.node)) continue;
         const found = if (container.columns.items.len > 1) baselinesIn(walk, container) else null;
         const had = container.baselines;
         container.baselines = found;
@@ -3955,6 +3997,13 @@ fn movedBy(tape: *const Tape, n: u32) f32 {
     }
 }
 
+/// The writing mode of the columns that hold element `around`, or null where
+/// none do.
+pub fn modeOfFlow(tape: *const Tape, around: ?u32) ?style.WritingMode {
+    const flow = flowAround(tape, around orelse return null);
+    return if (flow == none) null else tape.columnScratch().?.all()[flow].mode;
+}
+
 /// What `position.zig` knows of an element out of flow.
 pub const Out = struct {
     /// The element whose box is its containing block, or null for one that no
@@ -3967,6 +4016,7 @@ pub const Out = struct {
 /// Cuts element `n` of `tape`, which is out of flow and placed, with what is
 /// in flow inside it. It breaks across the columns that its containing block
 /// is in, however far its place among its siblings is inside other columns.
+/// The tape is in the flow that `modeOfFlow` says.
 pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Error!void {
     const scratch = tape.layout_scratch.?.columns.?;
     const places = scratch.cut.places.items;
@@ -3981,6 +4031,7 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
     @memset(places[n..end], .{});
     const flow = if (out.around) |around| flowAround(tape, around) else none;
     var by: Point = .{};
+    const turned = position.turnedFlows(tape);
     if (noted.flow != none) by = .{ .y = noted.bottom };
     var at = noted.flow;
     var k = noted.first;
@@ -3988,7 +4039,8 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
         // Its container may align it to a later column than the one that the
         // container starts in.
         const all = scratch.all()[at].columns.items;
-        const y = tape.nodes.items(.rect)[n].y + by.y;
+        const rect = tape.nodes.items(.rect)[n];
+        const y = (if (turned) |flows| css_flows.rectBetween(rect, flows.frame, scratch.all()[at].mode, flows.screen) else rect).y + by.y;
         while (k + 1 < all.len and y > all[k].start + all[k].height - tolerance) k += 1;
     }
     // From the column where its siblings are to those of its containing
@@ -3997,8 +4049,10 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
         const container = &scratch.all()[at];
         const column = container.columns.items[k];
         const row = container.rows.items[column.row];
-        by.x += @as(f32, @floatFromInt(k - row.first)) * (container.width + container.gap);
-        by.y += row.y - column.start;
+        const step: Point = .{ .x = @as(f32, @floatFromInt(k - row.first)) * (container.width + container.gap), .y = row.y - column.start };
+        const moved = if (turned) |flows| css_flows.vectorBetween(step, container.mode, flows.frame) else step;
+        by.x += moved.x;
+        by.y += moved.y;
         k = row.outer;
         at = places[container.node].flow;
     }
@@ -4008,6 +4062,7 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
         rect.x += by.x;
         rect.y += by.y;
     };
+    if (flow == none) if (turned) |flows| return cutTurned(flows, tape, scale, n, false);
     var walk: Walk = .init(tape, scale);
     if (flow == none) {
         for (scratch.all(), 0..) |*container, m| {
@@ -4029,6 +4084,7 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
             walk.hideFrom(@max(shown, last + 1));
         }
         putDown(tape, n, end, moved);
+        if (turned) |flows| try cutTurned(flows, tape, scale, n, true);
     }
     noteHeights(&walk, n);
 }
@@ -4222,33 +4278,108 @@ fn cutOne(walk: *Walk, m: u32) Allocator.Error!void {
 pub noinline fn finish(tape: *Tape, scale: f32) Allocator.Error!void {
     const scratch = tape.layout_scratch.?.columns.?;
     const cut = &scratch.cut;
-    const gpa = scratch.gpa;
-    const nodes = tape.nodes.slice();
-    const rects = nodes.items(.rect);
-    const layouts = nodes.items(.layout);
-    const ends = nodes.items(.end);
+    const turned = position.turnedFlows(tape);
     // The containers go in the order of their elements, so the one around is
     // done before those inside it.
     for (scratch.all()) |*container| {
-        container.left = rects[container.node].x + layouts[container.node].padding.left;
+        if (turned) |flows| css_flows.turnTo(tape, container.mode, flows.screen);
+        const nodes = tape.nodes.slice();
+        const rect = nodes.items(.rect)[container.node];
+        container.left = rect.x + nodes.items(.layout)[container.node].padding.left;
         // What a relative position moved the container by since the cut, which
         // moved what is inside it too.
         const place = cut.places.items[container.node];
-        const moved = rects[container.node].y - if (place.isSet()) place.top else container.top;
+        const moved = rect.y - if (place.isSet() and !container.is_apart) place.top else container.top;
+        const around = if (container.is_apart and place.flow != none)
+            css_flows.vectorBetween(byOf(scratch, place.flow, place.first), scratch.all()[place.flow].mode, container.mode)
+        else
+            null;
         for (container.columns.items, 0..) |*column, k| {
             const row = container.rows.items[column.row];
             const across = @as(f32, @floatFromInt(k - row.first)) * (container.width + container.gap);
-            const around = byOf(scratch, place.flow, row.outer);
-            column.by = .{ .x = across + around.x, .y = row.y - column.start + around.y };
-            column.at = .{ .x = container.left + column.by.x, .y = row.y + around.y + moved };
+            const by = around orelse byOf(scratch, place.flow, row.outer);
+            column.by = .{ .x = across + by.x, .y = row.y - column.start + by.y };
+            column.at = .{ .x = container.left + column.by.x, .y = row.y + by.y + moved };
         }
     }
     if (scratch.drops.items.len != 0) forgetDrops(tape);
     cut.broken.clearRetainingCapacity();
     std.sort.pdq(Piece, cut.pieces.items, {}, isPieceBefore);
+    if (turned) |flows| {
+        for (std.enums.values(style.WritingMode)) |mode| {
+            if (std.mem.findScalar(style.WritingMode, flows.modes.items, mode) == null) continue;
+            css_flows.turnTo(tape, mode, flows.screen);
+            try finishIn(true, tape, scale);
+        }
+        std.sort.pdq(Fragment, cut.broken.items, {}, isFragmentBefore);
+    } else try finishIn(false, tape, scale);
+    try repeatHeads(tape);
+}
+
+/// The mode of the columns of container `flow`, or `otherwise` for none.
+fn modeOf(scratch: *const css_columns.Scratch, flow: u32, otherwise: style.WritingMode) style.WritingMode {
+    return if (flow == none) otherwise else scratch.all()[flow].mode;
+}
+
+/// Turns the fragments of `tape`, which is in the flow of `frame` in a space
+/// `box` large there, to the screen, and the corners of its columns to a flow
+/// whose corner is that of the view.
+pub noinline fn show(tape: *Tape, frame: style.WritingMode, box: geometry.Size) void {
+    const scratch = tape.columnScratch() orelse return;
+    const turned = position.turnedFlows(tape);
+    const screen = if (turned) |flows| flows.screen else frame.sizeOf(box);
+    const all = scratch.all();
+    const has_vertical = for (all) |container| {
+        if (container.mode.isVertical()) break true;
+    } else false;
+    if (!has_vertical) return;
+    for (all) |container| for (container.columns.items) |*column| {
+        const corner = css_flows.rectBetween(.{ .x = column.at.x, .y = column.at.y, .w = 0, .h = 0 }, container.mode, .horizontal_tb, screen);
+        const at = container.mode.flowRect(corner, .{});
+        column.at = .{ .x = at.x, .y = at.y };
+    };
+    for (scratch.cut.broken.items) |*fragment| {
+        fragment.rect = css_flows.rectBetween(fragment.rect, all[fragment.flow].mode, .horizontal_tb, screen);
+    }
+    for (scratch.cut.repeats.items) |*repeat| {
+        repeat.by = css_flows.vectorBetween(repeat.by, all[scratch.cut.places.items[repeat.node].flow].mode, .horizontal_tb);
+    }
+}
+
+/// The writing mode of the columns of container `flow`, in which `none` has
+/// that of the screen.
+pub fn flowMode(scratch: *const css_columns.Scratch, flow: u32) style.WritingMode {
+    return modeOf(scratch, flow, .horizontal_tb);
+}
+
+fn isFragmentBefore(_: void, a: Fragment, b: Fragment) bool {
+    return a.node < b.node or (a.node == b.node and a.column < b.column);
+}
+
+/// `finish` for what stands in columns of the flow that `tape` is in, which
+/// are all of them where not `can_turn`, once the containers are where they
+/// stand.
+inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.Error!void {
+    const scratch = tape.layout_scratch.?.columns.?;
+    const cut = &scratch.cut;
+    const gpa = scratch.gpa;
+    const nodes = tape.nodes.slice();
+    const rects = nodes.items(.rect);
+    const layouts = nodes.items(.layout);
+    const ends = nodes.items(.end);
     for (cut.places.items, 0..) |place, i| {
         const n: u32 = @intCast(i);
         const rect = &rects[n];
+        if (can_turn) {
+            const flows = tape.layout_scratch.?.flows.?;
+            const own = flows.modes.items[n];
+            if (modeOf(scratch, place.flow, own) != flows.frame) {
+                // Its height in its own flow keeps the fractions of a device
+                // pixel that a column of another flow rounds only across.
+                if (own == flows.frame) rect.* = snappedDown(rect.*, 0, scale);
+                continue;
+            }
+        }
         const pieces = cut.piecesOf(n);
         // Where the content box starts in the flow, with no line moved yet.
         var from: Point = .{ .x = rect.x + layouts[n].padding.left, .y = rect.y + layouts[n].padding.top };
@@ -4303,7 +4434,6 @@ pub noinline fn finish(tape: *Tape, scale: f32) Allocator.Error!void {
         }
         if (pieces.len != 0) finishLines(tape, scale, n, from);
     }
-    try repeatHeads(tape);
 }
 
 /// Where the innermost box around `n`, or `n` itself, goes on under a float in
@@ -4513,8 +4643,9 @@ pub fn isShown(tape: *const Tape, rect: Rect) bool {
     const spot = columns.cut.shown orelse return true;
     const container = &columns.all()[spot.flow];
     const column = container.columns.items[spot.column];
-    const x = rect.x + rect.w / 2 - column.at.x;
-    const y = rect.y + rect.h / 2 - column.at.y;
+    const inside = container.mode.flowRect(rect, .{});
+    const x = inside.x + inside.w / 2 - column.at.x;
+    const y = inside.y + inside.h / 2 - column.at.y;
     return x >= 0 and x <= container.width and y >= 0 and y <= column.height;
 }
 
@@ -4567,14 +4698,15 @@ fn isOnPart(tape: *const Tape, n: u32, point: Point, scale: f32, spot: ?Spot) bo
     if (spot) |shown| if (!isIn(tape, n, shown)) return false;
     const paragraphs = tape.paragraphScratch() orelse return holds(rects[n], point);
     const lines = paragraphs.fragmentsOf(tape, n) orelse return holds(rects[n], point);
+    const flow: css_flows.Lines = .of(tape, lines.paragraph);
     const origin = position.lineOrigin(tape, lines.paragraph, lines.inset, n);
     for (lines.all) |fragment| {
         if (fragment.box != lines.box) continue;
         const piece = pieceAround(tape, lines.paragraph, lines.inset.y + (fragment.rect.y + fragment.rect.h / 2) / scale, scale);
         if (spot) |shown| if (piece) |held| if (!shown.holds(columns, placeOf(tape, n).flow, held.column)) continue;
-        const by: Point = if (piece) |held| held.by else .{};
+        const by: Point = if (piece) |held| flow.vectorToTape(held.by) else .{};
         const corner: Point = .{ .x = origin.x + by.x, .y = origin.y + by.y };
-        if (holds(@TypeOf(lines).rectOf(fragment, corner, lines.at, scale), point)) return true;
+        if (holds(inline_layout.Fragments.rectIn(flow, fragment, corner, lines.at, scale), point)) return true;
     }
     return false;
 }

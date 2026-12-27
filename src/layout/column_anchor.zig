@@ -6,6 +6,7 @@
 
 const css_columns = @import("columns.zig");
 const fragments = @import("fragments.zig");
+const flows = @import("flows.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
 const position = @import("position.zig");
@@ -79,12 +80,13 @@ fn pieceOf(tape: *const Tape, lines: inline_layout.Fragments, fragment: inline_l
 /// Where `fragment` of element `n` among the `lines` of a paragraph of `tape`
 /// stands, wherever a column took its line.
 pub fn lineRect(tape: *const Tape, n: u32, lines: inline_layout.Fragments, fragment: inline_layout.Fragment, scale: f32) Rect {
+    const flow: flows.Lines = .of(tape, lines.paragraph);
     var origin = position.lineOrigin(tape, lines.paragraph, lines.inset, n);
     if (tape.columnScratch() != null) {
-        const by = movedLine(tape, lines, fragment, scale);
+        const by = flow.vectorToTape(movedLine(tape, lines, fragment, scale));
         origin = .{ .x = origin.x + by.x, .y = origin.y + by.y };
     }
-    return inline_layout.Fragments.rectOf(fragment, origin, lines.at, scale);
+    return inline_layout.Fragments.rectIn(flow, fragment, origin, lines.at, scale);
 }
 
 /// How far the line of `fragment` stands from where the corner of its paragraph

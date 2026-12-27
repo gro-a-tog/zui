@@ -11,6 +11,7 @@ const geometry = @import("../geometry.zig");
 const css_table = @import("../layout/table.zig");
 const inline_layout = @import("../layout/inline.zig");
 const looks = @import("../looks.zig");
+const logical = @import("../css/logical.zig");
 const position = @import("../layout/position.zig");
 const scene = @import("../scene.zig");
 const space = @import("../space.zig");
@@ -248,7 +249,8 @@ fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32
 fn wholeOf(tape: *const Tape, columns: *const css_columns.Scratch, n: u32) Fragment {
     const place = columns.cut.places.items[n];
     const rect = tape.nodes.items(.rect)[n];
-    return .{ .node = n, .flow = place.flow, .column = place.first, .rect = rect, .offset = 0, .whole = rect.h, .is_first = true, .is_last = true };
+    const whole = css_fragments.flowMode(columns, place.flow).flowRect(rect, .{}).h;
+    return .{ .node = n, .flow = place.flow, .column = place.first, .rect = rect, .offset = 0, .whole = whole, .is_first = true, .is_last = true };
 }
 
 /// A rectangle around what `clip` lets show in each column where its element
@@ -279,33 +281,38 @@ fn cutOf(tape: *const Tape, clip: *const Tape.Clip, container: *const css_column
     const box = tape.nodes.items(.rect)[clip.node];
     const shape: scene.ClipShape = .of(tape, clip);
     // How far inside its border edges it cuts.
-    const left = shape.rect.x + shape.widths.left - box.x;
-    const top = shape.rect.y + shape.widths.top - box.y;
-    const right = box.x + box.w - (shape.rect.x + shape.rect.w - shape.widths.right);
-    const bottom = box.y + box.h - (shape.rect.y + shape.rect.h - shape.widths.bottom);
+    const mode = container.mode;
+    const inner = mode.flowEdges(.{
+        .top = shape.rect.y + shape.widths.top - box.y,
+        .right = box.x + box.w - (shape.rect.x + shape.rect.w - shape.widths.right),
+        .bottom = box.y + box.h - (shape.rect.y + shape.rect.h - shape.widths.bottom),
+        .left = shape.rect.x + shape.widths.left - box.x,
+    });
     const is_clone = css_fragments.isCloned(tape, clip.node);
-    var result: Rect = for (fragments) |fragment| {
+    const result: Rect = for (fragments) |fragment| {
         if (fragment.column != k) continue;
-        const above = if (fragment.is_first or is_clone) top else 0;
-        const below = if (fragment.is_last or is_clone) bottom else 0;
-        const rect = fragment.rect;
-        break .{ .x = rect.x + left, .y = rect.y + above, .w = @max(rect.w - left - right, 0), .h = @max(rect.h - above - below, 0) };
+        const above = if (fragment.is_first or is_clone) inner.top else 0;
+        const below = if (fragment.is_last or is_clone) inner.bottom else 0;
+        const rect = mode.flowRect(fragment.rect, .{});
+        break .{ .x = rect.x + inner.left, .y = rect.y + above, .w = @max(rect.w - inner.left - inner.right, 0), .h = @max(rect.h - above - below, 0) };
     } else past: {
         // What stands above the box or under it in another column.
         if (!clip.edge.is_open_down) return null;
         const nearest = if (k < fragments[0].column) fragments[0] else fragments[fragments.len - 1];
         const across = container.columns.items[k].by.x - container.columns.items[nearest.column].by.x;
-        break :past .{ .x = nearest.rect.x + across + left, .y = 0, .w = @max(nearest.rect.w - left - right, 0), .h = 0 };
+        const rect = mode.flowRect(nearest.rect, .{});
+        break :past .{ .x = rect.x + across + inner.left, .y = 0, .w = @max(rect.w - inner.left - inner.right, 0), .h = 0 };
     };
+    var shown = mode.rectOf(result, .{});
     if (clip.edge.is_open_across) {
-        result.x = -far;
-        result.w = 2 * far;
+        shown.x = -far;
+        shown.w = 2 * far;
     }
     if (clip.edge.is_open_down) {
-        result.y = -far;
-        result.h = 2 * far;
+        shown.y = -far;
+        shown.h = 2 * far;
     }
-    return result;
+    return shown;
 }
 
 /// Paints each of `fragments`, those of box `n`. A box that is cloned paints
@@ -336,16 +343,17 @@ fn paintBroken(
     };
     const look = nodes.items(.paint)[n];
     const is_clone = css_fragments.isCloned(tape, n);
+    const mode = css_fragments.flowMode(tape.columnScratch().?, if (fragments.len == 0) css_columns.none else fragments[0].flow);
     const is_plain = tape.decorOf(n) == null and substitute == null;
     const pointed: ?*Tape.Target = if (tape.targetOf(n)) |found| &tape.targets.items[found] else null;
     const has_look = if (pointed) |found| found.flags.hasAny(.looks) else false;
     var drawn: ?Rect = null;
     for (fragments) |*fragment| {
         fragment.record = css_columns.none;
-        fragment.is_slice = !is_clone and is_plain and fitsRadii(look, fragment.*);
+        fragment.is_slice = !is_clone and is_plain and fitsRadii(look, fragment.*, mode);
         if (fragment.is_slice) {
             const record: u32 = @intCast(segment.records.items.len);
-            if (try paintSlice(gpa, tape, segment, look, fragment.*, has_look)) |part| {
+            if (try paintSlice(gpa, tape, segment, look, fragment.*, mode, has_look)) |part| {
                 segment.records.items[record] = segment.records.items[record].faded(alpha);
                 fragment.record = record;
                 if (has_look) {
@@ -356,11 +364,11 @@ fn paintBroken(
             }
             continue;
         }
-        rect.* = paintedRect(fragment.*, is_clone);
+        rect.* = paintedRect(fragment.*, mode, is_clone);
         if (substitute) |own| own.rect = .{ .x = rect.x + background.x - whole.x, .y = rect.y, .w = rect.w + background.w - whole.w, .h = rect.h };
-        const run = if (is_clone) undefined else try into.openCut(gpa, tape, bandOf(fragment.*));
+        const run = if (is_clone) undefined else try into.openCut(gpa, tape, bandOf(fragment.*, mode));
         if (try scene.paintOwn(has_runs, target, gpa, system, frame, tape, segment, segments, n, alpha)) |part| {
-            const shown = if (is_clone) part else cutTo(part, bandOf(fragment.*));
+            const shown = if (is_clone) part else cutTo(part, bandOf(fragment.*, mode));
             drawn = if (drawn) |inside| scene.hull(inside, shown) else shown;
         }
         if (has_look) fragment.record = pointed.?.record;
@@ -384,7 +392,7 @@ pub fn areaAround(tape: *const Tape, substitute: *const css_table.Substitute, pi
     const n = substitute.node;
     for (columns.cut.fragmentsOf(n)) |fragment| {
         const shown = scene.intersect(fragment.rect, piece);
-        if (shown.w > 0 and shown.h > 0) return paintedRect(fragment, css_fragments.isCloned(tape, n));
+        if (shown.w > 0 and shown.h > 0) return paintedRect(fragment, css_fragments.flowMode(columns, fragment.flow), css_fragments.isCloned(tape, n));
     }
     if (substitute.part != .column) return substitute.rect;
     const parents = tape.nodes.items(.parent);
@@ -396,9 +404,11 @@ pub fn areaAround(tape: *const Tape, substitute: *const css_table.Substitute, pi
 
 /// The box that paint draws for `fragment`: itself where the box is cloned,
 /// and the whole box, of which the fragment shows its part, where not.
-fn paintedRect(fragment: Fragment, is_clone: bool) Rect {
+/// `mode` is that of its columns.
+fn paintedRect(fragment: Fragment, mode: style.WritingMode, is_clone: bool) Rect {
     if (is_clone) return fragment.rect;
-    return .{ .x = fragment.rect.x, .y = fragment.rect.y - fragment.offset, .w = fragment.rect.w, .h = fragment.whole };
+    const rect = mode.flowRect(fragment.rect, .{});
+    return mode.rectOf(.{ .x = rect.x, .y = rect.y - fragment.offset, .w = rect.w, .h = fragment.whole }, .{});
 }
 
 /// `scene.repaint` for element `n` of `tape`, an element with a look that
@@ -427,7 +437,7 @@ pub noinline fn repaint(
             continue;
         }
         if (!fragment.is_slice) {
-            is_changed = scene.repaint(segment, fragment.record, paintedRect(fragment, is_clone), look, shadow, gradient, alpha) or is_changed;
+            is_changed = scene.repaint(segment, fragment.record, paintedRect(fragment, css_fragments.flowMode(columns, fragment.flow), is_clone), look, shadow, gradient, alpha) or is_changed;
             continue;
         }
         const record = &segment.records.items[fragment.record];
@@ -612,40 +622,70 @@ fn rectIn(tape: *const Tape, n: u32, spot: css_fragments.Spot) Rect {
             top = @min(top, @max(inside.top, column.start));
         }
     }
-    const first = if (fragments.len != 0) fragments[0].rect else whole;
+    const mode = scratch.all()[spot.flow].mode;
+    const first = mode.flowRect(if (fragments.len != 0) fragments[0].rect else whole, .{});
     const by = columns[place.first].by;
-    return .{ .x = first.x + column.by.x - by.x, .y = first.y - place.top + top + column.by.y - by.y, .w = first.w, .h = 0 };
+    return mode.rectOf(.{ .x = first.x + column.by.x - by.x, .y = first.y - place.top + top + column.by.y - by.y, .w = first.w, .h = 0 }, .{});
 }
 
 /// Whether the round corners of a box lie inside `fragment` where it has
 /// them, so that a quad of its own draws it.
-fn fitsRadii(look: Tape.Paint, fragment: Fragment) bool {
+fn fitsRadii(look: Tape.Paint, fragment: Fragment, mode: style.WritingMode) bool {
     const radii = look.radius;
-    const top = @max(radii.top_left, radii.top_right);
-    const bottom = @max(radii.bottom_left, radii.bottom_right);
+    if (std.meta.eql(radii, .{})) return true;
+    const top = radiusAt(radii, sideOf(mode, .top));
+    const bottom = radiusAt(radii, sideOf(mode, .bottom));
     if (top == 0 and bottom == 0) return true;
+    const height = mode.flowRect(fragment.rect, .{}).h;
     const above = fragment.offset;
-    const below = fragment.whole - fragment.offset - fragment.rect.h;
-    return (above >= top or (fragment.is_first and fragment.rect.h >= top)) and (below >= bottom or (fragment.is_last and fragment.rect.h >= bottom)) and top + bottom <= fragment.whole;
+    const below = fragment.whole - fragment.offset - height;
+    return (above >= top or (fragment.is_first and height >= top)) and (below >= bottom or (fragment.is_last and height >= bottom)) and top + bottom <= fragment.whole;
+}
+
+/// The side on screen of a box whose side in the flow of `mode` is `side`.
+pub fn sideOf(mode: style.WritingMode, side: logical.Side) logical.Side {
+    const flow: logical.Flow = .{ .mode = mode };
+    return flow.sideOf(side);
+}
+
+/// The corners at `side` of a box.
+fn cornersAt(side: logical.Side) [2]std.meta.FieldEnum(geometry.Corners) {
+    return switch (side) {
+        .top => .{ .top_left, .top_right },
+        .right => .{ .top_right, .bottom_right },
+        .bottom => .{ .bottom_left, .bottom_right },
+        .left => .{ .top_left, .bottom_left },
+    };
+}
+
+/// The larger radius of the two corners at `side`.
+pub fn radiusAt(radii: geometry.Corners, side: logical.Side) f32 {
+    var largest: f32 = 0;
+    for (cornersAt(side)) |corner| switch (corner) {
+        inline else => |name| largest = @max(largest, @field(radii, @tagName(name))),
+    };
+    return largest;
+}
+
+/// Takes the border and the round corners at `side` from a slice of a box.
+pub fn squareOff(widths: *geometry.Edges, radii: *geometry.Corners, side: logical.Side) void {
+    switch (side) {
+        inline else => |name| @field(widths, @tagName(name)) = 0,
+    }
+    for (cornersAt(side)) |corner| switch (corner) {
+        inline else => |name| @field(radii, @tagName(name)) = 0,
+    };
 }
 
 /// Appends the quad of `fragment`, with the edges of the box where it has
 /// them. Returns its rectangle, or null when it shows nothing and has no
 /// look that may.
-fn paintSlice(gpa: Allocator, tape: *const Tape, segment: *Segment, look: Tape.Paint, fragment: Fragment, has_look: bool) Allocator.Error!?Rect {
+fn paintSlice(gpa: Allocator, tape: *const Tape, segment: *Segment, look: Tape.Paint, fragment: Fragment, mode: style.WritingMode, has_look: bool) Allocator.Error!?Rect {
     if (!has_look and look.background.a == 0 and (look.border_color.a == 0 or !scene.hasBorder(look.border_widths))) return null;
     var widths = look.border_widths;
     var radii = look.radius;
-    if (!fragment.is_first) {
-        widths.top = 0;
-        radii.top_left = 0;
-        radii.top_right = 0;
-    }
-    if (!fragment.is_last) {
-        widths.bottom = 0;
-        radii.bottom_left = 0;
-        radii.bottom_right = 0;
-    }
+    if (!fragment.is_first) squareOff(&widths, &radii, sideOf(mode, .top));
+    if (!fragment.is_last) squareOff(&widths, &radii, sideOf(mode, .bottom));
     try segment.records.ensureUnusedCapacity(gpa, 1 + tape.nodes.len + tape.decors.items.len);
     segment.records.appendAssumeCapacity(.quad(.{
         .rect = fragment.rect,
@@ -659,18 +699,21 @@ fn paintSlice(gpa: Allocator, tape: *const Tape, segment: *Segment, look: Tape.P
 
 /// What a fragment shows of its box: all beside it, and past an edge of the
 /// box that it has.
-fn bandOf(fragment: Fragment) Rect {
-    const top = if (fragment.is_first) -far else fragment.rect.y;
-    const bottom = if (fragment.is_last) far else fragment.rect.y + fragment.rect.h;
-    return .{ .x = -far, .y = top, .w = 2 * far, .h = bottom - top };
+fn bandOf(fragment: Fragment, mode: style.WritingMode) Rect {
+    const rect = mode.flowRect(fragment.rect, .{});
+    const top = if (fragment.is_first) -far else rect.y;
+    const bottom = if (fragment.is_last) far else rect.y + rect.h;
+    return mode.rectOf(.{ .x = -far, .y = top, .w = 2 * far, .h = bottom - top }, .{});
 }
 
 const far = 1e6;
 
 fn cutTo(rect: Rect, band: Rect) Rect {
+    const left = @max(rect.x, band.x);
     const top = @max(rect.y, band.y);
+    const right = @min(rect.x + rect.w, band.x + band.w);
     const bottom = @min(rect.y + rect.h, band.y + band.h);
-    return .{ .x = rect.x, .y = top, .w = rect.w, .h = @max(bottom - top, 0) };
+    return .{ .x = left, .y = top, .w = @max(right - left, 0), .h = @max(bottom - top, 0) };
 }
 
 /// Draws the rules of container `m` over its background: one in the middle of
@@ -691,8 +734,8 @@ fn paintRules(target: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segme
         if (k == row.first or row.shown <= 0 or column.is_hidden) continue;
         if (columns.cut.shown) |spot| if (!spot.holds(columns, m, @intCast(k))) continue;
         const x = @round((column.at.x - (container.gap + width) / 2) * scale) / scale;
-        const rect: Rect = .{ .x = x, .y = column.at.y, .w = width, .h = row.shown };
-        segment.records.appendAssumeCapacity(ruleOf(rect, color, declared.column_rule_style));
+        const rect = container.mode.rectOf(.{ .x = x, .y = column.at.y, .w = width, .h = row.shown }, .{});
+        segment.records.appendAssumeCapacity(ruleOf(rect, color, declared.column_rule_style, sideOf(container.mode, .left)));
         drawn = if (drawn) |inside| scene.hull(inside, rect) else rect;
     }
     if (alpha != 1) for (segment.records.items[first..]) |*record| {
@@ -702,20 +745,31 @@ fn paintRules(target: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segme
 }
 
 /// The record of a rule at `rect`: a quad, or, of another style than
-/// `solid`, the left side of a box as wide as that side.
-fn ruleOf(rect: Rect, color: geometry.Color, drawn: style.BorderStyle) Record {
+/// `solid`, side `side` of a box as wide as that side.
+fn ruleOf(rect: Rect, color: geometry.Color, drawn: style.BorderStyle, side: logical.Side) Record {
     if (drawn == .solid) return .quad(.{ .rect = rect, .background = color });
     var styles: style.BorderStyles = .all(.hidden);
-    // The values mean what they do for the borders of a table that collapse
-    // (css-multicol-1 §4.4).
-    styles.left = switch (drawn) {
-        .inset => .ridge,
-        .outset => .groove,
-        else => drawn,
-    };
-    // Wide enough that no pixel of the side is nearer to the right one.
-    const box: Rect = .{ .x = rect.x, .y = rect.y, .w = 4 * rect.w, .h = rect.h };
-    return .styledQuad(.{ .rect = box, .border_color = color, .border_widths = .{ .left = rect.w } }, styles);
+    var widths: geometry.Edges = .{};
+    var box = rect;
+    switch (side) {
+        inline else => |name| {
+            const is_across = name == .left or name == .right;
+            // The values mean what they do for the borders of a table that
+            // collapse (css-multicol-1 §4.4).
+            @field(styles, @tagName(name)) = switch (drawn) {
+                .inset => .ridge,
+                .outset => .groove,
+                else => drawn,
+            };
+            @field(widths, @tagName(name)) = if (is_across) rect.w else rect.h;
+            // Wide enough that no pixel of the side is nearer to the other.
+            const extent = if (is_across) "w" else "h";
+            @field(box, extent) = 4 * @field(rect, extent);
+            if (name == .right) box.x -= 3 * rect.w;
+            if (name == .bottom) box.y -= 3 * rect.h;
+        },
+    }
+    return .styledQuad(.{ .rect = box, .border_color = color, .border_widths = widths }, styles);
 }
 
 /// Moves the records that run or inline box `n` of a paragraph drew, from
@@ -731,14 +785,17 @@ pub noinline fn moveLines(tape: *const Tape, segment: *Segment, p: u32, n: u32, 
     if (pieces.len == 0) return null;
     const nodes = tape.nodes.slice();
     const kept = &paragraphs.kept.items[p];
-    const box = nodes.items(.rect)[paragraph];
+    const mode = css_fragments.flowMode(columns, pieces[0].flow);
+    const box = mode.flowRect(nodes.items(.rect)[paragraph], .{});
     // A `relative` inline box moves what is in it once its lines are cut.
-    const top = box.y + kept.inset.y + position.shiftAround(tape, paragraph, n).y;
+    const moved = position.shiftAround(tape, paragraph, n);
+    const top = box.y + kept.inset.y + mode.flowRect(.{ .x = moved.x, .y = moved.y }, .{}).y;
     const lines = kept.lines.lines.items;
     const corner = kept.corner.offset().y;
     var drawn: ?Rect = null;
     for (segment.records.items[first..]) |*record| {
-        const middle = (record.rect.y + record.rect.h / 2 - top) * scale;
+        const rect = mode.flowRect(record.rect, .{});
+        const middle = (rect.y + rect.h / 2 - top) * scale;
         const line = @min(std.sort.upperBound(inline_layout.Line, lines, middle, orderLine), lines.len - 1);
         const piece = pieceOf(pieces, @intCast(line));
         if (k) |column| if (piece.column != column) {
@@ -747,8 +804,12 @@ pub noinline fn moveLines(tape: *const Tape, segment: *Segment, p: u32, n: u32, 
         };
         // Each line goes on the device pixel nearest to its own place.
         const baseline = lines[line].top + lines[line].baseline + corner;
-        record.rect.x += @round(piece.by.x * scale) / scale;
-        record.rect.y += (@round(baseline + piece.by.y * scale) - @round(baseline)) / scale;
+        const by = mode.rectOf(.{
+            .x = @round(piece.by.x * scale) / scale,
+            .y = (@round(baseline + piece.by.y * scale) - @round(baseline)) / scale,
+        }, .{});
+        record.rect.x += by.x;
+        record.rect.y += by.y;
         drawn = if (drawn) |inside| scene.hull(inside, record.rect) else record.rect;
     }
     return drawn;

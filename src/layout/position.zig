@@ -295,15 +295,22 @@ pub const Scratch = struct {
 /// An inline box and how far its insets move it.
 pub const Shift = struct {
     node: u32,
+    /// How far it moves on screen.
     by: Point,
 };
 
 /// Where the lines of paragraph box `paragraph` of `tape` start for element
 /// `n` among its runs: at the corner of the content box, `inset` from the
-/// box's, moved with each `relative` inline box around `n` (CSS 2.2 §9.4.3).
+/// box's in the flow of the lines, moved with each `relative` inline box around `n` (CSS 2.2 §9.4.3).
 pub fn lineOrigin(tape: *const Tape, paragraph: u32, inset: Point, n: u32) Point {
     const box = tape.nodes.items(.rect)[paragraph];
     const by = if (hasShift(tape)) shiftAround(tape, paragraph, n) else Point{};
+    const lines: flows.Lines = .of(tape, paragraph);
+    if (!lines.isPlain()) {
+        const corner = lines.cornerOf(box);
+        const start = lines.vectorToTape(inset);
+        return .{ .x = corner.x + start.x + by.x, .y = corner.y + start.y + by.y };
+    }
     return .{ .x = box.x + inset.x + by.x, .y = box.y + inset.y + by.y };
 }
 
@@ -326,7 +333,14 @@ pub fn shiftAround(tape: *const Tape, paragraph: u32, n: u32) Point {
         by.x += shift.by.x;
         by.y += shift.by.y;
     }
-    return by;
+    return if (frameOf(tape)) |frame| flows.vectorBetween(by, .horizontal_tb, frame) else by;
+}
+
+/// The flow that `tape`, which has a vertical element, is in, or null for any
+/// other tape.
+fn frameOf(tape: *const Tape) ?style.WritingMode {
+    const scratch = tape.layout_scratch orelse return null;
+    return if (scratch.has_modes) scratch.flows.?.frame else null;
 }
 
 /// A positioned element or a stacking context of a view mounted in a slot,
@@ -740,6 +754,14 @@ pub fn startsReversed(tape: *const Tape, n: u32) [2]bool {
     return flows.isReversed(turned.modes.items[n], is_rtl, turned.frame);
 }
 
+/// Keeps the size on screen of `space`, which `tape` was laid out in, for what
+/// turns the tape.
+pub fn keepScreen(tape: *const Tape, space: layout.Space) void {
+    const turned = tape.layout_scratch.?.flows.?;
+    const block = initialBlock(space, tape.nodes.items(.rect)[0]);
+    turned.screen = turned.frame.sizeOf(.{ .w = block.w, .h = block.h });
+}
+
 /// The flow that a tape with more than one writing mode is laid out in, from
 /// which it turns to that of each element out of flow and back.
 const Home = struct {
@@ -751,11 +773,11 @@ const Home = struct {
     viewport: ?geometry.Size,
 
     fn of(turned: *flows.Scratch, scratch: *const Scratch, tape: *const Tape, space: layout.Space) Home {
-        const block = initialBlock(space, tape.nodes.items(.rect)[0]);
+        keepScreen(tape, space);
         return .{
             .turned = turned,
             .frame = turned.frame,
-            .screen = turned.frame.sizeOf(.{ .w = block.w, .h = block.h }),
+            .screen = turned.screen,
             .space = space,
             .viewport = scratch.viewport,
         };
@@ -774,6 +796,13 @@ const Home = struct {
         scratch.around = none;
         @memset(scratch.across.items, .{});
         return space;
+    }
+
+    /// `turnTo` for the flow in which element `n` takes its place: its own,
+    /// or for one that takes it from an anchor that of the screen.
+    fn turnFor(home: *const Home, scratch: *Scratch, tape: *Tape, n: u32, is_held: bool) layout.Space {
+        const is_shown = is_held or scratch.recordOf(n).?.position == .anchored;
+        return home.turnTo(scratch, tape, if (is_shown) .horizontal_tb else home.turned.modes.items[n]);
     }
 
     fn turnBack(home: *const Home, scratch: *Scratch, tape: *Tape) void {
@@ -869,8 +898,9 @@ noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     const count = own.count();
     if (count == 0 or (count == 1 and before == null)) return null;
     const borders = tape.nodes.items(.paint)[n].border_widths;
+    const lines: flows.Lines = .of(tape, own.paragraph);
     var start: ?Rect = null;
-    if (before) |fragment| start = inside(column_anchor.lineRect(tape, n, own, fragment, scale), borders);
+    if (before) |fragment| start = lines.fromTape(inside(column_anchor.lineRect(tape, n, own, fragment, scale), borders));
     var end: Rect = undefined;
     // The parts of one line come from the end of the box to its start, which
     // has the index 0.
@@ -880,7 +910,7 @@ noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     var is_last = false;
     for (own.all) |fragment| {
         if (fragment.box != own.box) continue;
-        const rect = inside(column_anchor.lineRect(tape, n, own, fragment, scale), borders);
+        const rect = lines.fromTape(inside(column_anchor.lineRect(tape, n, own, fragment, scale), borders));
         if (is_line_done) {
             end = rect;
             is_last = !is_cloned and switch (own.direction) {
@@ -900,12 +930,12 @@ noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     switch (own.direction) {
         .left_to_right => {
             const left = start.?.x;
-            return .{ .x = left, .y = top, .w = @max(end.x + end.w - left, 0), .h = height };
+            return lines.toTape(.{ .x = left, .y = top, .w = @max(end.x + end.w - left, 0), .h = height });
         },
         .right_to_left => {
             const right = start.?.x + start.?.w;
             const width = @max(right - end.x, 0);
-            return .{ .x = right - width, .y = top, .w = width, .h = height };
+            return lines.toTape(.{ .x = right - width, .y = top, .w = width, .h = height });
         },
     }
 }
@@ -1203,20 +1233,27 @@ noinline fn runCut(
     const has_grid = tape.grids.items.len != 0;
     if (has_grid) try grid_area.gather(scratch, tape);
     try gather(scratch, tape, 0);
+    const can_turn = comptime leaf_callback.isNested(@TypeOf(context));
     const size = try layOutPart(Error, scratch, tape, space, context, leafSize, .{}, .{ false, false });
+    const turned = if (can_turn) turnedFlows(tape) else null;
+    const base: Home = if (turned) |found| .of(found, scratch, tape, space) else undefined;
+    defer if (turned != null) base.turnBack(scratch, tape);
+    const home = if (can_turn) (if (turned != null) &base else null) else {};
     try fragments.cutFlow(tape, space.scale);
     const columns = tape.layout_scratch.?.columns.?;
     if (columns.is_changed and !columns.is_last) return null;
     try moveRelative(true, scratch, tape, 0, @intCast(tape.nodes.len), space);
     const anchors = css_anchor.Declared.taking(scratch);
     for (if (anchors) |declared| try css_anchor.sequence(declared, scratch, tape, space.scale) else scratch.outs.items) |n| {
+        const is_held = if (anchors) |declared| css_anchor.isHeld(declared, scratch, n) else false;
+        const own_space = if (turned != null) base.turnFor(scratch, tape, n, is_held) else space;
         if (has_grid) try grid_area.markEmpty(scratch, tape, n);
-        if (anchors) |declared| if (css_anchor.isHeld(declared, scratch, n)) {
-            try placeFitting(Error, declared, scratch, tape, n, space, context, leafSize, if (comptime leaf_callback.isNested(@TypeOf(context))) null else {});
+        if (is_held) {
+            try placeFitting(Error, anchors.?, scratch, tape, n, own_space, context, leafSize, home);
             continue;
-        };
-        try placeOut(.columns, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize, if (comptime leaf_callback.isNested(@TypeOf(context))) null else {});
-        try cutOut(scratch, tape, n, space);
+        }
+        try placeOut(.columns, Error, scratch, tape, tape.nodes.slice(), n, own_space, context, leafSize, home);
+        try cutOut(scratch, tape, n, own_space, if (turned != null) &base else null);
     }
     if (anchors) |declared| try hideAnchored(declared, scratch, tape);
     try hideCutAway(scratch, tape);
@@ -1225,20 +1262,24 @@ noinline fn runCut(
 
 /// Cuts element `n`, which is out of flow and placed, in the columns that
 /// hold its containing block (css-break-3 §4.4), and moves what is relative
-/// in it, which goes after the cut.
-noinline fn cutOut(scratch: *Scratch, tape: *Tape, n: u32, space: layout.Space) Allocator.Error!void {
+/// in it, which goes after the cut. `home` is what the tape turns by, or null
+/// for one of one writing mode, and `own_space` its space.
+noinline fn cutOut(scratch: *Scratch, tape: *Tape, n: u32, own_space: layout.Space, home: ?*const Home) Allocator.Error!void {
     const record = scratch.recordOf(n).?;
+    const is_placed = record.position == .absolute or record.position == .fixed;
+    const around = if (is_placed) containerPastSpans(scratch, tape, n, record.position) else null;
+    const mode = if (home != null) fragments.modeOfFlow(tape, around) else null;
+    const space = if (mode) |found| home.?.turnTo(scratch, tape, found) else own_space;
     const offsets = lengthsOf(tape, &rareLayoutOf(tape, n)).inset;
     const inset = record.inset;
     const is_static: [2]bool = .{
         resolveLength(inset.left, offsets.left, 0) == null and resolveLength(inset.right, offsets.right, 0) == null,
         resolveLength(inset.top, offsets.top, 0) == null and resolveLength(inset.bottom, offsets.bottom, 0) == null,
     };
-    const is_placed = record.position == .absolute or record.position == .fixed;
     // An area or `anchor-center` places it whatever its insets are.
     const held = heldOf(scratch);
     try fragments.cutOut(tape, space.scale, n, .{
-        .around = if (is_placed) containerPastSpans(scratch, tape, n, record.position) else null,
+        .around = around,
         .is_static = if (!is_placed) .{ false, false } else if (held) |taken| .{ is_static[0] and !taken.isPlacing(0), is_static[1] and !taken.isPlacing(1) } else is_static,
     });
     try moveRelative(true, scratch, tape, n, tape.nodes.items(.end)[n], space);
@@ -1771,11 +1812,7 @@ noinline fn placeInAreas(
     if (anchors != null) clearOuts(scratch, tape);
     for (if (anchors) |declared| try css_anchor.sequence(declared, scratch, tape, space.scale) else scratch.outs.items) |n| {
         const is_held = if (anchors) |declared| css_anchor.isHeld(declared, scratch, n) else false;
-        const own_space = if (turned) |found| own: {
-            // What an anchor gives a box is by the sides on screen.
-            const is_shown = is_held or scratch.recordOf(n).?.position == .anchored;
-            break :own base.turnTo(scratch, tape, if (is_shown) .horizontal_tb else found.modes.items[n]);
-        } else space;
+        const own_space = if (turned != null) base.turnFor(scratch, tape, n, is_held) else space;
         try grid_area.markEmpty(scratch, tape, n);
         holdBlockOverLines(scratch, tape, n, space.scale);
         if (is_held) {
@@ -1831,7 +1868,12 @@ noinline fn placeFitting(
                 try placeOut(.grids, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize, home);
         }
         option = try trials.after(declared, scratch, tape, marginBoxOf(scratch, tape, n, block), room, space.scale);
-        if (option == null and scratch.is_cut) try cutOut(scratch, tape, n, space);
+        if (option != null or !scratch.is_cut) continue;
+        const base: ?*const Home = if (comptime leaf_callback.isNested(@TypeOf(context))) home else null;
+        const own = if (base) |found| found.turned.frame else undefined;
+        try cutOut(scratch, tape, n, space, base);
+        // `release` puts back what the element declares in this flow.
+        if (base) |found| _ = found.turnTo(scratch, tape, own);
     }
 }
 
@@ -2600,7 +2642,10 @@ fn moveRelative(comptime can_turn: bool, scratch: *Scratch, tape: *Tape, begin: 
         const shift = relativeShift(can_turn, scratch, tape, record, space);
         if (!shift.rest.eql(.{})) try moveTexts(scratch, tape, n, shift.rest, space.scale);
         if (shift.whole.x == 0 and shift.whole.y == 0) continue;
-        if (isInlineBox(tape, n)) try scratch.shifts.append(scratch.gpa, .{ .node = n, .by = shift.whole });
+        if (isInlineBox(tape, n)) try scratch.shifts.append(scratch.gpa, .{
+            .node = n,
+            .by = if (frameOf(tape)) |frame| flows.vectorBetween(shift.whole, frame, .horizontal_tb) else shift.whole,
+        });
         for (rects[n..ends[n]]) |*rect| {
             rect.x += shift.whole.x;
             rect.y += shift.whole.y;
@@ -2621,6 +2666,7 @@ noinline fn moveTexts(scratch: *const Scratch, tape: *Tape, n: u32, rest: LineCa
         }
     };
     if (scratch.is_cut or isInlineBox(tape, n)) return;
+    if (turnedFlows(tape)) |turned| if (turned.modes.items[n] != turned.frame) return;
     const corners: Corners = .{ .items = tape.layout_scratch.?.corners.items };
     if (corners.items.len < tape.nodes.len) return;
     const paragraphs = tape.paragraphScratch() orelse return layout.moveCorners(null, tape, n, rest, corners);
