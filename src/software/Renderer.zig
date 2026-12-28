@@ -2704,7 +2704,7 @@ const Styled = struct {
     /// What side `side` shows at `point`, as `sideColor` says.
     fn lookOf(styled: Styled, side: usize, point: Vec2) Shown {
         const width = styled.quad.border_widths[side];
-        const across = acrossBorder(styled.quad, point, width);
+        const across = acrossBorder(styled.quad, styled.box, side, point, width);
         const along, const side_length = alongSide(styled.box, side, point);
         return sideColor(styled.styles[side], side, width, across, along, side_length, .{ styled.plain, styled.dark, styled.light });
     }
@@ -2715,11 +2715,16 @@ fn mixOver(from: Premultiplied, to: Premultiplied, share: f32) Premultiplied {
     return from + (to - from) * splat4(share);
 }
 
+/// How far a point in `box` is from its top, right, bottom and left edge.
+fn edgeDistances(box: Box, point: Vec2) [4]f32 {
+    return .{ point[1] - box.min[1], box.max[0] - point[0], box.max[1] - point[1], point[0] - box.min[0] };
+}
+
 /// The share of the pixel centered on `point` on the side of `h`, the top or
 /// the bottom, of the line from the outer corner to the inner one at its
 /// corner with `v`. A side with no width has none of the corner.
 fn mitreShare(box: Box, widths: [4]f32, h: usize, v: usize, point: Vec2) f32 {
-    const distances: [4]f32 = .{ point[1] - box.min[1], box.max[0] - point[0], box.max[1] - point[1], point[0] - box.min[0] };
+    const distances = edgeDistances(box, point);
     const width_h = widths[h];
     const width_v = widths[v];
     if (width_v <= 0) return 1;
@@ -2733,7 +2738,7 @@ fn mitreShare(box: Box, widths: [4]f32, h: usize, v: usize, point: Vec2) f32 {
 /// with no width is never nearest. Ties go to the left over the top and the
 /// bottom, and to those over the right, as WebKit's aliased mitres give it.
 fn sideAt(box: Box, widths: [4]f32, point: Vec2) usize {
-    const distances: [4]f32 = .{ point[1] - box.min[1], box.max[0] - point[0], box.max[1] - point[1], point[0] - box.min[0] };
+    const distances = edgeDistances(box, point);
     var best: usize = 0;
     var best_share = std.math.inf(f32);
     for ([4]usize{ 3, 0, 2, 1 }) |side| {
@@ -2748,12 +2753,14 @@ fn sideAt(box: Box, widths: [4]f32, point: Vec2) usize {
     return best;
 }
 
-/// How far into a border of `width` a point is, from its outer edge, in
-/// device pixels: the share of the way from the outer shape to the inner
-/// one, which follows a rounded corner.
-fn acrossBorder(quad: Quad, point: Vec2, width: f32) f32 {
+/// How far into side `side`, `width` wide, a point is from its outer edge, in
+/// device pixels: near a rounded corner, the share of the way from the outer
+/// shape to the inner one, which follows the corner.
+fn acrossBorder(quad: Quad, box: Box, side: usize, point: Vec2, width: f32) f32 {
     const from_outer = point - quad.outer.center;
-    const into = -quad.outer.signedDistance(@abs(from_outer) - quad.outer.half_size, @splat(quad.cornerRadius(from_outer)));
+    const radius = quad.cornerRadius(from_outer);
+    if (radius <= 0) return std.math.clamp(edgeDistances(box, point)[side], 0, width);
+    const into = -quad.outer.signedDistance(@abs(from_outer) - quad.outer.half_size, @splat(radius));
     const from_inner = point - quad.inner.center;
     const border_width: Vec2 = .{
         quad.border_widths[if (from_inner[0] < 0) 3 else 1],

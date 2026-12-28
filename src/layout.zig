@@ -5027,9 +5027,16 @@ fn Pass(
                         (comptime axis.other()).position(&columns.rect[c]).* = index;
                     }
                 }
-                if (count == 0) break;
+                if (count == 0) {
+                    if (index == 0 and pass.scratch.gaps != null) try noteItemGaps(pass.scratch, columns, axis, n, &line, 0, true, 0, 0, start, inner, basis);
+                    break;
+                }
                 const taken = if (is_rare) try pass.whole.resolveRare(axis, line, count, used, gap, inner, basis, is_held) else try pass.resolve(axis, false, line, count, used, gap, inner, basis, false);
                 pass.place(axis, n, line, count, taken, gap, start, inner, basis);
+                if (pass.scratch.gaps != null) {
+                    @branchHint(.unlikely);
+                    try noteItemGaps(pass.scratch, columns, axis, n, &line, count, index == 0, taken.size, taken.autos, start, inner, basis);
+                }
                 if (!is_multi) break;
                 line = after;
             }
@@ -6591,7 +6598,7 @@ fn Pass(
                 if (pass.scratch.gaps) |gaps| {
                     @branchHint(.unlikely);
                     const flexbox = pass.columns.rareLayoutOf(n);
-                    if (flexbox.lengths != Tape.RareLayout.none) try gaps.noteLine(pass.scratch.gpa, flexbox.lengths, is_first, cursor - start, size, line.count, if (flexbox.wrap == .wrap_reverse) inner else null);
+                    if (pass.columns.lengthsOf(flexbox).gap_rules != null) try gaps.noteLine(pass.scratch.gpa, flexbox.lengths, is_first, cursor - start, size, line.count, if (flexbox.wrap == .wrap_reverse) inner else null);
                     is_first = false;
                 }
                 try pass.alignLine(axis, n, first, line, cursor, size, .{ .start = start, .inner = inner }, basis, mirror);
@@ -6873,6 +6880,33 @@ noinline fn noteGridGaps(scratch: *Tape.LayoutScratch, columns: Columns, n: usiz
         if (item.subgrid == null) continue;
         const inside = columns.rareLayoutOf(node);
         if (columns.lengthsOf(inside).gap_rules != null) try gaps.noteGrid(scratch.gpa, inside.lengths, layout, items, index, columns.gridOf(node).?.is_turned);
+    }
+}
+
+/// Notes the gaps between the `count` items from `first` on, a line of flex
+/// container `n`, once they are placed. They take `size` of its content box,
+/// which starts at `start` and is `inner` long along `axis`, and `autos` of
+/// their margins are `auto`. Out of line, as few containers have a line in a
+/// gap.
+noinline fn noteItemGaps(scratch: *Tape.LayoutScratch, columns: Columns, comptime axis: Axis, n: usize, first: *const Items, count: u32, is_first: bool, size: f32, autos: u32, start: f32, inner: f32, basis: ?f32) Allocator.Error!void {
+    const own = columns.rareLayoutOf(n);
+    if (columns.lengthsOf(own).gap_rules == null) return;
+    const gaps = scratch.gaps.?;
+    if (is_first) try gaps.startItems(scratch.gpa, own.lengths);
+    const auto = if (autos == 0) 0 else @max(inner - size, 0) / @as(f32, @floatFromInt(autos));
+    var items = first.*;
+    // Where the item before ends, on the side of the next.
+    var last: f32 = undefined;
+    for (0..count) |i| {
+        const c = items.next().?;
+        const flexbox = columns.rareLayoutOf(c);
+        const rect = &columns.rect[c];
+        const before = axis.position(rect).* - start - columns.marginOn(flexbox, axis.before(), basis, auto);
+        const after = axis.position(rect).* - start + axis.extent(rect).* + columns.marginOn(flexbox, axis.after(), basis, auto);
+        const is_mirrored = axis == .horizontal and own.is_rtl;
+        const edges: [2]f32 = if (is_mirrored) .{ inner - after, inner - before } else .{ before, after };
+        if (i != 0) try gaps.noteItemGap(scratch.gpa, own.lengths, if (own.reverse) .{ edges[1], last } else .{ last, edges[0] });
+        last = if (own.reverse) edges[0] else edges[1];
     }
 }
 

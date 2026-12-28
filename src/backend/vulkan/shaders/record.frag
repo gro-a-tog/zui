@@ -517,12 +517,19 @@ uint sideStyle(int side) {
 // What side `side` of a styled quad shows at `p`: its color, over the
 // background, and in `shown` how much of it covers the background there.
 // `into` and `out_of` are how far into the border `p` is from the outer
-// shape and from the inner one.
+// shape and from the inner one, which tell how far into the side it is near
+// a rounded corner.
 vec4 sideLook(int side, vec2 p, float into, float out_of, out float shown) {
     vec2 box_min = outer.xy - outer.zw;
     vec2 box_max = outer.xy + outer.zw;
     float width = widths[side];
-    float across = into + out_of > 0.0 ? width * clamp(into / (into + out_of), 0.0, 1.0) : 0.0;
+    float across = 0.0;
+    if (cornerRadius(p - outer.xy) <= 0.0) {
+        vec4 distances = vec4(p.y - box_min.y, box_max.x - p.x, box_max.y - p.y, p.x - box_min.x);
+        across = clamp(distances[side], 0.0, width);
+    } else if (into + out_of > 0.0) {
+        across = width * clamp(into / (into + out_of), 0.0, 1.0);
+    }
     float along = (side == 0 || side == 2) ? p.x - box_min.x : p.y - box_min.y;
     float side_length = (side == 0 || side == 2) ? box_max.x - box_min.x : box_max.y - box_min.y;
     uint style = sideStyle(side);

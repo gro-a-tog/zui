@@ -114,15 +114,13 @@ fn snapped(rect: Rect, width: f32, is_upright: bool, scale: f32) Rect {
 }
 
 /// The record of a line at `rect`: a quad, or, of another style than
-/// `solid`, side `side` of a box as wide as that side.
+/// `solid`, side `side` of a box that is no wider than that side.
 fn recordOf(rect: Rect, color: geometry.Color, drawn: style.BorderStyle, side: logical.Side) Record {
     if (drawn == .solid) return .quad(.{ .rect = rect, .background = color });
     var styles: style.BorderStyles = .all(.hidden);
     var widths: geometry.Edges = .{};
-    var box = rect;
     switch (side) {
         inline else => |name| {
-            const is_across = name == .left or name == .right;
             // The values mean what they do for the borders of a table that
             // collapse (css-gaps-1 §4.2).
             @field(styles, @tagName(name)) = switch (drawn) {
@@ -130,13 +128,8 @@ fn recordOf(rect: Rect, color: geometry.Color, drawn: style.BorderStyle, side: l
                 .outset => .groove,
                 else => drawn,
             };
-            @field(widths, @tagName(name)) = if (is_across) rect.w else rect.h;
-            // Wide enough that no pixel of the side is nearer to the other.
-            const extent = if (is_across) "w" else "h";
-            @field(box, extent) = 4 * @field(rect, extent);
-            if (name == .right) box.x -= 3 * rect.w;
-            if (name == .bottom) box.y -= 3 * rect.h;
+            @field(widths, @tagName(name)) = if (name == .left or name == .right) rect.w else rect.h;
         },
     }
-    return .styledQuad(.{ .rect = box, .border_color = color, .border_widths = widths }, styles);
+    return .styledQuad(.{ .rect = rect, .border_color = color, .border_widths = widths }, styles);
 }
