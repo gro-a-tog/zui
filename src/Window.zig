@@ -2770,6 +2770,19 @@ pub fn Window(comptime Backend: type) type {
             return window.core.keyboard.is_pointer_hidden;
         }
 
+        /// The shape the platform is to give the pointer now: what the elements
+        /// under it declare, or where they declare none, an I-beam over a text
+        /// that a press would select from and an arrow elsewhere.
+        pub fn cursor(window: *@This()) style.Cursor {
+            const pointer = &window.core.pointer;
+            if (pointer.shape != .auto) return pointer.shape;
+            const at = pointer.position orelse return .default;
+            if (!pointer.isFree()) return .default;
+            // The arrow stands where no memory is left to look.
+            const is_on_text = text_selection.isOnText(&window.core, &window.text, at) catch false;
+            return if (is_on_text) .text else .default;
+        }
+
         /// Whether a view waits for the next frame, or a transition is
         /// under way, a scrollbar fades, a drag may autoscroll or a scroll
         /// container moves by itself, and moves at it.

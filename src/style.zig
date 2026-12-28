@@ -1890,6 +1890,10 @@ pub const Look = struct {
 /// of the Wayland cursor shape protocol, which a platform maps them to. A
 /// platform that has no image for a shape shows `default`.
 pub const Cursor = enum(u8) {
+    /// What the element around it declares, and where none declares a shape,
+    /// `text` over text that a press would select from and `default` elsewhere
+    /// (css-ui-4 §6.1.1). A platform is never given it.
+    auto,
     /// What the platform shows over a window: an arrow.
     default,
     /// A hand that points: a link or a button.
@@ -2114,7 +2118,7 @@ pub const Box = struct {
     /// dragged. An element with a shape takes the pointer, as a clickable
     /// one does. On a slot, give the mounted view's first element the shape
     /// instead: a slot has none of its own.
-    cursor: Cursor = .default,
+    cursor: Cursor = .auto,
     /// It takes the keyboard's focus: from a press of the pointer's left
     /// button on it, and from the actions `focus_next` and `focus_prev`,
     /// which go through focusable elements in declaration order.
@@ -2313,7 +2317,7 @@ pub const Box = struct {
     pub inline fn isTarget(box: Box) bool {
         const takes_input = box.clickable or box.draggable or box.focusable or
             box.hover.isSet() or box.active.isSet() or box.focus.isSet();
-        return (takes_input and !box.states.contains(.disabled)) or box.cursor != .default or box.scrollable or
+        return (takes_input and !box.states.contains(.disabled)) or box.cursor != .auto or box.scrollable or
             box.key_context != .none or (box.scroll != .none and box.display != .contents);
     }
 

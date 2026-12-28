@@ -44,8 +44,9 @@ last: ?Last = null,
 is_asking: bool = false,
 /// When presses count as one click after another.
 multi_click: MultiClick = .{},
-/// The shape the pointer shows now.
-shape: style.Cursor = .default,
+/// The shape that the elements the pointer is over declare, or `.auto` where
+/// none declares one, for which `Window.cursor` finds what shows.
+shape: style.Cursor = .auto,
 /// What the drag under way carries, and where it came from.
 payload: Payload = .empty,
 /// The element a drop would land on now, as `dropTarget` last found it.
@@ -794,6 +795,13 @@ fn countPress(pointer: *const Pointer, ref: Ref, button: Button, at: Point, now:
     return last.count + 1;
 }
 
+/// Whether a press of the left button goes to the text under the pointer: no
+/// element there takes it, and no press is held but one that selects.
+pub fn isFree(pointer: *const Pointer) bool {
+    if (pointer.held) |held| if (!held.selects) return false;
+    return pointer.innermostPressable() == null;
+}
+
 /// The innermost element the pointer is over that a press lands on.
 fn innermostPressable(pointer: *const Pointer) ?Over {
     for (pointer.hovered.items) |over| {
@@ -913,14 +921,14 @@ fn resolveShape(core: *Core) void {
             }
         }
         for (pointer.hovered.items) |over| {
-            if (over.handle.cursor != .default) break :shape over.handle.cursor;
+            if (over.handle.cursor != .auto) break :shape over.handle.cursor;
         }
-        break :shape .default;
+        break :shape .auto;
     };
 }
 
 /// The shape of the innermost element from `at` out to the window that
-/// declares one.
+/// declares one, or `.auto`.
 fn shapeAround(core: *const Core, at: hit.Hit) style.Cursor {
     var ancestors: hit.Ancestors = .init(core, at);
     while (ancestors.next()) |each| {
@@ -928,9 +936,9 @@ fn shapeAround(core: *const Core, at: hit.Hit) style.Cursor {
         const target = tape.targets.items[each.target];
         if (!target.flags.handle) continue;
         const cursor = hit.handleOf(tape, target.node).cursor;
-        if (cursor != .default) return cursor;
+        if (cursor != .auto) return cursor;
     }
-    return .default;
+    return .auto;
 }
 
 fn contains(list: []const Over, key: Tape.Key) bool {

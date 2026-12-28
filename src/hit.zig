@@ -66,7 +66,7 @@ pub const PointerEvents = enum(u1) {
 /// its element's `payload`, which a box has no other use for. The flag
 /// `Tape.Target.Flags.handle` says whether it declares anything.
 pub const Handle = bitpack struct(u32) {
-    cursor: style.Cursor = .default,
+    cursor: style.Cursor = .auto,
     draggable: bool = false,
     _: u23 = 0,
 

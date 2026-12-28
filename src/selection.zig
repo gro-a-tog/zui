@@ -8,6 +8,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const grapheme = @import("edit/grapheme.zig");
 const word = @import("edit/word.zig");
+const inline_layout = @import("layout/inline.zig");
 const css_flows = @import("layout/flows.zig");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
@@ -163,8 +164,7 @@ pub const Source = struct {
     /// Whether `point` of the window is on what shows of its box.
     fn isUnder(source: Source, core: *const Core, point: Point) bool {
         const at = source.pointOf(core, point) orelse return false;
-        const shown = source.shownPart(source.box());
-        return at.x >= shown.x and at.x < shown.x + shown.w and at.y >= shown.y and at.y < shown.y + shown.h;
+        return holds(source.shownPart(source.box()), at);
     }
 
     /// `point`, in window coordinates, in the flow of the lines, from the
@@ -272,6 +272,8 @@ pub const State = struct {
     /// The press before, which a press near it in place and time counts
     /// on from.
     last_press: ?struct { at: Point, time: i64, count: u32 } = null,
+    /// What `isOnText` found last, and in which frame.
+    pointed: ?struct { at: Point, frame: u32, is_on_text: bool } = null,
     sources: std.ArrayList(Source) = .empty,
     breaks: std.ArrayList(Writer.Break) = .empty,
     lists: std.ArrayList(Listed) = .empty,
@@ -376,7 +378,7 @@ pub fn press(core: *Core, at: Point, is_extending: bool) Allocator.Error!void {
     const is_plain = count == 1 and !is_extending;
     // A first press starts over, so what waited before it counts no more.
     if (is_plain) state.gestures_len = 0;
-    try walk(core);
+    try walk(core, null);
     const target: ?Gesture.Target = if (findNearest(core, at)) |found| .of(core, found, at) else null;
     state.push(.{ .press = .{ .at = at, .count = count, .is_extending = is_extending, .target = target } });
     if (!is_plain or state.isActive() or (target != null and target.?.is_whole)) return ask(core);
@@ -425,6 +427,35 @@ pub fn clear(core: *Core) void {
     state.wanted = null;
     setText(core, "") catch {};
     ask(core);
+}
+
+/// Whether `point` is on a line of a text that a press there would select
+/// from.
+pub fn isOnText(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!bool {
+    const state = made(core);
+    if (state.pointed) |last| if (last.frame == core.frame and std.meta.eql(last.at, point)) return last.is_on_text;
+    const is_on_text = try isOnLine(core, system, point);
+    state.pointed = .{ .at = point, .frame = core.frame, .is_on_text = is_on_text };
+    return is_on_text;
+}
+
+fn isOnLine(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!bool {
+    try walk(core, point);
+    const found = findNearest(core, point) orelse return false;
+    const source = core.selection.sources.items[found.index];
+    if (!source.isUnder(core, point)) return false;
+    const bytes = try rowsOf(core, system, found.index);
+    const at = source.flowPoint(found.at);
+    for (core.selection.rows.list.items) |row| {
+        const by = source.rowMove(core, row.top, row.bottom);
+        if (at.y - by.y < row.top or at.y - by.y >= row.bottom) continue;
+        for (core.selection.rows.clustersOf(row)) |cluster| {
+            if (at.x - by.x < cluster.left or at.x - by.x >= cluster.right) continue;
+            // A box in the line, such as a picture, is no text.
+            return !std.mem.startsWith(u8, bytes[cluster.start..], inline_layout.object_replacement);
+        }
+    }
+    return false;
 }
 
 /// The text the last gesture that ended selected, or nothing, for a
@@ -548,7 +579,7 @@ fn settleEnds(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
 /// keeps a small stack frame.
 pub noinline fn finish(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const state = &core.selection;
-    try walk(core);
+    try walk(core, null);
     try settleEnds(core, system);
     const gestures = state.gestures[0..state.gestures_len];
     state.gestures_len = 0;
@@ -633,17 +664,18 @@ const Context = struct {
     }
 };
 
-/// Fills `sources` with the texts of the window in the order their bodies
+/// Fills `sources` with the texts of the window, or for a point only those of
+/// the views whose slots hold it, in the order their bodies
 /// declared them, a mounted view's where its slot stands, `breaks` with where
 /// its tables part them, and `lists` with its measured lists.
-fn walk(core: *Core) Allocator.Error!void {
+fn walk(core: *Core, point: ?Point) Allocator.Error!void {
     const state = &core.selection;
     state.sources.clearRetainingCapacity();
     state.breaks.clearRetainingCapacity();
     state.lists.clearRetainingCapacity();
     forgetStale(core);
     const viewport = core.scene.viewport;
-    try walkView(core, Core.root, .{}, .{ .w = viewport.w, .h = viewport.h }, .{});
+    try walkView(core, Core.root, .{}, .{ .w = viewport.w, .h = viewport.h }, .{}, point);
 }
 
 /// Drops what a body declared and no longer declares.
@@ -738,7 +770,7 @@ fn layerAt(core: *const Core, point: Point) u32 {
     return @intCast(layer);
 }
 
-fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Context) Allocator.Error!void {
+fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Context, only: ?Point) Allocator.Error!void {
     const state = &core.selection;
     const tape = &core.views.items(.tape)[index];
     const nodes = tape.nodes.slice();
@@ -878,7 +910,8 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             const padding = nodes.items(.layout)[n].padding;
             const child = nodes.items(.payload)[n];
             context.is_turned = is_turned;
-            if (child < core.views.len) try walkView(core, child, .{ .x = corner.x + padding.left, .y = corner.y + padding.top }, shown, context);
+            if (only) |point| if (!is_turned and !holds(.{ .x = corner.x, .y = corner.y, .w = rect.w, .h = rect.h }, point)) continue;
+            if (child < core.views.len) try walkView(core, child, .{ .x = corner.x + padding.left, .y = corner.y + padding.top }, shown, context, only);
             continue;
         }
         var annotated: ?Annotated = null;
@@ -912,6 +945,10 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
 fn addBreak(core: *Core, kind: Writer.Break.Kind) Allocator.Error!void {
     const state = &core.selection;
     try state.breaks.append(core.gpa, .{ .source = @intCast(state.sources.items.len), .kind = kind });
+}
+
+fn holds(rect: Rect, point: Point) bool {
+    return point.x >= rect.x and point.x < rect.x + rect.w and point.y >= rect.y and point.y < rect.y + rect.h;
 }
 
 /// Whether element `n` is a paragraph: one of `paragraphs` at `from` or

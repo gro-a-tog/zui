@@ -248,8 +248,8 @@ pub const Driver = struct {
     }
 
     /// The shape the window has the platform give the pointer now.
-    pub fn cursor(driver: *const Driver) backend.Cursor {
-        return driver.window.core.pointer.shape;
+    pub fn cursor(driver: *Driver) backend.Cursor {
+        return driver.window.cursor();
     }
 
     /// Moves the pointer to the middle of the element.

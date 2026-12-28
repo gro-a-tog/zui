@@ -76,8 +76,10 @@ test "a copy puts a tab between two cells of a row and each row on a line of its
         // From inside one cell to inside another.
         try testing.expectEqualStrings("a\tb", try copyBetween(w, .{ .x = 11, .y = 30 }, .{ .x = 59, .y = 30 }));
         try testing.expectEqualStrings("b\t\n\tc", try copyBetween(w, .{ .x = 61, .y = 30 }, .{ .x = 59, .y = 50 }));
-        // No tab stands behind the last text.
         try testing.expectEqualStrings("d\nee", try copyBetween(w, .{ .x = 111, .y = 50 }, .{ .x = 45, .y = 70 }));
+        // One that ends before the first letter of a cell ends with the text
+        // before it.
+        try testing.expectEqualStrings("b", try copyBetween(w, .{ .x = 61, .y = 30 }, .{ .x = 51, .y = 50 }));
     }
 }
 

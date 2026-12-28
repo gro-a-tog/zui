@@ -374,3 +374,76 @@ test "a press into a text field ends the selection of the page, and one on a but
     try button(w, field, false);
     try testing.expectEqualStrings("", w.window.core.selection.text.items);
 }
+
+/// A paragraph of "words and a link" wrapped at 120 over a text in a view of
+/// its own, one that nothing selects from, one that keeps the arrow, and a
+/// button, each 20 tall.
+const Pointed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pointed, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .{ .fixed = 120 }, .height = .fill });
+        defer ui.close(page);
+        const p = ui.openParagraph(.{ .width = .fill }, .{});
+        ui.write("words and ", look);
+        const picture = ui.open(.{ .display = .inline_block, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } });
+        ui.close(picture);
+        ui.write(" ", look);
+        const link = ui.open(.{ .display = .@"inline", .clickable = true, .cursor = .pointer });
+        ui.write("link", look);
+        ui.close(link);
+        ui.closeParagraph(p);
+        _ = ui.mount(Inner, .{}, .{ .width = .fill });
+        labeled(ui, .{ .classes = &.{.named("off")} }, "off");
+        labeled(ui, .{ .cursor = .default }, "arrow");
+        labeled(ui, .{ .clickable = true }, "button");
+    }
+
+    const Inner = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Inner, ui: *Ui, _: Inner.Props) !void {
+            labeled(ui, .{}, "inner");
+        }
+    };
+
+    fn labeled(ui: *Ui, box: style.Box, bytes: []const u8) void {
+        var wide = box;
+        wide.width = .fill;
+        const opened = ui.open(wide);
+        defer ui.close(opened);
+        ui.write(bytes, look);
+    }
+};
+
+test "the pointer is an I-beam on the lines of a text that a press selects from, and nowhere else (css-ui-4 §6.1.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Pointed, .{}, .{ .size = .{ .w = 200, .h = 200 }, .sheet = ".off { user-select: none }" });
+    const Case = struct { at: Point, shape: style.Cursor };
+    const cases = [_]Case{
+        .{ .at = .{ .x = 25, .y = 10 }, .shape = .text },
+        // The picture, and past the end of the first line.
+        .{ .at = .{ .x = 105, .y = 10 }, .shape = .default },
+        .{ .at = .{ .x = 150, .y = 10 }, .shape = .default },
+        .{ .at = .{ .x = 25, .y = 30 }, .shape = .pointer },
+        .{ .at = .{ .x = 75, .y = 30 }, .shape = .default },
+        .{ .at = .{ .x = 25, .y = 50 }, .shape = .text },
+        .{ .at = .{ .x = 75, .y = 50 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 70 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 90 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 110 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 150 }, .shape = .default },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("at {d} {d}\n", .{ case.at.x, case.at.y });
+        try move(w, case.at);
+        try testing.expectEqual(case.shape, w.cursor());
+        // A press that selects follows what is under it.
+        try button(w, case.at, true);
+        try testing.expectEqual(case.shape, w.cursor());
+        try button(w, case.at, false);
+    }
+    try w.leave();
+    try testing.expectEqual(.default, w.cursor());
+}
