@@ -290,3 +290,28 @@ test "a box of a line takes its share of the width that its paragraph shrinks to
         }
     }
 }
+
+test "a box out of flow on a line of spaces alone stands past no float after any change (CSS 2.2 §9.4.2, §10.6.4)" {
+    try expectRenewed(
+        \\.page, .lines { display: block; white-space: normal }
+        \\.around { display: inline }
+        \\.out { display: block; position: absolute; width: 10px; height: 10px; background: green }
+        \\.float { float: left; width: 5px; height: 20px }
+        \\.tall { display: block; height: 30px }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const page = ui.open(.{ .classes = classesOf(&.{"page"}) });
+            defer ui.close(page);
+            {
+                const lines = ui.openParagraph(.{ .classes = classesOf(&.{"lines"}) }, .{});
+                defer ui.closeParagraph(lines);
+                ui.close(ui.open(.{ .classes = classesOf(&.{"out"}) }));
+                ui.write(" ", .{});
+                const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+                defer ui.close(around);
+                ui.close(ui.open(.{ .classes = classesOf(&.{"float"}) }));
+            }
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{"tall"}) else &.{} }));
+        }
+    }.declare);
+}

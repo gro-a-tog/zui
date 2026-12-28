@@ -4688,7 +4688,8 @@ pub const Scratch = struct {
         };
         const middle = rect.y + rect.h / 2;
         for (lines.lines.items, 0..) |line, index| {
-            if (middle >= line.top + line.height) continue;
+            // A phantom line has no height that holds the middle.
+            if (!lines.is_phantom and middle >= line.top + line.height) continue;
             const is_first = box.first == line.first;
             if (is_block) return .{ .y = if (is_first and !hasEdgeBefore(kept.shaped.boxes.items, standing.box)) line.top else line.top + line.height };
             // A run that reads the other way starts at its far side, and ends
