@@ -7,7 +7,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const registered = @import("../registered.zig");
-const Sheet = @import("../Sheet.zig");
+const Token = @import("../tokenizer.zig").Token;
 const inherit = @import("../../inherit.zig");
 const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
@@ -56,10 +56,11 @@ pub const Reader = struct {
 
 /// A contextual value of a reader that reads a live value.
 pub const Read = struct {
-    /// Its index in `Rules.contextual`, and the forms of its holes'
-    /// values it was compiled for, which find its `Holes`.
+    /// Its index in `Rules.contextual`, and the forms of its holes' values
+    /// and the digest of the pins it was compiled for, which find its `Holes`.
     contextual: u32,
     forms: u16,
+    pins: u64,
     landing: Landing,
     /// Where each hole's value comes from, in the order of the holes.
     sources: [Holes.max_holes]Source,
@@ -99,12 +100,9 @@ pub const Element = struct {
     pass: u32,
     /// Its custom properties.
     map: Customs.Map,
-    /// Whether a value of its own custom properties holds a `var()`.
-    has_own_var: bool,
-    /// The transition and the animation of zui's own properties that the
-    /// sheet gives it.
-    transition: ?*const style.Transition,
-    animation: ?*const style.Animation,
+    /// Whether a value of its own custom properties may read one that its
+    /// motions move.
+    reads_own: bool,
 };
 
 /// What `record` reads of the cascade.
@@ -211,7 +209,7 @@ pub fn holds(readers: *const LiveReaders, at: usize, view: Tape.Key, node: u32, 
 /// none, and the cascade restyles the element whole at its next frame.
 pub fn record(readers: *LiveReaders, gpa: Allocator, element: Element, tape: *const Tape, cascade: Cascade) Allocator.Error!void {
     readers.is_noting = false;
-    if (element.has_own_var or !cascade.motions.isLive(cascade.customs, element.key)) return;
+    if (element.reads_own or !cascade.motions.isLive(cascade.customs, element.key)) return;
     const sheet = &cascade.rules.sheet;
     const first: u32 = @intCast(readers.reads.items.len);
     errdefer readers.reads.shrinkRetainingCapacity(first);
@@ -219,7 +217,8 @@ pub fn record(readers: *LiveReaders, gpa: Allocator, element: Element, tape: *co
     var has_nothing = false;
     for (readers.noted.items) |noted| {
         const value = noted.filled orelse {
-            if (readsAny(sheet, cascade.rules.contextual[noted.contextual], cascade.motions, element.key)) return readers.reads.shrinkRetainingCapacity(first);
+            const written = sheet.declarations[cascade.rules.contextual[noted.contextual].declaration].value;
+            if (namesMoving(sheet.tokens[written.start..written.end], sheet.source, cascade.motions, element.key)) return readers.reads.shrinkRetainingCapacity(first);
             continue;
         };
         const landing: Landing = switch (noted.property) {
@@ -229,12 +228,11 @@ pub fn record(readers: *LiveReaders, gpa: Allocator, element: Element, tape: *co
         };
         switch (landing) {
             .layers => {
-                if (movesLayers(element)) return readers.reads.shrinkRetainingCapacity(first);
                 decor = landingOf(tape, element.node, value, cascade.rules) orelse return readers.reads.shrinkRetainingCapacity(first);
             },
             .nothing => has_nothing = true,
         }
-        var read: Read = .{ .contextual = noted.contextual, .forms = 0, .landing = landing, .sources = undefined };
+        var read: Read = .{ .contextual = noted.contextual, .forms = 0, .pins = 0, .landing = landing, .sources = undefined };
         if (!sourcesOf(&read, element, cascade)) return readers.reads.shrinkRetainingCapacity(first);
         try readers.reads.append(gpa, read);
     }
@@ -251,14 +249,13 @@ pub fn record(readers: *LiveReaders, gpa: Allocator, element: Element, tape: *co
     });
 }
 
-/// Whether the declaration of `contextual` names a property that a motion of
-/// `element` moves. Any identifier of the name counts, as a `var()` of it or
-/// of a fallback inside one does.
-fn readsAny(sheet: *const Sheet, contextual: Rules.Contextual, motions: *const CustomMotions, element: Tape.Key) bool {
-    const declaration = sheet.declarations[contextual.declaration];
-    for (sheet.tokens[declaration.value.start..declaration.value.end]) |token| {
+/// Whether `tokens` of `source` name a property that a motion of `element`
+/// moves. Any identifier of the name counts, as a `var()` of it or of a
+/// fallback inside one does.
+pub fn namesMoving(tokens: []const Token, source: []const u8, motions: *const CustomMotions, element: Tape.Key) bool {
+    for (tokens) |token| {
         if (token.tag != .ident) continue;
-        if (motions.slotOf(element, token.loc.slice(sheet.source)) != null) return true;
+        if (motions.slotOf(element, token.loc.slice(source)) != null) return true;
     }
     return false;
 }
@@ -284,31 +281,22 @@ fn landingOf(tape: *const Tape, node: u32, value: Style.Value, rules: *Rules) ?u
     return if (rules.moving.isOwned(current)) found else null;
 }
 
-/// Whether a motion of zui's own properties moves the background of
-/// `element`, which would start from layers a frame writes alone.
-fn movesLayers(element: Element) bool {
-    var transition = element.transition;
-    while (transition) |at| : (transition = at.next) {
-        if (at.properties.contains(.background)) return true;
-    }
-    var animation = element.animation;
-    while (animation) |at| : (animation = at.next) {
-        if (at.keyframes.sets(.background)) return true;
-    }
-    return false;
-}
-
-/// Fills in where each hole of `read` takes its value from, and the forms
-/// of those values, and returns whether its `Holes` were compiled for them:
-/// a hole of a property that a motion of `element` moves reads its live
-/// value, and any other the value that its map gives it, which stays while
-/// the reader holds.
+/// Fills in where each hole of `read` takes its value from, the forms of
+/// those values and the pins, and returns whether its `Holes` were compiled
+/// for them. A hole of a property that a motion of `element` moves reads its
+/// live value, and any other the value that its map gives it, which stays
+/// while the reader holds.
 fn sourcesOf(read: *Read, element: Element, cascade: Cascade) bool {
     const customs = cascade.customs;
     const found = foundOf(cascade.resolver, read.contextual) orelse return false;
     var values: [Holes.max_holes]registered.Typed = undefined;
     const source = customs.sourceOf(cascade.rules.sheet.source);
     for (found.holes, read.sources[0..found.holes.len], values[0..found.holes.len]) |hole, *from, *value| {
+        if (hole.syntax == .universal) {
+            value.* = Holes.Pins.stand_in;
+            from.* = .{ .fixed = value.* };
+            continue;
+        }
         const tokens = customs.valueOf(element.map, hole.name) orelse return false;
         if (cascade.motions.slotOf(element.key, hole.name)) |slot| {
             const live = &customs.live.items[@backingInt(slot)];
@@ -327,7 +315,9 @@ fn sourcesOf(read: *Read, element: Element, cascade: Cascade) bool {
         from.* = .{ .fixed = value.* };
     }
     read.forms = Holes.formsOf(values[0..found.holes.len]);
-    return holesOf(cascade.resolver, read.contextual, read.forms) != null;
+    const pins = Holes.Pins.of(found.holes, cascade.rules.sheet.source, customs, element.map, cascade.rules.contextual[read.contextual].property) orelse return false;
+    read.pins = pins.digest;
+    return holesOf(cascade.resolver, read) != null;
 }
 
 fn foundOf(resolver: *const Resolver, contextual: u32) ?*const Resolver.Found {
@@ -338,14 +328,11 @@ fn foundOf(resolver: *const Resolver, contextual: u32) ?*const Resolver.Found {
     };
 }
 
-/// The holes the contextual value at `contextual` compiled into for values
-/// of the forms `forms`.
-fn holesOf(resolver: *const Resolver, contextual: u32, forms: u16) ?*const Holes {
-    const found = foundOf(resolver, contextual) orelse return null;
-    for (found.compiled.items) |*compiled| {
-        if (compiled.forms == forms) return if (compiled.holes) |*holes| holes else null;
-    }
-    return null;
+/// The holes that the value of `read` compiled into.
+fn holesOf(resolver: *const Resolver, read: *const Read) ?*const Holes {
+    const found = foundOf(resolver, read.contextual) orelse return null;
+    const compiled = found.compiledFor(read.forms, read.pins) orelse return null;
+    return if (compiled.holes) |*holes| holes else null;
 }
 
 /// The decor in `tape` of the element of `reader`, found with no search
@@ -375,7 +362,7 @@ pub inline fn write(
     var change: inherit.Change = .none;
     for (readers.reads.items[reader.start..reader.end]) |*read| {
         if (read.landing == .nothing) continue;
-        const holes = holesOf(resolver, read.contextual, read.forms) orelse return null;
+        const holes = holesOf(resolver, read) orelse return null;
         var values: [Holes.max_holes]registered.Typed = undefined;
         for (read.sources[0..holes.holes.len], values[0..holes.holes.len]) |source, *value| value.* = switch (source) {
             // What its region holds, as `Customs.typedOf` reads it.

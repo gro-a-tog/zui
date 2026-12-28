@@ -81,24 +81,38 @@ has_new_names: bool = false,
 pub const Template = union(enum) {
     /// Not looked at yet.
     unknown,
-    /// No holes: it reads something other than registered properties of a
-    /// typed syntax.
+    /// No holes: it reads no registered property of a typed syntax, or
+    /// needs more of the element.
     none,
     found: Found,
 };
 
 /// The holes a contextual value reads, and what it compiles into for each
-/// form of their values met so far (`Holes.formsOf`).
+/// form of their values met so far (`Holes.formsOf`) and each `Holes.Pins`.
 pub const Found = struct {
     holes: []const Holes.Hole,
     compiled: std.ArrayList(Compiled) = .empty,
+
+    /// Past this many the value is read as any other, since a compile reads
+    /// it a dozen times.
+    const max_compiled = 16;
+
+    /// What the value compiled into for `forms` and for the pins of `digest`,
+    /// or null when it has not yet.
+    pub fn compiledFor(found: *const Found, forms: u16, digest: u64) ?*const Compiled {
+        for (found.compiled.items) |*compiled| {
+            if (compiled.forms == forms and compiled.pins == digest) return compiled;
+        }
+        return null;
+    }
 };
 
-/// What a value compiles into for values of the forms `forms`: its holes,
-/// or null when its leaves follow them in a way `Holes.fill` does not
-/// build.
+/// What a value compiles into for values of the forms `forms` and the pins
+/// whose digest is `pins`: its holes, or null when its leaves follow them in
+/// a way `Holes.fill` does not build.
 pub const Compiled = struct {
     forms: u16,
+    pins: u64,
     holes: ?Holes,
 };
 
@@ -391,6 +405,10 @@ fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *cons
     var values: [Holes.max_holes]registered.Typed = undefined;
     var is_live = false;
     for (found.holes, values[0..found.holes.len]) |hole, *value| {
+        if (hole.syntax == .universal) {
+            value.* = Holes.Pins.stand_in;
+            continue;
+        }
         const tokens = customs.valueOf(context.customs, hole.name) orelse return null;
         if (customs.typedOf(tokens)) |typed| {
             value.* = typed;
@@ -403,13 +421,13 @@ fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *cons
         };
     }
     if (!is_live) return null;
+    const pins = Holes.Pins.of(found.holes, rules.sheet.source, customs, context.customs, rules.contextual[index].property) orelse return null;
     const forms = Holes.formsOf(values[0..found.holes.len]);
-    const compiled = for (found.compiled.items) |*compiled| {
-        if (compiled.forms == forms) break compiled;
-    } else made: {
+    const compiled = found.compiledFor(forms, pins.digest) orelse made: {
+        if (found.compiled.items.len == Found.max_compiled) return null;
         try found.compiled.ensureUnusedCapacity(gpa, 1);
-        const holes = try Holes.compile(gpa, &rules.sheet, rules.contextual[index], found.holes, forms);
-        found.compiled.appendAssumeCapacity(.{ .forms = forms, .holes = holes });
+        const holes = try Holes.compile(gpa, &rules.sheet, rules.contextual[index], found.holes, forms, &pins);
+        found.compiled.appendAssumeCapacity(.{ .forms = forms, .pins = pins.digest, .holes = holes });
         break :made &found.compiled.items[found.compiled.items.len - 1];
     };
     const holes = &(compiled.holes orelse return null);

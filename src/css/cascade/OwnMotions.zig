@@ -60,7 +60,8 @@ pub fn read(gpa: Allocator, core: *const Core, element: tree.Element, waiting: u
     if (kept.by_customs.get(by_customs)) |found| return found;
     const asked = motions.reads.items[waiting];
     var counts_siblings = false;
-    const written = try writtenFor(gpa, core, element, asked.declaration, asked.needs, &counts_siblings);
+    const reads = try readsOf(gpa, styles, customs, asked.needs);
+    const written = try writtenFor(gpa, core, element, reads, asked.declaration, asked.needs, &counts_siblings);
     const by_text: TextKey = .{ .read = waiting, .digest = std.hash.Wyhash.hash(0, written orelse "") };
     const found = kept.by_text.get(by_text) orelse found: {
         try kept.by_text.ensureUnusedCapacity(gpa, 1);
@@ -69,22 +70,22 @@ pub fn read(gpa: Allocator, core: *const Core, element: tree.Element, waiting: u
         break :found made;
     };
     // The bytes of a live value change while its map stays the same.
-    if (!asked.needs.contains(.attributes) and !counts_siblings and !styles.customs.isLive(customs)) try kept.by_customs.put(gpa, by_customs, found);
+    if (!asked.needs.contains(.attributes) and !counts_siblings and !styles.customs.isLive(reads)) try kept.by_customs.put(gpa, by_customs, found);
     return found;
 }
 
 /// The one rule of a sheet, which sets what declaration `declaration` of the
 /// window's sheet computes to for `element`, of which its value needs
-/// `needs`, or null where it is invalid at computed-value time. It holds
-/// until the next call. Notes in `counts_siblings` whether it counts them.
-pub fn writtenFor(gpa: Allocator, core: *const Core, element: tree.Element, declaration: u32, needs: Rules.Needs, counts_siblings: *bool) Allocator.Error!?[:0]const u8 {
+/// `needs`, with the custom properties `reads`, which `readsOf` gives, or
+/// null where it is invalid at computed-value time. It holds until the next
+/// call. Notes in `counts_siblings` whether it counts them.
+pub fn writtenFor(gpa: Allocator, core: *const Core, element: tree.Element, reads: Customs.Map, declaration: u32, needs: Rules.Needs, counts_siblings: *bool) Allocator.Error!?[:0]const u8 {
     const styles = core.styles.?;
-    const customs = styles.customsOf(element);
     const text = &styles.own_motions.text;
     const sheet = &styles.rules.sheet;
     const declared_value = sheet.declarations[declaration].value;
     var value: []const Token = sheet.tokens[declared_value.start..declared_value.end];
-    if (needs.contains(.customs)) value = try styles.substituteFor(core, element, try untainted(gpa, styles, customs), value) orelse return null;
+    if (needs.contains(.customs)) value = try styles.substituteFor(core, element, reads, value) orelse return null;
     text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, text);
     defer text.* = out.toArrayList();
@@ -93,10 +94,12 @@ pub fn writtenFor(gpa: Allocator, core: *const Core, element: tree.Element, decl
     return written[0 .. written.len - 1 :0];
 }
 
-/// `customs` without the properties that a keyframe declares, which hold their
-/// initial value in a property that no animation moves (css-variables-1
-/// §animation-tainted).
-fn untainted(gpa: Allocator, styles: *Styles, customs: Customs.Map) Allocator.Error!Customs.Map {
+/// The custom properties of an element with `customs` that a declaration of
+/// motion which needs `needs` reads: none, or those that no keyframe declares,
+/// since the others hold their initial value in a property that no animation
+/// moves (css-variables-1 §animation-tainted).
+pub fn readsOf(gpa: Allocator, styles: *Styles, customs: Customs.Map, needs: Rules.Needs) Allocator.Error!Customs.Map {
+    if (!needs.contains(.customs)) return .empty;
     const frames = styles.motions.custom_frames;
     if (frames.len == 0) return customs;
     const held = styles.customs.get(customs);

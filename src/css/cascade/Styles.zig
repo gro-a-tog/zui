@@ -3826,7 +3826,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (try styles.retarget(gpa, core, tape, view, element, styled.looks, .of(&declared_style, &styled.computed))) change = change.max(.paint);
     try setFollower(gpa, view, node, styled.follows);
     if (styled.follows.count() != 0) styles.has_followers = true;
-    if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable, &subject);
+    if (styles.live_readers.is_noting and generated == null) try styles.recordLive(core, element, outer_customs, applicable);
     try inherit.mark(core, row, change);
 }
 
@@ -3873,31 +3873,31 @@ noinline fn noteLive(styles: *Styles, core: *const Core, element: tree.Element) 
 /// and found the entries `applicable` apply to it, when
 /// `LiveReaders.record` finds that what reads its live values lands where
 /// a frame can write it alone.
-fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, outer: Customs.Map, applicable: []const u32, subject: *const Rules.Subject) Allocator.Error!void {
+fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, outer: Customs.Map, applicable: []const u32) Allocator.Error!void {
     if (styles.counters.is_active and styles.counters.readsCustoms(&styles.rules, applicable)) {
         styles.live_readers.is_noting = false;
         return;
     }
-    // The motions the restyle gave the element, which `Motions` keeps.
-    const moves = try styles.motions.resolve(core.gpa, &styles.rules, applicable, subject);
     const views = core.views.slice();
     const view = &styles.views.items[element.view];
     const tape = &views.items(.tape)[element.view];
     if (styles.steps_customs and !styles.has_own_customs) _ = try styles.gatherCustoms(core, element, outer);
     const source = styles.customs.sourceOf(styles.rules.sheet.source);
-    const has_own_var = !styles.steps_customs or for (styles.own_customs.items) |own| {
-        if (own.value) |tokens| if (css_values.hasVar(tokens, source)) break true;
+    const key = tape.nodes.items(.key)[element.node];
+    // One that reads a moving property only through another of these is found
+    // at that one.
+    const reads_own = !styles.steps_customs or for (styles.own_customs.items) |own| {
+        const tokens = own.value orelse continue;
+        if (css_values.hasVar(tokens, source) and LiveReaders.namesMoving(tokens, source, &styles.custom_motions, key)) break true;
     } else false;
     try styles.live_readers.record(core.gpa, .{
-        .key = tape.nodes.items(.key)[element.node],
+        .key = key,
         .view = views.items(.key)[element.view],
         .node = element.node,
         .renders = views.items(.renders)[element.view],
         .pass = view.pass,
         .map = view.customs.items[element.node],
-        .has_own_var = has_own_var,
-        .transition = moves.transition,
-        .animation = moves.animation,
+        .reads_own = reads_own,
     }, tape, .{ .customs = &styles.customs, .resolver = &styles.resolver, .rules = &styles.rules, .motions = &styles.custom_motions });
 }
 

@@ -1,8 +1,9 @@
-//! A contextual value whose `var()`s all read registered properties of a
-//! typed syntax, compiled once into a form with holes, so that a restyle
-//! builds its value from the holes' computed values with no sheet written or
-//! parsed. `compile` fits each leaf to probe values and leaves to `Resolver`
-//! a value the fit does not hold for.
+//! A contextual value whose `var()`s read registered properties of a typed
+//! syntax, compiled once into a form with holes, so that a restyle builds its
+//! value from the holes' computed values with no sheet written or parsed. A
+//! `var()` of any other property goes in as its tokens. `compile` fits each
+//! leaf to probe values and leaves to `Resolver` a value the fit does not hold
+//! for.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -20,7 +21,7 @@ const Color = geometry.Color;
 const Token = tokenizer.Token;
 const Holes = @This();
 
-/// The registered properties the value reads, each once.
+/// The custom properties the value reads, each once.
 holes: []const Hole,
 /// The value with each hole at its first probe, its lists in `arena`.
 prototype: Style.Value,
@@ -34,15 +35,44 @@ arena: std.heap.ArenaAllocator.State,
 /// The most holes a value may have.
 pub const max_holes = 8;
 
-/// A registered property the value reads with `var()`.
+/// A custom property the value reads with `var()`.
 pub const Hole = struct {
     /// Its name, in the sheet's source.
     name: []const u8,
+    /// `.universal` for one of no typed syntax, whose tokens `Pins` holds.
     syntax: registered.Syntax,
     /// For each number of its value, the least and the most it may be for
     /// `fill`, the probes past which read other than predicted.
     low: [2]f64 = @splat(-std.math.inf(f64)),
     high: [2]f64 = @splat(std.math.inf(f64)),
+};
+
+/// The tokens of the properties of no typed syntax that a value reads, by
+/// hole, which one compiled form holds for.
+pub const Pins = struct {
+    /// What the tokens point into.
+    source: []const u8 = "",
+    tokens: [max_holes][]const Token = @splat(&.{}),
+    /// A hash of the tokens.
+    digest: u64 = 0,
+
+    /// The value that stands for a pinned hole among the typed ones, which no
+    /// leaf follows.
+    pub const stand_in: registered.Typed = .{ .number = 0 };
+
+    /// What `map` gives the holes `found` of no typed syntax in a value of
+    /// `property`, or null where it lacks one, or one holds a live value or
+    /// needs more of the element.
+    pub fn of(found: []const Hole, sheet_source: []const u8, customs: *const Customs, map: Customs.Map, property: Style.Property) ?Pins {
+        var pins: Pins = .{ .source = customs.sourceOf(sheet_source) };
+        for (found, pins.tokens[0..found.len]) |hole, *tokens| {
+            if (hole.syntax != .universal) continue;
+            tokens.* = customs.valueOf(map, hole.name) orelse return null;
+            if (customs.hasLiveToken(tokens.*) or Rules.needsOf(tokens.*, pins.source, property).count() != 0) return null;
+            pins.digest = std.hash.Wyhash.hash(pins.digest, std.mem.asBytes(&Customs.hashTokens(pins.source, tokens.*)));
+        }
+        return pins;
+    }
 };
 
 /// How one hole's number moves one leaf.
@@ -110,9 +140,9 @@ pub fn holdsPointer(comptime T: type) bool {
     };
 }
 
-/// The holes of the declaration of `contextual`, or null when it reads
-/// anything but registered properties of a typed syntax, or needs more of
-/// the element than its custom properties.
+/// The holes of the declaration of `contextual`, or null when it reads no
+/// registered property of a typed syntax, or needs more of the element than
+/// its custom properties.
 pub fn find(buffer: *[max_holes]Hole, sheet: *const Sheet, customs: *const Customs, contextual: Rules.Contextual) ?[]Hole {
     var needs = contextual.needs;
     needs.remove(.customs);
@@ -120,22 +150,23 @@ pub fn find(buffer: *[max_holes]Hole, sheet: *const Sheet, customs: *const Custo
     const declaration = sheet.declarations[contextual.declaration];
     const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
     var len: usize = 0;
+    var has_typed = false;
     var i: usize = 0;
     while (i < tokens.len) : (i += 1) {
         if (!isVar(tokens[i], sheet.source)) continue;
         const name = nameOf(tokens, i, sheet.source) orelse return null;
-        const registration = customs.registrationOf(name) orelse return null;
-        if (registration.syntax == .universal) return null;
+        const syntax: registered.Syntax = if (customs.registrationOf(name)) |registration| registration.syntax else .universal;
+        if (syntax != .universal) has_typed = true;
         i = closing(tokens, i);
         const is_known = for (buffer[0..len]) |hole| {
             if (Customs.eqlName(hole.name, name)) break true;
         } else false;
         if (is_known) continue;
         if (len == max_holes) return null;
-        buffer[len] = .{ .name = name, .syntax = registration.syntax };
+        buffer[len] = .{ .name = name, .syntax = syntax };
         len += 1;
     }
-    if (len == 0) return null;
+    if (!has_typed) return null;
     return buffer[0..len];
 }
 
@@ -226,7 +257,7 @@ fn probeNumbers(form: Customs.Form, at: f64) [2]f64 {
 fn typedOf(syntax: registered.Syntax, numbers: [2]f64, tint: Color) registered.Typed {
     const first: f32 = @floatCast(numbers[0]);
     return switch (syntax) {
-        .universal => unreachable,
+        .universal => Pins.stand_in,
         .length => .{ .length = first },
         .number => .{ .number = first },
         .integer => .{ .integer = first },
@@ -262,6 +293,7 @@ const Prober = struct {
     sheet: *const Sheet,
     contextual: Rules.Contextual,
     holes: []Hole,
+    pins: *const Pins,
     text: std.ArrayList(u8) = .empty,
 
     fn deinit(prober: *Prober) void {
@@ -318,8 +350,12 @@ const Prober = struct {
                 const at = for (prober.holes, 0..) |hole, h| {
                     if (Customs.eqlName(hole.name, name)) break h;
                 } else unreachable;
-                try values[at].format(writer);
+                if (prober.holes[at].syntax == .universal) {
+                    try prober.writePinned(writer, prober.pins.tokens[at]);
+                } else try values[at].format(writer);
                 i = closing(tokens, i);
+                // What a `var()` made and the token after it stay two.
+                if (i + 1 < tokens.len) try writer.writeAll("/**/");
                 continue;
             }
             if (token.tag == .whitespace) {
@@ -330,15 +366,23 @@ const Prober = struct {
         }
         try writer.writeAll(" }\n\x00");
     }
+
+    fn writePinned(prober: *const Prober, writer: *std.Io.Writer, tokens: []const Token) std.Io.Writer.Error!void {
+        for (tokens) |token| {
+            try writer.writeAll("/**/");
+            try writer.writeAll(if (token.tag == .whitespace) " " else token.loc.slice(prober.pins.source));
+        }
+    }
 };
 
 /// Compiles the contextual value `contextual` of `sheet`, whose holes
-/// `find` found, into holes for values of the forms `forms`, or returns
-/// null when its leaves follow its holes in a way `fill` does not build.
-pub fn compile(gpa: Allocator, sheet: *const Sheet, contextual: Rules.Contextual, found: []const Hole, forms: u16) Allocator.Error!?Holes {
+/// `find` found, into holes for values of the forms `forms` and for `pins`,
+/// or returns null when its leaves follow its holes in a way `fill` does not
+/// build.
+pub fn compile(gpa: Allocator, sheet: *const Sheet, contextual: Rules.Contextual, found: []const Hole, forms: u16, pins: *const Pins) Allocator.Error!?Holes {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
     errdefer arena_state.deinit();
-    const compiled = try compileIn(&arena_state, gpa, sheet, contextual, found, forms) orelse {
+    const compiled = try compileIn(&arena_state, gpa, sheet, contextual, found, forms, pins) orelse {
         arena_state.deinit();
         return null;
     };
@@ -347,10 +391,10 @@ pub fn compile(gpa: Allocator, sheet: *const Sheet, contextual: Rules.Contextual
     return holes;
 }
 
-fn compileIn(arena_state: *std.heap.ArenaAllocator, gpa: Allocator, sheet: *const Sheet, contextual: Rules.Contextual, found: []const Hole, forms: u16) Allocator.Error!?Holes {
+fn compileIn(arena_state: *std.heap.ArenaAllocator, gpa: Allocator, sheet: *const Sheet, contextual: Rules.Contextual, found: []const Hole, forms: u16, pins: *const Pins) Allocator.Error!?Holes {
     const arena = arena_state.allocator();
     const holes = try arena.dupe(Hole, found);
-    var prober: Prober = .{ .gpa = gpa, .arena = arena, .sheet = sheet, .contextual = contextual, .holes = holes };
+    var prober: Prober = .{ .gpa = gpa, .arena = arena, .sheet = sheet, .contextual = contextual, .holes = holes, .pins = pins };
     defer prober.deinit();
 
     // Every hole at its first probe reads the value `fill` copies.
@@ -361,6 +405,7 @@ fn compileIn(arena_state: *std.heap.ArenaAllocator, gpa: Allocator, sheet: *cons
     var moves: std.ArrayList(Move) = .empty;
     var values: [max_holes]registered.Typed = undefined;
     for (holes, 0..) |*hole, h| {
+        if (hole.syntax == .universal) continue;
         @memcpy(values[0..holes.len], base[0..holes.len]);
         if (hole.syntax == .color) {
             if (!try fitColor(&prober, &moves, values[0..holes.len], h, first)) return null;
@@ -386,11 +431,11 @@ fn compileIn(arena_state: *std.heap.ArenaAllocator, gpa: Allocator, sheet: *cons
 }
 
 fn firstOf(syntax: registered.Syntax) f64 {
-    return if (syntax == .color) 0 else probesOf(syntax)[0];
+    return if (syntax == .color or syntax == .universal) 0 else probesOf(syntax)[0];
 }
 
 fn secondOf(syntax: registered.Syntax) f64 {
-    return if (syntax == .color) 0 else probesOf(syntax)[1];
+    return if (syntax == .color or syntax == .universal) 0 else probesOf(syntax)[1];
 }
 
 fn isMovedBefore(_: void, a: Move, b: Move) bool {
@@ -578,6 +623,7 @@ fn leafAt(compiled: *const Holes, l: u32, was: Leaf, values: []const registered.
 pub fn isInside(compiled: *const Holes, values: []const registered.Typed) bool {
     if (formsOf(values) != compiled.forms) return false;
     for (compiled.holes, values) |hole, value| {
+        if (hole.syntax == .universal) continue;
         if (value.syntaxOf() != hole.syntax) return false;
         const numbers = numbersOf(value);
         for (0..partsOf(hole.syntax)) |part| {
@@ -589,8 +635,9 @@ pub fn isInside(compiled: *const Holes, values: []const registered.Typed) bool {
 }
 
 /// The value with its holes at `values`, the computed values of the
-/// registered properties `holes` names in order, its lists copied into
-/// `arena`, or null when a hole lies past where the moves hold.
+/// registered properties `holes` names in order and `Pins.stand_in` for any
+/// other, its lists copied into `arena`, or null when a hole lies past where
+/// the moves hold.
 pub fn fill(compiled: *const Holes, arena: Allocator, values: []const registered.Typed) Allocator.Error!?Style.Value {
     if (!compiled.isInside(values)) return null;
     var filler: Fill(.cascade) = .{ .arena = arena, .compiled = compiled, .values = values, .next = compiled.leafFrom(0) };
