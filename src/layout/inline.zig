@@ -4941,14 +4941,18 @@ pub const Scratch = struct {
     pub fn fragmentsOf(scratch: *const Scratch, tape: *const Tape, n: u32) ?Fragments {
         const declared = scratch.declared.items;
         const ends = tape.nodes.items(.end);
-        // The paragraph declared last before `n` that `n` is inside: one
-        // declared after it that ended before `n` is inside a float or an
-        // atomic inline of it.
+        const parents = tape.nodes.items(.parent);
+        // The paragraph declared last before `n` that `n` is inside. A
+        // paragraph around `n` is around each that ended before it since, so
+        // what holds both comes next, which passes over every sibling at once.
         var p = std.sort.lowerBound(Tape.Paragraph, declared, n, orderNode);
         while (true) {
             if (p == 0) return null;
             p -= 1;
-            if (n < ends[declared[p].node]) break;
+            var around = declared[p].node;
+            if (n < ends[around]) break;
+            while (n >= ends[around]) around = parents[around];
+            p = std.sort.upperBound(Tape.Paragraph, declared[0..p], around, orderNode);
         }
         const paragraph = declared[p].node;
         if (n == paragraph + 1) return null;
@@ -6624,6 +6628,58 @@ test "a float among a paragraph's runs that holds text lays out its own lines, a
     try testing.expectEqualSlices(f32, &.{ 0, 0, 8, 8, 24, 24, 32, 32, 48, 48, 56, 56 }, &lefts);
     std.mem.sort(f32, &tops, {}, std.sort.asc(f32));
     try testing.expectEqualSlices(f32, &.{ 0, 0, 0, 0, 0, 0, 16, 16, 16, 16, 16, 16 }, &tops);
+}
+
+/// Paragraphs side by side, one with a float, an atomic inline and an inline
+/// box after them, and an inline box in the last and a box in none.
+const ParagraphsAround = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *ParagraphsAround, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .display = .block });
+        defer ui.close(root);
+        for (0..3) |i| {
+            const whole = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(whole);
+            ui.write("ab", .{});
+            if (i != 1) continue;
+            for ([_]style.Box{ .{ .float = .left }, .{ .display = .inline_block } }) |inner| {
+                const part = ui.openParagraph(inner, .{});
+                defer ui.closeParagraph(part);
+                span(ui);
+            }
+            span(ui);
+        }
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 4 } }));
+        const last = ui.openParagraph(.{ .display = .block }, .{});
+        defer ui.closeParagraph(last);
+        span(ui);
+    }
+
+    fn span(ui: *Ui) void {
+        const inlined = ui.open(.{ .display = .@"inline", .background = blue });
+        defer ui.close(inlined);
+        ui.write("cd", .{});
+    }
+};
+
+test "an inline box has the fragments of the nearest paragraph around it, whatever paragraphs ended before it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, ParagraphsAround, .{}, .{});
+    defer window.deinit();
+    try window.frame();
+    const tape = window.core.tapeOf(Core.root);
+    const paragraphs = tape.paragraphScratch().?;
+    var found: usize = 0;
+    for (tape.nodes.items(.parent), tape.nodes.items(.paint), 0..) |parent, paint, n| {
+        const fragments = paragraphs.fragmentsOf(tape, @intCast(n));
+        if (paint.background.a == 0) {
+            try testing.expectEqual(null, fragments);
+            continue;
+        }
+        try testing.expectEqual(parent, fragments.?.paragraph);
+        found += 1;
+    }
+    try testing.expectEqual(4, found);
 }
 
 fn declareBlocksInInlineBlock(ui: *Ui, _: TestProps) void {
