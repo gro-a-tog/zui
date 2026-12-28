@@ -1476,11 +1476,11 @@ const Walk = struct {
         }
         if (declared.orphans) |count| walk.state.orphans = @intCast(@max(count, 1));
         if (declared.widows) |count| walk.state.widows = @intCast(@max(count, 1));
-        const shown = if (walk.isClip(n)) walk.shownCount() else 0;
+        const shown = if (walk.isClip(n)) shownIn(walk.container()) else 0;
         walk.state.at = n;
         const end = try walk.inside(n, declared, top, k, is_pinned);
         walk.state.at = was.at;
-        if (shown != 0) if (end) |found| walk.hideFrom(@max(shown, found.column + 1));
+        if (shown != 0) if (end) |found| hideFrom(walk.container(), @max(shown, found.column + 1));
         walk.state.is_avoiding = was.is_avoiding;
         walk.state.orphans = was.orphans;
         walk.state.widows = was.widows;
@@ -1492,20 +1492,6 @@ const Walk = struct {
     /// a break goes through.
     fn isClip(walk: *const Walk, n: u32) bool {
         return !walk.state.is_whole and walk.state.flow != none and walk.tape.clips.items.len != 0 and clipsDown(walk.tape, n);
-    }
-
-    /// How many columns there are up to the last one that shows something.
-    fn shownCount(walk: *const Walk) u32 {
-        const all = walk.container().columns.items;
-        var count = all.len;
-        while (count > 1 and all[count - 1].is_hidden) count -= 1;
-        return @intCast(count);
-    }
-
-    /// Hides the columns from `k` on, which hold what a clip cuts off.
-    fn hideFrom(walk: *Walk, k: u32) void {
-        const all = walk.container().columns.items;
-        for (all[@min(k, all.len)..]) |*column| column.is_hidden = true;
     }
 
     fn inside(walk: *Walk, n: u32, declared: *const style.columns.Columns, top: f32, k: u32, is_pinned: bool) Error!?End {
@@ -4601,13 +4587,15 @@ pub noinline fn cutOut(tape: *Tape, scale: f32, n: u32, out: Out) Allocator.Erro
         const moved = movedBy(tape, out.around.?);
         for (tape.nodes.items(.rect)[n..end]) |*rect| rect.y -= moved;
         walk.state.flow = flow;
-        const shown = walk.shownCount();
-        try cutAcross(&walk, n, out.around.?, flow);
-        // The columns past the box around it that clips it show none of it.
-        if (clipAround(tape, out.around.?, flow)) |last| {
-            walk.state = .{ .flow = flow, .is_whole = false };
-            walk.hideFrom(@max(shown, last + 1));
+        var shown: [max_nesting]u32 = undefined;
+        var outer = flow;
+        for (&shown) |*count| {
+            if (outer == none) break;
+            count.* = shownIn(&scratch.all()[outer]);
+            outer = scratch.all()[outer].outer;
         }
+        try cutAcross(&walk, n, out.around.?, flow);
+        if (clipAround(tape, out.around.?, flow)) |last| hidePast(scratch.all(), flow, last, &shown);
         putDown(tape, n, end, moved);
         if (turned) |flows| try cutTurned(flows, tape, scale, n, true);
     }
@@ -4645,6 +4633,38 @@ fn clipAround(tape: *const Tape, n: u32, flow: u32) ?u32 {
         if (at == 0) return null;
     }
     return null;
+}
+
+/// How many columns of `container` there are up to the last one that shows
+/// something.
+fn shownIn(container: *const Container) u32 {
+    const all = container.columns.items;
+    var count = all.len;
+    while (count > 1 and all[count - 1].is_hidden) count -= 1;
+    return @intCast(count);
+}
+
+/// Hides the columns of `container` from `k` on, which hold what a clip cuts
+/// off.
+fn hideFrom(container: *Container, k: u32) void {
+    const all = container.columns.items;
+    for (all[@min(k, all.len)..]) |*column| column.is_hidden = true;
+}
+
+/// Hides what an element opened past column `last` of container `flow`, where
+/// a box around it clips it, and the columns of the containers around that
+/// hold no other. `shown` counts the columns of each that showed something
+/// before, from `flow` outward.
+fn hidePast(all: []Container, flow: u32, last: u32, shown: *const [max_nesting]u32) void {
+    var at = flow;
+    var k = last;
+    for (shown) |count| {
+        const container = &all[at];
+        hideFrom(container, @max(count, k + 1));
+        if (container.outer == none) return;
+        k = container.rows.items[container.columns.items[shownIn(container) - 1].row].outer;
+        at = container.outer;
+    }
 }
 
 /// The most containers around each other whose columns an element out of flow
@@ -5358,6 +5378,10 @@ const Tree = struct {
         if (tree.box.hasRareLayout()) try tape.appendRareLayout(gpa, .init(n, tree.box), tree.box.lengths);
         if (tree.box.isGrid()) try tape.grids.append(gpa, .init(n, tree.box));
         if (tree.box.isPositioned()) try tape.appendPosition(gpa, .init(n, tree.box));
+        if (tree.box.isClip()) {
+            try tape.clips.ensureUnusedCapacity(gpa, 1);
+            tape.appendClipAssumeCapacity(n, @fromBackingInt(n), Tape.Clip.none, tree.box.scroll);
+        }
         for (tree.of) |child| try child.append(tape, n);
         tape.nodes.items(.end)[n] = @intCast(tape.nodes.len);
     }
@@ -6104,6 +6128,24 @@ test "balanced columns hold the edges of a box with what touches them, css-break
     try expectBalanced(100, 2, .{ .box = .{ .display = .block }, .of = &.{ above, low } });
     const item: Tree = .{ .box = .{ .display = .block, .scroll = .vertical, .height = .{ .fixed = 40 }, .margin = .{ .top = .{ .fixed = 20 } } } };
     try expectBalanced(50, 2, .{ .box = .{ .display = .flex }, .of = &.{ Of.whole(40), item } });
+}
+
+test "what a clip cuts off shows in no column, nor in the columns around its own, css-multicol-1 §4" {
+    const past: Tree = .{ .box = .{ .display = .block, .position = .absolute, .width = .{ .fixed = 20 } }, .of = &.{.high(600)} };
+    const clipping: Tree = .{ .box = .{ .display = .block, .position = .relative, .clip = true, .height = .{ .fixed = 200 } }, .of = &.{past} };
+    var tape: Tape = .{};
+    defer tape.deinit(testing.allocator);
+    // The clip ends in the second of the inner columns, which are two to an
+    // outer one, and what is in it goes on through four more.
+    try Tree.block(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 100 } }, &two_filled, &.{.block(.{}, &two_filled, &.{clipping})}).append(&tape, null);
+    // `overflow: clip` starts no formatting context.
+    tape.rare_layouts.items[2].context = .around;
+    try layOut(&tape);
+    const all = tape.layout_scratch.?.columns.?.all();
+    for (all, [_]u32{ 3, 6 }, [_]u32{ 1, 2 }) |*container, count, shown| {
+        try testing.expectEqual(count, container.columns.items.len);
+        try testing.expectEqual(shown, shownIn(container));
+    }
 }
 
 test "balanced columns grow until what is out of flow ends in one of them" {
