@@ -15,6 +15,7 @@ const position = @import("../layout/position.zig");
 const css_anchor = @import("../layout/anchor.zig");
 const Pointer = @import("../Pointer.zig");
 const scene = @import("../scene.zig");
+const selection = @import("../selection.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
 const Core = @import("../Window.zig");
@@ -518,14 +519,15 @@ pub fn dismissPopup(core: *Core, view_key: Tape.Key, key: Tape.Key) Allocator.Er
 }
 
 /// Hands the run of each open element to `scene.composeTop`, in the order
-/// they opened, with where its view's origin is, and adds what each covers
+/// they opened, with where its view's origin is and with the highlight of
+/// what is selected in it over it, and adds what each covers
 /// to the damage when it moved or its segment changed. `Window` calls this
 /// after `scene.compose`, while an element is open.
 pub fn compose(core: *Core) Allocator.Error!void {
     const views = core.views.slice();
     const tops = &core.scene.top_layer;
     tops.clearRetainingCapacity();
-    for (core.overlays.open.items) |*entry| {
+    for (core.overlays.open.items, 0..) |*entry, i| {
         entry.top = null;
         // Its pop-up window draws it.
         if (entry.is_popup) continue;
@@ -539,6 +541,7 @@ pub fn compose(core: *Core) Allocator.Error!void {
                 offset.y += shift.y;
             };
             try tops.append(core.gpa, .{ .segment = views.items(.segment)[entry.view], .run = top.run, .offset = offset });
+            if (selection.topOver(core, i)) |highlight| try tops.append(core.gpa, highlight);
             break;
         }
     }

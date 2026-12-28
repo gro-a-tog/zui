@@ -29,6 +29,7 @@ const column_anchor = @import("column_anchor.zig");
 const flows = @import("flows.zig");
 const fragments = @import("fragments.zig");
 const text_element = @import("../text/element.zig");
+const scene = @import("../scene.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 
@@ -4452,6 +4453,23 @@ pub fn shiftWithin(tape: *const Tape, n: u32, scale: f32, outermost: u32) Point 
     return total;
 }
 
+/// The part of the view that shows element `n`, in the view's coordinates: what
+/// is inside the clips and the cells of tables that apply to it, each where the
+/// last paint placed it. Null where none cuts it.
+pub fn shownPart(tape: *const Tape, n: u32, scale: f32) ?Rect {
+    const total = shiftOf(tape, n, scale);
+    var shown: ?Rect = null;
+    var within: Point = .{};
+    var walk: Movers = .init(tape.positionScratch().?, tape, n, scale, none);
+    while (walk.next()) |moved| {
+        within = .{ .x = within.x + moved.by.x, .y = within.y + moved.by.y };
+        const rect = if (moved.clip) |clip| tape.clips.items[clip].rect else tape.nodes.items(.rect)[moved.cell orelse continue];
+        const placed: Rect = .{ .x = rect.x + within.x - total.x, .y = rect.y + within.y - total.y, .w = rect.w, .h = rect.h };
+        shown = if (shown) |part| scene.intersect(part, placed) else placed;
+    }
+    return shown;
+}
+
 /// The offsets of element `n` and of the sticky elements around it, all
 /// together, as the last paint placed them: how far down and to the right
 /// of where layout put it the sticky elements move it.
@@ -5587,8 +5605,6 @@ test "a stacking context paints its levels below zero, then flow, then level zer
         .{ red, .{ .w = 40, .h = 10 } },
     });
 }
-
-const scene = @import("../scene.zig");
 
 /// `color` as a record of it faded to half shows it.
 fn fade(color: Color) Color {
