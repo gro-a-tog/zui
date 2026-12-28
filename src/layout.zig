@@ -1261,6 +1261,17 @@ const Columns = struct {
         return @max((columns.definiteHeight(scratch, n) orelse return null) - padding.top - padding.bottom, 0);
     }
 
+    /// The width of the content box of the block that `c` is in where the
+    /// block declares a length, which is known before the pass going down.
+    fn declaredWidthAround(columns: Columns, scratch: *const Tape.LayoutScratch, c: usize) ?f32 {
+        if (c == 0) return null;
+        const n = scratch.parents[c];
+        const layout = &columns.layout[n];
+        if (layout.width != .fixed or !columns.isBlock(n)) return null;
+        const padding = layout.padding.left + layout.padding.right;
+        return @max(layout.width.fixed + boxExtra(columns.rareLayoutOf(n), padding) - padding, 0);
+    }
+
     /// The height of the border box of element `c` where the flex row it is
     /// in stretches it to a definite height, or null: in a container of one
     /// line, an item that stretches is as high as the container's content
@@ -1297,11 +1308,12 @@ const Columns = struct {
         return css_ratio.transferLimits(flexbox, columns.lengthsOf(flexbox), columns.layout[i].padding, basis, limits);
     }
 
-    /// The space of a grid container whose content box along `axis` has no
-    /// size yet: a max-content constraint within the limits of element `n`,
-    /// those its aspect ratio sends it among them. A limit that no length
-    /// around it makes definite is none.
-    noinline fn gridSpace(columns: Columns, scratch: *const Tape.LayoutScratch, axis: Axis, n: usize) css_grid.Space {
+    /// The space of a grid container whose content box along `axis` is `size`
+    /// before the limits of element `n`, or null where it has no size yet: a
+    /// max-content constraint within those limits, the ones its aspect ratio
+    /// sends it among them. A limit that no length around it makes definite is
+    /// none.
+    noinline fn gridSpace(columns: Columns, scratch: *const Tape.LayoutScratch, axis: Axis, n: usize, size: ?f32) css_grid.Space {
         var space: css_grid.Space = .max_content;
         const flexbox = columns.rareLayoutOf(n);
         const lengths = columns.lengthsOf(flexbox);
@@ -1311,8 +1323,10 @@ const Columns = struct {
         switch (axis) {
             .horizontal => {
                 const extra = boxExtra(flexbox, padding.left + padding.right);
-                limits.least = resolveLimit(.horizontal, .min_width, flexbox, lengths, extra, null, 0);
-                limits.most = resolveLimit(.horizontal, .max_width, flexbox, lengths, extra, null, inf);
+                const has_share = flexbox.min_width == .percent or flexbox.max_width == .percent;
+                const basis = if (has_share) columns.declaredWidthAround(scratch, n) else null;
+                limits.least = resolveLimit(.horizontal, .min_width, flexbox, lengths, extra, basis, 0);
+                limits.most = resolveLimit(.horizontal, .max_width, flexbox, lengths, extra, basis, inf);
                 if (flexbox.aspect_ratio > 0) limits = columns.transferLimits(scratch, n, limits);
             },
             .vertical => {
@@ -1329,7 +1343,7 @@ const Columns = struct {
         };
         space.min = @max(limits.least - sides, 0);
         space.max = @max(limits.most - sides, space.min);
-        return space;
+        return if (size) |length| .definite(std.math.clamp(length, space.min, space.max)) else space;
     }
 
     /// Whether element `n` declares a limit of its size, or an aspect ratio
@@ -5761,8 +5775,8 @@ fn Pass(
             const h = pass.gridInner(.vertical, n);
             const has_limits = pass.columns.hasLimits(n);
             return .{
-                if (w) |length| .definite(length) else if (has_limits) pass.columns.gridSpace(pass.scratch, .horizontal, n) else .max_content,
-                if (h) |length| .definite(length) else if (has_limits) pass.columns.gridSpace(pass.scratch, .vertical, n) else .max_content,
+                if (w) |length| .definite(length) else if (has_limits) pass.columns.gridSpace(pass.scratch, .horizontal, n, null) else .max_content,
+                if (has_limits) pass.columns.gridSpace(pass.scratch, .vertical, n, h) else if (h) |length| .definite(length) else .max_content,
             };
         }
 
@@ -5848,7 +5862,7 @@ fn Pass(
             var spaces = pass.gridSpaces(n, null);
             // Its own width has no say in its min-content width, so an
             // automatic repeat counts no track in it (css-grid-2 §7.2.3.2).
-            if (pass.columns.layout[n].width == .fixed) spaces[0] = pass.columns.gridSpace(pass.scratch, .horizontal, n);
+            if (pass.columns.layout[n].width == .fixed) spaces[0] = pass.columns.gridSpace(pass.scratch, .horizontal, n, null);
             _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);

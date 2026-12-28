@@ -65,6 +65,8 @@ pub const Stack = struct {
     /// How often an automatic repeat of tracks that their items size repeats
     /// (§intrinsic-repeat), or 0 where the template has none.
     repeats: u32 = 0,
+    /// Whether `repeats` is counted for rows, since the items were placed.
+    is_counted: bool = false,
     /// The space along the grid axis that such a repeat fills.
     fit: Space = .max_content,
     /// Whether that number changed after the items were stacked across.
@@ -446,6 +448,7 @@ pub noinline fn prepare(layout: *Layout, template: *const Template, spaces: [2]S
     stack.fit = spaces[across];
     if (hasContentRepeat(template.tracks(axis.other()))) {
         stack.repeats = @max(stack.repeats, 1);
+        stack.is_counted = false;
         repeats[across] = stack.repeats;
     } else stack.repeats = 0;
     return key *% 3 +% 1 +% @backingInt(axis);
@@ -568,7 +571,9 @@ pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis:
         return layout.stack.extent;
     }
     const index = @backingInt(axis);
-    if (layout.stack.repeats != 0) {
+    if (layout.stack.repeats != 0 and !layout.stack.is_counted) {
+        // Items that fill the rows are as high as the count has made those.
+        layout.stack.is_counted = axis == .vertical;
         const repeats = try countRepeats(tree, layout, gpa, axis, template);
         if (repeats != layout.stack.repeats) {
             layout.stack.repeats = repeats;

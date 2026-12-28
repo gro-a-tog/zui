@@ -55,3 +55,43 @@ test "an item takes a share of the height of its container only where the conten
         try testing.expectEqual(half.y + half.h + case.gap, examples.rect(&window, .named("rest")).y);
     }
 }
+
+/// A page with one container of an item that is in its last track.
+const last: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+    .{ .box = .{ .id = .named("lanes"), .classes = classes(&.{"lanes"}) }, .children = &.{
+        .{ .box = .{ .id = .named("last"), .classes = classes(&.{"last"}) } },
+    } },
+} };
+
+test "an automatic repeat fills the size that the limits of its container leave it, css-grid-2 §auto-repeat" {
+    const Case = struct {
+        rules: []const u8,
+        /// How far the last track starts from the corner of the container.
+        x: f32 = 0,
+        y: f32 = 0,
+    };
+    const rows = ".lanes { grid-template-rows: repeat(auto-fill, 50px) } .last { grid-row: -2 } ";
+    const columns = ".lanes { grid-template-columns: repeat(auto-fill, 50px) } .last { grid-column: -2 } ";
+    const cases = [_]Case{
+        .{ .rules = rows ++ ".lanes { height: 100px; min-height: 200px }", .y = 150 },
+        .{ .rules = rows ++ ".lanes { height: 100px; min-height: 80% }", .y = 150 },
+        .{ .rules = rows ++ ".lanes { height: 300px; max-height: 100px }", .y = 50 },
+        .{ .rules = columns ++ ".lanes { width: min-content; max-width: 50% }", .x = 100 },
+        .{ .rules = columns ++ ".lanes { width: max-content; min-width: 50% }", .x = 100 },
+    };
+    for ([_][]const u8{ "grid", "grid-lanes" }) |display| for (cases) |case| {
+        errdefer std.debug.print("{s}: {s}\n", .{ display, case.rules });
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.page {{ display: block; width: 300px; height: 250px }}
+            \\.lanes {{ display: {s} }}
+            \\.last {{ width: 10px; height: 10px }}
+            \\{s}
+        , .{ display, case.rules });
+        var window = try examples.open(&last, sheet);
+        defer window.deinit();
+        const lanes = examples.rect(&window, .named("lanes"));
+        const own = examples.rect(&window, .named("last"));
+        try testing.expectEqual([2]f32{ case.x, case.y }, .{ own.x - lanes.x, own.y - lanes.y });
+    };
+}
