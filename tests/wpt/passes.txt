@@ -6294,6 +6294,7 @@ css/css-anchor-position/position-area-overflow-icb-007-ltr.html
 css/css-anchor-position/position-area-overflow-icb-007-rtl.html
 css/css-anchor-position/position-area-overflow-icb-008-ltr.html
 css/css-anchor-position/position-area-overflow-icb-008-rtl.html
+css/css-anchor-position/position-area-percents-001.html
 css/css-anchor-position/position-area-pseudo-element-implicit-anchor.html
 css/css-anchor-position/position-try-001.html # positions
 css/css-anchor-position/position-try-002.html # positions
@@ -7323,6 +7324,7 @@ css/css-break/grid/grid-container-fragmentation-011.html
 css/css-break/grid/grid-container-fragmentation-012.html
 css/css-break/grid/grid-container-fragmentation-013.html
 css/css-break/grid/grid-item-008.html
+css/css-break/grid/grid-item-009.html
 css/css-break/grid/grid-item-fragmentation-001.html
 css/css-break/grid/grid-item-fragmentation-002.html
 css/css-break/grid/grid-item-fragmentation-003.html
@@ -7803,6 +7805,8 @@ css/css-break/table/oof-in-cell-with-alignment-001.html
 css/css-break/table/oof-in-cell-with-alignment-002.html
 css/css-break/table/oof-in-cell-with-alignment-003.html
 css/css-break/table/oof-in-cell-with-alignment-004.html
+css/css-break/table/oof-static-pos-percentage-height-001.html
+css/css-break/table/oof-static-pos-percentage-height-002.html
 css/css-break/table/oof-static-pos-percentage-height-003.html
 css/css-break/table/overflow-scroll-row.html
 css/css-break/table/repeated-section/abspos-in-monolithic.tentative.html
@@ -9477,6 +9481,7 @@ css/css-flexbox/flexbox-align-self-baseline-horiz-002.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-003.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-004.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-005.xhtml
+css/css-flexbox/flexbox-align-self-baseline-horiz-006.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-007.xhtml
 css/css-flexbox/flexbox-align-self-baseline-horiz-008.xhtml
 css/css-flexbox/flexbox-align-self-horiz-001-block.xhtml
@@ -13213,6 +13218,7 @@ css/css-inline/br-line-height-stretch-quirks.html
 css/css-inline/br-line-height-zero-quirks.html
 css/css-inline/br-line-height-zero.html
 css/css-inline/br-line-height.html
+css/css-inline/empty-span-size-002.html
 css/css-inline/firefox-bug-2073465.html
 css/css-inline/inline-block-baseline-with-block-in-inline.html
 css/css-inline/inline-block-last-baseline-skips-non-contributing-block-in-inline.html
@@ -13228,6 +13234,7 @@ css/css-inline/text-box-trim/border-padding-003.html
 css/css-inline/text-box-trim/border-padding-004.html
 css/css-inline/text-box-trim/new-fc-001.html
 css/css-inline/text-box-trim/out-of-flow-001.html
+css/css-inline/text-box-trim/out-of-flow-002.html
 css/css-inline/text-box-trim/text-box-on-non-root-inline-box.html # positions
 css/css-inline/text-box-trim/text-box-trim-accumulation-001.html
 css/css-inline/text-box-trim/text-box-trim-accumulation-002.html
@@ -15233,6 +15240,7 @@ css/css-sizing/aspect-ratio/grid-aspect-ratio-036.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-037.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-038.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-039.html
+css/css-sizing/aspect-ratio/grid-aspect-ratio-041.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-042.html
 css/css-sizing/aspect-ratio/grid-aspect-ratio-align-items-center.html
 css/css-sizing/aspect-ratio/intrinsic-size-001.html
@@ -15422,8 +15430,10 @@ css/css-sizing/intrinsic-height-abspos-percentage-child-004.html
 css/css-sizing/intrinsic-height-abspos-percentage-child.html
 css/css-sizing/intrinsic-height-abspos-stretch-percentage-child.html
 css/css-sizing/intrinsic-height-fixedpos-percentage-child.html
+css/css-sizing/intrinsic-percent-non-replaced-001.html
 css/css-sizing/intrinsic-percent-non-replaced-002.html
 css/css-sizing/intrinsic-percent-non-replaced-003.html
+css/css-sizing/intrinsic-percent-non-replaced-004.html
 css/css-sizing/intrinsic-percent-non-replaced-005.html
 css/css-sizing/intrinsic-percent-non-replaced-007.html
 css/css-sizing/intrinsic-percent-non-replaced-008.html
@@ -15444,6 +15454,7 @@ css/css-sizing/intrinsic-percent-replaced-014.html
 css/css-sizing/intrinsic-percent-replaced-015.html
 css/css-sizing/intrinsic-percent-replaced-016.html
 css/css-sizing/intrinsic-percent-replaced-017.html
+css/css-sizing/intrinsic-percent-replaced-018.html
 css/css-sizing/intrinsic-percent-replaced-019.html
 css/css-sizing/intrinsic-percent-replaced-024.html
 css/css-sizing/intrinsic-percent-replaced-025.html
@@ -15451,6 +15462,7 @@ css/css-sizing/intrinsic-percent-replaced-026.html
 css/css-sizing/intrinsic-percent-replaced-027.html
 css/css-sizing/intrinsic-percent-replaced-028.html # positions
 css/css-sizing/intrinsic-percent-replaced-029.tentative.html
+css/css-sizing/intrinsic-percent-replaced-030.tentative.html
 css/css-sizing/intrinsic-percent-replaced-031.html
 css/css-sizing/intrinsic-percent-replaced-032.html
 css/css-sizing/intrinsic-percent-replaced-033.html # positions
@@ -17781,6 +17793,7 @@ css/css-values/calc-max-width-block-1.html
 css/css-values/calc-max-width-block-intrinsic-1.html
 css/css-values/calc-min-height.html
 css/css-values/calc-min-width-block-1.html
+css/css-values/calc-min-width-block-intrinsic-1.html
 css/css-values/calc-offsets-absolute-bottom-1.html
 css/css-values/calc-offsets-absolute-left-1.html
 css/css-values/calc-offsets-absolute-right-1.html
