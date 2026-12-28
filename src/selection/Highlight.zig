@@ -259,7 +259,7 @@ fn addSegment(highlight: *Highlight, scene: *Scene, gpa: Allocator) Allocator.Er
 /// Puts the highlight among the items of `scene` from `first` on, each run
 /// with the placement of the item it goes into.
 pub noinline fn splice(scene: *Scene, gpa: Allocator, first: usize) Allocator.Error!void {
-    const highlight = scene.highlight orelse return;
+    const highlight = scene.inserted.highlight orelse return;
     highlight.follow(scene);
     highlight.items.clearRetainingCapacity();
     var from: ?usize = null;

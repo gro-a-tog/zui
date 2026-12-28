@@ -136,9 +136,9 @@ test "the ends of a selection move with their rows when others come in front of 
     try drag(w, .{ .x = 21, .y = 50 }, .{ .x = 29, .y = 110 });
     try expectCopy(w, "w 1\nrow 2\nrow 3\nrow");
     try testing.expectEqualStrings("w 1\nrow 2\nrow 3\nrow", rows.read.items);
-    const pieces = w.window.core.scene.highlight.?.shown.items.len;
+    const pieces = w.window.core.scene.inserted.highlight.?.shown.items.len;
     try Talk.change(w, &rows, .{ .start = 0, .ids = &.{ 100, 101, 102 } });
-    try testing.expectEqual(pieces, w.window.core.scene.highlight.?.shown.items.len);
+    try testing.expectEqual(pieces, w.window.core.scene.inserted.highlight.?.shown.items.len);
     try expectCopy(w, "w 1\nrow 2\nrow 3\nrow");
     // Once none of the rows is declared, too.
     try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 700 });
@@ -148,7 +148,7 @@ test "the ends of a selection move with their rows when others come in front of 
     try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = -9999 });
     try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 120 });
     try w.expectText("row 4");
-    try testing.expectEqual(pieces, w.window.core.scene.highlight.?.shown.items.len);
+    try testing.expectEqual(pieces, w.window.core.scene.inserted.highlight.?.shown.items.len);
     try expectCopy(w, "w 1\nrow 2\nrow 3\nrow");
     // Rows past the ends move nothing either.
     try Talk.change(w, &rows, .{ .start = 30, .len = 2 });

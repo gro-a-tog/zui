@@ -1680,6 +1680,15 @@ pub const Picture = struct {
     }
 };
 
+/// What a scene puts among the items that `compose` made of its segments.
+pub const Inserted = struct {
+    /// What stands there for each 3D context that holds an effect group.
+    plane_groups: PlaneGroups = .empty,
+    /// What shows a person's selection, made with the first one. The scene
+    /// frees it.
+    highlight: ?*Highlight = null,
+};
+
 /// The scrollbars a window shows, as `scrollbar.place` hands them over: their
 /// records, in a segment of the scene's own, and the run of a view's
 /// segment that each is drawn right after, cut as that run is cut, so that
@@ -1864,14 +1873,10 @@ pub const Scene = struct {
     /// every placement of a scene that never painted a rounded clip, which
     /// keeps this empty.
     placement_curves: std.ArrayList(u32) = .empty,
-    /// What stands in the items for each 3D context that holds an effect
-    /// group.
-    plane_groups: PlaneGroups = .empty,
+    /// What goes among the items once `compose` has placed the segments.
+    inserted: Inserted = .{},
     /// Counts the passes of `plane_views.measure`.
     plane_pass: u32 = 0,
-    /// What shows a person's selection, made with the first one. The scene
-    /// frees it.
-    highlight: ?*Highlight = null,
     /// Moves on with each frame that may have changed more than what records
     /// hold, their marks of groups left out. A renderer keeps what it worked
     /// out of the rest while this stands, and never at 0, where a scene made
@@ -1954,8 +1959,8 @@ pub const Scene = struct {
         scene.bars.shown.deinit(gpa);
         scene.curves.deinit(gpa);
         scene.placement_curves.deinit(gpa);
-        scene.plane_groups.deinit(gpa);
-        if (scene.highlight) |highlight| {
+        scene.inserted.plane_groups.deinit(gpa);
+        if (scene.inserted.highlight) |highlight| {
             highlight.deinit(gpa);
             gpa.destroy(highlight);
         }
@@ -9186,7 +9191,7 @@ pub fn emitContext(
     offset: Point,
     visitor: anytype,
 ) Allocator.Error!void {
-    if (index == scene.plane_groups.segment) return PlaneGroups.emitPart(scene, gpa, half_planes, context, offset, visitor);
+    if (index == scene.inserted.plane_groups.segment) return PlaneGroups.emitPart(scene, gpa, half_planes, context, offset, visitor);
     return emitPlanes(scene, gpa, half_planes, index, context, offset, visitor);
 }
 
@@ -9202,7 +9207,7 @@ pub fn emitPlanes(
     visitor: anytype,
 ) Allocator.Error!void {
     if (!scene.extras.highlight) return emitUncut(scene, gpa, half_planes, index, context, offset, visitor);
-    var cutter = scene.highlight.?.cutter(visitor);
+    var cutter = scene.inserted.highlight.?.cutter(visitor);
     return emitUncut(scene, gpa, half_planes, index, context, offset, &cutter);
 }
 

@@ -1369,9 +1369,9 @@ fn highlight(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
             state.anchor = null;
             try setText(core, "");
         }
-        if (core.scene.highlight == null) return;
+        if (core.scene.inserted.highlight == null) return;
     }
-    const lit: *Highlight = try .of(core.gpa, &core.scene.highlight);
+    const lit: *Highlight = try .of(core.gpa, &core.scene.inserted.highlight);
     lit.begin();
     if (range) |held| {
         const reach = reachOf(state, held);
@@ -1618,13 +1618,13 @@ fn taken(w: *Harness.Driver, target: input.Selection) ![]const u8 {
 
 /// Where each record of the highlight shows.
 fn highlighted(w: *Harness.Driver) []const Highlight.Shown {
-    const lit = w.window.core.scene.highlight orelse return &.{};
+    const lit = w.window.core.scene.inserted.highlight orelse return &.{};
     return lit.shown.items;
 }
 
 /// The records of the highlight, in the coordinates of the texts.
 fn highlightRecords(w: *Harness.Driver) []const scene.Record {
-    const lit = w.window.core.scene.highlight orelse return &.{};
+    const lit = w.window.core.scene.inserted.highlight orelse return &.{};
     return w.window.core.scene.segments.items[lit.segment].records.items;
 }
 

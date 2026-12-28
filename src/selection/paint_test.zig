@@ -194,7 +194,7 @@ test "a selected part shows as if its element had the look, wherever the line st
         defer testing.allocator.free(declared_sheet);
         var selected = try open(selected_sheet, size, .{ .line = .{ .is_declared = false }, .is_mounted = place.is_mounted });
         defer selected.deinit();
-        try testing.expectEqual(null, selected.core.scene.highlight);
+        try testing.expectEqual(null, selected.core.scene.inserted.highlight);
         try select(&selected, place);
         var declared = try open(declared_sheet, size, .{ .line = .{ .is_declared = true }, .is_mounted = place.is_mounted });
         defer declared.deinit();
