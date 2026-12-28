@@ -1567,7 +1567,10 @@ const Walk = struct {
         const rect = walk.rects[n];
         const lift = walk.liftOf(n, content, top, k);
         const padding = walk.paddingOf(n, content, lift);
-        const is_past = walk.cutsEdge(padding.top, top, k);
+        // As browsers have it, a column may end in the top padding of a grid that
+        // has no border.
+        const is_grid = content == .bands and walk.isGrid(n);
+        const is_past = walk.cutsEdge(if (is_grid and walk.tape.nodes.items(.paint)[n].border_widths.top == 0) 0 else padding.top, top, k);
         if (is_past and !is_pinned) return null;
         const is_clone = declared.box_decoration_break == .clone and !walk.state.is_whole;
         const outer = .{ walk.state.over, walk.state.under, walk.state.until, walk.state.bound };
@@ -1582,7 +1585,7 @@ const Walk = struct {
         const base = walk.cutOf().floats.items.len;
         const row_before = walk.rowUnderSpan();
         var inner: End = .{ .bottom = top + padding.top, .column = k };
-        if (is_past) {
+        if (is_grid and !is_clone) inner = try walk.slide(inner) else if (is_past and !is_grid) {
             walk.stretch(k, inner.bottom);
             if (walk.ends[n] != n + 1) {
                 inner.column = try walk.next(k, inner.bottom);
@@ -5611,6 +5614,13 @@ test "no break goes through the top padding of a box, css-break-3 §4.1" {
         &.{ .{ 0, 0, 100, 60 }, .{ 100, 0, 100, 20 } },
         &.{.{ 100, 0, 100, 20 }},
     }, .block(.{ .height = .{ .fixed = 40 } }, &two_filled, &.{padded}));
+    // Browsers cut that of a grid, whose row goes on from there.
+    const template: css_grid.Template = .{};
+    const grid: Tree = .{ .box = .{ .grid = &template, .padding = .{ .top = 60 } }, .of = &.{.high(20)} };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 40 }, .{ 100, 0, 100, 40 } },
+        &.{.{ 100, 20, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 40 } }, &two_filled, &.{grid}));
 }
 
 test "no break parts the last child from the bottom padding that it touches, css-break-3 §4.1" {
