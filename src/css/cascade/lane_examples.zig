@@ -6,6 +6,7 @@ const testing = std.testing;
 const examples = @import("examples.zig");
 const Element = examples.Element;
 const classes = examples.classes;
+const Tape = @import("../../Tape.zig");
 
 /// A page with one lane of an item that takes half the height of its lane and
 /// one 40 pixels high.
@@ -93,6 +94,48 @@ test "an automatic repeat fills the size that the limits of its container leave 
         const lanes = examples.rect(&window, .named("lanes"));
         const own = examples.rect(&window, .named("last"));
         try testing.expectEqual([2]f32{ case.x, case.y }, .{ own.x - lanes.x, own.y - lanes.y });
+    };
+}
+
+/// A page with one container of three items.
+const three: Element = .{ .box = .{ .id = .named("page"), .classes = classes(&.{"page"}) }, .children = &.{
+    .{ .box = .{ .classes = classes(&.{"lanes"}) }, .children = &.{
+        .{ .box = .{ .id = .named("a"), .classes = classes(&.{"a"}) } },
+        .{ .box = .{ .id = .named("b"), .classes = classes(&.{"b"}) } },
+        .{ .box = .{ .id = .named("c"), .classes = classes(&.{"c"}) } },
+    } },
+} };
+
+test "the rows of an automatic repeat fill a height that the container has from what is around it, css-grid-2 §auto-repeat" {
+    const Case = struct {
+        rules: []const u8,
+        rows: f32 = 2,
+    };
+    const cases = [_]Case{
+        .{ .rules = ".page { display: flex; flex-flow: column } .lanes { flex: 1 }" },
+        .{ .rules = ".page { display: flex; flex-flow: row; align-items: stretch }" },
+        .{ .rules = ".page { display: block } .lanes { height: 100% }" },
+        .{ .rules = ".page { display: grid }" },
+        // Its content alone gives it a height.
+        .{ .rules = ".page { display: block }", .rows = 1 },
+    };
+    for ([_][]const u8{ "grid", "grid-lanes" }) |display| for (cases) |case| {
+        errdefer std.debug.print("{s}: {s}\n", .{ display, case.rules });
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.page {{ width: 100px; height: 120px }}
+            \\.lanes {{ display: {s}; grid-auto-flow: column; justify-content: start; grid-template-rows: repeat(auto-fill, 60px) }}
+            \\.a {{ width: 20px }} .b {{ width: 10px }} .c {{ width: 15px }}
+            \\{s}
+        , .{ display, case.rules });
+        var window = try examples.open(&three, sheet);
+        defer window.deinit();
+        const page_rect = examples.rect(&window, .named("page"));
+        const corners: [3][2]f32 = if (case.rows == 2) .{ .{ 0, 0 }, .{ 0, 60 }, .{ 20, 0 } } else .{ .{ 0, 0 }, .{ 20, 0 }, .{ 30, 0 } };
+        for (corners, [_]Tape.Id{ .named("a"), .named("b"), .named("c") }) |corner, name| {
+            const own = examples.rect(&window, name);
+            try testing.expectEqual(corner, .{ own.x - page_rect.x, own.y - page_rect.y });
+        }
     };
 }
 

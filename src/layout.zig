@@ -5829,13 +5829,42 @@ fn Pass(
         /// that the items fill are others than those they were stacked across
         /// in. Returns the rows' height.
         noinline fn gridAgain(pass: Self, n: usize, parts: GridParts, space: css_grid.Space, height: f32) Error!f32 {
-            const columns = pass.columns;
             const gpa = pass.scratch.gpa;
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.arrange(gpa, .vertical, parts.template, parts.items, pass.gridInner(.vertical, n) orelse height);
             const is_recounted = parts.layout.stack.is_recounted;
             parts.layout.stack.is_recounted = false;
             if (!try parts.layout.remeasureDependent(gpa, parts.template, parts.items, sizes) and !is_recounted) return height;
+            try pass.gridAcross(n, parts);
+            return try parts.layout.sizeTracks(gpa, .vertical, parts.template, parts.items, space);
+        }
+
+        /// Counts the rows of an automatic repeat again in the content box,
+        /// `inner` high, that the grid of element `n` has from what is around
+        /// it, once that is definite, and lays its items out again where the
+        /// count is another one than its own size gave (css-grid-2 §7.2.3.2).
+        noinline fn recountRows(pass: Self, n: usize, parts: GridParts, inner: f32) Error!void {
+            const columns = pass.columns;
+            if (!columns.isDefinite(pass.scratch, n)) return;
+            const gpa = pass.scratch.gpa;
+            const padding = columns.layout[n].padding;
+            const width = @max(columns.rect[n].w - padding.left - padding.right, 0);
+            if (pass.gridSpaces(n, width)[1].size() == inner) return;
+            if (!try parts.layout.place(gpa, parts.template, parts.items, .{ .definite(width), .definite(inner) })) return;
+            try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, GridSizes{ .pass = pass, .nodes = parts.nodes });
+            var across = pass;
+            if (pass.scratch.columns) |found| if (found.is_running) {
+                across.scale = found.scale;
+            };
+            try across.gridAcross(n, parts);
+        }
+
+        /// Sizes the columns of the grid of element `n` in the content box that
+        /// the pass across gave it, lays each item out across again and
+        /// measures it down again.
+        noinline fn gridAcross(pass: Self, n: usize, parts: GridParts) Error!void {
+            const columns = pass.columns;
+            const gpa = pass.scratch.gpa;
             const padding = columns.layout[n].padding;
             const start = columns.rect[n].x + padding.left;
             const inner = @max(columns.rect[n].w - padding.left - padding.right, 0);
@@ -5855,8 +5884,7 @@ fn Pass(
                 try pass.arrange(.horizontal, node, last);
                 _ = try pass.measure(.vertical, node, last, pass.context);
             }
-            try parts.layout.measure(gpa, .vertical, parts.template, parts.items, sizes);
-            return try parts.layout.sizeTracks(gpa, .vertical, parts.template, parts.items, space);
+            try parts.layout.measure(gpa, .vertical, parts.template, parts.items, GridSizes{ .pass = pass, .nodes = parts.nodes });
         }
 
         /// The least width the grid of element `n` takes inside its padding:
@@ -5886,6 +5914,9 @@ fn Pass(
                 // An auto-fill repeat counts its tracks in the width it has.
                 if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, inner)))
                     try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
+            } else if (parts.template.hasAutoRepeat(.vertical)) {
+                @branchHint(.unlikely);
+                try pass.recountRows(n, parts, inner);
             }
             const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else .definite(inner);
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);

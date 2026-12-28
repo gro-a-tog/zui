@@ -483,6 +483,13 @@ pub const Template = struct {
         };
     }
 
+    /// Whether the tracks along `axis` have an `auto-fill` or an `auto-fit`
+    /// repeat.
+    pub fn hasAutoRepeat(template: *const Template, axis: Axis) bool {
+        for (template.tracks(axis)) |part| if (part == .repeat and part.repeat.count != .times) return true;
+        return false;
+    }
+
     fn autoTracks(template: *const Template, axis: Axis) []const TrackSize {
         const sizes = switch (axis) {
             .horizontal => template.auto_columns,
