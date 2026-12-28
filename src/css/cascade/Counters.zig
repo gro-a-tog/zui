@@ -1222,7 +1222,7 @@ fn write(counters: *Counters, gpa: Allocator, styles: *Styles, core: *const Core
             .string => |string| w.writeAll(counters.bytes.items[string.start..string.end]) catch {},
         },
         .parts => |range| {
-            const element = nodes.items(.parent)[step.node];
+            const element = Tape.originOf(nodes, step.node);
             if (styles.generated.hasQuotes(range)) values.quoting = try counters.quotingOf(styles, core, .{ .view = row, .node = step.node });
             if (styles.generated.picturesOf(.{ .parts = range }) != 0) return styles.generated.writeRuns(gpa, tape, &styles.views.items[row].rooms, step.node, range, tape.declaredBy(element), &values, step.flow);
             styles.generated.writeParts(range, tape.declaredBy(element), &values, step.flow, &w) catch {};

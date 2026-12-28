@@ -159,6 +159,14 @@ pub fn generatedOf(nodes: std.MultiArrayList(Element).Slice, node: u32) ?Generat
     return null;
 }
 
+/// The element that has the generated box at `node` of `nodes`, which for the
+/// marker of a generated box is the one that has that box.
+pub fn originOf(nodes: std.MultiArrayList(Element).Slice, node: u32) u32 {
+    const parents = nodes.items(.parent);
+    const up = parents[node];
+    return if (generatedOf(nodes, up) == null) up else parents[up];
+}
+
 /// The boxes generated for the element at `node`, as indices into `nodes`,
 /// by the tags of `Generated`.
 pub fn generatedBoxes(nodes: std.MultiArrayList(Element).Slice, node: u32) [3]?u32 {
