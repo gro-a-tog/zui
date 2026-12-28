@@ -50,6 +50,14 @@ const batch_size = 16;
 /// with three times the load it has cores for.
 const test_timeout_seconds = 180;
 
+/// How many bytes of addresses a worker may take. The largest test needs
+/// under 1 GB in a debug build, while one that never stops appending fills
+/// the memory of the machine well before it counts as hung.
+const worker_memory = 4 << 30;
+
+/// How much of what a worker writes to stderr during one test is kept.
+const trace_limit = 64 << 10;
+
 pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
@@ -138,7 +146,18 @@ fn load(gpa: Allocator, path: []const u8, bytes: []const u8, why: *[]const u8) r
 /// names as a browser's, with Ahem added to each window by `run.zig`.
 const text_options: zui.text.System(NativeText).Options = .{ .stack = .{ .stem_darkening = false } };
 
+/// Has an allocation past `worker_memory` fail in this process, on systems
+/// that have such a limit.
+fn limitMemory() void {
+    const have_rlimit = @import("builtin").os.tag != .windows and std.posix.rlimit_resource != void;
+    if (!have_rlimit) return;
+    var limits = std.posix.getrlimit(.AS) catch return;
+    limits.cur = @min(worker_memory, limits.max);
+    std.posix.setrlimit(.AS, limits) catch {};
+}
+
 fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void {
+    limitMemory();
     var renderer: Renderer = try .init(gpa, io, root, load, text_options);
     defer renderer.deinit();
     var buffer: [4096]u8 = undefined;
@@ -602,6 +621,9 @@ fn runBatch(shared: *Shared, first: usize, stop: usize) !usize {
     const stdout = multi_reader.reader(0);
     const stderr = multi_reader.reader(1);
 
+    // What the worker wrote to stderr during the test it is on.
+    var trace: std.ArrayList(u8) = .empty;
+    defer trace.deinit(gpa);
     var next = first;
     const timeout: Io.Timeout = .{ .duration = .{ .raw = .fromSeconds(test_timeout_seconds), .clock = .awake } };
     var is_timeout = false;
@@ -619,17 +641,25 @@ fn runBatch(shared: *Shared, first: usize, stop: usize) !usize {
             try takeLine(shared, &next, stop, line);
             stdout.toss(end + 1);
             // What a worker wrote to stderr before a test finished belongs
-            // to that test, so stderr holds the next test's alone.
+            // to that test, so the trace is the next test's alone.
             stderr.tossBuffered();
+            trace.clearRetainingCapacity();
         }
-        // A trace that runs on keeps its first part, where the panic is.
-        const kept = stderr.buffered();
-        if (kept.len > 64 << 10) stderr.toss(kept.len - (64 << 10));
+        try keepFirst(gpa, &trace, stderr);
     }
     if (next == stop) return stop;
-    const reason = if (is_timeout) "" else try crashReason(shared.arena.allocator(), stderr.buffered());
+    try keepFirst(gpa, &trace, stderr);
+    const reason = if (is_timeout) "" else try crashReason(shared.arena.allocator(), trace.items);
     try shared.record(next, if (is_timeout) "timeout" else "crash", reason, "");
     return next + 1;
+}
+
+/// Moves what `stderr` holds to `trace`, which keeps its first `trace_limit`
+/// bytes: a panic or an error comes before the traces and leaks after it.
+fn keepFirst(gpa: Allocator, trace: *std.ArrayList(u8), stderr: *Io.Reader) Allocator.Error!void {
+    const said = stderr.buffered();
+    try trace.appendSlice(gpa, said[0..@min(said.len, trace_limit - trace.items.len)]);
+    stderr.tossBuffered();
 }
 
 /// The names a fault takes in what std's handler prints, as
@@ -638,12 +668,14 @@ const fault_names = [_][]const u8{
     "Segmentation fault", "General protection exception", "Illegal instruction", "Bus error", "Arithmetic exception",
 };
 
-/// The panic or fault in `text`, what a crashed worker wrote to stderr,
+/// The panic, fault or error in `text`, what a crashed worker wrote to stderr,
 /// with the first place in zui's source its trace names, as one line.
 fn crashReason(arena: Allocator, text: []const u8) ![]const u8 {
     const message = message: {
         if (std.mem.find(u8, text, "panic: ")) |at| break :message text[at + "panic: ".len ..];
         for (fault_names) |name| if (std.mem.find(u8, text, name)) |at| break :message text[at..];
+        // What `main` returned, as std's start code logs it.
+        if (std.mem.findLast(u8, text, "error: ")) |at| break :message text[at..];
         return lastLine(text);
     };
     const first_line = message[0 .. std.mem.findScalar(u8, message, '\n') orelse message.len];
@@ -668,7 +700,7 @@ fn crashReason(arena: Allocator, text: []const u8) ![]const u8 {
         if (c == '\t' or c == '|') continue;
         try words.append(arena, if (std.ascii.isDigit(c)) 'N' else c);
     }
-    return arena.print("{s} at {s}", .{ words.items, place });
+    return if (place.len == 0) words.items else arena.print("{s} at {s}", .{ words.items, place });
 }
 
 fn takeLine(shared: *Shared, next: *usize, stop: usize, line: []const u8) !void {
