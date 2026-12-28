@@ -45,6 +45,11 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .around { position: relative; width: 80px; height: 60px; background-color: #e2e8f0 }
 .apart { position: absolute; inset: 25% 0 0 25%; margin: 0 25% 10% 0; background-color: #0f766e }
 .within { position: absolute; inset: 25% 0 0 25%; max-width: 25%; max-height: 50%; background-color: #dc2626 }
+/* A box out of flow leaves a clip that its containing block is outside of,
+   and fades with the box around it (css-overflow-3 3, css-color-4 3.2). */
+.cut { width: 40px; height: 40px; overflow: hidden; background-color: #cbd5e1 }
+.faded { width: 60px; height: 30px; opacity: 0.5; background-color: #dc2626 }
+.escaped { position: absolute; left: 20px; top: 10px; width: 60px; height: 40px; background-color: #1d4ed8 }
 </style>
 <div class="page">
 <div class="stack"><div class="clips"><p class="line"><span class="inner"></span></p></div><div class="pulled"></div></div>
@@ -54,4 +59,5 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 <div class="stack"><div class="spills"><div class="tall"></div></div><div class="after"></div></div>
 <div class="joints"><div class="row"><div class="first"></div><div class="second"></div></div><div class="row"><div class="second"></div><div class="first"></div></div></div>
 <div class="around"><div class="apart"></div><div class="within"></div></div>
+<div class="around"><div class="cut"><div class="faded"><div class="escaped"></div></div></div></div>
 </div>

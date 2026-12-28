@@ -3007,8 +3007,8 @@ fn cellOf(clip: u32) ?u32 {
 /// One thing the paint loop does.
 pub const Step = struct {
     kind: Kind,
-    /// For `own`, `open`, `floor`, `cut`, `cell`, `borders` and `top`, the element, as
-    /// an index into `nodes`. For `copy`, the clip, as an index into the tape's
+    /// For `own`, `open`, `floor`, `cut`, `cell`, `borders`, `top`, `group_open` and
+    /// `group_close`, the element, as an index into `nodes`. For `copy`, the clip, as an index into the tape's
     /// `clips`. For `sticky`, the sticky element, as an index into
     /// `Scratch.stickies`. For `plane_open` and `plane_close`, the element's
     /// 3D record, as an index into the tape's `transforms`.
@@ -3067,6 +3067,11 @@ pub const Step = struct {
         /// Draw the lines in the gaps of element `index`, faded by `alpha`.
         /// `plan` writes none: src/scene/gap_rules.zig adds them.
         rules,
+        /// Start the group of element `index`, faded by `alpha`, where it has one,
+        /// before the clips that hold only a part of it.
+        group_open,
+        /// End what `group_open` started.
+        group_close,
     };
 };
 
@@ -3739,6 +3744,9 @@ const Planner = struct {
         const scratch = planner.scratch;
         const stacked = scratch.stacked.items[index];
         if (stacked.proxy != none) return planner.proxy(has_cuts, stacked, around, alpha);
+        if (!has_cuts and planner.has_clips and stacked.is_context and stacked.sticky == none and around != none) {
+            if (planner.baseOf(stacked.node, around)) |base| return planner.apart(stacked.node, around, base, alpha);
+        }
         // A tape with no clip has none to copy, and the walk finds the
         // containing block of each element out of flow.
         var opened: u32 = if (has_cuts or planner.has_clips) try planner.copyClips(has_cuts, stacked.node, around, false) else 0;
@@ -3757,6 +3765,66 @@ const Planner = struct {
             if (clips) try planner.closeOwn(stacked.node, alpha);
         }
         while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+    }
+
+    /// The nearest element around stacking context `n`, or `around`, whose clip
+    /// applies to all that `n` paints, where an element out of flow inside `n`
+    /// leaves a clip nearer than that, or null where none does.
+    noinline fn baseOf(planner: *const Planner, n: u32, around: u32) ?u32 {
+        const scratch = planner.scratch;
+        const nodes = planner.tape.nodes.slice();
+        const end = nodes.items(.end)[n];
+        var base = n;
+        for (scratch.stacked.items[scratch.member.items[n] + 1 ..]) |*held| {
+            if (held.node >= end) break;
+            const container = switch (held.position) {
+                .absolute => if (held.proxy != none) continue else containerAround(scratch, planner.tape, held.node, .absolute),
+                .fixed => if (held.proxy != none) null else containerAround(scratch, planner.tape, held.node, .fixed),
+                .static, .relative, .sticky, .anchored => continue,
+            };
+            base = @min(base, @max(container orelse around, around));
+        }
+        var at = n;
+        while (at > base) : (at = nodes.items(.parent)[at]) {
+            if (scratch.clip_of.items[at] != none) return base;
+        }
+        return null;
+    }
+
+    /// `context` for stacking context `n`, a member of `around` from which an
+    /// element out of flow leaves a clip inside `base`, as `baseOf` found it: each
+    /// part of it opens the clips there that apply to it, all in one group
+    /// (css-overflow-3 §3, css-color-4 §3.2).
+    noinline fn apart(planner: *Planner, n: u32, around: u32, base: u32, outer: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        const alpha = outer * opacityOf(planner.tape, n);
+        var held: u32 = if (base != around) try planner.copyClips(false, base, around, true) else 0;
+        try scratch.steps.append(scratch.gpa, .{ .kind = .group_open, .index = n, .alpha = alpha });
+        const stacked = scratch.stacked.items;
+        const order = scratch.order.items;
+        const first = stacked[scratch.member.items[n]].members;
+        var at: usize = if (first == none) order.len else first;
+        const clip = scratch.clip_of.items[n];
+        var opened = try planner.copyClips(false, n, base, false);
+        try planner.own(n, alpha);
+        if (clip != none) try planner.step(.open, n);
+        if (at < order.len and stacked[order[at]].context == n and stacked[order[at]].z < 0) {
+            opened += @intFromBool(clip != none);
+            while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+            while (at < order.len and stacked[order[at]].context == n and stacked[order[at]].z < 0) : (at += 1) {
+                if (!stacked[order[at]].is_lifted) try planner.member(false, order[at], base, alpha);
+            }
+            opened = try planner.copyClips(false, n, base, false);
+            if (clip != none) try planner.step(.copy, clip);
+        }
+        try planner.flow(n, alpha);
+        if (clip != none) try planner.closeOwn(n, alpha);
+        while (opened != 0) : (opened -= 1) try planner.step(.close, 0);
+        while (at < order.len and stacked[order[at]].context == n) : (at += 1) {
+            if (!stacked[order[at]].is_lifted) try planner.member(false, order[at], base, alpha);
+        }
+        try planner.step(.group_close, n);
+        while (held != 0) : (held -= 1) try planner.step(.close, 0);
     }
 
     /// Closes the run of the clip of element `n`, which its outline is
@@ -3923,7 +3991,7 @@ const Planner = struct {
                 },
                 .open, .copy, .floor => try scratch.wholes.append(gpa, .{ .node = none, .outlined = outlined }),
                 .borders => {},
-                .close, .sticky, .cut, .cell, .outline, .rules, .top, .lift, .lift_open, .lift_close, .forward, .plane_open, .plane_close => unreachable,
+                .close, .sticky, .cut, .cell, .outline, .rules, .top, .lift, .lift_open, .lift_close, .forward, .plane_open, .plane_close, .group_open, .group_close => unreachable,
             }
         }
         try planner.drawOutlines(0, alpha);
@@ -5989,6 +6057,49 @@ test "a clip holds a relative element inside it, and leaves out an absolute one 
     const inside_clip = hit.find(&window.core, .{ .x = 50, .y = 20 }, .pointer).?;
     try testing.expectEqual(2, tape.targets.items[inside_clip.target].node);
     try testing.expectEqual(null, hit.find(&window.core, .{ .x = 70, .y = 20 }, .pointer));
+}
+
+/// `Escaping`, whose clipped box holds a faded one that the absolute box is in.
+const EscapingFade = struct {
+    pub const Props = struct { does_fade_clip: bool, z_index: ?i32 };
+
+    pub fn render(_: *EscapingFade, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const clipped = ui.open(sized(50, 50, gray, .{ .clip = true, .margin = .{ .left = fixed(10), .top = fixed(10) } }));
+        defer ui.close(clipped);
+        const faded = ui.open(sized(80, 30, red, .{ .opacity = 0.5, .clip = props.does_fade_clip }));
+        defer ui.close(faded);
+        declare(ui, sized(40, 40, blue, .{}));
+        declare(ui, sized(80, 40, green, .{ .position = .absolute, .z_index = props.z_index, .inset = &.{ .left = fixed(30), .top = fixed(30) }, .clickable = true }));
+    }
+};
+
+test "a box out of flow in a faded one leaves the clips that its containing block is outside of, and fades with the rest (css-overflow-3 3, css-color-4 3.2)" {
+    for ([_]bool{ false, true }) |does_fade_clip| for ([_]?i32{ null, -1 }) |z_index| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, EscapingFade, .{ .does_fade_clip = does_fade_clip, .z_index = z_index }, small);
+        defer window.deinit();
+        try window.frame();
+        const placed = try window.renderer.placed(testing.allocator);
+        defer testing.allocator.free(placed);
+        try testing.expectEqual(6, placed.len);
+        try testing.expectEqual(gray, placed[0].record.color);
+        // One group fades them all.
+        try testing.expectEqual(.open, placed[1].record.groupOf().?.part);
+        try testing.expectEqual(red, placed[2].record.color);
+        try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 50, .h = 30 }, placed[2].shown());
+        const escaped, const held = if (z_index == null) .{ placed[4], placed[3] } else .{ placed[3], placed[4] };
+        try testing.expectEqual(blue, held.record.color);
+        try testing.expectEqual(Rect{ .x = 10, .y = 10, .w = 40, .h = if (does_fade_clip) 30 else 40 }, held.shown());
+        try testing.expectEqual(green, escaped.record.color);
+        try testing.expectEqual(Rect{ .x = 30, .y = 30, .w = 80, .h = 40 }, escaped.shown());
+        try testing.expectEqual(.close, placed[5].record.groupOf().?.part);
+        const tape = window.core.tapeOf(0);
+        for ([_]Point{ .{ .x = 100, .y = 60 }, .{ .x = 50, .y = 40 } }) |point| {
+            const found = hit.find(&window.core, point, .pointer).?;
+            try testing.expectEqual(4, tape.targets.items[found.target].node);
+        }
+    };
 }
 
 /// A flow root with a float, then a block in flow under it, inside a box

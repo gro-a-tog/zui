@@ -1,6 +1,7 @@
 //! Boxes that zui once placed, sized or painted otherwise than every
 //! browser: under a pulled block, in tables, down a flex column, past the height
-//! of a row and between the insets of a box out of flow.
+//! of a row, between the insets of a box out of flow and out of a clip in a faded
+//! box.
 
 const zui = @import("zui");
 
@@ -72,8 +73,17 @@ pub fn declare(ui: *zui.Ui) void {
         row(ui, &.{ "first", "second" });
         row(ui, &.{ "second", "first" });
     }
+    {
+        const around = open(ui, "around");
+        defer ui.close(around);
+        empty(ui, "apart");
+        empty(ui, "within");
+    }
     const around = open(ui, "around");
     defer ui.close(around);
-    empty(ui, "apart");
-    empty(ui, "within");
+    const cut = open(ui, "cut");
+    defer ui.close(cut);
+    const faded = open(ui, "faded");
+    defer ui.close(faded);
+    empty(ui, "escaped");
 }
