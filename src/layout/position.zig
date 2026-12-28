@@ -707,11 +707,7 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
     if (against == .grids) if (heldOf(scratch)) |held| return held.block;
     if (position == .absolute or position == .fixed) {
         if (containerAround(scratch, tape, n, position)) |at| {
-            if (at != scratch.around) {
-                scratch.around = at;
-                scratch.around_box = inside(exactRect(scratch, nodes, at), nodes.items(.paint)[at].border_widths);
-                if (tape.layout_scratch.?.apart.has_gutters) leaveOutGutter(scratch, tape, at);
-            }
+            if (at != scratch.around) enter(scratch, tape, nodes, at);
             const padding_box = scratch.around_box;
             if (against != .grids) return padding_box;
             const content_box = inside(exactRect(scratch, nodes, at), nodes.items(.layout)[at].padding);
@@ -725,9 +721,18 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
     return initialBlock(space, nodes.items(.rect)[0]);
 }
 
+/// Keeps in `around_box` the padding box of element `n`, which contains the
+/// elements out of flow that come next. Out of line, as many in a row have one
+/// container.
+noinline fn enter(scratch: *Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) void {
+    scratch.around = n;
+    scratch.around_box = inside(exactRect(scratch, nodes, n), nodes.items(.paint)[n].border_widths);
+    if (tape.layout_scratch.?.apart.has_gutters) leaveOutGutter(scratch, tape, n);
+}
+
 /// Takes the room that element `n` keeps for a bar out of `around_box`, its
 /// padding box, since it is no part of a containing block (css-overflow-3 §5.2).
-noinline fn leaveOutGutter(scratch: *Scratch, tape: *const Tape, n: u32) void {
+fn leaveOutGutter(scratch: *Scratch, tape: *const Tape, n: u32) void {
     const clip = tape.clips.items[tape.clipOf(n) orelse return];
     if (clip.edge.gutter == .auto) return;
     const room = scrollbar.gutterOf(clip.scrollbar);
