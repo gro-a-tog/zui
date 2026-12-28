@@ -1833,8 +1833,9 @@ pub fn acceptDrops(ui: *Ui, node: Node) void {
 /// Where a menu for `node` was asked for, when the event this body runs for
 /// is a press of the right button on it. The press goes to the innermost
 /// element under the pointer whose body asks this, past the clickable
-/// elements inside it, and is then no click. A body that asks as it renders
-/// makes `node` take it. Null otherwise.
+/// elements inside it, and is then no click. Letting go on an item of the
+/// menu it opened clicks that item. A body that asks as it renders makes
+/// `node` take it. Null otherwise.
 pub fn askedForMenu(ui: *Ui, node: Node) ?geometry.Point {
     if (ui.err != null) return null;
     if (ui.mode == .render) {
