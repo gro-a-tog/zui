@@ -576,7 +576,7 @@ const Builder = struct {
     fn settle(gpa: Allocator, keys: *std.ArrayList(Feature), gathered: *Gathered.Keys) Allocator.Error!Targets {
         if (gathered.is_all) return .{ .is_all = true };
         const items = gathered.keys.items;
-        std.mem.sort(Feature, items, {}, Feature.lessThan);
+        std.mem.sortUnstable(Feature, items, {}, Feature.lessThan);
         const start: u32 = @intCast(keys.items.len);
         for (items, 0..) |key, i| {
             if (i > 0 and std.meta.eql(items[i - 1], key)) continue;
@@ -624,7 +624,7 @@ test "a selector's compounds reach where their combinators put them" {
         fn expect(expected: []const Feature, found: []const Feature) !void {
             var sorted: [8]Feature = undefined;
             @memcpy(sorted[0..expected.len], expected);
-            std.mem.sort(Feature, sorted[0..expected.len], {}, Feature.lessThan);
+            std.mem.sortUnstable(Feature, sorted[0..expected.len], {}, Feature.lessThan);
             try testing.expectEqualSlices(Feature, sorted[0..expected.len], found);
         }
     }.expect;
@@ -699,7 +699,7 @@ const Counts = struct {
 fn sortedRules(gpa: Allocator, matched: *const Matched, element: tree.Element, out: *std.ArrayList(u32)) !void {
     out.clearRetainingCapacity();
     try out.appendSlice(gpa, matched.rulesOf(element));
-    std.mem.sort(u32, out.items, {}, std.sort.asc(u32));
+    std.mem.sortUnstable(u32, out.items, {}, std.sort.asc(u32));
 }
 
 /// The place of each element in the order of the plan.
@@ -777,7 +777,7 @@ fn runClassChanges(gpa: Allocator, plan: *random.Plan, source: [:0]const u8, see
             starts[i] = @intCast(before.items.len);
             const start = before.items.len;
             try before.appendSlice(gpa, matched.rulesOf(each));
-            std.mem.sort(u32, before.items[start..], {}, std.sort.asc(u32));
+            std.mem.sortUnstable(u32, before.items[start..], {}, std.sort.asc(u32));
         }
         starts[count] = @intCast(before.items.len);
         const at = elements.items[e];

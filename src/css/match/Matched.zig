@@ -572,7 +572,7 @@ const Fixture = struct {
             }
             found.clearRetainingCapacity();
             try found.appendSlice(gpa, fixture.matched.rulesOf(element));
-            std.mem.sort(u32, found.items, {}, std.sort.asc(u32));
+            std.mem.sortUnstable(u32, found.items, {}, std.sort.asc(u32));
             testing.expectEqualSlices(u32, expected.items, found.items) catch |err| {
                 std.debug.print("element {d} of view {d}\n", .{ element.node, element.view });
                 return err;
@@ -703,7 +703,7 @@ test "each combinator finds what walking the probe's tree with no index finds" {
             var found: [300]u32 = undefined;
             const kept = fixture.matched.rulesOf(element);
             @memcpy(found[0..kept.len], kept);
-            std.mem.sort(u32, found[0..kept.len], {}, std.sort.asc(u32));
+            std.mem.sortUnstable(u32, found[0..kept.len], {}, std.sort.asc(u32));
             try testing.expectEqualSlices(u32, expected[0..len], found[0..kept.len]);
             pairs += len;
         }
@@ -906,7 +906,7 @@ test "an item takes the rules a sibling that declares the same matched, but for 
         }
         found.clearRetainingCapacity();
         try found.appendSlice(gpa, matched.rulesOf(element));
-        std.mem.sort(u32, found.items, {}, std.sort.asc(u32));
+        std.mem.sortUnstable(u32, found.items, {}, std.sort.asc(u32));
         testing.expectEqualSlices(u32, expected.items, found.items) catch |err| {
             std.debug.print("element {d} of view {d}\n", .{ element.node, element.view });
             return err;

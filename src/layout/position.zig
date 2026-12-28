@@ -3351,9 +3351,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     try scratch.order.resize(gpa, scratch.stacked.items.len);
     for (scratch.order.items, 0..) |*index, i| index.* = @intCast(i);
     if (has_order and scratch.stacked.items.len > 1) {
-        try numberOrdered(scratch, tape);
-        const sorting: OrderedStacked = .{ .stacked = scratch.stacked.items, .sequence = scratch.sequence.items };
-        std.mem.sort(u32, scratch.order.items, sorting, lessOrderedStacked);
+        try sortOrdered(scratch, tape);
     } else {
         std.mem.sort(u32, scratch.order.items, @as([]const Stacked, scratch.stacked.items), lessStacked);
     }
@@ -3507,6 +3505,14 @@ const OrderedStacked = struct {
     sequence: []const u32,
 };
 
+/// Sorts `Scratch.order` for a tape with an `order`. Out of line, so that the
+/// plan of a tape with none carries none of its code.
+noinline fn sortOrdered(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
+    try numberOrdered(scratch, tape);
+    const sorting: OrderedStacked = .{ .stacked = scratch.stacked.items, .sequence = scratch.sequence.items };
+    std.mem.sortUnstable(u32, scratch.order.items, sorting, lessOrderedStacked);
+}
+
 /// `lessStacked` for a tape with an `order`, where one level keeps
 /// order-modified document order (css-flexbox-1 section 5.4).
 fn lessOrderedStacked(sorting: OrderedStacked, a: u32, b: u32) bool {
@@ -3543,20 +3549,22 @@ fn paintOrder(tape: *const Tape, n: u32) i32 {
     return rareLayoutOf(tape, n).order;
 }
 
+/// Whether child `a` paints before `b`: by `order`, then as declared.
 fn lessOrder(tape: *const Tape, a: u32, b: u32) bool {
-    return paintOrder(tape, a) < paintOrder(tape, b);
+    const left = paintOrder(tape, a);
+    const right = paintOrder(tape, b);
+    return if (left != right) left < right else a < b;
 }
 
 /// Pushes the children of element `n` onto `Scratch.children`, in the
 /// order their `order` gives where `n` is a flex or a grid container, and
-/// in declaration order otherwise, and returns where they start. The sort
-/// is stable, so one `order` keeps declaration order.
+/// in declaration order otherwise, and returns where they start.
 fn pushChildren(scratch: *Scratch, tape: *const Tape, n: u32) Allocator.Error!usize {
     const ends = tape.nodes.items(.end);
     const mark = scratch.children.items.len;
     var c = n + 1;
     while (c < ends[n]) : (c = ends[c]) try scratch.children.append(scratch.gpa, c);
-    if (isOrdering(tape, n)) std.mem.sort(u32, scratch.children.items[mark..], tape, lessOrder);
+    if (isOrdering(tape, n)) std.mem.sortUnstable(u32, scratch.children.items[mark..], tape, lessOrder);
     return mark;
 }
 
@@ -3874,7 +3882,7 @@ const Planner = struct {
     fn drawOutlines(planner: *Planner, mark: usize, alpha: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const met = scratch.outlined.items[mark..];
-        std.mem.sort(u32, met, planner, isInnerFirst);
+        std.mem.sortUnstable(u32, met, planner, isInnerFirst);
         for (met) |held| {
             try scratch.steps.append(scratch.gpa, .{ .kind = .outline, .index = held, .alpha = alpha });
         }
