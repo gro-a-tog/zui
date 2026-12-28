@@ -1799,6 +1799,8 @@ const Entry = struct {
     /// The declaration that set each longhand last, which is listed when
     /// the class cannot compose it.
     sources: [longhand_count]u32 = @splat(0),
+    /// Whether it set a longhand that only a grid container reads.
+    has_grid_longhands: bool = false,
     /// `Compiled.Named.border_widths`.
     border_widths: ?geometry.Edges = null,
     /// The parts of its lengths that no field of the box has room for,
@@ -2042,6 +2044,7 @@ const Builder = struct {
         for (longhandsOf(mapping.property)) |name| switch (name) {
             inline else => |tag| @field(entry.longhands, @tagName(tag)) = initialLonghand(tag),
         };
+        entry.has_grid_longhands = true;
         // The sides of the padding and of a border's widths that the
         // declaration names go to 0, and the rest stay.
         if (std.mem.startsWith(u8, mapping.property, "padding")) {
@@ -3851,7 +3854,7 @@ const Builder = struct {
                 box.subgrid = l.subgrid();
             } else box.grid = @as(?*const grid.Template, null);
         }
-        if (!is_grid) for (Longhands.of_grid) |name| switch (name) {
+        if (entry.has_grid_longhands and !is_grid) for (Longhands.of_grid) |name| switch (name) {
             // Whether the element is a grid container is the cascade's to
             // know. `place-items` aligns a flex container's items as well,
             // and is not listed for its part that only a grid reads.
@@ -4805,6 +4808,7 @@ fn applyPair(entry: *Entry, pair: logical.Pair, values: *Values) bool {
 fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@FieldType(Longhands, @tagName(name))).optional.child, declaration: u32) void {
     @field(entry.longhands, @tagName(name)) = value;
     entry.sources[@backingInt(name)] = declaration;
+    if (comptime std.mem.findScalar(Longhands.Name, &Longhands.of_grid, name) != null) entry.has_grid_longhands = true;
 }
 
 /// Unsets the longhands that `declaration` set before the end of its value

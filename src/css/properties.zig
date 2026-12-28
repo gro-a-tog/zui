@@ -46,12 +46,30 @@ pub fn lookup(raw: []const u8) ?Name {
     }
     const key: []const u8 = buffer[0..len];
     if (is_prefixed) return prefixed.get(key) orelse .vendor;
-    const index = std.sort.binarySearch([]const u8, &names, key, orderName) orelse return null;
+    if (key.len == 0 or !std.ascii.isLower(key[0])) return null;
+    const start: usize = first_letters[key[0] - 'a'];
+    const index = start + (std.sort.binarySearch([]const u8, names[start..first_letters[key[0] - 'a' + 1]], key, orderName) orelse return null);
     inline for (aliases) |alias| {
         if (index == comptime indexOf(alias[0])) return @fromBackingInt(@as(u16, comptime indexOf(alias[1])));
     }
     return @fromBackingInt(@intCast(index));
 }
+
+/// Where the names that start with each letter start in `names`, after those
+/// that keep a prefix, and last how many names there are.
+const first_letters: [27]u16 = starts: {
+    @setEvalBranchQuota(100_000);
+    var starts: [27]u16 = undefined;
+    var at: u16 = 0;
+    while (names[at][0] == '-') at += 1;
+    for (starts[0..26], 'a'..) |*start, letter| {
+        start.* = at;
+        while (at < names.len and names[at][0] == letter) at += 1;
+    }
+    std.safety.assert(at == names.len);
+    starts[26] = at;
+    break :starts starts;
+};
 
 /// Whether `raw` starts with two dashes once its escapes are decoded.
 fn isDashed(raw: []const u8) bool {
@@ -842,6 +860,9 @@ test lookup {
     try std.testing.expectEqualStrings("flex-basis", lookup("-WebKit-flex-basis").?.text().?);
     try std.testing.expectEqual(Name.vendor, lookup("-webkit-color"));
     try std.testing.expectEqual(null, lookup("colour"));
+    for ([_][]const u8{ "", "a", "zzz", "{", "`", "2d" }) |none| try std.testing.expectEqual(null, lookup(none));
+    try std.testing.expectEqualStrings("accent-color", lookup("accent-color").?.text().?);
+    try std.testing.expectEqualStrings("zoom", lookup("zoom").?.text().?);
     try std.testing.expectEqualStrings("flex-flow", lookup("-webkit-Flex-Flow").?.text().?);
     try std.testing.expectEqualStrings("justify-content", lookup("-webkit-box-pack").?.text().?);
     try std.testing.expectEqualStrings("-webkit-line-clamp", lookup("-webkit-line-clamp").?.text().?);

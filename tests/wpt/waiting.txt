@@ -63,7 +63,7 @@ css/css-text/line-breaking/line-breaking-atomic-017.html
 # Waits for justification between characters to turn off optional ligatures, as letter spacing does.
 css/css-text/letter-spacing/letter-spacing-ligatures-001.html
 
-# Wait for `display: grid-lanes` (css-grid-3), which zui draws as blocks. Each passed while the grid or the aligned block of its reference was drawn as wrongly.
+# Contradicts css-writing-modes-4 §6.4: `direction: rtl` turns the columns of a grid around and not its rows, and the reference counts the rows of a subgrid from the other end, as that of `column-line-names-008.html` counts its columns. No browser passes. (FFF)
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/row-line-names-008.html
 
 # Contradict css-lists-3 §4.4: they want the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
