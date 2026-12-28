@@ -263,3 +263,30 @@ test "a box that a container query shows takes its place in its line (css-condit
     defer testing.allocator.free(records);
     try testing.expectEqual(3, records.len);
 }
+
+test "a box of a line takes its share of the width that its paragraph shrinks to, whatever width that had (CSS 2.2 §10.3.5)" {
+    const Declare = struct {
+        fn page(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+            defer ui.close(around);
+            const lines = ui.openParagraph(.{ .classes = if (is_changed) &.{} else classesOf(&.{"wide"}) }, .{});
+            defer ui.closeParagraph(lines);
+            const part = ui.open(.{ .classes = classesOf(&.{"part"}) });
+            defer ui.close(part);
+            const inside = ui.open(.{ .classes = classesOf(&.{"inside"}) });
+            ui.close(inside);
+        }
+    };
+    const plain =
+        \\.wide { width: 100px }
+        \\.part { display: inline-block; height: 10px; background: green }
+        \\.inside { width: 20px; height: 5px; background: blue }
+        \\
+    ;
+    inline for (.{ "float: left", "display: flex", "position: absolute", "display: inline-block", "width: max-content" }) |around| {
+        inline for (.{ "width: 50%", "width: calc(50% + 4px)", "min-width: 60%", "max-width: 60%", "margin-left: 10%", "padding-right: 10%", "width: 60%; float: left" }) |share| {
+            errdefer std.debug.print("{s} around {s}\n", .{ around, share });
+            try expectRenewed(plain ++ ".around { " ++ around ++ " } .part { " ++ share ++ " }", Declare.page);
+        }
+    }
+}

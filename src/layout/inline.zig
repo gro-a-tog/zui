@@ -3282,7 +3282,8 @@ pub const PartSize = struct {
     clear: style.Clear = .none,
     /// What lines wrap around where that is not the margin box.
     shape: float.Shape.Ref = .none,
-    /// Whether the paragraph's width left it narrower than its content.
+    /// Whether its width is what the paragraph's width made it: less than its
+    /// content, or a share.
     is_held: bool = false,
 
     pub fn of(extent: geometry.Size) PartSize {
@@ -4115,8 +4116,8 @@ pub const Kept = struct {
         return kept.is_least_asked and kept.atomic_extremes.items.len != kept.atomics.items.len;
     }
 
-    /// Whether `part_limit` left a float or an atomic inline of the paragraph
-    /// narrower than its content.
+    /// Whether the width of a float or an atomic inline of the paragraph is what
+    /// `part_limit` made it.
     pub fn hasHeldPart(kept: *const Kept) bool {
         for ([_][]const u32{ kept.atomics.items, kept.floats.items }) |offsets| {
             for (offsets) |offset| if (kept.float_extents.items[offset - 1].is_held) return true;

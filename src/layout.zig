@@ -7875,10 +7875,23 @@ fn sizePartIn(
         try sizePart(Error, part, tape.layout_scratch, space, leaf, Leaf.size);
     extent.w = size.w;
     extent.h = size.h;
-    extent.is_held = tape.layout_scratch.?.is_root_held;
+    extent.is_held = tape.layout_scratch.?.is_root_held or (std.math.isFinite(limit) and takesWidthShare(part));
     if (extent.float != .none) extent.shape = try partShape(tape.layout_scratch.?, part, size, limit);
     if (tape.layout_scratch.?.has_padding_share) copyPartPadding(tape, part, base);
     return extent;
+}
+
+/// Whether the width of the margin box of the root of `part` follows the width
+/// of its space: it fills it, or a length of it is a share.
+fn takesWidthShare(part: *const Tape) bool {
+    switch (part.nodes.items(.layout)[0].width) {
+        .grow, .percent, .fit_content => return true,
+        .fixed, .fit, .min_content, .max_content => {},
+    }
+    const records = part.rare_layouts.items;
+    if (records.len == 0 or records[0].node != 0) return false;
+    const root = &records[0];
+    return root.min_width == .percent or root.max_width == .percent or root.margin.left == .percent or root.margin.right == .percent or root.hasAddedPadding();
 }
 
 /// The left margin of the root of `part`, whose lengths `scratch` holds,
