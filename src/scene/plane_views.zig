@@ -82,7 +82,7 @@ fn hasScrolled(segment: *const scenes.Segment, drawn: *const scenes.Drawn) bool 
 /// in it draw past its outline. Returns whether one changed.
 fn reachOut(scene: *const Scene, spatial: *scenes.Spatial, index: u32) bool {
     var is_changed = false;
-    spatial.reaches_out = false;
+    spatial.reaches_out = spatial.has_flattened;
     for (spatial.planes.items) |*plane| {
         const run = spatial.runs.items[plane.run];
         if (run.first_child == run.end_child) continue;

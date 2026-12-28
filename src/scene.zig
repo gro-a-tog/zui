@@ -8035,12 +8035,14 @@ pub const Spatial = struct {
     order: space.Order = .empty,
     /// Whether a sort has changed the contexts since the last pass of
     /// `plane_views.measure`, and what that pass, the last to reach the view,
-    /// found of its planes: whether what they draw changed, and whether a view
-    /// in one reaches past its outline.
+    /// found of its planes: whether what they draw changed, and whether one may
+    /// draw past its outline, as a view in it or a plane drawn flat in it does.
     is_sorted: bool = false,
     pass: u32 = 0,
     is_changed: bool = false,
     reaches_out: bool = false,
+    /// Whether the last paint made a plane drawn flat in another.
+    has_flattened: bool = false,
     /// The allocator that grows these lists, which paint hands over, so
     /// that `movePlane` sorts again with it.
     gpa: ?Allocator = null,
@@ -8222,6 +8224,7 @@ noinline fn paintSpatial(
     try spatial.contexts.ensureTotalCapacity(gpa, declared.len);
     try spatial.clip_runs.resize(gpa, clips);
     spatial.planes.clearRetainingCapacity();
+    spatial.has_flattened = false;
     spatial.runs.clearRetainingCapacity();
     spatial.contexts.clearRetainingCapacity();
     spatial.fragments.clearRetainingCapacity();
@@ -8721,7 +8724,11 @@ pub fn openPlane(gpa: Allocator, tape: *Tape, view: *Segment, held: *Segment, sp
             try view.records.append(gpa, .context(context, .{}, 0));
         },
         .participant => context = spatial.planes.items[outer].context,
-        .flattened, .none => {},
+        .flattened => {
+            spatial.has_flattened = true;
+            spatial.reaches_out = true;
+        },
+        .none => {},
     }
     declared.plane = plane;
     spatial.planes.appendAssumeCapacity(.{
@@ -8913,7 +8920,7 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
             .{ .x = low[0] / s - 1, .y = low[1] / s - 1, .w = (high[0] - low[0]) / s + 2, .h = (high[1] - low[1]) / s + 2 }
         else
             .{};
-        if (spatial.reaches_out) context.box = withMounted(planes, @intCast(which), context.box, s);
+        if (spatial.reaches_out) context.box = withInner(planes, @intCast(which), context.box, s);
         view.records.items[context.record] = .context(@intCast(which), context.box, context.stamp);
         if (context.box.w > 0) bounds = if (bounds.w > 0 or bounds.h > 0) hull(bounds, context.box) else context.box;
     }
@@ -8924,18 +8931,25 @@ pub fn sortContexts(scene: *Scene, index: u32) Allocator.Error!void {
     spatial.is_sorted = true;
 }
 
-/// `box`, which holds what context `which` of `planes` draws within the
-/// outlines, grown to hold what the views in its planes draw past them.
-noinline fn withMounted(planes: []const Plane, which: u32, box: Rect, scale: f32) Rect {
+/// `box`, which holds the outlines of the planes that context `which` of
+/// `planes` sorts, grown to hold what the planes drawn flat inside those draw,
+/// each where its transform puts it, and what the views in its planes draw
+/// past the outlines.
+noinline fn withInner(planes: []const Plane, which: u32, box: Rect, scale: f32) Rect {
     var result = box;
     for (planes) |*plane| {
-        if (!(plane.mounted.w > 0 and plane.mounted.h > 0) or plane.is_collapsed) continue;
+        const flat: Rect = if (plane.context == Plane.none) plane.outline else .{};
+        if (plane.is_collapsed or (flat.w <= 0 and plane.mounted.w <= 0)) continue;
         var sorted = plane;
         while (sorted.context == Plane.none) sorted = &planes[sorted.outer];
         if (sorted.context != which or sorted.isHidden()) continue;
-        const reach = PlaneGroups.Map.init(plane.placed, scale).bounds(plane.mounted);
-        const drawn: Rect = .{ .x = reach.x - 1, .y = reach.y - 1, .w = reach.w + 2, .h = reach.h + 2 };
-        result = if (result.w > 0 and result.h > 0) hull(result, drawn) else drawn;
+        const map: PlaneGroups.Map = .init(plane.placed, scale);
+        for ([_]Rect{ flat, plane.mounted }) |inner| {
+            if (!(inner.w > 0 and inner.h > 0)) continue;
+            const reach = map.bounds(inner);
+            const drawn: Rect = .{ .x = reach.x - 1, .y = reach.y - 1, .w = reach.w + 2, .h = reach.h + 2 };
+            result = if (result.w > 0 and result.h > 0) hull(result, drawn) else drawn;
+        }
     }
     return result;
 }
@@ -9682,6 +9696,7 @@ test {
     _ = @import("scene/mounted_planes_test.zig");
     _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/ink_test.zig");
+    _ = @import("scene/nested_planes_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
     _ = @import("scene/text_shadow_test.zig");
