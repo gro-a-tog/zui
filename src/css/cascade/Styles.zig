@@ -4259,8 +4259,9 @@ pub fn schemeOf(styles: *const Styles, core: *const Core, row: u32, node: u32) c
 
 /// The used color scheme of an element whose custom properties are `map`:
 /// what its `color-scheme`, which goes with them (`Rules.isColorScheme`),
-/// offers of the scheme the user prefers.
-fn schemeIn(styles: *const Styles, core: *const Core, map: Customs.Map) css_color.Scheme {
+/// offers of the scheme the user prefers. Inline, since a call shows in the
+/// restyle of a sheet that reads the scheme in many values.
+inline fn schemeIn(styles: *const Styles, core: *const Core, map: Customs.Map) css_color.Scheme {
     const preferred: css_color.Scheme = switch (core.preferences.color_scheme) {
         .light => .light,
         .dark => .dark,
