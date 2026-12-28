@@ -409,6 +409,9 @@ pub const Plan = struct {
                 is_changed = true;
             }
         }
+        // The next declaration gives some elements the keys that others have
+        // now, and with them the positions that those tried.
+        if (is_changed) if (core.views.items(.tape)[0].anchors()) |declared| declared.forgetChoice(null);
         return is_changed;
     }
 
