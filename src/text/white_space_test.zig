@@ -1005,6 +1005,42 @@ test "the lines after a paragraph that loses its float take the room it had" {
     }
 }
 
+test "a paragraph out of flow in an inline-block holds none of the elements of the one that had its place" {
+    const Swapped = struct {
+        pub const Props = struct { is_inside: *const bool };
+
+        pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+            const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .display = .block }, .{});
+            // The box after it stands between two device pixels.
+            ui.write("a", .{ .size = 15 });
+            if (!props.is_inside.*) {
+                ui.closeParagraph(p);
+                const other = ui.openParagraph(.{ .display = .block, .width = .{ .fixed = 0 } }, .{});
+                defer ui.closeParagraph(other);
+                for ("bcd") |letter| ui.write(&.{letter}, .{});
+                return;
+            }
+            defer ui.closeParagraph(p);
+            const block = ui.open(.{ .display = .inline_block, .position = .relative, .width = .{ .fixed = 0 }, .height = .{ .fixed = 20 } });
+            defer ui.close(block);
+            const inner = ui.openParagraph(.{ .display = .block, .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 } } }, .{});
+            defer ui.closeParagraph(inner);
+            ui.write("b", .{});
+        }
+    };
+    var is_inside = false;
+    var window: Window = try .init(testing.allocator, testing.io, Swapped, .{ .is_inside = &is_inside }, .{});
+    defer window.deinit();
+    try window.frame();
+    is_inside = true;
+    window.invalidate();
+    try window.frame();
+    const kept = window.core.views.items(.tape)[Core.root].paragraphScratch().?.kept.items[1];
+    try testing.expectEqual(2, kept.placed.items.len);
+}
+
 test "a float in a paragraph leaves the height of its line alone (CSS 2.2 §9.5)" {
     // The line reaches from 6 above the baseline to 2 above it.
     var window = try open(&.{ .{ .open = "f" }, .close, .{ .text = "aaa" } }, ".p { line-height: 4px } .f { float: left; width: 8px; height: 2px }");

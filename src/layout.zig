@@ -23,6 +23,7 @@ const css_flow = @import("layout/flow.zig");
 const css_flows = @import("layout/flows.zig");
 const css_grid = @import("layout/grid.zig");
 const css_grid_area = @import("layout/grid_area.zig");
+const css_grid_lanes = @import("layout/grid_lanes.zig");
 const css_position = @import("layout/position.zig");
 const css_ratio = @import("layout/ratio.zig");
 const css_regions = @import("layout/regions.zig");
@@ -4243,7 +4244,8 @@ fn Pass(
             const padding = columns.layout[n].padding;
             const inner = @max(columns.rect[n].h - padding.top - padding.bottom, 0);
             // Layout asks for the same rows, and returns what fails.
-            const start = parts.layout.settleRows(pass.scratch.gpa, parts.template, parts.items, own.item, pass.rowSpace(own.root, inner), inner) catch return null;
+            const start = parts.layout.settleRows(pass.scratch.gpa, parts.template, parts.items, own.item, pass.rowSpace(own.root, parts.layout, inner), inner) catch return null;
+            pass.noteLanes(parts, own.item);
             const item = parts.layout.baselineItem(parts.template, parts.items, own.item, is_first) orelse return null;
             const c = parts.nodes[item.index];
             const rect = parts.layout.itemRect(item.index);
@@ -4251,6 +4253,15 @@ fn Pass(
             columns.rect[c].h = rect.h;
             defer columns.rect[c].h = measured;
             return padding.top + rect.y - start + if (item.takes_first) pass.ascentOf(c) else rect.h - pass.descentOf(c);
+        }
+
+        /// Finds which items give their baselines to the container of
+        /// `grid-lanes` that is item `subgrid` of the grid of `parts`, or that
+        /// grid for null, where they stack down.
+        fn noteLanes(pass: *const Self, parts: GridParts, subgrid: ?usize) void {
+            const layout = if (subgrid) |index| &parts.layout.subgrids.items[parts.layout.placed.items[index].child] else parts.layout;
+            if (layout.stack.axis != .vertical) return;
+            css_grid_lanes.noteBaselines(layout, GridSizes{ .pass = pass.*, .nodes = parts.nodes });
         }
 
         /// The grid that grid container `n` is in: the element that lays it
@@ -5663,6 +5674,42 @@ fn Pass(
                 return sizes.pass.leastDown(sizes.nodes[item]);
             }
 
+            /// Puts item `item` across at `rect`, where its grid put it while it
+            /// stacked its items.
+            pub noinline fn placeAcross(sizes: GridSizes, item: usize, rect: css_grid.Rect) void {
+                const columns = sizes.pass.columns;
+                // The first item is the first child of the grid.
+                const n = sizes.nodes[0] - 1;
+                const own = &columns.rect[sizes.nodes[item]];
+                own.x = columns.rect[n].x + columns.layout[n].padding.left + rect.x;
+                own.w = rect.w;
+            }
+
+            /// Lays item `item` out across again where `placeAcross` put it,
+            /// and measures it down.
+            pub noinline fn layAcross(sizes: GridSizes, item: usize) Error!void {
+                const pass = sizes.pass;
+                const columns = pass.columns;
+                const node = sizes.nodes[item];
+                const last = columns.end[node];
+                if (last > node + 1) _ = try pass.measure(.horizontal, node + 1, last, pass.context);
+                try pass.arrange(.horizontal, node, last);
+                _ = try pass.measure(.vertical, node, last, pass.context);
+            }
+
+            /// How far down its grid the first or the last baseline of item
+            /// `item` lies at `rect`, where the grid put it: null for an item
+            /// that holds none, or where `stands_in` the one it is given.
+            pub noinline fn baselineIn(sizes: GridSizes, item: usize, rect: css_grid.Rect, is_first: bool, stands_in: bool) ?f32 {
+                const c = sizes.nodes[item];
+                const own = &sizes.pass.columns.rect[c];
+                const measured = own.h;
+                own.h = rect.h;
+                defer own.h = measured;
+                if (!stands_in and sizes.pass.heldBaseline(c, is_first) == null) return null;
+                return rect.y + if (is_first) sizes.pass.ascentOf(c) else rect.h - sizes.pass.descentOf(c);
+            }
+
             /// Where the first or the last baseline of an item along `axis`
             /// lies at the size its content gave it.
             pub fn baseline(sizes: GridSizes, item: usize, axis: css_grid.Axis, is_first: bool) css_grid.Baseline {
@@ -5731,7 +5778,7 @@ fn Pass(
             try parts.layout.measure(gpa, gridAxis(axis), parts.template, parts.items, sizes);
             const space = spaces[@intFromBool(axis == .vertical)];
             const size = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
-            if (axis == .vertical and parts.layout.has_height_dependent) return pass.gridAgain(n, parts, space, size);
+            if (axis == .vertical and (parts.layout.has_height_dependent or parts.layout.stack.is_recounted)) return pass.gridAgain(n, parts, space, size);
             return size;
         }
 
@@ -5759,13 +5806,17 @@ fn Pass(
         /// height, its width is asked again. When one changed, the columns
         /// are sized again in the content box the pass across gave `n`, each
         /// item is laid out across again at its new width and measured down
-        /// again, and the rows are sized again. Returns the rows' height.
+        /// again, and the rows are sized again. So are they where the rows
+        /// that the items fill are others than those they were stacked across
+        /// in. Returns the rows' height.
         noinline fn gridAgain(pass: Self, n: usize, parts: GridParts, space: css_grid.Space, height: f32) Error!f32 {
             const columns = pass.columns;
             const gpa = pass.scratch.gpa;
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.arrange(gpa, .vertical, parts.template, parts.items, pass.gridInner(.vertical, n) orelse height);
-            if (!try parts.layout.remeasureDependent(gpa, parts.template, parts.items, sizes)) return height;
+            const is_recounted = parts.layout.stack.is_recounted;
+            parts.layout.stack.is_recounted = false;
+            if (!try parts.layout.remeasureDependent(gpa, parts.template, parts.items, sizes) and !is_recounted) return height;
             const padding = columns.layout[n].padding;
             const start = columns.rect[n].x + padding.left;
             const inner = @max(columns.rect[n].w - padding.left - padding.right, 0);
@@ -5817,7 +5868,7 @@ fn Pass(
                 if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, inner)))
                     try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
             }
-            const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, inner) else .definite(inner);
+            const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else .definite(inner);
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
             try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
             for (parts.nodes, 0..) |node, index| {
@@ -5852,13 +5903,17 @@ fn Pass(
             }
         }
 
-        /// The space for the rows of the grid of element `n` in its content
-        /// box, `inner` high.
-        inline fn rowSpace(pass: *const Self, n: usize, inner: f32) css_grid.Space {
+        /// The space for the rows of the grid of element `n`, which `layout`
+        /// lays out, in its content box, `inner` high.
+        inline fn rowSpace(pass: *const Self, n: usize, layout: *const css_grid.Layout, inner: f32) css_grid.Space {
             const columns = pass.columns;
             var space: css_grid.Space = .definite(inner);
             if (columns.rareLayoutOf(n).max_height != .auto)
                 space.is_cut = columns.layout[n].height == .fit and !columns.isDefinite(pass.scratch, n);
+            if (layout.stack.has_share) {
+                @branchHint(.unlikely);
+                space.is_open = !columns.isDefinite(pass.scratch, n);
+            }
             return space;
         }
 
@@ -5980,7 +6035,7 @@ fn Pass(
                 const sizes: GridSizes = .{ .pass = pass.*, .nodes = parts.nodes };
                 if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, w)))
                     try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
-                for ([2]css_grid.Axis{ .horizontal, .vertical }, [2]f32{ w, h }, [2]css_grid.Space{ .definite(w), pass.rowSpace(n, h) }) |axis, inner, space| {
+                for ([2]css_grid.Axis{ .horizontal, .vertical }, [2]f32{ w, h }, [2]css_grid.Space{ .definite(w), pass.rowSpace(n, parts.layout, h) }) |axis, inner, space| {
                     _ = try parts.layout.sizeTracks(gpa, axis, parts.template, parts.items, space);
                     try parts.layout.arrange(gpa, axis, parts.template, parts.items, inner);
                 }
@@ -5992,9 +6047,12 @@ fn Pass(
         /// subgrids their baselines, once its rows are arranged.
         noinline fn markEdges(pass: Self, n: usize, parts: GridParts) void {
             const edges = &pass.scratch.grid_edges;
+            if (edges.is_asked) pass.noteLanes(parts, null);
             edges.mark(pass.columns.gridOf(n).?.edges, parts.layout, parts.template, parts.items, null);
             for (parts.nodes, parts.items, 0..) |node, *item, index| {
-                if (item.subgrid != null) edges.mark(pass.columns.gridOf(node).?.edges, parts.layout, parts.template, parts.items, index);
+                if (item.subgrid == null) continue;
+                if (edges.is_asked) pass.noteLanes(parts, index);
+                edges.mark(pass.columns.gridOf(node).?.edges, parts.layout, parts.template, parts.items, index);
             }
         }
 
@@ -9081,7 +9139,7 @@ fn prepareGrids(scratch: *Tape.LayoutScratch, grids: []Tape.Grid, columns: Colum
         record.layout = layouts;
         layouts += 1;
         record.first = @intCast(scratch.grid_items.items.len);
-        try appendGridItems(scratch, columns, record.node);
+        try appendGridItems(scratch, columns, record.node, record.template.?.stackingAxis(.{}));
         record.last = @intCast(scratch.grid_items.items.len);
     }
     while (scratch.grid_layouts.items.len < layouts) try scratch.grid_layouts.append(gpa, .empty);
@@ -9108,8 +9166,8 @@ fn markSubgrids(columns: Columns, n: usize) usize {
 }
 
 /// Appends the children of grid `n` as items, each subgrid followed by its
-/// own items.
-fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) Allocator.Error!void {
+/// own items. `stacking` is the axis that `n` stacks them along, or null.
+fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize, stacking: ?css_grid.Axis) Allocator.Error!void {
     const gpa = scratch.gpa;
     const container = columns.gridOf(n).?;
     const is_reversed: [2]bool = .{ columns.rareLayoutOf(n).is_rtl, container.is_upward };
@@ -9126,17 +9184,22 @@ fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) All
         item.may_share_columns = shares_columns or item.justify_self == .baseline or item.justify_self == .last_baseline;
         try scratch.grid_nodes.append(gpa, @intCast(c));
         if (!columns.isSubgrid(c)) continue;
-        try appendGridItems(scratch, columns, c);
         const record = columns.gridOf(c).?;
         const padding = columns.layout[c].padding;
-        scratch.grid_subgrids.appendAssumeCapacity(.{
-            .template = if (record.is_turned) record.template.?.turned() else record.template.?.*,
+        const subgrid = scratch.grid_subgrids.addOneAssumeCapacity();
+        subgrid.* = .{
+            .template = if (record.is_turned) record.template.?.turned(record.subgrid) else record.template.?.*,
             .columns = if (record.is_turned) record.subgrid.rows else record.subgrid.columns,
             .rows = if (record.is_turned) record.subgrid.columns else record.subgrid.rows,
             .insets = .{ .top = padding.top, .right = padding.right, .bottom = padding.bottom, .left = padding.left },
-            .count = @intCast(scratch.grid_items.items.len - index - 1),
-        });
-        scratch.grid_items.items[index].subgrid = &scratch.grid_subgrids.items[scratch.grid_subgrids.items.len - 1];
+        };
+        const own_stacking = if (stacking != null or subgrid.template.lanes != null) stacking: {
+            @branchHint(.unlikely);
+            break :stacking css_grid_lanes.join(subgrid, stacking);
+        } else null;
+        try appendGridItems(scratch, columns, c, own_stacking);
+        subgrid.count = @intCast(scratch.grid_items.items.len - index - 1);
+        scratch.grid_items.items[index].subgrid = subgrid;
     }
 }
 
@@ -9501,6 +9564,7 @@ test {
     _ = css_columns;
     _ = css_float;
     _ = css_grid_area;
+    _ = css_grid_lanes;
     _ = css_fragments;
     _ = leaf_callback;
 }

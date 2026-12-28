@@ -137,8 +137,15 @@ fn order(n: u32, area: Area) std.math.Order {
 pub fn staticPosition(tape: *const Tape, n: u32, parent: u32, template: *const grid.Template, content_box: Rect, outer: geometry.Size) Point {
     const own = position.rareLayoutOf(tape, n);
     const justify = justifySelf(tape, n);
-    const across = alignment.ofItem(if (justify == .auto) alignment.alone(template.justify_items) else justify, position.wayIn(tape, parent, n));
-    const down = alignment.ofItem(alignment.alone(if (own.align_self == .auto) template.align_items else alignment.inGrid(own.align_self)), position.wayDown(tape, parent, n));
+    var ways: [2]alignment.Way = .{ position.wayIn(tape, parent, n), position.wayDown(tape, parent, n) };
+    if (template.lanes) |lanes| {
+        @branchHint(.unlikely);
+        const stacking = @backingInt(template.stackingAxis(find(tape, parent).?.subgrid).?);
+        ways[stacking].is_flow_reversed = lanes.is_fill_reversed;
+        ways[1 - stacking].is_flow_reversed = lanes.is_track_reversed;
+    }
+    const across = alignment.ofItem(if (justify == .auto) alignment.alone(template.justify_items) else justify, ways[0]);
+    const down = alignment.ofItem(alignment.alone(if (own.align_self == .auto) template.align_items else alignment.inGrid(own.align_self)), ways[1]);
     return .{
         .x = content_box.x + across.offset(content_box.w - outer.w),
         .y = content_box.y + down.offset(content_box.h - outer.h),

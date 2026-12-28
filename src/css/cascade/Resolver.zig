@@ -533,7 +533,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
 fn write(writer: *std.Io.Writer, sheet: *const Sheet, source: []const u8, contextual: Rules.Contextual, tokens: []const Token, context: Context, place: *const Place, weight: Weight) std.Io.Writer.Error!bool {
     const declaration = sheet.declarations[contextual.declaration];
     try writer.writeAll(".d { ");
-    if (contextual.property == .column_em) try writer.print("font-size: {d}px; ", .{context.font.size});
+    if (contextual.property == .column_em or contextual.property == .lanes_em) try writer.print("font-size: {d}px; ", .{context.font.size});
     if (contextual.property == .vertical_align) if (context.font.line_height) |line_height| {
         try writer.print("font-size: {d}px; line-height: {d}px; ", .{ context.font.size, line_height });
     };

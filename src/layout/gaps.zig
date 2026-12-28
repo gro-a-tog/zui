@@ -8,6 +8,7 @@ const Allocator = std.mem.Allocator;
 const css_columns = @import("columns.zig");
 const css_grid = @import("grid.zig");
 const fragments = @import("fragments.zig");
+const lane_gaps = @import("lane_gaps.zig");
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -33,7 +34,7 @@ pub const Line = struct {
 };
 
 /// A stretch of a gap that no other gap crosses (§3.1.2).
-const Part = struct {
+pub const Part = struct {
     start: End,
     end: End,
     /// Whether an item spans the gap here.
@@ -49,7 +50,7 @@ const Part = struct {
 };
 
 /// An end of a part.
-const End = struct {
+pub const End = struct {
     at: f32,
     /// How wide the gap that crosses there is.
     crossing: f32 = 0,
@@ -83,6 +84,8 @@ pub const Scratch = struct {
     met: std.ArrayList(Between) = .empty,
     /// The rows of a grid in a part of it.
     rows: std.ArrayList([2]f32) = .empty,
+    /// The items of a container of `grid-lanes` in a part of it.
+    spots: std.ArrayList(lane_gaps.Spot) = .empty,
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
         scratch.lines.deinit(gpa);
@@ -96,6 +99,7 @@ pub const Scratch = struct {
         scratch.between.deinit(gpa);
         scratch.met.deinit(gpa);
         scratch.rows.deinit(gpa);
+        scratch.spots.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -144,6 +148,17 @@ pub const Scratch = struct {
                 if (all.at(i)) |edges| tracks.appendAssumeCapacity(edges);
             }
             ordinals.appendAssumeCapacity(@intCast(tracks.items.len));
+        }
+        noted.lanes.axis = null;
+        if (layout.stack.axis) |stacking| {
+            @branchHint(.unlikely);
+            const axis: Axis = if ((stacking == .vertical) != is_turned) .row else .column;
+            const own = @backingInt(axis.other());
+            var base: [2]f32 = .{ 0, 0 };
+            if (subgrid) |item| for ([2]css_grid.Axis{ .horizontal, .vertical }, &base, root.placed.items[item].offset) |along, *at, offset| {
+                at.* = offset + Tracks.insetsOf(items[item].subgrid.?, along)[0];
+            };
+            return noted.lanes.note(gpa, layout, items, axis, base, noted.tracks[own].items, scratch.ordinals[own].items);
         }
         const width = noted.tracks[0].items.len;
         const cells = &noted.cells;
@@ -237,7 +252,7 @@ pub const Scratch = struct {
     };
 
     /// Appends the lines of a gap whose parts are `parts` (§3.1.3).
-    fn join(scratch: *Scratch, gpa: Allocator, rule: *const Rule, breaks: gap_rules.Break, overlap: Overlap, gap: Line) Allocator.Error!void {
+    pub fn join(scratch: *Scratch, gpa: Allocator, rule: *const Rule, breaks: gap_rules.Break, overlap: Overlap, gap: Line) Allocator.Error!void {
         const parts = scratch.parts.items;
         const lines = &scratch.lines;
         const first_line = lines.items.len;
@@ -377,6 +392,8 @@ const Noted = struct {
     bands: std.ArrayList(Band) = .empty,
     /// Where the items of each line of a row flex container end there.
     ends: std.ArrayList(ItemEnd) = .empty,
+    /// The items of a container of `grid-lanes`, which has no cells.
+    lanes: lane_gaps.Noted = .{},
 
     /// The last column that a band stands in.
     fn lastColumn(noted: *const Noted) u32 {
@@ -399,6 +416,7 @@ const Noted = struct {
         noted.between.deinit(gpa);
         noted.bands.deinit(gpa);
         noted.ends.deinit(gpa);
+        noted.lanes.deinit(gpa);
         noted.* = undefined;
     }
 };
@@ -424,7 +442,7 @@ pub const Band = struct {
     /// Where the band starts and ends in `slice` of its container, from the top
     /// of that, or null where it is not there. One that goes on under it ends
     /// with it.
-    fn edgesIn(band: *const Band, slice: *const Slice) ?[2]f32 {
+    pub fn edgesIn(band: *const Band, slice: *const Slice) ?[2]f32 {
         if (band.first > slice.column or band.last < slice.column) return null;
         return .{
             if (band.first == slice.column) band.top - slice.start else 0,
@@ -515,7 +533,7 @@ pub noinline fn find(tape: *const Tape, record: *const Tape.RareLayout, rules: *
 }
 
 /// The part of a container that stands in one column.
-const Slice = struct {
+pub const Slice = struct {
     frame: Frame,
     column: u32,
     /// Where it starts in the flow, and how far down from there what goes on in
@@ -605,7 +623,7 @@ fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
     return std.math.order(node, record.node);
 }
 
-const Finder = struct {
+pub const Finder = struct {
     gpa: Allocator,
     tape: *const Tape,
     scratch: *Scratch,
@@ -631,7 +649,7 @@ const Finder = struct {
     }
 
     /// The part of the container that the lines found last are in.
-    fn frame(finder: *const Finder) u32 {
+    pub fn frame(finder: *const Finder) u32 {
         return @intCast(finder.scratch.frames.items.len - 1);
     }
 
@@ -644,6 +662,8 @@ const Finder = struct {
     /// The lines of a grid, or of `slice` of one.
     fn ofGrid(finder: *const Finder, slice: ?*const Slice) Allocator.Error!void {
         const noted = finder.notedOf();
+        // The items of a lane go on by themselves where they stack down.
+        if (noted.lanes.axis == .row) return lane_gaps.find(finder, &noted.lanes, noted.tracks[0].items, 0, noted.bands.items, slice);
         var areas: Areas = .{
             .finder = finder,
             .tracks = .{ noted.tracks[0].items, noted.tracks[1].items },
@@ -661,10 +681,11 @@ const Finder = struct {
             }
             if (rows.items.len == 0) return;
             // No gap stands under the last row of a part that goes on, so a line
-            // goes down to its end.
-            if (part.column < noted.lastColumn()) rows.items[rows.items.len - 1][1] = part.height;
+            // goes down to its end. In lanes it ends with the row.
+            if (part.column < noted.lastColumn() and noted.lanes.axis == null) rows.items[rows.items.len - 1][1] = part.height;
             areas.tracks[1] = rows.items;
         }
+        if (noted.lanes.axis != null) return lane_gaps.find(finder, &noted.lanes, areas.tracks[1], areas.first_row, noted.bands.items, slice);
         inline for (.{ Axis.column, Axis.row }) |axis| try areas.gather(axis);
     }
 

@@ -1,0 +1,77 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* Boxes that go in the shortest column, across two, in a column of their own, in
+   columns that they size, and in the middle of a taller container (css-grid-3).
+   No two columns end within `fit-tolerance` of each other. */
+.page { display: flex; flex-flow: row wrap; align-items: flex-start; align-content: flex-start; gap: 8px; width: 400px; height: 300px }
+.lanes { display: grid-lanes; grid-template-columns: repeat(3, 1fr); gap: 4px; width: 126px; background: #e5e7eb }
+.lanes > div { display: block; min-width: 0 }
+.sized { grid-template-columns: auto 20px auto; justify-content: start }
+.filled { grid-template-columns: repeat(auto-fill, minmax(26px, 1fr)) }
+.middle { align-content: center; height: 130px }
+.a { height: 30px } .b { height: 60px } .c { height: 90px } .d { height: 8px } .e { height: 25px }
+.wide { grid-column: span 2 } .second { grid-column: 2 } .last { grid-column: -2 / -1 }
+.broad { width: 36px } .slim { width: 24px }
+.lanes > :nth-child(6n + 1) { background: #e6194b }
+.lanes > :nth-child(6n + 2) { background: #3cb44b }
+.lanes > :nth-child(6n + 3) { background: #4363d8 }
+.lanes > :nth-child(6n + 4) { background: #f58231 }
+.lanes > :nth-child(6n + 5) { background: #911eb4 }
+.lanes > :nth-child(6n + 6) { background: #46f0f0 }
+</style>
+<div class="page">
+  <div class="lanes plain">
+    <div class="a"></div>
+    <div class="b"></div>
+    <div class="c"></div>
+    <div class="a"></div>
+    <div class="b"></div>
+    <div class="a"></div>
+  </div>
+  <div class="lanes across">
+    <div class="a"></div>
+    <div class="b"></div>
+    <div class="c"></div>
+    <div class="d wide"></div>
+    <div class="c"></div>
+    <div class="a"></div>
+  </div>
+  <div class="lanes placed">
+    <div class="d"></div>
+    <div class="b second"></div>
+    <div class="c last"></div>
+    <div class="a"></div>
+    <div class="a wide"></div>
+    <div class="c second"></div>
+  </div>
+  <div class="lanes sized">
+    <div class="a broad"></div>
+    <div class="b"></div>
+    <div class="c slim"></div>
+    <div class="a slim"></div>
+    <div class="a"></div>
+  </div>
+  <div class="lanes filled">
+    <div class="a"></div>
+    <div class="b"></div>
+    <div class="c"></div>
+    <div class="b"></div>
+    <div class="a"></div>
+    <div class="d wide"></div>
+  </div>
+  <div class="lanes middle">
+    <div class="a"></div>
+    <div class="b"></div>
+    <div class="c"></div>
+    <div class="d wide"></div>
+  </div>
+</div>
