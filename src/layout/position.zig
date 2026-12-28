@@ -710,7 +710,7 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
             if (at != scratch.around) {
                 scratch.around = at;
                 scratch.around_box = inside(exactRect(scratch, nodes, at), nodes.items(.paint)[at].border_widths);
-                if (tape.layout_scratch.?.apart.has_gutters) scratch.around_box = withoutGutter(tape, at, scratch.around_box);
+                if (tape.layout_scratch.?.apart.has_gutters) leaveOutGutter(scratch, tape, at);
             }
             const padding_box = scratch.around_box;
             if (against != .grids) return padding_box;
@@ -725,13 +725,13 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
     return initialBlock(space, nodes.items(.rect)[0]);
 }
 
-/// `padding_box` of element `n` without the room it keeps for a bar, which is
-/// no part of a containing block (css-overflow-3 §5.2).
-noinline fn withoutGutter(tape: *const Tape, n: u32, padding_box: Rect) Rect {
-    const clip = tape.clips.items[tape.clipOf(n) orelse return padding_box];
-    if (clip.edge.gutter == .auto) return padding_box;
+/// Takes the room that element `n` keeps for a bar out of `around_box`, its
+/// padding box, since it is no part of a containing block (css-overflow-3 §5.2).
+noinline fn leaveOutGutter(scratch: *Scratch, tape: *const Tape, n: u32) void {
+    const clip = tape.clips.items[tape.clipOf(n) orelse return];
+    if (clip.edge.gutter == .auto) return;
     const room = scrollbar.gutterOf(clip.scrollbar);
-    return inside(padding_box, .{ .left = if (clip.edge.gutter == .stable_both_edges) room else 0, .right = room });
+    scratch.around_box = inside(scratch.around_box, .{ .left = if (clip.edge.gutter == .stable_both_edges) room else 0, .right = room });
 }
 
 /// `grid_area.containingBlock` of element `n` in container `at`, whose edges
