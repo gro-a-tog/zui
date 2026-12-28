@@ -90,6 +90,8 @@ has_scheme_customs: bool = false,
 /// Whether a declaration sets `caret-color` or `accent-color`, which a
 /// control reads when it shows itself (`isControlColor`).
 has_control_colors: bool = false,
+/// Whether a rule sets `color-scheme`.
+has_color_scheme: bool = false,
 /// Whether a value has a container query unit, or may take one from a
 /// custom property, so that a container's new size restyles its element.
 has_container_units: bool = false,
@@ -922,6 +924,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_scheme_customs = builder.has_scheme_customs;
     rules.has_container_units = builder.has_container_units;
     rules.has_control_colors = builder.has_control_colors;
+    rules.has_color_scheme = builder.has_color_scheme;
     rules.keyframe_needs = builder.keyframe_needs;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
@@ -2308,6 +2311,7 @@ const Builder = struct {
     /// none does, the `auto` that `text-align` resets it to applies nothing.
     aligns_last: bool = false,
     has_control_colors: bool = false,
+    has_color_scheme: bool = false,
     keyframe_needs: Needs = .empty,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
@@ -2827,6 +2831,7 @@ const Builder = struct {
             const value = b.sheet.tokens[d.value.start..d.value.end];
             const is_keyword = value.len == 1 and value[0].tag == .ident and Style.Value.keyword(value[0].loc.slice(b.sheet.source)) != null;
             const is_valid = is_keyword or css_values.hasVar(value, b.sheet.source) or color_scheme.isValid(value, b.sheet.source);
+            if (is_valid) b.has_color_scheme = true;
             return .{ .skip = if (is_valid) .custom else .value };
         }
         if (isControlColor(d)) {
