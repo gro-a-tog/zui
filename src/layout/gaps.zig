@@ -205,11 +205,23 @@ pub const Scratch = struct {
         const noted = try scratch.notedAt(gpa, index);
         try noted.bands.resize(gpa, count);
         @memset(noted.bands.items, .{});
+        noted.ends.clearRetainingCapacity();
     }
 
-    /// Notes where band `band` of that container stands.
-    pub fn noteBand(scratch: *Scratch, index: u32, band: usize, placed: Band) void {
-        scratch.noted.items[scratch.ownerOf(index)].bands.items[band] = placed;
+    /// Notes where band `band` of that container stands, and where each of its
+    /// `count` items ends, which `noteEnd` then notes in order.
+    pub fn noteBand(scratch: *Scratch, gpa: Allocator, index: u32, band: usize, placed: Band, count: u32) Allocator.Error!void {
+        const noted = &scratch.noted.items[scratch.ownerOf(index)];
+        try noted.ends.ensureUnusedCapacity(gpa, count);
+        const own = &noted.bands.items[band];
+        own.* = placed;
+        own.first_end = @intCast(noted.ends.items.len);
+    }
+
+    /// Notes that the next item of the band noted last ends in `column`, at
+    /// `bottom` of its flow.
+    pub fn noteEnd(scratch: *Scratch, index: u32, column: u32, bottom: f32) void {
+        scratch.noted.items[scratch.ownerOf(index)].ends.appendAssumeCapacity(.{ .column = column, .bottom = bottom });
     }
 
     /// What becomes of two lines of a gap whose insets have them reach over each
@@ -360,6 +372,22 @@ const Noted = struct {
     /// Where columns put the rows of a grid, the lines of a row flex container or
     /// the items of a column one, from the top on.
     bands: std.ArrayList(Band) = .empty,
+    /// Where the items of each line of a row flex container end there.
+    ends: std.ArrayList(ItemEnd) = .empty,
+
+    /// The last column that a band stands in.
+    fn lastColumn(noted: *const Noted) u32 {
+        var last: u32 = 0;
+        for (noted.bands.items) |*band| last = @max(last, band.last);
+        return last;
+    }
+
+    /// Where the `count` items of `band` end, or none where the walk noted that
+    /// of none.
+    fn endsOf(noted: *const Noted, band: *const Band, count: u32) []const ItemEnd {
+        const ends = noted.ends.items;
+        return if (@as(usize, band.first_end) + count <= ends.len) ends[band.first_end..][0..count] else &.{};
+    }
 
     fn deinit(noted: *Noted, gpa: Allocator) void {
         for (&noted.tracks) |*list| list.deinit(gpa);
@@ -367,6 +395,7 @@ const Noted = struct {
         noted.lines.deinit(gpa);
         noted.between.deinit(gpa);
         noted.bands.deinit(gpa);
+        noted.ends.deinit(gpa);
         noted.* = undefined;
     }
 };
@@ -386,18 +415,23 @@ pub const Band = struct {
     first: u32 = 1,
     bottom: f32 = 0,
     last: u32 = 0,
+    /// The first of its items in `Noted.ends`, for a line of a row.
+    first_end: u32 = 0,
 
-    /// Where the band starts and ends in `fragment` of its container, from the
-    /// top of that, or null where it is not there. One that goes on under it
-    /// ends with it.
-    fn edgesIn(band: *const Band, fragment: *const fragments.Fragment, height: f32) ?[2]f32 {
-        if (band.first > fragment.column or band.last < fragment.column) return null;
+    /// Where the band starts and ends in `slice` of its container, from the top
+    /// of that, or null where it is not there. One that goes on under it ends
+    /// with it.
+    fn edgesIn(band: *const Band, slice: *const Slice) ?[2]f32 {
+        if (band.first > slice.column or band.last < slice.column) return null;
         return .{
-            if (band.first == fragment.column) band.top - fragment.start else 0,
-            if (band.last == fragment.column) band.bottom - fragment.start else height,
+            if (band.first == slice.column) band.top - slice.start else 0,
+            if (band.last == slice.column) band.bottom - slice.start else slice.height,
         };
     }
 };
+
+/// Where an item of a flex container ends in the flow of its columns.
+const ItemEnd = struct { column: u32, bottom: f32 };
 
 /// A line of a flex container in a part of it, and its gaps in
 /// `Scratch.between`.
@@ -427,9 +461,13 @@ pub const Frame = struct {
     /// its right. A part starts at its own top, whatever stands there.
     content: Rect,
     is_rtl: bool = false,
+    /// How far a part stands from the first column of its flow, where layout put
+    /// the boxes in it on device pixels before it moved them.
+    moved: f32 = 0,
 
-    /// Where a line stands that is `width` wide in the middle of its gap.
-    pub fn rectOf(frame: *const Frame, line: *const Line, width: f32) Rect {
+    /// Where a line stands that is `width` wide in the middle of its gap, on a
+    /// screen of `scale`.
+    pub fn rectOf(frame: *const Frame, line: *const Line, width: f32, scale: f32) Rect {
         const from = (line.across[0] + line.across[1] - width) / 2;
         const long = line.along[1] - line.along[0];
         var rect: Rect = switch (line.axis) {
@@ -439,6 +477,10 @@ pub const Frame = struct {
         if (frame.is_rtl) rect.x = frame.content.w - rect.x - rect.w;
         rect.x += frame.content.x;
         rect.y += frame.content.y;
+        // One as wide as its gap meets the boxes on both sides.
+        if (frame.moved != 0 and line.axis == .column and width >= line.across[1] - line.across[0]) {
+            rect.x = @round((rect.x - frame.moved) * scale) / scale + frame.moved;
+        }
         return frame.mode.rectOf(rect, .{});
     }
 };
@@ -457,35 +499,102 @@ pub noinline fn find(tape: *const Tape, record: *const Tape.RareLayout, rules: *
     if (columns) |found| if (found.containerAt(record.node)) |m| return finder.ofColumns(found, m);
     if (record.display != .flex and record.display != .inline_flex) return;
     const is_grid = if (std.sort.binarySearch(Tape.Grid, tape.grids.items, record.node, orderGrid)) |found| tape.grids.items[found].template != null else false;
-    const broken: []const fragments.Fragment = if (columns) |found| found.cut.fragmentsOf(record.node) else &.{};
-    if (broken.len == 0) {
-        try scratch.frames.append(kept.gpa, finder.frameOf(null));
-        return if (is_grid) finder.ofGrid(null) else finder.ofFlex(null);
-    }
-    for (broken) |*fragment| {
-        if (columns.?.cut.shown) |spot| if (!spot.holds(columns.?, fragment.flow, fragment.column)) continue;
-        try scratch.frames.append(kept.gpa, finder.frameOf(fragment));
-        const slice: Slice = .of(&finder, fragment, &broken[broken.len - 1]);
-        try if (is_grid) finder.ofGrid(&slice) else finder.ofFlex(&slice);
-    }
+    if (columns) |found| if (Slices.of(&finder, found)) |made| {
+        var slices = made;
+        while (slices.next()) |slice| {
+            try scratch.frames.append(kept.gpa, slice.frame);
+            try if (is_grid) finder.ofGrid(&slice) else finder.ofFlex(&slice);
+        }
+        return;
+    };
+    try scratch.frames.append(kept.gpa, finder.frameOf(tape.modeOf(record.node).flowRect(tape.nodes.items(.rect)[record.node], .{})));
+    return if (is_grid) finder.ofGrid(null) else finder.ofFlex(null);
 }
 
 /// The part of a container that stands in one column.
 const Slice = struct {
-    fragment: *const fragments.Fragment,
+    frame: Frame,
+    column: u32,
+    /// Where it starts in the flow, and how far down from there what goes on in
+    /// the next column stands.
+    start: f32,
     height: f32,
-    /// Where its content starts and ends, from its top.
+    /// Where the content box starts and ends, from its top.
     content: [2]f32,
+};
 
-    fn of(finder: *const Finder, fragment: *const fragments.Fragment, last: *const fragments.Fragment) Slice {
+/// The parts of a container that stands in columns, from the first on. Its rows
+/// may go on in columns after the last that its box is in.
+const Slices = struct {
+    finder: *const Finder,
+    columns: *const css_columns.Scratch,
+    place: fragments.Place,
+    broken: []const fragments.Fragment,
+    column: u32,
+    last: u32,
+
+    /// Those of the container of `finder`, or null for one in no column.
+    fn of(finder: *const Finder, columns: *const css_columns.Scratch) ?Slices {
+        const n = finder.record.node;
+        if (n >= columns.cut.places.items.len) return null;
+        const place = columns.cut.places.items[n];
+        if (!place.isSet() or place.flow == css_columns.none) return null;
+        return .{
+            .finder = finder,
+            .columns = columns,
+            .place = place,
+            .broken = columns.cut.fragmentsOf(n),
+            .column = place.first,
+            .last = @max(place.last, finder.notedOf().lastColumn()),
+        };
+    }
+
+    fn next(slices: *Slices) ?Slice {
+        const columns = slices.columns;
+        const place = &slices.place;
+        while (slices.column <= slices.last) {
+            const k = slices.column;
+            slices.column += 1;
+            if (columns.cut.shown) |spot| if (!spot.holds(columns, place.flow, k)) continue;
+            const container = &columns.all()[place.flow];
+            if (k < container.columns.items.len) return slices.at(container, k);
+        }
+        return null;
+    }
+
+    fn at(slices: *const Slices, container: *const css_columns.Container, k: u32) Slice {
+        const place = &slices.place;
+        const finder = slices.finder;
         const tape = finder.tape;
         const n = finder.record.node;
         const mode = tape.modeOf(n);
+        const ends = tape.nodes.items(.end);
+        const column = &container.columns.items[k];
+        const own = @min(k, place.last) - place.first;
+        const start = if (k > place.last) column.start else if (own < slices.broken.len) slices.broken[own].start else place.top;
+        var box = mode.flowRect(if (own < slices.broken.len) slices.broken[own].rect else tape.nodes.items(.rect)[n], .{});
+        const from = &container.columns.items[place.first + own];
+        box = fragments.exactAcross(box, container, from.by.x, finder.scale);
+        const height = if (k < place.last) box.h else @max(column.start + column.heightFor(n, ends) - start, box.h);
+        if (k > place.last) {
+            box.x += column.by.x - from.by.x;
+            box.y = column.start + column.by.y;
+            box.h = 0;
+        }
+        var framed = finder.frameOf(box);
         const padding = mode.flowEdges(tape.nodes.items(.layout)[n].padding);
-        const height = mode.flowRect(fragment.rect, .{}).h;
-        const end = last.start + mode.flowRect(last.rect, .{}).h - padding.bottom - fragment.start;
-        const before = finder.tape.columnScratch().?.cut.fragmentsOf(n)[0].start + padding.top - fragment.start;
-        return .{ .fragment = fragment, .height = height, .content = .{ std.math.clamp(before, 0, height), std.math.clamp(end, 0, height) } };
+        const top = @max(place.top + padding.top - start, 0);
+        // A part starts at its own top, whatever stands there.
+        framed.content.y = box.y;
+        framed.content.h = box.h;
+        framed.moved = column.by.x;
+        return .{
+            .frame = framed,
+            .column = k,
+            .start = start,
+            .height = height,
+            .content = .{ @min(top, box.h), if (k < place.last) box.h else std.math.clamp(place.bottom - padding.bottom - start, 0, box.h) },
+        };
     }
 };
 
@@ -501,21 +610,18 @@ const Finder = struct {
     rules: *const Rules,
     scale: f32,
 
-    /// How the content box of the container stands, or `fragment` of it.
-    fn frameOf(finder: *const Finder, fragment: ?*const fragments.Fragment) Frame {
-        const tape = finder.tape;
+    /// How the content of the container stands, whose box is `box` in its flow.
+    fn frameOf(finder: *const Finder, box: Rect) Frame {
         const n = finder.record.node;
-        const nodes = tape.nodes.slice();
-        const mode = tape.modeOf(n);
-        const box = mode.flowRect(if (fragment) |part| part.rect else nodes.items(.rect)[n], .{});
-        const padding = mode.flowEdges(nodes.items(.layout)[n].padding);
+        const mode = finder.tape.modeOf(n);
+        const padding = mode.flowEdges(finder.tape.nodes.items(.layout)[n].padding);
         return .{
             .mode = mode,
             .content = .{
                 .x = box.x + padding.left,
-                .y = if (fragment == null) box.y + padding.top else box.y,
+                .y = box.y + padding.top,
                 .w = @max(box.w - padding.left - padding.right, 0),
-                .h = if (fragment == null) @max(box.h - padding.top - padding.bottom, 0) else box.h,
+                .h = @max(box.h - padding.top - padding.bottom, 0),
             },
             .is_rtl = finder.record.is_rtl,
         };
@@ -546,14 +652,14 @@ const Finder = struct {
             rows.clearRetainingCapacity();
             if (noted.bands.items.len != areas.row_count) return;
             for (noted.bands.items, 0..) |*band, r| {
-                const edges = band.edgesIn(part.fragment, part.height) orelse continue;
+                const edges = band.edgesIn(part) orelse continue;
                 if (rows.items.len == 0) areas.first_row = r;
                 try rows.append(finder.gpa, edges);
             }
             if (rows.items.len == 0) return;
             // No gap stands under the last row of a part that goes on, so a line
             // goes down to its end.
-            if (!part.fragment.is_last) rows.items[rows.items.len - 1][1] = part.height;
+            if (part.column < noted.lastColumn()) rows.items[rows.items.len - 1][1] = part.height;
             areas.tracks[1] = rows.items;
         }
         inline for (.{ Axis.column, Axis.row }) |axis| try areas.gather(axis);
@@ -637,12 +743,22 @@ const Finder = struct {
             var placed: PlacedLine = .{ .edges = line.edges, .first = between.items.len, .end = undefined, .index = @intCast(i) };
             if (slice) |part| if (main == .column) {
                 const band = finder.bandAt(i, lines.len, finder.record.wrap == .wrap_reverse) orelse return;
-                const edges = band.edgesIn(part.fragment, part.height) orelse continue;
+                const edges = band.edgesIn(part) orelse continue;
                 // The items of a line may stand off its edges.
                 if (!is_single) {
-                    if (band.first == part.fragment.column) placed.edges[0] = @max(edges[0] + line.edges[0] - band.natural[0], 0) else placed.edges[0] = 0;
-                    if (band.last == part.fragment.column) placed.edges[1] = @min(edges[1] + line.edges[1] - band.natural[1], part.height) else placed.edges[1] = part.height;
+                    placed.edges[0] = if (band.first == part.column) @max(edges[0] + line.edges[0] - band.natural[0], 0) else 0;
+                    placed.edges[1] = if (band.last == part.column) @min(edges[1] + line.edges[1] - band.natural[1], part.height) else part.height;
                 }
+                // An item that no break goes through may stand past the end of
+                // the column.
+                const ends = noted.endsOf(band, line.count);
+                if (band.last != part.column) for (ends) |end| {
+                    if (end.column == part.column) placed.edges[1] = @max(placed.edges[1], end.bottom - part.start);
+                };
+                try finder.placeGaps(own, ends, part.column);
+                placed.end = between.items.len;
+                try scratch.flex_lines.append(gpa, placed);
+                continue;
             };
             for (own, item..) |gap, at| {
                 var moved = gap;
@@ -650,8 +766,8 @@ const Finder = struct {
                     const count = noted.bands.items.len;
                     const a = finder.bandAt(if (finder.record.reverse) at + 1 else at, count, finder.record.reverse) orelse return;
                     const b = finder.bandAt(if (finder.record.reverse) at else at + 1, count, finder.record.reverse) orelse return;
-                    const above = a.edgesIn(part.fragment, part.height) orelse continue;
-                    const below = b.edgesIn(part.fragment, part.height) orelse continue;
+                    const above = a.edgesIn(part) orelse continue;
+                    const below = b.edgesIn(part) orelse continue;
                     if (a.last != b.first) continue;
                     moved.edges = .{ above[1] + gap.edges[0] - a.natural[1], below[0] + gap.edges[1] - b.natural[0] };
                 };
@@ -659,6 +775,16 @@ const Finder = struct {
             }
             placed.end = between.items.len;
             try scratch.flex_lines.append(gpa, placed);
+        }
+    }
+
+    /// Writes the gaps `own` between the items of a line that end where `ends`
+    /// says, those that stand in `column`. As in browsers, a gap goes on for as
+    /// long as the item at its end does, whatever stands at its start.
+    fn placeGaps(finder: *const Finder, own: []const Between, ends: []const ItemEnd, column: u32) Allocator.Error!void {
+        for (own, 0..) |gap, i| {
+            const item = if (finder.record.reverse) i else i + 1;
+            if (item >= ends.len or ends[item].column >= column) try finder.scratch.between.append(finder.gpa, gap);
         }
     }
 

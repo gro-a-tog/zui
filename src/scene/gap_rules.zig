@@ -91,7 +91,7 @@ pub noinline fn paint(gpa: Allocator, tape: *const Tape, segment: *scene.Segment
             const width = rule.widthAt(line.index, line.count, scale);
             const color = rule.colors.at(line.index, line.count) orelse rules.ink;
             if (width == 0 or color.a == 0) continue;
-            const rect = snapped(found.frames.items[line.frame].rectOf(line, width), width, side == .left or side == .right, scale);
+            const rect = snapped(found.frames.items[line.frame].rectOf(line, width, scale), width, side == .left or side == .right, scale);
             if (rect.w <= 0 or rect.h <= 0) continue;
             segment.records.appendAssumeCapacity(recordOf(rect, color, rule.styles.at(line.index, line.count), side).faded(alpha));
             drawn = if (drawn) |inside| scene.hull(inside, rect) else rect;

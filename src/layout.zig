@@ -732,6 +732,10 @@ fn runAs(
         whole.scale = pass.scale;
     };
     try @call(.always_inline, P.arrange, .{ pass, .vertical, 0, ends[0] });
+    if (gridded) if (scratch.gaps != null) {
+        @branchHint(.unlikely);
+        try pass.whole.noteEmptyGrids();
+    };
     if (flexible and has_share) {
         @branchHint(.unlikely);
         try pass.whole.alignTexts();
@@ -5862,6 +5866,30 @@ fn Pass(
             if (columns.rareLayoutOf(n).max_height != .auto)
                 space.is_cut = columns.layout[n].height == .fit and !columns.isDefinite(pass.scratch, n);
             return space;
+        }
+
+        /// Notes the tracks of each grid that has a line in its gaps and no item.
+        /// The passes place the content only of an element that has some.
+        noinline fn noteEmptyGrids(pass: *const Self) Error!void {
+            const columns = pass.columns;
+            const gpa = pass.scratch.gpa;
+            for (columns.grids) |*record| {
+                const n = record.node;
+                if (record.role != .root or columns.end[n] != n + 1 or columns.lengthsOf(columns.rareLayoutOf(n)).gap_rules == null) continue;
+                const parts = pass.gridParts(n);
+                const rect = &columns.rect[n];
+                const padding = columns.layout[n].padding;
+                const w = @max(rect.w - padding.left - padding.right, 0);
+                const h = @max(rect.h - padding.top - padding.bottom, 0);
+                const sizes: GridSizes = .{ .pass = pass.*, .nodes = parts.nodes };
+                if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, w)))
+                    try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
+                for ([2]css_grid.Axis{ .horizontal, .vertical }, [2]f32{ w, h }, [2]css_grid.Space{ .definite(w), pass.rowSpace(n, h) }) |axis, inner, space| {
+                    _ = try parts.layout.sizeTracks(gpa, axis, parts.template, parts.items, space);
+                    try parts.layout.arrange(gpa, axis, parts.template, parts.items, inner);
+                }
+                try noteGridGaps(pass.scratch, columns, n, parts.layout, parts.items, parts.nodes);
+            }
         }
 
         /// Notes the items that give the grid of element `n` and each of its

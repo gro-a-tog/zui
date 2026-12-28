@@ -65,7 +65,7 @@ pub const Column = struct {
     /// Down to where box `n` goes in it before it goes on in the next one:
     /// what goes past its room, the boxes around that and those inside it go
     /// to the end of that, and every other box to the end of the room.
-    fn heightFor(column: *const Column, n: u32, ends: []const u32) f32 {
+    pub fn heightFor(column: *const Column, n: u32, ends: []const u32) f32 {
         const past = column.past;
         if (past == none or (n <= past and past < ends[n]) or (past < n and n < ends[past])) return column.height;
         return column.room;
@@ -1460,7 +1460,7 @@ const Walk = struct {
         if (walk.isMonolithic(n)) return walk.whole(n, top, k, is_pinned);
         if (walk.paragraphOf(n)) |p| return walk.block(n, declared, .{ .paragraph = p }, top, k, is_pinned);
         const display = walk.displayOf(n);
-        if (walk.ends[n] == n + 1 or (walk.isBlockContainer(display) and !walk.isGrid(n))) return walk.block(n, declared, .children, top, k, is_pinned);
+        if ((walk.ends[n] == n + 1 and walk.gapsOf(n) == null) or (walk.isBlockContainer(display) and !walk.isGrid(n))) return walk.block(n, declared, .children, top, k, is_pinned);
         if (display.isTable()) return walk.table(n, declared, top, k, is_pinned);
         return walk.block(n, declared, .bands, top, k, is_pinned);
     }
@@ -2582,13 +2582,19 @@ const Walk = struct {
             };
             if (walk.gapsOf(n)) |gaps| {
                 const start = walk.contentTop(n);
-                gaps.noteBand(walk.recordOf(n).?.lengths, line, .{
+                const lengths = walk.recordOf(n).?.lengths;
+                const own = walk.cutOf().items.items[band.first..][0..band.count];
+                try gaps.noteBand(walk.tape.layout_scratch.?.gpa, lengths, line, .{
                     .natural = .{ band.top - start, band.bottom - start },
                     .top = top,
                     .first = column,
                     .bottom = end.bottom,
                     .last = end.column,
-                });
+                }, band.count);
+                for (own) |item| {
+                    const last = item.end orelse end;
+                    gaps.noteEnd(lengths, last.column, last.bottom);
+                }
             }
             cursor = .{ .shift = end.bottom - band.bottom, .column = end.column, .natural = band.bottom, .has_content = true };
         }
@@ -4543,6 +4549,18 @@ fn moveAcross(rect: *Rect, container: *const Container, by: f32, scale: f32) voi
     const to = if (rect.x + rect.w == snapped(right, scale)) right else rect.x + rect.w;
     rect.x = snapped(from + by, scale);
     rect.w = snapped(to + by, scale) - rect.x;
+}
+
+/// `rect`, which `moveAcross` put in the column that stands `by` from the first
+/// of `container`, with each edge that is one of the column's where that is. It
+/// rounds down to 1/64 of a pixel, as browsers do, so that an edge that a third
+/// of a width puts at half a pixel does not round away from the boxes beside it.
+pub fn exactAcross(rect: Rect, container: *const Container, by: f32, scale: f32) Rect {
+    const left = @floor((container.left + by) * 64) / 64;
+    const right = left + container.width;
+    const from = if (rect.x == snapped(left, scale)) left else rect.x;
+    const to = if (rect.x + rect.w == snapped(right, scale)) right else rect.x + rect.w;
+    return .{ .x = from, .y = rect.y, .w = to - from, .h = rect.h };
 }
 
 /// `rect` moved down by `by`, with its edges on the nearest device pixels.
