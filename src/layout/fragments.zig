@@ -363,7 +363,9 @@ pub const Breaks = struct {
         const fragments = breaks.columns.cut.fragmentsOf(n);
         const rect = if (fragments.len != 0) breaks.mode.flowRect(fragments[0].rect, .{}) else breaks.rects[n];
         if (!place.isSet() or place.flow != breaks.flow) return rect;
-        return .{ .x = rect.x - breaks.all()[place.first].by.x, .y = place.top, .w = rect.w, .h = place.bottom - place.top };
+        const by = breaks.all()[place.first].by.x;
+        const exact = exactAcross(rect, &breaks.columns.all()[breaks.flow], by, breaks.scale);
+        return .{ .x = exact.x - by, .y = place.top, .w = exact.w, .h = place.bottom - place.top };
     }
 
     /// Whether a column ends between what ends at `end` and what starts at

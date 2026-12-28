@@ -2618,6 +2618,12 @@ pub const Scratch = struct {
         return .{ .x = rect.x, .y = top, .w = rect.w, .h = own.y + own.h - padding.bottom - table.spacingDown() - top };
     }
 
+    /// Puts `line` at `exact`, where it stands there but for being rounded to a
+    /// device pixel by the layout and again by a column.
+    fn settle(line: *f32, exact: f32, scale: f32) void {
+        if (@abs(line.* - exact) * scale < 1.5) line.* = exact;
+    }
+
     fn fragmentsOf(tape: *const Tape, n: u32) []const css_fragments.Fragment {
         const columns = tape.columnScratch() orelse return &.{};
         return columns.cut.fragmentsOf(n);
@@ -2649,6 +2655,13 @@ pub const Scratch = struct {
         const down = scratch.lines.items[count + 1 ..];
         Span.lines(scratch.spans.items[0..count], across);
         Span.lines(scratch.spans.items[count..], down);
+        if (table.node != none) if (breaks) |columns| {
+            // The cells of a column stand on device pixels, and a table as wide
+            // as the column on its edges, which each column rounds anew.
+            const box = columns.rectInFlow(table.node);
+            settle(&across[0], box.x + table.used.left, scale);
+            settle(&across[count], box.x + box.w - table.used.right, scale);
+        };
         var last: u32 = none;
         for (table.cells.items) |*cell| {
             if (cell.node != none and table.shownPartOf(cell) != .nothing) last = if (last == none) cell.node else @max(last, cell.node);
