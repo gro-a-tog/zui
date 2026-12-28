@@ -2345,7 +2345,8 @@ pub const LayoutScratch = struct {
     /// which layout and paint look only on a tape that has had one.
     has_tables: bool = false,
     /// Whether an element of the tape ever had a negative margin above or below,
-    /// for which `position.isLayered` looks only on a tape that has had one.
+    /// or a `has_spill`, for which `position.isLayered` looks only on a tape that
+    /// has had one.
     may_overlap: bool = false,
     /// Written by layout: whether an element of the tape ever made no box, as
     /// one whose `display` is `contents` or `none`, for which paint looks only

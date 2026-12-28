@@ -727,12 +727,11 @@ fn runAs(
     const ends = whole.columns.end;
     assert(ends[0] == nodes.len);
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, ends[0], context });
-    const containing: Tape.LayoutScratch.Containing = (if (flexible) scratch.containing else null) orelse .{ .size = .{ .w = space.width, .h = space.height }, .edges = space.width };
-    try pass.placeRoot(.horizontal, space.corner.x, space.width, content, containing);
+    try pass.placeRoot(.horizontal, space.corner.x, space.width, content, space.width);
     try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, ends[0] });
 
     content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, ends[0], context });
-    try pass.placeRoot(.vertical, space.corner.y, space.height, content, containing);
+    try pass.placeRoot(.vertical, space.corner.y, space.height, content, space.width);
     if (comptime leaf_callback.isNested(@TypeOf(context))) scratch.root_height = whole.columns.rect[0].h;
     // The cut of a tape with columns rounds its heights, and needs the
     // fractions of a device pixel that this pass would drop.
@@ -2048,9 +2047,9 @@ fn Pass(
                 // the others are no smaller where they scroll.
                 .grow => if (axis.scrolls(layout.scroll)) padding else padded,
                 .fixed => |length| fixed: {
-                    if (flexible and axis == .vertical and padded > length + 1) {
+                    if (flexible and axis == .vertical and padded > length) {
                         @branchHint(.unlikely);
-                        pass.noteSpill(i);
+                        pass.noteSpill(i, padded - length);
                     }
                     break :fixed atLeast(length, padding);
                 },
@@ -2119,11 +2118,13 @@ fn Pass(
             return try pass.clampContent(axis, i, null, if (is_unmeasured) null else padded, extent);
         }
 
-        /// Notes for paint that the content of element `i` reaches past the
-        /// height it declares, over what follows, unless `i` clips it.
-        noinline fn noteSpill(pass: anytype, i: usize) void {
-            if (i == 0 or pass.columns.layout[i].scroll != .none or pass.columns.rareLayoutOf(i).context == .scroll_container) return;
+        /// Notes for paint that the content of element `i` reaches `length` past
+        /// the height it declares, over what follows, unless `i` clips it or it is
+        /// no more than what rounds away.
+        noinline fn noteSpill(pass: anytype, i: usize, length: f32) void {
+            if (length <= 1 or i == 0 or pass.columns.layout[i].scroll != .none or pass.columns.rareLayoutOf(i).context == .scroll_container) return;
             pass.scratch.has_spill = true;
+            pass.scratch.may_overlap = true;
         }
 
         /// What `extentOf` gives element `i` whose width is a percent, in
@@ -2182,9 +2183,9 @@ fn Pass(
             const sized = switch (axis.sizing(layout)) {
                 .fixed => |length| fixed: {
                     const extent = length + boxExtra(flexbox, padding);
-                    if (axis == .vertical and padded > extent + 1) {
+                    if (axis == .vertical and padded > extent) {
                         @branchHint(.unlikely);
-                        pass.noteSpill(i);
+                        pass.noteSpill(i, padded - extent);
                     }
                     break :fixed extent;
                 },
@@ -2201,7 +2202,7 @@ fn Pass(
             };
             const held = columns.clampResolved(axis, flexbox, padding, null, sized);
             if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) return held;
-            if (axis == .vertical and padded > held + 1) pass.noteSpill(i);
+            if (axis == .vertical and padded > held) pass.noteSpill(i, padded - held);
             return if (isLateLimit(axis.minimum(flexbox)) or isLateLimit(axis.maximum(flexbox))) try pass.noteLateLimits(axis, i, padded, held) else held;
         }
 
@@ -4585,8 +4586,9 @@ fn Pass(
 
         /// Sets the root's place and extent along `axis` in `available`,
         /// which stands in for a parent's content box that starts at
-        /// `corner`. The shares of the root are of `containing`.
-        fn placeRoot(pass: Self, comptime axis: Axis, corner: f32, available: f32, content: f32, containing: Tape.LayoutScratch.Containing) Error!void {
+        /// `corner`. The shares of the root are of that, and those of its
+        /// margins of `width`, unless the scratch has another containing block.
+        fn placeRoot(pass: Self, comptime axis: Axis, corner: f32, available: f32, content: f32, width: f32) Error!void {
             const columns = pass.columns;
             const root = &columns.rect[0];
             const layout = &columns.layout[0];
@@ -4601,8 +4603,13 @@ fn Pass(
                 return;
             }
             const flexbox = columns.rareLayoutOf(0);
-            const basis: ?f32 = if (std.math.isFinite(containing.edges)) containing.edges else null;
-            const around = if (axis == .horizontal) containing.size.w else containing.size.h;
+            var edges = width;
+            var around = available;
+            if (pass.scratch.containing) |containing| {
+                edges = containing.edges;
+                around = if (axis == .horizontal) containing.size.w else containing.size.h;
+            }
+            const basis: ?f32 = if (std.math.isFinite(edges)) edges else null;
             if (pass.has_shares and pass.scratch.has_calculation) {
                 @branchHint(.unlikely);
                 pass.resolveCalculations(axis, 0, around, available);

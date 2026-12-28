@@ -707,7 +707,11 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
     if (against == .grids) if (heldOf(scratch)) |held| return held.block;
     if (position == .absolute or position == .fixed) {
         if (containerAround(scratch, tape, n, position)) |at| {
-            if (at != scratch.around) enter(scratch, tape, nodes, at);
+            if (at != scratch.around) {
+                scratch.around = at;
+                scratch.around_box = inside(exactRect(scratch, nodes, at), nodes.items(.paint)[at].border_widths);
+                if (against == .grids and tape.layout_scratch.?.apart.has_gutters) leaveOutGutter(scratch, tape, at);
+            }
             const padding_box = scratch.around_box;
             if (against != .grids) return padding_box;
             const content_box = inside(exactRect(scratch, nodes, at), nodes.items(.layout)[at].padding);
@@ -721,18 +725,9 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
     return initialBlock(space, nodes.items(.rect)[0]);
 }
 
-/// Keeps in `around_box` the padding box of element `n`, which contains the
-/// elements out of flow that come next. Out of line, as many in a row have one
-/// container.
-noinline fn enter(scratch: *Scratch, tape: *const Tape, nodes: std.MultiArrayList(Tape.Element).Slice, n: u32) void {
-    scratch.around = n;
-    scratch.around_box = inside(exactRect(scratch, nodes, n), nodes.items(.paint)[n].border_widths);
-    if (tape.layout_scratch.?.apart.has_gutters) leaveOutGutter(scratch, tape, n);
-}
-
 /// Takes the room that element `n` keeps for a bar out of `around_box`, its
 /// padding box, since it is no part of a containing block (css-overflow-3 §5.2).
-fn leaveOutGutter(scratch: *Scratch, tape: *const Tape, n: u32) void {
+noinline fn leaveOutGutter(scratch: *Scratch, tape: *const Tape, n: u32) void {
     const clip = tape.clips.items[tape.clipOf(n) orelse return];
     if (clip.edge.gutter == .auto) return;
     const room = scrollbar.gutterOf(clip.scrollbar);
@@ -974,9 +969,10 @@ pub noinline fn rectOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
 }
 
 /// Whether an element out of flow of `tape` takes something from an anchor, or
-/// has for its containing block an element among the runs of a paragraph,
-/// whose lines may break it.
+/// has for its containing block an element that may keep room for a scrollbar or
+/// one among the runs of a paragraph, whose lines may break it.
 noinline fn hasRareBlock(scratch: *const Scratch, tape: *const Tape) bool {
+    if (tape.layout_scratch.?.apart.has_gutters) return true;
     if (css_anchor.Declared.taking(scratch) != null) return true;
     if (tape.declaredParagraphs().len == 0) return false;
     for (scratch.outs.items) |n| {
@@ -1843,7 +1839,7 @@ fn topAlong(sizing: style.Sizing, basis: f32, leading: ?f32, trailing: ?f32, lea
 
 /// What an element out of flow is placed against.
 const Against = enum {
-    /// A box, on a tape with no grid, which so looks for none.
+    /// A box, on a tape with no grid and no gutter, which so looks for none.
     boxes,
     /// A box or the grid area of one.
     grids,
@@ -3445,7 +3441,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .splits_clips = is_layered and tape.clips.items.len != 0 and (tape.layout_scratch.?.has_spill or (tape.layout_scratch.?.may_overlap and hasPulledBlock(tape))), .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .splits_clips = is_layered and tape.clips.items.len != 0 and tape.layout_scratch.?.may_overlap and hasOverlap(tape), .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -4346,7 +4342,7 @@ pub fn isLayeredInFlow(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.floats != null and hasFloat(tape)) return true;
     if (!scratch.has_block) return false;
-    if (scratch.has_spill or (scratch.may_overlap and hasPulledBlock(tape))) return true;
+    if (scratch.may_overlap and hasOverlap(tape)) return true;
     return tape.declaredParagraphs().len != 0 and hasWideParagraph(tape);
 }
 
@@ -4364,8 +4360,10 @@ fn hasFloat(tape: *const Tape) bool {
     return false;
 }
 
-/// Whether a block of `tape` has a negative margin above or below.
-noinline fn hasPulledBlock(tape: *const Tape) bool {
+/// Whether an element of `tape` reaches out of its box, or a block has a negative
+/// margin above or below.
+noinline fn hasOverlap(tape: *const Tape) bool {
+    if (tape.layout_scratch.?.has_spill) return true;
     for (tape.rare_layouts.items) |*flexbox| {
         if (flexbox.node != 0 and isPulled(tape, flexbox)) return true;
     }
