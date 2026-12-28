@@ -1,5 +1,5 @@
-//! What the cells of a table hold with heights that are percents, as
-//! `test.html` says.
+//! What the cells of a table hold with heights that are percents, and where
+//! boxes out of flow stand between its rows and cells, as `test.html` says.
 
 const zui = @import("zui");
 
@@ -39,19 +39,33 @@ pub fn declare(ui: *zui.Ui) void {
         const row = open(ui, "row");
         defer ui.close(row);
         inline for (.{ "top", "middle", "bottom" }) |name| {
-            const line = ui.openParagraph(.{ .classes = classes(&.{ name, "line" }) }, .{});
-            defer ui.closeParagraph(line);
+            const text = ui.openParagraph(.{ .classes = classes(&.{ name, "line" }) }, .{});
+            defer ui.closeParagraph(text);
             ui.close(open(ui, "inline"));
         }
     }
-    const table = open(ui, "free");
+    {
+        const table = open(ui, "free");
+        defer ui.close(table);
+        const row = open(ui, "row");
+        defer ui.close(row);
+        {
+            const cell = open(ui, "top");
+            defer ui.close(cell);
+            _ = ui.image(picture, .{ .classes = classes(&.{"large"}) }, .{});
+        }
+        ui.close(open(ui, "high"));
+    }
+    const table = open(ui, "lone");
     defer ui.close(table);
+    line(ui, &.{ "cell", "out" });
+    ui.close(open(ui, "out"));
+    line(ui, &.{"cell"});
+}
+
+/// A row of empty elements with the classes `names`.
+fn line(ui: *zui.Ui, comptime names: []const []const u8) void {
     const row = open(ui, "row");
     defer ui.close(row);
-    {
-        const cell = open(ui, "top");
-        defer ui.close(cell);
-        _ = ui.image(picture, .{ .classes = classes(&.{"large"}) }, .{});
-    }
-    ui.close(open(ui, "high"));
+    inline for (names) |name| ui.close(open(ui, name));
 }

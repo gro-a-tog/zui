@@ -2624,6 +2624,7 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     }
     const own = &nodes.items(.layout)[parent];
     const flexbox = rareLayoutOf(tape, parent);
+    if (flexbox.display.isTableKind()) return staticInTable(scratch, tape, n, parent, content, outer);
     const is_row = own.direction == .row;
     const free: [2]f32 = .{ content.w - outer.w, content.h - outer.h };
     // The one item of a flexbox with one line (css-flexbox-1 §4.1).
@@ -2660,6 +2661,44 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
         .x = content.x + if (is_cross_mirrored) free[0] - cross else cross,
         .y = content.y + if (is_main_mirrored) free[1] - main else main,
     };
+}
+
+/// `staticPosition` in `parent`, a table, a group of its rows or a row: where
+/// the row or the cell would start that CSS 2.2 §17.2.1 puts around the element
+/// in flow, after the rows or the cells before it.
+noinline fn staticInTable(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect, outer: geometry.Size) Point {
+    const nodes = tape.nodes.slice();
+    const ends = nodes.items(.end);
+    const rects = nodes.items(.rect);
+    const values: fragments.TableValues = .of(tape, parent);
+    const spacing: geometry.Size = .{ .w = values.columnSpacing(), .h = values.rowSpacing() };
+    const display = rareLayoutOf(tape, parent).display;
+    var room = content;
+    if (display.isTable()) room = inside(content, .{ .left = spacing.w, .right = spacing.w, .top = spacing.h });
+    const is_leftward = tape.isRightToLeft(parent);
+    var c = parent + 1;
+    while (c < n) {
+        const flexbox = rareLayoutOf(tape, c);
+        if (flexbox.display == .contents) {
+            c += 1;
+            continue;
+        }
+        const is_track = switch (flexbox.display) {
+            .table_caption, .table_column, .table_column_group => false,
+            else => !scratch.positionOf(c).isOutOfFlow() and !scratch.isHidden(ends, c),
+        };
+        if (is_track) if (display != .table_row) {
+            room.y = rects[c].y + rects[c].h + spacing.h;
+        } else if (is_leftward) {
+            room.w = rects[c].x - spacing.w - room.x;
+        } else {
+            const x = rects[c].x + rects[c].w + spacing.w;
+            room.w -= x - room.x;
+            room.x = x;
+        };
+        c = ends[c];
+    }
+    return .{ .x = if (is_leftward) room.x + room.w - outer.w else room.x, .y = room.y };
 }
 
 /// The corner of the margin box of element `n`, which is `outer`, at its
@@ -5040,6 +5079,48 @@ test "an absolute box keeps its content's height past its containing block, and 
         .{ gray, .{ .x = 35, .w = 30, .h = 10 } },
         .{ red, .{ .x = 35, .w = 30, .h = 10 } },
     });
+}
+
+const BetweenRows = struct {
+    pub const Props = struct { is_reversed: bool };
+
+    pub fn render(_: *BetweenRows, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .align_main = if (props.is_reversed) .end else .start });
+        defer ui.close(root);
+        if (props.is_reversed) ui.styleDirection(.right_to_left);
+        const table = ui.open(.{ .display = .table, .position = .relative, .background = gray, .border_spacing = .{ .horizontal = 3, .vertical = 5 } });
+        defer ui.close(table);
+        row(ui);
+        declare(ui, sized(4, 4, red, .{ .position = .absolute }));
+        row(ui);
+    }
+
+    fn row(ui: *Ui) void {
+        const cells = ui.open(.{ .display = .table_row });
+        defer ui.close(cells);
+        declare(ui, sized(20, 10, green, .{ .display = .table_cell }));
+        declare(ui, sized(4, 4, blue, .{ .position = .absolute }));
+        declare(ui, sized(20, 10, yellow, .{ .display = .table_cell }));
+    }
+};
+
+test "a box out of flow in a table stands where its own row or cell would start (CSS 2.2 10.3.7, 17.2.1)" {
+    for ([_]bool{ false, true }, [_][5]f32{ .{ 0, 3, 26, 26, 3 }, .{ 0, 26, 3, 19, 42 } }) |is_reversed, lefts| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, BetweenRows, .{ .is_reversed = is_reversed }, .{ .size = .{ .w = 49, .h = 40 } });
+        defer window.deinit();
+        try window.frame();
+        const table, const first, const second, const in_row, const under_row = lefts;
+        try expectDrawn(&window, &.{
+            .{ gray, .{ .x = table, .w = 49, .h = 35 } },
+            .{ green, .{ .x = first, .y = 5, .w = 20, .h = 10 } },
+            .{ yellow, .{ .x = second, .y = 5, .w = 20, .h = 10 } },
+            .{ green, .{ .x = first, .y = 20, .w = 20, .h = 10 } },
+            .{ yellow, .{ .x = second, .y = 20, .w = 20, .h = 10 } },
+            .{ blue, .{ .x = in_row, .y = 5, .w = 4, .h = 4 } },
+            .{ red, .{ .x = under_row, .y = 20, .w = 4, .h = 4 } },
+            .{ blue, .{ .x = in_row, .y = 20, .w = 4, .h = 4 } },
+        });
+    }
 }
 
 const Shared = struct {

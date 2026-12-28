@@ -25,9 +25,15 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 /* No part of a height that nothing declares (CSS 2.2 10.5). */
 .free { display: table; background-color: #e2e8f0 }
 .high { display: table-cell; width: 40px; height: 60px; background-color: #fde68a }
+/* A box out of flow with no inset stands where its own row or cell would
+   start (CSS 2.2 10.3.7 and 17.2.1). */
+.lone { display: table; margin-top: 10px; background-color: #e2e8f0 }
+.cell { display: table-cell; width: 40px; height: 20px; background-color: #a7f3d0 }
+.out { position: absolute; width: 10px; height: 10px; background-color: #1d4ed8 }
 </style>
 <div class="page">
 <div class="table"><div class="row"><div class="top"><div class="block"></div></div><div class="middle"><div class="block"></div></div><div class="bottom"><div class="block"></div></div></div></div>
 <div class="table"><div class="row"><p class="top line"><span class="inline"></span></p><p class="middle line"><span class="inline"></span></p><p class="bottom line"><span class="inline"></span></p></div></div>
 <div class="free"><div class="row"><div class="top"><img class="large" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAICAIAAAB2/0i6AAAAF0lEQVR42mOU9bvBQC5gYqAAjGqmp2YAdb0BU4YFTasAAAAASUVORK5CYII="></div><div class="high"></div></div></div>
+<div class="lone"><div class="row"><div class="cell"></div><div class="out"></div></div><div class="out"></div><div class="row"><div class="cell"></div></div></div>
 </div>

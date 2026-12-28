@@ -5146,31 +5146,33 @@ noinline fn repeatHeads(tape: *Tape) Allocator.Error!void {
 
 /// How the borders of a table lie, which takes what it does not declare from
 /// the elements around it (css-tables-3 §3.4).
-const TableValues = struct {
+pub const TableValues = struct {
     collapse: style.BorderCollapse = .separate,
     spacing: style.BorderSpacing = .{},
 
     /// Those of table `n`.
-    fn of(tape: *const Tape, n: u32) TableValues {
+    pub fn of(tape: *const Tape, n: u32) TableValues {
         const parents = tape.nodes.items(.parent);
-        const records = tape.layout_scratch.?.columns.?.records.items;
         var collapse: ?style.BorderCollapse = null;
         var spacing: ?style.BorderSpacing = null;
         var at = n;
         while (true) : (at = parents[at]) {
-            if (records[at] != none) {
-                const record = &tape.rare_layouts.items[records[at]];
-                if (collapse == null and record.table.has_border_collapse) collapse = record.table.border_collapse;
-                if (spacing == null and record.table.has_border_spacing) spacing = record.border_spacing;
-            }
+            const record = position.rareLayoutOf(tape, at);
+            if (collapse == null and record.table.has_border_collapse) collapse = record.table.border_collapse;
+            if (spacing == null and record.table.has_border_spacing) spacing = record.border_spacing;
             if (at == 0) break;
         }
         return .{ .collapse = collapse orelse .separate, .spacing = spacing orelse .{} };
     }
 
     /// The space between two rows.
-    fn rowSpacing(values: TableValues) f32 {
+    pub fn rowSpacing(values: TableValues) f32 {
         return if (values.collapse == .collapse) 0 else @max(values.spacing.vertical, 0);
+    }
+
+    /// The space between two columns.
+    pub fn columnSpacing(values: TableValues) f32 {
+        return if (values.collapse == .collapse) 0 else @max(values.spacing.horizontal, 0);
     }
 };
 
