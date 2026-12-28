@@ -1183,9 +1183,9 @@ pub fn run(
         @branchHint(.unlikely);
         size = try runCut(Error, scratch, tape, space, context, leafSize) orelse return .{};
     } else if (scratch.outs.items.len == 0) {
-        // Through a leaf type of its own, so that the passes keep the one caller
-        // with `context` that LLVM inlines: a second costs the benchmark's text
-        // scene about 2,000 instructions a frame, on tapes that position nothing.
+        // Through a wrapper, so that the passes keep the one caller with
+        // `context` that LLVM inlines: a second costs the benchmark's text scene
+        // about 2,000 instructions a frame, on tapes that position nothing.
         const own: Whole(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context };
         const leaf = leaf_callback.given(&own);
         size = try layout.runInFlow(Error, tape, space, leaf, @TypeOf(leaf).size);

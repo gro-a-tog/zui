@@ -2,11 +2,11 @@
 //!
 //! Each is a wrapper: it turns the index of an element into its index on the
 //! tape it was gathered from, and hands the question on. The passes are
-//! compiled for every type of callback they are given. A wrapper of the
-//! program's own callback is a type of its own, which costs no more than its
-//! work. A wrapper of another wrapper is given as `Nested`, one type for all of
-//! them, which finds out at run time which it is. So is the callback of a tape
-//! with a slot that stands in for its view.
+//! compiled for every type of callback they are given, so each wrapper is given
+//! as `Nested`, one type for all of them, which finds out at run time which it
+//! is. So is the callback of a tape with a slot that stands in for its view.
+//! Only the passes of a tape with neither a rare layout nor a grid, which are
+//! small, take a wrapper as `Plain` says.
 
 const std = @import("std");
 const geometry = @import("../geometry.zig");
@@ -57,16 +57,22 @@ pub fn isNested(comptime Context: type) bool {
     };
 }
 
-/// The type that passes take a `Wrapper` as: its own where it wraps the
-/// program's callback, and `Nested` where it wraps another wrapper.
-pub fn Given(comptime Wrapper: type) type {
+/// `wrapper` as passes take it: as a `Nested` that points to it.
+pub inline fn given(wrapper: anytype) @TypeOf(wrapper.*).Around {
+    return .hold(wrapper);
+}
+
+/// The type that the passes of a tape with neither a rare layout nor a grid
+/// take a `Wrapper` as: its own where it wraps the program's callback, since
+/// most tapes with a paragraph are laid out so, and `Nested` where it wraps
+/// another wrapper.
+pub fn Plain(comptime Wrapper: type) type {
     return if (@FieldType(Wrapper, "context") == Wrapper.Around) Wrapper.Around else Wrapper;
 }
 
-/// `wrapper` as passes take it. A `Nested` points to it.
-pub inline fn given(wrapper: anytype) Given(@TypeOf(wrapper.*)) {
-    const Wrapper = @TypeOf(wrapper.*);
-    return if (Given(Wrapper) == Wrapper) wrapper.* else Wrapper.Around.hold(wrapper);
+/// `wrapper` as `Plain`.
+pub inline fn plain(wrapper: anytype) Plain(@TypeOf(wrapper.*)) {
+    return if (comptime Plain(@TypeOf(wrapper.*)) == @TypeOf(wrapper.*)) wrapper.* else given(wrapper);
 }
 
 /// The leaf callback of a tape some of whose slots stand in for what they
@@ -104,22 +110,23 @@ pub fn StandIn(comptime Error: type, comptime Innermost: type) type {
     };
 }
 
-/// A wrapper that wraps another one, one that another one wraps, or a
-/// `StandIn`, where `Innermost` is the program's callback. It holds a pointer,
-/// so it lives no longer than the call that made what that points to.
+/// A wrapper of the program's callback, `Innermost`, a wrapper of another one,
+/// or a `StandIn`. It holds a pointer, so it lives no longer than the call that
+/// made what that points to.
 pub fn Nested(comptime Error: type, comptime Innermost: type) type {
     return union(enum) {
         whole: *const position.Whole(Error, Innermost),
         part: *const position.Part(Error, Innermost),
         float: *const layout.FloatLeaf(Error, Innermost),
         paragraphs: *const layout.ParagraphLeaf(Error, Innermost),
+        /// No wrapper wraps a tape of boxes, so it is only ever outermost.
+        boxes: *const layout.BoxLeaf(Error, Innermost),
         stand_in: *const StandIn(Error, Innermost),
         nested_whole: *const position.Whole(Error, @This()),
         nested_part: *const position.Part(Error, @This()),
         nested_float: *const layout.FloatLeaf(Error, @This()),
         nested_paragraphs: *const layout.ParagraphLeaf(Error, @This()),
         nested_regions: *const regions.Leaf(Error, @This()),
-        /// No wrapper wraps a tape of boxes, so this is only ever outermost.
         nested_boxes: *const layout.BoxLeaf(Error, @This()),
 
         const Self = @This();
@@ -182,7 +189,15 @@ pub fn Nested(comptime Error: type, comptime Innermost: type) type {
             }
         }
 
-        pub fn keepRect(leaf: Self, node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+        /// In line, since the passes ask it of every element.
+        pub inline fn keepRect(leaf: Self, node: Tape.Node, rect: geometry.Rect, scale: f32) void {
+            switch (leaf) {
+                .part => |part| part.keepRect(node, rect, scale),
+                inline else => |wrapper| if (comptime layout.keepsRects(@TypeOf(wrapper.*)) != false) leaf.keepNestedRect(node, rect, scale),
+            }
+        }
+
+        noinline fn keepNestedRect(leaf: Self, node: Tape.Node, rect: geometry.Rect, scale: f32) void {
             switch (leaf) {
                 inline else => |wrapper| if (comptime layout.keepsRects(@TypeOf(wrapper.*)) != false) wrapper.keepRect(node, rect, scale),
             }
@@ -240,13 +255,19 @@ fn sizeNothing(_: void, _: Tape.Node, _: ?f32) error{}!geometry.Size {
     return .{};
 }
 
-test "every wrapper of a wrapper is one type, and one of the program's callback keeps its own" {
+test "passes take every wrapper as one type, whether it wraps the program's callback or another wrapper" {
+    const Own = Outer(error{}, void, sizeNothing);
+    const Around = Own.Around;
+    const boxes: layout.BoxLeaf(error{}, Own) = .{ .context = {}, .nodes = &.{} };
+    const nested: layout.BoxLeaf(error{}, Around) = .{ .context = .hold(&boxes), .nodes = &.{} };
+    try std.testing.expect(@TypeOf(given(&boxes)) == Around);
+    try std.testing.expect(@TypeOf(given(&nested)) == Around);
+    try std.testing.expect(Outer(error{}, Around, Around.size) == Around);
+}
+
+test "the passes of a tape with no rare layout take a wrapper of the program's callback as its own type" {
     const Own = Outer(error{}, void, sizeNothing);
     const Paragraphs = layout.ParagraphLeaf(error{}, Own);
-    try std.testing.expect(Given(Paragraphs) == Paragraphs);
-    const Around = Outer(error{}, Paragraphs, Paragraphs.size);
-    try std.testing.expect(Around == Own.Around);
-    try std.testing.expect(Given(layout.BoxLeaf(error{}, Around)) == Around);
-    try std.testing.expect(Given(layout.ParagraphLeaf(error{}, Around)) == Around);
-    try std.testing.expect(Outer(error{}, Around, Around.size) == Around);
+    try std.testing.expect(Plain(Paragraphs) == Paragraphs);
+    try std.testing.expect(Plain(layout.ParagraphLeaf(error{}, Own.Around)) == Own.Around);
 }
