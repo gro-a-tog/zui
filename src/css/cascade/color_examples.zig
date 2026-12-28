@@ -136,7 +136,8 @@ test "a column rule and an outline that name no color take the element's (css-mu
         const record = for (tape.rare_layouts.items) |*found| {
             if (found.node == n) break found;
         } else return error.TestUnexpectedResult;
-        try testing.expectEqual(expected, tape.lengthsOf(record).?.columns.column_rule_color);
+        const rules = tape.lengthsOf(record).?.gap_rules.?;
+        try testing.expectEqual(expected, rules.column.colors.at(0, 1) orelse rules.ink);
         try testing.expectEqual(expected, tape.decors.items[tape.decorOf(n).?].effect.outline.?.color);
     }
 }

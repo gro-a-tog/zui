@@ -2996,6 +2996,9 @@ pub const Step = struct {
         /// Draw the outline that is `index` of `Scratch.outlines`, faded by
         /// `alpha`.
         outline,
+        /// Draw the lines in the gaps of element `index`, faded by `alpha`.
+        /// `plan` writes none: src/scene/gap_rules.zig adds them.
+        rules,
     };
 };
 
@@ -3841,7 +3844,7 @@ const Planner = struct {
                 },
                 .open, .floor => try scratch.wholes.append(gpa, .{ .node = none, .outlined = outlined }),
                 .borders => {},
-                .close, .copy, .sticky, .cut, .cell, .outline, .top, .lift, .lift_open, .lift_close, .forward, .plane_open, .plane_close => unreachable,
+                .close, .copy, .sticky, .cut, .cell, .outline, .rules, .top, .lift, .lift_open, .lift_close, .forward, .plane_open, .plane_close => unreachable,
             }
         }
         try planner.drawOutlines(0, alpha);

@@ -14,6 +14,7 @@ const block_item = @import("block_item.zig");
 const css_alignment = @import("alignment.zig");
 const css_columns = @import("columns.zig");
 const css_flows = @import("flows.zig");
+const css_gaps = @import("gaps.zig");
 const css_grid = @import("grid.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
@@ -64,7 +65,7 @@ pub const Column = struct {
     /// Down to where box `n` goes in it before it goes on in the next one:
     /// what goes past its room, the boxes around that and those inside it go
     /// to the end of that, and every other box to the end of the room.
-    fn heightFor(column: *const Column, n: u32, ends: []const u32) f32 {
+    pub fn heightFor(column: *const Column, n: u32, ends: []const u32) f32 {
         const past = column.past;
         if (past == none or (n <= past and past < ends[n]) or (past < n and n < ends[past])) return column.height;
         return column.room;
@@ -180,6 +181,8 @@ pub const Fragment = struct {
     column: u32,
     /// Where it stands in the view.
     rect: Rect,
+    /// Where it starts in its flow.
+    start: f32,
     /// How much of the box stands before it in its flow.
     offset: f32,
     /// The height of the whole box there.
@@ -1457,7 +1460,7 @@ const Walk = struct {
         if (walk.isMonolithic(n)) return walk.whole(n, top, k, is_pinned);
         if (walk.paragraphOf(n)) |p| return walk.block(n, declared, .{ .paragraph = p }, top, k, is_pinned);
         const display = walk.displayOf(n);
-        if (walk.ends[n] == n + 1 or (walk.isBlockContainer(display) and !walk.isGrid(n))) return walk.block(n, declared, .children, top, k, is_pinned);
+        if ((walk.ends[n] == n + 1 and walk.gapsOf(n) == null) or (walk.isBlockContainer(display) and !walk.isGrid(n))) return walk.block(n, declared, .children, top, k, is_pinned);
         if (display.isTable()) return walk.table(n, declared, top, k, is_pinned);
         return walk.block(n, declared, .bands, top, k, is_pinned);
     }
@@ -2447,7 +2450,17 @@ const Walk = struct {
             cut.items.shrinkRetainingCapacity(mark[1]);
         }
         try walk.gather(n, k);
+        if (walk.gapsOf(n)) |gaps| try gaps.startBands(walk.tape.layout_scratch.?.gpa, walk.recordOf(n).?.lengths, cut.bands.items.len - mark[0]);
         return walk.bandsFrom(n, mark[0], shift, k, is_pinned);
+    }
+
+    /// Where the bands of `n` are noted for the lines in its gaps, or null for
+    /// one that draws none.
+    fn gapsOf(walk: *const Walk, n: u32) ?*css_gaps.Scratch {
+        const gaps = walk.tape.layout_scratch.?.gaps orelse return null;
+        const record = walk.recordOf(n) orelse return null;
+        const lengths = walk.tape.lengthsOf(record) orelse return null;
+        return if (lengths.gap_rules == null) null else gaps;
     }
 
     /// Places the bands of `n` from `from` on, of which each run of a column
@@ -2564,8 +2577,25 @@ const Walk = struct {
                 try walk.takeBreak(appeal);
                 column = try walk.next(column, top);
                 walk.state.best = null;
-                break :moved (try walk.bandAt(b, range[0], walk.startOf(column), column, true, true)).?;
+                top = walk.startOf(column);
+                break :moved (try walk.bandAt(b, range[0], top, column, true, true)).?;
             };
+            if (walk.gapsOf(n)) |gaps| {
+                const start = walk.contentTop(n);
+                const lengths = walk.recordOf(n).?.lengths;
+                const own = walk.cutOf().items.items[band.first..][0..band.count];
+                try gaps.noteBand(walk.tape.layout_scratch.?.gpa, lengths, line, .{
+                    .natural = .{ band.top - start, band.bottom - start },
+                    .top = top,
+                    .first = column,
+                    .bottom = end.bottom,
+                    .last = end.column,
+                }, band.count);
+                for (own) |item| {
+                    const last = item.end orelse end;
+                    gaps.noteEnd(lengths, last.column, last.bottom);
+                }
+            }
             cursor = .{ .shift = end.bottom - band.bottom, .column = end.column, .natural = band.bottom, .has_content = true };
         }
         return cursor;
@@ -2853,8 +2883,21 @@ const Walk = struct {
         var c = n + 1;
         while (walk.nextInFlow(&c, walk.ends[n])) |child| try cut.items.append(gpa, .{ .node = child });
         const items = cut.items.items[from..];
-        if (items.len == 0) return;
-        if (walk.tracksOf(n, items)) |grid| {
+        if (walk.gapsOf(n)) |gaps| {
+            const top = walk.contentTop(n);
+            for (gaps.rowsOf(walk.recordOf(n).?.lengths)) |row| {
+                try cut.bands.append(gpa, .{ .top = top + row[0], .bottom = top + row[1], .first = 0 });
+            }
+            const bands = cut.bands.items[first_band..];
+            for (items) |*item| {
+                const start = walk.itemEdge(item.node, .first);
+                const end = walk.itemEdge(item.node, .last);
+                while (item.first + 1 < bands.len and bands[item.first + 1].top <= start + tolerance) item.first += 1;
+                while (item.first + item.span < bands.len and bands[item.first + item.span].top < end - tolerance) item.span += 1;
+            }
+        } else if (items.len == 0) {
+            return;
+        } else if (walk.tracksOf(n, items)) |grid| {
             for (items, 0..) |*item, i| {
                 const tracks = grid.itemTracks(.vertical, i);
                 item.first = tracks.start;
@@ -2885,6 +2928,7 @@ const Walk = struct {
         }
         std.sort.block(Item, items, {}, isEarlier);
         const bands = cut.bands.items[first_band..];
+        if (bands.len == 0) return;
         bands[0].is_first = true;
         for (items, from..) |item, i| {
             const band = &bands[@min(item.first, bands.len - 1)];
@@ -4461,6 +4505,7 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
                     .flow = place.flow,
                     .column = @intCast(k),
                     .rect = part,
+                    .start = start,
                     .offset = 0,
                     .whole = whole,
                     .is_first = k == place.first,
@@ -4504,6 +4549,18 @@ fn moveAcross(rect: *Rect, container: *const Container, by: f32, scale: f32) voi
     const to = if (rect.x + rect.w == snapped(right, scale)) right else rect.x + rect.w;
     rect.x = snapped(from + by, scale);
     rect.w = snapped(to + by, scale) - rect.x;
+}
+
+/// `rect`, which `moveAcross` put in the column that stands `by` from the first
+/// of `container`, with each edge that is one of the column's where that is. It
+/// rounds down to 1/64 of a pixel, as browsers do, so that an edge that a third
+/// of a width puts at half a pixel does not round away from the boxes beside it.
+pub fn exactAcross(rect: Rect, container: *const Container, by: f32, scale: f32) Rect {
+    const left = @floor((container.left + by) * 64) / 64;
+    const right = left + container.width;
+    const from = if (rect.x == snapped(left, scale)) left else rect.x;
+    const to = if (rect.x + rect.w == snapped(right, scale)) right else rect.x + rect.w;
+    return .{ .x = from, .y = rect.y, .w = to - from, .h = rect.h };
 }
 
 /// `rect` moved down by `by`, with its edges on the nearest device pixels.

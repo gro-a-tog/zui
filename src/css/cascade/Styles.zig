@@ -1301,7 +1301,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
 /// shapes of floats, motion paths or radii that a sweep may find some that no
 /// element has.
 fn isCrowded(rules: *const Rules) bool {
-    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull();
+    return rules.moving.isFull(rules) or rules.templates.isFull() or rules.float_shapes.isFull() or rules.gap_rules.isFull() or rules.offsets.isFull() or rules.corner_radii.isFull();
 }
 
 /// Lets go of the lists of layers, the grid templates, the shapes of floats,
@@ -1313,6 +1313,7 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.moving.beginSweep(rules);
     rules.templates.beginSweep();
     rules.float_shapes.beginSweep();
+    rules.gap_rules.beginSweep();
     rules.offsets.beginSweep();
     const has_radii = rules.corner_radii.hasComputed();
     if (has_radii) {
@@ -1327,6 +1328,7 @@ noinline fn sweep(styles: *Styles, core: *const Core) void {
     rules.moving.forgetUnnamed(core.gpa, rules);
     rules.templates.forgetUnnamed(core.gpa);
     rules.float_shapes.forgetUnnamed(core.gpa);
+    rules.gap_rules.forgetUnnamed(core.gpa);
     rules.offsets.forgetUnnamed(core.gpa);
     if (has_radii) rules.corner_radii.forgetUnnamed();
 }
@@ -1340,6 +1342,7 @@ fn nameHeld(rules: *Rules, tape: *const Tape, has_radii: bool) void {
     for (tape.rare_layouts.items) |*record| {
         const lengths = tape.lengthsOf(record) orelse continue;
         if (lengths.float_shape) |shape| rules.float_shapes.name(shape);
+        if (lengths.gap_rules) |lines| rules.gap_rules.name(lines);
     }
     for (tape.declaredTransforms()) |*record| {
         if (record.individual.offset) |offset| rules.offsets.name(offset);

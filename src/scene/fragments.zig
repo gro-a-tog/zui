@@ -114,9 +114,6 @@ pub fn paintOwn(
             if (is_cut) into.closeCut(run);
         }
     } else drawn = try paintPart(has_runs, target, gpa, system, frame, tape, into, segments, n, alpha, null);
-    if (columns.containerAt(n)) |m| if (try paintRules(target, gpa, tape, into.segment, m, alpha)) |rect| {
-        drawn = if (drawn) |inside| scene.hull(inside, rect) else rect;
-    };
     if (columns.cut.repeats.items.len == 0 or shown != null) return drawn;
     return if (drawn) |rect| try drawAgain(gpa, tape, into.segment, n, first, rect) else null;
 }
@@ -124,7 +121,7 @@ pub fn paintOwn(
 /// Draws the records from `first` on, which element `n` drew inside `drawn`,
 /// once more in each column where the header or the footer of a table around
 /// `n` stands again. Returns a rectangle around all of them.
-fn drawAgain(gpa: Allocator, tape: *const Tape, segment: *Segment, n: u32, first: usize, drawn: Rect) Allocator.Error!Rect {
+pub fn drawAgain(gpa: Allocator, tape: *const Tape, segment: *Segment, n: u32, first: usize, drawn: Rect) Allocator.Error!Rect {
     const cut = &tape.columnScratch().?.cut;
     const count = segment.records.items.len - first;
     var all = drawn;
@@ -250,7 +247,7 @@ fn wholeOf(tape: *const Tape, columns: *const css_columns.Scratch, n: u32) Fragm
     const place = columns.cut.places.items[n];
     const rect = tape.nodes.items(.rect)[n];
     const whole = css_fragments.flowMode(columns, place.flow).flowRect(rect, .{}).h;
-    return .{ .node = n, .flow = place.flow, .column = place.first, .rect = rect, .offset = 0, .whole = whole, .is_first = true, .is_last = true };
+    return .{ .node = n, .flow = place.flow, .column = place.first, .rect = rect, .start = place.top, .offset = 0, .whole = whole, .is_first = true, .is_last = true };
 }
 
 /// A rectangle around what `clip` lets show in each column where its element
@@ -546,7 +543,7 @@ const Repeater = struct {
     fn isIn(repeater: *const Repeater, step: position.Step, shown: ?css_fragments.Spot) bool {
         const spot = shown orelse return true;
         const node = switch (step.kind) {
-            .own, .open => step.index,
+            .own, .open, .rules => step.index,
             .copy => repeater.tape.clips.items[step.index].node,
             .lift => repeater.tape.positionScratch().?.proxies.items[step.index].node,
             else => return true,
@@ -709,62 +706,6 @@ fn cutTo(rect: Rect, band: Rect) Rect {
     return .{ .x = left, .y = top, .w = @max(right - left, 0), .h = @max(bottom - top, 0) };
 }
 
-/// Draws the rules of container `m` over its background: one in the middle of
-/// each gap between two columns that hold content (css-multicol-1 §4.2).
-fn paintRules(target: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, m: u32, alpha: f32) Allocator.Error!?Rect {
-    const columns = tape.columnScratch().?;
-    const container = &columns.all()[m];
-    const declared = &container.declared;
-    const color = declared.column_rule_color orelse geometry.Color.rgb(0x000000);
-    if (declared.column_rule_style.isNone() or declared.column_rule_width <= 0 or color.a == 0) return null;
-    const scale = target.scale;
-    const width = @max(@floor(declared.column_rule_width * scale), 1) / scale;
-    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + container.columns.items.len + tape.nodes.len + tape.decors.items.len);
-    const first = segment.records.items.len;
-    var drawn: ?Rect = null;
-    for (container.columns.items, 0..) |column, k| {
-        const row = container.rows.items[column.row];
-        if (k == row.first or row.shown <= 0 or column.is_hidden) continue;
-        if (columns.cut.shown) |spot| if (!spot.holds(columns, m, @intCast(k))) continue;
-        const x = @round((column.at.x - (container.gap + width) / 2) * scale) / scale;
-        const rect = container.mode.rectOf(.{ .x = x, .y = column.at.y, .w = width, .h = row.shown }, .{});
-        segment.records.appendAssumeCapacity(ruleOf(rect, color, declared.column_rule_style, sideOf(container.mode, .left)));
-        drawn = if (drawn) |inside| scene.hull(inside, rect) else rect;
-    }
-    if (alpha != 1) for (segment.records.items[first..]) |*record| {
-        record.* = record.faded(alpha);
-    };
-    return drawn;
-}
-
-/// The record of a rule at `rect`: a quad, or, of another style than
-/// `solid`, side `side` of a box as wide as that side.
-fn ruleOf(rect: Rect, color: geometry.Color, drawn: style.BorderStyle, side: logical.Side) Record {
-    if (drawn == .solid) return .quad(.{ .rect = rect, .background = color });
-    var styles: style.BorderStyles = .all(.hidden);
-    var widths: geometry.Edges = .{};
-    var box = rect;
-    switch (side) {
-        inline else => |name| {
-            const is_across = name == .left or name == .right;
-            // The values mean what they do for the borders of a table that
-            // collapse (css-multicol-1 §4.4).
-            @field(styles, @tagName(name)) = switch (drawn) {
-                .inset => .ridge,
-                .outset => .groove,
-                else => drawn,
-            };
-            @field(widths, @tagName(name)) = if (is_across) rect.w else rect.h;
-            // Wide enough that no pixel of the side is nearer to the other.
-            const extent = if (is_across) "w" else "h";
-            @field(box, extent) = 4 * @field(rect, extent);
-            if (name == .right) box.x -= 3 * rect.w;
-            if (name == .bottom) box.y -= 3 * rect.h;
-        },
-    }
-    return .styledQuad(.{ .rect = box, .border_color = color, .border_widths = widths }, styles);
-}
-
 /// Moves the records that run or inline box `n` of a paragraph drew, from
 /// record `first` of `segment` on, into the columns that their lines stand
 /// in, and returns the rectangle around them, or null for an element that
@@ -835,10 +776,11 @@ const Broken = struct {
         .column_count = 2,
         .column_fill = .auto,
         .gap = .{ .px = 20 },
-        .column_rule_width = 2,
-        .column_rule_style = .solid,
-        .column_rule_color = black,
-    } };
+    }, .gap_rules = &.{ .column = .{
+        .widths = .{ .leading = &.{2} },
+        .styles = .{ .leading = &.{.solid} },
+        .colors = .{ .leading = &.{black} },
+    } } };
 
     pub fn render(_: *Broken, ui: *Ui, props: Props) !void {
         const page = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &lengths });

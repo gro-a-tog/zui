@@ -1,0 +1,27 @@
+/* The window of examples/gap-rules.zig. Every line in it stands in a gap: no
+   row, chip or cell declares a border, and none is an exception for being the
+   first or the last. The class `dark` on the page gives the lines their other
+   colors. */
+
+.page { display: flex; flex-direction: column; align-items: stretch; gap: 24px; width: 640px; height: 480px; padding: 24px; box-sizing: border-box;
+  background-color: #ffffff; color: #1f2328; font-family: sans-serif; font-size: 14px; line-height: 20px; --line: #d0d7de; --strong: #0969da; }
+.dark { background-color: #0d1117; color: #e6edf3; --line: #30363d; --strong: #58a6ff; }
+
+.toggle { display: block; align-self: flex-start; padding: 4px 12px; border-radius: 6px; background-color: #1f6feb; color: #ffffff; }
+
+/* A list with a line between its rows, and none at its ends. */
+.list { display: flex; flex-direction: column; align-items: stretch; gap: 13px; row-rule: 1px solid var(--line); }
+.row { display: flex; flex-direction: row; justify-content: space-between; }
+
+/* Chips that wrap, with a dotted line between two of them and a line between
+   two rows of them. */
+.chips { display: flex; flex-flow: row wrap; gap: 13px 25px; column-rule: 2px dotted var(--strong); row-rule: 1px solid var(--line); }
+.chip { display: block; }
+
+/* A grid whose head spans its columns. The first line is thicker, and the
+   lines between columns stop short of the cells' ends. */
+.figures { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 13px 25px;
+  row-rule: 2px solid var(--strong), repeat(auto, 1px solid var(--line)); column-rule: 1px solid var(--line);
+  column-rule-inset: 2px; column-rule-break: intersection; }
+.head { display: block; grid-column: span 3; }
+.cell { display: block; }

@@ -61,6 +61,9 @@ pub fn rewrite(arena: Allocator, source: [:0]const u8, is_html: bool) Allocator.
             continue;
         }
         const declarations = sheet.declarations[rule.declarations.start..rule.declarations.end];
+        if (rule.kind == .style and selectsVisited(&sheet, rule.selectors)) {
+            for (declarations) |declaration| try writeVisitedLine(arena, &sheet, rule, declaration, &edits);
+        }
         for (declarations) |declaration| try writeDefaultFamily(arena, &sheet, described, declaration, &edits);
         if (rule.kind != .style or !selectsRoot(&sheet, rule.selectors)) continue;
         for (declarations) |declaration| try writeRootSize(arena, &sheet, declaration, &edits);
@@ -307,8 +310,66 @@ fn selectsVisited(sheet: *const Sheet, list: Sheet.Range) bool {
 const visited_colors = [_][]const u8{
     "color",              "background",          "background-color",      "border-color",        "border-top-color",
     "border-right-color", "border-bottom-color", "border-left-color",     "border-block-color",  "border-inline-color",
-    "outline-color",      "column-rule-color",   "text-decoration-color", "text-emphasis-color",
+    "outline-color",      "column-rule-color",   "text-decoration-color", "text-emphasis-color", "row-rule-color",
+    "rule-color",
 };
+
+/// Writes what a browser takes of `declaration`, one of `rule` for `:visited`,
+/// where it colors the lines in gaps: of a list nothing, and of one color no
+/// more of its alpha than the same elements have in a link not visited.
+fn writeVisitedLine(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, declaration: Sheet.Declaration, edits: *std.ArrayList(Edit)) Allocator.Error!void {
+    const name = sheet.propertyName(declaration);
+    if (!std.ascii.endsWithIgnoreCase(name, "rule-color") or declaration.value.len() == 0) return;
+    const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
+    const start = tokens[0].loc.start;
+    const end = tokens[tokens.len - 1].loc.end;
+    var depth: usize = 0;
+    for (tokens) |token| switch (token.tag) {
+        .function, .l_paren => {
+            if (tokenizer.eqlKeyword(token.loc.slice(sheet.source), "repeat(")) break;
+            depth += 1;
+        },
+        .r_paren => depth -|= 1,
+        .comma => if (depth == 0) break,
+        else => {},
+    } else {
+        const alpha = alphaBefore(sheet, rule, name) orelse return;
+        const text = try arena.print("rgb(from {s} r g b / {s})", .{ sheet.source[start..end], alpha });
+        return edits.append(arena, .{ .start = start, .end = end, .text = text });
+    }
+    try edits.append(arena, .{ .start = start, .end = end, .text = "currentcolor" });
+}
+
+/// The alpha, as written, of the last color that a rule not for `:visited`
+/// gives property `name` of the elements that `visited` selects by one name, or
+/// null where none is written.
+fn alphaBefore(sheet: *const Sheet, visited: Sheet.Rule, name: []const u8) ?[]const u8 {
+    const own = subjectOf(sheet, visited.selectors) orelse return null;
+    var alpha: ?[]const u8 = null;
+    for (sheet.rules) |rule| {
+        if (rule.kind != .style or selectsVisited(sheet, rule.selectors)) continue;
+        const subject = subjectOf(sheet, rule.selectors) orelse continue;
+        if (!std.mem.eql(u8, subject, own)) continue;
+        for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |declaration| {
+            if (!std.ascii.eqlIgnoreCase(sheet.propertyName(declaration), name)) continue;
+            alpha = null;
+            const tokens = sheet.tokens[declaration.value.start..declaration.value.end];
+            if (tokens.len < 2 or !tokenizer.eqlKeyword(tokens[0].loc.slice(sheet.source), "rgba(")) continue;
+            const last = tokens[tokens.len - 2];
+            if (last.tag == .number or last.tag == .percentage) alpha = last.loc.slice(sheet.source);
+        }
+    }
+    return alpha;
+}
+
+/// The class that the last compound of `list`, one selector, is alone.
+fn subjectOf(sheet: *const Sheet, list: Sheet.Range) ?[]const u8 {
+    if (list.len() == 0 or sheet.selectors[list.start].complex.end != list.end) return null;
+    const last = sheet.selectors[list.end - 1];
+    if (last != .class) return null;
+    const before = sheet.selectors[list.end - 2];
+    return if (before == .combinator or before == .complex) last.class.slice(sheet.source) else null;
+}
 
 /// Leaves of `declaration`, one of a rule for `:visited`, what it says of
 /// colors. Returns whether that changes it.
@@ -390,6 +451,8 @@ test "a rule for :visited says colors alone, as in a browser" {
     try expectRewritten("a:visited b { color: unset; background-color: unset; border-color: unset; outline-color: unset; column-rule-color: unset; color: red }", "a:visited b { all: unset; color: red }", false);
     try expectRewritten("a:visited { color: revert-layer; background-color: revert-layer; border-color: revert-layer; outline-color: revert-layer; column-rule-color: revert-layer; color: revert-layer }", "a:visited { all: revert; color: revert }", false);
     try expectRewritten("a:visited, b { width: 1px }", "a:visited, b { width: 1px }", false);
+    try expectRewritten("a:visited { row-rule-color: currentcolor; rule-color: currentcolor; row-rule-color: rgba(1, 2, 3, 1) }", "a:visited { row-rule-color: red, lime; rule-color: repeat(2, red); row-rule-color: rgba(1, 2, 3, 1) }", false);
+    try expectRewritten(".b { rule-color: rgba(1, 2, 3, 0.5) } a:visited .b { rule-color: rgb(from red r g b / 0.5) }", ".b { rule-color: rgba(1, 2, 3, 0.5) } a:visited .b { rule-color: red }", false);
 }
 
 test "scripting is enabled in a media query, as in a browser" {

@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+@layer zui { div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; } }
+/* WebKit has no css-gaps-1, so each line of zui's is an element here, at the
+   place that the specification gives it. Each lies under the items. */
+i { position: absolute; box-sizing: border-box; }
+.item { position: relative; }
+</style>
+<style id="sheet">
+.page { display: block; position: relative; width: 400px; height: 300px }
+.box { position: absolute; width: 110px; height: 80px; gap: 10px; background: #f1f5f9; column-rule: 4px solid #dc2626; row-rule: 2px solid #2563eb }
+.item { background: #bae6fd80 }
+.at0 { left: 10px; top: 10px }
+.at1 { left: 140px; top: 10px }
+.at2 { left: 270px; top: 10px }
+.at3 { left: 10px; top: 108px }
+.at4 { left: 140px; top: 108px }
+.at5 { left: 270px; top: 108px }
+.at6 { left: 10px; top: 206px }
+.at7 { left: 140px; top: 206px }
+.at8 { left: 270px; top: 206px }
+.grid { display: grid; align-items: stretch; justify-items: stretch; grid-template-columns: repeat(3, 30px); grid-template-rows: repeat(3, 20px) }
+.wide { grid-column: span 2 }
+.none { rule-break: none }
+.crossed { rule-break: intersection }
+.joined { rule-inset: overlap-join }
+.between { rule-visibility-items: between }
+.inset { column-rule-inset: 5px / 50%; rule-overlap: column-over-row }
+.fit { grid-template-columns: repeat(auto-fit, 30px); grid-template-rows: 80px }
+.list { column-rule-color: #dc2626, #16a34a; row-rule-width: 2px, 4px }
+.around { rule-visibility-items: around }
+</style>
+<div class="page">
+<div class="box grid at0"><i style="left: 33px; top: 30px; width: 4px; height: 50px; background: #dc2626"></i><i style="left: 73px; top: 0px; width: 4px; height: 80px; background: #dc2626"></i><i style="left: 0px; top: 24px; width: 110px; height: 2px; background: #2563eb"></i><i style="left: 0px; top: 54px; width: 110px; height: 2px; background: #2563eb"></i><div class="item wide"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div></div>
+<div class="box grid none at1"><i style="left: 33px; top: 0px; width: 4px; height: 80px; background: #dc2626"></i><i style="left: 73px; top: 0px; width: 4px; height: 80px; background: #dc2626"></i><i style="left: 0px; top: 24px; width: 110px; height: 2px; background: #2563eb"></i><i style="left: 0px; top: 54px; width: 110px; height: 2px; background: #2563eb"></i><div class="item wide"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div></div>
+<div class="box grid crossed at2"><i style="left: 33px; top: 30px; width: 4px; height: 20px; background: #dc2626"></i><i style="left: 33px; top: 60px; width: 4px; height: 20px; background: #dc2626"></i><i style="left: 73px; top: 0px; width: 4px; height: 20px; background: #dc2626"></i><i style="left: 73px; top: 30px; width: 4px; height: 20px; background: #dc2626"></i><i style="left: 73px; top: 60px; width: 4px; height: 20px; background: #dc2626"></i><i style="left: 0px; top: 24px; width: 30px; height: 2px; background: #2563eb"></i><i style="left: 40px; top: 24px; width: 30px; height: 2px; background: #2563eb"></i><i style="left: 80px; top: 24px; width: 30px; height: 2px; background: #2563eb"></i><i style="left: 0px; top: 54px; width: 30px; height: 2px; background: #2563eb"></i><i style="left: 40px; top: 54px; width: 30px; height: 2px; background: #2563eb"></i><i style="left: 80px; top: 54px; width: 30px; height: 2px; background: #2563eb"></i><div class="item wide"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div></div>
+<div class="box grid joined at3"><i style="left: 33px; top: 24px; width: 4px; height: 56px; background: #dc2626"></i><i style="left: 73px; top: 0px; width: 4px; height: 80px; background: #dc2626"></i><i style="left: 0px; top: 24px; width: 110px; height: 2px; background: #2563eb"></i><i style="left: 0px; top: 54px; width: 110px; height: 2px; background: #2563eb"></i><div class="item wide"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div></div>
+<div class="box grid between at4"><i style="left: 33px; top: 30px; width: 4px; height: 20px; background: #dc2626"></i><i style="left: 73px; top: 0px; width: 4px; height: 20px; background: #dc2626"></i><i style="left: 0px; top: 24px; width: 70px; height: 2px; background: #2563eb"></i><div class="item wide"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div></div>
+<div class="box grid inset at5"><i style="left: 0px; top: 24px; width: 110px; height: 2px; background: #2563eb"></i><i style="left: 0px; top: 54px; width: 110px; height: 2px; background: #2563eb"></i><i style="left: 33px; top: 35px; width: 4px; height: 40px; background: #dc2626"></i><i style="left: 73px; top: 5px; width: 4px; height: 70px; background: #dc2626"></i><div class="item wide"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div></div>
+<div class="box grid fit at6"><i style="left: 33px; top: 0px; width: 4px; height: 80px; background: #dc2626"></i><div class="item cell"></div><div class="item cell"></div></div>
+<div class="box grid list at7"><i style="left: 33px; top: 0px; width: 4px; height: 80px; background: #dc2626"></i><i style="left: 73px; top: 0px; width: 4px; height: 80px; background: #16a34a"></i><i style="left: 0px; top: 24px; width: 110px; height: 2px; background: #2563eb"></i><i style="left: 0px; top: 53px; width: 110px; height: 4px; background: #2563eb"></i><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div></div>
+<div class="box grid around at8"><i style="left: 33px; top: 30px; width: 4px; height: 20px; background: #dc2626"></i><i style="left: 73px; top: 0px; width: 4px; height: 50px; background: #dc2626"></i><i style="left: 0px; top: 24px; width: 110px; height: 2px; background: #2563eb"></i><i style="left: 0px; top: 54px; width: 70px; height: 2px; background: #2563eb"></i><div class="item wide"></div><div class="item cell"></div><div class="item cell"></div><div class="item cell"></div></div>
+</div>

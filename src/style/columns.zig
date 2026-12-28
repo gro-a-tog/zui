@@ -4,7 +4,6 @@
 //! elements set any of it.
 
 const std = @import("std");
-const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 
 /// What a box declares of columns and breaks, each field at the initial value
@@ -25,11 +24,6 @@ pub const Columns = struct {
     column_wrap: Wrap = .auto,
     row_gap: style.Distance = .{},
     column_span: Span = .none,
-    /// The line between two columns (§4.2). A null color is that of the
-    /// text.
-    column_rule_width: f32 = medium,
-    column_rule_style: style.BorderStyle = .none,
-    column_rule_color: ?geometry.Color = null,
     break_before: Break = .auto,
     break_after: Break = .auto,
     break_inside: Inside = .auto,
@@ -39,9 +33,6 @@ pub const Columns = struct {
     orphans: ?i32 = null,
     widows: ?i32 = null,
     box_decoration_break: Decoration = .slice,
-
-    /// The width of a rule or a border that declares `medium`.
-    pub const medium: f32 = 3;
 
     /// Whether a box that declares `columns` lays its content out in
     /// columns: whether it sets a width, a count or a height (css-multicol-2

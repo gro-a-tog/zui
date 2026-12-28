@@ -107,8 +107,9 @@ test "zoom multiplies the lengths of columns, and gives none to an element that 
     defer window.deinit();
     const tape = &window.core.views.items(.tape)[Core.root];
     try testing.expectEqual(1, tape.rare_layouts.items.len);
-    const columns = tape.lengthsOf(&tape.rare_layouts.items[0]).?.columns;
-    try testing.expectEqual(.{ 100, 60, 6, 20 }, .{ columns.column_width.?, columns.column_height.?, columns.column_rule_width, columns.gap.px });
+    const lengths = tape.lengthsOf(&tape.rare_layouts.items[0]).?;
+    const columns = lengths.columns;
+    try testing.expectEqual(.{ 100, 60, 6, 20 }, .{ columns.column_width.?, columns.column_height.?, lengths.gap_rules.?.column.widths.at(0, 1), columns.gap.px });
 }
 
 test "the lists of a zoomed element outlast the restyle that made them, each kept once" {
