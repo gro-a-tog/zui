@@ -1,6 +1,6 @@
 //! Boxes that zui once placed, sized or painted otherwise than every
-//! browser: under a pulled block, in tables, down a flex column and past the
-//! height of a row.
+//! browser: under a pulled block, in tables, down a flex column, past the height
+//! of a row and between the insets of a box out of flow.
 
 const zui = @import("zui");
 
@@ -66,8 +66,14 @@ pub fn declare(ui: *zui.Ui) void {
         ui.close(spills);
         empty(ui, "after");
     }
-    const joints = open(ui, "joints");
-    defer ui.close(joints);
-    row(ui, &.{ "first", "second" });
-    row(ui, &.{ "second", "first" });
+    {
+        const joints = open(ui, "joints");
+        defer ui.close(joints);
+        row(ui, &.{ "first", "second" });
+        row(ui, &.{ "second", "first" });
+    }
+    const around = open(ui, "around");
+    defer ui.close(around);
+    empty(ui, "apart");
+    empty(ui, "within");
 }

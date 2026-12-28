@@ -2324,11 +2324,11 @@ pub const LayoutScratch = struct {
     /// Written by layout: the height of the space being laid out in, which a
     /// share of the first element's containing block is of.
     room_height: f32 = std.math.inf(f32),
-    /// Written by the positioned layout: the width a share of the root's
-    /// padding is of while it lays out an element out of flow (CSS 2.2 §8.4),
-    /// or null where it is the space's width. Kept here, not in `layout.Space`,
-    /// which every view's layout fills.
-    padding_basis: ?f32 = null,
+    /// Written by the positioned layout: the containing block that the shares
+    /// of the root are of while it lays out an element out of flow, whose space
+    /// its insets may take some of (CSS 2.2 §10.1), or null where it is the
+    /// space. Kept here, not in `layout.Space`, which every view's layout fills.
+    containing: ?Containing = null,
     /// Written by layout: the width of the root of the tape that it laid out
     /// last, before the root's edges moved to device pixels, where the root
     /// has a record.
@@ -2444,6 +2444,10 @@ pub const LayoutScratch = struct {
     /// width as an item of a column that wraps, and where its content box
     /// starts and how wide it is as such a column.
     pub const Wrapped = struct { width: f32, start: f32, inner: f32 };
+
+    /// A containing block, and how long its lines are, which a share of a margin
+    /// or of padding is of.
+    pub const Containing = struct { size: geometry.Size, edges: f32 };
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;

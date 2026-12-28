@@ -673,7 +673,7 @@ fn runAs(
         scratch.has_block_entries = false;
         scratch.parents = nodes.items(.parent);
         scratch.room_height = space.height;
-        if (has_share) resetPadding(tape, scratch.padding_basis orelse space.width);
+        if (has_share) resetPadding(tape, if (scratch.containing) |around| around.edges else space.width);
     }
     if (gridded) {
         const index = &scratch.grid_index;
@@ -727,11 +727,12 @@ fn runAs(
     const ends = whole.columns.end;
     assert(ends[0] == nodes.len);
     var content = try @call(.always_inline, P.measure, .{ pass, .horizontal, 0, ends[0], context });
-    try pass.placeRoot(.horizontal, space.corner.x, space.width, content, space.width);
+    const containing: Tape.LayoutScratch.Containing = (if (flexible) scratch.containing else null) orelse .{ .size = .{ .w = space.width, .h = space.height }, .edges = space.width };
+    try pass.placeRoot(.horizontal, space.corner.x, space.width, content, containing);
     try @call(.always_inline, P.arrange, .{ pass, .horizontal, 0, ends[0] });
 
     content = try @call(.always_inline, P.measure, .{ pass, .vertical, 0, ends[0], context });
-    try pass.placeRoot(.vertical, space.corner.y, space.height, content, space.width);
+    try pass.placeRoot(.vertical, space.corner.y, space.height, content, containing);
     if (comptime leaf_callback.isNested(@TypeOf(context))) scratch.root_height = whole.columns.rect[0].h;
     // The cut of a tape with columns rounds its heights, and needs the
     // fractions of a device pixel that this pass would drop.
@@ -1289,7 +1290,10 @@ const Columns = struct {
     /// The height that a share of the containing block of element `c` is of,
     /// as `definiteHeight` finds it, or null.
     fn definiteHeightAround(columns: Columns, scratch: *const Tape.LayoutScratch, c: usize) ?f32 {
-        if (c == 0) return if (std.math.isFinite(scratch.room_height)) scratch.room_height else null;
+        if (c == 0) {
+            const height = if (scratch.containing) |around| around.size.h else scratch.room_height;
+            return if (std.math.isFinite(height)) height else null;
+        }
         const n = scratch.parents[c];
         if (columns.grid.len != 0 and isGridContainer(columns, n)) return null;
         const padding = columns.layout[n].padding;
@@ -1690,16 +1694,16 @@ pub noinline fn sumOf(comptime axis: Axis, comptime which: style.Calculations.Na
 inline fn addedTo(comptime axis: Axis, comptime which: style.Calculations.Name, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, basis: f32, extra: f32) f32 {
     if (@field(lengths.calculations, @tagName(which))) |calculation| {
         @branchHint(.unlikely);
-        return calculate(calculation, flexbox, lengths, axis == .horizontal, basis, extra);
+        return calculate(calculation, flexbox, lengths, axis == .horizontal, basis, basis, extra);
     }
     return @field(lengths, @tagName(which));
 }
 
 /// What `calculation`, a size of `flexbox` across or down, comes to in a
-/// containing block `basis` long. A percent margin above or below is of
-/// the width, which is not known here, and counts as what it adds. Out of
-/// line, as few sizes are calculations.
-noinline fn calculate(calculation: *const style.Calculation, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, is_across: bool, basis: f32, extra: f32) f32 {
+/// containing block `basis` long, of which `stretch` fills `room`. A percent
+/// margin above or below is of the width, which is not known here, and counts
+/// as what it adds. Out of line, as few sizes are calculations.
+noinline fn calculate(calculation: *const style.Calculation, flexbox: *const Tape.RareLayout, lengths: *const style.Lengths, is_across: bool, basis: f32, room: f32, extra: f32) f32 {
     if (calculation.* != .stretch) return calculation.resolve(basis, 0);
     const margin = flexbox.margin;
     const sides: [2]style.Length = if (is_across) .{ margin.left, margin.right } else .{ margin.top, margin.bottom };
@@ -1710,7 +1714,7 @@ noinline fn calculate(calculation: *const style.Calculation, flexbox: *const Tap
         .percent => |fraction| (if (is_across) fraction * basis else 0) + length,
         .auto, .min_content, .max_content, .fit_content => 0,
     };
-    return calculation.resolve(basis, around);
+    return calculation.resolve(room, around);
 }
 
 /// Whether `calculation` is CSS's `stretch`.
@@ -4581,9 +4585,8 @@ fn Pass(
 
         /// Sets the root's place and extent along `axis` in `available`,
         /// which stands in for a parent's content box that starts at
-        /// `corner`. `width` is what a percent margin of the root is a
-        /// fraction of.
-        fn placeRoot(pass: Self, comptime axis: Axis, corner: f32, available: f32, content: f32, width: f32) Error!void {
+        /// `corner`. The shares of the root are of `containing`.
+        fn placeRoot(pass: Self, comptime axis: Axis, corner: f32, available: f32, content: f32, containing: Tape.LayoutScratch.Containing) Error!void {
             const columns = pass.columns;
             const root = &columns.rect[0];
             const layout = &columns.layout[0];
@@ -4598,10 +4601,11 @@ fn Pass(
                 return;
             }
             const flexbox = columns.rareLayoutOf(0);
-            const basis: ?f32 = if (std.math.isFinite(width)) width else null;
+            const basis: ?f32 = if (std.math.isFinite(containing.edges)) containing.edges else null;
+            const around = if (axis == .horizontal) containing.size.w else containing.size.h;
             if (pass.has_shares and pass.scratch.has_calculation) {
                 @branchHint(.unlikely);
-                pass.resolveCalculations(axis, 0, available);
+                pass.resolveCalculations(axis, 0, around, available);
             }
             const before = columns.marginOn(flexbox, axis.before(), basis, 0);
             const after = columns.marginOn(flexbox, axis.after(), basis, 0);
@@ -4622,7 +4626,7 @@ fn Pass(
                 @branchHint(.unlikely);
                 extent = try pass.whole.fitRoot(corner + before, room);
             }
-            const bound: ?f32 = if (std.math.isFinite(available)) available else null;
+            const bound: ?f32 = if (std.math.isFinite(around)) around else null;
             axis.position(root).* = corner + before;
             if (pass.scratch.has_content_limit) {
                 @branchHint(.unlikely);
@@ -4643,7 +4647,7 @@ fn Pass(
             const width = pass.columns.rect[0].w;
             // The room of a box out of flow is not its containing block's
             // width, so the positioned layout holds the box to it itself.
-            if ((flexible or isKeepingRects(pass.context)) and pass.scratch.padding_basis != null) return width;
+            if ((flexible or isKeepingRects(pass.context)) and pass.scratch.containing != null) return width;
             // A width that a height gives by the ratio fits no content
             // (css-sizing-4 §5.1).
             if (flexible and pass.transferred(.horizontal, 0) != null) return width;
@@ -5012,14 +5016,15 @@ fn Pass(
             if (axis == .horizontal) pass.resolvePadding(n, inner);
             if (!pass.scratch.has_calculation) return;
             var c = n + 1;
-            while (c < pass.columns.end[n]) : (c = pass.columns.end[c]) pass.resolveCalculations(axis, c, inner);
+            while (c < pass.columns.end[n]) : (c = pass.columns.end[c]) pass.resolveCalculations(axis, c, inner, inner);
         }
 
         /// Puts what each calculation of element `c` along `axis` gives, in a
-        /// containing block `inner` long, in the place of its length, which
-        /// leaves out what `boxExtra` gives. A percentage of each margin is of
-        /// the width (CSS 2.2 §8.3), so the pass across resolves all four.
-        fn resolveCalculations(pass: *const Self, comptime axis: Axis, c: usize, inner: f32) void {
+        /// containing block `inner` long of which `room` is free, in the place of
+        /// its length, which leaves out what `boxExtra` gives. A percentage of
+        /// each margin is of the width (CSS 2.2 §8.3), so the pass across
+        /// resolves all four.
+        fn resolveCalculations(pass: *const Self, comptime axis: Axis, c: usize, inner: f32, room: f32) void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
             if (flexbox.lengths == Tape.RareLayout.none) return;
@@ -5033,7 +5038,7 @@ fn Pass(
             const names = comptime axis.names();
             inline for (.{ names.size, .basis, names.minimum, names.maximum }) |which| {
                 if (@field(lengths.calculations, @tagName(which))) |calculation| {
-                    @field(lengths, @tagName(which)) = calculate(calculation, flexbox, lengths, axis == .horizontal, inner, around);
+                    @field(lengths, @tagName(which)) = calculate(calculation, flexbox, lengths, axis == .horizontal, inner, room, around);
                 }
             }
         }

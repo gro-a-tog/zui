@@ -40,6 +40,11 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 .joints { display: table; border-collapse: collapse }
 .first { display: table-cell; width: 30px; height: 20px; border: 6px solid #dc2626 }
 .second { display: table-cell; width: 30px; height: 20px; border: 6px solid #1d4ed8 }
+/* A share of a box out of flow is of its containing block, not of what its
+   insets leave (CSS 2.2 10.1). */
+.around { position: relative; width: 80px; height: 60px; background-color: #e2e8f0 }
+.apart { position: absolute; inset: 25% 0 0 25%; margin: 0 25% 10% 0; background-color: #0f766e }
+.within { position: absolute; inset: 25% 0 0 25%; max-width: 25%; max-height: 50%; background-color: #dc2626 }
 </style>
 <div class="page">
 <div class="stack"><div class="clips"><p class="line"><span class="inner"></span></p></div><div class="pulled"></div></div>
@@ -48,4 +53,5 @@ body { display: flex; flex-direction: column; align-items: flex-start; }
 <div class="column"><div class="item"><div class="high"></div></div></div>
 <div class="stack"><div class="spills"><div class="tall"></div></div><div class="after"></div></div>
 <div class="joints"><div class="row"><div class="first"></div><div class="second"></div></div><div class="row"><div class="second"></div><div class="first"></div></div></div>
+<div class="around"><div class="apart"></div><div class="within"></div></div>
 </div>

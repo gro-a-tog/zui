@@ -1966,16 +1966,26 @@ pub fn insetBlockOf(scratch: *const Scratch, tape: *const Tape, n: u32, cb: Rect
 /// in which an `auto` margin is 0.
 fn marginBoxOf(scratch: *const Scratch, tape: *const Tape, n: u32, cb: Rect) Rect {
     const flexbox = rareLayoutOf(tape, n);
-    const margins = marginsIn(tape, &flexbox, cb.w);
-    const left = resolveLength(flexbox.margin.left, margins.left, cb.w) orelse 0;
-    const top = resolveLength(flexbox.margin.top, margins.top, cb.w) orelse 0;
+    const line = lineOf(scratch, tape, n, cb);
+    const margins = marginsIn(tape, &flexbox, line);
+    const left = resolveLength(flexbox.margin.left, margins.left, line) orelse 0;
+    const top = resolveLength(flexbox.margin.top, margins.top, line) orelse 0;
     const rect = exactRectOf(scratch, tape, n);
     return .{
         .x = rect.x - left,
         .y = rect.y - top,
-        .w = rect.w + left + (resolveLength(flexbox.margin.right, margins.right, cb.w) orelse 0),
-        .h = rect.h + top + (resolveLength(flexbox.margin.bottom, margins.bottom, cb.w) orelse 0),
+        .w = rect.w + left + (resolveLength(flexbox.margin.right, margins.right, line) orelse 0),
+        .h = rect.h + top + (resolveLength(flexbox.margin.bottom, margins.bottom, line) orelse 0),
     };
+}
+
+/// How long the lines of `cb` are, the containing block of element `n`, which
+/// a percent margin or padding of the element is of, along both axes
+/// (css-writing-modes-4 §7.2).
+noinline fn lineOf(scratch: *const Scratch, tape: *const Tape, n: u32, cb: Rect) f32 {
+    const turned = turnedFlows(tape) orelse return cb.w;
+    const around = containerAround(scratch, tape, n, scratch.positionOf(n)) orelse 0;
+    return if (turned.modes.items[around].isOrthogonal(turned.frame)) cb.h else cb.w;
 }
 
 /// Whether `inner` is within `outer`, give or take the half of a device pixel
@@ -2035,12 +2045,12 @@ fn placeOut(
     const right = resolveLength(inset.right, offsets.right, cb.w);
     const top = resolveLength(inset.top, offsets.top, cb.h);
     const bottom = resolveLength(inset.bottom, offsets.bottom, cb.h);
-    // A percent margin is of the containing block's width, along both axes.
-    const margins = marginsIn(tape, &flexbox, cb.w);
-    const margin_left = resolveLength(margin.left, margins.left, cb.w);
-    const margin_right = resolveLength(margin.right, margins.right, cb.w);
-    const margin_top = resolveLength(margin.top, margins.top, cb.w);
-    const margin_bottom = resolveLength(margin.bottom, margins.bottom, cb.w);
+    const line = if (turned != null) lineOf(scratch, tape, n, cb) else cb.w;
+    const margins = marginsIn(tape, &flexbox, line);
+    const margin_left = resolveLength(margin.left, margins.left, line);
+    const margin_right = resolveLength(margin.right, margins.right, line);
+    const margin_top = resolveLength(margin.top, margins.top, line);
+    const margin_bottom = resolveLength(margin.bottom, margins.bottom, line);
 
     // The static position before the element's size is known, at the start
     // of its parent's content box, which is where the room it may take
@@ -2104,8 +2114,8 @@ fn placeOut(
     root.height = down.sizing;
     const room: layout.Space = .{ .width = across.space, .height = down.space, .scale = space.scale };
     const layout_scratch = tape.layout_scratch.?;
-    layout_scratch.padding_basis = cb.w;
-    defer layout_scratch.padding_basis = null;
+    layout_scratch.containing = .{ .size = .{ .w = cb.w, .h = cb.h }, .edges = line };
+    defer layout_scratch.containing = null;
     const across_static = left == null and right == null;
     const down_static = top == null and bottom == null;
     const is_static: [2]bool = .{ across_static, down_static };
@@ -5029,6 +5039,34 @@ test "an absolute box keeps its content's height past its containing block, and 
         // A table fits its columns between its insets.
         .{ gray, .{ .x = 35, .w = 30, .h = 10 } },
         .{ red, .{ .x = 35, .w = 30, .h = 10 } },
+    });
+}
+
+const Shared = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Shared, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const holder = ui.open(sized(100, 60, gray, .{ .position = .relative }));
+        defer ui.close(holder);
+        const inset: style.Inset = .{ .left = .{ .percent = 0.2 }, .right = fixed(0), .top = .{ .percent = 0.5 }, .bottom = fixed(0) };
+        declare(ui, .{ .background = red, .position = .absolute, .inset = &inset, .margin = .{ .right = .{ .percent = 0.25 }, .bottom = .{ .percent = 0.1 } } });
+        declare(ui, .{ .background = green, .position = .absolute, .inset = &inset, .max_width = .{ .percent = 0.5 }, .max_height = .{ .percent = 0.25 } });
+        declare(ui, .{ .background = blue, .position = .absolute, .inset = &.{ .left = fixed(20), .right = fixed(20), .top = fixed(20), .bottom = fixed(20) }, .min_width = .{ .percent = 0.7 }, .min_height = .{ .percent = 0.5 } });
+    }
+};
+
+test "a percent margin and a percent limit of an absolute box are of its containing block, not of what its insets leave (CSS 2.2 10.1, 10.4)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Shared, .{}, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .w = 100, .h = 60 } },
+        // It leaves 25 of the 80 and 10 of the 30 between its insets.
+        .{ red, .{ .x = 20, .y = 30, .w = 55, .h = 20 } },
+        .{ green, .{ .x = 20, .y = 30, .w = 50, .h = 15 } },
+        .{ blue, .{ .x = 20, .y = 20, .w = 70, .h = 30 } },
     });
 }
 
