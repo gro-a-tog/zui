@@ -2837,13 +2837,32 @@ pub fn ensureAnchors(tape: *Tape, gpa: Allocator) Allocator.Error!*css_anchor.De
 
 /// Keeps what a paragraph declared, in the tape's `layout_scratch`. The
 /// tape gets a list of transforms too, as `appendPosition` says, so that
-/// paint takes it out of the common walk.
-pub fn appendParagraph(tape: *Tape, gpa: Allocator, record: Paragraph) Allocator.Error!void {
+/// paint takes it out of the common walk. `parents` are those of the
+/// elements declared so far.
+pub fn appendParagraph(tape: *Tape, gpa: Allocator, parents: []const u32, record: Paragraph) Allocator.Error!void {
     const paragraphs = try tape.ensureParagraphScratch(gpa);
     try paragraphs.declared.append(gpa, record);
     // What layout keeps for a paragraph outlives the render, and a render
     // that declares more paragraphs than any before makes room once.
     if (paragraphs.kept.items.len < paragraphs.declared.items.len) try paragraphs.kept.append(gpa, .{});
+    // The paragraph that had its place in the render before may have stood
+    // in a box on a line, which moved it off its device pixel.
+    const kept = &paragraphs.kept.items[paragraphs.declared.items.len - 1];
+    if (!kept.shift.eql(.{}) and !tape.isInParagraph(parents, record.node)) kept.shift = .{};
+}
+
+/// Whether element `n` is inside a paragraph declared before it.
+noinline fn isInParagraph(tape: *const Tape, parents: []const u32, n: u32) bool {
+    var at = n;
+    while (parents[at] != at) {
+        at = parents[at];
+        if (std.sort.binarySearch(Paragraph, tape.declaredParagraphs(), at, orderParagraph) != null) return true;
+    }
+    return false;
+}
+
+fn orderParagraph(node: u32, paragraph: Paragraph) std.math.Order {
+    return std.math.order(node, paragraph.node);
 }
 
 /// Keeps the vertical alignment an element inside a paragraph declared.

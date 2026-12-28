@@ -1117,7 +1117,7 @@ fn declareParagraph(ui: *Ui, node: Node, look: paragraph.Look) Allocator.Error!v
     try ui.appendText(ui.tape.bytes.items.len, .{ .max_lines = Tape.paragraph_lines });
     if (ui.mode == .event) return;
     const index = @backingInt(node);
-    try ui.tape.appendParagraph(ui.core.gpa, .{
+    try ui.tape.appendParagraph(ui.core.gpa, ui.nodes.items(.parent), .{
         .node = index,
         .key = ui.nodes.items(.key)[index],
         .anchor = @intCast(ui.tape.texts.items.len - 1),
