@@ -71,3 +71,34 @@ test "a clip that comes, goes, grows or shrinks damages what the views inside it
         try expectPicture(Around("wide"), sheet ++ change);
     }
 }
+
+test "an effect that comes, goes or changes damages all that it changed of the views inside it" {
+    const sheet =
+        \\.around { width: 50px; height: 20px }
+        \\.wide { width: 100px; height: 40px; background: green }
+        \\
+    ;
+    inline for (.{
+        .{ "", "clip-path: inset(0)" },
+        .{ "", "clip-path: circle(10px at 10px 10px)" },
+        .{ "clip-path: inset(0)", "clip-path: polygon(0 0, 20px 0, 20px 20px)" },
+        .{ "", "mask-image: linear-gradient(black, transparent)" },
+        .{ "clip-path: inset(0 30px 0 0)", "mask-image: linear-gradient(transparent, black)" },
+        .{ "", "filter: blur(2px)" },
+        .{ "clip-path: inset(0)", "filter: brightness(50%)" },
+        .{ "filter: brightness(20%)", "filter: brightness(50%)" },
+        .{ "", "opacity: 0.5" },
+        .{ "opacity: 0.2", "opacity: 0.5" },
+        .{ "clip-path: inset(0)", "opacity: 0.5" },
+        .{ "", "mix-blend-mode: difference; background: red" },
+        .{ "", "border-radius: 10px; overflow: hidden" },
+        .{ "", "backdrop-filter: invert(1)" },
+        .{ "", "visibility: hidden" },
+        .{ "", "transform: rotate(10deg)" },
+        .{ "clip-path: inset(0)", "position: relative; left: 60px" },
+    }) |effects| {
+        errdefer std.debug.print("{s} to {s}\n", .{ effects[0], effects[1] });
+        try expectPicture(Around("wide"), sheet ++ ".around { " ++ effects[0] ++ " } .changed { clip-path: none; mask-image: none; filter: none; " ++ effects[1] ++ " }");
+        try expectPicture(Around("wide"), sheet ++ ".around { display: block; " ++ effects[0] ++ " } .changed { clip-path: none; mask-image: none; filter: none; " ++ effects[1] ++ " }");
+    }
+}

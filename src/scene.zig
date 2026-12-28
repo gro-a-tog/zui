@@ -22,6 +22,7 @@ const plane_clip = @import("scene/plane_clip.zig");
 const border_image = @import("scene/border_image.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
 const plane_views = @import("scene/plane_views.zig");
+const view_groups = @import("scene/view_groups.zig");
 pub const fade = @import("scene/fade.zig");
 pub const filter_reach = @import("scene/filter_reach.zig");
 pub const Stops = @import("scene/Stops.zig");
@@ -1058,7 +1059,10 @@ pub const Extras = bitpack struct(u8) {
     /// A paint put an effect group into a plane, or a view, which may hold
     /// one. `PlaneGroups.spread` looks for groups there. It stays set too.
     plane_groups: bool = false,
-    reserved: u5 = 0,
+    /// A paint put a view into an effect group, which `view_groups.hold` then
+    /// has hold what the view draws. It stays set too.
+    view_groups: bool = false,
+    reserved: u4 = 0,
 };
 
 /// The curve of a rounded clip, as `compose` hands it to a renderer: what
@@ -1568,6 +1572,9 @@ pub const Damage = struct {
 /// paint of the segment that walks its decors writes them again.
 pub const Effects = struct {
     groups: std.ArrayList(Group) = .empty,
+    /// A hash of where clip paths and masks cut the views in the groups, when
+    /// `compose` last read them, or 0 where none does.
+    cuts: u64 = 0,
 
     pub fn deinit(effects: *Effects, gpa: Allocator) void {
         effects.groups.deinit(gpa);
@@ -1622,6 +1629,16 @@ pub const Group = struct {
     /// adds to the rectangle of its open record, or null for a group that
     /// can hold none, such as one of an element's layers.
     bounds: ?Rect = null,
+    /// What the group draws before its effects, but for the views inside it,
+    /// and what its clip path or its mask cuts that to.
+    own: Rect = .{},
+    limit: ?Rect = null,
+    /// The record that opens it.
+    opened: u32 = 0,
+    /// The views inside it, as children of its segment from `first_child` up
+    /// to `end_child`.
+    first_child: u32 = 0,
+    end_child: u32 = 0,
 
     /// Whether its clip path or its mask leaves nothing outside `bounds`,
     /// wherever a context inside it draws.
@@ -3544,6 +3561,7 @@ const StackedGroup = struct {
         try segment.records.append(gpa, .group(group, tape.nodes.items(.rect)[stacked.node], .close));
         segment.records.items[stacked.open].rect = bounds;
         scene.effects.items[index].groups.items[group].bounds = bounds;
+        holdViews(scene, segment, index, group, bounds, null);
         return bounds;
     }
 };
@@ -3647,7 +3665,7 @@ fn openFilterRun(scene: *Scene, gpa: Allocator, tape: *const Tape, segment: *Seg
 fn openIsolated(scene: *Scene, gpa: Allocator, segment: *Segment, index: u32, rect: Rect) Allocator.Error!u32 {
     if (scene.effects.items.len <= index) try growEffects(scene, gpa, index);
     const groups = &scene.effects.items[index].groups;
-    try groups.append(gpa, .{ .box = rect, .radii = .{} });
+    try groups.append(gpa, .{ .box = rect, .radii = .{}, .opened = @intCast(segment.records.items.len), .first_child = @intCast(segment.children.items.len) });
     try segment.records.append(gpa, .group(@intCast(groups.items.len - 1), rect, .open));
     return @intCast(segment.records.items.len - 1);
 }
@@ -5456,6 +5474,8 @@ noinline fn openGroup(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segm
         .blend = if (effect.blend.mixes()) effect.blend else .normal,
         .alpha = alphaStep(alpha),
         .has_mask = if (effect.images) |images| images.hasMask() else false,
+        .opened = @intCast(segment.records.items.len),
+        .first_child = @intCast(segment.children.items.len),
     });
     try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + nodes.len - decor.node + tape.decors.items.len);
     decor.opened = @intCast(segment.records.items.len);
@@ -5510,6 +5530,7 @@ pub noinline fn holdShadow(scene: *Scene, index: u32, tape: *const Tape, node: u
         if (group.has_mask or scene.extras.plane_groups or opened >= records.len or style.Filter.reachOf(group.filter, scene.filters) != 0) return false;
         group.bounds = hull(bounds, reach);
         group.source = hull(group.source, reach);
+        group.own = hull(group.own, cast);
         records[opened].rect = hull(records[opened].rect, reach);
     }
     return true;
@@ -5529,13 +5550,18 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const rect = nodes.items(.rect)[n];
     const records = &segment.records;
     var bounds = boundsOfGroup(tape, segment, open, n);
+    const own = bounds;
+    var limit: ?Rect = null;
     const effect = decor.effect;
     scene.effects.items[index].groups.items[group].source = filter_reach.grown(bounds, style.Filter.innerReachOf(effect.filter, scene.filters));
     bounds = filter_reach.grown(bounds, style.Filter.reachOf(effect.filter, scene.filters));
     const mask: ?*const style.Images = if (effect.images) |images| (if (images.hasMask()) images else null) else null;
     // A clip path paints nothing outside its shape, nor does a mask outside
     // the border box unless a layer of it paints past it.
-    if (scene.effects.items[index].groups.items[group].clip_path) |*figure| bounds = intersect(bounds, figure.bounds());
+    if (scene.effects.items[index].groups.items[group].clip_path) |*figure| {
+        limit = figure.bounds();
+        bounds = intersect(bounds, limit.?);
+    }
     if (mask) |images| {
         var reached = maskReach(images, rect, nodes.items(.paint)[n].border_widths, bounds);
         if (inline_fragments.iterate(tape, n, scene.scale)) |pieces| {
@@ -5543,6 +5569,7 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
             while (it.next()) |piece| reached = hull(reached, maskReach(images, piece.rect, nodes.items(.paint)[n].border_widths, bounds));
         }
         bounds = intersect(bounds, reached);
+        limit = if (limit) |cut| intersect(cut, reached) else reached;
     }
     try records.ensureTotalCapacity(gpa, records.items.len + 2 + nodes.len - n + tape.decors.items.len);
     if (mask) |images| try appendMask(scene, gpa, system, tape, segment, group, n, has_runs, images, bounds);
@@ -5551,7 +5578,20 @@ noinline fn closeGroup(scene: *Scene, gpa: Allocator, system: anytype, tape: *Ta
     const closed = &scene.effects.items[index].groups.items[group];
     closed.box = rect;
     closed.bounds = bounds;
+    holdViews(scene, segment, index, group, own, limit);
     return bounds;
+}
+
+/// Notes the views painted into group `group` of `segment` since it opened, for
+/// `view_groups.hold`. The group draws `own` besides them before its effects,
+/// which cut it to `limit`.
+fn holdViews(scene: *Scene, segment: *const Segment, index: u32, group: u32, own: Rect, limit: ?Rect) void {
+    const closed = &scene.effects.items[index].groups.items[group];
+    closed.end_child = @intCast(segment.children.items.len);
+    if (closed.end_child == closed.first_child) return;
+    closed.own = own;
+    closed.limit = limit;
+    scene.extras.view_groups = true;
 }
 
 /// Returns a rectangle that holds what the records of `segment` past `open`,
@@ -7155,6 +7195,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
     if (has_damage) while (scene.drawn.items.len < scene.segments.items.len) {
         try scene.drawn.append(gpa, .{ .state = if (scene.segments.items[scene.drawn.items.len].planes_of != Plane.none) .held else .composed });
     };
+    if (scene.extras.view_groups) view_groups.hold(scene);
     if (scene.extras.plane_groups) try plane_views.measure(scene, gpa);
     const is_damaged = if (has_damage) scene.damage.holds(.of(whole, scene.scale, scene.pixelSize())) else {};
     switch (scene.extras.bars) {
@@ -9697,6 +9738,7 @@ test {
     _ = @import("scene/ink_test.zig");
     _ = @import("scene/nested_planes_test.zig");
     _ = @import("scene/damage_test.zig");
+    _ = @import("scene/view_groups_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
     _ = @import("scene/text_shadow_test.zig");
