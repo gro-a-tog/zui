@@ -66,7 +66,7 @@ pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Generated {
         const subject = index.compounds[complex.compounds.end - 1];
         try filings.append(gpa, .{ .key = keyOf(index, subject.start, subject.end - 1), .entry = @intCast(i), .generated = generated, .is_item = makes[entry.rule] });
     }
-    std.mem.sort(Filing, filings.items, {}, orderFiling);
+    std.mem.sortUnstable(Filing, filings.items, {}, orderFiling);
     const owned = try filings.toOwnedSlice(gpa);
     errdefer gpa.free(owned);
     const items = try itemFilings(gpa, index, scoped, makes);
@@ -125,7 +125,7 @@ fn itemFilings(gpa: Allocator, index: *const Index, scoped: []const bool, makes:
         const subject = index.compounds[complex.compounds.end - 1];
         try filings.append(gpa, .{ .key = keyOf(index, subject.start, subject.end), .entry = @intCast(i), .generated = .marker });
     }
-    std.mem.sort(Filing, filings.items, {}, orderFiling);
+    std.mem.sortUnstable(Filing, filings.items, {}, orderFiling);
     return filings.toOwnedSlice(gpa);
 }
 

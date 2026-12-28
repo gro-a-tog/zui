@@ -2680,14 +2680,14 @@ const Walk = struct {
             i += 1;
         }
         const bands = cut.bands.items[mark[0]..];
-        if (is_ordered) std.sort.block(Band, bands, walk, isBandOrderedBefore);
+        if (is_ordered) std.sort.pdq(Band, bands, walk, isBandOrderedBefore);
         if (stacked.stack.is_reversed) std.mem.reverse(Band, bands);
         if (stacked.stack.is_dense) std.sort.block(Band, bands, {}, isAbove);
     }
 
     fn isBandOrderedBefore(walk: *const Walk, a: Band, b: Band) bool {
         const items = walk.cutOf().items.items;
-        return walk.orderOf(items[a.first].node) < walk.orderOf(items[b.first].node);
+        return walk.isOrderedBefore(items[a.first], items[b.first]);
     }
 
     /// Whether `stacked`, whose grid `root` lays out, put the boxes of `n` down
@@ -3105,7 +3105,7 @@ const Walk = struct {
             if (walk.recordOf(child)) |own| is_ordered = is_ordered or own.order != 0;
         }
         const own = items.items[from..];
-        if (is_ordered) std.sort.block(Item, own, walk, isOrderedBefore);
+        if (is_ordered) std.sort.pdq(Item, own, walk, isOrderedBefore);
         const is_reverse = if (record) |found| found.reverse else false;
         const wraps = if (record) |found| found.wrap != .nowrap else false;
         const is_column = walk.layouts[n].direction == .column;
@@ -3145,7 +3145,9 @@ const Walk = struct {
     }
 
     fn isOrderedBefore(walk: *const Walk, a: Item, b: Item) bool {
-        return walk.orderOf(a.node) < walk.orderOf(b.node);
+        const left = walk.orderOf(a.node);
+        const right = walk.orderOf(b.node);
+        return if (left != right) left < right else a.node < b.node;
     }
 
     fn orderOf(walk: *const Walk, n: u32) i32 {
@@ -3192,7 +3194,7 @@ const Walk = struct {
             }
         } else {
             // A row starts wherever a box does.
-            std.sort.block(Item, items, walk, isHigher);
+            std.sort.pdq(Item, items, walk, isHigher);
             for (items) |*item| {
                 const top = walk.itemEdge(item.node, .first);
                 const bands = cut.bands.items[first_band..];
@@ -3270,7 +3272,9 @@ const Walk = struct {
     }
 
     fn isHigher(walk: *const Walk, a: Item, b: Item) bool {
-        return walk.itemEdge(a.node, .first) < walk.itemEdge(b.node, .first);
+        const left = walk.itemEdge(a.node, .first);
+        const right = walk.itemEdge(b.node, .first);
+        return if (left != right) left < right else a.node < b.node;
     }
 
     fn isEarlier(_: void, a: Item, b: Item) bool {

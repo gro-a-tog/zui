@@ -1804,11 +1804,12 @@ pub const Layout = struct {
         if (is_sorted) return;
         const ByOrder = struct {
             fn lessThan(list: []const Item, a: u32, b: u32) bool {
-                return list[a].order < list[b].order;
+                const left = list[a].order;
+                const right = list[b].order;
+                return if (left != right) left < right else a < b;
             }
         };
-        // Stable, so items of the same order stay in document order.
-        std.mem.sort(u32, layout.order.items, items, ByOrder.lessThan);
+        std.mem.sortUnstable(u32, layout.order.items, items, ByOrder.lessThan);
     }
 
     /// Places items that all leave both positions open and span one track,
@@ -3059,7 +3060,7 @@ pub const Layout = struct {
 
         // §algo-spanning-items: the items that span more than one track and
         // no flexible one, by how many they span.
-        std.mem.sort(u32, layout.group.items, SpanOrder{ .placed = layout.view, .index = index }, SpanOrder.lessThan);
+        std.mem.sortUnstable(u32, layout.group.items, SpanOrder{ .placed = layout.view, .index = index }, SpanOrder.lessThan);
         var first: usize = 0;
         while (first < layout.group.items.len) {
             const count = layout.view[layout.group.items[first]].outer[index].count();
@@ -3079,13 +3080,15 @@ pub const Layout = struct {
         }
     }
 
-    /// Items by how many tracks they span along one axis.
+    /// Items by how many tracks they span along one axis, then as declared.
     const SpanOrder = struct {
         placed: []const Placed,
         index: usize,
 
         fn lessThan(order: SpanOrder, a: u32, b: u32) bool {
-            return order.placed[a].outer[order.index].count() < order.placed[b].outer[order.index].count();
+            const left = order.placed[a].outer[order.index].count();
+            const right = order.placed[b].outer[order.index].count();
+            return if (left != right) left < right else a < b;
         }
     };
 
