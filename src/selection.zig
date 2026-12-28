@@ -68,6 +68,40 @@ const Gesture = union(enum) {
         at: Point,
         count: u32,
         is_extending: bool,
+        /// What it found, or null where no text shows that a person can
+        /// select.
+        target: ?Target,
+    };
+
+    /// The text a press takes and the point in it, which a scroll or a body may
+    /// move before the frame that finds the byte there.
+    const Target = struct {
+        element: Tape.Key,
+        /// From the corner of its box, with no transform around it.
+        at: Point,
+        column: ?u32,
+        /// Whether the press is on the box, and not beside it.
+        is_inside: bool,
+        /// Whether that selects the element around it that `all` keeps whole.
+        is_whole: bool,
+        contain: Tape.Key,
+        list: Tape.Key,
+        row: u32,
+
+        fn of(core: *const Core, found: nearest.Found, point: Point) Target {
+            const source = core.selection.sources.items[found.index];
+            const is_inside = source.isUnder(core, point);
+            return .{
+                .element = source.key,
+                .at = .{ .x = found.at.x - source.corner.x, .y = found.at.y - source.corner.y },
+                .column = found.column,
+                .is_inside = is_inside,
+                .is_whole = is_inside and source.used == .all,
+                .contain = source.contain,
+                .list = source.list,
+                .row = source.row,
+            };
+        }
     };
 };
 
@@ -337,16 +371,13 @@ pub fn press(core: *Core, at: Point, is_extending: bool) Allocator.Error!void {
     const is_plain = count == 1 and !is_extending;
     // A first press starts over, so what waited before it counts no more.
     if (is_plain) state.gestures_len = 0;
-    state.push(.{ .press = .{ .at = at, .count = count, .is_extending = is_extending } });
-    if (!is_plain or state.isActive()) return ask(core);
-    // It selects nothing yet. On a text it is taken to its place at once,
-    // before a scroll moves the text from under it. On no text it waits
-    // for the frame that a move, a second press or a Shift with a press
-    // asks for, so that a click on nothing costs a window no frame.
     try walk(core);
-    for (state.sources.items) |source| {
-        if (source.used != .none and source.isUnder(core, at)) return ask(core);
-    }
+    const target: ?Gesture.Target = if (findNearest(core, at)) |found| .of(core, found, at) else null;
+    state.push(.{ .press = .{ .at = at, .count = count, .is_extending = is_extending, .target = target } });
+    if (!is_plain or state.isActive() or (target != null and target.?.is_whole)) return ask(core);
+    // It selects nothing yet, so it waits for a frame that something else
+    // asks for, and a click costs a window no frame.
+    core.after_paint.has_selection = true;
 }
 
 /// The pointer moved to `to` with the button that selects down.
@@ -362,11 +393,12 @@ pub fn drag(core: *Core, to: Point) void {
 }
 
 /// The button that selects went up, or the press was taken away. It waits
-/// with the press when no frame was asked for that one.
+/// with the gestures before it, which asked for a frame if they need one.
 pub fn release(core: *Core) void {
     const state = stateOf(core) orelse return;
+    const is_waiting = state.gestures_len != 0;
     state.push(.release);
-    if (core.after_paint.has_selection) core.is_stale = true;
+    if (!is_waiting) core.is_stale = true;
 }
 
 /// Puts the selected text on the clipboard, in the frame that follows, and
@@ -852,13 +884,22 @@ fn rowsOf(core: *Core, system: anytype, index: usize) @TypeOf(system.*).Error![]
     return text_element.selectionRows(system, core.gpa, tape, source.node, core.scene.scale, core.frame, &core.selection.rows);
 }
 
-/// The place for `point`, in window coordinates, as `nearest.find` finds its
-/// text, among those of the open element under the point where it has any.
-/// Null in a window that shows no text a person can select.
+/// The text for `point`, in window coordinates, as `nearest.find` finds it,
+/// among those of the open element under the point where it has any. Null in a
+/// window that shows no text a person can select.
+fn findNearest(core: *const Core, point: Point) ?nearest.Found {
+    return nearest.find(core, point, layerAt(core, point)) orelse nearest.find(core, point, null);
+}
+
+/// The place for `point`, in window coordinates, in the text that
+/// `findNearest` finds.
 fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?Place {
+    return try placeIn(core, system, findNearest(core, point) orelse return null);
+}
+
+/// The byte of the text of `found` that shows nearest to its point.
+fn placeIn(core: *Core, system: anytype, found: nearest.Found) @TypeOf(system.*).Error!Place {
     const state = &core.selection;
-    const found = nearest.find(core, point, layerAt(core, point)) orelse
-        nearest.find(core, point, null) orelse return null;
     const index = found.index;
     const source = state.sources.items[index];
     const bytes = try rowsOf(core, system, index);
@@ -988,20 +1029,38 @@ fn wordAround(bytes: []const u8, offset: u32) [2]u32 {
 fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     state.held = pressed.at;
-    if (pressed.is_extending and state.anchor != null) {
-        state.unit = .grapheme;
-        return extendTo(core, system, pressed.at);
-    }
-    const place = try locate(core, system, pressed.at) orelse {
-        state.anchor = null;
+    const is_extending = pressed.is_extending and state.anchor != null;
+    const target = pressed.target orelse {
+        if (!is_extending) state.anchor = null;
         return;
     };
-    var at = positionOf(state, place);
     const sources = state.sources.items;
-    const pressed_source = sources[place.index];
+    const index = for (sources, 0..) |source, i| {
+        if (source.key == target.element) break i;
+    } else {
+        // Its row is no longer declared, and the edge of the row stands for it.
+        if (is_extending) return;
+        state.unit = .grapheme;
+        state.contain = target.contain;
+        state.focus = .{ .element = no_key, .offset = 0, .list = target.list, .row = target.row };
+        state.anchor = state.focus;
+        state.kept[0].before.clearRetainingCapacity();
+        state.kept[0].after.clearRetainingCapacity();
+        return;
+    };
+    const pressed_source = sources[index];
+    const place = try placeIn(core, system, .{
+        .index = index,
+        .column = target.column,
+        .at = .{ .x = pressed_source.corner.x + target.at.x, .y = pressed_source.corner.y + target.at.y },
+    });
+    if (is_extending) {
+        state.unit = .grapheme;
+        return extendToPlace(core, system, place);
+    }
+    var at = positionOf(state, place);
     state.contain = pressed_source.contain;
-    const is_on_text = pressed_source.isUnder(core, pressed.at);
-    if (is_on_text and pressed_source.used == .all) {
+    if (target.is_whole) {
         // A press on an element that is selected whole selects it, from
         // its first text to its last (css-ui-4 section 6.2).
         var first = place.index;
@@ -1016,7 +1075,7 @@ fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.
     }
     // A second or third press selects the word or the text under it, and
     // none where it lies on no text.
-    state.unit = switch (if (is_on_text) pressed.count else 1) {
+    state.unit = switch (if (target.is_inside) pressed.count else 1) {
         1 => .grapheme,
         2 => .word,
         else => .block,
@@ -1038,13 +1097,18 @@ fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.
     try keepRow(core, system, 0, place.index, state.anchor.?.offset);
 }
 
-/// Takes the focus to the place under `point`, by the unit the press
-/// chose, and no further than the element around the anchor that contains
-/// a selection.
+/// Takes the focus to the place under `point`, as `extendToPlace` does.
 fn extendTo(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!void {
+    if (core.selection.anchor == null) return;
+    try extendToPlace(core, system, try locate(core, system, point) orelse return);
+}
+
+/// Takes the focus to `to`, by the unit the press chose, and no further than the
+/// element around the anchor that contains a selection.
+fn extendToPlace(core: *Core, system: anytype, to: Place) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     var anchor = state.anchor orelse return;
-    var place = try locate(core, system, point) orelse return;
+    var place = to;
     const from = placeOf(state, anchor) orelse return;
     if (state.contain != no_key and state.sources.items[place.index].contain != state.contain) {
         place = containedPlace(state, place, isBefore(state, place, from)) orelse return;

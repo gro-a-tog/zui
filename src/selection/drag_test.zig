@@ -315,3 +315,28 @@ test "a drag beside the text of a view that a mounted view mounts takes that tex
     try drag(w, .{ .x = 30, .y = 50 }, .{ .x = 230, .y = 50 });
     try testing.expectEqualStrings("sec", w.takeCopy(.primary) orelse return error.TestExpectedCopy);
 }
+
+test "a press keeps the place it found through a scroll that comes before the next frame, and a click asks for no frame" {
+    // Row 1 stands from 40 to 60, and its words end at 50.
+    const on_words: Point = .{ .x = 11, .y = 50 };
+    const beside_words: Point = .{ .x = 150, .y = 50 };
+    for ([_]Point{ on_words, beside_words }, [_][]const u8{ "ow 1\nrow 2\nr", "row 2\nr" }) |at, expected| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var rows: Talk.Rows = try .init(80);
+        defer rows.deinit();
+        const w = try Talk.open(&harness, &rows);
+        try move(w, at);
+        for ([_]bool{ true, false }) |pressed| {
+            try w.window.dispatch(.{ .pointer_button = .{ .position = at, .button = .left, .pressed = pressed } });
+            try testing.expect(!w.window.core.is_stale);
+        }
+        // Row 3 comes to stand where row 1 did.
+        try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 40 });
+        try w.setModifiers(.{ .shift = true });
+        try button(w, on_words, true);
+        try button(w, on_words, false);
+        try w.setModifiers(.{});
+        try expectCopy(w, expected);
+    }
+}
