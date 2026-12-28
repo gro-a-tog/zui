@@ -334,7 +334,7 @@ fn writeVisitedLine(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, dec
         else => {},
     } else {
         const alpha = alphaBefore(sheet, rule, name) orelse return;
-        const text = try std.fmt.allocPrint(arena, "rgb(from {s} r g b / {s})", .{ sheet.source[start..end], alpha });
+        const text = try arena.print("rgb(from {s} r g b / {s})", .{ sheet.source[start..end], alpha });
         return edits.append(arena, .{ .start = start, .end = end, .text = text });
     }
     try edits.append(arena, .{ .start = start, .end = end, .text = "currentcolor" });

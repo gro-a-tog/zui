@@ -4,7 +4,6 @@
 //! finds the lines in them from that.
 
 const std = @import("std");
-const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const css_columns = @import("columns.zig");
 const css_grid = @import("grid.zig");
