@@ -268,9 +268,9 @@ fn declareParts(ui: *Ui, asked: *const Asked) ?Answer {
     backdrop_box.position = .{ .anchored = .{ .to = @fromBackingInt(0) } };
     backdrop_box.width = .{ .percent = 1 };
     backdrop_box.height = .{ .percent = 1 };
-    // It takes every press, so that none starts a selection of the text
-    // under it.
-    backdrop_box.clickable = true;
+    // The focus path ends here. It takes no press, so that a drag selects the
+    // text of the question.
+    backdrop_box.key_context = context;
     const backdrop = ui.open(backdrop_box);
     defer ui.close(backdrop);
     if (ui.err != null) return null;
@@ -278,7 +278,6 @@ fn declareParts(ui: *Ui, asked: *const Asked) ?Answer {
     var dialog_box: style.Box = if (is_plain) plain.dialog(scheme) else .{};
     dialog_box.id = ids.dialog;
     dialog_box.classes = &.{ classes.dialog, states.of(question.level) };
-    dialog_box.key_context = context;
     const dialog = ui.open(dialog_box);
     defer ui.close(dialog);
     if (is_plain) ui.styleText(plain.text(scheme));
@@ -553,6 +552,29 @@ test "while a dialog shows, a click and a key outside it reach nothing" {
     try driver.key("escape");
     try driver.key("ctrl+s");
     try testing.expectEqual(1, log.saves);
+}
+
+test "a drag selects the text of a question, which the clipboard takes, and no label of an answer" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Log = .{};
+    const driver = try harness.openWindow(Root, .{ .log = &log }, window_options);
+    try driver.click(ask_a);
+    const message = (try driver.find(.{ .id = ids.message })).rect;
+    const answers = (try driver.find(.{ .id = ids.answers })).rect;
+    const from: geometry.Point = .{ .x = message.x + 1, .y = message.y + message.h / 2 };
+    const to: geometry.Point = .{ .x = answers.x + answers.w - 1, .y = answers.y + answers.h - 1 };
+    try driver.act(&.{
+        .{ .pointer_move = from },
+        .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } },
+        .{ .pointer_move = to },
+        .{ .pointer_button = .{ .position = to, .button = .left, .pressed = false } },
+    });
+    try driver.key("ctrl+c");
+    const copied = driver.takeCopy(.clipboard) orelse return error.TestExpectedCopy;
+    try testing.expectEqualStrings("Delete the file?\nIt cannot be had back.", copied);
+    try testing.expectEqual(0, log.heard[0].count);
+    try testing.expect(try driver.isFocused(answerAt(0)));
 }
 
 test "Tab and Shift+Tab go through the answers alone, and wrap" {

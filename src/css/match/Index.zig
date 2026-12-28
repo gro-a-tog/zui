@@ -986,7 +986,7 @@ const Builder = struct {
 
     fn finish(b: *Builder) Allocator.Error!Index {
         const gpa = b.gpa;
-        std.mem.sort(Filing, b.filings.items, {}, orderFiling);
+        std.mem.sortUnstable(Filing, b.filings.items, {}, orderFiling);
         const order = try gpa.alloc(u32, b.filings.items.len);
         errdefer gpa.free(order);
         var index: Index = .{

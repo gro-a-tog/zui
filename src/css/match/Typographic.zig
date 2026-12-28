@@ -45,7 +45,7 @@ pub fn init(gpa: Allocator, index: *const Index) Allocator.Error!Typographic {
         const subject = index.compounds[complex.compounds.end - 1];
         try filings.append(gpa, .{ .key = Generated.keyOf(index, subject.start, subject.end - 1), .entry = @intCast(i), .which = which });
     }
-    std.mem.sort(Filing, filings.items, {}, orderFiling);
+    std.mem.sortUnstable(Filing, filings.items, {}, orderFiling);
     return .{ .filings = try filings.toOwnedSlice(gpa) };
 }
 
@@ -104,7 +104,7 @@ pub fn match(
         try typographic.offer(gpa, context, element, which, filing, rules);
     }
     // The cascade ranks the entries by the sheet's order, so they go in it.
-    std.mem.sort(u32, rules.items[start..], {}, std.sort.asc(u32));
+    std.mem.sortUnstable(u32, rules.items[start..], {}, std.sort.asc(u32));
 }
 
 fn matchRun(

@@ -2269,7 +2269,7 @@ pub const Scratch = struct {
             }
         }.lessThan);
         if (scratch.collapsed.items.len != 0) try scratch.hideCollapsed(tape);
-        std.mem.sort(u32, scratch.cut.items, {}, std.sort.asc(u32));
+        std.mem.sortUnstable(u32, scratch.cut.items, {}, std.sort.asc(u32));
         if (scratch.late.items.len > 1) std.mem.sort(LateColumns, scratch.late.items, {}, LateColumns.isBefore);
         return scratch.substitutes.items.len != 0;
     }
@@ -2385,7 +2385,7 @@ pub const Scratch = struct {
         const ends = tape.nodes.items(.end);
         const hidden = &layout_scratch.block.hidden;
         try hidden.appendSlice(layout_scratch.gpa, scratch.collapsed.items);
-        std.mem.sort(u32, hidden.items, {}, std.sort.asc(u32));
+        std.mem.sortUnstable(u32, hidden.items, {}, std.sort.asc(u32));
         var len: usize = 0;
         var end: u32 = 0;
         for (hidden.items) |n| {

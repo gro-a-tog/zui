@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+@layer zui { div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; } }
+/* WebKit has no css-gaps-1, so each line and each item of zui's is an element
+   here, at the place that the specification gives it. */
+i, b { position: absolute; }
+b { background: #bae6fd; }
+</style>
+<style id="sheet">
+.page { display: block; position: relative; width: 400px; height: 300px }
+.item { height: 30px; background: #bae6fd }
+.columns { display: block; position: absolute; width: 180px; columns: 3; column-gap: 15px; column-fill: auto; column-rule: 3px solid; column-rule-color: #d97706, #16a34a }
+.tiers { left: 10px; top: 10px; column-height: 30px; column-wrap: wrap; row-gap: 10px; row-rule: 2px solid; row-rule-color: #2563eb, #dc2626; row-rule-break: intersection; row-rule-inset: 2px }
+.across { left: 210px; top: 10px; columns: 2; column-gap: 20px; column-fill: balance; column-rule: 4px solid #dc2626; column-rule-inset: 3px / 0px }
+.half { height: 20px }
+.whole { column-span: all; height: 14px }
+.every { left: 10px; top: 140px; height: 40px; column-rule-color: #d97706; rule-visibility-items: all }
+.back { left: 210px; top: 110px; height: 30px; direction: rtl }
+.narrow { width: 30px }
+.thick { display: flex; flex-direction: row; position: absolute; left: 210px; top: 160px; gap: thick; column-rule: 1px solid #dc2626 }
+.small { width: 20px; height: 20px }
+.broken { left: 10px; top: 200px; width: 380px; height: 50px; columns: 2; column-gap: 20px; column-rule-style: none }
+.grid { display: grid; align-items: stretch; justify-items: stretch; grid-template-rows: repeat(4, 20px); row-gap: 10px; row-rule: 2px solid #dc2626 }
+.sub { display: grid; align-items: stretch; justify-items: stretch; grid-row: span 3; grid-template-rows: subgrid; row-rule: 2px solid #16a34a }
+.cell { height: auto }
+</style>
+<div class="page">
+<i style="left: 66px; top: 10px; width: 3px; height: 30px; background: #d97706"></i><i style="left: 131px; top: 10px; width: 3px; height: 30px; background: #16a34a"></i><i style="left: 66px; top: 50px; width: 3px; height: 30px; background: #d97706"></i><i style="left: 131px; top: 50px; width: 3px; height: 30px; background: #16a34a"></i><i style="left: 66px; top: 90px; width: 3px; height: 30px; background: #d97706"></i><i style="left: 12px; top: 44px; width: 46px; height: 2px; background: #2563eb"></i><i style="left: 77px; top: 44px; width: 46px; height: 2px; background: #2563eb"></i><i style="left: 142px; top: 44px; width: 46px; height: 2px; background: #2563eb"></i><i style="left: 12px; top: 84px; width: 46px; height: 2px; background: #dc2626"></i><i style="left: 77px; top: 84px; width: 46px; height: 2px; background: #dc2626"></i><i style="left: 142px; top: 84px; width: 46px; height: 2px; background: #dc2626"></i><b style="left: 10px; top: 10px; width: 50px; height: 30px"></b><b style="left: 75px; top: 10px; width: 50px; height: 30px"></b><b style="left: 140px; top: 10px; width: 50px; height: 30px"></b><b style="left: 10px; top: 50px; width: 50px; height: 30px"></b><b style="left: 75px; top: 50px; width: 50px; height: 30px"></b><b style="left: 140px; top: 50px; width: 50px; height: 30px"></b><b style="left: 10px; top: 90px; width: 50px; height: 30px"></b><b style="left: 75px; top: 90px; width: 50px; height: 30px"></b>
+<i style="left: 298px; top: 13px; width: 4px; height: 14px; background: #dc2626"></i><i style="left: 298px; top: 47px; width: 4px; height: 24px; background: #dc2626"></i><b style="left: 210px; top: 10px; width: 80px; height: 20px"></b><b style="left: 310px; top: 10px; width: 80px; height: 20px"></b><b style="left: 210px; top: 30px; width: 180px; height: 14px"></b><b style="left: 210px; top: 44px; width: 80px; height: 30px"></b><b style="left: 310px; top: 44px; width: 80px; height: 30px"></b>
+<i style="left: 66px; top: 140px; width: 3px; height: 40px; background: #d97706"></i><i style="left: 131px; top: 140px; width: 3px; height: 40px; background: #d97706"></i><b style="left: 10px; top: 140px; width: 50px; height: 30px"></b>
+<i style="left: 331px; top: 110px; width: 3px; height: 30px; background: #d97706"></i><i style="left: 266px; top: 110px; width: 3px; height: 30px; background: #16a34a"></i><b style="left: 360px; top: 110px; width: 30px; height: 30px"></b><b style="left: 295px; top: 110px; width: 30px; height: 30px"></b><b style="left: 230px; top: 110px; width: 30px; height: 30px"></b>
+<i style="left: 232px; top: 160px; width: 1px; height: 20px; background: #dc2626"></i><i style="left: 257px; top: 160px; width: 1px; height: 20px; background: #dc2626"></i><b style="left: 210px; top: 160px; width: 20px; height: 20px"></b><b style="left: 235px; top: 160px; width: 20px; height: 20px"></b><b style="left: 260px; top: 160px; width: 20px; height: 20px"></b>
+<i style="left: 10px; top: 224px; width: 180px; height: 2px; background: #16a34a"></i><i style="left: 210px; top: 234px; width: 180px; height: 2px; background: #dc2626"></i><b style="left: 10px; top: 200px; width: 180px; height: 20px"></b><b style="left: 10px; top: 230px; width: 180px; height: 20px"></b><b style="left: 210px; top: 200px; width: 180px; height: 20px"></b>
+</div>

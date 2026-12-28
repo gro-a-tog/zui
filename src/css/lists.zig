@@ -534,7 +534,7 @@ pub const Registry = struct {
                 return x < y;
             }
         };
-        std.mem.sort(u32, found.items, Order{ .layers = layers }, Order.before);
+        std.mem.sortUnstable(u32, found.items, Order{ .layers = layers }, Order.before);
 
         var arena: std.heap.ArenaAllocator = .init(gpa);
         errdefer arena.deinit();
