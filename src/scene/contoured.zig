@@ -439,7 +439,7 @@ pub const Painter = struct {
             const effects = &painter.target.effects;
             if (effects.items.len <= painter.index) try effects.appendNTimes(painter.gpa, .{}, painter.index + 1 - effects.items.len);
             const groups = &effects.items[painter.index].groups;
-            try groups.append(painter.gpa, .{ .box = reached, .radii = .{}, .filter = filter, .reach = 3 * deviation, .source = reached });
+            try groups.append(painter.gpa, .{ .box = reached, .radii = .{}, .filter = filter, .is_shadow = true, .reach = 3 * deviation, .source = reached });
             group = @intCast(groups.items.len - 1);
             try painter.append(.group(group, reached, .open));
             if (!is_held) filtered = try filter_reach.open(painter.target, painter.gpa, painter.segment, reached, 3 * deviation);

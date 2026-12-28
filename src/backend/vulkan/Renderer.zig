@@ -2604,6 +2604,9 @@ fn recordGroupSteps(renderer: *Renderer, commands: vk.CommandBuffer, frame: *Fra
             try renderer.recordGroupRecords(commands, frame, drawn, index, size, area, null);
             for (steps[group.first_step..group.end_step]) |step| renderer.recordStep(commands, frame, drawn, step, .{}, size, area);
         }
+        // Its second homes may be those of groups inside it that closed.
+        for (steps[group.first_step..group.end_step]) |step| effects.forget(step.rect);
+        effects.forget(group.fold_home);
         try effects.keep(renderer.gpa, group);
     }
     for (steps[group.first_composite..group.end_composite]) |step| renderer.recordStep(commands, frame, drawn, step, cuts, size, area);
