@@ -3101,10 +3101,12 @@ const Walk = struct {
 
     /// Where box `n` of a band starts, moved by `shift` from column `k` on. The
     /// end of a column cuts off the top margin of a caption, a block-level box,
-    /// and none of an item's (css-break-3 §5.2).
+    /// and none of an item's (css-break-3 §5.2), which a column of no height
+    /// has no room for.
     fn itemTop(walk: *Walk, n: u32, shift: f32, k: u32) Error!End {
         const top = walk.rects[n].y + shift;
-        const margin = if (walk.displayOf(n) == .table_caption) @max(walk.marginOf(n, .top), 0) else 0;
+        const is_cut = walk.displayOf(n) == .table_caption or (!walk.state.is_whole and walk.container().columns.items[k].room <= least_height);
+        const margin = if (is_cut) @max(walk.marginOf(n, .top), 0) else 0;
         const at = try walk.slide(.{ .bottom = top - margin, .column = k });
         const limit = walk.cutOffOf(at.column);
         if (at.bottom + margin <= limit + tolerance) return .{ .bottom = at.bottom + margin, .column = at.column };
@@ -5351,6 +5353,11 @@ const Tree = struct {
         return .block(.{ .height = .{ .fixed = height } }, &.{ .columns = .{ .break_inside = .avoid } }, &.{});
     }
 
+    /// A block `height` high that scrolls, which nothing breaks.
+    fn whole(height: f32) Tree {
+        return .{ .box = .{ .display = .block, .scroll = .vertical, .height = .{ .fixed = height } } };
+    }
+
     fn append(tree: Tree, tape: *Tape, parent: ?u32) Allocator.Error!void {
         const gpa = testing.allocator;
         const n: u32 = @intCast(tape.nodes.len);
@@ -6370,6 +6377,18 @@ test "an item goes to the next column without its row where its border starts un
         &.{.{ 0, 10, 20, 20 }},
         &.{.{ 120, 0, 20, 30 }},
     }, .block(.{ .height = .{ .fixed = 50 } }, &two_filled, &.{ .high(10), .{ .box = .{ .display = .flex, .direction = .row, .align_cross = .start }, .of = &.{ high, low } } }));
+}
+
+test "columns of no height take no margin of a flex item, css-break-3 §5.2" {
+    var low: Tree = .whole(10);
+    low.box.margin = .{ .top = .{ .fixed = 5 } };
+    const row: Tree = .{ .box = .{ .display = .flex, .direction = .row, .align_cross = .start }, .of = &.{ low, .whole(20) } };
+    var tape: Tape = .{};
+    defer tape.deinit(testing.allocator);
+    try Tree.block(.{ .width = .{ .fixed = 200 }, .height = .{ .fixed = 0 } }, &two_filled, &.{row}).append(&tape, null);
+    try layOut(&tape);
+    try testing.expectEqual(.{ 100, 0, 0, 10 }, partsOf(tape.nodes.items(.rect)[2]));
+    try testing.expectEqual(.{ 0, 0, 0, 20 }, partsOf(tape.nodes.items(.rect)[3]));
 }
 
 test "a box out of flow that its flexbox aligns past the end of a column stands in the column that it reaches, css-flexbox-1 §4.1" {
