@@ -2166,7 +2166,7 @@ fn followBodies(styles: *Styles, core: *Core) Allocator.Error!void {
 
 /// Queues view `child`, which its slot handed something new. A restyle of it
 /// earlier in this pass read what the slot handed before, and counts no more.
-noinline fn queueHanded(styles: *Styles, core: *Core, child: u32) Allocator.Error!void {
+pub noinline fn queueHanded(styles: *Styles, core: *Core, child: u32) Allocator.Error!void {
     try inherit.queue(core, child);
     if (child < styles.views.items.len) styles.views.items[child].pass = styles.pass -% 1;
 }
@@ -2515,7 +2515,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // A record the sheet's direction added for this element goes
             // where the next one was to be read.
             next_record += tape.inherited.items.len - directions;
-        } else if (counts and reads_languages) try styles.counters.noteLanguage(gpa, &styles.generated, row, node, tape);
+        }
         if (tracks_line) noteLine(view, tape, node, own_align orelse declaredAlign(tape, node) orelse outer_align);
         var needed = styles.neededFlags(core, tape, element);
         if (restores) needed.restores = tape.pointerEventsOf(node) == .auto;
@@ -2546,8 +2546,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // put back.
             const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_flow != logical.Flow.initial;
             const has_new_shadows = writes_shadows and text_shadows.isHandedNew(core, tape, node, child);
-            const has_new_marker = counts and try styles.counters.handsNew(styles, core, child, element);
-            if ((is_handed or has_new_customs or has_new_line or has_new_shadows or has_new_marker) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
+            if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
         }
     }
     if (extended and (tracks_flow or view.handed_flow != was_flow)) if (tape.layout_scratch) |scratch| {
@@ -2576,7 +2575,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     }
     // A target the sheet changed has a record only once paint reaches it.
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
-    if (counts) try styles.counters.endView(core, &styles.generated, &view.rooms, row, has_run);
+    if (counts) try styles.counters.endView(styles, core, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.noteStyled(core, row, view.motions.items);
     // Each element whose transition moves custom properties noted what it
@@ -4048,7 +4047,7 @@ fn setFollower(gpa: Allocator, view: *View, node: u32, states: Input.States) All
 }
 
 /// Whether the body of view `row` ran since a sheet last restyled it.
-fn hasRun(styles: *const Styles, core: *const Core, row: u32) bool {
+pub fn hasRun(styles: *const Styles, core: *const Core, row: u32) bool {
     if (row >= styles.views.items.len) return true;
     const renders = styles.views.items[row].renders orelse return true;
     return renders != core.views.items(.renders)[row];

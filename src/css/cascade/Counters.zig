@@ -676,12 +676,18 @@ pub fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u3
     if (!step.isEmpty()) try view.steps.append(gpa, step);
 }
 
-/// Writes down the language that element `node` of view `row`, which no rule
-/// styles, declares for the quotes inside it.
-pub fn noteLanguage(counters: *Counters, gpa: Allocator, generated: *const Generated, row: u32, node: u32, tape: *const Tape) Allocator.Error!void {
-    if (!generated.has_quotes or node < counters.hidden_end) return;
-    const quoting = quotingHash(null, tape.declaredBy(node).attribute(lang));
-    if (quoting != 0) try counters.views.items[row].steps.append(gpa, .{ .node = node, .quoting = quoting });
+/// Writes down the languages that the elements of view `row`, whose tape is
+/// `tape`, declare for the quotes inside them, where no step says them.
+fn noteLanguages(counters: *Counters, gpa: Allocator, row: u32, tape: *const Tape) Allocator.Error!void {
+    const steps = &counters.views.items[row].steps;
+    for (0..tape.nodes.len) |n| {
+        const node: u32 = @intCast(n);
+        const quoting = quotingHash(null, tape.declaredBy(node).attribute(lang));
+        if (quoting == 0) continue;
+        const at = std.sort.lowerBound(Step, steps.items, node, orderStep);
+        if (at < steps.items.len and steps.items[at].node == node) continue;
+        try steps.insert(gpa, at, .{ .node = node, .quoting = quoting });
+    }
 }
 
 fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!Step {
@@ -739,8 +745,16 @@ fn flowOf(generated: *const Generated, tape: *const Tape, node: u32, use: Use) l
 /// Its counters need a walk when its steps changed or a view it mounts stands
 /// elsewhere. When a body that ran declared the same steps, each text takes
 /// back what the last walk wrote, unless it shows an attribute the body may
-/// have changed.
-pub fn endView(counters: *Counters, core: *Core, generated: *const Generated, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
+/// have changed. A view inside it whose markers read another list style from
+/// it before restyles too.
+pub fn endView(counters: *Counters, styles: *Styles, core: *Core, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
+    const generated = &styles.generated;
+    if (generated.has_quotes and core.views.items(.tape)[row].hasLanguage()) try counters.noteLanguages(core.gpa, row, &core.views.items(.tape)[row]);
+    const slots = core.views.items(.slot);
+    for (core.views.items(.children)[row].items) |child| {
+        if (!try counters.handsNew(styles, core, child, .{ .view = row, .node = slots[child] })) continue;
+        if (!styles.hasRun(core, child)) try styles.queueHanded(core, child);
+    }
     const view = &counters.views.items[row];
     if (!haveSameSteps(view.steps.items, view.last.items) or (has_run and counters.haveSlotsMoved(core, row))) {
         counters.is_stale = true;
@@ -896,7 +910,7 @@ fn handedTo(counters: *Counters, styles: *Styles, core: *const Core, row: u32, s
 
 /// Whether `slot` hands view `row` another list style than the markers
 /// inside it last read there.
-pub fn handsNew(counters: *Counters, styles: *Styles, core: *const Core, row: u32, slot: tree.Element) Allocator.Error!bool {
+fn handsNew(counters: *Counters, styles: *Styles, core: *const Core, row: u32, slot: tree.Element) Allocator.Error!bool {
     if (row >= counters.views.items.len) return false;
     const handed = counters.views.items[row].handed orelse return false;
     return !std.meta.eql(handed, try counters.markerOf(styles, core, slot));
