@@ -390,8 +390,9 @@ pub fn System(comptime Stack: type) type {
             const is_central = vertical.isCentral(writing);
             const ascent = vertical.rounded(@max(own.ascent + half, found.ascent + found.line_gap / 2) - half, is_central);
             const descent = vertical.rounded(@max(own.descent + half, found.descent + found.line_gap / 2) - half, is_central);
-            const leading = @round(own.line_gap) / 2;
-            return .{ -ascent - leading, descent + leading };
+            const gap = @round(own.line_gap);
+            const above = vertical.halfGap(gap, is_central);
+            return .{ -ascent - above, descent + (gap - above) };
         }
 
         /// A number for `spacing.Device.own` that no line had before.

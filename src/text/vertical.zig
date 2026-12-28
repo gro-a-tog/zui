@@ -257,6 +257,13 @@ pub inline fn rounded(reach: f32, is_central: bool) f32 {
     return if (is_central) @round(2 * reach) / 2 else @round(reach);
 }
 
+/// How much of a font's line gap `gap`, in whole pixels, goes above a line of
+/// `line-height: normal`. The odd pixel goes below, as Blink and Gecko have it,
+/// but a baseline that `is_central` stays in the middle.
+pub inline fn halfGap(gap: f32, is_central: bool) f32 {
+    return if (is_central) gap / 2 else @floor(gap / 2);
+}
+
 /// How far under the central baseline of a font of `metrics` its alphabetic
 /// one stands.
 pub fn alphabeticDrop(metrics: text.Metrics) f32 {

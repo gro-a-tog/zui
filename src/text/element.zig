@@ -1584,6 +1584,7 @@ noinline fn writtenMetrics(system: anytype, tape: *const Tape, face: text.FontId
     const central = vertical.centered(.{ .ascent = made.ascent, .descent = made.descent, .line_gap = 0 });
     made.ascent = central.ascent;
     made.descent = central.descent;
+    made.is_normal = false;
     return made;
 }
 
@@ -1606,6 +1607,7 @@ inline fn facedMetrics(system: anytype, face: text.FontId, run: Tape.Text, scale
         // A line height the run states grows with the text scale, as
         // its font does.
         .line_height = lineHeightOf(run, scale * system.text_scale, ascent + descent + @round(metrics.line_gap)),
+        .is_normal = style_line_height.of(run.line_height, run.size) <= 0,
         .x_height = system.xHeight(face, px),
         .size = px,
         .first = 0,
@@ -1740,6 +1742,7 @@ fn buildParagraph(
                     .ascent = metrics.ascent,
                     .descent = metrics.descent,
                     .line_height = metrics.line_height,
+                    .is_normal = metrics.is_normal,
                     .text_start = offset,
                     .text_end = offset + run.len,
                 });

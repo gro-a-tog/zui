@@ -399,6 +399,8 @@ pub const Unit = struct {
     ascent: f32 = 0,
     descent: f32 = 0,
     line_height: f32 = 0,
+    /// Whether its line height is `normal`, as `Box.is_normal` says of a box.
+    is_normal: bool = false,
     is_atomic: bool = false,
     /// Whether a space or a tab of the run takes room at the end of a
     /// line, as `text_wrap.Wrapping.keepsSpaces` says of the run's
@@ -434,7 +436,7 @@ pub const Unit = struct {
 
     /// The layout bounds of a run, as `Box.bounds` gives a box's.
     pub inline fn bounds(unit: Unit) [2]f32 {
-        return (Box{ .element = 0, .parent = 0, .ascent = unit.ascent, .descent = unit.descent, .line_height = unit.line_height, .x_height = 0, .first = 0, .end = 0, .start_x = 0, .end_x = 0 }).bounds();
+        return (Box{ .element = 0, .parent = 0, .ascent = unit.ascent, .descent = unit.descent, .line_height = unit.line_height, .is_normal = unit.is_normal, .x_height = 0, .first = 0, .end = 0, .start_x = 0, .end_x = 0 }).bounds();
     }
 };
 
@@ -451,6 +453,9 @@ pub const Box = struct {
     ascent: f32,
     descent: f32,
     line_height: f32,
+    /// Whether that is `normal`, which adds the line gap of the font in whole
+    /// pixels, on a line that no central baseline shares.
+    is_normal: bool = false,
     x_height: f32,
     /// Its font size, which `sub` and `super` move the boxes inside it by.
     size: f32 = 0,
@@ -473,10 +478,12 @@ pub const Box = struct {
     /// The top and the bottom of its layout bounds, from its baseline,
     /// with y growing downward. Half the leading goes above and half below,
     /// unrounded, as WebKit's inline layout keeps them, so that an odd
-    /// leading puts the baseline on a half pixel, which paint rounds.
+    /// leading puts the baseline on a half pixel, which paint rounds. The odd
+    /// pixel of a font's line gap goes below, as `vertical.halfGap` has it.
     pub fn bounds(box: Box) [2]f32 {
-        const half = (box.line_height - box.ascent - box.descent) / 2;
-        return .{ -(box.ascent + half), box.descent + half };
+        const leading = box.line_height - box.ascent - box.descent;
+        const half = if (box.is_normal) text_vertical.halfGap(leading, false) else leading / 2;
+        return .{ -(box.ascent + half), box.descent + (leading - half) };
     }
 
     /// Whether its start edge takes room along its line.
@@ -5175,8 +5182,10 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 const distance = style.line_height.of(run.line_height, run.size);
                 const line_height = if (distance > 0) @round(distance * scale * system.text_scale) else ascent + descent + @round(metrics.line_gap);
                 const writing = text_element.writingOf(tape, run);
-                const over = if (text_vertical.isCentral(writing)) text_vertical.centered(metrics).ascent else ascent;
-                const above = (line_height - ascent - descent) / 2 + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
+                const is_central = text_vertical.isCentral(writing);
+                const over = if (is_central) text_vertical.centered(metrics).ascent else ascent;
+                const leading = line_height - ascent - descent;
+                const above = (if (distance > 0) leading / 2 else text_vertical.halfGap(leading, is_central)) + if (writing.mode.hasFlippedLines()) ascent + descent - over else over;
                 baseline = if (takes_last and !hangs) (rect.y + rect.h) * scale - line_height + above else top * scale + above;
                 if (!takes_last) break;
                 c += 1;
@@ -5852,6 +5861,13 @@ fn declareTwoSizes(ui: *Ui, _: TestProps) void {
     ui.write("aa ", .{});
     ui.write("BB", .{ .size = 32 });
     ui.write(" cc", .{});
+}
+
+test "the odd pixel of a font's line gap goes below the text, and a line height that the text states has half on each side (css-inline-3 §5.3)" {
+    var box: Box = .{ .element = 0, .parent = 0, .ascent = 12, .descent = 3, .line_height = 18, .is_normal = true, .x_height = 8, .first = 0, .end = 0, .start_x = 0, .end_x = 0 };
+    try testing.expectEqual([2]f32{ -13, 5 }, box.bounds());
+    box.is_normal = false;
+    try testing.expectEqual([2]f32{ -13.5, 4.5 }, box.bounds());
 }
 
 test "a run in a larger font makes its line as tall as its layout bounds, and the runs share one baseline" {

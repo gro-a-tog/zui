@@ -548,9 +548,10 @@ pub const Tall = struct {
     /// no stretch of `fallbacks` keeps.
     ascent: f32,
     descent: f32,
-    /// The font's line gap, rounded, which every row keeps, half above
-    /// and half below.
+    /// The font's line gap, rounded, which every row keeps, and how much of
+    /// it goes above the text.
     gap: f32,
+    above: f32,
     /// Each stretch of glyphs drawn in another face, in the order of the
     /// glyphs.
     fallbacks: []Fallback,
@@ -576,7 +577,7 @@ pub const Tall = struct {
                 descent = @max(descent, fallback.descent);
             }
             tall.marks[i] = top;
-            tall.marks[half + i] = top + tall.gap / 2 + ascent;
+            tall.marks[half + i] = top + tall.above + ascent;
             top += ascent + descent + tall.gap;
         }
         return top;
@@ -848,10 +849,12 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
     // A line height the key states keeps its fraction, as WebKit keeps
     // 17.5 for 1.25 at 14 pixels, so that rows start where its lines do and
     // paint rounds each baseline.
-    const line_height = if (key.line_height == font_line_height or key.line_height == paragraph_item)
+    const is_normal = key.line_height == font_line_height or key.line_height == paragraph_item;
+    const line_height = if (is_normal)
         ascent + descent + @round(shaped.metrics.line_gap)
     else
         @as(f32, @floatFromInt(key.line_height)) / 64;
+    const leading = line_height - ascent - descent;
     line.* = .{
         .key = key,
         .generation = line.generation,
@@ -876,8 +879,9 @@ pub fn insert(cache: *LineCache, gpa: Allocator, key: Key, bytes: []const u8, sh
         // Half of what the line has beyond the ascent and the descent goes
         // above the text, as it does in a line box, unrounded as WebKit's
         // inline layout keeps it: an odd leading puts the baseline on a
-        // half pixel, which paint rounds down the line.
-        .baseline = (line_height - ascent - descent) / 2 + ascent,
+        // half pixel, which paint rounds down the line. The odd pixel of a
+        // font's line gap goes below.
+        .baseline = (if (is_normal) vertical.halfGap(leading, shaped.is_central) else leading / 2) + ascent,
         .records = &.{},
         .record_count = 0,
         .records_scale = 0,
@@ -1026,6 +1030,7 @@ fn createTall(gpa: Allocator, faces: Faces, break_count: usize) Allocator.Error!
         .ascent = vertical.rounded(faces.own.ascent, faces.is_central),
         .descent = vertical.rounded(faces.own.descent, faces.is_central),
         .gap = @round(faces.own.line_gap),
+        .above = vertical.halfGap(@round(faces.own.line_gap), faces.is_central),
         .fallbacks = fallbacks,
         .marks = marks,
     };
@@ -1312,8 +1317,8 @@ test "the size keeps the fraction of the width and the line height comes from ro
     const line = cache.at(ref);
     try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(null, .{}));
     try std.testing.expectEqual(18, line.line_height);
-    // Half of the 3 pixels of leading goes above the ascent of 12.
-    try std.testing.expectEqual(13.5, line.baseline);
+    // One of the 3 pixels of the line gap goes above the ascent of 12.
+    try std.testing.expectEqual(13, line.baseline);
     // A box whose snapped edges took less than a device pixel from the
     // width holds the line whole, and one narrower than that cuts it.
     try std.testing.expectEqual(geometry.Size{ .w = 14.6, .h = 18 }, line.measure(14, .{ .wrap = true }));
