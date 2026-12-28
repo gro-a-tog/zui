@@ -578,6 +578,8 @@ fn followPreferences(core: *Self) void {
         // The focused field's caret and selection read a sheet's
         // `caret-color` and `accent-color` when they show.
         if (styles.rules.has_control_colors) field.blinkCaret(core);
+        // A bar that shows takes the platform's colors by the scheme.
+        if (core.after_paint.has_bars) core.is_stale = true;
     }
     core.followPicked();
     const views = core.views.slice();
