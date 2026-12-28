@@ -5840,7 +5840,10 @@ fn Pass(
             if ((pass.scratch.grid_areas.areas.items.len | @intFromBool(pass.scratch.grid_edges.is_asked)) != 0) {
                 @branchHint(.unlikely);
                 pass.markAreasOut(gridAxis(axis), n, parts);
-                if (axis == .vertical) pass.markEdges(n, parts);
+                if (axis == .vertical) {
+                    pass.markEdges(n, parts);
+                    if (pass.scratch.gaps != null) try noteGridGaps(pass.scratch, columns, n, parts.layout, parts.items, parts.nodes);
+                }
             }
         }
 
@@ -6580,10 +6583,17 @@ fn Pass(
             const lines = pass.linesAcross(axis, n, inner, basis, mirror);
             var cursor = start + lines.start;
             var items: Items = .init(pass.columns, n);
+            var is_first = true;
             while (true) {
                 const first = items;
                 const line = pass.nextLine(axis, n, &items, basis, inner, mirror) orelse break;
                 const size = line.total() + lines.stretch;
+                if (pass.scratch.gaps) |gaps| {
+                    @branchHint(.unlikely);
+                    const flexbox = pass.columns.rareLayoutOf(n);
+                    if (flexbox.lengths != Tape.RareLayout.none) try gaps.noteLine(pass.scratch.gpa, flexbox.lengths, is_first, cursor - start, size, line.count, if (flexbox.wrap == .wrap_reverse) inner else null);
+                    is_first = false;
+                }
                 try pass.alignLine(axis, n, first, line, cursor, size, .{ .start = start, .inner = inner }, basis, mirror);
                 cursor += size + lines.between;
             }
@@ -6850,6 +6860,20 @@ fn Pass(
             }
         }
     };
+}
+
+/// Notes the tracks of the grid of element `n`, which `layout` lays out with
+/// `items`, the elements at `nodes`, and those of its subgrids, for the lines
+/// in their gaps. Out of line, as few grids have any.
+noinline fn noteGridGaps(scratch: *Tape.LayoutScratch, columns: Columns, n: usize, layout: *const css_grid.Layout, items: []const css_grid.Item, nodes: []const u32) Allocator.Error!void {
+    const gaps = scratch.gaps.?;
+    const own = columns.rareLayoutOf(n);
+    if (columns.lengthsOf(own).gap_rules != null) try gaps.noteGrid(scratch.gpa, own.lengths, layout, items, null, false);
+    for (nodes, items, 0..) |node, *item, index| {
+        if (item.subgrid == null) continue;
+        const inside = columns.rareLayoutOf(node);
+        if (columns.lengthsOf(inside).gap_rules != null) try gaps.noteGrid(scratch.gpa, inside.lengths, layout, items, index, columns.gridOf(node).?.is_turned);
+    }
 }
 
 /// The axis of `grid` that is `axis`.

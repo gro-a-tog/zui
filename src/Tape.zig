@@ -2613,6 +2613,8 @@ noinline fn markGaps(tape: *Tape, gpa: Allocator, record: *RareLayout) Allocator
     if (lengths.gap_rules == null) return;
     try tape.markStepped(gpa);
     const scratch = tape.layout_scratch.?;
+    // Layout notes the tracks of its grids where it notes their baselines.
+    scratch.grid_edges.is_asked = true;
     if (scratch.gaps != null) return;
     const made = try scratch.gpa.create(css_gaps.Scratch);
     made.* = .{};

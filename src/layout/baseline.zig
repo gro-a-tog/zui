@@ -214,7 +214,7 @@ fn isBack(previous: geometry.Rect, rect: geometry.Rect, is_row: bool, is_backwar
 
 /// The children of an element that are in flow, in order-modified document
 /// order (css-flexbox-1 §5.4), modelled on `std.mem.TokenIterator`.
-const Children = struct {
+pub const Children = struct {
     tape: *const Tape,
     first: u32,
     end: u32,
@@ -223,7 +223,7 @@ const Children = struct {
     /// declaration order.
     is_ordered: bool,
 
-    fn init(tape: *const Tape, container: u32) Children {
+    pub fn init(tape: *const Tape, container: u32) Children {
         const end = tape.nodes.items(.end)[container];
         return .{
             .tape = tape,
@@ -236,7 +236,7 @@ const Children = struct {
     }
 
     /// Returns the next child, or null after the last.
-    fn next(children: *Children) ?u32 {
+    pub fn next(children: *Children) ?u32 {
         const ends = children.tape.nodes.items(.end);
         var c = if (children.is_ordered) children.first else if (children.current) |current| ends[current] else children.first;
         var best: ?u32 = null;
