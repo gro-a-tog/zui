@@ -233,11 +233,11 @@ test "a group outside every plane has no plane looked through, and a view in a p
     var actual: Window = try .init(testing.allocator, testing.io, Mounting, .{ .is_blurred = &is_blurred_later, .is_mounted = true }, .{ .size = size });
     defer actual.deinit();
     try actual.frame();
-    try testing.expectEqual(0, actual.core.scene.plane_groups.parts.items.len);
+    try testing.expectEqual(0, actual.core.scene.inserted.plane_groups.parts.items.len);
     is_blurred_later = true;
     actual.invalidate();
     try actual.frame();
-    try testing.expect(actual.core.scene.plane_groups.parts.items.len != 0);
+    try testing.expect(actual.core.scene.inserted.plane_groups.parts.items.len != 0);
     try expectSame(&expected, &actual, 0);
 
     var bare: Window = try .init(testing.allocator, testing.io, Mounting, .{ .is_blurred = &is_blurred, .is_mounted = false }, .{ .size = size });

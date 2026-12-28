@@ -1311,6 +1311,7 @@ fn repaintMark(core: *Core, state: *const State, node: u32, color: Color) void {
     paint.background = color;
     if (scene.repaint(segment, target.record, tape.nodes.items(.rect)[node], paint, null, null, target.alpha)) {
         core.pending.records_patched += 1;
+        core.relit.add(.{ .view = views.items(.key)[state.view], .element = tape.nodes.items(.key)[node] });
     }
 }
 
@@ -3063,6 +3064,28 @@ test "the focus shows and hides the caret and the selection, and runs no body" {
     try testing.expectEqual(null, try quadOf(window, look.caret));
     try testing.expectEqual(Core.FrameStats{ .records_patched = 2 }, window.lastFrame().stats);
     try testing.expectEqual(selected_runs, log.form_runs);
+}
+
+test "a blink draws again where the caret stands and not the rest of the field, also under a sheet" {
+    for ([_]?[]const u8{ null, ".other { color: #f00 }" }) |sheet| {
+        var log: Log = .{ .gpa = testing.allocator };
+        defer log.deinit();
+        var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+        defer harness.deinit();
+        const window = try harness.openWindow(Form, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 }, .has_damage = true, .sheet = sheet });
+        const half: i64 = (Look{}).blink.cycle_ms / 2;
+        try window.click(name_field);
+        try window.typeText("abc");
+        const shown = (try Marks.of(window)).caret.?;
+        const drawn = &window.window.core.scene;
+        for (0..2) |_| {
+            drawn.damage.clear();
+            try harness.advance(.fromMilliseconds(half));
+            try testing.expect(drawn.damage.holds(.of(shown, drawn.scale, drawn.pixelSize())));
+            const start: Rect = .{ .x = text_x, .y = shown.y, .w = 7, .h = shown.h };
+            for (drawn.damage.rects()) |rect| try testing.expect(!rect.overlaps(.of(start, drawn.scale, drawn.pixelSize())));
+        }
+    }
 }
 
 test "the caret blinks on the window's clock, runs no body, and stays shown once it times out" {

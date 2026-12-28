@@ -68,6 +68,21 @@ test "hover over a rule that changes only a color rewrites records with no body,
     try testing.expectEqual(0, window.core.styles.?.stats.alone);
 }
 
+test "a rule of :is() on hover that no element of the page can match leaves the page with no more to follow" {
+    var runs: u32 = 0;
+    var window: TestWindow = try .init(testing.allocator, testing.io, Bar, .{ .runs = &runs }, .{
+        .sheet = bar_sheet ++ " .button:hover { background-color: #404040 } :is(.row, .card):hover .button { color: #f00 } .row { &:hover .button { color: #0f0 } }",
+        .has_damage = true,
+    });
+    defer window.deinit();
+    try window.frame();
+    try testing.expectEqual(3, window.core.views.items(.tape)[0].targets.items.len);
+    try moveTo(&window, 20, 20);
+    window.core.scene.damage.clear();
+    try moveTo(&window, 70, 20);
+    for (window.core.scene.damage.rects()) |rect| try testing.expect(rect.h <= 22);
+}
+
 /// How many quads have a border of `color`.
 fn borderCount(window: *const TestWindow, color: Color) !usize {
     const records = try window.renderer.records(testing.allocator);
