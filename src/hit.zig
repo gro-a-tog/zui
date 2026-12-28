@@ -1259,6 +1259,34 @@ const Reacher = struct {
     }
 };
 
+/// Where view `index` has its origin in the window, through the slots it
+/// and the views above it are mounted in.
+pub fn viewOrigin(core: *const Core, index: u32) Point {
+    const views = core.views.slice();
+    var origin: Point = .{};
+    var at = index;
+    while (at != Core.root) {
+        const parent = views.items(.parent)[at];
+        const slot = views.items(.slot)[at];
+        const tape = &views.items(.tape)[parent];
+        const rect = tape.nodes.items(.rect)[slot];
+        const padding = tape.nodes.items(.layout)[slot].padding;
+        const moved = shift(tape, slot, core.scene.scale);
+        origin.x += (rect.x + padding.left) - moved.x;
+        origin.y += (rect.y + padding.top) - moved.y;
+        at = parent;
+    }
+    return origin;
+}
+
+/// Where the coordinates of element `node` of `tape` start in the window,
+/// when its view's start at `origin`: there, but along an axis where the
+/// window places a `fixed` element around it, at the window's own origin.
+pub fn pastFixed(tape: *const Tape, node: u32, origin: Point) Point {
+    const is_fixed = position.isAgainstWindow(tape, node);
+    return .{ .x = if (is_fixed[0]) 0 else origin.x, .y = if (is_fixed[1]) 0 else origin.y };
+}
+
 /// How far the scroll containers around the element at `node` move it up
 /// and to the left, all together, as the scene places them at `scale`, less
 /// the offsets of the sticky elements around it or that it is. In a tape

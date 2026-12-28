@@ -343,7 +343,7 @@ fn place(core: *Core, entry: *Open) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const rects = nodes.items(.rect);
     const scale = core.scene.scale;
-    entry.origin = viewOrigin(core, entry.view);
+    entry.origin = hit.viewOrigin(core, entry.view);
     const size: geometry.Size = .{ .w = rects[entry.node].w, .h = rects[entry.node].h };
     const window: Rect = .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
     // An element that stands against the window is never a pop-up.
@@ -390,12 +390,14 @@ fn isInside(rect: Rect, bounds: Rect) bool {
 }
 
 /// Where the anchor of `entry` is in the window, moved by the scrolls
-/// around it, since no clip moves the anchored element.
+/// around it, since no clip moves the anchored element, or where the window
+/// places it.
 fn anchorRect(core: *const Core, tape: *const Tape, entry: Open) Rect {
     const anchor_node = position.anchorOf(tape, entry.node, entry.anchored);
     const moved = hit.shift(tape, anchor_node, core.scene.scale);
     const target = tape.nodes.items(.rect)[anchor_node];
-    return .{ .x = entry.origin.x + target.x - moved.x, .y = entry.origin.y + target.y - moved.y, .w = target.w, .h = target.h };
+    const origin = hit.pastFixed(tape, anchor_node, entry.origin);
+    return .{ .x = origin.x + target.x - moved.x, .y = origin.y + target.y - moved.y, .w = target.w, .h = target.h };
 }
 
 /// Where the element of `entry`, which stands against the window and is no
@@ -513,26 +515,6 @@ pub fn dismissPopup(core: *Core, view_key: Tape.Key, key: Tape.Key) Allocator.Er
     const found = core.overlays.find(view_key, key) orelse return;
     const entry = core.overlays.open.items[found];
     try dismissEntry(core, entry, entry.view);
-}
-
-/// Where view `index` has its origin in the window, through the slots it
-/// and the views above it are mounted in.
-pub fn viewOrigin(core: *const Core, index: u32) Point {
-    const views = core.views.slice();
-    var origin: Point = .{};
-    var at = index;
-    while (at != Core.root) {
-        const parent = views.items(.parent)[at];
-        const slot = views.items(.slot)[at];
-        const tape = &views.items(.tape)[parent];
-        const rect = tape.nodes.items(.rect)[slot];
-        const padding = tape.nodes.items(.layout)[slot].padding;
-        const moved = hit.shift(tape, slot, core.scene.scale);
-        origin.x += (rect.x + padding.left) - moved.x;
-        origin.y += (rect.y + padding.top) - moved.y;
-        at = parent;
-    }
-    return origin;
 }
 
 /// Hands the run of each open element to `scene.composeTop`, in the order
@@ -979,6 +961,42 @@ test "a menu that would leave the window at its bottom opens above its trigger" 
     try testing.expectEqual(Rect{ .x = 10, .y = 116, .w = 50, .h = 20 }, (try driver.find(.{ .id = .named("rename") })).rect);
     try press(driver, 30, 146);
     try testing.expectEqual(@as(?input.Action, .named("test.duplicate")), log.picked);
+}
+
+/// A view mounted 40 down and 30 across its window, which opens a menu 60 by
+/// 50 at a spot fixed at 20,10 of the window.
+const Spotted = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Spotted, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .padding = .{ .top = 40, .left = 30 } });
+        defer ui.close(root);
+        _ = ui.mount(Opener, .{}, .{ .id = .named("opener") });
+    }
+
+    const Opener = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Opener, ui: *Ui, _: Opener.Props) !void {
+            const root = ui.open(.{ .width = .{ .fixed = 50 }, .height = .{ .fixed = 50 } });
+            defer ui.close(root);
+            const spot = ui.open(.{ .position = .fixed, .inset = &.{ .left = .{ .fixed = 20 }, .top = .{ .fixed = 10 } } });
+            ui.close(spot);
+            ui.close(ui.open(.{ .id = .named("menu"), .position = .{ .anchored = .{ .to = spot } }, .width = .{ .fixed = 60 }, .height = .{ .fixed = 50 } }));
+            // It keeps its place in the view across, and the window's down.
+            const mark = ui.open(.{ .position = .fixed, .inset = &.{ .top = .{ .fixed = 10 } } });
+            ui.close(mark);
+            ui.close(ui.open(.{ .id = .named("hint"), .position = .{ .anchored = .{ .to = mark } }, .width = .{ .fixed = 60 }, .height = .{ .fixed = 50 } }));
+        }
+    };
+};
+
+test "an element anchored to one that a mounted view fixes to the window stands beside it in the window" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Spotted, .{}, window_options);
+    try testing.expectEqual(Rect{ .x = 20, .y = 10, .w = 60, .h = 50 }, (try driver.find(.{ .id = .named("menu") })).rect);
+    try testing.expectEqual(Rect{ .x = 30, .y = 10, .w = 60, .h = 50 }, (try driver.find(.{ .id = .named("hint") })).rect);
 }
 
 /// Opens the menu of `Root`, whose items take the class `item` under

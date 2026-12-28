@@ -12,7 +12,6 @@ const backend = @import("../backend.zig");
 const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
 const keyboard_focus = @import("../focus.zig");
-const position = @import("../layout/position.zig");
 const input = @import("../input.zig");
 const Record = @import("../scene.zig").Record;
 const Tape = @import("../Tape.zig");
@@ -173,7 +172,7 @@ pub const Driver = struct {
                 if (target.in != .none and !isInside(core, @intCast(index), @intCast(n), target.in)) continue;
                 if (found != null) return error.AmbiguousTarget;
                 var rect = tape.nodes.items(.rect)[n];
-                const origin = originAround(core, @intCast(index), @intCast(n));
+                const origin = hit.pastFixed(tape, @intCast(n), hit.viewOrigin(core, @intCast(index)));
                 const moved = hit.shift(tape, @intCast(n), core.scene.scale);
                 rect.x += origin.x - moved.x;
                 rect.y += origin.y - moved.y;
@@ -593,39 +592,6 @@ fn isInside(core: *const Core, index: u32, node: u32, id: Tape.Id) bool {
         }
         if (core.views.items(.tape)[view].hasId(core.views.items(.key)[view], at, id)) return true;
     }
-}
-
-/// Where the coordinates of element `n` of view `index` start in the
-/// window: its view's origin, but along an axis where the window places a
-/// `fixed` element around it, the window's own. A view mounted in another
-/// hands such an element out to the root, which draws it against the
-/// window there, as `scene.placeProxy` places it and hit testing finds it.
-fn originAround(core: *const Core, index: u32, n: u32) geometry.Point {
-    var origin = originOf(core, index);
-    const tape = &core.views.items(.tape)[index];
-    const scratch = tape.positionScratch() orelse return origin;
-    const ends = tape.nodes.items(.end);
-    for (scratch.lifts.items) |lift| {
-        if (lift.node > n) break;
-        if (lift.proxy != position.none or !lift.is_fixed or n >= ends[lift.node]) continue;
-        if (!lift.is_static[0]) origin.x = 0;
-        if (!lift.is_static[1]) origin.y = 0;
-    }
-    return origin;
-}
-
-fn originOf(core: *const Core, index: u32) geometry.Point {
-    if (index == Core.root) return .{};
-    const views = core.views.slice();
-    const parent = views.items(.parent)[index];
-    const slot = views.items(.slot)[index];
-    const tape = &views.items(.tape)[parent];
-    const nodes = tape.nodes.slice();
-    const rect = nodes.items(.rect)[slot];
-    const padding = nodes.items(.layout)[slot].padding;
-    const moved = hit.shift(tape, slot, core.scene.scale);
-    const above = originOf(core, parent);
-    return .{ .x = above.x + rect.x + padding.left - moved.x, .y = above.y + rect.y + padding.top - moved.y };
 }
 
 const testing = std.testing;
