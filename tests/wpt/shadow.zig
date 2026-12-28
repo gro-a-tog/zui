@@ -85,6 +85,7 @@ const Flattener = struct {
 
         const opened = try f.builder.open(document.name(node), document.namespace(node), raw.items);
         if (document.namespace(node) == .other) try f.builder.setUri(opened, document.uri(node));
+        if (document.origin(node)) |from| f.builder.setOrigin(opened, from);
         defer f.builder.closeThrough(opened);
         if (template) |found| {
             var children = document.children(found);

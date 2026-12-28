@@ -3,6 +3,9 @@
 //! wptrunner's `RefTestImplementation` does, under the difference the left
 //! page allows. For a test of positions it lays the page out and compares
 //! where the elements stand.
+//! A page that its scripts change is one window that takes each change as a
+//! running program's, and at its end it must show what a new window of the
+//! page as it then is shows.
 //! `Renderer` keeps the fonts, the user agent sheet and the last pictures
 //! across the tests of one worker, since many tests share a reference.
 
@@ -17,10 +20,14 @@ const declare = @import("declare.zig");
 const namespaces = @import("namespaces.zig");
 const positions = @import("positions.zig");
 const fuzzy = @import("fuzzy.zig");
-const scrolls = @import("scrolls.zig");
+const Calls = @import("calls.zig").Calls;
+const Script = @import("Script.zig");
 
 /// The size of wptrunner's window for a reference test.
 pub const size: zui.geometry.Size = .{ .w = 800, .h = 600 };
+
+/// The window's color where the page gives its canvas none.
+const background: zui.geometry.Color = .rgb(0xffffff);
 
 /// The user agent sheet, which `ua.css` beside this file holds.
 pub const ua_sheet = @embedFile("ua.css");
@@ -38,6 +45,7 @@ pub const Outcome = union(enum) {
     pass,
     fail: Failure,
     misplaced: Misplaced,
+    stale: Stale,
     not_run: Page.Blocker,
 
     pub fn deinit(outcome: Outcome, gpa: Allocator) void {
@@ -48,6 +56,7 @@ pub const Outcome = union(enum) {
                 gpa.free(failure.right);
             },
             .misplaced => |misplaced| gpa.free(misplaced.differences),
+            .stale => |stale| gpa.free(stale.path),
             .not_run => |blocker| gpa.free(blocker.detail),
         }
     }
@@ -63,6 +72,18 @@ pub const Failure = struct {
     right: []const u8,
     relation: Page.Relation,
     difference: fuzzy.Difference,
+};
+
+/// A page whose window, after its scripts changed it, shows something else than
+/// a new window of the same page: a fault of zui, whatever the references say.
+pub const Stale = struct {
+    /// The page's path from the root: the test's, or that of a reference.
+    path: []const u8,
+    difference: fuzzy.Difference,
+    /// Whether the test holds against its references all the same.
+    is_match: bool,
+    /// Whether it does when new windows show its pages.
+    is_new_match: bool,
 };
 
 /// What a test of positions found out of place.
@@ -109,9 +130,26 @@ pub fn Renderer(comptime Backend: type) type {
             drawn: Drawn,
         };
 
+        /// The picture of a page, and that of a new window where they differ.
+        const Shot = struct {
+            picture: Picture,
+            renewed: ?Picture = null,
+
+            fn staleness(shot: Shot) ?fuzzy.Difference {
+                return fuzzy.measure(shot.picture, shot.renewed orelse return null);
+            }
+
+            fn of(shot: Shot, shows: Shows) Picture {
+                return switch (shows) {
+                    .living => shot.picture,
+                    .new => shot.renewed orelse shot.picture,
+                };
+            }
+        };
+
         /// What drawing a page gave.
         pub const Drawn = union(enum) {
-            picture: Picture,
+            shot: Shot,
             not_run: Page.Blocker,
         };
 
@@ -133,7 +171,10 @@ pub fn Renderer(comptime Backend: type) type {
         fn free(renderer: *Self, kept: Kept) void {
             renderer.gpa.free(kept.path);
             switch (kept.drawn) {
-                .picture => |picture| renderer.gpa.free(picture.pixels),
+                .shot => |shot| {
+                    renderer.gpa.free(shot.picture.pixels);
+                    if (shot.renewed) |picture| renderer.gpa.free(picture.pixels);
+                },
                 .not_run => |blocker| renderer.gpa.free(blocker.detail),
             }
         }
@@ -149,12 +190,61 @@ pub fn Renderer(comptime Backend: type) type {
             if (page.references.len == 0) return notRun(gpa, .malformed, "no reference");
             if (report) |r| try r.take(page);
 
+            const compared = try renderer.compareReferences(page, .living, report);
+            defer compared.deinit(gpa);
+            const stale = compared.stale orelse return switch (compared.verdict) {
+                .match => .pass,
+                .failure => |failure| .{ .fail = .{
+                    .left = try gpa.dupe(u8, failure.left),
+                    .right = try gpa.dupe(u8, failure.right),
+                    .relation = failure.relation,
+                    .difference = failure.difference,
+                } },
+                .not_run => |blocker| notRun(gpa, blocker.reason, blocker.detail),
+            };
+            const renewed = try renderer.compareReferences(page, .new, null);
+            defer renewed.deinit(gpa);
+            return .{ .stale = .{
+                .path = try gpa.dupe(u8, stale.path),
+                .difference = stale.difference,
+                .is_match = compared.verdict == .match,
+                .is_new_match = renewed.verdict == .match,
+            } };
+        }
+
+        /// Which window's picture of a page is compared: the one that lived
+        /// through its changes, or a new one of what they made.
+        const Shows = enum { living, new };
+
+        /// What comparing a test with its references gave. Its slices are in
+        /// its arena.
+        const Compared = struct {
+            arena: std.heap.ArenaAllocator.State,
+            verdict: Verdict,
+            /// The first page whose two windows differ, and how.
+            stale: ?struct { path: []const u8, difference: fuzzy.Difference } = null,
+
+            const Verdict = union(enum) {
+                match,
+                failure: Failure,
+                not_run: Page.Blocker,
+            };
+
+            fn deinit(compared: Compared, gpa: Allocator) void {
+                compared.arena.promote(gpa).deinit();
+            }
+        };
+
+        /// Compares `page` with its references, and those with theirs.
+        fn compareReferences(renderer: *Self, page: *const Page, shows: Shows, report: ?*Report) !Compared {
+            const gpa = renderer.gpa;
             const Pair = struct { left: []const u8, right: []const u8, relation: Page.Relation };
             var stack: std.ArrayList(Pair) = .empty;
             defer stack.deinit(gpa);
             var paths: std.heap.ArenaAllocator = .init(gpa);
-            defer paths.deinit();
+            errdefer paths.deinit();
             const arena = paths.allocator();
+            var compared: Compared = .{ .arena = .init, .verdict = .match };
             var i = page.references.len;
             while (i > 0) {
                 i -= 1;
@@ -167,15 +257,21 @@ pub fn Renderer(comptime Backend: type) type {
             var seen: std.array_hash_map.String(void) = .empty;
             defer seen.deinit(gpa);
             for (stack.items) |pair| try seen.put(gpa, try pairKey(arena, pair.left, pair.right, pair.relation), {});
-            var last: ?Failure = null;
             var is_first = true;
             while (stack.pop()) |pair| {
                 defer is_first = false;
                 const left = try renderer.draw(pair.left, if (is_first) report else null);
-                if (left == .not_run) return notRun(gpa, left.not_run.reason, left.not_run.detail);
-                const right = try renderer.draw(pair.right, null);
-                if (right == .not_run) return notRun(gpa, right.not_run.reason, right.not_run.detail);
-                const difference = fuzzy.measure(left.picture, right.picture);
+                const right = if (left == .shot) try renderer.draw(pair.right, null) else left;
+                if (right == .not_run) {
+                    compared.verdict = .{ .not_run = .{ .reason = right.not_run.reason, .detail = try arena.dupe(u8, right.not_run.detail) } };
+                    break;
+                }
+                if (compared.stale == null) if (left.shot.staleness()) |difference| {
+                    compared.stale = .{ .path = pair.left, .difference = difference };
+                } else if (right.shot.staleness()) |difference| {
+                    compared.stale = .{ .path = pair.right, .difference = difference };
+                };
+                const difference = fuzzy.measure(left.shot.of(shows), right.shot.of(shows));
                 const allowance = try renderer.allowed(page, pair.left, pair.right);
                 const is_equal = fuzzy.isEqual(difference, allowance);
                 if (is_equal == (pair.relation == .match)) {
@@ -189,18 +285,14 @@ pub fn Renderer(comptime Backend: type) type {
                         try stack.append(gpa, .{ .left = pair.right, .right = next[j].path, .relation = next[j].relation });
                         pushed += 1;
                     }
-                    if (pushed == 0) return .pass;
-                    continue;
+                    if (pushed != 0) continue;
+                    compared.verdict = .match;
+                    break;
                 }
-                last = .{ .left = pair.left, .right = pair.right, .relation = pair.relation, .difference = difference };
+                compared.verdict = .{ .failure = .{ .left = pair.left, .right = pair.right, .relation = pair.relation, .difference = difference } };
             }
-            const failure = last.?;
-            return .{ .fail = .{
-                .left = try gpa.dupe(u8, failure.left),
-                .right = try gpa.dupe(u8, failure.right),
-                .relation = failure.relation,
-                .difference = failure.difference,
-            } };
+            compared.arena = paths.state;
+            return compared;
         }
 
         /// Runs `page`, a test of positions that picks its elements by
@@ -266,7 +358,36 @@ pub fn Renderer(comptime Backend: type) type {
                 error.Unsupported => return try blockedPage(gpa, path, .element, "svg"),
                 error.Malformed => return try blockedPage(gpa, path, .malformed, why),
             };
-            return try Page.init(gpa, renderer.io, renderer.root, path, document);
+            return try renderer.make(path, document);
+        }
+
+        /// Runs the scripts of `document`, which it takes, and prepares what
+        /// they make of it. The scripts of a test of positions are
+        /// `calls.zig`'s to read.
+        fn make(renderer: *Self, path: []const u8, document: Document) !Page {
+            const gpa = renderer.gpa;
+            var given: ?Document = document;
+            errdefer if (given) |*left| left.deinit(gpa);
+            var arena: std.heap.ArenaAllocator = .init(gpa);
+            defer arena.deinit();
+            const result = if (Calls.isTest(&document)) null else try Script.run(gpa, arena.allocator(), renderer.io, renderer.root, path, &document);
+            if (result) |of| if (of == .finished) {
+                given.?.deinit(gpa);
+                given = null;
+                return Page.initStages(gpa, renderer.io, renderer.root, path, of.finished.stages, of.finished.end_time);
+            };
+            given = null;
+            var page: Page = try .init(gpa, renderer.io, renderer.root, path, document);
+            errdefer page.deinit();
+            if (result) |of| {
+                const why = try page.arena.allocator().dupe(u8, of.unread);
+                // The report parts its lines at tabs and bars.
+                for (why) |*c| if (c.* < 0x20 or c.* == '|') {
+                    c.* = ' ';
+                };
+                page.blocker = .{ .reason = .script, .detail = why };
+            }
+            return page;
         }
 
         fn blockedPage(gpa: Allocator, path: []const u8, reason: Page.Reason, detail: []const u8) !Page {
@@ -293,7 +414,7 @@ pub fn Renderer(comptime Backend: type) type {
                 var page = try renderer.open(path) orelse break :drawn .{ .not_run = .{ .reason = .resource, .detail = try gpa.dupe(u8, path) } };
                 defer page.deinit();
                 if (page.blocker) |blocker| break :drawn .{ .not_run = .{ .reason = blocker.reason, .detail = try gpa.dupe(u8, blocker.detail) } };
-                break :drawn .{ .picture = try renderer.drawPage(&page, report) };
+                break :drawn .{ .shot = try renderer.drawPage(&page, report) };
             };
             if (renderer.pictures.items.len == kept_pictures) renderer.free(renderer.pictures.orderedRemove(0));
             try renderer.pictures.ensureTotalCapacity(gpa, kept_pictures);
@@ -312,6 +433,7 @@ pub fn Renderer(comptime Backend: type) type {
             is_redrawn: bool,
             /// Where the page's own sheet starts in the window's.
             sheet_start: usize,
+            sheet: []const u8,
 
             /// Shows `page`, at a place that stays, since the window points
             /// into it.
@@ -323,7 +445,7 @@ pub fn Renderer(comptime Backend: type) type {
                 shown.context = {};
                 shown.window = try .initShared(renderer.gpa, renderer.io, &shown.context, declare.Root, .{ .plan = &shown.plan }, .{
                     .size = size,
-                    .background = .rgb(0xffffff),
+                    .background = background,
                 }, renderer.text_options);
                 const window = &shown.window;
                 errdefer window.deinit();
@@ -335,9 +457,9 @@ pub fn Renderer(comptime Backend: type) type {
                 // CSS drops for it, and the diagnostics say what.
                 const own_sheet = if (page.has_namespaces) namespaces.html_ua_sheet else ua_sheet;
                 shown.sheet_start = own_sheet.len + 1;
-                const sheet = try std.mem.concat(arena, u8, &.{ own_sheet, "\n", page.sheet });
+                shown.sheet = try std.mem.concat(arena, u8, &.{ own_sheet, "\n", page.sheet });
                 var diagnostics: zui.css.Diagnostics = .{};
-                try window.setSheet(sheet, &diagnostics);
+                try window.setSheet(shown.sheet, &diagnostics);
                 if (report) |r| try r.takeErrors(diagnostics, shown.sheet_start);
                 try window.frame();
                 shown.is_redrawn = false;
@@ -349,21 +471,100 @@ pub fn Renderer(comptime Backend: type) type {
                 }
             }
 
-            /// Scrolls the element of `scroll` as far as its content goes,
-            /// and returns whether it moved.
-            fn scrollTo(shown: *Shown, scroll: scrolls.Scroll) bool {
-                const n = shown.plan.tape_nodes[scroll.node];
+            /// Gives the window the color of the page's canvas.
+            fn paintCanvas(shown: *Shown) !void {
+                const window = &shown.window;
+                const ground = try canvasOf(shown.arena.allocator(), &shown.plan, &window.core);
+                const canvas = if (ground) |of| zui.color.over(of.color, background) else background;
+                if (std.meta.eql(canvas, window.core.scene.background)) return;
+                // The canvas shows it once.
+                if (ground) |of| if (of.color.a != 255) {
+                    shown.plan.boxes[of.from] = shown.plan.boxes[of.from].with(.{ .background = .transparent });
+                };
+                // A resize to the same size makes the next frame draw every
+                // pixel, where it would draw only what changed.
+                window.core.scene.background = canvas;
+                try window.resize(size, 1);
+                window.invalidate();
+                try window.frame();
+                shown.is_redrawn = false;
+            }
+
+            /// Scrolls elements as far as their content goes. No bar shows
+            /// for it, as none does once a scroll is over.
+            fn scroll(shown: *Shown, wanted: []const Script.Scroll) void {
                 const core = &shown.window.core;
-                for (core.views.items(.tape)[0].clips.items, 0..) |clip, i| {
-                    if (clip.node != n or clip.scroll == .none) continue;
-                    var offset = clip.offset;
-                    switch (scroll.axis) {
-                        .top => offset.y = scroll.offset,
-                        .left => offset.x = scroll.offset,
+                const document = &shown.plan.page.document;
+                for (wanted) |item| for (0..document.len()) |i| {
+                    if (document.origin(@intCast(i)) != item.node) continue;
+                    for (core.views.items(.tape)[0].clips.items, 0..) |clip, index| {
+                        if (clip.node != shown.plan.tape_nodes[i] or clip.scroll == .none) continue;
+                        var offset = clip.offset;
+                        if (item.x) |x| offset.x = if (item.is_relative) offset.x + x else x;
+                        if (item.y) |y| offset.y = if (item.is_relative) offset.y + y else y;
+                        if (core.scrollTo(0, @intCast(index), offset)) shown.is_redrawn = true;
                     }
-                    return core.scrollTo(0, @intCast(i), offset);
+                };
+                core.scrollbars.bars.clearRetainingCapacity();
+            }
+
+            /// Moves the window's clock to `time`, in milliseconds.
+            fn wait(shown: *Shown, time: u32) !void {
+                try shown.window.runTimers(Io.Timestamp.zero.addDuration(.fromMilliseconds(time)));
+                try shown.window.runFrameTimers();
+            }
+
+            /// Draws the whole window again where frames drew what changed
+            /// alone, so that the picture of a new window owes nothing to an
+            /// earlier one.
+            fn redraw(shown: *Shown) !void {
+                if (!shown.is_redrawn) return;
+                shown.window.core.scene.damageAll();
+                shown.window.core.is_stale = true;
+                try shown.window.frame();
+                shown.is_redrawn = false;
+            }
+
+            /// Makes the page of `next`, a new window whose plan holds, the page
+            /// of this one, as a program's change of what it shows does.
+            fn change(shown: *Shown, renderer: *Self, next: *const Shown) !void {
+                const window = &shown.window;
+                const page = next.plan.page;
+                try shown.wait(page.time);
+                for (page.fonts) |font| try renderer.giveFont(window, font);
+                if (!std.mem.eql(u8, next.sheet, shown.sheet)) try window.setSheet(next.sheet, null);
+                shown.sheet = next.sheet;
+                shown.plan = next.plan;
+                if (!std.meta.eql(window.core.scene.background, next.window.core.scene.background)) {
+                    window.core.scene.background = next.window.core.scene.background;
+                    window.core.scene.damageAll();
                 }
-                return false;
+                window.invalidate();
+                try window.frame();
+                shown.scroll(page.scrolls);
+                try window.frame();
+            }
+
+            /// Scrolls each box as far as it is scrolled in `other`, whose page
+            /// is the same, and returns whether that moved any.
+            fn followScrolls(shown: *Shown, other: *const Shown) !bool {
+                const core = &shown.window.core;
+                const clips = other.window.core.views.items(.tape)[0].clips.items;
+                if (clips.len != core.views.items(.tape)[0].clips.items.len) return false;
+                var has_moved = false;
+                for (clips, 0..) |clip, i| {
+                    if (clip.scroll != .none and core.scrollTo(0, @intCast(i), clip.offset)) has_moved = true;
+                }
+                if (!has_moved) return false;
+                core.scrollbars.bars.clearRetainingCapacity();
+                shown.is_redrawn = true;
+                return true;
+            }
+
+            /// What the window shows, until its next frame.
+            fn picture(shown: *Shown) Picture {
+                const renderer = &shown.window.renderer;
+                return .{ .width = renderer.size[0], .height = renderer.size[1], .pixels = renderer.pixels() };
             }
 
             fn deinit(shown: *Shown) void {
@@ -372,42 +573,51 @@ pub fn Renderer(comptime Backend: type) type {
             }
         };
 
-        /// Draws `page`, and returns its pixels, which the caller owns.
-        pub fn drawPage(renderer: *Self, page: *const Page, report: ?*Report) !Picture {
+        /// Draws `page`, and returns its pixels, which the caller owns. What
+        /// its scripts change reaches the window that shows it before.
+        pub fn drawPage(renderer: *Self, page: *const Page, report: ?*Report) !Shot {
             const gpa = renderer.gpa;
+            const first = if (page.earlier.len != 0) &page.earlier[0] else page;
             var shown: Shown = undefined;
-            try shown.init(renderer, page, report);
+            try shown.init(renderer, first, report);
             defer shown.deinit();
-            const window = &shown.window;
-            var is_redrawn = shown.is_redrawn;
-            if (try canvasOf(shown.arena.allocator(), &shown.plan, &window.core)) |ground| {
-                const canvas = zui.color.over(ground.color, window.core.scene.background);
-                if (!std.meta.eql(canvas, window.core.scene.background)) {
-                    // The canvas shows it once.
-                    if (ground.color.a != 255) shown.plan.boxes[ground.from] = shown.plan.boxes[ground.from].with(.{ .background = .transparent });
-                    // A resize to the same size makes the next frame draw
-                    // every pixel, where it would draw only what changed.
-                    window.core.scene.background = canvas;
-                    try window.resize(size, 1);
-                    window.invalidate();
-                    try window.frame();
-                    is_redrawn = false;
+            try shown.paintCanvas();
+            shown.scroll(first.scrolls);
+            try shown.window.frame();
+            var renewed: ?Picture = null;
+            errdefer if (renewed) |picture| gpa.free(picture.pixels);
+            if (page.earlier.len != 0) {
+                // The window points into the plan of each stage.
+                const others = try shown.arena.allocator().alloc(Shown, page.earlier.len);
+                var made: usize = 0;
+                defer for (others[0..made]) |*other| other.deinit();
+                for (others, 1..) |*other, i| {
+                    const stage = if (i < page.earlier.len) &page.earlier[i] else page;
+                    try other.init(renderer, stage, null);
+                    made += 1;
+                    try other.paintCanvas();
+                    try shown.change(renderer, other);
+                    if (stage != page) continue;
+                    if (page.end_time > page.time) {
+                        try shown.wait(page.end_time);
+                        try shown.window.frame();
+                    }
+                    // A new window starts its motions anew.
+                    if (shown.window.hasFrameTimers() or std.ascii.findIgnoreCase(page.sheet, "animation") != null) continue;
+                    // A box keeps to its anchor from the scroll it was first
+                    // placed at (css-anchor-position-1 §scroll), which a new
+                    // window has not.
+                    if (try other.followScrolls(&shown) and std.ascii.findIgnoreCase(page.sheet, "anchor") != null) continue;
+                    try other.redraw();
+                    if (!fuzzy.measure(shown.picture(), other.picture()).isNone()) renewed = try copied(gpa, other.picture());
                 }
             }
-            for (try scrolls.of(shown.arena.allocator(), &page.document)) |scroll| is_redrawn = shown.scrollTo(scroll) or is_redrawn;
-            if (is_redrawn) {
-                // A frame after another draws only what changed, which
-                // misses the ink of a text past its line box.
-                window.core.scene.damageAll();
-                window.core.is_stale = true;
-                try window.frame();
-            }
-            if (report) |r| try r.takeSkipped(&window.core, shown.sheet_start);
-            return .{
-                .width = window.renderer.size[0],
-                .height = window.renderer.size[1],
-                .pixels = try gpa.dupe(u8, window.renderer.pixels()),
-            };
+            if (report) |r| try r.takeSkipped(&shown.window.core, shown.sheet_start);
+            return .{ .picture = try copied(gpa, shown.picture()), .renewed = renewed };
+        }
+
+        fn copied(gpa: Allocator, picture: Picture) Allocator.Error!Picture {
+            return .{ .width = picture.width, .height = picture.height, .pixels = try gpa.dupe(u8, picture.pixels) };
         }
 
         /// Gives `window` a font file, read once.

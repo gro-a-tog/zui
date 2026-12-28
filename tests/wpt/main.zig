@@ -17,14 +17,18 @@
 //! A worker prints one line per test as it finishes, so the driver knows
 //! which test crashed or hung and starts a worker for the rest. `draw`
 //! writes zui's picture of one page, and prints each position that differs in
-//! a test of positions. `fonts` writes the suite's Japanese font to `<dir>`,
-//! which `--fonts` names for the text of the other modes (`fonts.zig`).
+//! a test of positions. Of a page that its scripts change it also writes
+//! `<out>.before.png`, the page before them, and `<out>.new.png` where a new
+//! window shows the changed page otherwise. `fonts` writes the suite's
+//! Japanese font to `<dir>`, which `--fonts` names for the text of the other
+//! modes (`fonts.zig`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const zui = @import("zui");
 const NativeText = @import("text");
+const Picture = @import("compare").Picture;
 const Document = @import("Document.zig");
 const fonts = @import("fonts.zig");
 const html = @import("html.zig");
@@ -178,6 +182,7 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void
             .pass => try out.writeAll("pass\t"),
             .fail => |failure| try out.print("fail\t{s} {t} {s}: {f}", .{ failure.left, failure.relation, failure.right, failure.difference }),
             .misplaced => |misplaced| try out.print("fail\t{d} of {d} positions differ, first {s}", .{ misplaced.failed, misplaced.count, sanitized(misplaced.first()) }),
+            .stale => |stale| try out.print("stale\t{s} differs from a new window: {f}, {s} its references, a new window {s} them", .{ stale.path, stale.difference, verb(stale.is_match), verb(stale.is_new_match) }),
             .not_run => |blocker| try out.print("{t}\t{s}", .{ blocker.reason, sanitized(blocker.detail) }),
         }
         try out.writeAll("\t");
@@ -188,6 +193,10 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void
         try out.writeAll("\n");
         try out.flush();
     }
+}
+
+fn verb(is_match: bool) []const u8 {
+    return if (is_match) "matches" else "fails";
 }
 
 /// `text` when it is printable UTF-8 with no `|`, which a worker's line
@@ -202,18 +211,21 @@ fn sanitized(text: []const u8) []const u8 {
 fn draw(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out_path: []const u8) !void {
     var renderer: Renderer = try .init(gpa, io, root, load, text_options);
     defer renderer.deinit();
-    const drawn = try renderer.draw(path, null);
-    switch (drawn) {
+    const shot = switch (try renderer.draw(path, null)) {
         .not_run => |blocker| std.process.fatal("{s} is not run: {t} {s}", .{ path, blocker.reason, blocker.detail }),
-        .picture => |picture| {
-            const dir_path = std.Io.Dir.path.dirname(out_path) orelse ".";
-            var dir = try Io.Dir.cwd().createDirPathOpen(io, dir_path, .{});
-            defer dir.close(io);
-            try zui.image.writePngFile(gpa, io, dir, std.Io.Dir.path.basename(out_path), picture.width, picture.height, picture.pixels);
-        },
-    }
+        .shot => |shot| shot,
+    };
+    try writePicture(gpa, io, out_path, "", shot.picture);
+    // What a new window shows of a page that its scripts changed, where it is
+    // something else.
+    if (shot.renewed) |renewed| try writePicture(gpa, io, out_path, ".new", renewed);
     var page = try renderer.open(path) orelse return;
     defer page.deinit();
+    if (page.earlier.len != 0) {
+        const first = try renderer.drawPage(&page.earlier[0], null);
+        defer gpa.free(first.picture.pixels);
+        try writePicture(gpa, io, out_path, ".before", first.picture);
+    }
     if (page.selectors == null) return;
     const outcome = try renderer.runTest(path, null);
     defer outcome.deinit(gpa);
@@ -223,9 +235,18 @@ fn draw(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out_path: []cons
     switch (outcome) {
         .misplaced => |misplaced| try out.print("{d} of {d} positions differ:\n{s}", .{ misplaced.failed, misplaced.count, misplaced.differences }),
         .not_run => |blocker| try out.print("not run: {t} {s}\n", .{ blocker.reason, blocker.detail }),
-        .pass, .fail => try out.writeAll("every position holds\n"),
+        .pass, .fail, .stale => try out.writeAll("every position holds\n"),
     }
     try out.flush();
+}
+
+/// Writes `picture` beside `out_path`, with `suffix` after the name's stem.
+fn writePicture(gpa: Allocator, io: Io, out_path: []const u8, suffix: []const u8, picture: Picture) !void {
+    var dir = try Io.Dir.cwd().createDirPathOpen(io, Io.Dir.path.dirname(out_path) orelse ".", .{});
+    defer dir.close(io);
+    const name = try gpa.print("{s}{s}{s}", .{ Io.Dir.path.stem(out_path), suffix, Io.Dir.path.extension(out_path) });
+    defer gpa.free(name);
+    try zui.image.writePngFile(gpa, io, dir, name, picture.width, picture.height, picture.pixels);
 }
 
 const Options = struct {
@@ -271,8 +292,14 @@ const Result = struct {
         return std.mem.eql(u8, result.status, "crash");
     }
 
+    /// Whether the page's window, once its scripts changed it, shows something
+    /// else than a new window does.
+    fn isStale(result: Result) bool {
+        return std.mem.eql(u8, result.status, "stale");
+    }
+
     fn isFail(result: Result) bool {
-        return std.mem.eql(u8, result.status, "fail") or std.mem.eql(u8, result.status, "crash") or std.mem.eql(u8, result.status, "timeout");
+        return std.mem.eql(u8, result.status, "fail") or result.isStale() or std.mem.eql(u8, result.status, "crash") or std.mem.eql(u8, result.status, "timeout");
     }
 };
 
@@ -724,7 +751,10 @@ fn lastLine(text: []const u8) []const u8 {
 }
 
 /// The outcome classes the summary counts, in its order.
-const columns = [_][]const u8{ "pass", "fail", "crash", "timeout", "script", "element", "paged", "resource", "malformed", "unmeasured" };
+const columns = [_][]const u8{ "pass", "fail", "stale", "crash", "timeout", "script", "element", "paged", "resource", "malformed", "unmeasured" };
+
+/// How many of `columns`, from the first, are those of tests that ran.
+const run_columns = 5;
 
 fn columnOf(status: []const u8) usize {
     for (columns, 0..) |column, i| if (std.mem.eql(u8, column, status)) return i;
@@ -755,8 +785,8 @@ fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, resu
     const keys = try arena.dupe([]const u8, by_spec.keys());
     std.mem.sort([]const u8, keys, {}, lessThan);
 
-    try w.writeAll("| specification | tests | run | pass | fail | crash | timeout | script | element | paged | resource | malformed | unmeasured |\n");
-    try w.writeAll("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
+    try w.writeAll("| specification | tests | run | pass | fail | stale | crash | timeout | script | element | paged | resource | malformed | unmeasured |\n");
+    try w.writeAll("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n");
     for (keys) |spec| {
         const counts = by_spec.get(spec).?;
         try writeRow(w, spec, counts);
@@ -764,7 +794,7 @@ fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, resu
     try writeRow(w, "**total**", totals);
 
     try w.writeAll("\n## Why tests do not run\n\n");
-    for (columns[4..]) |reason| {
+    for (columns[run_columns..]) |reason| {
         var details: std.array_hash_map.String(usize) = .empty;
         for (results) |result| {
             if (!std.mem.eql(u8, result.status, reason)) continue;
@@ -779,13 +809,16 @@ fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, resu
         try w.writeAll("\n");
     }
 
+    try w.writeAll("\n## Pages that a change leaves stale\n\nEach shows something else than a new window of the same page, which is a fault of zui whatever its references say.\n\n");
+    for (tests, results) |path, result| if (result.isStale()) try w.print("- `{s}`: {s}\n", .{ path, result.detail });
+
     try w.writeAll("\n## Causes of failure by specification\n\n");
     try w.writeAll("A cause is what zui dropped from a failing test's sheet: what its parser does not read (`unknown_property`, `unknown_pseudo_class` and so on), or a declaration whose property it does not draw or whose value it cannot read (`skipped property`, `skipped value`), less the properties of counters, lists and `content`, which zui reads outside the cascade. A declaration inside a group rule whose condition zui does not decide is `skipped condition`. A crash or a timeout counts as a cause of its own. A failure with none is one zui read in full and drew otherwise.\n\n");
     const Ranked = struct { spec: []const u8, fails: usize };
     var ranked: std.ArrayList(Ranked) = .empty;
     for (keys) |spec| {
         const counts = by_spec.get(spec).?;
-        const fails = counts[1] + counts[2] + counts[3];
+        const fails = runOf(counts) - counts[0];
         if (fails != 0) try ranked.append(arena, .{ .spec = spec, .fails = fails });
     }
     std.mem.sort(Ranked, ranked.items, {}, struct {
@@ -801,7 +834,7 @@ fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, resu
         for (tests, results) |path, result| {
             if (!result.isFail() or !std.mem.eql(u8, specOf(path), entry.spec)) continue;
             if (!std.mem.eql(u8, result.status, "fail")) {
-                const cause = try arena.print("{s} {s}", .{ result.status, result.detail });
+                const cause = if (result.isStale()) "differs from a new window" else try arena.print("{s} {s}", .{ result.status, result.detail });
                 const counted = try causes.getOrPut(arena, cause);
                 if (!counted.found_existing) counted.value_ptr.* = 0;
                 counted.value_ptr.* += 1;
@@ -836,10 +869,15 @@ fn writeSummary(w: *Io.Writer, arena: Allocator, tests: []const []const u8, resu
 fn writeRow(w: *Io.Writer, name: []const u8, counts: [columns.len]usize) !void {
     var total: usize = 0;
     for (counts) |count| total += count;
-    const run = counts[0] + counts[1] + counts[2] + counts[3];
-    try w.print("| {s} | {d} | {d} |", .{ name, total, run });
+    try w.print("| {s} | {d} | {d} |", .{ name, total, runOf(counts) });
     for (counts) |count| try w.print(" {d} |", .{count});
     try w.writeAll("\n");
+}
+
+fn runOf(counts: [columns.len]usize) usize {
+    var run: usize = 0;
+    for (counts[0..run_columns]) |count| run += count;
+    return run;
 }
 
 /// The first two parts of a resource's path, which group what a test could

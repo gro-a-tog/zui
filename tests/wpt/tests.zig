@@ -13,6 +13,9 @@ const Page = @import("Page.zig");
 
 test {
     _ = @import("Document.zig");
+    _ = @import("Dom.zig");
+    _ = @import("Script.zig");
+    _ = @import("Syntax.zig");
     _ = @import("calls.zig");
     _ = @import("encoding.zig");
     _ = @import("entities.zig");
@@ -20,10 +23,11 @@ test {
     _ = @import("fuzzy.zig");
     _ = @import("hints.zig");
     _ = @import("html.zig");
+    _ = @import("inline_style.zig");
+    _ = @import("script_examples.zig");
     _ = @import("manifest.zig");
     _ = @import("query.zig");
     _ = @import("rewrite.zig");
-    _ = @import("scrolls.zig");
     _ = @import("shadow.zig");
     _ = @import("waiting.zig");
 }
@@ -57,6 +61,9 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "fuzzy.html", .bytes = box("<link rel=match href=match-ref.html><meta name=fuzzy content='0-255;0-100'>", "101", "green") },
     .{ .name = "fuzzy-strict.html", .bytes = box("<link rel=match href=match-ref.html><meta name=fuzzy content='0-255;0-99'>", "101", "green") },
     .{ .name = "script.html", .bytes = box("<link rel=match href=match-ref.html><script>document.body.remove()</script>", "100", "green") },
+    .{ .name = "changed.html", .bytes = "<!DOCTYPE html><html class=reftest-wait><link rel=match href=broken-ref.html><style>div { width: 50px; height: 50px; background: red } .on div { background: green }</style><body><section><div></div></section><script>const section = document.querySelector('section'); requestAnimationFrame(() => { section.className = 'on'; setTimeout(() => { section.append(document.createElement('div')); document.documentElement.classList.remove('reftest-wait') }, 50) })</script>" },
+    .{ .name = "delayed.html", .bytes = "<!DOCTYPE html><html class=reftest-wait><link rel=match href=stacked-ref.html><style>div { width: 50px; height: 50px; background: green; transition: background-color 1s 1s } .on { background: red }</style><body><div></div><script>requestAnimationFrame(() => requestAnimationFrame(() => { document.querySelector('div').className = 'on'; document.documentElement.classList.remove('reftest-wait') }))</script>" },
+    .{ .name = "unfonted.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><style id=face>@font-face { font-family: a; src: url(face.ttf) }</style><body><script>addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => face.remove())))</script>" },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
     .{ .name = "white.html", .bytes = "<!DOCTYPE html><link rel=match href=white-ref.html><style>p { width: 20px; height: 20px; margin: 0; background: green } .a:empty, .b { background: red } .b:empty { background: green }</style><body><p class=a> </p><p class=b></p>" },
@@ -128,15 +135,66 @@ const two_squares = square ++ square;
 const square = "<div style='width: 50px; height: 50px; background: green'></div>";
 
 fn runPage(name: []const u8) !run.Outcome {
+    return runShown(name, null);
+}
+
+/// Runs the page `name`, whose window shows `shown` in place of what it would,
+/// where a new window shows what it should.
+fn runShown(name: []const u8, shown: ?[4]u8) !run.Outcome {
+    const gpa = testing.allocator;
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     for (pages) |page| try tmp.dir.writeFile(testing.io, .{ .sub_path = page.name, .data = page.bytes });
     const green = try zui.image.encodePng(testing.allocator, 1, 1, &.{ 0, 128, 0, 255 });
     defer testing.allocator.free(green);
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "green.png", .data = green });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "face.ttf", .data = "no face" });
     var renderer: run.Renderer(Backend) = try .init(testing.allocator, testing.io, tmp.dir, load, .{});
     defer renderer.deinit();
+    if (shown) |color| {
+        const drawn = try renderer.draw(name, null);
+        const kept = &renderer.pictures.items[0].drawn.shot;
+        kept.renewed = drawn.shot.picture;
+        const pixels = try gpa.alloc([4]u8, drawn.shot.picture.pixels.len / 4);
+        @memset(pixels, color);
+        kept.picture.pixels = std.mem.sliceAsBytes(pixels);
+    }
     return renderer.runTest(name, null);
+}
+
+test "what the scripts of a page change reaches the window that shows it" {
+    const outcome = try runPage("changed.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a page whose window differs from a new one is stale, whatever its references say" {
+    const cases = [_]struct { name: []const u8, is_match: bool, is_new_match: bool }{
+        .{ .name = "match.html", .is_match = false, .is_new_match = true },
+        .{ .name = "mismatch.html", .is_match = true, .is_new_match = true },
+        .{ .name = "fail.html", .is_match = false, .is_new_match = false },
+    };
+    for (cases) |case| {
+        const outcome = try runShown(case.name, .{ 0, 0, 255, 255 });
+        defer outcome.deinit(testing.allocator);
+        try testing.expectEqual(.stale, std.meta.activeTag(outcome));
+        try testing.expectEqualStrings(case.name, outcome.stale.path);
+        try testing.expectEqual(case.is_match, outcome.stale.is_match);
+        try testing.expectEqual(case.is_new_match, outcome.stale.is_new_match);
+    }
+}
+
+test "a window whose motion a new one would not show is not compared with it" {
+    const outcome = try runPage("delayed.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "a page whose script takes a font away is not run" {
+    const outcome = try runPage("unfonted.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.not_run, std.meta.activeTag(outcome));
+    try testing.expectEqualStrings("takes a font away", outcome.not_run.detail);
 }
 
 test "a match whose pictures are equal passes" {

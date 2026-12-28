@@ -266,7 +266,7 @@ pub const Plan = struct {
             box.* = .{};
             display.* = .{ .outer = .inline_box };
             if (document.kind(node) != .element) continue;
-            box.* = try boxOf(arena, document, node);
+            box.* = try boxOf(arena, page, node);
             if (page.has_namespaces) try namespaces.declare(arena, document, node, box);
             display.* = guess(document, node);
         }
@@ -785,19 +785,20 @@ fn holdsSpace(document: *const Document, node: Document.Index) bool {
 
 /// The box of element `node`, with the tag, id, classes, attributes and
 /// states that selectors read.
-fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allocator.Error!style.Box {
+fn boxOf(arena: Allocator, page: *const Page, node: Document.Index) Allocator.Error!style.Box {
+    const document = &page.document;
     var box: style.Box = .{ .tag = .fromName(document.name(node)) };
     const attributes = document.attributesOf(node);
-    const has_style = document.attribute(node, "style") != null;
+    const style_number = page.styles.get(node);
     const auto_direction = autoDirection(document, node);
-    const extra = @as(usize, @intFromBool(has_style)) + @intFromBool(auto_direction != null);
+    const extra = @as(usize, @intFromBool(style_number != null)) + @intFromBool(auto_direction != null);
     const declared = try arena.alloc(style.Attribute, attributes.len + extra);
     for (declared[0..attributes.len], attributes) |*out, attribute| {
         out.* = .{ .name = .fromName(attribute.name.of(document.bytes)), .value = attribute.value.of(document.bytes) };
     }
-    if (has_style) declared[attributes.len] = .{
+    if (style_number) |number| declared[attributes.len] = .{
         .name = .fromName(Page.style_attribute),
-        .value = try arena.print("{d}", .{node}),
+        .value = try arena.print("{d}", .{number}),
     };
     if (auto_direction) |direction| declared[declared.len - 1] = .{
         .name = .fromName(direction_attribute),
@@ -807,6 +808,8 @@ fn boxOf(arena: Allocator, document: *const Document, node: Document.Index) Allo
         },
     };
     box.attributes = declared;
+    // An element that a script moves or puts others beside stays itself.
+    if (document.origin(node)) |from| box.id = .index(from);
     if (document.attribute(node, "id")) |id| if (id.len != 0) {
         box.id = zui.css.match.Index.idFromName(id);
     };
@@ -1086,7 +1089,7 @@ const Walk = struct {
             .border = .{ .widths = .{} },
             .background = .transparent,
         });
-        const opened = walk.ui.open(if (part) |which| walk.partOf(box, which) else box);
+        const opened = walk.ui.open(if (part) |which| walk.partOf(node, box, which) else box);
         walk.plan.tape_nodes[node] = @backingInt(opened);
         return opened;
     }
@@ -1387,7 +1390,7 @@ const Walk = struct {
     /// Opens the part of inline box `node` that stands before, between or
     /// after its blocks.
     fn openPart(walk: *Walk, node: Document.Index, part: Part) Tape.Node {
-        const box = walk.partOf(walk.plan.boxes[node], part);
+        const box = walk.partOf(node, walk.plan.boxes[node], part);
         const opened = walk.ui.open(if (walk.plan.is_cloned[node]) walk.marked(box, cloned_attribute, "") else box);
         // An empty text carries the font of a part that holds none of its own.
         walk.ui.write("", .{});
@@ -1397,8 +1400,12 @@ const Walk = struct {
     /// `box` with the attribute by which the user agent sheet takes from a
     /// part of a broken inline box the edges and the generated content that
     /// another part has.
-    fn partOf(walk: *Walk, box: style.Box, part: Part) style.Box {
-        return walk.marked(box, part_attribute, @tagName(part));
+    fn partOf(walk: *Walk, node: Document.Index, box: style.Box, part: Part) style.Box {
+        var own = walk.marked(box, part_attribute, @tagName(part));
+        // The parts stand beside each other, and only one can have the key that
+        // the element's place in the `Dom` gives.
+        if (walk.document.attribute(node, "id") == null) own.id = .none;
+        return own;
     }
 
     /// `box` with one attribute more, `name` of `value`.
