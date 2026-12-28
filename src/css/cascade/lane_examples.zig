@@ -125,6 +125,41 @@ test "a subgrid that runs the other way than its parent has the names of its lin
     };
 }
 
+/// A container of a subgrid of an item.
+const crossed: Element = .{ .box = .{ .id = .named("lanes"), .classes = classes(&.{"lanes"}) }, .children = &.{
+    .{ .box = .{ .classes = classes(&.{"subgrid"}) }, .children = &.{
+        .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) } },
+    } },
+} };
+
+test "left and right are the edges of the lines of a subgrid that run across those of its parent, css-align-3 §4.1" {
+    const Case = struct {
+        rules: []const u8,
+        left: f32,
+        right: f32,
+    };
+    // The rows of the parent are 24 and 72 pixels high.
+    const cases = [_]Case{
+        .{ .rules = "writing-mode: vertical-rl", .left = 24, .right = 76 },
+        .{ .rules = "writing-mode: vertical-lr; direction: rtl", .left = 0, .right = 4 },
+        .{ .rules = "writing-mode: sideways-lr", .left = 4, .right = 0 },
+        .{ .rules = "writing-mode: sideways-lr; direction: rtl", .left = 76, .right = 24 },
+    };
+    for ([_][]const u8{ "justify-self", "justify-items" }) |property| for (cases) |case| for ([_][]const u8{ "left", "right" }, [_]f32{ case.left, case.right }) |side, expected| {
+        errdefer std.debug.print("{s}: {s}, {s}\n", .{ property, side, case.rules });
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.lanes {{ display: grid; grid-template: 24px 72px / 24px 72px; width: 96px }}
+            \\.subgrid {{ display: grid-lanes; grid-template-columns: subgrid; grid-area: 1 / 1 / -1 / -1; {s} }}
+            \\.item {{ grid-column: 2; width: 20px; height: 20px }}
+            \\{s} {{ {s}: {s} }}
+        , .{ case.rules, if (std.mem.eql(u8, property, "justify-self")) ".item" else ".subgrid", property, side });
+        var window = try examples.open(&crossed, sheet);
+        defer window.deinit();
+        try testing.expectEqual(expected, examples.rect(&window, .named("item")).y - examples.rect(&window, .named("lanes")).y);
+    };
+}
+
 test "an empty subgrid that finds its tracks has each of them hold the sides of its gaps" {
     const Case = struct {
         rules: []const u8,

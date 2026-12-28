@@ -446,8 +446,9 @@ pub const Template = struct {
     }
 
     /// The same grid with its rows as columns and its columns as rows, where
-    /// the axes `subgrid` are its parent's.
-    pub fn turned(template: *const Template, subgrid: Axes) Template {
+    /// the axes `subgrid` are its parent's and its text reads right to left
+    /// where `is_right_to_left`.
+    pub fn turned(template: *const Template, subgrid: Axes, is_right_to_left: bool) Template {
         var lanes = template.lanes;
         if (template.stackingAxis(subgrid)) |axis| lanes.?.direction = switch (axis) {
             .horizontal => .column,
@@ -469,9 +470,9 @@ pub const Template = struct {
             .column_gap = template.row_gap,
             .row_gap = template.column_gap,
             .justify_items = template.align_items,
-            .align_items = template.justify_items,
+            .align_items = css_alignment.alongText(template.justify_items, is_right_to_left),
             .justify_content = template.align_content,
-            .align_content = template.justify_content,
+            .align_content = css_alignment.alongText(template.justify_content, is_right_to_left),
         };
     }
 
@@ -609,10 +610,12 @@ pub const Item = struct {
     /// What it declares as a subgrid, when it is one.
     subgrid: ?*const Subgrid = null,
 
-    /// Gives the item of a grid whose rows are its columns its place there.
-    pub noinline fn turn(item: *Item) void {
+    /// Gives the item of a grid whose rows are its columns, and whose text
+    /// reads right to left where `is_right_to_left`, its place there.
+    pub noinline fn turn(item: *Item, is_right_to_left: bool) void {
         std.mem.swap(Placement, &item.column, &item.row);
         std.mem.swap(SelfAlignment, &item.justify_self, &item.align_self);
+        item.align_self = css_alignment.alongText(item.align_self, is_right_to_left);
     }
 
     pub fn placement(item: *const Item, axis: Axis) Placement {

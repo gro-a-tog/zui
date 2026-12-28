@@ -299,6 +299,7 @@ pub const Level = struct {
                 const held = try css_flows.ensureRecord(copy, gpa, record.node, .horizontal_tb);
                 const flow = modes[source.node];
                 record.is_turned = mode.isOrthogonal(flow);
+                record.is_right_to_left = held.is_rtl;
                 held.is_rtl, record.is_upward = css_flows.isReversed(mode, held.is_rtl, flow);
                 held.marks.lines = .of(flow, held.marks.lines.isSideways());
             }

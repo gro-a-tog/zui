@@ -200,6 +200,21 @@ pub fn ofOwnFlow(alignment: anytype, is_opposed: bool) @TypeOf(alignment) {
     };
 }
 
+/// `alignment`, a `grid.SelfAlignment` or a `grid.ContentAlignment`, along text
+/// that runs up or down the container, whose line-left edge is its start
+/// unless it reads right to left (css-align-3 §4.1).
+pub fn alongText(alignment: anytype, is_right_to_left: bool) @TypeOf(alignment) {
+    // `start` alone keeps a box that does not fit at the start of an area.
+    const start_safe: @TypeOf(alignment) = if (@TypeOf(alignment) == grid.ContentAlignment) .start_safe else .start;
+    return switch (alignment) {
+        .left => if (is_right_to_left) .end_safe else start_safe,
+        .left_unsafe => if (is_right_to_left) .end else .start,
+        .right => if (is_right_to_left) start_safe else .end_safe,
+        .right_unsafe => if (is_right_to_left) .start else .end,
+        else => alignment,
+    };
+}
+
 /// `alignment` for a box that shares no baseline with others, as one out of
 /// flow or among blocks does not (css-align-3 §4.2).
 pub fn alone(alignment: grid.SelfAlignment) grid.SelfAlignment {

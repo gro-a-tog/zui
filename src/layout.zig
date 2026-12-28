@@ -9194,7 +9194,7 @@ fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize, sta
         try scratch.grid_items.append(gpa, gridItem(columns, c));
         scratch.grid_items.items[index].is_in_reversed = is_reversed;
         const item = &scratch.grid_items.items[index];
-        if (container.is_turned) item.turn();
+        if (container.is_turned) item.turn(container.is_right_to_left);
         item.may_share_columns = shares_columns or item.justify_self == .baseline or item.justify_self == .last_baseline;
         try scratch.grid_nodes.append(gpa, @intCast(c));
         if (!columns.isSubgrid(c)) continue;
@@ -9202,7 +9202,7 @@ fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize, sta
         const padding = columns.layout[c].padding;
         const subgrid = scratch.grid_subgrids.addOneAssumeCapacity();
         subgrid.* = .{
-            .template = if (record.is_turned) record.template.?.turned(record.subgrid) else record.template.?.*,
+            .template = if (record.is_turned) record.template.?.turned(record.subgrid, record.is_right_to_left) else record.template.?.*,
             .columns = if (record.is_turned) record.subgrid.rows else record.subgrid.columns,
             .rows = if (record.is_turned) record.subgrid.columns else record.subgrid.rows,
             .insets = .{ .top = padding.top, .right = padding.right, .bottom = padding.bottom, .left = padding.left },

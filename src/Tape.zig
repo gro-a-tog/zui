@@ -247,6 +247,8 @@ pub const Grid = struct {
     /// from the bottom of that up.
     is_turned: bool = false,
     is_upward: bool = false,
+    /// Written by layout: whether the text of a turned one reads right to left.
+    is_right_to_left: bool = false,
     layout: u32 = 0,
     first: u32 = 0,
     last: u32 = 0,
