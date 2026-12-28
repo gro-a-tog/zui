@@ -2132,11 +2132,14 @@ fn followSheet(core: *Core, styles: *Styles, tape: *Tape, payload: u32, state: *
         };
     }
     if (state.is_placeholder) {
-        const placeholder = try pseudo_cascade.fieldLookOf(styles, core, element, .placeholder);
-        tape.texts.items[payload].color = placeholder.color orelse state.look_placeholder_color;
+        const color = try pseudo_cascade.placeholderColorOf(styles, core, element);
+        tape.texts.items[payload].color = color orelse state.look_placeholder_color;
     }
-    const selection = try pseudo_cascade.fieldLookOf(styles, core, element, .selection);
-    state.selection_color = selection.background orelse state.look_selection_color;
+    const selection = try pseudo_cascade.selectionLookOf(styles, core, element, null);
+    state.selection_color = switch (selection.background) {
+        .color => |color| color,
+        else => state.look_selection_color,
+    };
 }
 
 /// Puts each element of the selection of the field of `state` over one

@@ -240,6 +240,8 @@ pub const State = struct {
     rows: text_element.SelectionRows = .empty,
     /// What painting the highlight keeps between frames.
     room: paint.Room = .{},
+    /// What the sheet gives the selection in each element, for one frame.
+    looks: typographic.SelectionLooks = .empty,
     /// The selected text, as the last gesture that ended left it.
     text: std.ArrayList(u8) = .empty,
     scratch: std.ArrayList(u8) = .empty,
@@ -257,6 +259,7 @@ pub const State = struct {
         state.lists.deinit(gpa);
         state.rows.deinit(gpa);
         state.room.deinit(gpa);
+        state.looks.deinit(gpa);
         state.text.deinit(gpa);
         state.scratch.deinit(gpa);
         state.readers.deinit(gpa);
@@ -1333,30 +1336,27 @@ const default_accent: Color = .rgb(0x2563eb);
 /// through, as a text field's selection does.
 const highlight_alpha = 77;
 
-/// The look of a selection in source `index`: what the sheet's
-/// `::selection` rules give the innermost element around the text that
-/// they match, or the accent color.
+/// The look of a selection in source `index`: what the sheet's `::selection`
+/// rules give its element, or the accent color where they give nothing.
 fn lookOf(core: *Core, index: usize) Allocator.Error!paint.Look {
     const source = core.selection.sources.items[index];
     const accent = core.preferences.accent_color orelse default_accent;
-    var look: paint.Look = .{ .background = .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = highlight_alpha } };
-    const styles = core.styles orelse return look;
+    const default: paint.Look = .{ .background = .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = highlight_alpha } };
+    const styles = core.styles orelse return default;
     const nodes = core.views.items(.tape)[source.view].nodes.slice();
-    const parents = nodes.items(.parent);
-    var node = if (nodes.items(.kind)[source.node] == .text) parents[source.node] else source.node;
-    while (true) {
-        const found = try typographic.fieldLookOf(styles, core, .{ .view = source.view, .node = node }, .selection);
-        if (found.color != null or found.background != null) {
-            look.color = found.color;
-            if (found.background) |background| look.background = background;
-            // css-pseudo-4 §3.1 paints no background where the rule sets
-            // only the color of the text.
-            if (found.background == null) look.background = .transparent;
-            return look;
-        }
-        if (node == 0) return look;
-        node = parents[node];
-    }
+    const node = if (nodes.items(.kind)[source.node] == .text) nodes.items(.parent)[source.node] else source.node;
+    const given = try typographic.selectionLookOf(styles, core, .{ .view = source.view, .node = node }, &core.selection.looks);
+    if (given.isUnset()) return default;
+    return .{
+        .background = switch (given.background) {
+            .color => |color| color,
+            else => .transparent,
+        },
+        .color = switch (given.color) {
+            .color => |color| color,
+            else => null,
+        },
+    };
 }
 
 /// Puts the highlight of what is selected among the records of the scene.
@@ -1374,6 +1374,7 @@ fn highlight(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const lit: *Highlight = try .of(core.gpa, &core.scene.inserted.highlight);
     lit.begin();
     if (range) |held| {
+        state.looks.clearRetainingCapacity();
         const reach = reachOf(state, held);
         for (reach[0]..reach[1]) |i| try highlightSource(core, system, held, i, lit);
     }
@@ -1400,6 +1401,7 @@ test {
     _ = paint;
     _ = @import("selection/paint_test.zig");
     _ = @import("selection/drag_test.zig");
+    _ = @import("selection/look_test.zig");
 }
 
 const testing = std.testing;
