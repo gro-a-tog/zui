@@ -215,6 +215,9 @@ pub const View = struct {
     /// gave no box, in order, which it takes back when it makes a box
     /// again, until the view restyles.
     hidden: std.ArrayList(Step) = .empty,
+    /// The list style its slot hands it, once a marker inside has read it
+    /// since the view last restyled.
+    handed: ?MarkerStyle = null,
 
     fn deinit(view: *View, gpa: Allocator) void {
         view.items.deinit(gpa);
@@ -232,6 +235,7 @@ pub const View = struct {
         view.shown.clearRetainingCapacity();
         view.bytes.clearRetainingCapacity();
         view.hidden.clearRetainingCapacity();
+        view.handed = null;
     }
 
     /// The steps of `steps` of the elements inside element `node`, whose
@@ -629,6 +633,7 @@ pub fn beginView(counters: *Counters, gpa: Allocator, row: u32) Allocator.Error!
     view.steps.clearRetainingCapacity();
     view.items.clearRetainingCapacity();
     view.hidden.clearRetainingCapacity();
+    view.handed = null;
 }
 
 /// What a restyle found of an element that the counters read.
@@ -837,29 +842,46 @@ pub const MarkerStyle = struct {
 };
 
 /// The `list-style-type`, `list-style-position` and `list-style-image` of
-/// the list item `item`: those of its rules, or of the rules of the nearest
-/// element around it that sets them, since each inherits.
-pub fn markerOf(counters: *Counters, styles: *Styles, core: *const Core, item: tree.Element) Allocator.Error!MarkerStyle {
-    var style: MarkerStyle = .{};
+/// `element`: those of its rules, or of the rules of the nearest element
+/// around it that sets them, since each inherits.
+pub fn markerOf(counters: *Counters, styles: *Styles, core: *const Core, element: tree.Element) Allocator.Error!MarkerStyle {
     const rules = &styles.rules;
     var marker: ?lists.Marker = null;
     var position: ?lists.Position = null;
     var image: ?lists.Image = null;
-    var at: ?tree.Element = item;
-    while (at) |element| : (at = tree.parent(core, element)) {
+    var next: ?tree.Element = element;
+    while (next) |at| : (next = tree.parent(core, at)) {
         if (marker != null and position != null and image != null) break;
-        const entries = styles.matched.rulesOf(element);
+        if (at.view != element.view) {
+            const handed = try counters.handedTo(styles, core, element.view, at);
+            return .{ .marker = marker orelse handed.marker, .position = position orelse handed.position, .image = image orelse handed.image };
+        }
+        const entries = styles.matched.rulesOf(at);
         if (entries.len == 0) continue;
-        var found = counters.winnersIn(rules, entries, styles.matched.input.of(element), &.{ .core = core, .element = element });
-        if (found.waiting.count() != 0) try counters.settle(styles, core, element, styles.customsOf(element), .initMany(&.{ .marker, .position }), &found);
+        var found = counters.winnersIn(rules, entries, styles.matched.input.of(at), &.{ .core = core, .element = at });
+        if (found.waiting.count() != 0) try counters.settle(styles, core, at, styles.customsOf(at), .initMany(&.{ .marker, .position }), &found);
         if (marker == null) marker = found.marker;
         if (position == null) position = found.position;
         if (image == null) image = found.image;
     }
-    if (marker) |value| style.marker = value;
-    if (position) |value| style.position = value;
-    if (image) |value| style.image = value;
-    return style;
+    const initial: MarkerStyle = .{};
+    return .{ .marker = marker orelse initial.marker, .position = position orelse initial.position, .image = image orelse initial.image };
+}
+
+/// The list style that `slot` hands view `row`, which it mounts.
+fn handedTo(counters: *Counters, styles: *Styles, core: *const Core, row: u32, slot: tree.Element) Allocator.Error!MarkerStyle {
+    if (row < counters.views.items.len) if (counters.views.items[row].handed) |handed| return handed;
+    const handed = try counters.markerOf(styles, core, slot);
+    (try counters.viewOf(core.gpa, row)).handed = handed;
+    return handed;
+}
+
+/// Whether `slot` hands view `row` another list style than the markers
+/// inside it last read there.
+pub fn handsNew(counters: *Counters, styles: *Styles, core: *const Core, row: u32, slot: tree.Element) Allocator.Error!bool {
+    if (row >= counters.views.items.len) return false;
+    const handed = counters.views.items[row].handed orelse return false;
+    return !std.meta.eql(handed, try counters.markerOf(styles, core, slot));
 }
 
 /// What the quotes of a box take: its `quotes`, and the language that

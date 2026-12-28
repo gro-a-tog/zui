@@ -2546,7 +2546,8 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // put back.
             const has_new_line = child < styles.views.items.len and if (extended) hasNewLine(&styles.views.items[child], view, node) else styles.views.items[child].handed_align != .start or styles.views.items[child].handed_flow != logical.Flow.initial;
             const has_new_shadows = writes_shadows and text_shadows.isHandedNew(core, tape, node, child);
-            if ((is_handed or has_new_customs or has_new_line or has_new_shadows) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
+            const has_new_marker = counts and try styles.counters.handsNew(styles, core, child, element);
+            if ((is_handed or has_new_customs or has_new_line or has_new_shadows or has_new_marker) and !styles.hasRun(core, child)) try styles.queueHanded(core, child);
         }
     }
     if (extended and (tracks_flow or view.handed_flow != was_flow)) if (tape.layout_scratch) |scratch| {

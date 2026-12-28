@@ -112,6 +112,44 @@ test "a paragraph stands on its pixel where one of a box on a line stood before 
     }.declare);
 }
 
+/// A list in a view of its own, which declares the same after a change around
+/// it.
+const List = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *List, ui: *Ui, _: Props) !void {
+        const item = ui.openParagraph(.{ .classes = classesOf(&.{"item"}), .width = .fill }, .{});
+        defer ui.closeParagraph(item);
+        ui.write("a", .{});
+    }
+};
+
+test "a change of the list style reaches the markers of a view mounted inside (css-lists-3 §2)" {
+    const Declare = struct {
+        fn around(ui: *Ui, is_changed: bool) void {
+            const page = ui.open(.{ .classes = if (is_changed) classesOf(&.{"numbered"}) else &.{} });
+            defer ui.close(page);
+            _ = ui.mount(List, .{}, .{});
+        }
+
+        fn slot(ui: *Ui, is_changed: bool) void {
+            _ = ui.mount(List, .{}, .{ .classes = if (is_changed) classesOf(&.{"numbered"}) else &.{} });
+        }
+
+        fn takenAway(ui: *Ui, is_changed: bool) void {
+            around(ui, !is_changed);
+        }
+    };
+    for ([_][]const u8{
+        ".item { display: list-item } .numbered { list-style-type: decimal }",
+        ".item { display: list-item } .numbered { list-style-position: inside }",
+    }) |sheet| {
+        try expectRenewed(sheet, Declare.around);
+        try expectRenewed(sheet, Declare.slot);
+        try expectRenewed(sheet, Declare.takenAway);
+    }
+}
+
 /// A line with a box of the display `before`, and `after` once it changed.
 fn Boxed(comptime before: []const u8, comptime after: []const u8) type {
     return struct {
