@@ -17,6 +17,7 @@
 const std = @import("std");
 const style = @import("../style.zig");
 const css_alignment = @import("alignment.zig");
+const grid_lanes = @import("grid_lanes.zig");
 const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 
@@ -34,7 +35,7 @@ pub const Axis = enum(u1) {
     horizontal,
     vertical,
 
-    fn other(axis: Axis) Axis {
+    pub fn other(axis: Axis) Axis {
         return switch (axis) {
             .horizontal => .vertical,
             .vertical => .horizontal,
@@ -96,14 +97,14 @@ pub const Length = union(enum) {
     }
 
     /// Whether it holds a fraction of the length it resolves against.
-    fn isShare(length: Length) bool {
+    pub fn isShare(length: Length) bool {
         return length == .percent or length == .mixed;
     }
 
     /// The size `min_content`, `max_content` or `fit_content` gives an item
     /// whose content sizes are `content`, in an area `area` long, or null when
     /// that is not known, that leaves it `room`; null for any other length.
-    fn ofContent(length: Length, content: [2]f32, area: ?f32, room: f32) ?f32 {
+    pub fn ofContent(length: Length, content: [2]f32, area: ?f32, room: f32) ?f32 {
         return switch (length) {
             .min_content => content[0],
             .max_content => content[1],
@@ -134,14 +135,14 @@ pub const Margin = struct {
         return .{ .top = side, .right = side, .bottom = side, .left = side };
     }
 
-    fn start(margin: Margin, axis: Axis) Length {
+    pub fn start(margin: Margin, axis: Axis) Length {
         return switch (axis) {
             .horizontal => margin.left,
             .vertical => margin.top,
         };
     }
 
-    fn end(margin: Margin, axis: Axis) Length {
+    pub fn end(margin: Margin, axis: Axis) Length {
         return switch (axis) {
             .horizontal => margin.right,
             .vertical => margin.bottom,
@@ -171,6 +172,14 @@ pub const Breadth = union(enum) {
     /// as `calc(50% - 20px)` gives, which resolves as `percent` does
     /// (§track-sizes).
     mixed: Length.Mixed,
+
+    /// Whether it is CSS's `<fixed-breadth>`, a length or a percent.
+    fn isLength(breadth: Breadth) bool {
+        return switch (breadth) {
+            .fixed, .percent, .mixed => true,
+            .fr, .min_content, .max_content, .auto => false,
+        };
+    }
 };
 
 /// How one track sizes: CSS's `<track-size>` (§track-sizes).
@@ -213,6 +222,16 @@ pub const TrackSize = union(enum) {
     /// CSS's `fit-content(limit)`.
     pub fn fitContent(limit: Length) TrackSize {
         return .{ .fit_content = limit };
+    }
+
+    /// Whether it is CSS's `<fixed-size>`, as each track beside an automatic
+    /// repeat has to be (§auto-repeat).
+    pub fn isFixed(size: TrackSize) bool {
+        return switch (size) {
+            .breadth => |breadth| breadth.isLength(),
+            .range => |range| range.min.isLength() or range.max.isLength(),
+            .fit_content => false,
+        };
     }
 };
 
@@ -294,6 +313,11 @@ pub const SelfAlignment = enum(u8) {
     left_unsafe,
     right,
     right_unsafe,
+    /// The side that the items of `grid-lanes` stack from, and `start` in a
+    /// grid: CSS's `flow-start` and `flex-start` (css-align-3 §4.1).
+    flow_start,
+    flow_end,
+    flow_end_safe,
 
     fn isBaseline(alignment: SelfAlignment) bool {
         return alignment == .baseline or alignment == .last_baseline;
@@ -330,6 +354,7 @@ pub const ContentAlignment = enum(u8) {
     space_around,
     /// The space at either end and between any two tracks is the same.
     space_evenly,
+    start_safe,
     center_safe,
     end_safe,
     /// The left edge of the container, and `start` for rows.
@@ -337,6 +362,41 @@ pub const ContentAlignment = enum(u8) {
     left_unsafe,
     right,
     right_unsafe,
+    /// As `SelfAlignment` says.
+    flow_start,
+    flow_end,
+    flow_end_safe,
+};
+
+/// How a container of `grid-lanes` packs its items into the tracks of its
+/// grid axis (css-grid-3 §grid-lanes-model). Its stacking axis has no
+/// tracks: each item goes after those before it in the same tracks.
+pub const Lanes = struct {
+    direction: Direction = .normal,
+    /// CSS's `fill-reverse`: the items stack from the end of the stacking
+    /// axis.
+    is_fill_reversed: bool = false,
+    /// CSS's `track-reverse`: placement takes the last tracks first.
+    is_track_reversed: bool = false,
+    /// CSS's `dense` in `grid-lanes-pack`: an item fills a space that a
+    /// spanning item left before it.
+    is_dense: bool = false,
+    /// CSS's `fit-tolerance`: how much further along the stacking axis one
+    /// place may lie than another and still count as level with it. A
+    /// percent is of the content box along the grid axis, and `auto` is
+    /// `infinite`.
+    tolerance: Length = .{ .fixed = 16 },
+
+    /// CSS's `grid-lanes-direction` (§grid-lanes-direction-property).
+    pub const Direction = enum {
+        /// `row` where the template gives rows and no columns, and `column`
+        /// elsewhere.
+        normal,
+        /// The tracks are rows, and the items stack across.
+        row,
+        /// The tracks are columns, and the items stack down.
+        column,
+    };
 };
 
 /// What a grid container declares for its grid.
@@ -369,10 +429,32 @@ pub const Template = struct {
     align_items: SelfAlignment = .normal,
     justify_content: ContentAlignment = .normal,
     align_content: ContentAlignment = .normal,
+    /// What CSS's `display: grid-lanes` declares past a grid, or null for a
+    /// grid.
+    lanes: ?Lanes = null,
 
-    /// The same grid with its rows as columns and its columns as rows.
-    pub fn turned(template: *const Template) Template {
+    /// The axis along which the items of `grid-lanes` stack where the axes
+    /// `subgrid` are its parent's, or null for a grid (css-grid-3
+    /// §grid-lanes-direction-property).
+    pub fn stackingAxis(template: *const Template, subgrid: Axes) ?Axis {
+        const lanes = template.lanes orelse return null;
+        return switch (lanes.direction) {
+            .normal => if (template.columns.len == 0 and !subgrid.columns and (template.rows.len != 0 or subgrid.rows)) .horizontal else .vertical,
+            .row => .horizontal,
+            .column => .vertical,
+        };
+    }
+
+    /// The same grid with its rows as columns and its columns as rows, where
+    /// the axes `subgrid` are its parent's.
+    pub fn turned(template: *const Template, subgrid: Axes) Template {
+        var lanes = template.lanes;
+        if (template.stackingAxis(subgrid)) |axis| lanes.?.direction = switch (axis) {
+            .horizontal => .column,
+            .vertical => .row,
+        };
         return .{
+            .lanes = lanes,
             .columns = template.rows,
             .rows = template.columns,
             .areas = template.areas,
@@ -393,7 +475,7 @@ pub const Template = struct {
         };
     }
 
-    fn tracks(template: *const Template, axis: Axis) []const TrackPart {
+    pub fn tracks(template: *const Template, axis: Axis) []const TrackPart {
         return switch (axis) {
             .horizontal => template.columns,
             .vertical => template.rows,
@@ -408,7 +490,7 @@ pub const Template = struct {
         return if (sizes.len == 0) &.{TrackSize.auto} else sizes;
     }
 
-    fn gap(template: *const Template, axis: Axis) Length {
+    pub fn gap(template: *const Template, axis: Axis) Length {
         return switch (axis) {
             .horizontal => template.column_gap,
             .vertical => template.row_gap,
@@ -422,7 +504,7 @@ pub const Template = struct {
         };
     }
 
-    fn content(template: *const Template, axis: Axis) ContentAlignment {
+    pub fn content(template: *const Template, axis: Axis) ContentAlignment {
         return switch (axis) {
             .horizontal => template.justify_content,
             .vertical => template.align_content,
@@ -533,7 +615,7 @@ pub const Item = struct {
         std.mem.swap(SelfAlignment, &item.justify_self, &item.align_self);
     }
 
-    fn placement(item: *const Item, axis: Axis) Placement {
+    pub fn placement(item: *const Item, axis: Axis) Placement {
         return switch (axis) {
             .horizontal => item.column,
             .vertical => item.row,
@@ -551,16 +633,22 @@ pub const Item = struct {
         };
     }
 
-    fn alignment(item: *const Item, axis: Axis, template: *const Template) SelfAlignment {
-        const own = switch (axis) {
-            .horizontal => item.justify_self,
-            .vertical => item.align_self,
-        };
-        const used = if (own == .auto) template.items(axis) else own;
+    pub fn alignment(item: *const Item, axis: Axis, template: *const Template) SelfAlignment {
+        const used = item.declaredAlignment(axis, template);
         return switch (used) {
             .auto, .normal => if (item.has_ratio) item.ratioAlignment(axis, template) else .stretch,
             else => used,
         };
+    }
+
+    /// What it declares for its alignment along `axis`, or what the grid does
+    /// for its items.
+    pub inline fn declaredAlignment(item: *const Item, axis: Axis, template: *const Template) SelfAlignment {
+        const own = switch (axis) {
+            .horizontal => item.justify_self,
+            .vertical => item.align_self,
+        };
+        return if (own == .auto) template.items(axis) else own;
     }
 
     /// What `normal` aligns an item with an aspect ratio as along `axis`
@@ -600,21 +688,21 @@ pub const Item = struct {
         return @max(clampSize(height, item.min_height.resolve(area) orelse 0, item.max_height.resolve(area) orelse inf), 0);
     }
 
-    fn size(item: *const Item, axis: Axis) Length {
+    pub fn size(item: *const Item, axis: Axis) Length {
         return switch (axis) {
             .horizontal => item.width,
             .vertical => item.height,
         };
     }
 
-    fn minimum(item: *const Item, axis: Axis) Length {
+    pub fn minimum(item: *const Item, axis: Axis) Length {
         return switch (axis) {
             .horizontal => item.min_width,
             .vertical => item.min_height,
         };
     }
 
-    fn maximum(item: *const Item, axis: Axis) Length {
+    pub fn maximum(item: *const Item, axis: Axis) Length {
         return switch (axis) {
             .horizontal => item.max_width,
             .vertical => item.max_height,
@@ -631,14 +719,14 @@ pub const Insets = struct {
     bottom: f32 = 0,
     left: f32 = 0,
 
-    fn start(insets: Insets, axis: Axis) f32 {
+    pub fn start(insets: Insets, axis: Axis) f32 {
         return switch (axis) {
             .horizontal => insets.left,
             .vertical => insets.top,
         };
     }
 
-    fn end(insets: Insets, axis: Axis) f32 {
+    pub fn end(insets: Insets, axis: Axis) f32 {
         return switch (axis) {
             .horizontal => insets.right,
             .vertical => insets.bottom,
@@ -673,7 +761,7 @@ pub const Subgrid = struct {
     /// How many of the items after it are its own items and theirs.
     count: u32 = 0,
 
-    fn axis(subgrid: *const Subgrid, along: Axis) bool {
+    pub fn axis(subgrid: *const Subgrid, along: Axis) bool {
         return switch (along) {
             .horizontal => subgrid.columns,
             .vertical => subgrid.rows,
@@ -682,7 +770,7 @@ pub const Subgrid = struct {
 
     /// The size along `along` of its content box, where `placed` says how
     /// large the subgrid is.
-    fn content(subgrid: *const Subgrid, along: Axis, placed: *const Placed) f32 {
+    pub fn content(subgrid: *const Subgrid, along: Axis, placed: *const Placed) f32 {
         return @max(placed.size[@backingInt(along)] - subgrid.insets.start(along) - subgrid.insets.end(along), 0);
     }
 };
@@ -708,6 +796,9 @@ pub const Space = struct {
     /// Whether the tracks made the content box, which a maximum then cut:
     /// they grow to their limits past it.
     is_cut: bool = false,
+    /// Whether the content gives the content box its height, of which an item
+    /// of lanes then takes no share (CSS 2.2 §10.5), and only the gap does.
+    is_open: bool = false,
 
     /// A content box of a known size.
     pub fn definite(length: f32) Space {
@@ -718,7 +809,7 @@ pub const Space = struct {
     pub const max_content: Space = .{ .available = .max_content };
 
     /// The size of the content box when it is known, within the limits.
-    fn size(space: Space) ?f32 {
+    pub fn size(space: Space) ?f32 {
         return switch (space.available) {
             .definite => |length| clampSize(length, space.min, space.max),
             .min_content, .max_content => null,
@@ -727,7 +818,7 @@ pub const Space = struct {
 
     /// The constraint the container is sized under, or null for a size that
     /// is known.
-    fn constraint(space: Space) ?Intrinsic {
+    pub fn constraint(space: Space) ?Intrinsic {
         return switch (space.available) {
             .definite => null,
             .min_content => .min_content,
@@ -751,11 +842,16 @@ pub const Rect = struct {
 };
 
 /// A run of tracks, by the index of the first and one past the last.
-const Run = struct {
+pub const Run = struct {
     start: u32,
     end: u32,
 
-    fn count(run: Run) u32 {
+    /// `span` tracks from `start` on.
+    pub fn from(start: u32, span: u32) Run {
+        return .{ .start = start, .end = start + span };
+    }
+
+    pub fn count(run: Run) u32 {
         return run.end - run.start;
     }
 };
@@ -771,11 +867,11 @@ const Function = union(enum) {
     /// An upper bound of `fit-content()`, with its limit.
     fit_content: f32,
 
-    fn isFlexible(function: Function) bool {
+    pub fn isFlexible(function: Function) bool {
         return function == .fr;
     }
 
-    fn isIntrinsic(function: Function) bool {
+    pub fn isIntrinsic(function: Function) bool {
         return switch (function) {
             .min_content, .max_content, .auto, .fit_content => true,
             .fixed, .fr => false,
@@ -833,7 +929,7 @@ fn clampSize(value: f32, min: f32, max: f32) f32 {
 }
 
 /// One track of the implicit grid and what sizing finds for it.
-const Track = struct {
+pub const Track = struct {
     size: TrackSize,
     /// Whether it came from an `auto-fit` repeat.
     is_auto_fit: bool = false,
@@ -860,6 +956,11 @@ const Track = struct {
     is_inflexible: bool = false,
     /// Where it starts after alignment, from the start of the content box.
     offset: f32 = 0,
+
+    /// Whether it and `other` have the same sizing functions.
+    pub fn sizesAs(track: *const Track, other: *const Track) bool {
+        return std.meta.eql(track.min, other.min) and std.meta.eql(track.max, other.max);
+    }
 };
 
 /// Where an item's placement put it along one axis before auto-placement:
@@ -869,7 +970,7 @@ const Resolved = union(enum) {
     definite: struct { start: i32, end: i32 },
     auto: u32,
 
-    fn isDefinite(resolved: Resolved) bool {
+    pub fn isDefinite(resolved: Resolved) bool {
         return resolved == .definite;
     }
 
@@ -882,7 +983,7 @@ const Resolved = union(enum) {
 
     /// The lines clamped to a grid of `span` tracks with no implicit ones,
     /// of which they hold at least one, or a span no larger than it.
-    fn within(resolved: Resolved, span: u32) Resolved {
+    pub fn within(resolved: Resolved, span: u32) Resolved {
         const last: i32 = @intCast(span);
         return switch (resolved) {
             .definite => |lines| inside: {
@@ -895,7 +996,7 @@ const Resolved = union(enum) {
 };
 
 /// What layout keeps for one item.
-const Placed = struct {
+pub const Placed = struct {
     resolved: [2]Resolved = .{ .{ .auto = 1 }, .{ .auto = 1 } },
     /// The tracks it is in, per axis, numbered from 0 at the start of the
     /// implicit grid.
@@ -945,7 +1046,7 @@ const Placed = struct {
     /// axis, where it aligns by a baseline there.
     sharer: [2]u32 = .{ 0, 0 },
 
-    const none = std.math.maxInt(u32);
+    pub const none = std.math.maxInt(u32);
 
     /// The row it starts in, or where `is_first` is false the one it ends in,
     /// numbered as the rows of the layout that sizes them.
@@ -965,7 +1066,7 @@ const Placed = struct {
 
 /// What one item contributes to the tracks of one axis while they are sized
 /// (§algo-content, css-sizing-3 §intrinsic-contribution).
-const Contribution = struct {
+pub const Contribution = struct {
     /// The smallest outer size it can have: its minimum contribution.
     minimum: f32 = 0,
     min_content: f32 = 0,
@@ -1013,7 +1114,7 @@ const Area = struct {
 };
 
 /// An item that aligns by a baseline along an axis.
-const Sharer = struct {
+pub const Sharer = struct {
     /// Its number among the items of its layout.
     number: u32,
     baseline: Baseline,
@@ -1023,7 +1124,7 @@ const Sharer = struct {
 
     /// Whether its size along `axis` is a share of `tracks` that their content
     /// sizes, which leaves the item its fallback alignment (§row-align).
-    fn isCyclic(axis: Axis, item: *const Item, placed: *const Placed, tracks: []const Track) bool {
+    pub fn isCyclic(axis: Axis, item: *const Item, placed: *const Placed, tracks: []const Track) bool {
         const run = placed.outer[@backingInt(axis)];
         return switch (item.size(axis)) {
             .percent, .mixed => for (tracks[run.start..run.end]) |track| {
@@ -1035,7 +1136,7 @@ const Sharer = struct {
 
     /// How far its baseline lies inside the end of its tracks along `axis` that
     /// its group stands at.
-    fn reach(sharer: *const Sharer, axis: Axis, item: *const Item, placed: *const Placed) f32 {
+    pub fn reach(sharer: *const Sharer, axis: Axis, item: *const Item, placed: *const Placed) f32 {
         const width = placed.area[0];
         const margin = if (sharer.baseline.is_high) item.margin.end(axis) else item.margin.start(axis);
         const extra = placed.extra[@backingInt(axis)][@intFromBool(sharer.baseline.is_high)];
@@ -1122,11 +1223,13 @@ pub const Layout = struct {
     /// The size of the content box that `arrange` last placed the tracks of
     /// each axis in.
     size: [2]f32 = @splat(0),
+    /// How the items stack in a container of `grid-lanes`.
+    stack: grid_lanes.Stack = .{},
 
     pub const empty: Layout = .{};
 
     /// Whether the tracks of `axis` run from its end.
-    fn isTurned(layout: *const Layout, axis: Axis) bool {
+    pub fn isTurned(layout: *const Layout, axis: Axis) bool {
         return layout.is_reversed[@backingInt(axis)];
     }
 
@@ -1145,6 +1248,7 @@ pub const Layout = struct {
         layout.flexible.deinit(gpa);
         layout.baseline_reaches.deinit(gpa);
         for (&layout.sharers) |*list| list.deinit(gpa);
+        layout.stack.deinit(gpa);
         layout.* = undefined;
     }
 
@@ -1254,14 +1358,18 @@ pub const Layout = struct {
     /// often an `auto-fill` or `auto-fit` repeat repeats. Placement keeps its
     /// result while the template, the items and that count are unchanged.
     pub fn place(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, spaces: [2]Space) Allocator.Error!bool {
-        const repeats: [2]u32 = .{
+        var repeats: [2]u32 = .{
             autoRepeatCount(template.columns, spaces[0], template.column_gap),
             autoRepeatCount(template.rows, spaces[1], template.row_gap),
         };
         for ([2]Axis{ .horizontal, .vertical }) |axis| {
             layout.gap[@backingInt(axis)] = resolveGap(template.gap(axis), spaces[@backingInt(axis)].size());
         }
-        const key = placementKey(template, items, repeats) +% @intFromBool(layout.is_reversed[0]);
+        var key = placementKey(template, items, repeats) +% @intFromBool(layout.is_reversed[0]);
+        if (template.lanes != null) {
+            @branchHint(.unlikely);
+            key = grid_lanes.prepare(layout, template, spaces, key, &repeats);
+        }
         if (layout.is_placed and key == layout.placement_key and layout.placed.items.len == items.len) {
             // Gaps, margins and insets move no item to other tracks, but the
             // margins of subgrid edges come from them.
@@ -1272,6 +1380,7 @@ pub const Layout = struct {
             return false;
         }
         layout.is_placed = false;
+        if (template.lanes == null) layout.stack.leave();
 
         try layout.placed.resize(gpa, items.len);
         layout.view = layout.placed.items;
@@ -1282,8 +1391,16 @@ pub const Layout = struct {
         const children = try layout.relate(gpa, items);
         while (layout.subgrids.items.len < children) try layout.subgrids.append(gpa, .empty);
         layout.has_subgrids = children > 0;
-        layout.has_turned_subgrids = false;
+        layout.placement_key = key;
+        try layout.placeTree(gpa, template, items, repeats);
+        layout.is_placed = true;
+        return true;
+    }
 
+    /// Places the items in a grid whose automatic repeats repeat `repeats`
+    /// times, and those of each subgrid in it, once `relate` has related them.
+    pub fn placeTree(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, repeats: [2]u32) Allocator.Error!void {
+        layout.has_turned_subgrids = false;
         try layout.prepareGrid(gpa, template, repeats, .{ null, null });
         try layout.placeItems(gpa, template, items, .{ null, null });
         // Each subgrid places its items once its parent has placed it, and
@@ -1302,10 +1419,8 @@ pub const Layout = struct {
             if (!std.meta.eql(item.is_reversed, item.is_in_reversed)) layout.has_turned_subgrids = true;
             try child.placeSubgrid(gpa, subgrid, items[index + 1 ..][0..count], parent, placed);
         }
+        if (layout.has_subgrids) grid_lanes.markSizers(layout, items);
         layout.lift(items);
-        layout.placement_key = key;
-        layout.is_placed = true;
-        return true;
     }
 
     /// Finds which subgrid each item is an item of, how deep it is, and
@@ -1334,7 +1449,7 @@ pub const Layout = struct {
 
     /// Whether item `placed` is an item of this layout's grid, and not of a
     /// subgrid inside it.
-    fn owns(layout: *const Layout, placed: *const Placed) bool {
+    pub fn owns(layout: *const Layout, placed: *const Placed) bool {
         return placed.owner == layout.self;
     }
 
@@ -1357,6 +1472,10 @@ pub const Layout = struct {
                 try layout.expand(gpa, axis, template.tracks(axis), repeats[index]);
                 layout.explicit_count[index] = @intCast(@max(layout.explicit[index].items.len, layout.area_count[index]));
             }
+        }
+        if (layout.stack.axis) |axis| {
+            @branchHint(.unlikely);
+            try grid_lanes.dropTracks(layout, gpa, axis);
         }
     }
 
@@ -1395,6 +1514,10 @@ pub const Layout = struct {
     /// `spans` gives, a subgrid has no implicit tracks, so each area is
     /// clamped to the explicit grid (§subgrid-implicit).
     fn placeItems(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, spans: [2]?u32) Allocator.Error!void {
+        if (layout.stack.axis != null) {
+            @branchHint(.unlikely);
+            return grid_lanes.place(layout, gpa, template, items, spans);
+        }
         // Each item's lines, in the explicit grid's numbering, and how far
         // the definite ones reach before and after it.
         var least: [2]i32 = .{ 0, 0 };
@@ -1452,6 +1575,7 @@ pub const Layout = struct {
     /// overlaps (§subgrid-line-name-inheritance, §subgrid-area-inheritance).
     fn placeSubgrid(layout: *Layout, gpa: Allocator, subgrid: *const Subgrid, items: []const Item, parent: *const Layout, placed: *const Placed) Allocator.Error!void {
         const template = &subgrid.template;
+        grid_lanes.enter(&layout.stack, template);
         var spans: [2]?u32 = .{ null, null };
         var repeats: [2]u32 = .{ 0, 0 };
         for ([2]Axis{ .horizontal, .vertical }) |axis| {
@@ -1477,6 +1601,9 @@ pub const Layout = struct {
         for ([2]Axis{ .horizontal, .vertical }) |axis| {
             const index = @backingInt(axis);
             const span = spans[index] orelse continue;
+            // One that finds its own lanes takes no names, which would tell
+            // where it went (css-grid-3 §subgrids).
+            if (parent.stack.axis == axis.other() and placed.resolved[index] == .auto) continue;
             for (parent.names.items) |entry| {
                 if (entry.axis != axis) continue;
                 const far = if (entry.suffix == .none) null else parent.farEdge(entry);
@@ -1542,8 +1669,14 @@ pub const Layout = struct {
     /// axis, its tracks in that layout's numbering, and the margin its
     /// subgrids add at its edges, from the outermost item in.
     fn lift(layout: *Layout, items: []const Item) void {
-        defer if (layout.has_subgrids) layout.findBareEdges();
-        for (items, layout.view) |*item, *placed| {
+        layout.liftRange(items, 0, items.len);
+        if (layout.has_subgrids) layout.findBareEdges();
+    }
+
+    /// `lift` for the items from `first` up to `last`, once those before them
+    /// are lifted.
+    pub fn liftRange(layout: *Layout, items: []const Item, first: usize, last: usize) void {
+        for (items[first..last], layout.view[first..last]) |*item, *placed| {
             for ([2]Axis{ .horizontal, .vertical }) |axis| {
                 const index = @backingInt(axis);
                 placed.is_empty[index] = if (item.subgrid) |subgrid| subgrid.axis(axis) else false;
@@ -1596,7 +1729,7 @@ pub const Layout = struct {
 
     /// The gap along `axis` of the layout that sizes the tracks of the
     /// subgrid at `subgrid`, which takes them from its parent.
-    fn sizerGap(layout: *const Layout, items: []const Item, subgrid: u32, axis: Axis) f32 {
+    pub fn sizerGap(layout: *const Layout, items: []const Item, subgrid: u32, axis: Axis) f32 {
         const index = @backingInt(axis);
         var at = layout.view[subgrid].owner;
         while (at != Placed.none) : (at = layout.view[at].owner) {
@@ -1658,7 +1791,7 @@ pub const Layout = struct {
 
     /// Fills `order` with the items in order-modified document order: by
     /// `order`, then by index.
-    fn sortOrder(layout: *Layout, gpa: Allocator, items: []const Item) Allocator.Error!void {
+    pub fn sortOrder(layout: *Layout, gpa: Allocator, items: []const Item) Allocator.Error!void {
         layout.order.clearRetainingCapacity();
         var is_sorted = true;
         var last: i32 = std.math.minInt(i32);
@@ -1892,7 +2025,7 @@ pub const Layout = struct {
     /// Builds the tracks of the implicit grid, `counts` of them, from the
     /// templates and the sizes of implicit tracks (§auto-tracks), and
     /// collapses the empty `auto-fit` tracks.
-    fn buildTracks(layout: *Layout, gpa: Allocator, template: *const Template, counts: [2]u32) Allocator.Error!void {
+    pub fn buildTracks(layout: *Layout, gpa: Allocator, template: *const Template, counts: [2]u32) Allocator.Error!void {
         for ([2]Axis{ .horizontal, .vertical }) |axis| {
             const index = @backingInt(axis);
             const list = &layout.tracks[index];
@@ -1956,7 +2089,7 @@ pub const Layout = struct {
 
     /// Resolves an item's placement along `axis` to lines of the explicit
     /// grid, or to a span still to place.
-    fn resolve(layout: *const Layout, axis: Axis, placement: Placement) Resolved {
+    pub fn resolve(layout: *const Layout, axis: Axis, placement: Placement) Resolved {
         const edges = layout.edgesOf(axis, placement);
         if (edges.start) |first| {
             const last = edges.end orelse if (edges.end_span) |span| layout.spanEnd(axis, first, span) else first + 1;
@@ -2282,11 +2415,18 @@ pub const Layout = struct {
     /// asked with the height the rows will give the item when they all have
     /// a fixed upper bound, as §algo-grid-sizing step 1 assumes.
     pub fn measure(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, context: anytype) !void {
-        const index = @backingInt(axis);
-        // A subgrid that sizes its own tracks along the axis is as large as
-        // its grid there with its insets, and the innermost go first.
-        var position = if (layout.has_subgrids) items.len else 0;
-        while (position > 0) {
+        if (layout.has_subgrids) try layout.measureSubgrids(gpa, axis, items, 0, items.len, context);
+        try layout.measureOwn(gpa, layout, axis, template, items, context);
+        if (axis == .vertical or !layout.has_subgrids) return;
+        for (layout.subgrids.items) |child| layout.has_height_dependent = layout.has_height_dependent or child.has_height_dependent;
+    }
+
+    /// `measure` for the subgrids among the items from `first` up to `last`: one
+    /// that sizes its own tracks along `axis` is as large as its grid there with
+    /// its insets, and the innermost go first.
+    pub fn measureSubgrids(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item, first: usize, last: usize, context: anytype) !void {
+        var position = last;
+        while (position > first) {
             position -= 1;
             const subgrid = items[position].subgrid orelse continue;
             if (subgrid.axis(axis)) continue;
@@ -2294,19 +2434,16 @@ pub const Layout = struct {
             const child = &layout.subgrids.items[placed.child];
             const own = items[position + 1 ..][0..subgridCount(items, position)];
             try child.measureOwn(gpa, layout, axis, &subgrid.template, own, context);
-            placed.content[index] = try child.subgridContent(gpa, axis, subgrid, own);
+            placed.content[@backingInt(axis)] = try layout.subgridContent(gpa, child, axis, subgrid, own);
         }
-        try layout.measureOwn(gpa, layout, axis, template, items, context);
-        if (axis == .vertical or !layout.has_subgrids) return;
-        for (layout.subgrids.items) |child| layout.has_height_dependent = layout.has_height_dependent or child.has_height_dependent;
     }
 
     /// The least and the largest size along `axis` of `subgrid`, whose tracks
-    /// there this layout sizes from its `items`, with its insets.
-    fn subgridContent(layout: *Layout, gpa: Allocator, axis: Axis, subgrid: *const Subgrid, items: []const Item) Allocator.Error![2]f32 {
+    /// there its layout `child` sizes from its `items`, with its insets.
+    fn subgridContent(layout: *Layout, gpa: Allocator, child: *Layout, axis: Axis, subgrid: *const Subgrid, items: []const Item) Allocator.Error![2]f32 {
         const insets = subgrid.insets.start(axis) + subgrid.insets.end(axis);
-        const largest = try layout.sizeTracks(gpa, axis, &subgrid.template, items, .max_content) + insets;
-        const least = if (axis == .horizontal) try layout.sizeTracks(gpa, axis, &subgrid.template, items, .min_content) + insets else largest;
+        const largest = try layout.sizeSubgrid(gpa, child, axis, &subgrid.template, items, .max_content) + insets;
+        const least = if (axis == .horizontal) try layout.sizeSubgrid(gpa, child, axis, &subgrid.template, items, .min_content) + insets else largest;
         return .{ least, largest };
     }
 
@@ -2315,7 +2452,11 @@ pub const Layout = struct {
     /// the baselines of those that align by one. `items` are this layout's
     /// own, which `template` lays out. `whole` is the layout of the grid that
     /// this one is in, itself for a grid of its own.
-    fn measureOwn(layout: *Layout, gpa: Allocator, whole: *const Layout, axis: Axis, template: *const Template, items: []const Item, context: anytype) !void {
+    fn measureOwn(layout: *Layout, gpa: Allocator, whole: *Layout, axis: Axis, template: *const Template, items: []const Item, context: anytype) !void {
+        if (axis == .vertical and layout.stack.axis == .vertical) {
+            @branchHint(.unlikely);
+            return grid_lanes.stackDown(whole, layout, gpa, template, items, context);
+        }
         if (axis == .horizontal) layout.has_height_dependent = false;
         layout.sharers[@backingInt(axis)].clearRetainingCapacity();
         for (layout.view, layout.base..) |*placed, number| {
@@ -2380,7 +2521,7 @@ pub const Layout = struct {
 
     /// What `placed` shares along `axis` as this layout last measured it, or
     /// null where it aligns by no baseline.
-    fn sharerOf(layout: *const Layout, axis: Axis, placed: *const Placed) ?*const Sharer {
+    pub fn sharerOf(layout: *const Layout, axis: Axis, placed: *const Placed) ?*Sharer {
         const index = @backingInt(axis);
         const at = placed.sharer[index];
         const sharers = layout.sharers[index].items;
@@ -2389,14 +2530,14 @@ pub const Layout = struct {
 
     /// The template of the grid `placed` is an item of: this layout's, or a
     /// subgrid's whose items take their tracks from it.
-    fn ownerTemplate(layout: *const Layout, template: *const Template, items: []const Item, placed: *const Placed) *const Template {
+    pub fn ownerTemplate(layout: *const Layout, template: *const Template, items: []const Item, placed: *const Placed) *const Template {
         if (placed.owner == layout.self) return template;
         return &items[placed.owner - layout.base].subgrid.?.template;
     }
 
     /// Whether this layout sizes the tracks `placed` is in along `axis`,
     /// and `placed` contributes to them.
-    fn isSizing(layout: *const Layout, placed: *const Placed, axis: Axis) bool {
+    pub fn isSizing(layout: *const Layout, placed: *const Placed, axis: Axis) bool {
         const index = @backingInt(axis);
         return placed.sizer[index] == layout.depth and !placed.is_empty[index];
     }
@@ -2460,7 +2601,7 @@ pub const Layout = struct {
             const child = &layout.subgrids.items[placed.child];
             const own = items[position + 1 ..][0..subgridCount(items, position)];
             is_changed = try child.remeasureOwn(&subgrid.template, own, context) or is_changed;
-            if (is_changed) placed.content[0] = try child.subgridContent(gpa, .horizontal, subgrid, own);
+            if (is_changed) placed.content[0] = try layout.subgridContent(gpa, child, .horizontal, subgrid, own);
         }
         return try layout.remeasureOwn(template, items, context) or is_changed;
     }
@@ -2482,6 +2623,31 @@ pub const Layout = struct {
     /// algorithm, from the content sizes `measure` left, and returns the
     /// size of the grid along it: the tracks and their gutters.
     pub fn sizeTracks(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, space: Space) Allocator.Error!f32 {
+        if (layout.stack.is_sizing) {
+            @branchHint(.unlikely);
+            return grid_lanes.sizeTracks(layout, layout, gpa, axis, template, items, space);
+        }
+        layout.initTracks(axis, template, space);
+        try layout.prepareContributions(gpa, axis, template, items);
+        if (layout.has_bare_edges) layout.holdBareEdges(axis, items);
+        layout.resolveIntrinsic(axis, space);
+        layout.maximize(axis, space);
+        layout.expandFlexible(axis, space);
+        layout.stretchAuto(axis, template.content(axis), space);
+        return layout.sum(axis);
+    }
+
+    /// `sizeTracks` for `child`, the layout of a subgrid in this one.
+    fn sizeSubgrid(layout: *Layout, gpa: Allocator, child: *Layout, axis: Axis, template: *const Template, items: []const Item, space: Space) Allocator.Error!f32 {
+        if (child.stack.is_sizing) {
+            @branchHint(.unlikely);
+            return grid_lanes.sizeTracks(layout, child, gpa, axis, template, items, space);
+        }
+        return child.sizeTracks(gpa, axis, template, items, space);
+    }
+
+    /// §algo-init, and the gap between the tracks.
+    pub inline fn initTracks(layout: *Layout, axis: Axis, template: *const Template, space: Space) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
         const basis = space.size();
@@ -2489,7 +2655,6 @@ pub const Layout = struct {
         // content box is not known.
         layout.gap[index] = resolveGap(template.gap(axis), basis);
 
-        // §algo-init.
         for (tracks) |*track| {
             if (track.is_collapsed) {
                 track.min = .{ .fixed = 0 };
@@ -2504,18 +2669,10 @@ pub const Layout = struct {
             track.is_growable = false;
             track.is_touched = false;
         }
-
-        try layout.prepareContributions(gpa, axis, template, items);
-        if (layout.has_bare_edges) layout.holdBareEdges(axis, items);
-        layout.resolveIntrinsic(axis, space);
-        layout.maximize(axis, space);
-        layout.expandFlexible(axis, space);
-        layout.stretchAuto(axis, template.content(axis), space);
-        return layout.sum(axis);
     }
 
     /// The size of the tracks of `axis` and their gutters.
-    fn sum(layout: *const Layout, axis: Axis) f32 {
+    pub fn sum(layout: *const Layout, axis: Axis) f32 {
         const index = @backingInt(axis);
         var total: f32 = 0;
         for (layout.tracks[index].items) |track| total += track.base;
@@ -2551,7 +2708,7 @@ pub const Layout = struct {
     /// the item's area is of a size still being found, so as a size it is
     /// `auto`, as a minimum 0 and as a maximum none, and a margin's percent
     /// is of the area's width once the columns are arranged.
-    fn contributions(axis: Axis, item: *const Item, placed: *const Placed, automatic: f32) Contribution {
+    pub fn contributions(axis: Axis, item: *const Item, placed: *const Placed, automatic: f32) Contribution {
         const index = @backingInt(axis);
         const margins = marginSum(axis, item, placed, true) + placed.extra[index][0] + placed.extra[index][1];
         const content = placed.content[index];
@@ -2623,7 +2780,7 @@ pub const Layout = struct {
     /// baseline-sharing group, and counts it in what the item contributes to the
     /// tracks. An item in several tracks shares the baseline of the one at the
     /// end that its group stands at (css-align-3 §9.2).
-    fn shimBaselines(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item) Allocator.Error!void {
+    pub fn shimBaselines(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item) Allocator.Error!void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
         const reaches = &layout.baseline_reaches;
@@ -2659,12 +2816,16 @@ pub const Layout = struct {
 
     /// The track along `axis` whose baseline `sharer` shares.
     fn sharedTrack(layout: *const Layout, axis: Axis, sharer: *const Sharer) u32 {
-        const run = layout.view[sharer.number].outer[@backingInt(axis)];
+        return layout.sharedTrackIn(axis, sharer, layout.view[sharer.number].outer[@backingInt(axis)]);
+    }
+
+    /// The track whose baseline `sharer` shares in the tracks `run` of `axis`.
+    pub fn sharedTrackIn(layout: *const Layout, axis: Axis, sharer: *const Sharer, run: Run) u32 {
         return if (sharer.baseline.is_high != layout.isTurned(axis)) run.end - 1 else run.start;
     }
 
     /// The space that `placed` leaves along `axis` for the baseline it shares.
-    fn shimOf(layout: *const Layout, axis: Axis, placed: *const Placed) f32 {
+    pub fn shimOf(layout: *const Layout, axis: Axis, placed: *const Placed) f32 {
         const sharer = layout.sharerOf(axis, placed) orelse return 0;
         return sharer.shim orelse 0;
     }
@@ -2705,7 +2866,7 @@ pub const Layout = struct {
         if (declared.rows) return placed.offset[1] + declared.insets.top;
         const child = &layout.subgrids.items[placed.child];
         const own = items[index + 1 ..][0..subgridCount(items, index)];
-        _ = try child.sizeTracks(gpa, .vertical, &declared.template, own, .definite(height));
+        _ = try layout.sizeSubgrid(gpa, child, .vertical, &declared.template, own, .definite(height));
         child.arrangeOwn(.vertical, &declared.template, own, height, 0);
         return 0;
     }
@@ -2722,8 +2883,13 @@ pub const Layout = struct {
     /// Null for a grid with no item.
     pub fn baselineItem(layout: *const Layout, template: *const Template, items: []const Item, subgrid: ?usize, is_first: bool) ?BaselineItem {
         const owner: u32 = if (subgrid) |index| @intCast(index) else Placed.none;
+        const own = if (subgrid) |index| &layout.subgrids.items[layout.placed.items[index].child] else layout;
         var edge: ?usize = null;
-        for (layout.placed.items, 0..) |*placed, index| {
+        if (own.stack.axis != null) {
+            @branchHint(.unlikely);
+            edge = own.base + (grid_lanes.edgeItem(own, is_first) orelse return null);
+            if (own.stack.axis == .vertical) return .{ .index = edge.?, .takes_first = is_first };
+        } else for (layout.placed.items, 0..) |*placed, index| {
             if (placed.owner != owner) continue;
             if (edge) |other| if (!layout.placed.items[other].isPassedBy(placed, is_first)) continue;
             edge = index;
@@ -2773,7 +2939,7 @@ pub const Layout = struct {
     /// The sum of an item's margins along `axis` that sizing counts: an
     /// `auto` side counts nothing (§auto-margins), and a percent is of the
     /// width of its area once the columns are arranged, else of nothing.
-    fn marginSum(axis: Axis, item: *const Item, placed: *const Placed, is_sizing: bool) f32 {
+    pub fn marginSum(axis: Axis, item: *const Item, placed: *const Placed, is_sizing: bool) f32 {
         const basis: ?f32 = if (is_sizing and axis == .horizontal) 0 else placed.area[0];
         return (item.margin.start(axis).resolve(basis) orelse 0) + (item.margin.end(axis).resolve(basis) orelse 0);
     }
@@ -2783,7 +2949,7 @@ pub const Layout = struct {
     /// lower bound is `auto`, and it spans no flexible track when it spans
     /// more than one, else 0. `area` is its area's size once known, against
     /// which a percent size suggests a size.
-    fn automaticMinimum(layout: *const Layout, axis: Axis, item: *const Item, placed: *const Placed, area: ?f32) f32 {
+    pub fn automaticMinimum(layout: *const Layout, axis: Axis, item: *const Item, placed: *const Placed, area: ?f32) f32 {
         if (item.is_scroll_container) return 0;
         const index = @backingInt(axis);
         const run = placed.outer[index];
@@ -2857,7 +3023,7 @@ pub const Layout = struct {
     }
 
     /// §algo-content: resolves the intrinsic sizing functions of `axis`.
-    fn resolveIntrinsic(layout: *Layout, axis: Axis, space: Space) void {
+    pub fn resolveIntrinsic(layout: *Layout, axis: Axis, space: Space) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
         const constraint = space.constraint();
@@ -2923,7 +3089,7 @@ pub const Layout = struct {
         }
     };
 
-    fn spansFlexible(layout: *const Layout, axis: Axis, run: Run) bool {
+    pub fn spansFlexible(layout: *const Layout, axis: Axis, run: Run) bool {
         const tracks = layout.tracks[@backingInt(axis)].items;
         if (run.count() == 1) return tracks[run.start].max.isFlexible();
         for (tracks[run.start..run.end]) |track| {
@@ -3180,7 +3346,7 @@ pub const Layout = struct {
 
     /// §algo-grow-tracks: gives the free space to every track in equal
     /// shares, up to its growth limit.
-    fn maximize(layout: *Layout, axis: Axis, space: Space) void {
+    pub fn maximize(layout: *Layout, axis: Axis, space: Space) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
         const used = layout.baseSum(axis);
@@ -3222,7 +3388,7 @@ pub const Layout = struct {
 
     /// §algo-flex-tracks: sizes the flexible tracks with the largest `fr`
     /// that keeps the grid in its space.
-    fn expandFlexible(layout: *Layout, axis: Axis, space: Space) void {
+    pub fn expandFlexible(layout: *Layout, axis: Axis, space: Space) void {
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
         var is_any = false;
@@ -3301,7 +3467,7 @@ pub const Layout = struct {
     /// §algo-stretch: gives what free space is left to the tracks whose
     /// upper bound is `auto`, in equal shares, when the content alignment
     /// stretches.
-    fn stretchAuto(layout: *Layout, axis: Axis, alignment: ContentAlignment, space: Space) void {
+    pub fn stretchAuto(layout: *Layout, axis: Axis, alignment: ContentAlignment, space: Space) void {
         if (alignment != .normal and alignment != .stretch) return;
         const index = @backingInt(axis);
         const tracks = layout.tracks[index].items;
@@ -3327,7 +3493,7 @@ pub const Layout = struct {
     pub fn arrange(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, size: f32) Allocator.Error!void {
         layout.arrangeOwn(axis, template, items, size, 0);
         if (!layout.has_subgrids) return;
-        try layout.arrangeSubgrids(gpa, axis, items);
+        try layout.arrangeSubgrids(gpa, axis, items, 0, items.len);
         if (!layout.has_share_gap) return;
         // A percent gap is of the subgrid's content box, which its parent
         // has sized by now, and counts nothing before (css-align-3 §gaps).
@@ -3339,23 +3505,23 @@ pub const Layout = struct {
             layout.subgrids.items[placed.child].gap[index] = resolveGap(gap, subgrid.content(axis, placed));
             layout.lift(items);
             layout.arrangeOwn(axis, template, items, size, 0);
-            try layout.arrangeSubgrids(gpa, axis, items);
+            try layout.arrangeSubgrids(gpa, axis, items, 0, items.len);
         }
     }
 
-    /// `arrange` for the subgrids in `items`, once their parents have placed
-    /// them.
-    fn arrangeSubgrids(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item) Allocator.Error!void {
+    /// `arrange` for the subgrids among the items from `first` up to `last`,
+    /// once their parents have placed them.
+    pub fn arrangeSubgrids(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item, first: usize, last: usize) Allocator.Error!void {
         // Then each subgrid that sizes its own tracks along the axis, in its
         // content box, once the grid it is in has placed it.
         const index = @backingInt(axis);
-        for (items, layout.view, 0..) |*item, *placed, position| {
+        for (items[first..last], layout.view[first..last], first..) |*item, *placed, position| {
             const subgrid = item.subgrid orelse continue;
             if (subgrid.axis(axis)) continue;
             const child = &layout.subgrids.items[placed.child];
             const own = items[position + 1 ..][0..subgridCount(items, position)];
             const content = subgrid.content(axis, placed);
-            _ = try child.sizeTracks(gpa, axis, &subgrid.template, own, .definite(content));
+            _ = try layout.sizeSubgrid(gpa, child, axis, &subgrid.template, own, .definite(content));
             child.arrangeOwn(axis, &subgrid.template, own, content, placed.offset[index] + subgrid.insets.start(axis));
         }
     }
@@ -3364,6 +3530,10 @@ pub const Layout = struct {
     /// then the items in them, `base` from the start of the root's content
     /// box.
     fn arrangeOwn(layout: *Layout, axis: Axis, template: *const Template, items: []const Item, size: f32, base: f32) void {
+        if (layout.stack.axis == axis) {
+            @branchHint(.unlikely);
+            return grid_lanes.arrange(layout, template, items, size, base);
+        }
         if (layout.isTurned(axis)) {
             @branchHint(.unlikely);
             return layout.arrangeTracks(true, axis, template, items, size, base);
@@ -3381,7 +3551,10 @@ pub const Layout = struct {
         for (tracks) |track| {
             if (!track.is_collapsed) open += 1;
         }
-        const spread = distributeContent(template.content(axis), size - layout.sum(axis), open, .{ .is_leftward = if (axis == .horizontal) turned else null });
+        const spread = distributeContent(template.content(axis), size - layout.sum(axis), open, .{
+            .is_leftward = if (axis == .horizontal) turned else null,
+            .is_flow_reversed = layout.stack.isTurned(axis),
+        });
         var position = spread.offset;
         var seen: u32 = 0;
         for (tracks) |*track| {
@@ -3398,30 +3571,43 @@ pub const Layout = struct {
 
         for (items, layout.view) |*item, *placed| {
             if (placed.sizer[index] != layout.depth) continue;
-            const run = placed.outer[index];
-            // Placement puts every item across at least one track of the grid.
-            assert(run.start < run.end);
-            assert(run.end <= tracks.len);
-            const first = &tracks[if (turned) run.end - 1 else run.start];
-            const last = &tracks[if (turned) run.start else run.end - 1];
-            // What the subgrids around the item keep clear is none of its
-            // area, which a percent is of (§subgrid-margins).
-            const start = first.offset + placed.extra[index][0];
-            const area = @max(last.offset + last.base - placed.extra[index][1] - start, 0);
-            placed.area[index] = area;
-            if (placed.is_empty[index]) {
-                // §subgrid-box-alignment: a subgrid always stretches along an
-                // axis it takes from its parent.
-                const width = placed.area[0];
-                const before = item.margin.start(axis).resolve(width) orelse 0;
-                const after = item.margin.end(axis).resolve(width) orelse 0;
-                placed.offset[index] = start + before;
-                placed.size[index] = @max(area - before - after, 0);
-            } else {
-                layout.alignItem(axis, layout.ownerTemplate(template, items, placed), item, placed, start, area);
-            }
+            layout.placeItem(turned, axis, template, items, item, placed);
             placed.offset[index] += base;
         }
+    }
+
+    /// Places an item in its tracks of `axis`, once `arrangeTracks` has
+    /// placed them.
+    inline fn placeItem(layout: *const Layout, comptime turned: bool, axis: Axis, template: *const Template, items: []const Item, item: *const Item, placed: *Placed) void {
+        const index = @backingInt(axis);
+        const tracks = layout.tracks[index].items;
+        const run = placed.outer[index];
+        // Placement puts every item across at least one track of the grid.
+        assert(run.start < run.end);
+        assert(run.end <= tracks.len);
+        const first = &tracks[if (turned) run.end - 1 else run.start];
+        const last = &tracks[if (turned) run.start else run.end - 1];
+        // What the subgrids around the item keep clear is none of its
+        // area, which a percent is of (§subgrid-margins).
+        const start = first.offset + placed.extra[index][0];
+        const area = @max(last.offset + last.base - placed.extra[index][1] - start, 0);
+        placed.area[index] = area;
+        if (placed.is_empty[index]) {
+            // §subgrid-box-alignment: a subgrid always stretches along an
+            // axis it takes from its parent.
+            const width = placed.area[0];
+            const before = item.margin.start(axis).resolve(width) orelse 0;
+            const after = item.margin.end(axis).resolve(width) orelse 0;
+            placed.offset[index] = start + before;
+            placed.size[index] = @max(area - before - after, 0);
+        } else {
+            layout.alignItem(axis, layout.ownerTemplate(template, items, placed), item, placed, start, area);
+        }
+    }
+
+    /// `placeItem` for an item that stacking gave other tracks.
+    pub noinline fn placeInTracks(layout: *const Layout, axis: Axis, template: *const Template, items: []const Item, item: *const Item, placed: *Placed) void {
+        if (layout.isTurned(axis)) layout.placeItem(true, axis, template, items, item, placed) else layout.placeItem(false, axis, template, items, item, placed);
     }
 
     /// Sizes and places one item along `axis` in an area that starts at
@@ -3480,6 +3666,7 @@ pub const Layout = struct {
                 .is_reversed = true,
                 .is_leftward = if (axis == .horizontal) false else null,
                 .is_self_reversed = item.is_reversed[index],
+                .is_flow_reversed = layout.stack.isTurned(axis),
             }).offset(free);
         } else switch (alignment) {
             .auto, .normal, .stretch, .start => {},
@@ -3488,6 +3675,7 @@ pub const Layout = struct {
             else => offset += layout.baselineOffset(axis, placed, free) orelse css_alignment.ofItem(alignment, .{
                 .is_leftward = if (axis == .horizontal) false else null,
                 .is_self_reversed = item.is_reversed[index],
+                .is_flow_reversed = layout.stack.isTurned(axis),
             }).offset(free),
         }
         placed.offset[index] = start + offset;
@@ -3522,7 +3710,7 @@ fn isPercent(size: TrackSize) bool {
 
 /// Whether `item` declares nothing along `axis` that sizes or places it
 /// in its area other than as the area, and its alignment stretches it.
-fn isPlain(item: *const Item, axis: Axis, template: *const Template) bool {
+pub fn isPlain(item: *const Item, axis: Axis, template: *const Template) bool {
     return item.size(axis) == .auto and item.minimum(axis) == .auto and item.maximum(axis) == .auto and
         isZero(item.margin.start(axis)) and isZero(item.margin.end(axis)) and
         item.alignment(axis, template) == .stretch;
@@ -3541,7 +3729,7 @@ fn hasPercentMargin(item: *const Item, axis: Axis) bool {
 }
 
 /// How many items after item `index`, a subgrid, are its own and theirs.
-fn subgridCount(items: []const Item, index: usize) u32 {
+pub fn subgridCount(items: []const Item, index: usize) u32 {
     return @intCast(@min(items[index].subgrid.?.count, items.len - index - 1));
 }
 
@@ -3568,7 +3756,7 @@ fn distributeContent(alignment: ContentAlignment, free: f32, count: u32, way: cs
 
 /// A gutter's size (§gutters): a percent of the content box, which is of
 /// nothing while the content box is not known (css-align-3 §gaps).
-fn resolveGap(gap: Length, basis: ?f32) f32 {
+pub fn resolveGap(gap: Length, basis: ?f32) f32 {
     return @max(gap.resolve(basis orelse 0) orelse 0, 0);
 }
 
@@ -3603,6 +3791,17 @@ pub fn hasTracks(parts: []const TrackPart) bool {
     return false;
 }
 
+/// Whether every track of the list `parts` outside its automatic repeat is one
+/// that CSS allows there (§auto-repeat).
+pub fn isFixedAround(parts: []const TrackPart) bool {
+    for (parts) |part| switch (part) {
+        .names => {},
+        .track => |size| if (!size.isFixed()) return false,
+        .repeat => |repeat| if (repeat.count == .times and !isFixedAround(repeat.parts)) return false,
+    };
+    return true;
+}
+
 /// How many lines `parts`, part of a `<line-name-list>`, name, an automatic
 /// repeat left out.
 fn namedLines(parts: []const TrackPart) u32 {
@@ -3631,49 +3830,66 @@ fn autoRepeatCount(parts: []const TrackPart, space: Space, gap_length: Length) u
         }
     }
     const automatic = repeat orelse return 0;
-    const size = space.size();
-    const is_filling = size == null and space.max == inf;
-    const target = size orelse if (space.max != inf) space.max else if (space.min > 0) space.min else return 1;
-    const gap = @max(gap_length.resolve(target) orelse 0, 0);
-
-    var fixed: f32 = 0;
-    var fixed_count: f32 = 0;
+    var room: RepeatRoom = RepeatRoom.of(space, gap_length) orelse return 1;
+    const target = room.target;
     for (parts) |part| switch (part) {
         .names => {},
         .track => |track| {
-            fixed += definiteSize(track, target) orelse 0;
-            fixed_count += 1;
+            room.fixed += definiteSize(track, target) orelse 0;
+            room.fixed_count += 1;
         },
         .repeat => |inner| if (inner.count == .times) {
             const times: f32 = @floatFromInt(@max(inner.count.times, 1));
             for (inner.parts) |sub| {
                 if (sub != .track) continue;
-                fixed += times * (definiteSize(sub.track, target) orelse 0);
-                fixed_count += times;
+                room.fixed += times * (definiteSize(sub.track, target) orelse 0);
+                room.fixed_count += times;
             }
         },
     };
-    var each: f32 = 0;
-    var each_count: f32 = 0;
     for (automatic.parts) |part| {
         if (part != .track) continue;
-        each += definiteSize(part.track, target) orelse return 1;
-        each_count += 1;
+        room.each += definiteSize(part.track, target) orelse return 1;
+        room.each_count += 1;
     }
-    if (each_count == 0) return 0;
-    each = @max(each, 1);
-    // total(n) = before + n * per, with a gutter between every two tracks.
-    const before = fixed + (fixed_count - 1) * gap;
-    const per = each + each_count * gap;
-    const room = (target - before) / per;
-    const count: f32 = if (is_filling) @ceil(room - 1e-4) else @floor(room + 1e-4);
-    return @intFromFloat(std.math.clamp(count, 1, line_limit));
+    return room.count();
 }
+
+/// The length that an automatic repeat fills, and what its tracks and those
+/// around it take of that (§auto-repeat).
+pub const RepeatRoom = struct {
+    target: f32,
+    /// Whether the tracks are to reach `target`, not to stay in it.
+    is_filling: bool,
+    gap: f32,
+    /// The sizes and the number of the tracks around the repeat.
+    fixed: f32 = 0,
+    fixed_count: f32 = 0,
+    /// Those of the tracks of one repetition.
+    each: f32 = 0,
+    each_count: f32 = 0,
+
+    /// Null where `space` gives no length to fill, so that a repeat repeats
+    /// once.
+    pub fn of(space: Space, gap: Length) ?RepeatRoom {
+        const size = space.size();
+        const target = size orelse if (space.max != inf) space.max else if (space.min > 0) space.min else return null;
+        return .{ .target = target, .is_filling = size == null and space.max == inf, .gap = @max(gap.resolve(target) orelse 0, 0) };
+    }
+
+    /// How often the repeat repeats, with a gutter between every two tracks.
+    pub fn count(room: *const RepeatRoom) u32 {
+        if (room.each_count == 0) return 0;
+        const before = room.fixed + (room.fixed_count - 1) * room.gap;
+        const times = (room.target - before) / (@max(room.each, 1) + room.each_count * room.gap);
+        return @intFromFloat(std.math.clamp(if (room.is_filling) @ceil(times - 1e-4) else @floor(times + 1e-4), 1, line_limit));
+    }
+};
 
 /// The size a track counts as when an automatic repeat is counted: its
 /// upper bound when that is definite, floored by its lower bound when that
 /// is too, else its lower bound, else null.
-fn definiteSize(size: TrackSize, basis: f32) ?f32 {
+pub fn definiteSize(size: TrackSize, basis: f32) ?f32 {
     const min = minFunction(size, basis);
     const max = maxFunction(size, basis);
     const low: ?f32 = if (min == .fixed) min.fixed else null;

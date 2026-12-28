@@ -43,6 +43,8 @@ test {
     _ = @import("cascade/if_examples.zig");
     _ = @import("cascade/gap_rules_examples.zig");
     _ = @import("cascade/gap_rule_motion_examples.zig");
+    _ = @import("cascade/lane_examples.zig");
+    _ = @import("cascade/lane_gaps_examples.zig");
     _ = @import("cascade/generated_examples.zig");
     _ = @import("cascade/motion_examples.zig");
     _ = @import("cascade/replaced_examples.zig");

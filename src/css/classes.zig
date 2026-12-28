@@ -368,10 +368,10 @@ pub const Line = struct {
 
 /// What box a rule asks for, as CSS's `display` names it: the values of
 /// `style.Display`, those that `isListItem` names, which make a marker, and
-/// `grid` and `inline_grid`, which zui makes as a box of its default display,
-/// or of `inline_flex`, with a grid template (css-display-3
-/// §the-display-properties).
-pub const Display = enum(u5) {
+/// `grid`, `grid_lanes` and their inline kin, which zui makes as a box of its
+/// default display, or of `inline_flex`, with a grid template (css-display-3
+/// §the-display-properties, css-grid-3 §grid-lanes-containers).
+pub const Display = enum(u6) {
     flex,
     block,
     flow_root,
@@ -412,14 +412,16 @@ pub const Display = enum(u5) {
     webkit_inline_box,
     grid,
     inline_grid,
+    grid_lanes,
+    inline_grid_lanes,
 
     /// The `display` of a box of this display.
     pub fn box(display: Display) style.Display {
         return switch (display) {
             .webkit_box => .flex,
             .webkit_inline_box => .inline_flex,
-            .grid => .flex,
-            .inline_grid => .inline_flex,
+            .grid, .grid_lanes => .flex,
+            .inline_grid, .inline_grid_lanes => .inline_flex,
             .list_item => .block,
             .flow_root_list_item => .flow_root,
             .inline_list_item => .@"inline",
@@ -428,11 +430,16 @@ pub const Display = enum(u5) {
         };
     }
 
-    /// Whether it makes a grid container, block-level or inline. The two
-    /// come last, so that the cascade, which asks it of every element,
-    /// pays one compare.
+    /// Whether it makes a grid container, block-level or inline, or a
+    /// container of `grid-lanes`. The four come last, so that the cascade,
+    /// which asks it of every element, pays one compare.
     pub fn isGrid(display: Display) bool {
         return @backingInt(display) >= @backingInt(Display.grid);
+    }
+
+    /// Whether it makes a container of `grid-lanes`.
+    pub fn isLanes(display: Display) bool {
+        return @backingInt(display) >= @backingInt(Display.grid_lanes);
     }
 
     /// Whether it makes a list item, whatever box that is.
@@ -455,11 +462,12 @@ pub const Display = enum(u5) {
         return @backingInt(display) >= @backingInt(Display.table_row_group) and @backingInt(display) <= @backingInt(Display.table_column);
     }
 
-    /// The display a box of `display` takes once it holds a grid template.
-    pub fn withGrid(display: Display) Display {
+    /// The display a box of `display` takes once it holds `template`.
+    pub fn withGrid(display: Display, template: *const grid.Template) Display {
+        const is_lanes = template.lanes != null;
         return switch (display) {
-            .flex => .grid,
-            .inline_flex => .inline_grid,
+            .flex => if (is_lanes) .grid_lanes else .grid,
+            .inline_flex => if (is_lanes) .inline_grid_lanes else .inline_grid,
             else => display,
         };
     }
@@ -481,6 +489,24 @@ pub const Tracks = struct {
 pub const AutoFlow = struct {
     flow: grid.Flow = .row,
     is_dense: bool = false,
+};
+
+/// The value of `grid-lanes-direction`.
+pub const LanesDirection = struct {
+    direction: grid.Lanes.Direction = .normal,
+    is_fill_reversed: bool = false,
+    is_track_reversed: bool = false,
+};
+
+/// The value of `grid-lanes-pack`.
+pub const LanesPack = enum(u1) { normal, dense };
+
+/// The value of `fit-tolerance`.
+pub const FitTolerance = union(enum) {
+    /// The font size of the container.
+    normal,
+    infinite,
+    distance: style.Distance,
 };
 
 /// What `overflow-x` or `overflow-y` does along its axis (css-overflow-3
@@ -533,6 +559,12 @@ pub const Longhands = struct {
     grid_auto_columns: ?[]const grid.TrackSize = null,
     grid_auto_rows: ?[]const grid.TrackSize = null,
     grid_auto_flow: ?AutoFlow = null,
+    grid_lanes_direction: ?LanesDirection = null,
+    grid_lanes_pack: ?LanesPack = null,
+    fit_tolerance: ?FitTolerance = null,
+    /// The font size that `fit-tolerance: normal` is, which a declaration
+    /// that makes a container of `grid-lanes` reads for it.
+    lanes_em: ?f32 = null,
     justify_items: ?grid.SelfAlignment = null,
     /// What `align-items`, `justify-content` and `align-content` give a
     /// grid container, beside what they give a flex container.
@@ -918,7 +950,7 @@ pub const Longhands = struct {
     pub const of_picture = [_]Name{ .object_fit, .object_position, .object_view_box, .image_rendering, .image_orientation, .clip };
 
     /// The longhands that only a grid container reads.
-    pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .justify_items };
+    pub const of_grid = [_]Name{ .grid_template_columns, .grid_template_rows, .grid_template_areas, .grid_auto_columns, .grid_auto_rows, .grid_auto_flow, .grid_lanes_direction, .grid_lanes_pack, .fit_tolerance, .justify_items };
 
     /// The grid template these longhands give a grid container, each one
     /// not set at its initial value.
@@ -938,6 +970,24 @@ pub const Longhands = struct {
             .align_items = l.grid_align_items orelse .normal,
             .justify_content = l.grid_justify_content orelse .normal,
             .align_content = l.grid_align_content orelse .normal,
+            .lanes = if (l.display != null and l.display.?.isLanes()) l.lanes() else null,
+        };
+    }
+
+    /// What these longhands give a container of `grid-lanes` past its
+    /// template, each one not set at its initial value.
+    noinline fn lanes(l: Longhands) grid.Lanes {
+        const direction = l.grid_lanes_direction orelse LanesDirection{};
+        return .{
+            .direction = direction.direction,
+            .is_fill_reversed = direction.is_fill_reversed,
+            .is_track_reversed = direction.is_track_reversed,
+            .is_dense = l.grid_lanes_pack == .dense,
+            .tolerance = switch (l.fit_tolerance orelse FitTolerance.normal) {
+                .normal => .{ .fixed = l.lanes_em orelse 16 },
+                .infinite => .auto,
+                .distance => |distance| gridLength(distance),
+            },
         };
     }
 
@@ -1228,8 +1278,13 @@ fn isNormalGap(gap: style.Distance) bool {
 /// A grid's gutter from a gap: its length, its share of the content box, or
 /// both, and `auto` for `normal`.
 fn gridGap(gap: style.Distance) grid.Length {
-    if (gap.percent == 0) return if (isNormalGap(gap)) .auto else .{ .fixed = gap.px };
-    return if (gap.px == 0) .{ .percent = gap.percent } else .{ .mixed = .{ .percent = gap.percent, .px = gap.px } };
+    return if (isNormalGap(gap)) .auto else gridLength(gap);
+}
+
+/// A length, a share, or both, as a grid holds one.
+fn gridLength(distance: style.Distance) grid.Length {
+    if (distance.percent == 0) return .{ .fixed = distance.px };
+    return if (distance.px == 0) .{ .percent = distance.percent } else .{ .mixed = .{ .percent = distance.percent, .px = distance.px } };
 }
 
 /// A flex container's `gap` and `line_gap` from CSS's `row-gap` and
@@ -1788,6 +1843,8 @@ const Entry = struct {
     /// The declaration that set each longhand last, which is listed when
     /// the class cannot compose it.
     sources: [longhand_count]u32 = @splat(0),
+    /// Whether it set a longhand that only a grid container reads.
+    has_grid_longhands: bool = false,
     /// `Compiled.Named.border_widths`.
     border_widths: ?geometry.Edges = null,
     /// The parts of its lengths that no field of the box has room for,
@@ -2038,6 +2095,7 @@ const Builder = struct {
             };
             entry.longhands.gap_rules = b.keepOne(GapRules, rules) orelse return;
         };
+        entry.has_grid_longhands = true;
         // The sides of the padding and of a border's widths that the
         // declaration names go to 0, and the rest stay.
         if (std.mem.startsWith(u8, mapping.property, "padding")) {
@@ -3485,7 +3543,11 @@ const Builder = struct {
         const box = &entry.class.box;
         const at = values.declaration;
         switch (property) {
-            .display => setLonghand(entry, .display, values.display() orelse return false, at),
+            .display => {
+                const display = values.display() orelse return false;
+                setLonghand(entry, .display, display, at);
+                if (display.isLanes() and values.isEnd()) setLonghand(entry, .lanes_em, values.em() orelse return false, at);
+            },
             .@"flex-direction" => {
                 const flow = values.flexDirection() orelse return false;
                 box.direction = flow.direction;
@@ -3649,6 +3711,16 @@ const Builder = struct {
             .@"grid-auto-columns" => setLonghand(entry, .grid_auto_columns, values.trackSizes() orelse return false, at),
             .@"grid-auto-rows" => setLonghand(entry, .grid_auto_rows, values.trackSizes() orelse return false, at),
             .@"grid-auto-flow" => setLonghand(entry, .grid_auto_flow, values.autoFlow() orelse return false, at),
+            .@"grid-lanes-direction" => setLonghand(entry, .grid_lanes_direction, values.lanesDirection() orelse return false, at),
+            .@"grid-lanes-pack" => setLonghand(entry, .grid_lanes_pack, values.keyword(LanesPack, &.{ .{ "normal", .normal }, .{ "dense", .dense } }) orelse return false, at),
+            .@"fit-tolerance" => setLonghand(entry, .fit_tolerance, values.fitTolerance() orelse return false, at),
+            .@"grid-lanes" => {
+                const whole = values.lanesShorthand() orelse return false;
+                setLonghand(entry, .grid_template_rows, whole.template.rows, at);
+                setLonghand(entry, .grid_template_columns, whole.template.columns, at);
+                setLonghand(entry, .grid_template_areas, whole.template.areas, at);
+                setLonghand(entry, .grid_lanes_direction, whole.direction, at);
+            },
             .@"grid-column-start" => setLonghand(entry, .grid_column_start, values.line() orelse return false, at),
             .@"grid-column-end" => setLonghand(entry, .grid_column_end, values.line() orelse return false, at),
             .@"grid-row-start" => setLonghand(entry, .grid_row_start, values.line() orelse return false, at),
@@ -3857,7 +3929,7 @@ const Builder = struct {
                 box.subgrid = l.subgrid();
             } else box.grid = @as(?*const grid.Template, null);
         }
-        if (!is_grid) for (Longhands.of_grid) |name| switch (name) {
+        if (entry.has_grid_longhands and !is_grid) for (Longhands.of_grid) |name| switch (name) {
             // Whether the element is a grid container is the cascade's to
             // know. `place-items` aligns a flex container's items as well,
             // and is not listed for its part that only a grid reads.
@@ -4252,6 +4324,10 @@ const Layout = enum {
     @"grid-auto-columns",
     @"grid-auto-rows",
     @"grid-auto-flow",
+    @"grid-lanes",
+    @"grid-lanes-direction",
+    @"grid-lanes-pack",
+    @"fit-tolerance",
     @"grid-column-start",
     @"grid-column-end",
     @"grid-row-start",
@@ -4330,7 +4406,7 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (std.meta.stringToEnum(Columnar, property)) |name| return name.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
-        .display => &.{.display},
+        .display => &.{ .display, .lanes_em },
         .@"flex-grow" => &.{.flex_grow},
         .@"flex-shrink" => &.{.flex_shrink},
         .@"flex-basis" => &.{.flex_basis},
@@ -4366,6 +4442,10 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         .@"grid-auto-columns" => &.{.grid_auto_columns},
         .@"grid-auto-rows" => &.{.grid_auto_rows},
         .@"grid-auto-flow" => &.{.grid_auto_flow},
+        .@"grid-lanes" => &.{ .grid_template_rows, .grid_template_columns, .grid_template_areas, .grid_lanes_direction },
+        .@"grid-lanes-direction" => &.{.grid_lanes_direction},
+        .@"grid-lanes-pack" => &.{.grid_lanes_pack},
+        .@"fit-tolerance" => &.{.fit_tolerance},
         .@"grid-column-start" => &.{.grid_column_start},
         .@"grid-column-end" => &.{.grid_column_end},
         .@"grid-row-start" => &.{.grid_row_start},
@@ -4898,6 +4978,7 @@ fn applyPair(entry: *Entry, pair: logical.Pair, values: *Values) bool {
 fn setLonghand(entry: *Entry, comptime name: Longhands.Name, value: @typeInfo(@FieldType(Longhands, @tagName(name))).optional.child, declaration: u32) void {
     @field(entry.longhands, @tagName(name)) = value;
     entry.sources[@backingInt(name)] = declaration;
+    if (comptime std.mem.findScalar(Longhands.Name, &Longhands.of_grid, name) != null) entry.has_grid_longhands = true;
 }
 
 /// Unsets the longhands that `declaration` set before the end of its value
@@ -5024,8 +5105,10 @@ fn justifyItems(alignment: Alignment) ?grid.SelfAlignment {
     return switch (alignment.keyword) {
         .normal => .normal,
         .stretch => .stretch,
-        .start, .flex_start => .start,
-        .end, .flex_end => alignment.pick(grid.SelfAlignment, .end_safe, .end),
+        .start => .start,
+        .flex_start => .flow_start,
+        .end => alignment.pick(grid.SelfAlignment, .end_safe, .end),
+        .flex_end => alignment.pick(grid.SelfAlignment, .flow_end_safe, .flow_end),
         .center, .anchor_center => alignment.pick(grid.SelfAlignment, .center_safe, .center),
         .self_start => alignment.pick(grid.SelfAlignment, .self_start, .self_start_unsafe),
         .self_end => alignment.pick(grid.SelfAlignment, .self_end, .self_end_unsafe),
@@ -5071,12 +5154,12 @@ fn justifyContent(alignment: Alignment) ?struct { flex: style.AlignMain, grid: g
     return switch (alignment.keyword) {
         .normal => .{ .flex = .start, .grid = .normal },
         .stretch => .{ .flex = .start, .grid = .stretch },
-        .start => .{ .flex = .flow_start, .grid = .start },
-        .flex_start => .{ .flex = alignment.pick(style.AlignMain, .start_safe, .start), .grid = .start },
+        .start => .{ .flex = .flow_start, .grid = alignment.pick(grid.ContentAlignment, .start_safe, .start) },
+        .flex_start => .{ .flex = alignment.pick(style.AlignMain, .start_safe, .start), .grid = .flow_start },
         .left => .{ .flex = alignment.pick(style.AlignMain, .left, .left_unsafe), .grid = alignment.pick(grid.ContentAlignment, .left, .left_unsafe) },
         .right => .{ .flex = alignment.pick(style.AlignMain, .right, .right_unsafe), .grid = alignment.pick(grid.ContentAlignment, .right, .right_unsafe) },
         .end => .{ .flex = alignment.pick(style.AlignMain, .flow_end, .flow_end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
-        .flex_end => .{ .flex = alignment.pick(style.AlignMain, .end, .end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .flex_end => .{ .flex = alignment.pick(style.AlignMain, .end, .end_unsafe), .grid = alignment.pick(grid.ContentAlignment, .flow_end_safe, .flow_end) },
         .center => .{ .flex = alignment.pick(style.AlignMain, .center, .center_unsafe), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
@@ -5092,11 +5175,12 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
     return switch (alignment.keyword) {
         .normal => .{ .flex = .stretch, .grid = .normal },
         .stretch => .{ .flex = .stretch, .grid = .stretch },
-        .start, .baseline => .{ .flex = .flow_start, .grid = .start },
+        .start => .{ .flex = .flow_start, .grid = alignment.pick(grid.ContentAlignment, .start_safe, .start) },
+        .baseline => .{ .flex = .flow_start, .grid = .start_safe },
         .last_baseline => .{ .flex = .flow_end, .grid = .end_safe },
-        .flex_start => .{ .flex = alignment.pick(style.AlignContent, .start_safe, .start), .grid = .start },
+        .flex_start => .{ .flex = alignment.pick(style.AlignContent, .start_safe, .start), .grid = .flow_start },
         .end => .{ .flex = alignment.pickContent(.flow_end, .flow_end_unsafe, .flow_end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
-        .flex_end => .{ .flex = alignment.pickContent(.end, .end_unsafe, .end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },
+        .flex_end => .{ .flex = alignment.pickContent(.end, .end_unsafe, .end_auto), .grid = alignment.pick(grid.ContentAlignment, .flow_end_safe, .flow_end) },
         .center => .{ .flex = alignment.pickContent(.center, .center_unsafe, .center_auto), .grid = alignment.pick(grid.ContentAlignment, .center_safe, .center) },
         .space_between => .{ .flex = .space_between, .grid = .space_between },
         .space_around => .{ .flex = .space_around, .grid = .space_around },
@@ -5225,6 +5309,12 @@ const GridShorthand = struct {
     flow: AutoFlow = .{},
     auto_rows: []const grid.TrackSize = &.{grid.TrackSize.auto},
     auto_columns: []const grid.TrackSize = &.{grid.TrackSize.auto},
+};
+
+/// What the `grid-lanes` shorthand sets.
+const LanesShorthand = struct {
+    template: Template = .{},
+    direction: LanesDirection = .{ .direction = .column },
 };
 
 /// The value of `transform`.
@@ -8641,11 +8731,12 @@ const Values = struct {
             .block => .block,
             .flow_root => .flow_root,
             .grid => .grid,
+            .grid_lanes => .grid_lanes,
             .contents => .contents,
             .none => .none,
             .flow => .block,
             .math => .@"inline",
-            inline .@"inline", .inline_block, .inline_flex, .inline_grid, .table, .inline_table, .ruby, .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
+            inline .@"inline", .inline_block, .inline_flex, .inline_grid, .inline_grid_lanes, .table, .inline_table, .ruby, .ruby_base, .ruby_text, .ruby_base_container, .ruby_text_container, .table_row_group, .table_header_group, .table_footer_group, .table_row, .table_column_group, .table_column, .table_cell, .table_caption => |tag| @field(Display, @tagName(tag)),
         };
         const inner = v.next() orelse return null;
         if (inner.tag != .ident) return null;
@@ -8657,6 +8748,7 @@ const Values = struct {
                 .flow_root => .inline_block,
                 .flex => .inline_flex,
                 .grid => .inline_grid,
+                .grid_lanes => .inline_grid_lanes,
                 .table => .inline_table,
                 .ruby => .ruby,
                 else => null,
@@ -8668,6 +8760,7 @@ const Values = struct {
             .flow, .block, .math => .block,
             .flow_root => .flow_root,
             .grid => .grid,
+            .grid_lanes => .grid_lanes,
             .table => .table,
             else => null,
         };
@@ -8721,12 +8814,14 @@ const Values = struct {
         flow,
         flow_root,
         grid,
+        grid_lanes,
         contents,
         none,
         @"inline",
         inline_block,
         inline_flex,
         inline_grid,
+        inline_grid_lanes,
         table,
         inline_table,
         ruby,
@@ -8845,7 +8940,10 @@ const Values = struct {
         const is_unsafe = !is_safe and v.isKeyword("unsafe");
         const token = v.next() orelse return null;
         if (token.tag != .ident) return null;
-        const found = keywordEnum(AlignKeyword, v.textOf(token)) orelse return null;
+        const word = v.textOf(token);
+        const found = keywordEnum(AlignKeyword, word) orelse
+            // `flex-start` is the older name of it (css-align-3 §4.1).
+            if (tokenizer.eqlKeyword(word, "flow-start")) AlignKeyword.flex_start else if (tokenizer.eqlKeyword(word, "flow-end")) AlignKeyword.flex_end else return null;
         return switch (found) {
             .start, .end, .center, .anchor_center, .flex_start, .flex_end, .self_start, .self_end, .left, .right => .{ .keyword = found, .overflow = if (is_safe) .safe else if (is_unsafe) .unsafe else .auto },
             .auto, .normal, .stretch, .baseline, .last_baseline, .space_between, .space_around, .space_evenly => if (is_safe or is_unsafe) null else .{ .keyword = found },
@@ -9098,17 +9196,17 @@ const Values = struct {
         while (!v.isEnd() and !v.isAtSlash()) : (len += 1) {
             if (len == max_parts) return null;
             parts[len] = v.trackPart(.{ .repeat = true, .tracks = !is_subgrid }) orelse return null;
-            if (is_subgrid) {
-                if (parts[len] != .repeat or parts[len].repeat.count == .times) continue;
+            if (parts[len] == .repeat and parts[len].repeat.count != .times) {
                 if (has_fill) return null;
                 has_fill = true;
-                continue;
             }
+            if (is_subgrid) continue;
             // Two lists of names in a row name one line, which CSS writes
             // as one list.
             if (len > 0 and parts[len] == .names and parts[len - 1] == .names) return null;
         }
         if (!is_subgrid and !grid.hasTracks(parts[0..len])) return null;
+        if (has_fill and !grid.isFixedAround(parts[0..len])) return null;
         return .{ .parts = v.builder.keep(grid.TrackPart, parts[0..len]) orelse return null, .is_subgrid = is_subgrid };
     }
 
@@ -9235,6 +9333,100 @@ const Values = struct {
             } else return null;
         }
         return if (parts == 0) null else flow;
+    }
+
+    /// A value of `grid-lanes-direction`: `normal`, or `row` or `column`
+    /// with the parts it reverses after it (css-grid-3
+    /// §grid-lanes-direction-property).
+    fn lanesDirection(v: *Values) ?LanesDirection {
+        if (v.isKeyword("normal")) return .{};
+        var found: LanesDirection = .{ .direction = if (v.isKeyword("row")) .row else if (v.isKeyword("column")) .column else return null };
+        for (0..2) |_| {
+            if (!found.is_fill_reversed and v.isKeyword("fill-reverse")) {
+                found.is_fill_reversed = true;
+            } else if (!found.is_track_reversed and v.isKeyword("track-reverse")) {
+                found.is_track_reversed = true;
+            }
+        }
+        return found;
+    }
+
+    /// A value of `fit-tolerance` (css-grid-3 §placement-tolerance).
+    fn fitTolerance(v: *Values) ?FitTolerance {
+        if (v.isKeyword("normal")) return .normal;
+        if (v.isKeyword("infinite")) return .infinite;
+        return .{ .distance = v.signedDistance(.non_negative) orelse return null };
+    }
+
+    /// A value of the `grid-lanes` shorthand (css-grid-3
+    /// §grid-lanes-shorthand): the areas as one string, the tracks and the
+    /// direction in any order, or `none`.
+    fn lanesShorthand(v: *Values) ?LanesShorthand {
+        if (v.isKeyword("none")) return if (v.isEnd()) .{} else null;
+        var direction: ?LanesDirection = null;
+        var areas_row: ?[]const u8 = null;
+        var tracks_of: ?Tracks = null;
+        while (!v.isEnd()) {
+            if (v.isAt(.string)) {
+                if (areas_row != null) return null;
+                areas_row = v.areaRow() orelse return null;
+                continue;
+            }
+            const start = v.index;
+            if (v.isAt(.ident)) if (v.lanesDirection()) |found| {
+                if (direction != null) return null;
+                direction = found;
+                continue;
+            };
+            v.index = start;
+            if (tracks_of != null) return null;
+            tracks_of = v.lanesTracks() orelse return null;
+        }
+        const way = direction orelse LanesDirection{ .direction = .column };
+        const listed = tracks_of orelse Tracks{};
+        const row = if (areas_row) |row| v.builder.keep([]const u8, &.{row}) orelse return null else &.{};
+        if (way.direction != .row) return .{ .template = .{ .columns = listed, .areas = row }, .direction = way };
+        return .{ .template = .{ .rows = listed, .areas = if (areas_row) |cells| v.areaColumn(cells) orelse return null else &.{} }, .direction = way };
+    }
+
+    /// The track list of `grid-lanes`, up to its string or its direction.
+    fn lanesTracks(v: *Values) ?Tracks {
+        const all_end = v.end;
+        defer v.end = all_end;
+        var depth: u32 = 0;
+        for (v.all()[v.index..v.end], v.index..) |token, i| {
+            const is_past = switch (token.tag) {
+                .function, .l_paren, .l_bracket => open: {
+                    depth += 1;
+                    break :open false;
+                },
+                .r_paren, .r_bracket => close: {
+                    depth -|= 1;
+                    break :close false;
+                },
+                .string => depth == 0,
+                .ident => depth == 0 and for ([_][]const u8{ "normal", "row", "column" }) |word| {
+                    if (tokenizer.eqlKeyword(v.textOf(token), word)) break true;
+                } else false,
+                else => false,
+            };
+            if (!is_past) continue;
+            v.end = @intCast(i);
+            break;
+        }
+        return v.tracks(.{ .subgrid = false });
+    }
+
+    /// The areas that `row` names, each as a row of its own.
+    fn areaColumn(v: *Values, row: []const u8) ?[]const []const u8 {
+        var rows: [max_parts][]const u8 = undefined;
+        var len: usize = 0;
+        var it = std.mem.tokenizeAny(u8, row, " \t\n\r\x0c");
+        while (it.next()) |name| : (len += 1) {
+            if (len == max_parts) return null;
+            rows[len] = name;
+        }
+        return v.builder.keep([]const u8, rows[0..len]);
     }
 
     /// The `auto-flow` of the `grid` shorthand and `dense`, in either
@@ -10859,6 +11051,9 @@ test "repeat() names the lines of a subgrid, and a track list holds a track (css
         \\.track { display: grid; grid-template-columns: subgrid repeat(2, [a] 10px) }
         \\.names { display: grid; grid-template-columns: [a] [b] }
         \\.repeated { display: grid; grid-template-columns: 10px repeat(2, [a]) }
+        \\.filled { display: grid; grid-template-columns: repeat(auto-fill, 10px) repeat(auto-fit, 20px) }
+        \\.beside { display: grid; grid-template-columns: minmax(auto, 10px) repeat(auto-fill, auto) repeat(2, 1fr) }
+        \\.fixed { display: grid; grid-template-columns: minmax(10px, 1fr) repeat(auto-fill, auto) minmax(auto, 10px) }
     );
     const sub = app.class("sub").box;
     try expectSome(grid.Axes, .{ .columns = true }, sub.subgrid);
@@ -10867,7 +11062,8 @@ test "repeat() names the lines of a subgrid, and a track list holds a track (css
         .{ .repeat = .{ .count = .auto_fill, .parts = &.{ .{ .names = &.{"b"} }, .{ .names = &.{ "c", "d" } } } } },
         .{ .repeat = .{ .count = .{ .times = 2 }, .parts = &.{.{ .names = &.{"z"} }} } },
     }, sub.grid.?.?.columns);
-    try expectReasons(app, &.{ .value, .value, .value, .value, .value });
+    try std.testing.expectEqual(3, app.class("fixed").box.grid.?.?.columns.len);
+    try expectReasons(app, &.{ .value, .value, .value, .value, .value, .value, .value });
 }
 
 test "a grid tells normal from a gap of zero, and keeps a length beside a share (css-align-3 §8.1, css-grid-2 §9)" {
@@ -10914,6 +11110,66 @@ test "grid-template and grid set what their longhands set" {
     try std.testing.expectEqual(2, columns.columns.len);
     try std.testing.expectEqualDeep(&[_][]const u8{"x"}, app.class("areas").box.grid.?.?.areas);
     try expectReasons(app, &.{});
+}
+
+test "a container of grid-lanes takes its direction, packing and tolerance (css-grid-3 §grid-lanes-direction-property)" {
+    const app = comptime sheet(
+        \\.plain { font-size: 20px; display: grid-lanes; grid-template-rows: 10px }
+        \\.whole { display: inline grid-lanes; grid-lanes-direction: row track-reverse fill-reverse; grid-lanes-pack: dense; fit-tolerance: calc(10% + 4px) }
+        \\.infinite { display: inline-grid-lanes; grid-lanes-direction: column; fit-tolerance: infinite; align-items: flow-end; justify-items: safe flow-end; align-content: flow-start }
+        \\.grid { display: grid; grid-lanes-pack: dense }
+    );
+    // The size of a font that the class does not know is the cascade's.
+    try expectReasons(app, &.{ .context, .context });
+    const plain = app.class("plain").box.grid.?.?;
+    try std.testing.expectEqualDeep(grid.Lanes{ .tolerance = .{ .fixed = 20 } }, plain.lanes.?);
+    try std.testing.expectEqual(grid.Axis.horizontal, plain.stackingAxis(.{}).?);
+    try std.testing.expectEqual(grid.Axis.vertical, plain.stackingAxis(.{ .columns = true }).?);
+    const turned = plain.turned(.{});
+    try std.testing.expectEqual(grid.Axis.vertical, turned.stackingAxis(.{}).?);
+    const whole = app.class("whole").box;
+    try std.testing.expectEqual(style.Display.inline_flex, whole.display.?);
+    try std.testing.expectEqualDeep(grid.Lanes{
+        .direction = .row,
+        .is_fill_reversed = true,
+        .is_track_reversed = true,
+        .is_dense = true,
+        .tolerance = .{ .mixed = .{ .percent = 0.1, .px = 4 } },
+    }, whole.grid.?.?.lanes.?);
+    const infinite = app.class("infinite").box.grid.?.?;
+    try std.testing.expectEqualDeep(grid.Lanes{ .direction = .column, .tolerance = .auto }, infinite.lanes.?);
+    try std.testing.expectEqual(grid.SelfAlignment.flow_end, infinite.align_items);
+    try std.testing.expectEqual(grid.SelfAlignment.flow_end_safe, infinite.justify_items);
+    try std.testing.expectEqual(grid.ContentAlignment.flow_start, infinite.align_content);
+    try std.testing.expectEqual(null, app.class("grid").box.grid.?.?.lanes);
+}
+
+test "the grid-lanes shorthand puts its tracks along the grid axis (css-grid-3 §grid-lanes-shorthand)" {
+    const app = comptime sheet(
+        \\.rows { display: grid; grid-lanes: "b b a" 1fr repeat(2, [x] 2fr) row fill-reverse }
+        \\.columns { display: grid; grid-lanes: column 10px minmax(1px, auto) "b a" }
+        \\.tracks { display: grid; grid-template-rows: 5px; grid-lanes: 10px }
+        \\.none { display: grid; grid-lanes: none }
+        \\.two { grid-lanes: "a a" "b b" 10px 20px }
+        \\.normal { grid-lanes: 1px normal fill-reverse }
+        \\.lines { grid-lanes: [] normal }
+        \\.twice { grid-lanes-direction: row fill-reverse fill-reverse }
+        \\.less { fit-tolerance: -1px }
+        \\.auto { fit-tolerance: auto }
+    );
+    try expectReasons(app, &.{ .value, .value, .value, .value, .value, .value });
+    const rows = app.classes[0].longhands;
+    try std.testing.expectEqualDeep(LanesDirection{ .direction = .row, .is_fill_reversed = true }, rows.grid_lanes_direction.?);
+    try std.testing.expectEqual(2, rows.grid_template_rows.?.parts.len);
+    try std.testing.expectEqual(0, rows.grid_template_columns.?.parts.len);
+    try std.testing.expectEqualDeep(&[_][]const u8{ "b", "b", "a" }, rows.grid_template_areas.?);
+    const columns = app.classes[1].longhands;
+    try std.testing.expectEqualDeep(&[_]grid.TrackPart{ .{ .track = .fixed(10) }, .{ .track = .minmax(.{ .fixed = 1 }, .auto) } }, columns.grid_template_columns.?.parts);
+    try std.testing.expectEqualDeep(&[_][]const u8{"b a"}, columns.grid_template_areas.?);
+    const tracks = app.classes[2].longhands;
+    try std.testing.expectEqualDeep(LanesDirection{ .direction = .column }, tracks.grid_lanes_direction.?);
+    try std.testing.expectEqual(0, tracks.grid_template_rows.?.parts.len);
+    try std.testing.expectEqualDeep(LanesDirection{ .direction = .column }, app.classes[3].longhands.grid_lanes_direction.?);
 }
 
 test "a grid item's placement and its shorthands" {

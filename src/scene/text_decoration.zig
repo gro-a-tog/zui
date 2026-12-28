@@ -401,10 +401,27 @@ fn stopsAt(tape: *const Tape, n: u32) bool {
         .box => {},
         .text, .icon => return false,
     }
-    if (inline_layout.isAtomic(tape, n) or inline_layout.floatOf(tape, n) != .none) return true;
+    if ((inline_layout.isAtomic(tape, n) and isOnLine(tape, n)) or inline_layout.floatOf(tape, n) != .none) return true;
     const positions = tape.declaredPositions();
     const found = std.sort.binarySearch(Tape.Position, positions, n, orderPosition) orelse return false;
     return positions[found].position.isOutOfFlow();
+}
+
+/// Whether a paragraph has box `n` on its lines. An item of a flex or a grid
+/// container is a block, whatever its `display` (css-display-3 §2.7).
+fn isOnLine(tape: *const Tape, n: u32) bool {
+    const paragraphs = tape.paragraphScratch() orelse return false;
+    const parents = tape.nodes.items(.parent);
+    var at = n;
+    while (parents[at] != at) {
+        at = parents[at];
+        if (paragraphs.paragraphOfNode(at) != null) return true;
+        switch (inline_layout.levelOf(tape, at)) {
+            .atomic, .block, .hidden => return false,
+            .box, .ruby, .none => {},
+        }
+    }
+    return false;
 }
 
 fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
@@ -1459,6 +1476,33 @@ test "an inline block's underline follows the lines of its own paragraph (css-te
     try testing.expectEqual(2, quads.items.len);
     try testing.expectEqual(Rect{ .x = 26, .y = 23, .w = 16, .h = 1 }, quads.items[0].rect);
     try testing.expectEqual(Rect{ .x = 26, .y = 39, .w = 16, .h = 1 }, quads.items[1].rect);
+}
+
+/// A row that underlines its text, with an inline block as its item.
+const InlineBlockItem = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InlineBlockItem, ui: *Ui, _: Props) !void {
+        const row = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
+        defer ui.close(row);
+        ui.decorateText(.{ .line = .{ .underline = true }, .skip_ink = .none });
+        const item = ui.open(.{ .display = .inline_block });
+        defer ui.close(item);
+        ui.write("ab", .{});
+    }
+};
+
+test "an inline block that is an item of a flexbox takes the underline around it (css-text-decor-3 §2.1, css-display-3 §2.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, InlineBlockItem, .{}, .{ .size = .{ .w = 100, .h = 60 } });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| if (record.kind == .quad) {
+        count += 1;
+    };
+    try testing.expectEqual(1, count);
 }
 
 /// A paragraph that underlines its text of 32 pixels, the last two letters
