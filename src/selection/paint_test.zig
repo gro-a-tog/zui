@@ -109,8 +109,6 @@ const places = [_]Place{
     .{ .css = ".around { transform: translate(8px, 6px) }", .from = .{ .x = 69, .y = 26 }, .to = .{ .x = 157, .y = 26 } },
     .{ .css = rotated, .from = .{ .x = 40, .y = 61 }, .to = .{ .x = 40, .y = 149 } },
     .{ .css = rotated, .from = .{ .x = 40, .y = 61 }, .to = .{ .x = 40, .y = 149 }, .is_mounted = true },
-    // Each struck letter reaches past its cell, and the last one past its span.
-    .{ .css = ".struck { letter-spacing: -4px }", .from = .{ .x = 53, .y = 20 }, .to = .{ .x = 133, .y = 20 } },
     .{ .css = ".around { writing-mode: vertical-lr } .p { width: auto; height: 180px }", .from = .{ .x = 20, .y = 61 }, .to = .{ .x = 20, .y = 149 } },
 };
 
@@ -291,4 +289,27 @@ test "a warm frame under a selection that gives a color allocates nothing" {
     try testing.expect(window.core.frame != frames);
     try testing.expectEqual(before, failing.allocated_bytes);
     try testing.expect(window.core.scene.extras.highlight);
+}
+
+test "the color of a selection reaches the part of a letter outside its cell" {
+    // The last letter ends past the row.
+    var window = try open(base ++ ".struck { text-decoration: none } .p { letter-spacing: -4px } .p::selection { background-color: #ffe000; color: #c00000 }", line_size, .{ .line = .{ .is_declared = false }, .is_mounted = false });
+    defer window.deinit();
+    const Own = struct {
+        fn count(shown: *const Window) usize {
+            var own: usize = 0;
+            for (0..40) |y| for (0..200) |x| {
+                own += @intFromBool(std.meta.eql(pixelAt(shown, x, y), .rgb(0x101010)));
+            };
+            return own;
+        }
+    };
+    const letters = Own.count(&window);
+    try testing.expect(letters > 500);
+    try select(&window, .{ .from = .{ .x = 11, .y = 20 }, .to = .{ .x = 195, .y = 20 } });
+    try testing.expectEqual(0, Own.count(&window));
+    // An unselected letter before the first selected one keeps its own color.
+    try select(&window, .{ .from = .{ .x = 17, .y = 20 }, .to = .{ .x = 195, .y = 20 } });
+    const kept = Own.count(&window);
+    try testing.expect(kept > 50 and kept < 200);
 }
