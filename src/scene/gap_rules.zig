@@ -72,8 +72,10 @@ fn orderRecord(n: u32, record: Tape.RareLayout) std.math.Order {
 pub noinline fn paint(gpa: Allocator, tape: *const Tape, segment: *scene.Segment, n: u32, alpha: f32, scale: f32) Allocator.Error!?Rect {
     const record, const rules = rulesOf(tape, n).?;
     if (visibility.isHidden(tape, n)) return null;
-    const frame = try layout_gaps.find(tape, record, rules, scale) orelse return null;
-    const lines = tape.layout_scratch.?.gaps.?.lines.items;
+    try layout_gaps.find(tape, record, rules, scale);
+    const found = tape.layout_scratch.?.gaps.?;
+    const lines = found.lines.items;
+    if (lines.len == 0) return null;
     try segment.records.ensureUnusedCapacity(gpa, lines.len);
     const first = segment.records.items.len;
     var drawn: ?Rect = null;
@@ -83,13 +85,13 @@ pub noinline fn paint(gpa: Allocator, tape: *const Tape, segment: *scene.Segment
     };
     for (order) |axis| {
         const rule = rules.of(axis);
-        const side = scene_fragments.sideOf(frame.mode, if (axis == .column) .left else .top);
+        const side = scene_fragments.sideOf(found.frames.items[0].mode, if (axis == .column) .left else .top);
         for (lines) |*line| {
             if (line.axis != axis) continue;
             const width = rule.widthAt(line.index, line.count, scale);
             const color = rule.colors.at(line.index, line.count) orelse rules.ink;
             if (width == 0 or color.a == 0) continue;
-            const rect = snapped(frame.rectOf(line, width), width, side == .left or side == .right, scale);
+            const rect = snapped(found.frames.items[line.frame].rectOf(line, width), width, side == .left or side == .right, scale);
             if (rect.w <= 0 or rect.h <= 0) continue;
             segment.records.appendAssumeCapacity(recordOf(rect, color, rule.styles.at(line.index, line.count), side).faded(alpha));
             drawn = if (drawn) |inside| scene.hull(inside, rect) else rect;

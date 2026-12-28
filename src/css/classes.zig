@@ -917,16 +917,16 @@ pub const Longhands = struct {
 
     /// The longhands of columns and breaks, which no class composes.
     pub const of_columns = [_]Name{
-        .column_width, .column_count, .column_em,    .column_fill, .column_span, .column_height, .column_wrap,
+        .column_width, .column_count, .column_em,    .column_fill, .column_span, .column_height,        .column_wrap,
         .break_before, .break_after,  .break_inside, .orphans,     .widows,      .box_decoration_break,
     };
 
     /// The longhands of the lines in gaps, which no class composes.
     pub const of_gap_rules = [_]Name{
-        .column_rule_width,             .column_rule_style,            .column_rule_color,             .column_rule_break,              .column_rule_visibility_items,
-        .column_rule_inset_cap_start,   .column_rule_inset_cap_end,    .column_rule_inset_junction_start, .column_rule_inset_junction_end, .row_rule_width,
-        .row_rule_style,                .row_rule_color,               .row_rule_break,                .row_rule_visibility_items,      .row_rule_inset_cap_start,
-        .row_rule_inset_cap_end,        .row_rule_inset_junction_start, .row_rule_inset_junction_end,  .rule_overlap,                   .gap_ink,
+        .column_rule_width,           .column_rule_style,             .column_rule_color,                .column_rule_break,              .column_rule_visibility_items,
+        .column_rule_inset_cap_start, .column_rule_inset_cap_end,     .column_rule_inset_junction_start, .column_rule_inset_junction_end, .row_rule_width,
+        .row_rule_style,              .row_rule_color,                .row_rule_break,                   .row_rule_visibility_items,      .row_rule_inset_cap_start,
+        .row_rule_inset_cap_end,      .row_rule_inset_junction_start, .row_rule_inset_junction_end,      .rule_overlap,                   .gap_ink,
     };
 
     /// The lists of a background past its images, which a class composes

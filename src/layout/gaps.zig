@@ -8,6 +8,7 @@ const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const css_columns = @import("columns.zig");
 const css_grid = @import("grid.zig");
+const fragments = @import("fragments.zig");
 const geometry = @import("../geometry.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -28,6 +29,8 @@ pub const Line = struct {
     /// Which gap of its axis that is, and how many there are.
     index: u32,
     count: u32,
+    /// The part of the container that it is in, in `Scratch.frames`.
+    frame: u32 = 0,
 };
 
 /// A stretch of a gap that no other gap crosses (§3.1.2).
@@ -59,8 +62,10 @@ const End = struct {
 /// What layout notes of the containers with lines in their gaps, and what
 /// paint keeps to find those lines.
 pub const Scratch = struct {
-    /// The lines of the container that `find` was last asked for.
+    /// The lines of the container that `find` was last asked for, and how each
+    /// part of it stands that has some.
     lines: std.ArrayList(Line) = .empty,
+    frames: std.ArrayList(Frame) = .empty,
     /// Written by layout: what it noted of each container, by the index of its
     /// lengths, which the copies of a tape that it lays out share.
     noted: std.ArrayList(Noted) = .empty,
@@ -71,17 +76,27 @@ pub const Scratch = struct {
     parts: std.ArrayList(Part) = .empty,
     /// For each track of a grid, how many before it did not collapse.
     ordinals: [2]std.ArrayList(u32) = @splat(.empty),
-    /// The gaps that end at the one between two lines, from its start on.
+    /// The lines of a flex container in a part of it, the gaps between their
+    /// items there, and the gaps that end at the one between two lines, from its
+    /// start on.
+    flex_lines: std.ArrayList(PlacedLine) = .empty,
+    between: std.ArrayList(Between) = .empty,
     met: std.ArrayList(Between) = .empty,
+    /// The rows of a grid in a part of it.
+    rows: std.ArrayList([2]f32) = .empty,
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
         scratch.lines.deinit(gpa);
+        scratch.frames.deinit(gpa);
         for (scratch.noted.items) |*noted| noted.deinit(gpa);
         scratch.noted.deinit(gpa);
         scratch.owners.deinit(gpa);
         scratch.parts.deinit(gpa);
         for (&scratch.ordinals) |*list| list.deinit(gpa);
+        scratch.flex_lines.deinit(gpa);
+        scratch.between.deinit(gpa);
         scratch.met.deinit(gpa);
+        scratch.rows.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -175,6 +190,26 @@ pub const Scratch = struct {
         if (is_first) lines.clearRetainingCapacity();
         const start = if (mirrored) |inner| inner - at - size else at;
         try lines.append(gpa, .{ .edges = .{ start, start + size }, .count = count });
+    }
+
+    /// The rows that layout noted of the grid whose lengths are at `index`, from
+    /// the start of its content box.
+    pub fn rowsOf(scratch: *const Scratch, index: u32) []const [2]f32 {
+        const owner = scratch.ownerOf(index);
+        return if (owner < scratch.noted.items.len) scratch.noted.items[owner].tracks[1].items else &.{};
+    }
+
+    /// Forgets where the `count` bands stand of the container whose lengths are
+    /// at `index`, before the walk through its columns notes them again.
+    pub fn startBands(scratch: *Scratch, gpa: Allocator, index: u32, count: usize) Allocator.Error!void {
+        const noted = try scratch.notedAt(gpa, index);
+        try noted.bands.resize(gpa, count);
+        @memset(noted.bands.items, .{});
+    }
+
+    /// Notes where band `band` of that container stands.
+    pub fn noteBand(scratch: *Scratch, index: u32, band: usize, placed: Band) void {
+        scratch.noted.items[scratch.ownerOf(index)].bands.items[band] = placed;
     }
 
     /// What becomes of two lines of a gap whose insets have them reach over each
@@ -322,12 +357,16 @@ const Noted = struct {
     /// and the gaps between the items of each line of any flex container.
     lines: std.ArrayList(FlexLine) = .empty,
     between: std.ArrayList(Between) = .empty,
+    /// Where columns put the rows of a grid, the lines of a row flex container or
+    /// the items of a column one, from the top on.
+    bands: std.ArrayList(Band) = .empty,
 
     fn deinit(noted: *Noted, gpa: Allocator) void {
         for (&noted.tracks) |*list| list.deinit(gpa);
         noted.cells.deinit(gpa);
         noted.lines.deinit(gpa);
         noted.between.deinit(gpa);
+        noted.bands.deinit(gpa);
         noted.* = undefined;
     }
 };
@@ -335,6 +374,39 @@ const Noted = struct {
 /// A line of a flex container: where it starts and ends across the container,
 /// and how many items it has.
 const FlexLine = struct { edges: [2]f32, count: u32 };
+
+/// What goes on by itself from one column to the next: a row of a grid, a line
+/// of a row flex container or an item of a column one.
+pub const Band = struct {
+    /// Where it stood before the cut, from the start of the content box.
+    natural: [2]f32 = .{ 0, 0 },
+    /// Where it starts and ends in the flow, and the columns it does so in. The
+    /// walk placed none whose first column comes after its last.
+    top: f32 = 0,
+    first: u32 = 1,
+    bottom: f32 = 0,
+    last: u32 = 0,
+
+    /// Where the band starts and ends in `fragment` of its container, from the
+    /// top of that, or null where it is not there. One that goes on under it
+    /// ends with it.
+    fn edgesIn(band: *const Band, fragment: *const fragments.Fragment, height: f32) ?[2]f32 {
+        if (band.first > fragment.column or band.last < fragment.column) return null;
+        return .{
+            if (band.first == fragment.column) band.top - fragment.start else 0,
+            if (band.last == fragment.column) band.bottom - fragment.start else height,
+        };
+    }
+};
+
+/// A line of a flex container in a part of it, and its gaps in
+/// `Scratch.between`.
+const PlacedLine = struct {
+    edges: [2]f32,
+    first: usize,
+    end: usize,
+    index: u32,
+};
 
 /// A gap between two items of a line of a flex container, which is gap `index`
 /// of all of them.
@@ -347,11 +419,12 @@ const Between = struct {
     }
 };
 
-/// How the lines of a container stand on its tape.
+/// How the lines of a container stand on its tape, or those of a part of it
+/// that stands in one column.
 pub const Frame = struct {
     mode: style.WritingMode,
     /// The content box in the flow of `mode`, and whether its columns run from
-    /// its right.
+    /// its right. A part starts at its own top, whatever stands there.
     content: Rect,
     is_rtl: bool = false,
 
@@ -371,20 +444,50 @@ pub const Frame = struct {
 };
 
 /// Finds the lines that the container of `record` has by `rules`, on a screen
-/// of `scale`, writes them to the `lines` of its tape's scratch, and returns
-/// how they stand. Null for an element that is no container with gaps.
-pub noinline fn find(tape: *const Tape, record: *const Tape.RareLayout, rules: *const Rules, scale: f32) Allocator.Error!?Frame {
+/// of `scale`, and writes them to the `lines` of its tape's scratch and how
+/// they stand to its `frames`. An element that is no container with gaps has
+/// none.
+pub noinline fn find(tape: *const Tape, record: *const Tape.RareLayout, rules: *const Rules, scale: f32) Allocator.Error!void {
     const kept = tape.layout_scratch.?;
     const scratch = kept.gaps.?;
     scratch.lines.clearRetainingCapacity();
-    const finder: Finder = .{ .gpa = kept.gpa, .tape = tape, .scratch = scratch, .record = record, .rules = rules, .scale = scale };
-    if (tape.columnScratch()) |columns| if (columns.containerAt(record.node)) |m| return try finder.ofColumns(columns, m);
-    if (record.display != .flex and record.display != .inline_flex) return null;
-    if (std.sort.binarySearch(Tape.Grid, tape.grids.items, record.node, orderGrid)) |found| {
-        if (tape.grids.items[found].template != null) return try finder.ofGrid();
+    scratch.frames.clearRetainingCapacity();
+    var finder: Finder = .{ .gpa = kept.gpa, .tape = tape, .scratch = scratch, .record = record, .rules = rules, .scale = scale };
+    const columns = tape.columnScratch();
+    if (columns) |found| if (found.containerAt(record.node)) |m| return finder.ofColumns(found, m);
+    if (record.display != .flex and record.display != .inline_flex) return;
+    const is_grid = if (std.sort.binarySearch(Tape.Grid, tape.grids.items, record.node, orderGrid)) |found| tape.grids.items[found].template != null else false;
+    const broken: []const fragments.Fragment = if (columns) |found| found.cut.fragmentsOf(record.node) else &.{};
+    if (broken.len == 0) {
+        try scratch.frames.append(kept.gpa, finder.frameOf(null));
+        return if (is_grid) finder.ofGrid(null) else finder.ofFlex(null);
     }
-    return try finder.ofFlex();
+    for (broken) |*fragment| {
+        if (columns.?.cut.shown) |spot| if (!spot.holds(columns.?, fragment.flow, fragment.column)) continue;
+        try scratch.frames.append(kept.gpa, finder.frameOf(fragment));
+        const slice: Slice = .of(&finder, fragment, &broken[broken.len - 1]);
+        try if (is_grid) finder.ofGrid(&slice) else finder.ofFlex(&slice);
+    }
 }
+
+/// The part of a container that stands in one column.
+const Slice = struct {
+    fragment: *const fragments.Fragment,
+    height: f32,
+    /// Where its content starts and ends, from its top.
+    content: [2]f32,
+
+    fn of(finder: *const Finder, fragment: *const fragments.Fragment, last: *const fragments.Fragment) Slice {
+        const tape = finder.tape;
+        const n = finder.record.node;
+        const mode = tape.modeOf(n);
+        const padding = mode.flowEdges(tape.nodes.items(.layout)[n].padding);
+        const height = mode.flowRect(fragment.rect, .{}).h;
+        const end = last.start + mode.flowRect(last.rect, .{}).h - padding.bottom - fragment.start;
+        const before = finder.tape.columnScratch().?.cut.fragmentsOf(n)[0].start + padding.top - fragment.start;
+        return .{ .fragment = fragment, .height = height, .content = .{ std.math.clamp(before, 0, height), std.math.clamp(end, 0, height) } };
+    }
+};
 
 fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
     return std.math.order(node, record.node);
@@ -398,24 +501,29 @@ const Finder = struct {
     rules: *const Rules,
     scale: f32,
 
-    /// How the content box of the container stands.
-    fn frameOf(finder: *const Finder) Frame {
+    /// How the content box of the container stands, or `fragment` of it.
+    fn frameOf(finder: *const Finder, fragment: ?*const fragments.Fragment) Frame {
         const tape = finder.tape;
         const n = finder.record.node;
         const nodes = tape.nodes.slice();
         const mode = tape.modeOf(n);
-        const box = mode.flowRect(nodes.items(.rect)[n], .{});
+        const box = mode.flowRect(if (fragment) |part| part.rect else nodes.items(.rect)[n], .{});
         const padding = mode.flowEdges(nodes.items(.layout)[n].padding);
         return .{
             .mode = mode,
             .content = .{
                 .x = box.x + padding.left,
-                .y = box.y + padding.top,
+                .y = if (fragment == null) box.y + padding.top else box.y,
                 .w = @max(box.w - padding.left - padding.right, 0),
-                .h = @max(box.h - padding.top - padding.bottom, 0),
+                .h = if (fragment == null) @max(box.h - padding.top - padding.bottom, 0) else box.h,
             },
             .is_rtl = finder.record.is_rtl,
         };
+    }
+
+    /// The part of the container that the lines found last are in.
+    fn frame(finder: *const Finder) u32 {
+        return @intCast(finder.scratch.frames.items.len - 1);
     }
 
     /// What layout noted of the container.
@@ -424,55 +532,74 @@ const Finder = struct {
         return if (finder.record.lengths < noted.len) &noted[finder.record.lengths] else &.{};
     }
 
-    fn ofGrid(finder: *const Finder) Allocator.Error!Frame {
+    /// The lines of a grid, or of `slice` of one.
+    fn ofGrid(finder: *const Finder, slice: ?*const Slice) Allocator.Error!void {
         const noted = finder.notedOf();
-        const areas: Areas = .{ .finder = finder, .tracks = .{ noted.tracks[0].items, noted.tracks[1].items }, .cells = noted.cells.items };
+        var areas: Areas = .{
+            .finder = finder,
+            .tracks = .{ noted.tracks[0].items, noted.tracks[1].items },
+            .cells = noted.cells.items,
+            .row_count = noted.tracks[1].items.len,
+        };
+        if (slice) |part| {
+            const rows = &finder.scratch.rows;
+            rows.clearRetainingCapacity();
+            if (noted.bands.items.len != areas.row_count) return;
+            for (noted.bands.items, 0..) |*band, r| {
+                const edges = band.edgesIn(part.fragment, part.height) orelse continue;
+                if (rows.items.len == 0) areas.first_row = r;
+                try rows.append(finder.gpa, edges);
+            }
+            if (rows.items.len == 0) return;
+            // No gap stands under the last row of a part that goes on, so a line
+            // goes down to its end.
+            if (!part.fragment.is_last) rows.items[rows.items.len - 1][1] = part.height;
+            areas.tracks[1] = rows.items;
+        }
         inline for (.{ Axis.column, Axis.row }) |axis| try areas.gather(axis);
-        return finder.frameOf();
     }
 
-    /// The lines between the items of each line of a flex container, and
-    /// between its lines (css-gaps-1 §3.1).
-    fn ofFlex(finder: *const Finder) Allocator.Error!Frame {
+    /// The lines between the items of each line of a flex container, or of
+    /// `slice` of one, and between its lines (css-gaps-1 §3.1).
+    fn ofFlex(finder: *const Finder, slice: ?*const Slice) Allocator.Error!void {
         const gpa = finder.gpa;
         const scratch = finder.scratch;
-        const frame = finder.frameOf();
+        const content = scratch.frames.items[finder.frame()].content;
         const main: Axis = if (finder.tape.nodes.items(.layout)[finder.record.node].direction == .row) .column else .row;
-        const inner = [2]f32{ frame.content.w, frame.content.h };
-        const across = inner[@backingInt(main.other())];
+        // Where the content starts and ends, along each axis.
+        const inner: [2][2]f32 = .{ .{ 0, content.w }, if (slice) |part| part.content else .{ 0, content.h } };
         const noted = finder.notedOf();
-        const all = noted.between.items;
-        const gaps: u32 = @intCast(all.len);
-        const single = [1]FlexLine{.{ .edges = .{ 0, across }, .count = gaps + 1 }};
-        const lines: []const FlexLine = if (finder.record.wrap == .nowrap) &single else noted.lines.items;
-        const line_gaps: u32 = @intCast(lines.len -| 1);
+        const gaps: u32 = @intCast(noted.between.items.len);
+        const line_count: u32 = if (finder.record.wrap == .nowrap) 1 else @intCast(noted.lines.items.len);
+        const line_gaps = line_count -| 1;
+        try finder.placeLines(slice, main, inner);
+        const lines = scratch.flex_lines.items;
+        const between = scratch.between.items;
         const rule = finder.rules.of(main);
         const line_rule = finder.rules.of(main.other());
-        var seen: usize = 0;
         for (lines, 0..) |line, i| {
-            const own = all[seen..][0..line.count -| 1];
-            seen += own.len;
-            const next = if (i < line_gaps) lines[i + 1] else null;
+            const own = between[line.first..line.end];
+            const next = if (i + 1 < lines.len) lines[i + 1] else null;
             if (rule.isShown()) {
                 var part: Part = .{ .start = .{ .at = line.edges[0] }, .end = .{ .at = line.edges[1] } };
-                for ([2]?FlexLine{ if (i != 0) lines[i - 1] else null, next }, [2]usize{ i -% 1, i }) |beside, gap| {
+                for ([2]?PlacedLine{ if (i != 0) lines[i - 1] else null, next }, [2]u32{ line.index -% 1, line.index }) |beside, gap| {
                     const other = beside orelse continue;
                     const is_after = other.edges[0] >= line.edges[1];
                     const end = if (is_after) &part.end else &part.start;
                     end.crossing = if (is_after) other.edges[0] - line.edges[1] else line.edges[0] - other.edges[1];
                     end.line = line_rule.widthAt(gap, line_gaps, finder.scale);
                 }
-                for (own) |between| {
+                for (own) |gap| {
                     scratch.parts.clearRetainingCapacity();
                     try scratch.parts.append(gpa, part);
-                    try scratch.join(gpa, rule, .none, .kept, .{ .axis = main, .across = between.edges, .along = undefined, .index = between.index, .count = gaps });
+                    try scratch.join(gpa, rule, .none, .kept, .{ .axis = main, .across = gap.edges, .along = undefined, .index = gap.index, .count = gaps, .frame = finder.frame() });
                 }
             }
             const after = next orelse continue;
             if (!line_rule.isShown()) continue;
             scratch.met.clearRetainingCapacity();
             try scratch.met.appendSlice(gpa, own);
-            try scratch.met.appendSlice(gpa, all[seen..][0..after.count -| 1]);
+            try scratch.met.appendSlice(gpa, between[after.first..after.end]);
             std.sort.insertion(Between, scratch.met.items, {}, Between.isBefore);
             try finder.gatherParts(rule, gaps, inner[@backingInt(main)]);
             const is_down = after.edges[0] >= line.edges[1];
@@ -482,21 +609,75 @@ const Finder = struct {
                 .axis = main.other(),
                 .across = if (is_down) .{ line.edges[1], after.edges[0] } else .{ after.edges[1], line.edges[0] },
                 .along = undefined,
-                .index = @intCast(i),
+                .index = line.index,
                 .count = line_gaps,
+                .frame = finder.frame(),
             });
         }
-        return frame;
     }
 
-    /// Writes the parts of the gap between two lines, which is `size` long, that
+    /// Writes the lines of the flex container and the gaps between their items,
+    /// or those that stand in `slice` of it.
+    fn placeLines(finder: *const Finder, slice: ?*const Slice, main: Axis, inner: [2][2]f32) Allocator.Error!void {
+        const gpa = finder.gpa;
+        const scratch = finder.scratch;
+        const noted = finder.notedOf();
+        const between = &scratch.between;
+        scratch.flex_lines.clearRetainingCapacity();
+        between.clearRetainingCapacity();
+        const single = [1]FlexLine{.{ .edges = inner[@backingInt(main.other())], .count = @intCast(noted.between.items.len + 1) }};
+        const is_single = finder.record.wrap == .nowrap;
+        const lines: []const FlexLine = if (is_single) &single else noted.lines.items;
+        var seen: usize = 0;
+        var item: usize = 0;
+        for (lines, 0..) |line, i| {
+            const own = noted.between.items[seen..][0..line.count -| 1];
+            seen += own.len;
+            defer item += line.count;
+            var placed: PlacedLine = .{ .edges = line.edges, .first = between.items.len, .end = undefined, .index = @intCast(i) };
+            if (slice) |part| if (main == .column) {
+                const band = finder.bandAt(i, lines.len, finder.record.wrap == .wrap_reverse) orelse return;
+                const edges = band.edgesIn(part.fragment, part.height) orelse continue;
+                // The items of a line may stand off its edges.
+                if (!is_single) {
+                    if (band.first == part.fragment.column) placed.edges[0] = @max(edges[0] + line.edges[0] - band.natural[0], 0) else placed.edges[0] = 0;
+                    if (band.last == part.fragment.column) placed.edges[1] = @min(edges[1] + line.edges[1] - band.natural[1], part.height) else placed.edges[1] = part.height;
+                }
+            };
+            for (own, item..) |gap, at| {
+                var moved = gap;
+                if (slice) |part| if (main == .row) {
+                    const count = noted.bands.items.len;
+                    const a = finder.bandAt(if (finder.record.reverse) at + 1 else at, count, finder.record.reverse) orelse return;
+                    const b = finder.bandAt(if (finder.record.reverse) at else at + 1, count, finder.record.reverse) orelse return;
+                    const above = a.edgesIn(part.fragment, part.height) orelse continue;
+                    const below = b.edgesIn(part.fragment, part.height) orelse continue;
+                    if (a.last != b.first) continue;
+                    moved.edges = .{ above[1] + gap.edges[0] - a.natural[1], below[0] + gap.edges[1] - b.natural[0] };
+                };
+                try between.append(gpa, moved);
+            }
+            placed.end = between.items.len;
+            try scratch.flex_lines.append(gpa, placed);
+        }
+    }
+
+    /// The band of the `i`th of `count` lines or items, which stand from the end
+    /// on where `is_reversed`.
+    fn bandAt(finder: *const Finder, i: usize, count: usize, is_reversed: bool) ?*const Band {
+        const bands = finder.notedOf().bands.items;
+        const at = if (is_reversed) count - 1 - i else i;
+        return if (at < bands.len) &bands[at] else null;
+    }
+
+    /// Writes the parts of the gap between two lines, which goes along `inner`, that
     /// the gaps `met`, whose lines are `rule`'s, leave between them. Where two
     /// of those overlap they end it as one (§3.3).
-    fn gatherParts(finder: *const Finder, rule: *const Rule, count: u32, size: f32) Allocator.Error!void {
+    fn gatherParts(finder: *const Finder, rule: *const Rule, count: u32, inner: [2]f32) Allocator.Error!void {
         const parts = &finder.scratch.parts;
         parts.clearRetainingCapacity();
         const met = finder.scratch.met.items;
-        var start: End = .{ .at = 0 };
+        var start: End = .{ .at = inner[0] };
         var i: usize = 0;
         while (i < met.len) {
             var edges = met[i].edges;
@@ -512,11 +693,12 @@ const Finder = struct {
             try parts.append(finder.gpa, .{ .start = start, .end = .{ .at = edges[0], .crossing = crossing, .line = width } });
             start = .{ .at = edges[1], .crossing = crossing, .line = width };
         }
-        try parts.append(finder.gpa, .{ .start = start, .end = .{ .at = size } });
+        try parts.append(finder.gpa, .{ .start = start, .end = .{ .at = inner[1] } });
     }
 
-    fn ofColumns(finder: *const Finder, columns: *const css_columns.Scratch, m: u32) Allocator.Error!Frame {
+    fn ofColumns(finder: *const Finder, columns: *const css_columns.Scratch, m: u32) Allocator.Error!void {
         const container = &columns.all()[m];
+        try finder.scratch.frames.append(finder.gpa, .{ .mode = container.mode, .content = .{} });
         const count: u32 = @intCast(container.columns.items.len);
         for (container.columns.items, 0..) |column, k| {
             const row = container.rows.items[column.row];
@@ -530,16 +712,19 @@ const Finder = struct {
                 .count = count,
             });
         }
-        return .{ .mode = container.mode, .content = .{} };
     }
 };
 
-/// The areas of a grid, whose tracks that did not collapse start and end where
-/// `tracks` says.
+/// The areas of a grid, or of a part of it, whose tracks that did not collapse
+/// start and end where `tracks` says.
 const Areas = struct {
     finder: *const Finder,
     tracks: [2][]const [2]f32,
+    /// What each area of the whole grid holds, row by row.
     cells: []const Cell,
+    /// The first of `row_count` rows that `tracks` has.
+    first_row: usize = 0,
+    row_count: usize,
 
     fn tracksOf(areas: *const Areas, axis: Axis) []const [2]f32 {
         return areas.tracks[@backingInt(axis)];
@@ -550,8 +735,16 @@ const Areas = struct {
     fn cellOf(areas: *const Areas, axis: Axis, gap: usize, along: usize, side: usize) Cell {
         const width = areas.tracks[0].len;
         return switch (axis) {
-            .column => areas.cells[along * width + gap + side],
-            .row => areas.cells[(gap + side) * width + along],
+            .column => areas.cells[(areas.first_row + along) * width + gap + side],
+            .row => areas.cells[(areas.first_row + gap + side) * width + along],
+        };
+    }
+
+    /// Which gap of the whole grid `gap` of `axis` is, and how many there are.
+    fn indexOf(areas: *const Areas, axis: Axis, gap: usize) [2]usize {
+        return switch (axis) {
+            .column => .{ gap, areas.tracks[0].len - 1 },
+            .row => .{ areas.first_row + gap, areas.row_count - 1 },
         };
     }
 
@@ -579,10 +772,11 @@ const Areas = struct {
         const other = axis.other();
         const tracks = areas.tracksOf(other);
         const is_met = areas.isPainted(axis, gap, beyond) or areas.isPainted(other, crossing, gap) or areas.isPainted(other, crossing, gap + 1);
+        const index, const count = areas.indexOf(other, crossing);
         return .{
             .at = at,
             .crossing = tracks[crossing + 1][0] - tracks[crossing][1],
-            .line = if (is_met) areas.finder.rules.of(other).widthAt(crossing, tracks.len - 1, areas.finder.scale) else null,
+            .line = if (is_met) areas.finder.rules.of(other).widthAt(index, count, areas.finder.scale) else null,
         };
     }
 
@@ -606,12 +800,14 @@ const Areas = struct {
                     .is_joined = p != 0 and areas.isCrossed(other, p - 1, gap) and areas.isCrossed(other, p - 1, gap + 1),
                 });
             }
+            const index, const count = areas.indexOf(axis, gap);
             try finder.scratch.join(finder.gpa, rule, rule.breaks, .kept, .{
                 .axis = axis,
                 .across = .{ tracks[gap][1], tracks[gap + 1][0] },
                 .along = undefined,
-                .index = @intCast(gap),
-                .count = @intCast(tracks.len - 1),
+                .index = @intCast(index),
+                .count = @intCast(count),
+                .frame = finder.frame(),
             });
         }
     }

@@ -247,7 +247,7 @@ fn wholeOf(tape: *const Tape, columns: *const css_columns.Scratch, n: u32) Fragm
     const place = columns.cut.places.items[n];
     const rect = tape.nodes.items(.rect)[n];
     const whole = css_fragments.flowMode(columns, place.flow).flowRect(rect, .{}).h;
-    return .{ .node = n, .flow = place.flow, .column = place.first, .rect = rect, .offset = 0, .whole = whole, .is_first = true, .is_last = true };
+    return .{ .node = n, .flow = place.flow, .column = place.first, .rect = rect, .start = place.top, .offset = 0, .whole = whole, .is_first = true, .is_last = true };
 }
 
 /// A rectangle around what `clip` lets show in each column where its element
