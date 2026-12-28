@@ -397,6 +397,10 @@ const Pointed = struct {
         labeled(ui, .{ .classes = &.{.named("off")} }, "off");
         labeled(ui, .{ .cursor = .default }, "arrow");
         labeled(ui, .{ .clickable = true }, "button");
+        const covered = ui.open(.{ .width = .fill, .position = .relative });
+        defer ui.close(covered);
+        labeled(ui, .{}, "covered");
+        ui.close(ui.open(.{ .position = .absolute, .inset = &.zero, .clickable = true }));
     }
 
     const Inner = struct {
@@ -433,6 +437,7 @@ test "the pointer is an I-beam on the lines of a text that a press selects from,
         .{ .at = .{ .x = 15, .y = 70 }, .shape = .default },
         .{ .at = .{ .x = 15, .y = 90 }, .shape = .default },
         .{ .at = .{ .x = 15, .y = 110 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 130 }, .shape = .default },
         .{ .at = .{ .x = 15, .y = 150 }, .shape = .default },
     };
     for (cases) |case| {
@@ -444,6 +449,12 @@ test "the pointer is an I-beam on the lines of a text that a press selects from,
         try testing.expectEqual(case.shape, w.cursor());
         try button(w, case.at, false);
     }
+    // A press that a button holds selects no text it moves over.
+    try button(w, .{ .x = 15, .y = 110 }, true);
+    try move(w, .{ .x = 25, .y = 10 });
+    try testing.expectEqual(.default, w.cursor());
+    try button(w, .{ .x = 25, .y = 10 }, false);
+    try testing.expectEqual(.text, w.cursor());
     try w.leave();
     try testing.expectEqual(.default, w.cursor());
 }
