@@ -117,7 +117,9 @@ pub noinline fn follow(core: *Core) bool {
         // A row whose view was destroyed waits on the free list.
         if (dirty.layout or core.by_key.get(key) != row) continue;
         const has_moved = view_anchors.find(core, row);
-        if (declared.followers.items.len != 0) scene.moveFollowers(&core.scene, segment, tape);
+        // What the last paint moves goes by the layout before it, and a view
+        // that paints again takes its place there.
+        if (declared.followers.items.len != 0 and !dirty.paint) scene.moveFollowers(&core.scene, segment, tape);
         if (!has_moved and !anchor.isOutdated(declared, tape, scale)) continue;
         inherit.markLayout(core, row);
         has_marked = true;

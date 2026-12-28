@@ -315,3 +315,36 @@ test "a box out of flow on a line of spaces alone stands past no float after any
         }
     }.declare);
 }
+
+test "a box that stood beside its anchor goes into the flow (css-anchor-position-1 §3.1)" {
+    try expectRenewed(
+        \\.out { position: absolute }
+        \\.beside { position-area: bottom; width: 10px; height: 10px; background: green }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{"beside"}) else classesOf(&.{ "beside", "out" }) }));
+        }
+    }.declare);
+}
+
+test "a box follows its anchor in a scroll container after one that did goes (css-anchor-position-1 §3.3)" {
+    try expectRenewed(
+        \\.page { position: relative }
+        \\.scroller { overflow: scroll; width: 50px; height: 50px }
+        \\.anchor { anchor-name: --a; width: 10px; height: 100px }
+        \\.beside { position: absolute; position-anchor: --a; position-area: right; width: 10px; height: 10px; background: green }
+        \\.gone { display: none }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const page = ui.open(.{ .classes = classesOf(&.{"page"}) });
+            defer ui.close(page);
+            {
+                const scroller = ui.open(.{ .classes = classesOf(&.{"scroller"}) });
+                defer ui.close(scroller);
+                ui.close(ui.open(.{ .classes = classesOf(&.{"anchor"}) }));
+            }
+            ui.close(ui.open(.{ .classes = if (is_changed) classesOf(&.{ "beside", "gone" }) else classesOf(&.{"beside"}) }));
+            ui.close(ui.open(.{ .classes = classesOf(&.{"beside"}) }));
+        }
+    }.declare);
+}

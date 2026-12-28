@@ -1630,6 +1630,8 @@ fn besideBy(declared: *Declared, tape: *const Tape, placed: *const Entry.Placed,
 /// Whether a scroll since the last layout of `tape` changed which of its
 /// elements fit or show, for which they have to lay out again.
 pub fn isOutdated(declared: *Declared, tape: *const Tape, scale: f32) bool {
+    // A layout that places no element leaves where the last one put them.
+    if (tape.declaredPositions().len == 0) return false;
     const scratch = tape.positionScratch().?;
     for (declared.entries.items) |*entry| {
         const placed = &(entry.placed orelse continue);
