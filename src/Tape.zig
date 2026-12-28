@@ -713,7 +713,8 @@ pub const Text = struct {
     content: geometry.Size = .{},
     /// Written by paint: the text's glyph records in its view's segment,
     /// from `first_record` up to `end_record`, which a look that colors the
-    /// text rewrites.
+    /// text rewrites. Both have `held_flag` set where the records are in the
+    /// segment of a plane or of what the view hands to the view around it.
     first_record: u32 = 0,
     end_record: u32 = 0,
     /// What the text declared of `wrap`, `overflow` and `max_lines`, kept while
@@ -771,6 +772,11 @@ pub const Text = struct {
         if (declared.is_clamped) run.max_lines = null;
         run.declared = .{};
     }
+
+    /// What `first_record` and `end_record` say of records that are not in the
+    /// view's segment. No segment holds as many, so that every reader of that
+    /// segment passes over the range.
+    pub const held_flag: u32 = 1 << 31;
 
     /// What a text declared of how its rows are cut, as `wrapAs` keeps it.
     pub const DeclaredCut = bitpack struct(u8) {

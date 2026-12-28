@@ -59,7 +59,7 @@ pub noinline fn set(core: *Core, to: ?Ref) void {
     Keyboard.wakeFocusAskers(core);
     for ([_]?Ref{ before, to }) |changed| {
         const ref = changed orelse continue;
-        looks.refresh(core, ref);
+        looks.refresh(core, ref, 0);
         core.wakeWatching(ref.view, .{ .focus = true, .focus_move = true });
     }
     if (core.focus_change) |*change| {
@@ -275,7 +275,7 @@ pub fn move(core: *Core, direction: Direction) void {
 /// focus already pays one test for it.
 pub noinline fn showFocus(core: *Core) void {
     core.keyboard.is_focus_shown = true;
-    if (core.focused) |ref| looks.refresh(core, ref);
+    if (core.focused) |ref| looks.refresh(core, ref, 0);
 }
 
 /// The innermost element around the element at `at`, itself included,
@@ -444,7 +444,7 @@ pub fn afterPaint(core: *Core) void {
     const ref = core.focused orelse return;
     const at = Pointer.locate(core, ref);
     if (at == null or !targetAt(core, at.?).flags.focusable or isHiddenAt(core, at.?)) return set(core, Layer.heirOf(core));
-    looks.refresh(core, ref);
+    looks.refresh(core, ref, at.?.target);
 }
 
 /// Whether the element at `at` is out of the focus: it is hidden, by its tape

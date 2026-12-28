@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; }
+  p { display: block; margin: 0; flex-shrink: 0; box-sizing: border-box; }
+  span { display: inline; box-sizing: border-box; }
+  img { box-sizing: border-box; }
+  ::before, ::after { box-sizing: border-box; }
+}
+</style>
+<style id="sheet">
+/* A click selects the three paragraphs, which stand in an element of
+   `user-select: all`. WebKit reads the property with its prefix. The background of `::selection` lies under the letters, the lines of a link
+   and of struck text and a picture, which shows through a wash of it
+   (css-pseudo-4 section 3.6). The letters keep their colors in the first
+   and the third paragraph and take the rule's in the second, which has no
+   lines, since WebKit leaves those in their own color. WebKit also gives the
+   look to no element inside the one that a rule names. */
+.column { padding: 12px; gap: 14px; -webkit-user-select: all; user-select: all }
+.para { width: 260px }
+.link { color: #1d4ed8; text-decoration: underline }
+.struck { text-decoration: line-through }
+.picture { display: inline-block; width: 20px; height: 16px }
+.plain::selection, .plain *::selection { background-color: #ffd54f }
+.colored .link, .colored .struck { text-decoration: none }
+.colored::selection, .colored *::selection { background-color: #1d4ed8; color: #ffffff }
+.faint { opacity: 0.6 }
+.faint::selection, .faint *::selection { background-color: rgb(0 128 0 / 0.3) }
+</style>
+<meta name="input" content="click 88 24">
+<div class="column">
+<p class="para plain">Read the <span class="link">linked words</span>, the <span class="struck">struck ones</span> and <img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAQCAIAAACZeshMAAAAGElEQVR42mNQWNBANmIY1TyqeVTzYNIMADh2kBDw2XX4AAAAAElFTkSuQmCC"> a picture beside them.</p>
+<p class="para colored">Read the <span class="link">linked words</span>, the <span class="struck">struck ones</span> and <img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAQCAIAAACZeshMAAAAGElEQVR42mNQWNBANmIY1TyqeVTzYNIMADh2kBDw2XX4AAAAAElFTkSuQmCC"> a picture beside them.</p>
+<p class="para faint">Read the <span class="link">linked words</span>, the <span class="struck">struck ones</span> and <img class="picture" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABQAAAAQCAIAAACZeshMAAAAGElEQVR42mNQWNBANmIY1TyqeVTzYNIMADh2kBDw2XX4AAAAAElFTkSuQmCC"> a picture beside them.</p>
+</div>
