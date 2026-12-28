@@ -3512,6 +3512,11 @@ pub fn nextRecords(
         var clip = nextClip(tape, node, current);
         clip.scroll = used.scroll;
         clip.scrollbar = s.rare(.scrollbars).scrollbar_width;
+        // Nobody can scroll a box of `hidden`, but it snaps (css-overflow-3 §3.1).
+        if (used.scroll == .none and (s.overflow_x == .hidden or s.overflow_y == .hidden) and s.rare(.scrolling).scroll_snap_type.axis != .none) {
+            clip.scroll = .both;
+            clip.scrollbar = .none;
+        }
         if (s.display != .none) {
             const is_open = !s.overflow_x.isScrolling() and !s.overflow_y.isScrolling();
             clip.edge = .{
