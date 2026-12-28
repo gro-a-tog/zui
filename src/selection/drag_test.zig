@@ -204,3 +204,64 @@ test "a copy of a part of one row holds that part once the row is no longer decl
         try expectCopy(w, "ow 1");
     }
 }
+
+/// A side bar with a text on each line, right of a column 200 wide of two
+/// boxes: "one" in the first, and "two" in the second, which clips the rest of
+/// what holds it. A badge with "on" lies over the end of the second.
+const Beside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Beside, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        {
+            const side = ui.open(.{ .classes = &.{.named("side")} });
+            defer ui.close(side);
+            for ([_][]const u8{ "s0", "s1", "s2", "s3", "s4", "s5" }) |bytes| ui.write(bytes, look);
+        }
+        const column = ui.open(.{ .classes = &.{.named("column")} });
+        defer ui.close(column);
+        {
+            const box = ui.open(.{ .width = .fill, .height = .{ .fixed = 60 } });
+            defer ui.close(box);
+            ui.write("one", look);
+        }
+        {
+            const box = ui.open(.{ .width = .fill, .height = .{ .fixed = 40 }, .clip = true });
+            defer ui.close(box);
+            // It reaches past what the box shows.
+            const inner = ui.open(.{ .width = .fill, .height = .{ .fixed = 100 } });
+            defer ui.close(inner);
+            ui.write("two", look);
+        }
+        const badge = ui.open(.{ .classes = &.{.named("badge")} });
+        defer ui.close(badge);
+        ui.write("on", look);
+    }
+};
+
+test "a drag takes the text nearest in the innermost element under the pointer that holds any" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Beside, .{}, .{ .size = .{ .w = 260, .h = 160 }, .sheet =
+        \\.side { position: absolute; left: 200px; top: 0 }
+        \\.column { position: absolute; left: 0; top: 0; width: 200px; height: 160px }
+        \\.badge { position: absolute; left: 150px; top: 84px; width: 40px; height: 30px }
+    });
+    const Case = struct { from: Point, to: Point, copy: []const u8 };
+    for ([_]Case{
+        // Beside "one", where "s0" is nearer, up to beside "two".
+        .{ .from = .{ .x = 190, .y = 10 }, .to = .{ .x = 100, .y = 70 }, .copy = "two" },
+        // From under "one", level with "s2", to its middle.
+        .{ .from = .{ .x = 195, .y = 50 }, .to = .{ .x = 11, .y = 10 }, .copy = "ne" },
+        // Where the box of "two" clips what holds it, the column is under the
+        // pointer, and "on" the nearest in it.
+        .{ .from = .{ .x = 190, .y = 130 }, .to = .{ .x = 1, .y = 70 }, .copy = "two\non" },
+        // The badge lies over the box of "two".
+        .{ .from = .{ .x = 186, .y = 95 }, .to = .{ .x = 151, .y = 88 }, .copy = "on" },
+    }) |case| {
+        try drag(w, case.from, case.to);
+        const text = w.takeCopy(.primary) orelse return error.TestExpectedCopy;
+        try testing.expectEqualStrings(case.copy, text);
+    }
+}
