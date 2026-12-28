@@ -1,0 +1,73 @@
+//! Tests that the damage of a frame holds every pixel that changed, by the
+//! picture of a renderer that draws only the damage.
+
+const std = @import("std");
+const testing = std.testing;
+const classesOf = @import("../css/cascade/examples.zig").classes;
+const Ui = @import("../Ui.zig");
+
+const Software = struct {
+    pub const Platform = @import("../testing/Platform.zig");
+    pub const Renderer = @import("../software/root.zig").Renderer;
+    pub const Text = @import("../testing/Text.zig");
+};
+const Window = @import("../Window.zig").Window(Software);
+
+/// A box that a class styles after the change, around a view of `inside`.
+fn Around(comptime inside: []const u8) type {
+    return struct {
+        pub const Props = struct { is_changed: *const bool };
+
+        const Inner = struct {
+            pub const Props = struct {};
+
+            pub fn render(_: *@This(), ui: *Ui, _: @This().Props) !void {
+                ui.close(ui.open(.{ .classes = classesOf(&.{inside}) }));
+            }
+        };
+
+        pub fn render(_: *@This(), ui: *Ui, props: @This().Props) !void {
+            const page = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(page);
+            const around = ui.open(.{ .classes = if (props.is_changed.*) classesOf(&.{ "around", "changed" }) else classesOf(&.{"around"}) });
+            defer ui.close(around);
+            _ = ui.mount(Inner, .{}, .{});
+        }
+    };
+}
+
+/// Fails unless a window of `Page` that `sheet` styles shows the picture of a
+/// new window once its page changed, and once it changed back.
+fn expectPicture(comptime Page: type, sheet: []const u8) !void {
+    var is_changed = false;
+    var window: Window = try .init(testing.allocator, testing.io, Page, .{ .is_changed = &is_changed }, .{ .size = .{ .w = 200, .h = 80 }, .sheet = sheet });
+    defer window.deinit();
+    try window.frame();
+    for ([_]bool{ true, false }) |change| {
+        is_changed = change;
+        window.invalidate();
+        try window.frame();
+        var renewed: Window = try .init(testing.allocator, testing.io, Page, .{ .is_changed = &is_changed }, .{ .size = .{ .w = 200, .h = 80 }, .sheet = sheet });
+        defer renewed.deinit();
+        try renewed.frame();
+        try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+    }
+}
+
+test "a clip that comes, goes, grows or shrinks damages what the views inside it showed" {
+    const sheet =
+        \\.around { width: 50px; height: 20px }
+        \\.wide { width: 100px; height: 40px; background: green }
+        \\
+    ;
+    inline for (.{
+        ".changed { background: red; overflow: hidden }",
+        ".changed { overflow: hidden }",
+        ".around { overflow: hidden } .changed { background: red; width: 80px }",
+        ".around { overflow: hidden } .changed { background: red; width: 20px }",
+        ".around { overflow: hidden } .changed { background: red; margin-left: 100px }",
+    }) |change| {
+        errdefer std.debug.print("{s}\n", .{change});
+        try expectPicture(Around("wide"), sheet ++ change);
+    }
+}

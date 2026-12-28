@@ -7308,8 +7308,8 @@ const Span = struct {
 /// `opacity` multiplies the alpha of everything the segment draws, and is
 /// what the opacity of the elements around it in the views above comes to.
 /// With `has_damage`, the segment adds what it changed to the damage, and
-/// `is_damaged` says that the damage holds all of `clip`, and all that the
-/// segment covered before, so that it adds nothing. Without, compose does
+/// `is_damaged` says that the damage holds all of `clip`, so that it adds
+/// nothing but what it covered inside another clip. Without, compose does
 /// no damage work at all. `curve` is the innermost curve of a rounded clip
 /// around the segment.
 fn composeSegment(comptime has_damage: bool, comptime extras: Extras, scene: *Scene, index: u32, offset: Point, clip: Rect, opacity: f32, is_damaged: Damaged(has_damage), curve: CurveIndex(extras)) void {
@@ -7381,10 +7381,9 @@ fn composeSpan(comptime has_damage: bool, comptime extras: Extras, scene: *Scene
             scene.items.appendAssumeCapacity(.{ .segment = index, .first = first, .len = run.first - first, .placement = placement });
         }
         const cut = intersect(clip, .{ .x = offset.x + run.rect.x, .y = offset.y + run.rect.y, .w = run.rect.w, .h = run.rect.h });
-        // A run's cut stays where it was unless its segment was damaged
-        // whole, which damages where it was. So when the damage holds the
-        // cut, as a scroll's does, it holds all that the run's children
-        // covered and cover.
+        // When the damage holds the cut, as a scroll's does, it holds all
+        // that the run's children cover, and all that they covered inside
+        // the same cut.
         // Asked only of a run that holds children, which are what it spares.
         const has_children = run.end_child > run.first_child or run.end_clip > next_clip + 1;
         const is_cut_damaged = if (has_damage) is_damaged or (has_children and scene.damage.holds(.of(cut, scene.scale, scene.pixelSize()))) else {};
@@ -7485,7 +7484,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     if (is_whole) {
         scene.damageRect(drawn.covered);
         scene.damageRect(covered);
-    }
+    } else if (is_damaged and !std.meta.eql(clip, drawn.placement.clip)) scene.damageRect(drawn.covered);
     drawn.placement = placement;
     drawn.covered = covered;
     drawn.generation = segment.generation;
@@ -9697,6 +9696,7 @@ test {
     _ = @import("scene/attached_layers_test.zig");
     _ = @import("scene/ink_test.zig");
     _ = @import("scene/nested_planes_test.zig");
+    _ = @import("scene/damage_test.zig");
     _ = @import("scene/text_decoration_test.zig");
     _ = @import("scene/text_decoration.zig");
     _ = @import("scene/text_shadow_test.zig");
