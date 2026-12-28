@@ -902,6 +902,8 @@ pub const Lines = struct {
     has_tabs: bool = false,
     /// Whether the content holds an ogham space mark.
     has_ogham: bool = false,
+    /// Whether `justify.spread` moved glyphs, of which their line says nothing.
+    is_spread: bool = false,
     /// For each unit, which places its `text-justify` spreads, where one of a
     /// paragraph that `justify` spreads differs from the paragraph's own, or
     /// nothing.
@@ -1031,6 +1033,7 @@ pub const Lines = struct {
     /// `layOut` for a paragraph whose lines go around floats, are
     /// indented, or wrap as its anchor's wrapping says.
     fn layOutRare(lines: *Lines, gpa: Allocator, content: Content, limit: f32, text_align: TextAlign) Allocator.Error!void {
+        lines.is_spread = false;
         if (lines.around.items.len != 0 or lines.float_sizes.items.len != 0) {
             try lines.layOutAround(gpa, content, limit, text_align);
         } else {
@@ -4027,6 +4030,8 @@ pub const Kept = struct {
     records_generation: u32 = 0,
     /// The corner the records were made for.
     records_corner: LineCache.Corner = .{},
+    /// Whether they were made for lines that `Lines.is_spread` was true of.
+    has_spread_records: bool = false,
     /// For a paragraph inside a float or an atomic inline among the runs
     /// of another: how far the corner of that box's margin box stands from
     /// the device pixel its paragraph's lines put it on, which `corner`

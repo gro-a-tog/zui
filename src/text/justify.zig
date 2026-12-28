@@ -101,6 +101,7 @@ pub noinline fn spread(
     const places: Places = .of(lines, content, line, order, end, reach);
     const place_count = places.count();
     if (place_count == 0) return;
+    lines.is_spread = true;
     const each = (limit - line.width) / @as(f32, @floatFromInt(place_count));
     var shift = -start;
     for (0..count) |rank| {

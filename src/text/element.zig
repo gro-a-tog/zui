@@ -3544,7 +3544,7 @@ fn makeParagraphRecords(
     try kept.records_lines.ensureTotalCapacity(own_gpa, lines.len);
     var can_keep = kept.records_contents == kept.contents and kept.records_scale == scale and
         kept.records_generation == system.atlas.generation and kept.glyph_records.items.len == glyph_count + 1 and
-        kept.records_corner.eql(kept.corner);
+        kept.records_corner.eql(kept.corner) and !kept.lines.is_spread and !kept.has_spread_records;
     var attempts: u2 = 0;
     attempt: while (attempts < 2) : (attempts += 1) {
         const generation = system.atlas.generation;
@@ -3637,6 +3637,7 @@ fn makeParagraphRecords(
         kept.records_scale = scale;
         kept.records_generation = generation;
         kept.records_corner = kept.corner;
+        kept.has_spread_records = kept.lines.is_spread;
         return;
     }
     return error.AtlasFull;

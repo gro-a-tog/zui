@@ -1336,3 +1336,29 @@ test "letters of a cursive script join across the edge of an inline box, and not
         try testing.expectEqual(penOf(&window, 0).x - 8, penOf(&window, 2).x);
     }
 }
+
+test "a line spread between its letters is painted anew when its room or its alignment changes" {
+    inline for (.{ "text-align: justify; text-align-last: justify", "text-align-last: justify; text-justify: inter-character", "text-align: justify" }) |declared| {
+        var window = try open(&.{.{ .text = "\u{4e00}\u{4e01}" }}, ".p { white-space: normal; " ++ declared ++ " } .outer { width: 100% }");
+        defer window.deinit();
+        const kept = keptOf(&window);
+        for ([_]f32{ 500, 600 }) |width| {
+            try window.resize(.{ .w = width, .h = 600 }, 1);
+            window.invalidate();
+            try window.frame();
+            try expectPainted(kept);
+        }
+        try window.setSheet(".p { font-size: 16px } .outer { width: 100% }", null);
+        try window.frame();
+        try testing.expectEqual(8, kept.lines.positions.items[1].x);
+        try expectPainted(kept);
+    }
+}
+
+/// Fails unless the records of the two glyphs of `kept` stand as far apart as
+/// its lines put them.
+fn expectPainted(kept: *const inline_layout.Kept) !void {
+    const records = kept.records.items;
+    try testing.expectEqual(2, records.len);
+    try testing.expectEqual(kept.lines.positions.items[1].x, records[1].rect.x - records[0].rect.x);
+}
