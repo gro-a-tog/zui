@@ -4,10 +4,8 @@
 const std = @import("std");
 const testing = std.testing;
 const geometry = @import("../geometry.zig");
-const input = @import("../input.zig");
 const Harness = @import("../testing.zig").Harness;
 const style = @import("../style.zig");
-const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Point = geometry.Point;
 
@@ -124,8 +122,8 @@ test "a drag that scrolled its first row away stays in the element that contains
     } else |err| try testing.expectEqual(error.TargetNotFound, err);
     try button(w, above, false);
     const text = w.takeCopy(.primary) orelse return error.TestExpectedCopy;
-    try testing.expect(std.mem.startsWith(u8, text, "row "));
-    try testing.expect(std.mem.endsWith(u8, text, "\nrow 78\nrow 7"));
+    try testing.expectStringStartsWith(text, "row ");
+    try testing.expectStringEndsWith(text, "\nrow 78\nrow 7");
 }
 
 test "the ends of a selection move with their rows when others come in front of them" {

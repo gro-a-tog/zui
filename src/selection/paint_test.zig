@@ -118,7 +118,11 @@ const rotated = ".around { transform-origin: 0 0; transform: translate(40px, 0) 
 
 /// The page with `sheet` in a window of `size`, drawn once.
 fn open(sheet: []const u8, size: geometry.Size, props: Page.Props) !Window {
-    var window: Window = try .init(testing.allocator, testing.io, Page, props, .{ .size = size, .background = .rgb(0xffffff), .sheet = sheet });
+    return openWith(testing.allocator, sheet, size, props);
+}
+
+fn openWith(gpa: std.mem.Allocator, sheet: []const u8, size: geometry.Size, props: Page.Props) !Window {
+    var window: Window = try .init(gpa, testing.io, Page, props, .{ .size = size, .background = .rgb(0xffffff), .sheet = sheet });
     errdefer window.deinit();
     try window.frame();
     return window;
@@ -272,4 +276,19 @@ test "the color of a selection reaches emphasis marks" {
     try testing.expectEqual(0, Count.of(&marked, .rgb(0x0000ff), 60, 150));
     try testing.expect(Count.of(&marked, .rgb(0x0000ff), 10, 30) != 0);
     try testing.expect(Count.of(&marked, .rgb(0x0000ff), 150, 160) != 0);
+}
+
+test "a warm frame under a selection that gives a color allocates nothing" {
+    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+    var window = try openWith(failing.allocator(), base ++ ".p { text-emphasis: filled dot } .p::selection { background-color: #ffe000; color: #c00000 }", line_size, .{ .line = .{ .is_declared = false }, .is_mounted = false });
+    defer window.deinit();
+    for (0..3) |_| try select(&window, .{});
+    const before = failing.allocated_bytes;
+    try select(&window, .{});
+    window.core.is_stale = true;
+    const frames = window.core.frame;
+    try window.frame();
+    try testing.expect(window.core.frame != frames);
+    try testing.expectEqual(before, failing.allocated_bytes);
+    try testing.expect(window.core.scene.extras.highlight);
 }

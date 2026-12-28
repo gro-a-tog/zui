@@ -3,10 +3,8 @@
 //! nearest to the pointer, as browsers find one for a point beside a text.
 
 const std = @import("std");
-const css_fragments = @import("../layout/fragments.zig");
 const geometry = @import("../geometry.zig");
 const hit = @import("../hit.zig");
-const scene = @import("../scene.zig");
 const Core = @import("../Window.zig");
 const Source = @import("../selection.zig").Source;
 const Point = geometry.Point;
