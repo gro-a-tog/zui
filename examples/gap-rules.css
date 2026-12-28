@@ -3,14 +3,16 @@
    first or the last. The class `dark` on the page gives the lines their other
    colors. */
 
-.page { display: flex; flex-direction: column; align-items: stretch; gap: 24px; width: 640px; height: 480px; padding: 24px; box-sizing: border-box;
+.page { display: flex; flex-direction: column; align-items: stretch; gap: 24px; width: 640px; height: 560px; padding: 24px; box-sizing: border-box;
   background-color: #ffffff; color: #1f2328; font-family: sans-serif; font-size: 14px; line-height: 20px; --line: #d0d7de; --strong: #0969da; }
 .dark { background-color: #0d1117; color: #e6edf3; --line: #30363d; --strong: #58a6ff; }
 
 .toggle { display: block; align-self: flex-start; padding: 4px 12px; border-radius: 6px; background-color: #1f6feb; color: #ffffff; }
 
-/* A list with a line between its rows, and none at its ends. */
-.list { display: flex; flex-direction: column; align-items: stretch; gap: 13px; row-rule: 1px solid var(--line); }
+/* A list with a line between its rows, and none at its ends. The lines move to
+   another color under the pointer. */
+.list { display: flex; flex-direction: column; align-items: stretch; gap: 13px; row-rule: 1px solid var(--line); transition: row-rule-color 150ms; }
+.list:hover { row-rule-color: var(--strong); }
 .row { display: flex; flex-direction: row; justify-content: space-between; }
 
 /* Chips that wrap, with a dotted line between two of them and a line between
@@ -25,3 +27,9 @@
   column-rule-inset: 2px; column-rule-break: intersection; }
 .head { display: block; grid-column: span 3; }
 .cell { display: block; }
+
+/* Columns of two lines in tiers, with a line between two columns and a line
+   between two tiers. */
+.keys { display: block; columns: 3; column-height: 40px; column-wrap: wrap; column-fill: auto; gap: 13px 25px;
+  column-rule: 1px solid var(--line); row-rule: 2px solid var(--strong); }
+.key { display: block; }

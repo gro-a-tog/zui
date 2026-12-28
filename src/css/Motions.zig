@@ -172,8 +172,8 @@ pub const Item = union(enum) {
     /// A custom property that `transition-property` names, as the sheet
     /// writes it.
     custom: []const u8,
-    /// A property of `Stepped` in `transition-property`.
-    stepped: Stepped,
+    /// The properties of `Stepped` that one of `transition-property` sets.
+    stepped: Stepped.Set,
     /// Whether a transition moves a property whose values interpolate only
     /// discretely: `allow-discrete` of `transition-behavior`.
     allows_discrete: bool,
@@ -313,22 +313,54 @@ pub const Stepped = enum {
     shape_outside,
     shape_margin,
     shape_image_threshold,
+    column_rule_width,
+    column_rule_style,
+    column_rule_color,
+    column_rule_break,
+    column_rule_visibility_items,
+    column_rule_inset_cap_start,
+    column_rule_inset_cap_end,
+    column_rule_inset_junction_start,
+    column_rule_inset_junction_end,
+    row_rule_width,
+    row_rule_style,
+    row_rule_color,
+    row_rule_break,
+    row_rule_visibility_items,
+    row_rule_inset_cap_start,
+    row_rule_inset_cap_end,
+    row_rule_inset_junction_start,
+    row_rule_inset_junction_end,
+    rule_overlap,
+    gap_ink,
 
     pub const Set = std.EnumSet(Stepped);
 
     /// Those that `cascade/float_shape_motions.zig` steps.
     pub const float_shape: Set = .initMany(&.{ .shape_outside, .shape_margin, .shape_image_threshold });
+    /// Those that `cascade/gap_rule_motions.zig` steps.
+    pub const gap_rules: Set = of_gaps: {
+        var set: Set = .empty;
+        for (@typeInfo(classes.GapLonghands).@"struct".field_names) |name| set.insert(@field(Stepped, name));
+        break :of_gaps set;
+    };
 
     /// The one that `property` is, or null for none.
     pub fn of(property: Style.Property) ?Stepped {
         return switch (property) {
-            inline .font_size, .shape_outside, .shape_margin, .shape_image_threshold => |tag| @field(Stepped, @tagName(tag)),
-            else => null,
+            inline else => |tag| if (@hasField(Stepped, @tagName(tag))) @field(Stepped, @tagName(tag)) else null,
         };
     }
 
-    /// The one that the property `name` of CSS sets, or null for none.
-    pub fn named(name: []const u8) ?Stepped {
+    /// Its name among all properties.
+    pub fn asProperty(property: Stepped) Style.Property {
+        return switch (property) {
+            inline else => |tag| @field(Style.Property, @tagName(tag)),
+        };
+    }
+
+    /// Those that the property `name` of CSS sets.
+    pub fn setBy(name: []const u8) Set {
         const names = [_]struct { []const u8, Stepped }{
             .{ "font-size", .font_size },
             .{ "font", .font_size },
@@ -336,8 +368,15 @@ pub const Stepped = enum {
             .{ "shape-margin", .shape_margin },
             .{ "shape-image-threshold", .shape_image_threshold },
         };
-        for (names) |entry| if (std.ascii.eqlIgnoreCase(entry[0], name)) return entry[1];
-        return null;
+        for (names) |entry| if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initOne(entry[1]);
+        var set: Set = .empty;
+        var lower: [32]u8 = undefined;
+        if (name.len > lower.len) return set;
+        std.ascii.lowerString(lower[0..name.len], name);
+        for (classes.gapLonghandsOf(lower[0..name.len])) |longhand| switch (longhand) {
+            inline else => |tag| set.insert(@field(Stepped, @tagName(tag))),
+        };
+        return set;
     }
 };
 
@@ -915,9 +954,19 @@ fn stepsOf(rules: *const Rules, read: Read, items: []const Item) Stepped.Set {
     const range = read.lists.get(.transition_property);
     var moved: Stepped.Set = .empty;
     for (items[range.start..range.end]) |item| {
-        if (item == .stepped) moved.insert(item.stepped) else if (isEvery(item)) moved.setUnion(set);
+        moved.setUnion(if (item == .stepped) item.stepped else steppedBy(item).intersectWith(set));
     }
     return moved;
+}
+
+/// The properties of `Stepped` that `item` of a `transition-property` moves.
+/// The lines in the gaps that name no color go with `color`.
+fn steppedBy(item: Item) Stepped.Set {
+    return switch (item) {
+        .stepped => |set| set,
+        .properties => |set| if (isEvery(item)) .full else if (set.contains(.color)) .initOne(.gap_ink) else .empty,
+        else => .empty,
+    };
 }
 
 /// Whether `item` of a `transition-property` is `all`.
@@ -1371,7 +1420,8 @@ fn addStepTransitions(motions: *Motions, gpa: Allocator, names: []const Item, li
     var transitions: StepTransitions = .initFill(null);
     var has_any = false;
     for (names, list) |name, item| {
-        const moved: Stepped.Set = if (name == .stepped) .initOne(name.stepped) else if (isEvery(name)) .full else continue;
+        const moved = steppedBy(name);
+        if (moved.count() == 0) continue;
         var each = moved.iterator();
         while (each.next()) |property| transitions.set(property, .{ .timing = item.timing, .delay = item.delay, .allows_discrete = item.allows_discrete });
         has_any = true;
@@ -1397,7 +1447,9 @@ fn propertyItem(word: []const u8) Item {
     if (std.ascii.eqlIgnoreCase(word, "all")) return .{ .properties = .full };
     if (std.ascii.eqlIgnoreCase(word, "none")) return .{ .properties = .empty };
     if (std.mem.startsWith(u8, word, "--")) return .{ .custom = word };
-    if (Stepped.named(word)) |property| return .{ .stepped = property };
+    var stepping = Stepped.setBy(word);
+    stepping.remove(.gap_ink);
+    if (stepping.count() != 0) return .{ .stepped = stepping };
     return .{ .properties = animatedBy(word) };
 }
 
