@@ -1657,7 +1657,7 @@ pub fn resolveLimit(comptime axis: Axis, comptime which: style.Calculations.Name
     return switch (@field(flexbox, @tagName(which))) {
         .auto, .min_content, .max_content, .fit_content => otherwise,
         .fixed => |value| atLeast(value, 0) + extra,
-        .percent => |fraction| if (basis) |known| sumOf(axis, which, flexbox, lengths, fraction, known, extra) else otherwise,
+        .percent => |fraction| if (basis) |known| sumOf(axis, which, flexbox, lengths, fraction, known, extra) else unresolvedLimit(which, lengths, extra, otherwise),
     };
 }
 
@@ -1666,8 +1666,16 @@ fn resolvedLimit(comptime which: style.Calculations.Name, flexbox: *const Tape.R
     return switch (@field(flexbox, @tagName(which))) {
         .auto, .min_content, .max_content, .fit_content => otherwise,
         .fixed => |value| atLeast(value, 0) + extra,
-        .percent => |fraction| if (basis) |known| atLeast(fraction * known + @field(lengths, @tagName(which)), 0) + extra else otherwise,
+        .percent => |fraction| if (basis) |known| atLeast(fraction * known + @field(lengths, @tagName(which)), 0) + extra else unresolvedLimit(which, lengths, extra, otherwise),
     };
+}
+
+/// What the percent `which` gives where nothing is known that it is of: the
+/// length beside it for a least width, whose percent counts as nothing while the
+/// content of a box is measured (css-sizing-3 §5.2.1), or `otherwise`.
+inline fn unresolvedLimit(comptime which: style.Calculations.Name, lengths: *const style.Lengths, extra: f32, otherwise: f32) f32 {
+    if (which != .min_width or lengths.calculations.min_width != null) return otherwise;
+    return atLeast(lengths.min_width, 0) + extra;
 }
 
 /// `Columns.shareOf` for a percent beside `lengths`, which may add to it.
@@ -10021,6 +10029,30 @@ test "a share of a width that fits counts as its content, and one of a height th
                 try std.testing.expectEqual(geometry.Rect{ .y = 30, .w = 20, .h = 5 }, rects[@backingInt(share)]);
             },
         }
+    }
+}
+
+test "a least width of a percent and a length counts as the length for the content of its container (css-sizing-3 §5.2.1)" {
+    const Fits = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *@import("Ui.zig"), _: Props) !void {
+            const root = ui.open(.{ .align_cross = .start });
+            defer ui.close(root);
+            inline for (.{ .block, .flex, .table }, 0..) |display, i| {
+                const outer = ui.open(.{ .id = .index(2 * i), .display = display });
+                defer ui.close(outer);
+                ui.close(ui.open(.{ .id = .index(2 * i + 1), .classes = comptime &.{.fromName("least")}, .display = .block, .width = .{ .fixed = 20 }, .height = .{ .fixed = 5 } }));
+            }
+        }
+    };
+    const Harness = @import("testing.zig").Harness;
+    var harness: Harness = .init(std.testing.allocator, std.testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Fits, .{}, .{ .size = .{ .w = 300, .h = 100 }, .sheet = ".least { min-width: calc(80px + 10%) }" });
+    for (0..3) |i| {
+        try std.testing.expectEqual(80, (try driver.find(.{ .id = .index(2 * i) })).rect.w);
+        try std.testing.expectEqual(88, (try driver.find(.{ .id = .index(2 * i + 1) })).rect.w);
     }
 }
 
