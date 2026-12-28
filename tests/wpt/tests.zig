@@ -14,9 +14,11 @@ const Page = @import("Page.zig");
 test {
     _ = @import("Document.zig");
     _ = @import("Dom.zig");
+    _ = @import("Live.zig");
     _ = @import("Script.zig");
     _ = @import("Syntax.zig");
     _ = @import("calls.zig");
+    _ = @import("cuts.zig");
     _ = @import("encoding.zig");
     _ = @import("entities.zig");
     _ = @import("fonts.zig");
@@ -195,6 +197,23 @@ test "a page whose script takes a font away is not run" {
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.not_run, std.meta.activeTag(outcome));
     try testing.expectEqualStrings("takes a font away", outcome.not_run.detail);
+}
+
+test "changes of the runner's own leave a page as a new window shows it, whole and cut into views" {
+    const gpa = testing.allocator;
+    var state: std.heap.ArenaAllocator = .init(gpa);
+    defer state.deinit();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for (pages) |page| try tmp.dir.writeFile(testing.io, .{ .sub_path = page.name, .data = page.bytes });
+    var renderer: run.Renderer(Backend) = try .init(gpa, testing.io, tmp.dir, load, .{});
+    defer renderer.deinit();
+    for ([_][]const u8{ "broken.html", "white.html", "viewport-both.html", "glass.html" }) |name| {
+        const faults = try renderer.findLive(state.allocator(), name, 6, false);
+        for (faults.?) |fault| std.debug.print("{s}: {f}\n", .{ name, fault });
+        try testing.expectEqual(0, faults.?.len);
+    }
+    try testing.expectEqual(null, try renderer.findLive(state.allocator(), "changed.html", 6, false));
 }
 
 test "a match whose pictures are equal passes" {

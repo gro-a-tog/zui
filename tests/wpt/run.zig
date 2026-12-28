@@ -19,12 +19,17 @@ const Page = @import("Page.zig");
 const declare = @import("declare.zig");
 const namespaces = @import("namespaces.zig");
 const positions = @import("positions.zig");
+const cuts = @import("cuts.zig");
+const Live = @import("Live.zig");
 const fuzzy = @import("fuzzy.zig");
 const Calls = @import("calls.zig").Calls;
 const Script = @import("Script.zig");
 
 /// The size of wptrunner's window for a reference test.
 pub const size: zui.geometry.Size = .{ .w = 800, .h = 600 };
+
+/// The size that a change of the window's size gives it.
+const other_size: zui.geometry.Size = .{ .w = 500, .h = 400 };
 
 /// The window's color where the page gives its canvas none.
 const background: zui.geometry.Color = .rgb(0xffffff);
@@ -302,7 +307,7 @@ pub fn Renderer(comptime Backend: type) type {
             const gpa = renderer.gpa;
             if (report) |r| try r.take(page);
             var shown: Shown = undefined;
-            try shown.init(renderer, page, report);
+            try shown.init(renderer, page, size, report);
             defer shown.deinit();
             if (report) |r| try r.takeSkipped(&shown.window.core, shown.sheet_start);
             const compared = try positions.compare(shown.arena.allocator(), &shown.plan, &shown.window.core, size, selectors);
@@ -435,23 +440,16 @@ pub fn Renderer(comptime Backend: type) type {
             sheet_start: usize,
             sheet: []const u8,
 
-            /// Shows `page`, at a place that stays, since the window points
-            /// into it.
-            fn init(shown: *Shown, renderer: *Self, page: *const Page, report: ?*Report) !void {
+            /// Shows `page` in a window of `area`, at a place that stays, since
+            /// the window points into it.
+            fn init(shown: *Shown, renderer: *Self, page: *const Page, area: zui.geometry.Size, report: ?*Report) !void {
                 shown.arena = .init(renderer.gpa);
                 errdefer shown.arena.deinit();
                 const arena = shown.arena.allocator();
                 shown.plan = try .init(arena, page);
-                shown.context = {};
-                shown.window = try .initShared(renderer.gpa, renderer.io, &shown.context, declare.Root, .{ .plan = &shown.plan }, .{
-                    .size = size,
-                    .background = background,
-                }, renderer.text_options);
+                try shown.open(renderer, page, area, background);
                 const window = &shown.window;
                 errdefer window.deinit();
-                window.core.scene.images.dir = renderer.root;
-                try renderer.giveFont(window, .{ .name = "fonts/Ahem.ttf" });
-                for (page.fonts) |font| try renderer.giveFont(window, font);
 
                 // zui reads the page's sheets as they are: an error drops what
                 // CSS drops for it, and the diagnostics say what.
@@ -471,6 +469,36 @@ pub fn Renderer(comptime Backend: type) type {
                 }
             }
 
+            /// Opens the window of `page`, with its fonts and no sheet.
+            fn open(shown: *Shown, renderer: *Self, page: *const Page, area: zui.geometry.Size, color: zui.geometry.Color) !void {
+                shown.context = {};
+                shown.window = try .initShared(renderer.gpa, renderer.io, &shown.context, declare.Root, .{ .plan = &shown.plan }, .{
+                    .size = area,
+                    .background = color,
+                }, renderer.text_options);
+                const window = &shown.window;
+                errdefer window.deinit();
+                window.core.scene.images.dir = renderer.root;
+                try renderer.giveFont(window, .{ .name = "fonts/Ahem.ttf" });
+                for (page.fonts) |font| try renderer.giveFont(window, font);
+            }
+
+            /// Shows the page of `whole`, whose plan holds, cut into views.
+            fn initCut(shown: *Shown, renderer: *Self, whole: *const Shown) !void {
+                shown.arena = .init(renderer.gpa);
+                errdefer shown.arena.deinit();
+                shown.plan = whole.plan;
+                shown.plan.revisions = try cuts.revisionsOf(shown.arena.allocator(), &whole.plan);
+                shown.sheet = whole.sheet;
+                shown.sheet_start = whole.sheet_start;
+                shown.is_redrawn = false;
+                const window = &shown.window;
+                try shown.open(renderer, whole.plan.page, whole.window.core.scene.viewport, whole.window.core.scene.background);
+                errdefer window.deinit();
+                try window.setSheet(whole.sheet, null);
+                try window.frame();
+            }
+
             /// Gives the window the color of the page's canvas.
             fn paintCanvas(shown: *Shown) !void {
                 const window = &shown.window;
@@ -484,7 +512,7 @@ pub fn Renderer(comptime Backend: type) type {
                 // A resize to the same size makes the next frame draw every
                 // pixel, where it would draw only what changed.
                 window.core.scene.background = canvas;
-                try window.resize(size, 1);
+                try window.resize(window.core.scene.viewport, 1);
                 window.invalidate();
                 try window.frame();
                 shown.is_redrawn = false;
@@ -545,6 +573,23 @@ pub fn Renderer(comptime Backend: type) type {
                 try window.frame();
             }
 
+            /// Makes the page and the size of `next`, a window whose plan holds,
+            /// those of this one, whose sheet and fonts are the same.
+            fn turn(shown: *Shown, next: *const Shown) !void {
+                const window = &shown.window;
+                shown.plan = next.plan;
+                if (!std.meta.eql(window.core.scene.background, next.window.core.scene.background)) {
+                    window.core.scene.background = next.window.core.scene.background;
+                    window.core.scene.damageAll();
+                }
+                if (!std.meta.eql(window.core.scene.viewport, next.window.core.scene.viewport)) try window.resize(next.window.core.scene.viewport, 1);
+                window.invalidate();
+                try window.frame();
+                window.core.scrollbars.bars.clearRetainingCapacity();
+                try window.frame();
+                shown.is_redrawn = true;
+            }
+
             /// Scrolls each box as far as it is scrolled in `other`, whose page
             /// is the same, and returns whether that moved any.
             fn followScrolls(shown: *Shown, other: *const Shown) !bool {
@@ -579,7 +624,7 @@ pub fn Renderer(comptime Backend: type) type {
             const gpa = renderer.gpa;
             const first = if (page.earlier.len != 0) &page.earlier[0] else page;
             var shown: Shown = undefined;
-            try shown.init(renderer, first, report);
+            try shown.init(renderer, first, size, report);
             defer shown.deinit();
             try shown.paintCanvas();
             shown.scroll(first.scrolls);
@@ -593,7 +638,7 @@ pub fn Renderer(comptime Backend: type) type {
                 defer for (others[0..made]) |*other| other.deinit();
                 for (others, 1..) |*other, i| {
                     const stage = if (i < page.earlier.len) &page.earlier[i] else page;
-                    try other.init(renderer, stage, null);
+                    try other.init(renderer, stage, size, null);
                     made += 1;
                     try other.paintCanvas();
                     try shown.change(renderer, other);
@@ -615,6 +660,98 @@ pub fn Renderer(comptime Backend: type) type {
             if (report) |r| try r.takeSkipped(&shown.window.core, shown.sheet_start);
             return .{ .picture = try copied(gpa, shown.picture()), .renewed = renewed };
         }
+
+        /// Makes at most `limit` changes of its own to the page at `path`, each
+        /// in a window that shows the whole page as one view and in one that
+        /// cuts it into views, and undoes each. Returns what a change left
+        /// there that a new window does not show, in `arena`, or null for a
+        /// page that zui does not run or whose scripts change it.
+        pub fn findLive(renderer: *Self, arena: Allocator, path: []const u8, limit: usize, keeps_pictures: bool) !?[]const Live.Fault {
+            const gpa = renderer.gpa;
+            var page = try renderer.open(path) orelse return null;
+            defer page.deinit();
+            if (page.blocker != null or page.earlier.len != 0) return null;
+            const changes = try Live.changesOf(arena, &page.document, std.hash.Wyhash.hash(0, path), limit);
+            const stages = try arena.alloc(Script.Stage, changes.len + 1);
+            for (stages, 0..) |*stage, i| {
+                errdefer for (stages[0..i]) |*made| made.document.deinit(gpa);
+                const change: Live.Change = if (i < changes.len) changes[i] else .{ .kind = .resize };
+                stage.* = .{ .document = try Live.changed(arena, gpa, &page.document, change), .time = 0 };
+            }
+            var last = try Page.initStages(gpa, renderer.io, renderer.root, path, stages, 0);
+            defer last.deinit();
+            if (last.blocker != null) return null;
+
+            var faults: std.ArrayList(Live.Fault) = .empty;
+            for ([_]bool{ false, true }) |is_cut| {
+                var first: Showing = undefined;
+                try first.init(renderer, &last, size, is_cut);
+                defer first.deinit();
+                var living: ?Showing = null;
+                defer if (living) |*pair| pair.deinit();
+                for (changes, last.earlier) |change, *next| {
+                    if (living == null) {
+                        living = @as(Showing, undefined);
+                        errdefer living = null;
+                        try living.?.init(renderer, &last, size, is_cut);
+                    }
+                    const shown = living.?.top();
+                    var other: Showing = undefined;
+                    try other.init(renderer, next, if (change.kind == .resize) other_size else size, is_cut);
+                    defer other.deinit();
+                    for ([_]*Showing{ &other, &first }) |pair| {
+                        try shown.turn(pair.top());
+                        // A window that lives through a transition is on its way.
+                        if (shown.window.hasFrameTimers()) return faults.items;
+                        const difference = fuzzy.measure(shown.picture(), pair.top().picture());
+                        if (difference.isNone()) continue;
+                        var what: Io.Writer.Allocating = .init(arena);
+                        try change.describe(&page.document, &what.writer);
+                        try faults.append(arena, .{
+                            .what = what.written(),
+                            .is_cut = is_cut,
+                            .is_undone = pair == &first,
+                            .difference = difference,
+                            .shown = if (keeps_pictures) try copied(arena, shown.picture()) else null,
+                            .renewed = if (keeps_pictures) try copied(arena, pair.top().picture()) else null,
+                        });
+                        // The next change starts from a window with no fault.
+                        living.?.deinit();
+                        living = null;
+                        break;
+                    }
+                }
+            }
+            return faults.items;
+        }
+
+        /// A new window of a page, and where the page is cut into views, the
+        /// window of those.
+        const Showing = struct {
+            whole: Shown,
+            cut: ?Shown,
+
+            fn init(pair: *Showing, renderer: *Self, page: *const Page, area: zui.geometry.Size, is_cut: bool) !void {
+                try pair.whole.init(renderer, page, area, null);
+                errdefer pair.whole.deinit();
+                try pair.whole.paintCanvas();
+                try pair.whole.redraw();
+                pair.cut = null;
+                if (!is_cut) return;
+                pair.cut = @as(Shown, undefined);
+                errdefer pair.cut = null;
+                try pair.cut.?.initCut(renderer, &pair.whole);
+            }
+
+            fn top(pair: *Showing) *Shown {
+                return if (pair.cut) |*cut| cut else &pair.whole;
+            }
+
+            fn deinit(pair: *Showing) void {
+                if (pair.cut) |*cut| cut.deinit();
+                pair.whole.deinit();
+            }
+        };
 
         fn copied(gpa: Allocator, picture: Picture) Allocator.Error!Picture {
             return .{ .width = picture.width, .height = picture.height, .pixels = try gpa.dupe(u8, picture.pixels) };

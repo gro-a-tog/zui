@@ -1,8 +1,9 @@
-//! The program behind `zig build wpt`, in four modes:
+//! The program behind `zig build wpt`, in five modes:
 //!
 //!     wpt [--fonts <dir>] run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
-//!     wpt [--fonts <dir>] worker <root> <test>...
-//!     wpt [--fonts <dir>] draw <root> <page> <out.png> [<root of the page>]
+//!     wpt [--fonts <dir>] live <root> <out> <record> <changes> [--jobs <n>]
+//!     wpt [--fonts <dir>] worker <root> [--live <changes>] <test>...
+//!     wpt [--fonts <dir>] draw <root> [--live <changes>] <page> <out.png> [<root of the page>]
 //!     wpt fonts <woff> <dir>
 //!
 //! `run` finds the reference tests and the tests of positions under the
@@ -14,14 +15,21 @@
 //! record with each new pass added, leaving out the tests `<flaky>` lists,
 //! and to the second `<file>` the list `<waiting>` without what passes.
 //!
+//! `live` makes at most `<changes>` changes of its own to the page of each
+//! recorded test that has no script, undoes each, and writes to `<out>` where
+//! the window then shows something else than a new one (`Live.zig`). It fails
+//! on nothing but a crash.
+//!
 //! A worker prints one line per test as it finishes, so the driver knows
 //! which test crashed or hung and starts a worker for the rest. `draw`
 //! writes zui's picture of one page, and prints each position that differs in
 //! a test of positions. Of a page that its scripts change it also writes
 //! `<out>.before.png`, the page before them, and `<out>.new.png` where a new
-//! window shows the changed page otherwise. `fonts` writes the suite's
-//! Japanese font to `<dir>`, which `--fonts` names for the text of the other
-//! modes (`fonts.zig`).
+//! window shows the changed page otherwise. `--live` has either of the two make
+//! changes of its own as `live` does, and `draw` then writes both windows of
+//! the n-th fault to `<out>.<n>.png` and `<out>.<n>.new.png`. `fonts` writes
+//! the suite's Japanese font to `<dir>`, which `--fonts` names for the text of
+//! the other modes (`fonts.zig`).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -76,16 +84,19 @@ pub fn main(init: std.process.Init) !void {
         defer dir.close(io);
         return fonts.write(gpa, io, woff, dir);
     }
+    const is_live = args.len > 4 and std.mem.eql(u8, args[3], "--live");
+    const changes = if (is_live) std.fmt.parseInt(u32, args[4], 10) catch usage(args[0]) else 0;
+    const rest = args[if (is_live) 5 else 3..];
     // `draw` takes a root of its own after its page and picture, for a
     // page outside the checkout.
-    const root_path = if (std.mem.eql(u8, args[1], "draw") and args.len == 6) args[5] else args[2];
+    const root_path = if (std.mem.eql(u8, args[1], "draw") and rest.len == 3) rest[2] else args[2];
     var root = cwd.openDir(io, root_path, .{}) catch |err|
         std.process.fatal("cannot open the checkout of web-platform-tests at {s}: {t}; tests/wpt/fetch.sh makes it", .{ root_path, err });
     defer root.close(io);
-    if (std.mem.eql(u8, args[1], "worker")) return worker(gpa, io, root, args[3..]);
+    if (std.mem.eql(u8, args[1], "worker")) return worker(gpa, io, root, rest, changes);
     if (std.mem.eql(u8, args[1], "draw")) {
-        if (args.len != 5 and args.len != 6) usage(args[0]);
-        return draw(gpa, io, root, args[3], args[4]);
+        if (rest.len != 2 and rest.len != 3) usage(args[0]);
+        return if (is_live) drawLive(gpa, io, root, rest[0], rest[1], changes) else draw(gpa, io, root, rest[0], rest[1]);
     }
     if (std.mem.eql(u8, args[1], "run")) {
         if (args.len < 7) usage(args[0]);
@@ -105,16 +116,28 @@ pub fn main(init: std.process.Init) !void {
         options.self_path = try std.process.executablePathAlloc(io, init.arena.allocator());
         return driver(gpa, io, root, options);
     }
+    if (std.mem.eql(u8, args[1], "live")) {
+        if (args.len != 6 and (args.len != 8 or !std.mem.eql(u8, args[6], "--jobs"))) usage(args[0]);
+        return live(gpa, io, .{
+            .root_path = args[2],
+            .out_path = args[3],
+            .record_path = args[4],
+            .changes = std.fmt.parseInt(u32, args[5], 10) catch usage(args[0]),
+            .jobs = if (args.len == 8) std.fmt.parseInt(u32, args[7], 10) catch usage(args[0]) else 0,
+            .self_path = try std.process.executablePathAlloc(io, init.arena.allocator()),
+        });
+    }
     usage(args[0]);
 }
 
 fn usage(name: []const u8) noreturn {
     std.process.fatal(
         \\usage: {s} [--fonts <dir>] run <root> <out> <record> <flaky> <crashes> [--quick] [--gains <file> <waiting> <file>] [--jobs <n>]
-        \\       {s} [--fonts <dir>] worker <root> <test>...
-        \\       {s} [--fonts <dir>] draw <root> <page> <out.png> [<root of the page>]
+        \\       {s} [--fonts <dir>] live <root> <out> <record> <changes> [--jobs <n>]
+        \\       {s} [--fonts <dir>] worker <root> [--live <changes>] <test>...
+        \\       {s} [--fonts <dir>] draw <root> [--live <changes>] <page> <out.png> [<root of the page>]
         \\       {s} fonts <woff> <dir>
-    , .{ name, name, name, name });
+    , .{ name, name, name, name, name });
 }
 
 /// Runs the command after `--fonts <dir>` with the fonts that `fonts.write` put
@@ -160,7 +183,9 @@ fn limitMemory() void {
     std.posix.setrlimit(.AS, limits) catch {};
 }
 
-fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void {
+/// Runs `tests` and prints what became of each, or where `changes` is not 0,
+/// makes that many changes of its own to the page of each.
+fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8, changes: u32) !void {
     limitMemory();
     var renderer: Renderer = try .init(gpa, io, root, load, text_options);
     defer renderer.deinit();
@@ -170,6 +195,11 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void
     for (tests) |path| {
         if (manifest.isPrint(path)) {
             try out.print("{s}\tpaged\tprint\t\n", .{path});
+            try out.flush();
+            continue;
+        }
+        if (changes != 0) {
+            try printLive(gpa, &renderer, path, changes, out);
             try out.flush();
             continue;
         }
@@ -193,6 +223,21 @@ fn worker(gpa: Allocator, io: Io, root: Io.Dir, tests: []const []const u8) !void
         try out.writeAll("\n");
         try out.flush();
     }
+}
+
+/// Prints the line of the test at `path` whose page took `changes` changes: each
+/// that left something else on the screen than a new window shows.
+fn printLive(gpa: Allocator, renderer: *Renderer, path: []const u8, changes: u32, out: *Io.Writer) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const faults = try renderer.findLive(arena, path, changes, false) orelse return out.print("{s}\tunmeasured\t\t\n", .{path});
+    try out.print("{s}\t{s}\t", .{ path, if (faults.len == 0) "pass" else "stale" });
+    for (faults, 0..) |fault, i| {
+        if (i != 0) try out.writeAll("; ");
+        try out.print("{f}", .{fault});
+    }
+    try out.writeAll("\t\n");
 }
 
 fn verb(is_match: bool) []const u8 {
@@ -240,6 +285,25 @@ fn draw(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out_path: []cons
     try out.flush();
 }
 
+/// Prints each of the faults that `printLive` finds, and writes its two windows.
+fn drawLive(gpa: Allocator, io: Io, root: Io.Dir, path: []const u8, out_path: []const u8, changes: u32) !void {
+    var renderer: Renderer = try .init(gpa, io, root, load, text_options);
+    defer renderer.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const faults = try renderer.findLive(arena, path, changes, true) orelse std.process.fatal("{s} is not run", .{path});
+    var buffer: [4096]u8 = undefined;
+    var stdout = Io.File.stdout().writer(io, &buffer);
+    const out = &stdout.interface;
+    for (faults, 1..) |fault, i| {
+        try out.print("{d}: {f}\n", .{ i, fault });
+        try writePicture(gpa, io, out_path, try arena.print(".{d}", .{i}), fault.shown.?);
+        try writePicture(gpa, io, out_path, try arena.print(".{d}.new", .{i}), fault.renewed.?);
+    }
+    try out.flush();
+}
+
 /// Writes `picture` beside `out_path`, with `suffix` after the name's stem.
 fn writePicture(gpa: Allocator, io: Io, out_path: []const u8, suffix: []const u8, picture: Picture) !void {
     var dir = try Io.Dir.cwd().createDirPathOpen(io, Io.Dir.path.dirname(out_path) orelse ".", .{});
@@ -253,9 +317,11 @@ const Options = struct {
     root_path: []const u8,
     out_path: []const u8,
     record_path: []const u8,
-    flaky_path: []const u8,
-    crashes_path: []const u8,
+    flaky_path: []const u8 = "",
+    crashes_path: []const u8 = "",
     gains: ?Gains = null,
+    /// How many changes each page takes, or 0 to run it as a test.
+    changes: u32 = 0,
     is_quick: bool = false,
     jobs: u32 = 0,
     self_path: []const u8 = "",
@@ -315,7 +381,7 @@ const Shared = struct {
     done: usize = 0,
     mutex: Io.Mutex = .init,
     /// Holds what results point at.
-    arena: std.heap.ArenaAllocator,
+    arena: Allocator,
 
     fn take(shared: *Shared) ?[2]usize {
         shared.mutex.lockUncancelable(shared.io);
@@ -329,7 +395,7 @@ const Shared = struct {
     fn record(shared: *Shared, index: usize, status: []const u8, detail: []const u8, causes: []const u8) Allocator.Error!void {
         shared.mutex.lockUncancelable(shared.io);
         defer shared.mutex.unlock(shared.io);
-        const arena = shared.arena.allocator();
+        const arena = shared.arena;
         shared.results[index] = .{
             .status = try arena.dupe(u8, status),
             .detail = try arena.dupe(u8, detail),
@@ -338,6 +404,47 @@ const Shared = struct {
         shared.done += 1;
     }
 };
+
+/// Runs `tests` in worker processes, and returns what became of each, which
+/// `arena` holds.
+fn runAll(arena: Allocator, gpa: Allocator, io: Io, options: *const Options, tests: []const Test) ![]const Result {
+    const results = try arena.alloc(Result, tests.len);
+    @memset(results, .{});
+    var shared: Shared = .{ .gpa = gpa, .io = io, .options = options, .tests = tests, .results = results, .arena = arena };
+    const jobs = if (options.jobs != 0) options.jobs else @as(u32, @intCast(std.Thread.getCpuCount() catch 1));
+    var group: Io.Group = .init;
+    for (0..jobs) |_| try group.concurrent(io, workerTask, .{&shared});
+    try group.await(io);
+    return results;
+}
+
+/// Changes the pages of the recorded tests, as the `live` mode does.
+fn live(gpa: Allocator, io: Io, options: Options) !void {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const start = Io.Clock.awake.now(io);
+    const tests = try readRecord(arena, io, Io.Dir.cwd(), options.record_path);
+    const results = try runAll(arena, gpa, io, &options, tests);
+    var written: Io.Writer.Allocating = .init(arena);
+    var counts: struct { judged: usize = 0, stale: usize = 0, crashed: usize = 0 } = .{};
+    for (tests, results) |item, result| {
+        try written.writer.print("{s}\t{s}\t{s}\n", .{ item.path, result.status, result.detail });
+        if (result.isPass() or result.isStale()) counts.judged += 1;
+        if (result.isStale()) counts.stale += 1;
+        if (result.isCrash()) counts.crashed += 1;
+    }
+    var out_dir = try Io.Dir.cwd().createDirPathOpen(io, options.out_path, .{});
+    defer out_dir.close(io);
+    try out_dir.writeFile(io, .{ .sub_path = "live.tsv", .data = written.written() });
+    var buffer: [1024]u8 = undefined;
+    var stdout = Io.File.stdout().writer(io, &buffer);
+    try stdout.interface.print("{d} pages took up to {d} changes each in {d}s, {d} of them show something else than a new window, {d} crashed\nresults in {s}/live.tsv\n", .{
+        counts.judged, options.changes, start.durationTo(Io.Clock.awake.now(io)).toSeconds(), counts.stale, counts.crashed, options.out_path,
+    });
+    try stdout.interface.flush();
+    if (counts.crashed != 0) std.process.exit(1);
+}
 
 fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -364,21 +471,7 @@ fn driver(gpa: Allocator, io: Io, root: Io.Dir, options: Options) !void {
     const paths = try pathsOf(arena, tests.items);
     const discovered = Io.Clock.awake.now(io);
 
-    const results = try arena.alloc(Result, tests.items.len);
-    @memset(results, .{});
-    var shared: Shared = .{
-        .gpa = gpa,
-        .io = io,
-        .options = &options,
-        .tests = tests.items,
-        .results = results,
-        .arena = .init(gpa),
-    };
-    defer shared.arena.deinit();
-    const jobs = if (options.jobs != 0) options.jobs else @as(u32, @intCast(std.Thread.getCpuCount() catch 1));
-    var group: Io.Group = .init;
-    for (0..jobs) |_| try group.concurrent(io, workerTask, .{&shared});
-    try group.await(io);
+    const results = try runAll(arena, gpa, io, &options, tests.items);
     const finished = Io.Clock.awake.now(io);
 
     var out_dir = try cwd.createDirPathOpen(io, options.out_path, .{});
@@ -631,6 +724,8 @@ fn runBatch(shared: *Shared, first: usize, stop: usize) !usize {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(gpa);
     try argv.appendSlice(gpa, &.{ shared.options.self_path, "worker", shared.options.root_path });
+    var number: [10]u8 = undefined;
+    if (shared.options.changes != 0) try argv.appendSlice(gpa, &.{ "--live", std.fmt.bufPrint(&number, "{d}", .{shared.options.changes}) catch unreachable });
     for (shared.tests[first..stop]) |item| try argv.append(gpa, item.path);
 
     var child = try std.process.spawn(io, .{
@@ -676,7 +771,7 @@ fn runBatch(shared: *Shared, first: usize, stop: usize) !usize {
     }
     if (next == stop) return stop;
     try keepFirst(gpa, &trace, stderr);
-    const reason = if (is_timeout) "" else try crashReason(shared.arena.allocator(), trace.items);
+    const reason = if (is_timeout) "" else try crashReason(shared.arena, trace.items);
     try shared.record(next, if (is_timeout) "timeout" else "crash", reason, "");
     return next + 1;
 }

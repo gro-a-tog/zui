@@ -185,6 +185,9 @@ pub const Plan = struct {
     /// Whether a sheet of the page names `:has()`, which matches elements
     /// that make no box as well.
     asks_has: bool,
+    /// The revision of the view of its own that each node starts, or 0 where it
+    /// starts none, as `cuts.zig` cuts the page, and empty for a whole page.
+    revisions: []const u64 = &.{},
     /// What the lists of a declaration live in.
     arena: Allocator,
 
@@ -1007,6 +1010,17 @@ pub const Root = struct {
     }
 };
 
+/// The view of one element of a page that is cut into views, and of all inside
+/// it that no other view declares.
+const Cut = struct {
+    pub const Props = struct { plan: *Plan, node: Document.Index, revision: u64 };
+
+    pub fn render(_: *Cut, ui: *zui.Ui, props: Props) !void {
+        var walk: Walk = .{ .ui = ui, .plan = props.plan, .document = &props.plan.page.document, .top = props.node };
+        walk.block(props.node);
+    }
+};
+
 const Class = enum { space, inline_level, block_level, neutral };
 
 /// One child of a block container, or one of the ends of an inline box that
@@ -1060,6 +1074,9 @@ const Walk = struct {
     ui: *zui.Ui,
     plan: *Plan,
     document: *const Document,
+    /// The element that the view being declared starts with, or null in the
+    /// window's root view.
+    top: ?Document.Index = null,
 
     fn open(walk: *Walk, node: Document.Index) Tape.Node {
         const opened = walk.ui.open(walk.plan.boxes[node]);
@@ -1138,6 +1155,11 @@ const Walk = struct {
     /// Declares element `node` as a block-level box, or as an item of a
     /// flex, grid or table container.
     fn block(walk: *Walk, node: Document.Index) void {
+        if (walk.plan.revisions.len != 0 and walk.plan.revisions[node] != 0 and walk.top != node) {
+            const props: Cut.Props = .{ .plan = walk.plan, .node = node, .revision = walk.plan.revisions[node] };
+            _ = walk.ui.mount(Cut, props, anonymous.with(.{ .id = .index(node) }));
+            return;
+        }
         const display = walk.plan.displays[node];
         if (display.outer == .none or walk.isHidden(node)) return walk.unboxed(node);
         if (walk.plan.page.pictures.get(node)) |bytes| return walk.picture(node, bytes);
