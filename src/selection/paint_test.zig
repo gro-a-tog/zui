@@ -218,6 +218,33 @@ test "a look of an element under the pointer shows in the part that keeps its co
     try expectSame(&selected, &declared, 120, false);
 }
 
+/// "abcd" with letters that reach 4 past their cells, in a box whose text turns
+/// green under the pointer.
+const Hovered = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Hovered, ui: *Ui, _: Props) !void {
+        const box = ui.open(.{ .classes = &.{.named("p")}, .hover = .{ .color = .rgb(0x00a000) } });
+        defer ui.close(box);
+        ui.write("abcd", .{});
+    }
+};
+
+test "a frame that changes a look alone shows it in the part of a letter that a selection leaves out" {
+    var window: Window = try .init(testing.allocator, testing.io, Hovered, .{}, .{ .size = line_size, .background = .rgb(0xffffff), .sheet = ".p { font-size: 20px; line-height: 20px; letter-spacing: -4px } .p::selection { background-color: #ffe000; color: #c00000 }" });
+    defer window.deinit();
+    try window.frame();
+    const over: Point = .{ .x = 11, .y = 10 };
+    const away: Point = .{ .x = 195, .y = 37 };
+    try select(&window, .{ .from = over, .to = .{ .x = 23, .y = 10 } });
+    try testing.expectEqual(Color.rgb(0xc00000), pixelAt(&window, 14, 10));
+    try testing.expectEqual(Color.rgb(0x00a000), pixelAt(&window, 8, 10));
+    try send(&window, &.{.{ .pointer_move = away }});
+    try testing.expectEqual(Color.rgb(0x000000), pixelAt(&window, 8, 10));
+    try send(&window, &.{.{ .pointer_move = over }});
+    try testing.expectEqual(Color.rgb(0x00a000), pixelAt(&window, 8, 10));
+}
+
 test "a selected picture shows through a wash of its color, an opaque one too (css-pseudo-4 §3.6.4)" {
     const Case = struct { look: []const u8, shown: Color };
     for ([_]Case{
