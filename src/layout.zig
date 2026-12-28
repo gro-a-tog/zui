@@ -5099,6 +5099,17 @@ fn Pass(
             return @max(columns.layout[n].gap + if (is_definite) percent * inner else 0, 0);
         }
 
+        /// The gap between two lines of `n`, whose content box is `inner` across
+        /// them, as `mainGap` has the one between two children.
+        fn lineGap(pass: Self, n: usize, inner: f32) f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(n);
+            const percent = flexbox.line_gap_percent;
+            if (percent == 0) return @max(flexbox.line_gap, 0);
+            const is_definite = columns.layout[n].direction == .column or columns.isContainerDefinite(pass.scratch, n + 1);
+            return @max(flexbox.line_gap + if (is_definite) percent * inner else 0, 0);
+        }
+
         /// Leaves the flex base size of child `c` in its position and its
         /// least main size in its extent, as CSS Flexible Box Layout
         /// section 9.2 step 3 and section 4.5 find them. `basis` is what a
@@ -6855,7 +6866,7 @@ fn Pass(
                 lines += 1;
             }
             if (lines == 0) return .{};
-            const line_gap = @max(flexbox.line_gap + flexbox.line_gap_percent * inner, 0);
+            const line_gap = pass.lineGap(n, inner);
             var free = inner - total - line_gap * @as(f32, @floatFromInt(lines - 1));
             var stretch: f32 = 0;
             if (flexbox.align_content == .stretch and free > 0) {
@@ -12387,7 +12398,8 @@ test "a gap of a share less a length is never below none, measured or laid out (
         // of its 60 less 10.
         .{ .{ .direction = .row, .gap = -10, .gap_percent = 0.5 }, 50, 0 },
         .{ .{ .direction = .row, .width = .{ .fixed = 40 }, .height = .{ .fixed = 100 }, .wrap = .wrap, .align_content = .start, .line_gap = -5, .line_gap_percent = 0.1 }, 0, 15 },
-        .{ .{ .direction = .row, .width = .{ .fixed = 40 }, .wrap = .wrap, .align_content = .start, .line_gap = -5, .line_gap_percent = 0.1 }, 0, 10 },
+        // Lines share no part of a height that is by their content.
+        .{ .{ .direction = .row, .width = .{ .fixed = 40 }, .wrap = .wrap, .align_content = .start, .line_gap = -5, .line_gap_percent = 0.5 }, 0, 10 },
     };
     var rows: [cases.len]Tape.Node = undefined;
     for (cases, &rows) |case, *row| {
