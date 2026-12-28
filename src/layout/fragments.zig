@@ -2315,7 +2315,7 @@ const Walk = struct {
                     const rect = walk.rects[c];
                     const y = cursor.natural + cursor.shift;
                     const joint = walk.before(c, siblings.after(walk));
-                    const started = try walk.span(c, y, cursor.column, joint.is_forced);
+                    const started = try walk.span(c, y, cursor.column, joint.is_forced, siblings.is_under_span);
                     cursor.* = .{ .shift = started.bottom - (rect.y + rect.h), .column = started.column, .natural = rect.y + rect.h, .has_content = true };
                     siblings.previous = .{ .box = c };
                     siblings.is_under_span = true;
@@ -3478,8 +3478,10 @@ const Walk = struct {
 
     /// Places element `c`, which spans the columns, under the row of columns
     /// that ends at `y` in column `k`, and starts the row after it. Returns
-    /// where that row starts in the flow.
-    fn span(walk: *Walk, c: u32, y: f32, k: u32, is_forced: bool) Error!End {
+    /// where that row starts in the flow. `is_after_span` says whether the
+    /// sibling before it spans them too: where the edge of a box is between
+    /// two, the row that it stands in parts their margins (css-multicol-1 §3).
+    fn span(walk: *Walk, c: u32, y: f32, k: u32, is_forced: bool, is_after_span: bool) Error!End {
         const m = walk.container();
         const r = m.rows.items.len - 1;
         const is_empty = y - m.columns.items[m.rows.items[r].first].start <= tolerance and walk.state.lowest <= y + tolerance;
@@ -3504,10 +3506,11 @@ const Walk = struct {
         }
         const row = m.rows.items[m.rows.items.len - 1];
         const top_margin = walk.topMargin(c);
-        const above = if (is_empty) walk.state.margin else 0;
+        const is_adjoining = is_empty and is_after_span;
+        const above = if (is_adjoining) walk.state.margin else 0;
         const margin = @max(top_margin, above, 0) + @min(top_margin, above, 0);
         const outer = walk.state.outer.?;
-        var at = if (is_empty and walk.state.spent != 0) walk.state.edge + margin else bottom + margin;
+        var at = if (is_adjoining and walk.state.spent != 0) walk.state.edge + margin else bottom + margin;
         var column = row.outer;
         if (walk.state.tier.end < inf) {
             const tier = walk.state.tier;
@@ -5702,6 +5705,14 @@ const TrimmedSpan = struct {
         ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 } }));
     }
 };
+
+test "the margins of two boxes that span the columns collapse where they are siblings, css-multicol-1 §3" {
+    const over: Tree = .block(.{ .height = .{ .fixed = 10 }, .margin = .{ .top = .{ .fixed = 10 }, .bottom = .{ .fixed = 10 } } }, &spanning, &.{});
+    const held: Tree = .block(.{}, &.{}, &.{over});
+    for ([_][2]Tree{ .{ over, over }, .{ over, held }, .{ held, over }, .{ held, held } }, [_]f32{ 50, 60, 60, 60 }) |of, height| {
+        try expectBalanced(height, 2, .block(.{}, &.{}, &of));
+    }
+}
 
 test "margin-trim cuts the margins of a box that spans the columns at the edges of their container, css-box-4 §margin-trim" {
     for ([_][]const u8{ "", ".trims { margin-trim: block-start }", ".trims { margin-trim: block-end }", ".trims { margin-trim: block }" }, [_][2]f32{ .{ 10, 50 }, .{ 0, 40 }, .{ 10, 40 }, .{ 0, 30 } }) |sheet, tops| {
