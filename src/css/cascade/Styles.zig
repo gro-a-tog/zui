@@ -6156,6 +6156,11 @@ test "a sheet with errors styles the window with what CSS keeps of it, and says 
     try testing.expectEqual(3, diagnostics.drops());
     try testing.expectEqual(2, diagnostics.locationOf(diagnostics.errors[2].loc).line);
 
+    // So does a math function that only layout resolves, where zui keeps none.
+    try window.setSheet(".card { row-gap: min(50%, 2px) }", &diagnostics);
+    try testing.expectEqual(1, diagnostics.errors.len);
+    try testing.expectEqual(Diagnostics.Tag.unmapped_value, diagnostics.errors[0].tag);
+
     // A sheet with no error leaves nothing to say.
     try window.setSheet(".card { padding: 3px }", &diagnostics);
     try testing.expectEqual(0, diagnostics.errors.len);
