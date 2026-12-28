@@ -5869,6 +5869,10 @@ fn Pass(
                     try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
             }
             const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, inner) else .definite(inner);
+            if (axis == .vertical and parts.layout.stack.axis == .vertical and parts.layout.stack.has_share) {
+                @branchHint(.unlikely);
+                parts.layout.stack.is_open = !columns.isDefinite(pass.scratch, n);
+            }
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
             try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
             for (parts.nodes, 0..) |node, index| {

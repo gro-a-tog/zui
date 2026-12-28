@@ -51,6 +51,9 @@ pub const Stack = struct {
     room: ?f32 = null,
     /// Whether an item or the gap has a share of that box.
     has_share: bool = false,
+    /// Whether the content alone gives the container its height, of which an
+    /// item takes no share (CSS 2.2 §10.5), and only the gap does.
+    is_open: bool = false,
     is_track_reversed: bool = false,
     /// Whether the items stack from the end of the content box back, as
     /// `arrange` last placed them.
@@ -559,8 +562,11 @@ pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis:
     if (layout.stack.axis == axis) {
         if (axis == .horizontal) {
             try stackAcross(tree, layout, gpa, template, space);
-        } else if (layout.stack.has_share and !std.meta.eql(space.size(), layout.stack.room)) {
-            try restack(tree, layout, gpa, template, space.size());
+        } else if (layout.stack.has_share) {
+            const room = if (layout.stack.is_open) null else space.size();
+            if (template.gap(axis).isShare() or !std.meta.eql(room, layout.stack.room)) {
+                try restack(tree, layout, gpa, template, room, space.size());
+            }
         }
         return layout.stack.extent;
     }
@@ -853,9 +859,10 @@ fn contributionOf(layout: *const Layout, axis: Axis, item: *const Item, placed: 
     };
 }
 
-/// Readies `stack` for the first item, in a content box `room` long along the
-/// stacking axis, or as long as its items for null.
-fn begin(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, room: ?f32) Allocator.Error!void {
+/// Readies `stack` for the first item, in a content box `size` long along the
+/// stacking axis, or as long as its items for null. The gap takes a share of
+/// `size`, and the items one of `room`.
+fn begin(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, room: ?f32, size: ?f32) Allocator.Error!void {
     const stack = &layout.stack;
     const axis = stack.axis.?;
     const tracks = tree.tracksOf(layout);
@@ -876,7 +883,7 @@ fn begin(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template,
         if (item.size(axis).isShare() or item.minimum(axis).isShare() or item.maximum(axis).isShare()) stack.has_share = true;
     }
     stack.tolerance = if (lanes.tolerance == .auto) inf else @max(lanes.tolerance.resolve(sizeAcross(tree, layout)) orelse 0, 0);
-    layout.gap[@backingInt(axis)] = grid.resolveGap(template.gap(axis), room);
+    layout.gap[@backingInt(axis)] = grid.resolveGap(template.gap(axis), size);
 }
 
 /// The size of the content box of `layout` along its grid axis.
@@ -1004,7 +1011,7 @@ fn limitsOf(axis: Axis, item: *const Item, content: [2]f32, room: ?f32, left: f3
 /// Stacks the items across, from the widths that `Layout.measure` left.
 fn stackAcross(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, space: Space) Allocator.Error!void {
     const items = tree.itemsOf(layout);
-    try begin(tree, layout, gpa, template, space.size());
+    try begin(tree, layout, gpa, template, space.size(), space.size());
     for (layout.order.items) |number| {
         _ = choose(tree, layout, number);
         const outer = outerSize(.horizontal, &items[number], &layout.view[number], layout.stack.room, space.constraint());
@@ -1019,7 +1026,7 @@ fn stackAcross(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Tem
 pub fn stackDown(root: *Layout, layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, context: anytype) !void {
     const tree: Tree = .of(root, layout, items);
     layout.sharers[1].clearRetainingCapacity();
-    try begin(tree, layout, gpa, template, layout.stack.room);
+    try begin(tree, layout, gpa, template, layout.stack.room, layout.stack.room);
     var is_moved = false;
     for (layout.order.items) |number| {
         const placed = &layout.view[number];
@@ -1098,10 +1105,10 @@ fn moveAcross(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Temp
 }
 
 /// Stacks the items down again in the tracks they have, in a content box
-/// `room` high.
-fn restack(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, room: ?f32) Allocator.Error!void {
+/// `size` high, with their shares taken of `room`.
+fn restack(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, room: ?f32, size: ?f32) Allocator.Error!void {
     const items = tree.itemsOf(layout);
-    try begin(tree, layout, gpa, template, room);
+    try begin(tree, layout, gpa, template, room, size);
     for (layout.order.items) |number| {
         const outer = outerSize(.vertical, &items[number], &layout.view[number], room, null);
         _ = try stackItem(tree, layout, gpa, number, outer, true);
