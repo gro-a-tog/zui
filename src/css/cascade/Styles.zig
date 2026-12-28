@@ -2515,7 +2515,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             // A record the sheet's direction added for this element goes
             // where the next one was to be read.
             next_record += tape.inherited.items.len - directions;
-        }
+        } else if (counts and reads_languages) try styles.counters.noteLanguage(gpa, &styles.generated, row, node, tape);
         if (tracks_line) noteLine(view, tape, node, own_align orelse declaredAlign(tape, node) orelse outer_align);
         var needed = styles.neededFlags(core, tape, element);
         if (restores) needed.restores = tape.pointerEventsOf(node) == .auto;

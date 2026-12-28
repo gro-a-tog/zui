@@ -5,6 +5,7 @@
 const std = @import("std");
 const testing = std.testing;
 const classesOf = @import("examples.zig").classes;
+const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
@@ -51,6 +52,38 @@ fn expectRenewed(sheet: []const u8, declare: *const fn (ui: *Ui, is_changed: boo
     for (0..tapes[0].declaredParagraphs().len) |i| {
         try testing.expectEqual(tapes[0].paragraphScratch().?.kept.items[i].corner, tapes[1].paragraphScratch().?.kept.items[i].corner);
     }
+}
+
+fn quoted(ui: *Ui, box: style.Box) void {
+    const around = ui.open(box);
+    defer ui.close(around);
+    const quote = ui.open(.{ .classes = classesOf(&.{"quoted"}) });
+    defer ui.close(quote);
+    ui.write("a", .{});
+}
+
+test "a change of quotes reaches the quotes inside (css-content-3 §quotes)" {
+    try expectRenewed(
+        \\.quoted::before { content: open-quote }
+        \\.quoted::after { content: close-quote }
+        \\.page { quotes: "<" ">" }
+        \\.other { quotes: "[[" "]]" }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            quoted(ui, .{ .classes = if (is_changed) classesOf(&.{"other"}) else classesOf(&.{"page"}) });
+        }
+    }.declare);
+}
+
+test "a change of language reaches the quotes inside (css-content-3 §quotes)" {
+    try expectRenewed(
+        \\.quoted::before { content: open-quote }
+        \\.quoted::after { content: close-quote }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            quoted(ui, .{ .attributes = &.{.{ .name = .named("lang"), .value = if (is_changed) "fr" else "en" }} });
+        }
+    }.declare);
 }
 
 test "a paragraph stands on its pixel where one of a box on a line stood before it" {

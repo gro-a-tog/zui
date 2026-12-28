@@ -163,8 +163,8 @@ pub const Use = union(enum) {
     marker: lists.Marker,
 };
 
-/// An element of a view that changes a counter or shows one, as its last
-/// restyle found it.
+/// An element of a view that changes a counter or shows one, or that sets what
+/// quotes read, as its last restyle found it.
 pub const Step = struct {
     /// The element, as an index into its tape's `nodes`.
     node: u32,
@@ -189,9 +189,12 @@ pub const Step = struct {
     /// The flow of the element that shows `use`, where what it writes follows
     /// the flow.
     flow: logical.Flow = .initial,
+    /// What it sets that the quotes inside it read, as `quotingHash` has it,
+    /// or 0.
+    quoting: u64 = 0,
 
     fn isEmpty(step: Step) bool {
-        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none;
+        return step.reset.len() == 0 and step.increment.len() == 0 and step.set.len() == 0 and step.inherits.count() == 0 and !step.is_item and !step.is_scope and !step.is_contents and step.use == .none and step.quoting == 0;
     }
 };
 
@@ -663,13 +666,25 @@ pub fn noteElement(counters: *Counters, gpa: Allocator, styles: *Styles, row: u3
     if (!step.isEmpty()) try view.steps.append(gpa, step);
 }
 
+/// Writes down the language that element `node` of view `row`, which no rule
+/// styles, declares for the quotes inside it.
+pub fn noteLanguage(counters: *Counters, gpa: Allocator, generated: *const Generated, row: u32, node: u32, tape: *const Tape) Allocator.Error!void {
+    if (!generated.has_quotes or node < counters.hidden_end) return;
+    const quoting = quotingHash(null, tape.declaredBy(node).attribute(lang));
+    if (quoting != 0) try counters.views.items[row].steps.append(gpa, .{ .node = node, .quoting = quoting });
+}
+
 fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Noted, subject: *const Rules.Subject) Allocator.Error!Step {
     if (!noted.has_box) return .{ .node = noted.node };
-    const flow = flowOf(&styles.generated, &subject.core.views.items(.tape)[subject.element.view], noted.node, noted.use);
-    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow };
+    const tape = &subject.core.views.items(.tape)[subject.element.view];
+    const flow = flowOf(&styles.generated, tape, noted.node, noted.use);
+    const has_quotes = styles.generated.has_quotes;
+    if (noted.is_contents and !has_quotes) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow };
     const rules = &styles.rules;
     var found = if (rules.index.scopes.len == 0) counters.winnersOf(rules, entries, null) else counters.winnersOf(rules, entries, &ownerOf(subject));
-    if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, .initMany(&.{ .reset, .increment, .set }), &found);
+    if (found.waiting.count() != 0) try counters.settle(styles, subject.core, subject.element, noted.customs, if (has_quotes) .initMany(&.{ .reset, .increment, .set, .quotes }) else .initMany(&.{ .reset, .increment, .set }), &found);
+    const quoting = if (has_quotes) quotingHash(found.quotes, tape.declaredBy(noted.node).attribute(lang)) else 0;
+    if (noted.is_contents) return .{ .node = noted.node, .is_contents = true, .use = noted.use, .flow = flow, .quoting = quoting };
     return .{
         .node = noted.node,
         .reset = found.reset orelse .empty,
@@ -680,7 +695,18 @@ fn stepOf(counters: *Counters, styles: *Styles, entries: []const u32, noted: Not
         .is_scope = noted.is_scope,
         .use = noted.use,
         .flow = flow,
+        .quoting = quoting,
     };
+}
+
+/// A hash of the `quotes` and the language that an element sets, or 0 where it
+/// sets neither.
+fn quotingHash(quotes: ?lists.Quotes, language: ?[]const u8) u64 {
+    if (quotes == null and language == null) return 0;
+    var hasher: std.hash.Wyhash = .init(1);
+    std.hash.autoHash(&hasher, quotes);
+    if (language) |name| hasher.update(name);
+    return hasher.final();
 }
 
 /// The flow of the element that the generated box `node` of `tape` belongs

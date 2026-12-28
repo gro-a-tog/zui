@@ -52,6 +52,8 @@ is_marker_open: bool = false,
 /// The room a quote of `content` needs: the longest string of the sheet's
 /// `quotes`, or of the quotes of a language.
 quote_room: u32 = 0,
+/// Whether a value read so far shows a quote.
+has_quotes: bool = false,
 /// Whether a `quotes` holds a `var()`, whose marks may need more.
 are_quotes_open: bool = false,
 /// The counter styles of the sheet.
@@ -477,6 +479,7 @@ const Reader = struct {
                     const end: u32 = @intCast(bytes.items.len);
                     if (end > run) try parts.append(gpa, .{ .text = .{ .start = run, .end = end } });
                     try parts.append(gpa, .{ .quote = quote });
+                    reader.generated.has_quotes = true;
                     run = end;
                     pieces += 1;
                 },
