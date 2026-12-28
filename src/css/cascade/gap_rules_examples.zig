@@ -63,10 +63,10 @@ const grid_sheet =
 ;
 
 test "a gap takes the keywords of a line's width, css-gaps-1 §2.1" {
-    var window = try open(&box("grid", &.{}), grid_sheet ++ ".grid { gap: thick medium; rule: thick solid red; column-rule: medium solid blue }");
+    var window = try open(&box("grid", &.{}), grid_sheet ++ ".grid { width: 101px; gap: medium thick; row-rule: thin solid red; row-rule-break: intersection }");
     defer window.deinit();
-    try expectDrawn(&window, red, &.{ .{ .x = 0, .y = 30, .w = 100, .h = 5 }, .{ .x = 0, .y = 65, .w = 100, .h = 5 } });
-    try expectDrawn(&window, blue, &.{.{ .x = 49, .y = 0, .w = 3, .h = 100 }});
+    // Rows of 30 pixels with 3 between them, and columns of 48 with 5.
+    try expectDrawn(&window, red, &.{ .{ .x = 0, .y = 31, .w = 48, .h = 1 }, .{ .x = 53, .y = 31, .w = 48, .h = 1 }, .{ .x = 0, .y = 64, .w = 48, .h = 1 }, .{ .x = 53, .y = 64, .w = 48, .h = 1 } });
 }
 
 test "each gap takes its value of a list, css-gaps-1 §4.5" {
@@ -320,25 +320,27 @@ test "columns break a subgrid where they break the rows it takes, css-gaps-1 §3
     const base =
         \\.columns { display: block; width: 210px; height: 50px; columns: 2; column-gap: 10px; column-fill: auto }
         \\.grid { display: grid; grid-template-rows: repeat(4, 20px); row-gap: 10px; row-rule: 2px solid red }
-        \\.sub { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-rule: 2px solid lime }
+        \\.sub { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-rule: 2px solid lime; background: aqua }
         \\.item { background: blue }
         \\
     ;
-    // The third row starts the second column, and the subgrid with it. The row
-    // takes what the column left of the gap over it, which the subgrid spans.
+    // The third row starts the second column. It takes what the column left of
+    // the gap over it, which the subgrid spans, but the box of the subgrid does
+    // not, as in Chromium.
     const under: Rect = .{ .x = 110, .y = 34, .w = 100, .h = 2 };
-    const cases = [_]struct { []const u8, []const Element, []const Rect, []const Rect }{
-        .{ "", &.{}, &.{.{ .x = 0, .y = 24, .w = 100, .h = 2 }}, &.{} },
-        .{ "", &items, &.{.{ .x = 0, .y = 24, .w = 100, .h = 2 }}, &.{ .{ .x = 0, .y = 0, .w = 100, .h = 20 }, .{ .x = 0, .y = 30, .w = 100, .h = 20 }, .{ .x = 110, .y = 0, .w = 100, .h = 20 } } },
-        .{ ".sub { row-gap: 20px }", &items, &.{.{ .x = 0, .y = 24, .w = 100, .h = 2 }}, &.{ .{ .x = 0, .y = 0, .w = 100, .h = 15 }, .{ .x = 0, .y = 35, .w = 100, .h = 10 }, .{ .x = 110, .y = 0, .w = 100, .h = 15 } } },
+    const cases = [_]struct { []const u8, []const Element, f32, []const Rect, []const Rect }{
+        .{ "", &.{}, 20, &.{.{ .x = 0, .y = 24, .w = 100, .h = 2 }}, &.{} },
+        .{ "", &items, 20, &.{.{ .x = 0, .y = 24, .w = 100, .h = 2 }}, &.{ .{ .x = 0, .y = 0, .w = 100, .h = 20 }, .{ .x = 0, .y = 30, .w = 100, .h = 20 }, .{ .x = 110, .y = 0, .w = 100, .h = 20 } } },
+        .{ ".sub { row-gap: 20px }", &items, 15, &.{.{ .x = 0, .y = 24, .w = 100, .h = 2 }}, &.{ .{ .x = 0, .y = 0, .w = 100, .h = 15 }, .{ .x = 0, .y = 35, .w = 100, .h = 10 }, .{ .x = 110, .y = 0, .w = 100, .h = 15 } } },
     };
     inline for (cases) |case| {
         errdefer std.debug.print("{s} {d}\n", .{ case[0], case[1].len });
         var window = try open(&box("columns", &.{box("grid", &.{box("sub", case[1])})}), base ++ case[0]);
         defer window.deinit();
         try expectDrawn(&window, red, &.{under});
-        try expectDrawn(&window, lime, case[2]);
-        try expectDrawn(&window, blue, case[3]);
+        try expectDrawn(&window, .rgb(0x00ffff), &.{ .{ .x = 0, .y = 0, .w = 100, .h = 50 }, .{ .x = 110, .y = 0, .w = 100, .h = case[2] } });
+        try expectDrawn(&window, lime, case[3]);
+        try expectDrawn(&window, blue, case[4]);
     }
 }
 
