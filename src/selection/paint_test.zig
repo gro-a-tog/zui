@@ -38,8 +38,9 @@ const Page = struct {
 
 const Line = struct {
     /// With `is_declared` the part from "e" to "i" has the class that gives it
-    /// the look of a selection.
-    pub const Props = struct { is_declared: bool };
+    /// the look of a selection. With `is_nested` the picture is in another box
+    /// of the line.
+    pub const Props = struct { is_declared: bool, is_nested: bool = false };
 
     /// A gray picture of 10 by 10 as a QOI file: one color, and 99 times the
     /// color before.
@@ -58,7 +59,9 @@ const Line = struct {
         if (!props.is_declared) {
             span(ui, &.{.named("struck")}, "cdef");
             ui.write(" gh ", .{});
+            const holder = if (props.is_nested) ui.open(.{ .display = .inline_block }) else null;
             _ = ui.image(picture, box, .{});
+            if (holder) |opened| ui.close(opened);
             ui.write(" ij", .{});
             return;
         }
@@ -246,17 +249,18 @@ test "a frame that changes a look alone shows it in the part of a letter that a 
 }
 
 test "a selected picture shows through a wash of its color, an opaque one too (css-pseudo-4 §3.6.4)" {
-    const Case = struct { look: []const u8, shown: Color };
+    const Case = struct { look: []const u8, shown: Color, is_nested: bool = false };
     for ([_]Case{
         // Over gray: 0.8 of the color that looks like red over white.
         .{ .look = "background-color: #ff0000", .shown = .rgb(0xe61a1a) },
         .{ .look = "background-color: rgb(0 0 255 / 0.5)", .shown = .rgb(0x4040c0) },
         // With no background, of the color of the text.
         .{ .look = "background-color: transparent; color: #ff0000", .shown = .rgb(0xe61a1a) },
+        .{ .look = "background-color: #ff0000", .shown = .rgb(0xe61a1a), .is_nested = true },
     }) |case| {
         const sheet = try concat(&.{ base, ".p::selection { ", case.look, " }" });
         defer testing.allocator.free(sheet);
-        var window = try open(sheet, line_size, .{ .line = .{ .is_declared = false }, .is_mounted = false });
+        var window = try open(sheet, line_size, .{ .line = .{ .is_declared = false, .is_nested = case.is_nested }, .is_mounted = false });
         defer window.deinit();
         try testing.expectEqual(Color.rgb(0x808080), pixelAt(&window, 125, 20));
         try select(&window, .{});
