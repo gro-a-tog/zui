@@ -2832,8 +2832,8 @@ fn shareOrCascade(
     // The first element of a view has its parent in another view, and a decor
     // or a record holds the node it belongs to, so neither shares. Few sheets
     // set a cursor, and few elements put fields over their boxes.
-    const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .default;
-    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .default and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesStepped(&styles.rules, entries)));
+    const cursor: style.Cursor = if (extended and styles.rules.features.contains(.cursor)) hit.handleOf(&core.views.items(.tape)[element.view], element.node).cursor else .auto;
+    const is_shareable = parent != element.node and declared.isBare() and (!extended or (fields.eql(.empty) and cursor == .auto and !(styles.rules.features.contains(.attributes) and styles.rules.readsAttributes(entries)) and !styles.motions.movesStepped(&styles.rules, entries)));
     const sharing = &styles.sharing;
     const hash = if (is_shareable) Sharing.hashOf(extended, parent, entries, customs, now) else 0;
     const slot = if (is_shareable) sharing.slotOf(hash) else sharing.alone();
@@ -3290,8 +3290,8 @@ fn applyTarget(gpa: Allocator, tape: *Tape, view: *View, node: u32, looks: ?stat
             // The cascade weighed the box's own shape against the sheet's
             // rules where one sets `cursor`. Where none does, it computed
             // the default, and the box keeps its own.
-            if (view.weighs_cursor or handle.cursor == .default) handle.cursor = asked.cursor;
-            target.flags.handle = handle.cursor != .default or handle.draggable;
+            if (view.weighs_cursor or handle.cursor == .auto) handle.cursor = asked.cursor;
+            target.flags.handle = handle.cursor != .auto or handle.draggable;
             payload = .{ .slot = slot, .was = slot.*, .next = @backingInt(handle) };
         }
     }
@@ -6456,6 +6456,14 @@ test "a cell takes what a sibling that declared the same computed, and one that 
     for ([_]u32{ 5, 6, 7, 8 }) |node| {
         try testing.expectEqual(geometry.Edges.all(if (node == 6) 3 else 1), (try styles.declaredOf(tape, node)).padding);
     }
+}
+
+test "cells that declare no cursor take what a sibling computed in a sheet that sets one" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Cells, .{}, .{ .size = .{ .w = 400, .h = 100 } });
+    defer window.deinit();
+    try window.setSheet(".cell { width: 10px; height: 10px } .row { cursor: pointer }", null);
+    try window.frame();
+    try testing.expectEqual(3, window.core.styles.?.stats.shared);
 }
 
 test {
