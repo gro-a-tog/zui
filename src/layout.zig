@@ -3875,7 +3875,8 @@ fn Pass(
             if (columns.flexbox[c] == Tape.RareLayout.none) return own;
             const flexbox = columns.rareLayoutOf(c);
             const size = switch (flexbox.flex.basis) {
-                .auto, .min_content, .max_content, .fit_content => own,
+                .auto => own,
+                .min_content, .max_content, .fit_content => if (axis == .horizontal) own else try pass.basisContribution(axis, c, own),
                 // An item that grows and shrinks is as wide as it is without
                 // a basis (css-flexbox-1 §9.9.1).
                 .fixed => if (axis == .horizontal and flexbox.flex.grow > 0 and flexbox.flex.shrink > 0) own else try pass.basisContribution(axis, c, own),
@@ -3888,8 +3889,9 @@ fn Pass(
         /// before its margins, by its basis. Across, a length gives it the
         /// max-content contribution of css-flexbox-1 §9.9.1: its own size,
         /// but no larger than the basis where it does not grow, and no
-        /// smaller where it does not shrink. Down, it is the length. Its
-        /// limits hold either, its automatic minimum among them. Out of
+        /// smaller where it does not shrink. Down, it is the length, or the
+        /// content where the basis is a size of that. Its limits
+        /// hold either, its automatic minimum among them. Out of
         /// line, as most items have a basis of `auto`.
         noinline fn basisContribution(pass: *const Self, comptime axis: Axis, c: usize, own: f32) Error!f32 {
             const columns = pass.columns;
@@ -3916,9 +3918,10 @@ fn Pass(
                 },
                 // A basis of `content` is the size the ratio gives, where
                 // `heldExtent` left the size the item declares.
-                .content => pass.transferred(axis, c) orelse own,
+                .content => pass.transferred(axis, c) orelse if (axis == .horizontal or columns.layout[c].height == .fit) own else try pass.contentOf(axis, c),
                 .percent => if (axis == .horizontal or columns.layout[c].height == .fit) return own else try pass.contentOf(axis, c),
-                .auto, .min_content, .max_content, .fit_content => own,
+                .min_content, .max_content, .fit_content => if (axis == .horizontal or columns.layout[c].height == .fit) own else try pass.contentOf(axis, c),
+                .auto => own,
             };
             return columns.clampResolved(axis, flexbox, padding, null, size);
         }
@@ -12986,6 +12989,21 @@ test "a basis that is a length is what an item that flexes no way adds to its co
         const size = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
 
         try std.testing.expectEqual(geometry.Size{ .w = expected, .h = 10 }, size);
+    }
+}
+
+test "a column is as tall as the content of an item whose basis is that, whatever height the item declares (css-flexbox-1 §9.2, §9.3)" {
+    for ([_]style.Basis{ .content, .min_content, .auto }, [_]f32{ 50, 50, 10 }) |basis, expected| {
+        var tape: Tape = .empty;
+        defer tape.deinit(std.testing.allocator);
+        const root = try append(&tape, .box, null, .{});
+        const item = try append(&tape, .box, root, .{ .height = .{ .fixed = 10 }, .flex = .{ .shrink = 1, .basis = basis } });
+        _ = try append(&tape, .box, item, fixed(30, 50));
+
+        const size = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+
+        try std.testing.expectEqual(geometry.Size{ .w = 30, .h = expected }, size);
+        try std.testing.expectEqual(expected, tape.nodes.items(.rect)[1].h);
     }
 }
 

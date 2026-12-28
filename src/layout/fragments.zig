@@ -1118,11 +1118,26 @@ const Walk = struct {
     /// Whether the height of element `n` does not follow its content.
     fn hasOwnHeight(walk: *const Walk, n: u32) bool {
         return switch (walk.layouts[n].height) {
-            .fixed => true,
+            .fixed => !walk.isByContent(n),
             // A percent of a height that is not definite is `auto`.
             .percent => walk.isDefiniteAround(n),
             else => false,
         };
+    }
+
+    /// Whether `n` is an item of a flex container that is a column as high as
+    /// its items, with a basis that puts its content before the height it
+    /// declares (css-flexbox-1 §9.2).
+    fn isByContent(walk: *const Walk, n: u32) bool {
+        const record = walk.recordOf(n) orelse return false;
+        switch (record.flex.basis) {
+            .content, .min_content, .max_content, .fit_content => {},
+            .auto, .fixed, .percent => return false,
+        }
+        if (n == 0 or walk.isOut(n)) return false;
+        const parent = walk.parents[n];
+        const display = walk.displayOf(parent);
+        return (display == .flex or display == .inline_flex) and walk.layouts[parent].direction == .column and walk.layouts[parent].height == .fit;
     }
 
     /// Whether the containing block of `n`, whose height is a percent, has a
@@ -6211,6 +6226,26 @@ test "the first item of a flex container can go to the next column without it, c
         &.{ .{ 0, 20, 100, 40 }, .{ 100, 0, 100, 10 } },
         &.{.{ 100, 0, 50, 20 }},
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{ .high(20), .{ .box = .{ .display = .flex, .direction = .column, .align_main = .end, .align_cross = .start, .height = .{ .fixed = 50 } }, .of = &.{item} } }));
+}
+
+test "an item of a column flexbox whose basis is its content goes on over a break past the height it declares, css-flexbox-1 §9.2" {
+    const item: Tree = .{ .box = .{ .display = .block, .width = .{ .fixed = 100 }, .height = .{ .fixed = 10 }, .flex = .{ .shrink = 1, .basis = .content } }, .of = &.{ .high(50), .high(100) } };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 50 } },
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 50 } },
+        &.{.{ 0, 0, 100, 50 }},
+        &.{ .{ 0, 50, 100, 50 }, .{ 100, 0, 100, 50 } },
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .column }, .of = &.{item} }}));
+    // In a flexbox with a height the item keeps its share of that, though its
+    // second child goes on to the second column whole.
+    const whole: Tree = .{ .box = .{ .display = .block, .height = .{ .fixed = 100 }, .scroll = .vertical } };
+    const held: Tree = .{ .box = item.box, .of = &.{ .high(50), whole } };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 100 } },
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 50 } },
+        &.{.{ 0, 0, 100, 50 }},
+        &.{.{ 100, 0, 100, 100 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .column, .height = .{ .fixed = 200 } }, .of = &.{held} }}));
 }
 
 test "a break before an item of a flexbox cuts the margin above it off, css-break-3 §5.2" {
