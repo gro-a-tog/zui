@@ -339,6 +339,13 @@ pub const Plan = struct {
                 now = .of(.@"inline", .none, position);
                 is_changed = true;
             }
+            // A replaced element that a sheet displays as a part of a table is
+            // `inline` (css-display-3 §2.4).
+            if (now.is_part and isUnboxedWhole(&plan.page.document, @intCast(i))) {
+                plan.boxes[i] = plan.boxes[i].with(.{ .display = .@"inline" });
+                now = .of(.@"inline", .none, position);
+                is_changed = true;
+            }
             // A box that turns out to be positioned in flow is declared
             // again only where that changes how: the pass below says so.
             if (!now.eql(display.*)) is_changed = true;
@@ -844,6 +851,14 @@ fn isUnboxedWhole(document: *const Document, node: Document.Index) bool {
     return false;
 }
 
+/// Whether `node` is one of the lists of HTML, which the user agent sheet starts
+/// a counter for.
+fn isList(document: *const Document, node: Document.Index) bool {
+    if (document.namespace(node) != .html) return false;
+    const name = document.name(node);
+    return std.mem.eql(u8, name, "ol") or std.mem.eql(u8, name, "ul") or std.mem.eql(u8, name, "menu");
+}
+
 fn isLineBreak(document: *const Document, node: Document.Index) bool {
     return document.namespace(node) == .html and std.mem.eql(u8, document.name(node), "br");
 }
@@ -1204,9 +1219,10 @@ const Walk = struct {
         // offset moves too, and one that draws lines draws them across the
         // text of its blocks (css-text-decor-4 §2), as no element without a
         // box does. One in a 3D space keeps its blocks out of the space, since
-        // it is their parent (css-transforms-2 §3d-rendering-contexts).
+        // it is their parent (css-transforms-2 §3d-rendering-contexts). A list
+        // counts its items, as no element without a box does.
         const own = walk.plan.boxes[node];
-        const has_box = walk.plan.displays[node].is_offset or walk.plan.is_decorating[node] or
+        const has_box = walk.plan.displays[node].is_offset or walk.plan.is_decorating[node] or isList(walk.document, node) or
             (walk.plan.isInlineBox(node) and walk.plan.is_space[walk.document.parent(node).?]);
         const box = if (!has_box) own.with(.{ .display = .contents }) else own.with(.{
             // Outside a paragraph it lays out as a block, and its blocks
@@ -1581,7 +1597,9 @@ const Walk = struct {
         while (children.next()) |child| {
             const is_text = walk.document.kind(child) == .text;
             const makes_box = !is_text and walk.plan.displays[child].outer != .none and !walk.isHidden(child);
-            if (makes_box and walk.plan.displays[child].outer == .contents and walk.holdsTextAlone(child)) {
+            // A forced line break is text (css-text-3 §5.1).
+            const is_break = makes_box and !walk.plan.displays[child].is_out_of_flow and isLineBreak(walk.document, child);
+            if (is_break or (makes_box and walk.plan.displays[child].outer == .contents and walk.holdsTextAlone(child))) {
                 if (run_start == null) run_start = child;
                 run_has_text = true;
                 continue;
