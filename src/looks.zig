@@ -38,14 +38,14 @@ pub fn resolve(base: Tape.Paint, target: Tape.Target, state: State) Tape.Paint {
 
 /// Rewrites the record of the element `ref` names to what it paints now,
 /// and counts the rewrite. Nothing happens to an element that is gone or
-/// has no look.
-pub fn refresh(core: *Core, ref: Pointer.Ref) void {
+/// has no look. `near` is for `Pointer.locateNear`.
+pub fn refresh(core: *Core, ref: Pointer.Ref, near: u32) void {
     // A sheet whose rules read hover, press or focus restyles what the
     // change reaches first, with no body, which may give the element
     // another rest or another look.
     if (core.styles) |styles| styles.noteInput(core);
-    const at = Pointer.locate(core, ref) orelse return;
-    const target = core.views.items(.tape)[at.view].targets.items[at.target];
+    const at = Pointer.locateNear(core, ref, near) orelse return;
+    const target = core.columns.items(.tape)[at.view].targets.items[at.target];
     // A text field's caret and selection show with its focus. This comes before
     // the test for looks, since a field's box under a sheet has none, and
     // `showFocus` does nothing for an element that is no field.
@@ -134,7 +134,7 @@ pub inline fn resolveDeclared(box: style.Box) style.Box {
 /// paint has not reached since its view last rendered has no record yet, and
 /// the paint to come leaves it at rest for the next `apply`.
 pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
-    const views = core.views.slice();
+    const views = core.columns;
     const tape = &views.items(.tape)[at.view];
     const target = tape.targets.items[at.target];
     const segment = &core.scene.segments.items[views.items(.segment)[at.view]];

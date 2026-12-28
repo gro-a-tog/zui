@@ -2370,9 +2370,14 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         const records = tape.inherited.items;
         var attached: style.Inherited = .{};
         var fields: style.Box.Attached = .empty;
+        // Whether `own` may set a field besides the spacing. Most elements
+        // of the views the extended copy takes set none. In the plain copy
+        // keeping this costs more than the comparison it saves.
+        var has_own = !extended;
         if (next_record < records.len and records[next_record].node == node) {
             attached = records[next_record].declared;
             if (extended) fields = records[next_record].attached;
+            has_own = true;
             next_record += 1;
         }
         var own = attached;
@@ -2473,6 +2478,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                     styles.has_followers = true;
                 }
                 own = try ownOf(styles.rare.allocator(), core, element, outer, attached, computed);
+                has_own = true;
                 if (marks_mode) own.spacing = try styles.markImportantMode(shared.applicable.items, own.spacing);
                 if (hyphenates) hyphenated = shared.applicable.items;
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
@@ -2528,7 +2534,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         if (hyphenates or reads_languages) own.spacing = try hyphenation.over(styles, core, element, outer, hyphenated, own.spacing, hyphenates);
         groups[node] = outer;
         sources[node] = outer_source;
-        if (!std.meta.eql(own, style.Inherited{})) {
+        if ((has_own or own.spacing != null) and !std.meta.eql(own, style.Inherited{})) {
             groups[node] = try core.groups.step(gpa, outer, own);
             if (own.color != null) sources[node] = node;
         }
