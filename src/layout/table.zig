@@ -728,12 +728,9 @@ pub const Table = struct {
         }
         // A column element's width, or its group's, comes first, and a
         // fixed one is the least the column's largest width is.
-        for (table.columns.items) |*column| {
-            var width = column.width;
-            if (width == .auto and column.group != none) width = table.groupWidth(column.group);
-            if (isZero(width)) width = .auto;
-            column.declared = width;
-            switch (width) {
+        for (columns) |*column| {
+            column.declared = table.elementWidth(column);
+            switch (column.declared) {
                 .fixed => |length| column.max = @max(column.max, length),
                 .auto, .percent => {},
             }
@@ -747,8 +744,14 @@ pub const Table = struct {
                 continue;
             }
             column.min = @max(column.min, cell.min);
-            const is_largest = cell.max > column.max;
-            if (is_largest) column.max = cell.max;
+            // In a column of a fixed width, a cell of none of its own is as wide as
+            // the column (css-tables-3 §outer-max-content).
+            const most = if (cell.width != .auto) cell.max else switch (table.elementWidth(column)) {
+                .fixed => |length| @max(cell.min, length),
+                .auto, .percent => cell.max,
+            };
+            const is_largest = most > column.max;
+            if (is_largest) column.max = most;
             switch (cell.width) {
                 .fixed => |length| if (length >= 0 and column.declared != .percent) {
                     switch (column.declared) {
@@ -808,6 +811,13 @@ pub const Table = struct {
 
     fn groupWidth(table: *const Table, group: u32) Width {
         return table.column_groups.items[group].width;
+    }
+
+    /// The width that the element of `column` states, or its group's, where
+    /// zero states none.
+    fn elementWidth(table: *const Table, column: *const Column) Width {
+        const width = if (column.width == .auto and column.group != none) table.groupWidth(column.group) else column.width;
+        return if (isZero(width)) .auto else width;
     }
 
     /// Gives the least and the largest width of each cell that spans
@@ -3603,6 +3613,19 @@ test "a fixed width is a column's width while the table has room, and the rest g
     table.sizeColumns(200);
     try testing.expectEqual(80, table.columns.items[0].size);
     try testing.expectEqual(120, table.columns.items[1].size);
+}
+
+test "in a column whose element states a width, a cell of none of its own asks for no more than that (css-tables-3 §outer-max-content)" {
+    const gpa = testing.allocator;
+    var table = testTable(.{});
+    defer table.deinit(gpa);
+    try table.addColumn(gpa, .{ .width = .{ .fixed = 50 } }, 1, false);
+    try table.addColumn(gpa, .{ .width = .{ .fixed = 50 } }, 1, false);
+    try table.startGroup(gpa, .{ .node = none, .first = 0 });
+    try addTestRow(&table, &.{ .{ 10, 120 }, .{ 70, 120 } });
+    try table.finish(gpa);
+    table.measure();
+    try testing.expectEqual(50 + 70, table.max);
 }
 
 test "a cell that spans columns widens them by their largest widths" {
