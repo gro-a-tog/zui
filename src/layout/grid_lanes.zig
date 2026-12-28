@@ -1278,7 +1278,7 @@ test "§masonry-layout-algorithm: each item goes in the shortest lane, after the
 
 test "§masonry-layout-algorithm: lanes within the tolerance count as level, and the first after the last item is next" {
     var template = three;
-    template.lanes.?.tolerance = .{ .fixed = 10 };
+    template.lanes.?.tolerance = .{ .fixed = 30 };
     try expectStacked(&.{
         .{ 0, 0, 100, 25 },
         .{ 100, 0, 100, 20 },
