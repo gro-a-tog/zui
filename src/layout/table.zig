@@ -4493,6 +4493,19 @@ test "a height of its own content is no limit to a table (css-sizing-3 §3.2)" {
     const driver = try harness.openWindow(Tables, .{}, .{ .size = .{ .w = 100, .h = 100 }, .sheet = ".table { height: 50px; max-height: min-content }" });
     try testing.expectEqual(50, (try driver.find(.{ .id = .named("table") })).rect.h);
 }
+
+test "a child as high as a percent past its cell overflows the cell, whose row does not grow (css-tables-3 §computing-the-table-height)" {
+    const child: Node = comptime .{ .box = .{ .id = .named("child"), .display = .block, .width = .{ .fixed = 10 }, .height = .{ .percent = 2 } } };
+    const Cells = Boxes(&.{.{ .box = .{ .display = .table }, .inside = &.{
+        .{ .box = .{ .display = .table_row }, .inside = &.{.{ .box = .{ .id = .named("cell"), .display = .table_cell, .height = .{ .fixed = 40 } }, .inside = &.{child} }} },
+    } }});
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Cells, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    try testing.expectEqual(40, (try driver.find(.{ .id = .named("cell") })).rect.h);
+    try testing.expectEqual(80, (try driver.find(.{ .id = .named("child") })).rect.h);
+}
+
 /// A box that a test declares as a value, and the boxes inside it.
 const Node = struct {
     box: style.Box,

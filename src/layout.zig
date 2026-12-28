@@ -2644,7 +2644,7 @@ fn Pass(
             while (c < columns.end[n]) : (c = columns.end[c]) {
                 if (floats != null and pass.isFloat(c)) continue;
                 if (columns.kind[c] == .text) try pass.cutExactly(c);
-                if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, known);
+                if (columns.layout[c].height == .percent) columns.rect[c].h = try pass.percentHeight(c, if (pass.isCell(n)) null else known);
                 _ = stack.place(marginsIn(columns, entries, c, width), columns.rect[c].h);
             }
             if (floats) |found| {
@@ -2772,6 +2772,14 @@ fn Pass(
             else
                 try pass.automaticHeight(c);
             return columns.clampLimits(.vertical, flexbox, padding, definite, height);
+        }
+
+        /// Whether `n` is a cell of a table. A percent of its height is `auto`
+        /// for the height of its row, whatever height it declares, and takes its
+        /// part of the height that the rows get (css-tables-3
+        /// §computing-the-table-height).
+        fn isCell(pass: *const Self, n: usize) bool {
+            return flexible and pass.tables != null and pass.columns.rareLayoutOf(n).display == .table_cell;
         }
 
         /// Whether `c` is a child of a cell that has a height or is in a table
