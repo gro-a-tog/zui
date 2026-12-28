@@ -233,6 +233,9 @@ pub const Caption = struct {
 pub const Edge = struct {
     side: Side = .{},
     precedence: Precedence = .table,
+    /// The cell whose border it is, as an index into `Table.cells`, or `none`
+    /// for the border of another box.
+    cell: u32 = none,
 
     /// Whether it draws, which a border whose style is `none` or `hidden`
     /// does not.
@@ -634,8 +637,8 @@ pub const Table = struct {
         // A line through a cell that spans it has no border.
         if (above != none and above == below) return .{};
         var chosen: Chosen = .{};
-        if (above != none) chosen.offer(table.cells.items[above].border.bottom, .cell);
-        if (below != none) chosen.offer(table.cells.items[below].border.top, .cell);
+        if (above != none) chosen.offerCell(above, table.cells.items[above].border.bottom);
+        if (below != none) chosen.offerCell(below, table.cells.items[below].border.top);
         if (y > 0) {
             const row = table.rows.items[y - 1];
             chosen.offer(row.border.bottom, .row);
@@ -673,9 +676,9 @@ pub const Table = struct {
         // Of two borders that tie, the one nearer the first column wins,
         // which `offer` keeps when it comes first.
         const is_reversed = table.options.is_right_to_left;
-        if (is_reversed and after != none) chosen.offer(table.cells.items[after].border.left, .cell);
-        if (before != none) chosen.offer(table.cells.items[before].border.right, .cell);
-        if (!is_reversed and after != none) chosen.offer(table.cells.items[after].border.left, .cell);
+        if (is_reversed and after != none) chosen.offerCell(after, table.cells.items[after].border.left);
+        if (before != none) chosen.offerCell(before, table.cells.items[before].border.right);
+        if (!is_reversed and after != none) chosen.offerCell(after, table.cells.items[after].border.left);
         const row = table.rows.items[r];
         const group = table.row_groups.items[row.group];
         if (x == 0) {
@@ -1810,6 +1813,13 @@ const Chosen = struct {
         }
     }
 
+    fn offerCell(chosen: *Chosen, cell: u32, side: Side) void {
+        if (!chosen.has_any or beats(side, .cell, chosen.edge.side, chosen.edge.precedence)) {
+            chosen.edge = .{ .side = side, .precedence = .cell, .cell = cell };
+            chosen.has_any = true;
+        }
+    }
+
     fn result(chosen: Chosen) Edge {
         if (chosen.edge.side.style == .hidden) return .{};
         return chosen.edge;
@@ -1929,11 +1939,15 @@ pub const Segment = struct {
         width: f32,
         style: u4,
         precedence: Precedence,
+        cell: u32,
 
+        /// Of the borders of two cells that tie, that of the earlier cell is
+        /// over the other, as it wins an edge (CSS 2.2 §17.6.2.1).
         fn isBelow(a: Rank, b: Rank) bool {
             if (a.width != b.width) return a.width < b.width;
             if (a.style != b.style) return a.style < b.style;
-            return @backingInt(a.precedence) < @backingInt(b.precedence);
+            if (a.precedence != b.precedence) return @backingInt(a.precedence) < @backingInt(b.precedence);
+            return a.cell > b.cell;
         }
     };
 
@@ -2902,7 +2916,7 @@ pub const Scratch = struct {
             .color = edge.side.color,
             .style = segment_style,
             .is_down = is_down,
-            .rank = .{ .width = edge.side.width, .style = styleRank(edge.side.style), .precedence = edge.precedence },
+            .rank = .{ .width = edge.side.width, .style = styleRank(edge.side.style), .precedence = edge.precedence, .cell = edge.cell },
         });
     }
 
@@ -4437,6 +4451,38 @@ test "a collapsing table paints each edge's border once, the wider over the narr
     }
 }
 
+test "at a joint of collapsed borders that tie, the border of the earlier cell is over the others (CSS 2.2 §17.6.2.1)" {
+    const colors = [_]Color{ .rgb(0x0000ff), .rgb(0xff0000), .rgb(0xffff00), .rgb(0x008000) };
+    const cell = struct {
+        fn of(color: Color) Node {
+            return .{ .box = .{ .display = .table_cell, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 }, .border = .{ .widths = .all(4), .color = color } } };
+        }
+    };
+    const Cells = Boxes(&.{.{ .box = .{ .display = .table, .border_collapse = .collapse }, .inside = &.{
+        .{ .box = .{ .display = .table_row }, .inside = &.{ cell.of(.rgb(0x0000ff)), cell.of(.rgb(0xff0000)) } },
+        .{ .box = .{ .display = .table_row }, .inside = &.{ cell.of(.rgb(0xffff00)), cell.of(.rgb(0x008000)) } },
+    } }});
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Cells, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // Each cell is 10 pixels wide and high with half of each border, 4 pixels
+    // wide, so the joints stand 10 pixels apart.
+    const expected = [3][3]usize{ .{ 0, 0, 1 }, .{ 0, 0, 1 }, .{ 2, 2, 3 } };
+    for (expected, 0..) |line, y| {
+        for (line, 0..) |over, x| {
+            const at: geometry.Point = .{ .x = 2 + 10 * @as(f32, @floatFromInt(x)), .y = 2 + 10 * @as(f32, @floatFromInt(y)) };
+            var top: ?Color = null;
+            for (records) |record| {
+                const beside: geometry.Point = .{ .x = at.x - record.rect.x, .y = at.y - record.rect.y };
+                if (beside.x >= 0 and beside.x < record.rect.w and beside.y >= 0 and beside.y < record.rect.h) top = record.color;
+            }
+            errdefer std.debug.print("at joint {d}, {d}\n", .{ x, y });
+            try testing.expectEqual(colors[over], top.?);
+        }
+    }
+}
 
 test "a height of its own content is no limit to a table (css-sizing-3 §3.2)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});

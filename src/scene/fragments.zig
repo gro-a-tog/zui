@@ -1265,39 +1265,40 @@ fn expectColored(props: CollapsedRows.Props, color: geometry.Color, expected: []
 }
 
 test "the collapsed borders of a table go on in each column that it stands in, css-tables-3 §fragmentation" {
+    // The borders of the first cell are over those of the second.
     // A column breaks the second row.
     try expectColored(.{ .first = 40, .second = 40 }, black, &.{
-        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
-        .{ .x = 0, .y = 40, .w = 90, .h = 4 },
         .{ .x = 110, .y = 20, .w = 90, .h = 4 },
-        .{ .x = 0, .y = 0, .w = 4, .h = 44 },
-        .{ .x = 86, .y = 0, .w = 4, .h = 44 },
         .{ .x = 0, .y = 40, .w = 4, .h = 20 },
         .{ .x = 110, .y = 0, .w = 4, .h = 24 },
         .{ .x = 86, .y = 40, .w = 4, .h = 20 },
         .{ .x = 196, .y = 0, .w = 4, .h = 24 },
+        .{ .x = 0, .y = 0, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 40, .w = 90, .h = 4 },
+        .{ .x = 0, .y = 0, .w = 4, .h = 44 },
+        .{ .x = 86, .y = 0, .w = 4, .h = 44 },
     });
     // A column ends between the rows and takes half of the border there.
     try expectColored(.{ .first = 58, .second = 40 }, black, &.{
+        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
         .{ .x = 0, .y = 0, .w = 90, .h = 4 },
         .{ .x = 0, .y = 58, .w = 90, .h = 2 },
         .{ .x = 110, .y = 0, .w = 90, .h = 2 },
-        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
         .{ .x = 0, .y = 0, .w = 4, .h = 60 },
         .{ .x = 86, .y = 0, .w = 4, .h = 60 },
-        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
-        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
     });
     // The first column has room left under its row.
     try expectColored(.{ .first = 48, .second = 40, .break_inside = .avoid }, black, &.{
+        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
+        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
+        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
         .{ .x = 0, .y = 0, .w = 90, .h = 4 },
         .{ .x = 0, .y = 48, .w = 90, .h = 2 },
         .{ .x = 110, .y = 0, .w = 90, .h = 2 },
-        .{ .x = 110, .y = 38, .w = 90, .h = 4 },
         .{ .x = 0, .y = 0, .w = 4, .h = 50 },
         .{ .x = 86, .y = 0, .w = 4, .h = 50 },
-        .{ .x = 110, .y = 0, .w = 4, .h = 42 },
-        .{ .x = 196, .y = 0, .w = 4, .h = 42 },
     });
 }
 
