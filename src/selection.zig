@@ -20,6 +20,10 @@ const Tape = @import("Tape.zig");
 const caret = @import("text/caret.zig");
 const text_element = @import("text/element.zig");
 const typographic = @import("css/cascade/typographic.zig");
+const Highlight = @import("selection/Highlight.zig");
+const nearest = @import("selection/nearest.zig");
+const paint = @import("selection/paint.zig");
+const Pointer = @import("Pointer.zig");
 const Core = @import("Window.zig");
 const WritingMode = @import("style.zig").WritingMode;
 const Point = geometry.Point;
@@ -31,7 +35,6 @@ pub const UserSelect = user_select.UserSelect;
 
 /// The key that names no element.
 const no_key: Tape.Key = @fromBackingInt(0);
-const no_segment = std.math.maxInt(u32);
 
 /// One end of a selection: a byte of what a text or a paragraph shows.
 pub const Position = struct {
@@ -71,7 +74,7 @@ const Used = enum(u8) { text, none, all };
 
 /// A text of the window that a selection can hold, where the last frame
 /// drew it.
-const Source = struct {
+pub const Source = struct {
     view: u32,
     node: u32,
     key: Tape.Key,
@@ -83,6 +86,9 @@ const Source = struct {
     /// The part of the window that shows what is inside the clips around
     /// it, which is empty when they show none of it.
     visible: Rect,
+    /// Whether a plane draws it, so that `corner` and `visible` are where it
+    /// would be with no transform around it.
+    is_turned: bool,
     used: Used,
     /// Where in the top layer it is, as `Context.layer` says.
     layer: u32,
@@ -97,18 +103,48 @@ const Source = struct {
     /// annotation, or 0 for none.
     annotations: u32 = 0,
 
+    pub fn box(source: Source) Rect {
+        return .{ .x = source.corner.x, .y = source.corner.y, .w = source.size.w, .h = source.size.h };
+    }
+
+    /// The part of `rect` that the clips around the text show, or for a text
+    /// that a plane draws all of it.
+    pub fn shownPart(source: Source, rect: Rect) Rect {
+        return if (source.is_turned) rect else scene.intersect(source.visible, rect);
+    }
+
+    /// `point` of the window where the text is with no transform around it,
+    /// or null where a plane would take it from behind the viewer.
+    pub fn pointOf(source: Source, core: *const Core, point: Point) ?Point {
+        if (!source.is_turned) return point;
+        const local = hit.pointInElement(core, source.view, source.node, point) orelse return null;
+        return .{ .x = source.corner.x + local.x, .y = source.corner.y + local.y };
+    }
+
+    /// Whether `point` of the window is on what shows of its box.
+    fn isUnder(source: Source, core: *const Core, point: Point) bool {
+        const at = source.pointOf(core, point) orelse return false;
+        const shown = source.shownPart(source.box());
+        return at.x >= shown.x and at.x < shown.x + shown.w and at.y >= shown.y and at.y < shown.y + shown.h;
+    }
+
     /// `point`, in window coordinates, in the flow of the lines, from the
     /// corner of the box where they start.
-    fn flowPoint(source: Source, point: Point) Point {
+    pub fn flowPoint(source: Source, point: Point) Point {
         const local: Rect = .{ .x = point.x - source.corner.x, .y = point.y - source.corner.y, .w = 0, .h = 0 };
         const rect = source.mode.flowRect(local, source.mode.sizeOf(source.size));
         return .{ .x = rect.x, .y = rect.y };
     }
 
     /// Where `rect` of the flow of the lines shows, in window coordinates.
-    fn shownRect(source: Source, rect: Rect) Rect {
+    pub fn shownRect(source: Source, rect: Rect) Rect {
         const local = source.mode.rectOf(rect, source.mode.sizeOf(source.size));
         return .{ .x = source.corner.x + local.x, .y = source.corner.y + local.y, .w = local.w, .h = local.h };
+    }
+
+    /// How far a break moved the row between `top` and `bottom`, in the flow.
+    pub fn rowMove(source: Source, core: *const Core, top: f32, bottom: f32) Point {
+        return if (pieceOf(core, source, top, bottom)) |piece| piece.by else .{};
     }
 };
 
@@ -189,18 +225,11 @@ pub const State = struct {
     /// The press before, which a press near it in place and time counts
     /// on from.
     last_press: ?struct { at: Point, time: i64, count: u32 } = null,
-    /// The scene's segment of the highlight.
-    segment: u32 = no_segment,
-    records: std.ArrayList(scene.Record) = .empty,
-    /// The segment of the highlight over the open elements of the top layer,
-    /// and where in `top_records` those of each end.
-    top_segment: u32 = no_segment,
-    top_records: std.ArrayList(scene.Record) = .empty,
-    top_ends: std.ArrayList(u32) = .empty,
     sources: std.ArrayList(Source) = .empty,
     lists: std.ArrayList(Listed) = .empty,
     rows: text_element.SelectionRows = .empty,
-    spans: std.ArrayList(caret.Span) = .empty,
+    /// What painting the highlight keeps between frames.
+    room: paint.Room = .{},
     /// The selected text, as the last gesture that ended left it.
     text: std.ArrayList(u8) = .empty,
     scratch: std.ArrayList(u8) = .empty,
@@ -214,13 +243,10 @@ pub const State = struct {
     pub const empty: State = .{};
 
     pub fn deinit(state: *State, gpa: Allocator) void {
-        state.records.deinit(gpa);
-        state.top_records.deinit(gpa);
-        state.top_ends.deinit(gpa);
         state.sources.deinit(gpa);
         state.lists.deinit(gpa);
         state.rows.deinit(gpa);
-        state.spans.deinit(gpa);
+        state.room.deinit(gpa);
         state.text.deinit(gpa);
         state.scratch.deinit(gpa);
         state.readers.deinit(gpa);
@@ -306,9 +332,7 @@ pub fn press(core: *Core, at: Point, is_extending: bool) Allocator.Error!void {
     // asks for, so that a click on nothing costs a window no frame.
     try walk(core);
     for (state.sources.items) |source| {
-        if (source.used == .none) continue;
-        const box = scene.intersect(source.visible, .{ .x = source.corner.x, .y = source.corner.y, .w = source.size.w, .h = source.size.h });
-        if (at.x >= box.x and at.x < box.x + box.w and at.y >= box.y and at.y < box.y + box.h) return ask(core);
+        if (source.used != .none and source.isUnder(core, at)) return ask(core);
     }
 }
 
@@ -430,6 +454,9 @@ pub noinline fn finish(core: *Core, system: anytype) @TypeOf(system.*).Error!voi
             wanted.is_asked = true;
         }
     }
+    // Paint left every element at rest, and what shows is what the looks of
+    // those under the pointer make of it.
+    if (state.isActive()) try Pointer.refresh(core);
     try highlight(core, system);
     if (!state.isActive() and state.held == null and state.wanted == null) core.after_paint.has_selection = false;
 }
@@ -453,6 +480,8 @@ const Context = struct {
     next_row: u32 = 0,
     is_before_rows: bool = false,
     row: u32 = 0,
+    /// Whether a plane draws the view.
+    is_turned: bool = false,
 
     fn take(context: *Context, value: UserSelect, key: Tape.Key) void {
         switch (value) {
@@ -595,6 +624,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
     const has_rubies = if (tape.paragraphScratch()) |scratch| scratch.has_rubies else false;
     const targets = tape.targets.items;
     const clips = tape.clips.items;
+    const declared_transforms = tape.declaredTransforms();
     const live = liveLayer(core);
     var paragraph: usize = 0;
     var target: usize = 0;
@@ -690,9 +720,11 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
         // No clip around an open element cuts it, and the window alone does.
         const around: Rect = if (context.layer == inherited.layer) visible else .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
         const shown = if (placed.cut) |cut| scene.intersect(around, .{ .x = origin.x + cut.x, .y = origin.y + cut.y, .w = cut.w, .h = cut.h }) else around;
+        const is_turned = context.is_turned or (declared_transforms.len != 0 and css_position.planeAround(declared_transforms, ends, n) != Tape.Transform.none);
         if (kind == .slot) {
             const padding = nodes.items(.layout)[n].padding;
             const child = nodes.items(.payload)[n];
+            context.is_turned = is_turned;
             if (child < core.views.len) try walkView(core, child, .{ .x = corner.x + padding.left, .y = corner.y + padding.top }, shown, context);
             continue;
         }
@@ -710,6 +742,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .size = .{ .w = rect.w, .h = rect.h },
             .mode = css_flows.Lines.of(tape, n).mode,
             .visible = shown,
+            .is_turned = is_turned,
             // HTML §6.3.1: what a modal dialog makes inert acts as `none`.
             .used = if (context.layer < live) .none else context.used,
             .layer = context.layer,
@@ -737,19 +770,18 @@ fn rowsOf(core: *Core, system: anytype, index: usize) @TypeOf(system.*).Error![]
     return text_element.selectionRows(system, core.gpa, tape, source.node, core.scene.scale, core.frame, &core.selection.rows);
 }
 
-/// The place under `point`, in window coordinates: in the text that shows
-/// there, or in the one that shows nearest to it, among those of the open
-/// element under the point where it has any. Null in a window that shows no
-/// text a person can select.
+/// The place for `point`, in window coordinates, as `nearest.find` finds its
+/// text, among those of the open element under the point where it has any.
+/// Null in a window that shows no text a person can select.
 fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?Place {
     const state = &core.selection;
-    var best_column: ?u32 = null;
-    const index = nearestSource(core, point, layerAt(core, point), &best_column) orelse
-        nearestSource(core, point, null, &best_column) orelse return null;
+    const found = nearest.find(core, point, layerAt(core, point)) orelse
+        nearest.find(core, point, null) orelse return null;
+    const index = found.index;
     const source = state.sources.items[index];
     const bytes = try rowsOf(core, system, index);
-    const at = source.flowPoint(point);
-    if (best_column) |column| {
+    const at = source.flowPoint(found.at);
+    if (found.column) |column| {
         @branchHint(.unlikely);
         return .{ .index = index, .offset = offsetInColumn(core, source, bytes, column, at) };
     }
@@ -758,67 +790,13 @@ fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?P
     return .{ .index = index, .offset = caret.offsetAt(state.rows.clustersOf(row), bytes[0..row.end], at.x) };
 }
 
-/// The source nearest to `point` among those of `layer`, or of every layer
-/// for null, and in `best_column` its column there. Null for none.
-fn nearestSource(core: *const Core, point: Point, layer: ?u32, best_column: *?u32) ?usize {
-    var best: ?usize = null;
-    var best_along = std.math.inf(f32);
-    var best_across = std.math.inf(f32);
-    for (core.selection.sources.items, 0..) |source, i| {
-        if (source.used == .none or (layer != null and source.layer != layer.?)) continue;
-        var column: ?u32 = null;
-        const box = scene.intersect(source.visible, boxAt(core, source, point, &column));
-        if (!(box.w > 0 and box.h > 0)) continue;
-        const dx = if (point.x < box.x) box.x - point.x else if (point.x > box.x + box.w) point.x - (box.x + box.w) else 0;
-        const dy = if (point.y < box.y) box.y - point.y else if (point.y > box.y + box.h) point.y - (box.y + box.h) else 0;
-        const along, const across = if (source.mode.isVertical()) .{ dy, dx } else .{ dx, dy };
-        // The text whose lines are level with the point takes it before
-        // one that is nearer and before or after them, so that a pointer
-        // under the last line of a page stands at that line's end, as in a
-        // browser. Of two boxes that hold the point, the one declared later
-        // is inside the other or over it.
-        if (across < best_across or (across == best_across and along <= best_along)) {
-            best = i;
-            best_column.* = column;
-            best_along = along;
-            best_across = across;
-        }
-    }
-    return best;
-}
-
-/// The box of `source`, in window coordinates, or where columns broke it, the
-/// part of it nearest to `point`, whose column goes in `column`.
-fn boxAt(core: *const Core, source: Source, point: Point, column: *?u32) Rect {
-    const whole: Rect = .{ .x = source.corner.x, .y = source.corner.y, .w = source.size.w, .h = source.size.h };
-    const tape = &core.views.items(.tape)[source.view];
-    const columns = tape.columnScratch() orelse return whole;
-    const own = tape.nodes.items(.rect)[source.node];
-    var nearest = whole;
-    var least_along = std.math.inf(f32);
-    var least_across = std.math.inf(f32);
-    for (columns.cut.fragmentsOf(source.node)) |fragment| {
-        const part: Rect = .{ .x = fragment.rect.x + whole.x - own.x, .y = fragment.rect.y + whole.y - own.y, .w = fragment.rect.w, .h = fragment.rect.h };
-        const dx = @max(part.x - point.x, point.x - part.x - part.w, 0);
-        const dy = @max(part.y - point.y, point.y - part.y - part.h, 0);
-        const along, const across = if (source.mode.isVertical()) .{ dy, dx } else .{ dx, dy };
-        // The column whose lines the point is level with comes first.
-        if (along > least_along or (along == least_along and across >= least_across)) continue;
-        least_along = along;
-        least_across = across;
-        nearest = part;
-        column.* = fragment.column;
-    }
-    return nearest;
-}
-
 /// The byte of the text of `source`, `bytes`, that shows nearest to `point` of
 /// the flow of its lines, in column `column`.
 fn offsetInColumn(core: *const Core, source: Source, bytes: []const u8, column: u32, point: Point) u32 {
     const state = &core.selection;
     var offset: u32 = 0;
     for (state.rows.list.items) |row| {
-        const by = rowMove(core, source, row.top, row.bottom) orelse continue;
+        const by = pieceOf(core, source, row.top, row.bottom) orelse continue;
         if (by.column > column) break;
         if (by.column < column) continue;
         offset = caret.offsetAt(state.rows.clustersOf(row), bytes[0..row.end], point.x - by.by.x);
@@ -829,7 +807,7 @@ fn offsetInColumn(core: *const Core, source: Source, bytes: []const u8, column: 
 
 /// How far a break moved the row of `source` between `top` and `bottom`, and
 /// the column it is in. Null for a row that stands where layout put it.
-fn rowMove(core: *const Core, source: Source, top: f32, bottom: f32) ?*const css_fragments.Piece {
+fn pieceOf(core: *const Core, source: Source, top: f32, bottom: f32) ?*const css_fragments.Piece {
     return css_fragments.pieceAround(&core.views.items(.tape)[source.view], source.node, (top + bottom) / 2, core.scene.scale);
 }
 
@@ -935,8 +913,7 @@ fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.
     var at = positionOf(state, place);
     const sources = state.sources.items;
     const pressed_source = sources[place.index];
-    const box = scene.intersect(pressed_source.visible, .{ .x = pressed_source.corner.x, .y = pressed_source.corner.y, .w = pressed_source.size.w, .h = pressed_source.size.h });
-    const is_on_text = pressed.at.x >= box.x and pressed.at.x < box.x + box.w and pressed.at.y >= box.y and pressed.at.y < box.y + box.h;
+    const is_on_text = pressed_source.isUnder(core, pressed.at);
     if (is_on_text and pressed_source.used == .all) {
         // A press on an element that is selected whole selects it, from
         // its first text to its last (css-ui-4 section 6.2).
@@ -1250,20 +1227,13 @@ const default_accent: Color = .rgb(0x2563eb);
 /// through, as a text field's selection does.
 const highlight_alpha = 77;
 
-/// What a highlight paints: the color behind the selected text, and the
-/// color of the text itself, or null where it keeps its own.
-const Look = struct {
-    background: Color,
-    color: ?Color = null,
-};
-
 /// The look of a selection in source `index`: what the sheet's
 /// `::selection` rules give the innermost element around the text that
 /// they match, or the accent color.
-fn lookOf(core: *Core, index: usize) Allocator.Error!Look {
+fn lookOf(core: *Core, index: usize) Allocator.Error!paint.Look {
     const source = core.selection.sources.items[index];
     const accent = core.preferences.accent_color orelse default_accent;
-    var look: Look = .{ .background = .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = highlight_alpha } };
+    var look: paint.Look = .{ .background = .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = highlight_alpha } };
     const styles = core.styles orelse return look;
     const nodes = core.views.items(.tape)[source.view].nodes.slice();
     const parents = nodes.items(.parent);
@@ -1283,122 +1253,46 @@ fn lookOf(core: *Core, index: usize) Allocator.Error!Look {
     }
 }
 
-/// Makes the records of the highlight and hands them to the scene.
+/// Puts the highlight of what is selected among the records of the scene.
 fn highlight(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const state = &core.selection;
-    state.records.clearRetainingCapacity();
-    state.top_records.clearRetainingCapacity();
-    state.top_ends.clearRetainingCapacity();
-    if (state.isActive()) {
-        if (rangeOf(state)) |range| {
-            const reach = reachOf(state, range);
-            for (0..core.overlays.open.items.len + 1) |layer| {
-                const records = if (layer == 0) &state.records else &state.top_records;
-                for (reach[0]..reach[1]) |i| {
-                    if (state.sources.items[i].layer == layer) try highlightSource(core, system, range, i, records);
-                }
-                if (layer != 0) try state.top_ends.append(core.gpa, @intCast(records.items.len));
-            }
-        } else {
+    const range: ?Range = if (state.isActive()) rangeOf(state) else null;
+    if (range == null) {
+        if (state.isActive()) {
             // An end's element is gone, and the selection with it.
             state.anchor = null;
             try setText(core, "");
         }
+        if (core.scene.highlight == null) return;
     }
-    const root = core.views.items(.segment)[Core.root];
-    try scene.setHighlight(&core.scene, core.gpa, root, &state.segment, &state.records);
-    try scene.setTopHighlight(&core.scene, core.gpa, &state.top_segment, &state.top_records, state.top_ends.items);
+    const lit: *Highlight = try .of(core.gpa, &core.scene.highlight);
+    lit.begin();
+    if (range) |held| {
+        const reach = reachOf(state, held);
+        for (reach[0]..reach[1]) |i| try highlightSource(core, system, held, i, lit);
+    }
+    try lit.show(&core.scene, core.gpa);
 }
 
-/// What `scene.composeTop` draws over the open element at `index` of
-/// `core.overlays.open`: the highlight of what is selected in it, or null for
-/// none.
-pub fn topOver(core: *Core, index: usize) ?scene.Top {
-    const state = stateOf(core) orelse return null;
-    if (state.top_segment == no_segment) return null;
-    const runs = core.scene.segments.items[state.top_segment].clips.items;
-    if (index >= runs.len or runs[index].first == runs[index].end) return null;
-    return .{ .segment = state.top_segment, .run = @intCast(index), .offset = .{} };
-}
-
-/// Appends to `records` the highlight of the part of source `index` that
-/// `range` holds.
-fn highlightSource(core: *Core, system: anytype, range: Range, index: usize, records: *std.ArrayList(scene.Record)) @TypeOf(system.*).Error!void {
-    const state = &core.selection;
-    const source = state.sources.items[index];
-    if (source.used == .none or !(source.visible.w > 0 and source.visible.h > 0)) return;
+/// Adds to `lit` the part of source `index` that `range` holds.
+fn highlightSource(core: *Core, system: anytype, range: Range, index: usize, lit: *Highlight) @TypeOf(system.*).Error!void {
+    const source = core.selection.sources.items[index];
+    if (source.used == .none or !(source.is_turned or (source.visible.w > 0 and source.visible.h > 0))) return;
     const bytes = try rowsOf(core, system, index);
-    var part = partOf(state, range, index, bytes.len) orelse return;
+    var part = partOf(&core.selection, range, index, bytes.len) orelse return;
     if (range.start.is_missing and index == range.start.index) part[0] = 0;
     if (range.end.is_missing and index == range.end.index) part[1] = @intCast(bytes.len);
     const look = try lookOf(core, index);
-    const scale = core.scene.scale;
-    for (state.rows.list.items) |row| {
-        // The spaces a row ends in where the text wraps take no room
-        // (css-text-3 section 4.1.2), so the highlight leaves them out.
-        var end = row.end;
-        if (end < bytes.len and bytes[end] != '\n') {
-            while (end > row.start and bytes[end - 1] == ' ') end -= 1;
-        }
-        const from = @max(part[0], row.start);
-        const to = @min(part[1], end);
-        if (from >= to) continue;
-        try caret.spans(core.gpa, state.rows.clustersOf(row), bytes[0..row.end], from, to, &state.spans);
-        const by: Point = if (rowMove(core, source, row.top, row.bottom)) |piece| piece.by else .{};
-        for (state.spans.items) |span| {
-            // Its edges stand on device pixels, as a box's do.
-            const shown = source.shownRect(.{ .x = by.x + span.left, .y = by.y + row.top, .w = span.right - span.left, .h = row.bottom - row.top });
-            const left = @round(shown.x * scale) / scale;
-            const right = @round((shown.x + shown.w) * scale) / scale;
-            const top = @round(shown.y * scale) / scale;
-            const bottom = @round((shown.y + shown.h) * scale) / scale;
-            const rect = scene.intersect(source.visible, .{ .x = left, .y = top, .w = right - left, .h = bottom - top });
-            if (!(rect.w > 0 and rect.h > 0)) continue;
-            if (look.background.a != 0) try records.append(core.gpa, .quad(.{ .rect = rect, .background = look.background }));
-            if (look.color) |color| try recolor(core, source, rect, color, records);
-        }
-    }
-}
-
-/// Appends to `records` the glyphs that source `source` drew inside `rect`,
-/// in window coordinates, in `color`, each cut to `rect`, so that the selected
-/// part of a text shows in the color `::selection` gives it over the highlight.
-fn recolor(core: *Core, source: Source, rect: Rect, color: Color, records: *std.ArrayList(scene.Record)) Allocator.Error!void {
-    const views = core.views.slice();
-    const tape = &views.items(.tape)[source.view];
-    const drawn = core.scene.segments.items[views.items(.segment)[source.view]].records.items;
-    const nodes = tape.nodes.slice();
-    // What moves a record of the view's segment to where the window
-    // shows it: the same as moves the source's box.
-    const box = nodes.items(.rect)[source.node];
-    const offset: Point = .{ .x = source.corner.x - box.x, .y = source.corner.y - box.y };
-    const scale = core.scene.scale;
-    const last = nodes.items(.end)[source.node];
-    var n = source.node;
-    while (n < last) : (n += 1) {
-        if (nodes.items(.kind)[n] != .text) continue;
-        const run = tape.texts.items[nodes.items(.payload)[n]];
-        if (run.end_record > drawn.len) continue;
-        for (drawn[run.first_record..run.end_record]) |record| {
-            if (record.kind != .glyph) continue;
-            const at: Rect = .{ .x = record.rect.x + offset.x, .y = record.rect.y + offset.y, .w = record.rect.w, .h = record.rect.h };
-            const cut = scene.intersect(rect, at);
-            if (!(cut.w > 0 and cut.h > 0)) continue;
-            // The texels of the part that shows, which a glyph's bitmap
-            // holds one to a device pixel.
-            var copied = record;
-            copied.rect = cut;
-            copied.color = color;
-            const dx: u16 = @intFromFloat(@round((cut.x - at.x) * scale));
-            const dy: u16 = @intFromFloat(@round((cut.y - at.y) * scale));
-            copied.a = .{ record.a[0] + dx, record.a[1] + dy, @intFromFloat(@round(cut.w * scale)), @intFromFloat(@round(cut.h * scale)) };
-            try records.append(core.gpa, copied);
-        }
-    }
+    if (look.background.a == 0 and look.color == null) return;
+    try paint.add(core, system, lit, source, bytes, part, look);
 }
 
 test {
     _ = user_select;
+    _ = Highlight;
+    _ = nearest;
+    _ = paint;
+    _ = @import("selection/paint_test.zig");
 }
 
 const testing = std.testing;
@@ -1615,11 +1509,16 @@ fn taken(w: *Harness.Driver, target: input.Selection) ![]const u8 {
     return w.takeCopy(target) orelse error.TestExpectedCopy;
 }
 
-/// The quads the highlight draws: the records of the selection's segment.
-fn highlighted(w: *Harness.Driver) []const scene.Record {
-    const state = stateOf(&w.window.core) orelse return &.{};
-    if (state.segment == no_segment) return &.{};
-    return w.window.core.scene.segments.items[state.segment].records.items;
+/// Where each record of the highlight shows.
+fn highlighted(w: *Harness.Driver) []const Highlight.Shown {
+    const lit = w.window.core.scene.highlight orelse return &.{};
+    return lit.shown.items;
+}
+
+/// The records of the highlight, in the coordinates of the texts.
+fn highlightRecords(w: *Harness.Driver) []const scene.Record {
+    const lit = w.window.core.scene.highlight orelse return &.{};
+    return w.window.core.scene.segments.items[lit.segment].records.items;
 }
 
 test "a drag selects along the lines of a vertical text, and the highlight covers them where they stand (css-writing-modes-4 §3.1)" {
@@ -1744,19 +1643,23 @@ test "the text of a modal dialog shows its selection over the dialog, and what i
     defer harness.deinit();
     var over: Covered.Over = .dialog;
     const w = try harness.openWindow(Covered, .{ .over = &over }, .{ .size = .{ .w = 200, .h = 200 } });
-    const core = &w.window.core;
     const corner = (try w.find(.{ .id = .named("over") })).rect;
     // From the padding of the dialog, level with a text of the page, to its
     // own text.
     try dragBetween(w, .{ .x = corner.x + 3, .y = corner.y + 5 }, .{ .x = corner.x + 29, .y = corner.y + 70 });
     try testing.expectEqualStrings("ove", try taken(w, .primary));
-    try testing.expectEqual(0, highlighted(w).len);
-    const state = stateOf(core).?;
-    const records = core.scene.segments.items[state.top_segment].records.items;
-    try testing.expectEqual(1, records.len);
-    try testing.expectEqual(Rect{ .x = corner.x, .y = corner.y + 60, .w = 30, .h = 20 }, records[0].rect);
-    const items = core.scene.items.items;
-    try testing.expectEqual(state.top_segment, items[items.len - 1].segment);
+    try testing.expectEqual(1, highlighted(w).len);
+    const under = highlighted(w)[0].rect;
+    try testing.expectEqual(Rect{ .x = corner.x, .y = corner.y + 60, .w = 30, .h = 20 }, under);
+    const records = try w.records(testing.allocator);
+    defer testing.allocator.free(records);
+    // It shows over the dialog and under the dialog's letters.
+    const at = for (records, 0..) |record, i| {
+        if (record.kind == .quad and std.meta.eql(record.rect, under)) break i;
+    } else return error.TestUnexpectedResult;
+    try testing.expectEqual(corner, records[at - 1].rect);
+    try testing.expectEqual(4, records[at + 1 ..].len);
+    for (records[at + 1 ..]) |record| try testing.expectEqual(scene.Record.Kind.glyph, record.kind);
     // Past the dialog, its end is nearest.
     try dragBetween(w, .{ .x = corner.x + 11, .y = corner.y + 70 }, .{ .x = 190, .y = 190 });
     try testing.expectEqualStrings("ver", try taken(w, .primary));
@@ -1793,7 +1696,7 @@ test "a drag in an open element selects its text and not one of the page under i
     for (0..3) |_| {
         try dragBetween(w, .{ .x = 31, .y = 100 }, .{ .x = 29, .y = 20 });
         try testing.expectEqualStrings("ge one\nov", try taken(w, .primary));
-        try testing.expectEqual(1, highlighted(w).len);
+        try testing.expectEqual(2, highlighted(w).len);
     }
     try testing.expectEqual(0, w.lastFrame().allocated_bytes);
 }
@@ -1823,6 +1726,17 @@ test "a warm drag that selects allocates nothing" {
     try dragBetween(w, from, to);
     try dragBetween(w, from, to);
     try testing.expectEqual(0, w.lastFrame().allocated_bytes);
+    // Nor does a frame that the selection only stands in.
+    const button = (try w.find(.{ .id = .named("button") })).center();
+    for (0..3) |_| {
+        try w.act(&.{.{ .pointer_move = button }});
+        try w.act(&.{.{ .pointer_move = to }});
+    }
+    w.window.core.is_stale = true;
+    try w.settle();
+    try testing.expectEqual(1, w.lastFrame().frames);
+    try testing.expectEqual(0, w.lastFrame().allocated_bytes);
+    try testing.expectEqual(2, highlighted(w).len);
 }
 
 test "a double click selects a word, a triple click the text, and a drag after either extends by that unit" {
@@ -2073,20 +1987,25 @@ test "a sheet's user-select keeps a text out, and its ::selection rule paints th
     });
     try dragBetween(w, try pointIn(w, .named("first"), 21), try pointIn(w, .named("third"), 49));
     try testing.expectEqualStrings("llo world\nthird", try taken(w, .primary));
-    const records = highlighted(w);
-    // The first text takes the accent color, which the text shows through.
+    const records = highlightRecords(w);
+    // The first text takes the accent color, which the text shows over.
     try testing.expectEqual(7, records.len);
     try testing.expectEqual(scene.Record.Kind.quad, records[0].kind);
     try testing.expectEqual(Color{ .r = 0x25, .g = 0x63, .b = 0xeb, .a = highlight_alpha }, records[0].color);
     // The third takes its rule's background, and its letters the rule's
-    // color, each drawn again over the background.
+    // color, each in place of the letter in the text's own.
     const third = (try w.find(.{ .id = .named("third") })).rect;
     try testing.expectEqual(scene.Record.Kind.quad, records[1].kind);
     try testing.expectEqual(Color.rgb(0xff0000), records[1].color);
-    try testing.expectEqual(Rect{ .x = third.x, .y = third.y, .w = 50, .h = 20 }, records[1].rect);
-    for (records[2..]) |record| {
+    try testing.expectEqual(Rect{ .x = third.x, .y = third.y, .w = 50, .h = 20 }, highlighted(w)[1].rect);
+    for (records[2..], highlighted(w)[2..]) |record, shown| {
         try testing.expectEqual(scene.Record.Kind.glyph, record.kind);
         try testing.expectEqual(Color.rgb(0x00ff00), record.color);
-        try testing.expect(record.rect.x >= third.x and record.rect.x + record.rect.w <= third.x + 50);
+        try testing.expect(shown.rect.x >= third.x and shown.rect.x + shown.rect.w <= third.x + 50);
     }
+    const drawn = try w.records(testing.allocator);
+    defer testing.allocator.free(drawn);
+    var letters: usize = 0;
+    for (drawn) |record| letters += @intFromBool(record.kind == .glyph and record.rect.y >= third.y);
+    try testing.expectEqual("thirdone".len, letters);
 }
