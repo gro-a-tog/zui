@@ -746,8 +746,9 @@ fn flowOf(generated: *const Generated, tape: *const Tape, node: u32, use: Use) l
 /// elsewhere. When a body that ran declared the same steps, each text takes
 /// back what the last walk wrote, unless it shows an attribute the body may
 /// have changed. A view inside it whose markers read another list style from
-/// it before restyles too.
-pub fn endView(counters: *Counters, styles: *Styles, core: *Core, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
+/// it before restyles too. Out of line, since a sheet of custom properties
+/// alone runs the same restyle.
+pub noinline fn endView(counters: *Counters, styles: *Styles, core: *Core, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
     const generated = &styles.generated;
     if (generated.has_quotes and core.views.items(.tape)[row].hasLanguage()) try counters.noteLanguages(core.gpa, row, &core.views.items(.tape)[row]);
     const slots = core.views.items(.slot);

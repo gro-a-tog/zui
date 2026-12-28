@@ -1426,7 +1426,7 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             },
         }
     }
-    if (tape.rare_layouts.items.len != 0 or tape.declaredPositions().len != 0) try visitPlaces(tape, declared, sink);
+    if (tape.rare_layouts.items.len != 0 or tape.layout_scratch.?.position != null) try visitPlaces(tape, declared, sink);
     if (is_apart) try visitBytes(tape, declared, sink) else try sink.update(tape.bytes.items[bytes_start..bytes_end]);
     if (tape.spacings != null) try visitSpacings(tape, declared, sink);
     if (paragraphs.firsts.items.len != 0) try typographic.visitInputs(paragraphs, p, sink);

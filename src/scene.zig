@@ -7515,6 +7515,9 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
         .w = segment.bounds.w,
         .h = segment.bounds.h,
     }, clip) else .{};
+    if (is_damaged) {
+        if (!std.meta.eql(clip, drawn.placement.clip)) scene.damageRect(drawn.covered);
+    }
     const is_moved = !std.meta.eql(offset, drawn.placement.offset) or !std.meta.eql(covered, drawn.covered) or opacity != drawn.placement.opacity;
     // A painted segment's records are compared with those it was drawn
     // with, which finds a rewrite of a look as well.
@@ -7525,7 +7528,7 @@ inline fn damageSegment(scene: *Scene, index: u32, placement: Placement, is_visi
     if (is_whole) {
         scene.damageRect(drawn.covered);
         scene.damageRect(covered);
-    } else if (is_damaged and !std.meta.eql(clip, drawn.placement.clip)) scene.damageRect(drawn.covered);
+    }
     drawn.placement = placement;
     drawn.covered = covered;
     drawn.generation = segment.generation;
