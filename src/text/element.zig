@@ -2836,7 +2836,7 @@ fn canJoin(
     const payloads = tape.nodes.items(.payload);
     const a = tape.texts.items[payloads[first + before.element]];
     const b = tape.texts.items[payloads[first + unit.element]];
-    if (!std.meta.eql(a.font, b.font) or a.spacing != b.spacing) return false;
+    if (!std.meta.eql(a.font, b.font) or (a.spacing != b.spacing and !shapeAlike(tape, .{ a.spacing, b.spacing }))) return false;
     if (std.sort.binarySearch(line_break.Break, opportunities, unit.text_start, orderOpportunity)) |found| {
         if (opportunities[found].mandatory) return false;
     }
@@ -2849,6 +2849,21 @@ fn canJoin(
     // Characters share the room of one only within one box.
     if (a.spacing != .none and vertical.combines(tape.spacings.?.writingOf(a.spacing))) return false;
     return meetsAt(shaped, edges, levels, unit.text_start);
+}
+
+/// Whether runs of the two spacings `ids`, which differ, shape as one: what
+/// differs is how their text wraps or transforms, or something else that moves
+/// no glyph. Out of line, as few runs beside each other differ so.
+noinline fn shapeAlike(tape: *const Tape, ids: [2]style_text_spacing.Id) bool {
+    const none: style.TextSpacing = .none;
+    const spacings = tape.spacings.?;
+    const a = if (ids[0] == .none) none else spacings.get(ids[0]);
+    const b = if (ids[1] == .none) none else spacings.get(ids[1]);
+    if (a.wrapping.isNone() != b.wrapping.isNone()) return false;
+    inline for (.{ "letter_spacing", "letter_share", "word_spacing", "tab_size", "variant", "writing" }) |name| {
+        if (!std.meta.eql(@field(a, name), @field(b, name))) return false;
+    }
+    return true;
 }
 
 /// Whether the text before byte `offset` of a paragraph meets the text after

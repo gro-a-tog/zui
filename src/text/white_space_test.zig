@@ -1333,6 +1333,23 @@ test "a paragraph that a clamp leaves no line has a first line that changes its 
     try testing.expectEqual(16, rectOf(&window, 1).h);
 }
 
+test "a run shapes with the one before it where what differs moves no glyph (css-text-3 §7.3)" {
+    const items: []const Item = &.{ .{ .text = "a" }, .{ .open = "b" }, .{ .text = "b" }, .close, .{ .text = "c" } };
+    inline for (.{
+        .{ "text-transform: uppercase", "aBc" },
+        .{ "white-space: nowrap", "abc" },
+        .{ "letter-spacing: 1px", "a" },
+        .{ "font-variant-caps: small-caps", "a" },
+        .{ "vertical-align: 1px", "a" },
+    }) |case| {
+        var window = try open(items, ".p { white-space: normal } .b { " ++ case[0] ++ " }");
+        defer window.deinit();
+        for (window.text.lines.slots.items) |line| {
+            if (std.mem.eql(u8, line.text, case[1])) break;
+        } else return error.TestExpectedShapedText;
+    }
+}
+
 test "letters of a cursive script join across the edge of an inline box, and not across room between them (css-text-3 §7.3)" {
     const ain = "\u{639}";
     const dal = "\u{62f}";
