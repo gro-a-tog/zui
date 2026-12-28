@@ -97,9 +97,6 @@ css/css-text/word-break/auto-phrase/word-break-auto-phrase-002.html
 # Waits for nothing zui lacks: the reference names a class that none of its elements has, so it draws no box where the test draws one. No browser passes. (FFF)
 css/css-text/word-space-transform/word-space-transform-017.html
 
-# Waits for `column-rule` and `row-rule` in the gaps of a grid (css-gaps-1): a subgrid now takes the gaps of its grid.
-css/css-gaps/grid/subgrid/subgrid-gap-decorations-001.html
-
 # Wait for a vertical writing mode, and the last for the page to take `direction` from the body (css-writing-modes-4 §8).
 css/css-writing-modes/wm-propagation-002.html
 
