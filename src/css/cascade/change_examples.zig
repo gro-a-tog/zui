@@ -78,3 +78,62 @@ test "a paragraph stands on its pixel where one of a box on a line stood before 
         }
     }.declare);
 }
+
+/// A line with a box of the display `before`, and `after` once it changed.
+fn Boxed(comptime before: []const u8, comptime after: []const u8) type {
+    return struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const paragraph = ui.openParagraph(.{ .width = .fill }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("a", .{});
+            const box = ui.open(.{ .classes = if (is_changed) classesOf(&.{after}) else classesOf(&.{before}) });
+            ui.write("bcd", .{});
+            ui.close(box);
+            ui.write("e", .{});
+        }
+    };
+}
+
+test "a box of a line that a change gives another display takes that display's place (css-display-3 §2)" {
+    const displays = [_][]const u8{ "inline", "none", "contents", "atomic", "block", "float", "out" };
+    inline for (displays) |before| inline for (displays) |after| try expectRenewed(
+        \\.inline { display: inline }
+        \\.none { display: none }
+        \\.contents { display: contents }
+        \\.atomic { display: inline-block }
+        \\.block { display: block }
+        \\.float { float: left }
+        \\.out { position: absolute }
+    , Boxed(before, after).declare);
+}
+
+/// A line in a query container 300 wide, in which a rule for a wide one shows
+/// a box.
+const Queried = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Queried, ui: *Ui, _: Props) !void {
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        const paragraph = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(paragraph);
+        const outer = ui.open(.{});
+        defer ui.close(outer);
+        const shown = ui.open(.{ .classes = classesOf(&.{"shown"}) });
+        defer ui.close(shown);
+        ui.write("abc", .{});
+    }
+};
+
+test "a box that a container query shows takes its place in its line (css-conditional-5 §container-rule)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Queried, .{}, .{ .sheet =
+        \\.around { container-type: inline-size; width: 300px }
+        \\.shown { display: none }
+        \\@container (min-width: 200px) { .shown { display: inline } }
+    });
+    defer window.deinit();
+    try window.frame();
+    const records = try window.renderer.records(testing.allocator);
+    defer testing.allocator.free(records);
+    try testing.expectEqual(3, records.len);
+}

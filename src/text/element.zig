@@ -1417,6 +1417,7 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             .box => {
                 const edges = inlineEdges(tape, @intCast(n), layouts[n].padding, scale, limit);
                 try sinkValue(sink, [6]f32{ edges.padding.top, edges.padding.right, edges.padding.bottom, edges.padding.left, edges.margin[0], edges.margin[1] });
+                if (tape.rare_layouts.items.len != 0 or tape.declaredPositions().len != 0) try visitPlace(tape, @intCast(n), sink);
             },
             .icon => try sinkValue(sink, iconSize(layouts[n])),
             .slot => {
@@ -1429,6 +1430,17 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
     if (is_apart) try visitBytes(tape, declared, sink) else try sink.update(tape.bytes.items[bytes_start..bytes_end]);
     if (tape.spacings != null) try visitSpacings(tape, declared, sink);
     if (paragraphs.firsts.items.len != 0) try typographic.visitInputs(paragraphs, p, sink);
+}
+
+/// Hands `sink` what box `n` of a paragraph is there: on its lines, and as
+/// what, beside them, or nothing. Out of line, as few boxes are not simply on
+/// a line.
+noinline fn visitPlace(tape: *const Tape, n: u32, sink: anytype) @TypeOf(sink.*).Error!void {
+    try sinkValue(sink, [_]u8{
+        @backingInt(inline_layout.levelOf(tape, n)),
+        @backingInt(inline_layout.floatOf(tape, n)),
+        @intFromBool(inline_layout.isOutOfFlow(tape, n)),
+    });
 }
 
 /// Hands `sink` the bytes of the texts of the paragraph `declared`, those
