@@ -1581,7 +1581,8 @@ const Walk = struct {
         const rect = walk.rects[n];
         const lift = walk.liftOf(n, content, top, k);
         const padding = walk.paddingOf(n, content, lift);
-        if (!is_pinned and walk.cutsBorder(n, top, k)) return null;
+        const is_past = walk.cutsEdge(padding.top, top, k);
+        if (is_past and !is_pinned) return null;
         const is_clone = declared.box_decoration_break == .clone and !walk.state.is_whole;
         const outer = .{ walk.state.over, walk.state.under, walk.state.until, walk.state.bound };
         const kept = walk.state.kept;
@@ -1594,8 +1595,15 @@ const Walk = struct {
         const is_root = walk.isContextRoot(n);
         const base = walk.cutOf().floats.items.len;
         const row_before = walk.rowUnderSpan();
-        // The top padding can be cut anywhere.
-        const inner = if (is_clone) End{ .bottom = top + padding.top, .column = k } else try walk.slide(.{ .bottom = top + padding.top, .column = k });
+        var inner: End = .{ .bottom = top + padding.top, .column = k };
+        if (is_past) {
+            walk.stretch(k, inner.bottom);
+            if (walk.ends[n] != n + 1) {
+                inner.column = try walk.next(k, inner.bottom);
+                inner.bottom = walk.startOf(inner.column);
+                walk.state.best = null;
+            }
+        }
         const shift = inner.bottom - rect.y - padding.top;
         // What goes past a box whose own height has room does not move it.
         const is_held = !is_pinned and !walk.state.is_whole and walk.hasOwnHeight(n) and top + rect.h <= walk.endOf(k) + tolerance;
@@ -1763,11 +1771,12 @@ const Walk = struct {
         return content;
     }
 
-    /// Whether the end of column `k` is in the top border of box `n`, which
-    /// starts at `top` and no break goes through (css-break-3 §4.1).
-    fn cutsBorder(walk: *Walk, n: u32, top: f32, k: u32) bool {
-        if (walk.state.is_whole or walk.tape.nodes.items(.paint)[n].border_widths.top == 0) return false;
-        const over = top + walk.layouts[n].padding.top - walk.endOf(k);
+    /// Whether the end of column `k` is in the top edge of a box, `height` of
+    /// border and padding from `top` on. No break goes through it, so it goes
+    /// past the end of a column that it starts (css-break-3 §4.1).
+    fn cutsEdge(walk: *Walk, height: f32, top: f32, k: u32) bool {
+        if (walk.state.is_whole or height == 0) return false;
+        const over = top + height - walk.endOf(k);
         if (over <= tolerance) return false;
         walk.noteShortage(over);
         return true;
@@ -3581,7 +3590,10 @@ const Walk = struct {
         // How far down `align-content` moves the rows as one, once they have
         // their heights (css-align-3 §5.1.2).
         var lead: ?f32 = null;
-        if (!is_pinned and walk.cutsBorder(n, top, k)) return null;
+        if (walk.cutsEdge(walk.layouts[n].padding.top, top, k)) {
+            if (!is_pinned) return null;
+            walk.stretch(k, top + padding.top);
+        }
         const around = walk.state;
         var height = walk.rects[n].h - padding.top - padding.bottom;
         if (c.declared.box_decoration_break == .clone and !around.is_whole) {
@@ -5551,6 +5563,20 @@ test "what goes past a column does not move the end of the box beside it, css-br
         &.{ .{ 50, 0, 50, 60 }, .{ 150, 0, 50, 60 } },
         &.{ .{ 50, 0, 50, 60 }, .{ 150, 0, 50, 60 } },
     }, .block(.{ .height = .{ .fixed = 60 } }, &two_filled, &.{.{ .box = .{ .display = .flex, .direction = .row, .align_cross = .start }, .of = &.{ past, beside } }}));
+}
+
+test "no break goes through the top padding of a box, css-break-3 §4.1" {
+    // One that fits in no column goes past the end of the one it starts.
+    const padded: Tree = .block(.{ .padding = .{ .top = 60 } }, &.{}, &.{.high(20)});
+    try expectCut(&.{
+        &.{.{ 0, 0, 100, 60 }},
+        &.{.{ 100, 0, 100, 80 }},
+        &.{.{ 100, 60, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{ .high(60), padded }));
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 60 }, .{ 100, 0, 100, 20 } },
+        &.{.{ 100, 0, 100, 20 }},
+    }, .block(.{ .height = .{ .fixed = 40 } }, &two_filled, &.{padded}));
 }
 
 test "no break parts the last child from the bottom padding that it touches, css-break-3 §4.1" {
