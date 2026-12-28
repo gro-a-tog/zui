@@ -4644,8 +4644,12 @@ fn Pass(
                 }
                 return;
             }
+            // The kinds of the leaves that keep a corner. A slot keeps one only
+            // where a box may have a vertical writing mode.
+            var cornered: std.EnumSet(Tape.Kind) = .initOne(.text);
+            if ((comptime leaf_callback.isNested(Context)) and pass.scratch.apart.has_modes) cornered.insert(.slot);
             for (columns.rect[begin..end], columns.layout[begin..end], columns.end[begin..end], begin..) |*rect, *layout, last, n| {
-                if (comptime axis == .horizontal and keepsWidths(@TypeOf(pass.context)) != false) {
+                if (comptime axis == .horizontal and corners == .none and keepsWidths(Context) != false) {
                     if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
                 }
                 if (comptime axis == .horizontal and keepsRects(@TypeOf(pass.context)) != false) pass.context.keepRect(@fromBackingInt(@intCast(n)), rect.*, scale);
@@ -4682,7 +4686,11 @@ fn Pass(
                     const snapped = @floor(at + 0.5);
                     if (corners == .column) {
                         axis.setCornerPart(&corner_column[n], at - snapped);
-                    } else if (columns.kind[n] == .text or ((comptime leaf_callback.isNested(Context)) and columns.kind[n] == .slot and pass.scratch.apart.has_modes)) {
+                    } else if (cornered.contains(columns.kind[n])) {
+                        // Here, so that no other element is asked for its kind.
+                        if (comptime axis == .horizontal and keepsWidths(Context) != false) {
+                            if (columns.kind[n] == .text) pass.context.keepWidth(@fromBackingInt(@intCast(n)), rect.*, layout.padding, scale);
+                        }
                         axis.setCornerPart(leafCorner(pass.context, @fromBackingInt(@intCast(n))), at - snapped);
                     }
                     const low = snapped * pixel;
@@ -7168,7 +7176,7 @@ fn runParagraphs(
     const copy = &paragraphs.copy;
     const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
     const own: ParagraphLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .nodes = paragraphs.copy_nodes.items, .kinds = kinds, .keys = nodes.items(.key), .payloads = copy.nodes.items(.payload), .scratch = tape.layout_scratch.?, .copy = copy, .has_parts = has_parts };
-    const leaf = leaf_callback.given(&own);
+    const leaf = leaf_callback.plain(&own);
     const Leaf = @TypeOf(leaf);
     copy.layout_scratch = tape.layout_scratch;
     defer copy.layout_scratch = null;
@@ -7844,8 +7852,8 @@ fn sizePartIn(
     try part.copyDirections(gpa, tape, if (is_block) .{ .under = .{ .root = paragraph, .first = base } } else .{ .first = base });
     const Outer = leaf_callback.Outer(Error, @TypeOf(context), leafSize);
     const own: FloatLeaf(Error, Outer) = .{ .context = Outer.hold(&context), .first = base };
-    const Leaf: type = Outer.Around;
-    const leaf: Leaf = .hold(&own);
+    const leaf = leaf_callback.given(&own);
+    const Leaf = @TypeOf(leaf);
     const is_turned = has_regions and tape.modeOf(n).isOrthogonal(mode);
     if (std.math.isFinite(kept.part_height) and !is_turned) holdPart(part, n - base, tape.layout_scratch.?, kept.part_height);
     const flows = if (has_regions) tape.layout_scratch.?.flows.? else undefined;
@@ -8039,7 +8047,7 @@ pub inline fn isFloatLeaf(context: anytype) bool {
 
 /// The leaf callback of the part that `sizeFloat` lays out, which hands
 /// each leaf to that of `Outer` by its index on the tape, `first` past its
-/// own. Passes take it as a `leaf_callback.Nested` whatever it wraps.
+/// own.
 pub fn FloatLeaf(comptime Error: type, comptime Outer: type) type {
     return struct {
         context: Context,
@@ -8351,8 +8359,10 @@ fn runCopy(
     leaf: anytype,
     comptime leafSize: fn (@TypeOf(leaf), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!geometry.Size {
-    if (isGridded(copy)) return runScratch(false, true, Error, copy, space, leaf, leafSize);
-    if (copy.rare_layouts.items.len != 0) return runScratch(false, false, Error, copy, space, leaf, leafSize);
+    // The passes that look for these are large, and take a wrapper as `Nested`.
+    const Outer = leaf_callback.Outer(Error, @TypeOf(leaf), leafSize);
+    if (isGridded(copy)) return runScratch(false, true, Error, copy, space, Outer.hold(&leaf), Outer.size);
+    if (copy.rare_layouts.items.len != 0) return runScratch(false, false, Error, copy, space, Outer.hold(&leaf), Outer.size);
     return runAs(false, false, comptime Corners.of(@TypeOf(leaf)), Error, copy, space, leaf, leafSize);
 }
 
