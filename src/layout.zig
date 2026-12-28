@@ -7807,11 +7807,20 @@ noinline fn extremesOf(
     context: anytype,
     comptime leafSize: fn (@TypeOf(context), node: Tape.Node, width: ?f32) Error!geometry.Size,
 ) Error!?inline_layout.Extremes {
-    if (css_flows.hasRegions(tape.layout_scratch.?) and tape.modeOf(n).isOrthogonal(tape.modeOf(paragraph))) return null;
     const unbounded = std.math.inf(f32);
     const width = &tape.nodes.items(.layout)[n].width;
     const declared = width.*;
     defer width.* = declared;
+    if (tape.modeOf(n).isOrthogonal(tape.modeOf(paragraph))) {
+        const record = laidOutRecord(tape, n);
+        if (record.isReplaced() and (declared == .percent or record.max_width == .percent)) {
+            // Along its blocks a picture has one size of content, which no share
+            // makes less (css-sizing-3 §2.1).
+            if (declared == .percent) width.* = .auto;
+            return .initFill((try sizePartIn(Error, paragraphs, tape, n, paragraph, kept, &.{}, unbounded, scale, context, leafSize)).w);
+        }
+        if (css_flows.hasRegions(tape.layout_scratch.?)) return null;
+    }
     // A block-level box fills its paragraph, whatever width it declares.
     if (!(paragraphs.has_blocks and block_item.isInPart(tape, n))) switch (declared) {
         .fit => {},
