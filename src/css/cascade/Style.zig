@@ -505,7 +505,7 @@ pub const GapRules = struct {
     }
 
     /// The properties that make `rules`, which a body declared.
-    fn of(rules: *const gap_rules.Rules) GapRules {
+    pub fn of(rules: *const gap_rules.Rules) GapRules {
         var group: GapRules = .{ .rule_overlap = rules.overlap, .gap_ink = rules.ink };
         inline for (.{ "column", "row" }) |axis| {
             const rule = &@field(rules, axis);

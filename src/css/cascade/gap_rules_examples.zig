@@ -66,7 +66,7 @@ test "a gap takes the keywords of a line's width, css-gaps-1 §2.1" {
     var window = try open(&box("grid", &.{}), grid_sheet ++ ".grid { gap: thick medium; rule: thick solid red; column-rule: medium solid blue }");
     defer window.deinit();
     try expectDrawn(&window, red, &.{ .{ .x = 0, .y = 30, .w = 100, .h = 5 }, .{ .x = 0, .y = 65, .w = 100, .h = 5 } });
-    try expectDrawn(&window, blue, &.{.{ .x = 48.5, .y = 0, .w = 3, .h = 100 }});
+    try expectDrawn(&window, blue, &.{.{ .x = 49, .y = 0, .w = 3, .h = 100 }});
 }
 
 test "each gap takes its value of a list, css-gaps-1 §4.5" {

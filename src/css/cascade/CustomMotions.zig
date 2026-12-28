@@ -18,6 +18,7 @@ const style = @import("../../style.zig");
 const Tape = @import("../../Tape.zig");
 const Customs = @import("Customs.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
+const gap_rule_motions = @import("gap_rule_motions.zig");
 const CustomTransition = Motions.CustomTransition;
 const Token = tokenizer.Token;
 const CustomMotions = @This();
@@ -30,7 +31,7 @@ running: std.ArrayList(Running) = .empty,
 /// the cascade reaches elements in the order of `running`.
 cursor: usize = 0,
 /// How many transitions are under way: those of `running`, those of `sizes`
-/// and the elements among `shapes` that one moves.
+/// and the elements among `shapes` and `gap_rules` that one moves.
 under_way: usize = 0,
 /// The animations through keyframes that declare custom properties or a
 /// property of `Motions.Stepped`, of each element that declares one.
@@ -46,6 +47,9 @@ sizes: std.array_hash_map.Auto(Tape.Key, Size) = .empty,
 /// The shape of each float whose transition moves it, by the element's key,
 /// which `float_shape_motions.zig` steps.
 shapes: std.array_hash_map.Auto(Tape.Key, float_shape_motions.Moving) = .empty,
+/// The lines in the gaps of each container whose transition moves them, by
+/// the element's key, which `gap_rule_motions.zig` steps.
+gap_rules: std.array_hash_map.Auto(Tape.Key, gap_rule_motions.Moving) = .empty,
 /// Room for `follow`: the values it hands back, and their text.
 shown: std.ArrayList(Shown) = .empty,
 text: std.ArrayList(u8) = .empty,
@@ -249,7 +253,8 @@ pub const Place = struct {
 };
 
 /// What moves the properties of `Motions.Stepped` of an element at `now`, which
-/// `font_sizes.zig` and `float_shape_motions.zig` step.
+/// `font_sizes.zig`, `float_shape_motions.zig` and `gap_rule_motions.zig`
+/// step.
 pub const Step = struct {
     place: Place,
     now: Io.Timestamp,
@@ -279,6 +284,8 @@ pub fn deinit(motions: *CustomMotions, gpa: Allocator) void {
     motions.sizes.deinit(gpa);
     for (motions.shapes.values()) |*shape| shape.deinit(gpa);
     motions.shapes.deinit(gpa);
+    for (motions.gap_rules.values()) |*moving| moving.deinit(gpa);
+    motions.gap_rules.deinit(gpa);
     motions.shown.deinit(gpa);
     motions.placed_items.deinit(gpa);
     motions.text.deinit(gpa);
@@ -298,6 +305,8 @@ pub fn reset(motions: *CustomMotions, gpa: Allocator) void {
     motions.sizes.clearRetainingCapacity();
     for (motions.shapes.values()) |*shape| shape.deinit(gpa);
     motions.shapes.clearRetainingCapacity();
+    for (motions.gap_rules.values()) |*moving| moving.deinit(gpa);
+    motions.gap_rules.clearRetainingCapacity();
 }
 
 /// Forgets what every element showed, whose maps `Customs.forget` forgot.
@@ -551,6 +560,7 @@ pub fn dropElement(motions: *CustomMotions, gpa: Allocator, customs: *Customs, e
     _ = motions.showed.swapRemove(element);
     motions.dropSize(element);
     motions.dropShape(gpa, element);
+    motions.dropGapRules(gpa, element);
 }
 
 /// Ends the transition of the font size of element `element` and forgets
@@ -563,6 +573,13 @@ pub fn dropSize(motions: *CustomMotions, element: Tape.Key) void {
 /// `dropSize` for the shape of a float.
 pub fn dropShape(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) void {
     var dropped = motions.shapes.fetchSwapRemove(element) orelse return;
+    if (dropped.value.isMoving()) motions.under_way -= 1;
+    dropped.value.deinit(gpa);
+}
+
+/// `dropSize` for the lines in the gaps of a container.
+pub fn dropGapRules(motions: *CustomMotions, gpa: Allocator, element: Tape.Key) void {
+    var dropped = motions.gap_rules.fetchSwapRemove(element) orelse return;
     if (dropped.value.isMoving()) motions.under_way -= 1;
     dropped.value.deinit(gpa);
 }
@@ -613,8 +630,8 @@ pub fn sweep(motions: *CustomMotions, gpa: Allocator, customs: *Customs, view: T
     }
 }
 
-/// Forgets the font size and the shape of each element of view `view` that
-/// pass `stamp`, which restyled every element of the view, did not reach.
+/// Forgets the font size, the shape and the lines of each element of view
+/// `view` that pass `stamp`, which restyled every element of the view, did not reach.
 /// With no `stamp`, every element of the view.
 pub fn sweepStepped(motions: *CustomMotions, gpa: Allocator, view: Tape.Key, stamp: ?u32) void {
     var i = motions.sizes.count();
@@ -628,6 +645,12 @@ pub fn sweepStepped(motions: *CustomMotions, gpa: Allocator, view: Tape.Key, sta
         i -= 1;
         const shape = &motions.shapes.values()[i];
         if (shape.view == view and shape.stamp != stamp) motions.dropShape(gpa, motions.shapes.keys()[i]);
+    }
+    i = motions.gap_rules.count();
+    while (i > 0) {
+        i -= 1;
+        const moving = &motions.gap_rules.values()[i];
+        if (moving.view == view and moving.stamp != stamp) motions.dropGapRules(gpa, motions.gap_rules.keys()[i]);
     }
 }
 

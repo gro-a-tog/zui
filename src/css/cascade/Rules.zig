@@ -1239,6 +1239,8 @@ pub const Feature = enum {
     /// A transition or keyframes may move the shape of a float, as the feature
     /// before says of a font size.
     float_shape_motions,
+    /// A transition or keyframes may move the lines in the gaps of a container.
+    gap_rule_motions,
     /// A rule gives its elements' timelines names, which the window keeps for
     /// an animation to follow.
     timelines,
@@ -1281,7 +1283,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .corner_radii => rules.setsRadii(),
         .anchors => rules.has_anchors,
-        .font_sizes, .float_shape_motions, .moved_inherited => false,
+        .font_sizes, .float_shape_motions, .gap_rule_motions, .moved_inherited => false,
         .timelines => for (rules.sheet.declarations) |declaration| {
             if (timelines.isNaming(declaration.property)) break true;
         } else false,
@@ -3230,16 +3232,17 @@ const Builder = struct {
         for (sheet.declarations[rule.declarations.start..rule.declarations.end], rule.declarations.start..) |declaration, d| {
             if (declaration.important) continue;
             const name = sheet.propertyName(declaration);
-            const stepped = Motions.Stepped.named(name) orelse continue;
-            const property: Style.Property = switch (stepped) {
-                inline else => |tag| @field(Style.Property, @tagName(tag)),
-            };
+            const stepping = Motions.Stepped.setBy(name);
             const value = sheet.tokens[declaration.value.start..declaration.value.end];
-            var needs = b.widened(needsOf(value, sheet.source, property));
-            // `Resolver` reads a CSS-wide keyword where a `var()` may make
-            // one.
-            if (Customs.keywordOf(value, sheet.source) != null) needs.insert(.customs);
-            try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = property, .needs = needs, .is_shorthand = std.ascii.eqlIgnoreCase(name, "font") });
+            var each = stepping.iterator();
+            while (each.next()) |stepped| {
+                const property = stepped.asProperty();
+                var needs = b.widened(needsOf(value, sheet.source, property));
+                // `Resolver` reads a CSS-wide keyword where a `var()` may make
+                // one.
+                if (Customs.keywordOf(value, sheet.source) != null) needs.insert(.customs);
+                try b.contextual.append(b.gpa, .{ .declaration = @intCast(d), .property = property, .needs = needs, .is_shorthand = stepping.count() > 1 or std.ascii.eqlIgnoreCase(name, "font") });
+            }
         }
     }
 
