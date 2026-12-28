@@ -299,6 +299,7 @@ pub const Level = struct {
                 const held = try css_flows.ensureRecord(copy, gpa, record.node, .horizontal_tb);
                 const flow = modes[source.node];
                 record.is_turned = mode.isOrthogonal(flow);
+                record.is_right_to_left = held.is_rtl;
                 held.is_rtl, record.is_upward = css_flows.isReversed(mode, held.is_rtl, flow);
                 held.marks.lines = .of(flow, held.marks.lines.isSideways());
             }
@@ -414,6 +415,8 @@ pub const Level = struct {
             .room = flows.room,
             .padding_basis = scratch.padding_basis,
             .given_floats = scratch.given_floats,
+            .root_width = scratch.root_width,
+            .root_height = scratch.root_height,
         };
         flows.frame = region.mode;
         flows.room = region.room;
@@ -707,6 +710,8 @@ const Around = struct {
     room: Size,
     padding_basis: ?f32,
     given_floats: @FieldType(Tape.LayoutScratch, "given_floats"),
+    root_width: f32,
+    root_height: f32,
 
     fn leave(around: *const Around, level: *Level) void {
         const scratch = around.scratch;
@@ -714,6 +719,8 @@ const Around = struct {
         scratch.flows.?.room = around.room;
         scratch.padding_basis = around.padding_basis;
         scratch.given_floats = around.given_floats;
+        scratch.root_width = around.root_width;
+        scratch.root_height = around.root_height;
         level.part.layout_scratch = null;
         level.part.texts = .empty;
     }

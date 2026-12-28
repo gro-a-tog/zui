@@ -539,19 +539,23 @@ fn runColumns(
         }
         if (columns.is_changed and !columns.is_last) continue;
         const frame = if (has_regions) scratch.flows.?.frame else undefined;
+        settleCorners(tape, space.scale, has_regions, context);
         try css_fragments.finish(tape, space.scale);
         if (has_regions) css_flows.turnTo(tape, frame, scratch.flows.?.screen);
-        dropCorners(tape.nodes.items(.kind), context);
         return size;
     }
 }
 
-/// Puts the texts of a tape with columns, whose heights keep the fractions of
-/// a device pixel until they are cut, on the pixel that the cut finds.
-fn dropCorners(kinds: []const Tape.Kind, context: anytype) void {
+/// Has the texts of a tape with columns, whose heights keep the fractions of
+/// a device pixel until they are cut, round from where their corners stand, or
+/// from the pixel that the cut finds where boxes have a writing mode of their
+/// own.
+fn settleCorners(tape: *const Tape, scale: f32, has_modes: bool, context: anytype) void {
     if (comptime !keepsCorners(@TypeOf(context))) return;
-    for (kinds, 0..) |kind, n| {
-        if (kind == .text) leafCorner(context, @fromBackingInt(@intCast(n))).y = 0;
+    for (tape.nodes.items(.kind), tape.nodes.items(.rect), 0..) |kind, rect, n| {
+        if (kind != .text) continue;
+        const at = rect.y * scale;
+        Axis.vertical.setCornerPart(leafCorner(context, @fromBackingInt(@intCast(n))), if (has_modes) 0 else at - @floor(at + 0.5));
     }
 }
 
@@ -1261,6 +1265,17 @@ const Columns = struct {
         return @max((columns.definiteHeight(scratch, n) orelse return null) - padding.top - padding.bottom, 0);
     }
 
+    /// The width of the content box of the block that `c` is in where the
+    /// block declares a length, which is known before the pass going down.
+    fn declaredWidthAround(columns: Columns, scratch: *const Tape.LayoutScratch, c: usize) ?f32 {
+        if (c == 0) return null;
+        const n = scratch.parents[c];
+        const layout = &columns.layout[n];
+        if (layout.width != .fixed or !columns.isBlock(n)) return null;
+        const padding = layout.padding.left + layout.padding.right;
+        return @max(layout.width.fixed + boxExtra(columns.rareLayoutOf(n), padding) - padding, 0);
+    }
+
     /// The height of the border box of element `c` where the flex row it is
     /// in stretches it to a definite height, or null: in a container of one
     /// line, an item that stretches is as high as the container's content
@@ -1297,11 +1312,12 @@ const Columns = struct {
         return css_ratio.transferLimits(flexbox, columns.lengthsOf(flexbox), columns.layout[i].padding, basis, limits);
     }
 
-    /// The space of a grid container whose content box along `axis` has no
-    /// size yet: a max-content constraint within the limits of element `n`,
-    /// those its aspect ratio sends it among them. A limit that no length
-    /// around it makes definite is none.
-    noinline fn gridSpace(columns: Columns, scratch: *const Tape.LayoutScratch, axis: Axis, n: usize) css_grid.Space {
+    /// The space of a grid container whose content box along `axis` is `size`
+    /// before the limits of element `n`, or null where it has no size yet: a
+    /// max-content constraint within those limits, the ones its aspect ratio
+    /// sends it among them. A limit that no length around it makes definite is
+    /// none.
+    noinline fn gridSpace(columns: Columns, scratch: *const Tape.LayoutScratch, axis: Axis, n: usize, size: ?f32) css_grid.Space {
         var space: css_grid.Space = .max_content;
         const flexbox = columns.rareLayoutOf(n);
         const lengths = columns.lengthsOf(flexbox);
@@ -1311,8 +1327,10 @@ const Columns = struct {
         switch (axis) {
             .horizontal => {
                 const extra = boxExtra(flexbox, padding.left + padding.right);
-                limits.least = resolveLimit(.horizontal, .min_width, flexbox, lengths, extra, null, 0);
-                limits.most = resolveLimit(.horizontal, .max_width, flexbox, lengths, extra, null, inf);
+                const has_share = flexbox.min_width == .percent or flexbox.max_width == .percent;
+                const basis = if (has_share) columns.declaredWidthAround(scratch, n) else null;
+                limits.least = resolveLimit(.horizontal, .min_width, flexbox, lengths, extra, basis, 0);
+                limits.most = resolveLimit(.horizontal, .max_width, flexbox, lengths, extra, basis, inf);
                 if (flexbox.aspect_ratio > 0) limits = columns.transferLimits(scratch, n, limits);
             },
             .vertical => {
@@ -1329,7 +1347,7 @@ const Columns = struct {
         };
         space.min = @max(limits.least - sides, 0);
         space.max = @max(limits.most - sides, space.min);
-        return space;
+        return if (size) |length| .definite(std.math.clamp(length, space.min, space.max)) else space;
     }
 
     /// Whether element `n` declares a limit of its size, or an aspect ratio
@@ -5761,8 +5779,8 @@ fn Pass(
             const h = pass.gridInner(.vertical, n);
             const has_limits = pass.columns.hasLimits(n);
             return .{
-                if (w) |length| .definite(length) else if (has_limits) pass.columns.gridSpace(pass.scratch, .horizontal, n) else .max_content,
-                if (h) |length| .definite(length) else if (has_limits) pass.columns.gridSpace(pass.scratch, .vertical, n) else .max_content,
+                if (w) |length| .definite(length) else if (has_limits) pass.columns.gridSpace(pass.scratch, .horizontal, n, null) else .max_content,
+                if (has_limits) pass.columns.gridSpace(pass.scratch, .vertical, n, h) else if (h) |length| .definite(length) else .max_content,
             };
         }
 
@@ -5810,13 +5828,42 @@ fn Pass(
         /// that the items fill are others than those they were stacked across
         /// in. Returns the rows' height.
         noinline fn gridAgain(pass: Self, n: usize, parts: GridParts, space: css_grid.Space, height: f32) Error!f32 {
-            const columns = pass.columns;
             const gpa = pass.scratch.gpa;
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.arrange(gpa, .vertical, parts.template, parts.items, pass.gridInner(.vertical, n) orelse height);
             const is_recounted = parts.layout.stack.is_recounted;
             parts.layout.stack.is_recounted = false;
             if (!try parts.layout.remeasureDependent(gpa, parts.template, parts.items, sizes) and !is_recounted) return height;
+            try pass.gridAcross(n, parts);
+            return try parts.layout.sizeTracks(gpa, .vertical, parts.template, parts.items, space);
+        }
+
+        /// Counts the rows of an automatic repeat again in the content box,
+        /// `inner` high, that the grid of element `n` has from what is around
+        /// it, once that is definite, and lays its items out again where the
+        /// count is another one than its own size gave (css-grid-2 §7.2.3.2).
+        noinline fn recountRows(pass: Self, n: usize, parts: GridParts, inner: f32) Error!void {
+            const columns = pass.columns;
+            if (!columns.isDefinite(pass.scratch, n)) return;
+            const gpa = pass.scratch.gpa;
+            const padding = columns.layout[n].padding;
+            const width = @max(columns.rect[n].w - padding.left - padding.right, 0);
+            if (pass.gridSpaces(n, width)[1].size() == inner) return;
+            if (!try parts.layout.place(gpa, parts.template, parts.items, .{ .definite(width), .definite(inner) })) return;
+            try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, GridSizes{ .pass = pass, .nodes = parts.nodes });
+            var across = pass;
+            if (pass.scratch.columns) |found| if (found.is_running) {
+                across.scale = found.scale;
+            };
+            try across.gridAcross(n, parts);
+        }
+
+        /// Sizes the columns of the grid of element `n` in the content box that
+        /// the pass across gave it, lays each item out across again and
+        /// measures it down again.
+        noinline fn gridAcross(pass: Self, n: usize, parts: GridParts) Error!void {
+            const columns = pass.columns;
+            const gpa = pass.scratch.gpa;
             const padding = columns.layout[n].padding;
             const start = columns.rect[n].x + padding.left;
             const inner = @max(columns.rect[n].w - padding.left - padding.right, 0);
@@ -5836,8 +5883,7 @@ fn Pass(
                 try pass.arrange(.horizontal, node, last);
                 _ = try pass.measure(.vertical, node, last, pass.context);
             }
-            try parts.layout.measure(gpa, .vertical, parts.template, parts.items, sizes);
-            return try parts.layout.sizeTracks(gpa, .vertical, parts.template, parts.items, space);
+            try parts.layout.measure(gpa, .vertical, parts.template, parts.items, GridSizes{ .pass = pass, .nodes = parts.nodes });
         }
 
         /// The least width the grid of element `n` takes inside its padding:
@@ -5848,7 +5894,7 @@ fn Pass(
             var spaces = pass.gridSpaces(n, null);
             // Its own width has no say in its min-content width, so an
             // automatic repeat counts no track in it (css-grid-2 §7.2.3.2).
-            if (pass.columns.layout[n].width == .fixed) spaces[0] = pass.columns.gridSpace(pass.scratch, .horizontal, n);
+            if (pass.columns.layout[n].width == .fixed) spaces[0] = pass.columns.gridSpace(pass.scratch, .horizontal, n, null);
             _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
@@ -5867,6 +5913,9 @@ fn Pass(
                 // An auto-fill repeat counts its tracks in the width it has.
                 if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, inner)))
                     try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
+            } else if (parts.template.hasAutoRepeat(.vertical)) {
+                @branchHint(.unlikely);
+                try pass.recountRows(n, parts, inner);
             }
             const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else .definite(inner);
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
@@ -8528,7 +8577,7 @@ fn placeParagraphs(
         const padding: geometry.Edges = if (found.is_table_part) .{} else layouts[n].padding;
         // The leaf of a cell, whose lines go in it, is the last that the
         // copy gave the cell's element.
-        const rect = rects[n];
+        var rect = rects[n];
         if (found.is_table_part) {
             const outer = paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]];
             rects[n] = outer;
@@ -8546,6 +8595,16 @@ fn placeParagraphs(
         if (comptime keepsCorners(@TypeOf(context))) {
             kept.corner = leafCorner(context, @fromBackingInt(n)).*;
             kept.laid_shift = kept.shift;
+            if (!found.is_table_part) if (columns) |cut| if (cut.is_running) {
+                // The passes kept the fractions of its height for the cut,
+                // which puts it on its pixel where it moves it.
+                const at = rect.y * scale;
+                Axis.vertical.setCornerPart(&kept.corner, at - @floor(at + 0.5));
+                if (cut.isOutside(tape, n)) {
+                    snap(.vertical, &rect, scale, 1 / scale);
+                    rects[n] = rect;
+                }
+            };
         }
         if (has_tables and !found.is_table_part) rects[n].w = roundedWidth(rect, kept.corner.offset().x, scale);
         // Inside a float or an atomic inline, the corner counts how far
@@ -9180,7 +9239,7 @@ fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize, sta
         try scratch.grid_items.append(gpa, gridItem(columns, c));
         scratch.grid_items.items[index].is_in_reversed = is_reversed;
         const item = &scratch.grid_items.items[index];
-        if (container.is_turned) item.turn();
+        if (container.is_turned) item.turn(container.is_right_to_left);
         item.may_share_columns = shares_columns or item.justify_self == .baseline or item.justify_self == .last_baseline;
         try scratch.grid_nodes.append(gpa, @intCast(c));
         if (!columns.isSubgrid(c)) continue;
@@ -9188,7 +9247,7 @@ fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize, sta
         const padding = columns.layout[c].padding;
         const subgrid = scratch.grid_subgrids.addOneAssumeCapacity();
         subgrid.* = .{
-            .template = if (record.is_turned) record.template.?.turned(record.subgrid) else record.template.?.*,
+            .template = if (record.is_turned) record.template.?.turned(record.subgrid, record.is_right_to_left) else record.template.?.*,
             .columns = if (record.is_turned) record.subgrid.rows else record.subgrid.columns,
             .rows = if (record.is_turned) record.subgrid.columns else record.subgrid.rows,
             .insets = .{ .top = padding.top, .right = padding.right, .bottom = padding.bottom, .left = padding.left },

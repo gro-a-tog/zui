@@ -446,8 +446,9 @@ pub const Template = struct {
     }
 
     /// The same grid with its rows as columns and its columns as rows, where
-    /// the axes `subgrid` are its parent's.
-    pub fn turned(template: *const Template, subgrid: Axes) Template {
+    /// the axes `subgrid` are its parent's and its text reads right to left
+    /// where `is_right_to_left`.
+    pub fn turned(template: *const Template, subgrid: Axes, is_right_to_left: bool) Template {
         var lanes = template.lanes;
         if (template.stackingAxis(subgrid)) |axis| lanes.?.direction = switch (axis) {
             .horizontal => .column,
@@ -469,9 +470,9 @@ pub const Template = struct {
             .column_gap = template.row_gap,
             .row_gap = template.column_gap,
             .justify_items = template.align_items,
-            .align_items = template.justify_items,
+            .align_items = css_alignment.alongText(template.justify_items, is_right_to_left),
             .justify_content = template.align_content,
-            .align_content = template.justify_content,
+            .align_content = css_alignment.alongText(template.justify_content, is_right_to_left),
         };
     }
 
@@ -480,6 +481,13 @@ pub const Template = struct {
             .horizontal => template.columns,
             .vertical => template.rows,
         };
+    }
+
+    /// Whether the tracks along `axis` have an `auto-fill` or an `auto-fit`
+    /// repeat.
+    pub fn hasAutoRepeat(template: *const Template, axis: Axis) bool {
+        for (template.tracks(axis)) |part| if (part == .repeat and part.repeat.count != .times) return true;
+        return false;
     }
 
     fn autoTracks(template: *const Template, axis: Axis) []const TrackSize {
@@ -609,10 +617,12 @@ pub const Item = struct {
     /// What it declares as a subgrid, when it is one.
     subgrid: ?*const Subgrid = null,
 
-    /// Gives the item of a grid whose rows are its columns its place there.
-    pub noinline fn turn(item: *Item) void {
+    /// Gives the item of a grid whose rows are its columns, and whose text
+    /// reads right to left where `is_right_to_left`, its place there.
+    pub noinline fn turn(item: *Item, is_right_to_left: bool) void {
         std.mem.swap(Placement, &item.column, &item.row);
         std.mem.swap(SelfAlignment, &item.justify_self, &item.align_self);
+        item.align_self = css_alignment.alongText(item.align_self, is_right_to_left);
     }
 
     pub fn placement(item: *const Item, axis: Axis) Placement {
@@ -1263,6 +1273,13 @@ pub const Layout = struct {
         return layout.tracks[@backingInt(axis)].items[index].base;
     }
 
+    /// Whether lengths alone size track `index` of `axis`, so that its items
+    /// overflow it.
+    pub fn isTrackBounded(layout: *const Layout, axis: Axis, index: usize) bool {
+        const track = &layout.tracks[@backingInt(axis)].items[index];
+        return maxFunction(track.size, null) == .fixed and minFunction(track.size, null) == .fixed;
+    }
+
     /// Where track `index` of `axis` starts, from the start of the content
     /// box.
     pub fn trackOffset(layout: *const Layout, axis: Axis, index: usize) f32 {
@@ -1591,9 +1608,6 @@ pub const Layout = struct {
         }
         try layout.prepareGrid(gpa, template, repeats, spans);
         const inherited_from = layout.names.items.len;
-        defer for ([2]Axis{ .horizontal, .vertical }, spans) |axis, span| {
-            if (layout.isTurned(axis) != parent.isTurned(axis)) if (span) |count| layout.turnNames(axis, inherited_from, @intCast(count));
-        };
 
         // The parent's explicit grid numbers the subgrid's first line so.
         var first: [2]i32 = undefined;
@@ -1643,6 +1657,9 @@ pub const Layout = struct {
                 try layout.names.append(gpa, .{ .axis = axis, .line = start, .name = area.name, .suffix = .start });
                 try layout.names.append(gpa, .{ .axis = axis, .line = stop, .name = area.name, .suffix = .end });
             }
+        }
+        for ([2]Axis{ .horizontal, .vertical }, spans) |axis, span| {
+            if (layout.isTurned(axis) != parent.isTurned(axis)) if (span) |count| layout.turnNames(axis, inherited_from, @intCast(count));
         }
         try layout.placeItems(gpa, template, items, spans);
     }

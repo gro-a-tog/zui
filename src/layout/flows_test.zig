@@ -601,6 +601,55 @@ test "an orthogonal item of a row, a grid and a table fills what they give it, i
     );
 }
 
+/// A paragraph whose line holds a grid of two paragraphs of the class
+/// `turned`.
+const TurnedInLine = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TurnedInLine, ui: *Ui, _: Props) !void {
+        const line = ui.openParagraph(.{ .id = .named("page"), .classes = classes(&.{"page"}) }, .{});
+        defer ui.closeParagraph(line);
+        const grid = ui.open(.{ .id = .named("grid"), .classes = classes(&.{"grid"}) });
+        defer ui.close(grid);
+        for (0..2) |_| {
+            const item = ui.openParagraph(.{ .classes = classes(&.{"turned"}) }, .{});
+            defer ui.closeParagraph(item);
+            ui.write("a a a a", .{});
+        }
+    }
+};
+
+test "a grid in a line is as large as its orthogonal items where they stand within a pixel" {
+    for ([_][]const u8{ "horizontal-tb", "vertical-rl" }, [_][]const u8{ "vertical-rl", "horizontal-tb" }, [_]geometry.Size{ .{ .w = 20, .h = 116 }, .{ .w = 116, .h = 20 } }) |outer, inner, size| {
+        errdefer std.debug.print("{s} in {s}\n", .{ inner, outer });
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.page {{ inline-size: 240px; block-size: 200px; font-size: 16px; line-height: 20px; writing-mode: {s} }}
+            \\.grid {{ display: inline-grid; margin: 7.5px; row-gap: 4px }}
+            \\.turned {{ display: block; justify-self: start; writing-mode: {s} }}
+        , .{ outer, inner });
+        var window: TestWindow = try .init(testing.allocator, testing.io, TurnedInLine, .{}, .{ .sheet = sheet });
+        defer window.deinit();
+        try window.frame();
+        const grid = placeOf(&window, .named("grid"));
+        try testing.expectEqual(size, geometry.Size{ .w = grid.w, .h = grid.h });
+    }
+}
+
+test "a box of another writing mode stands on whole pixels in a page with columns" {
+    const page = box("page", &.{ box("above", &.{}), turned("inner", &.{box("a", &.{})}), box("columns", &.{box("a", &.{})}) });
+    const css =
+        \\.page { display: flow-root; inline-size: 240px; block-size: 200px }
+        \\.above { display: block; block-size: 10.4px }
+        \\.inner { display: flow-root; inline-size: 20.3px }
+        \\.a { display: block; block-size: 12px }
+        \\.columns { display: block; columns: 2; inline-size: 100px }
+    ;
+    const inner: Rect = .{ .x = 0, .y = 10, .w = 12, .h = 21 };
+    try expectPlaces(&page, .vertical_lr, css, &.{.named("inner")}, &.{inner});
+    try expectPlaces(&page, .sideways_lr, css, &.{.named("inner")}, &.{inner});
+}
+
 test "the captions of an orthogonal table stand where its blocks start and end (CSS 2.2 §17.4)" {
     const page = box("page", &.{ turned("table", &.{ box("over", &.{}), box("row", &.{box("cell", &.{})}), box("under", &.{}) }), box("after", &.{}) });
     const css =
@@ -641,17 +690,17 @@ test "an orthogonal subgrid takes the tracks of the grid it is in (css-grid-2 §
     try expectPlaces(&page, .vertical_rl, rows, &items, &.{ high, middle, low });
     try expectMixed(&page, rows);
     // Its columns are the rows of the page, from the bottom up where its lines
-    // run so. It takes the names of their lines in its own order.
+    // run so. A name is on the line that has it in the page.
     const columns =
         \\.page { display: grid; inline-size: 40px; block-size: 60px; grid-template-columns: 40px; grid-template-rows: [p] 10px 20px 30px [q] }
         \\.sub { display: grid; grid-row: 1 / -1; grid-template-columns: subgrid }
-        \\.a { grid-column: p } .c { grid-column-end: q }
+        \\.a, .b, .c { grid-row: 1 } .a { grid-column: p } .c { grid-column-end: q }
     ;
     const top: Rect = .{ .x = 0, .y = 0, .w = 40, .h = 10 };
     const center: Rect = .{ .x = 0, .y = 10, .w = 40, .h = 20 };
     const bottom: Rect = .{ .x = 0, .y = 30, .w = 40, .h = 30 };
     try expectPlaces(&page, .vertical_rl, columns, &items, &.{ top, center, bottom });
-    try expectPlaces(&page, .sideways_lr, columns, &items, &.{ bottom, center, top });
+    try expectPlaces(&page, .sideways_lr, columns, &items, &.{ top, center, bottom });
     try expectMixed(&page, columns);
 }
 
