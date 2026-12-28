@@ -559,7 +559,8 @@ pub fn compose(core: *Core) Allocator.Error!void {
 /// A press of a pointer button at `at`: dismisses each open element that
 /// asks for it and that the press does not hit, from the last opened back to
 /// the first that it hits, each in an event pass of its own. Returns whether
-/// it dismissed one, and then the press reaches nothing.
+/// it dismissed one. The press then reaches nothing, though one of the right
+/// button still asks for a menu.
 pub fn pressOutside(core: *Core, at: Point) Allocator.Error!bool {
     var dismissed = false;
     var i = core.overlays.open.items.len;
@@ -628,6 +629,30 @@ pub fn holding(core: *const Core, at: hit.Hit) ?Holder {
         }
     }
     return null;
+}
+
+/// Whether an open element holds the element at `at` and not the one at
+/// `other`, as the menu that `other` opened holds its items.
+pub fn isInOneWithout(core: *const Core, at: hit.Hit, other: ?hit.Hit) bool {
+    for (core.overlays.open.items) |entry| {
+        if (!entry.isPlaced(core) or !isAround(core, entry, at)) continue;
+        if (other == null or !isAround(core, entry, other.?)) return true;
+    }
+    return false;
+}
+
+/// Whether the element at `at` is that of `entry`, which is placed, or stands
+/// inside it.
+fn isAround(core: *const Core, entry: Open, at: hit.Hit) bool {
+    const views = core.views.slice();
+    var view = at.view;
+    var node = views.items(.tape)[view].targets.items[at.target].node;
+    while (view != entry.view) {
+        if (view == Core.root) return false;
+        node = views.items(.slot)[view];
+        view = views.items(.parent)[view];
+    }
+    return node >= entry.node and node < views.items(.tape)[view].nodes.items(.end)[entry.node];
 }
 
 /// An open element, by its view's row and its node.

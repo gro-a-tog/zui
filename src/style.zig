@@ -987,7 +987,8 @@ pub const Dismiss = enum(u1) {
     none,
     /// A press of any pointer button that hits neither it nor anything
     /// inside it, as HTML's light dismiss asks of a popover. The press then
-    /// reaches nothing under it.
+    /// reaches nothing under it, but one of the right button still asks for a
+    /// menu there.
     outside_press,
 };
 
