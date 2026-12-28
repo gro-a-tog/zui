@@ -1500,7 +1500,9 @@ pub const Clip = struct {
         is_fixed_across: bool = false,
         /// Whether it is no scroll container along y.
         is_fixed_down: bool = false,
-        _: u2 = 0,
+        /// The room that its element's padding holds for the vertical bar
+        /// (css-overflow-3 §5.2).
+        gutter: style.ScrollbarGutter = .auto,
 
         pub fn isOpen(edge: Edge) bool {
             return edge.is_open_across or edge.is_open_down;
@@ -1511,6 +1513,7 @@ pub const Clip = struct {
             var cut = edge;
             cut.is_fixed_across = false;
             cut.is_fixed_down = false;
+            cut.gutter = .auto;
             return cut == Edge{};
         }
     };
@@ -2394,7 +2397,10 @@ pub const LayoutScratch = struct {
         has_shape_image: bool = false,
         /// Whether `mode` or that of an element of the tape is vertical.
         has_modes: bool = false,
-        _: u5 = 0,
+        /// Whether a clip of the tape ever kept room for a bar beside its
+        /// content.
+        has_gutters: bool = false,
+        _: u4 = 0,
 
         pub const none: Apart = .{};
     };
@@ -2687,6 +2693,13 @@ pub fn declaredLengths(tape: *const Tape) []style.Lengths {
 pub noinline fn noteTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     tape.layout_scratch.?.has_tables = true;
     try tape.markTable(gpa);
+}
+
+/// Notes that a clip of the tape has a `Clip.Edge.gutter`. Out of line, as only a sheet
+/// that sets one asks.
+pub noinline fn noteGutters(tape: *Tape, gpa: Allocator) Allocator.Error!void {
+    try tape.ensureLayoutScratch(gpa);
+    tape.layout_scratch.?.apart.has_gutters = true;
 }
 
 /// Notes that an element of the tape has a `line-clamp` or a `max-lines`. Out

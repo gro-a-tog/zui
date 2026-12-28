@@ -30,6 +30,7 @@ const flows = @import("flows.zig");
 const fragments = @import("fragments.zig");
 const text_element = @import("../text/element.zig");
 const scene = @import("../scene.zig");
+const scrollbar = @import("../scrollbar.zig");
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 
@@ -709,6 +710,7 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
             if (at != scratch.around) {
                 scratch.around = at;
                 scratch.around_box = inside(exactRect(scratch, nodes, at), nodes.items(.paint)[at].border_widths);
+                if (tape.layout_scratch.?.apart.has_gutters) scratch.around_box = withoutGutter(tape, at, scratch.around_box);
             }
             const padding_box = scratch.around_box;
             if (against != .grids) return padding_box;
@@ -721,6 +723,15 @@ fn containingBlock(comptime against: Against, scratch: *Scratch, tape: *const Ta
     // view's `fixed` element, which the root places against the window.
     if (position == .fixed) if (scratch.viewport) |viewport| return .{ .w = viewport.w, .h = viewport.h };
     return initialBlock(space, nodes.items(.rect)[0]);
+}
+
+/// `padding_box` of element `n` without the room it keeps for a bar, which is
+/// no part of a containing block (css-overflow-3 §5.2).
+noinline fn withoutGutter(tape: *const Tape, n: u32, padding_box: Rect) Rect {
+    const clip = tape.clips.items[tape.clipOf(n) orelse return padding_box];
+    if (clip.edge.gutter == .auto) return padding_box;
+    const room = scrollbar.gutterOf(clip.scrollbar);
+    return inside(padding_box, .{ .left = if (clip.edge.gutter == .stable_both_edges) room else 0, .right = room });
 }
 
 /// `grid_area.containingBlock` of element `n` in container `at`, whose edges
@@ -6867,4 +6878,30 @@ test "the containing block of an inline box ends at its end edge, before the lin
         const driver = try harness.openWindow(EndsAtBreak, props, .{ .size = .{ .w = 60, .h = 200 } });
         try testing.expectEqual(Rect{ .w = 40, .h = 20 }, (try driver.find(.{ .id = .named("inside") })).rect);
     }
+}
+
+/// A scroll container that is `list` to a sheet, with an absolute box as large
+/// as its containing block.
+const InGutter = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InGutter, ui: *Ui, _: Props) !void {
+        const list = ui.open(.{ .display = .block, .position = .relative, .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .classes = &.{.named("list")} });
+        defer ui.close(list);
+        declare(ui, .{ .id = .named("inside"), .position = .absolute, .inset = &.{ .left = fixed(0), .right = fixed(0), .top = fixed(0), .bottom = fixed(0) } });
+    }
+};
+
+test "the room that a scrollbar-gutter keeps is no part of a containing block (css-overflow-3 §5.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(InGutter, .{}, .{ .size = small.size, .sheet = ".list { overflow: hidden; scrollbar-gutter: stable }" });
+    const room = scrollbar.gutterOf(.auto);
+    try testing.expectEqual(Rect{ .w = 100 - room, .h = 50 }, (try driver.find(.{ .id = .named("inside") })).rect);
+    try driver.window.setSheet(".list { overflow: auto; scrollbar-gutter: stable both-edges }", null);
+    try driver.settle();
+    try testing.expectEqual(Rect{ .x = room, .w = 100 - (2 * room), .h = 50 }, (try driver.find(.{ .id = .named("inside") })).rect);
+    try driver.window.setSheet(".list { overflow: auto }", null);
+    try driver.settle();
+    try testing.expectEqual(Rect{ .w = 100, .h = 50 }, (try driver.find(.{ .id = .named("inside") })).rect);
 }

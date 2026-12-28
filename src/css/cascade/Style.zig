@@ -3519,6 +3519,7 @@ pub fn nextRecords(
                 .is_open_down = is_open and s.overflow_y == .visible,
                 .is_fixed_across = s.overflow_x == .clip,
                 .is_fixed_down = s.overflow_y == .clip,
+                .gutter = if (classes.hasGutter(s.overflow_x, s.overflow_y)) s.rare(.scrollbars).scrollbar_gutter else .auto,
             };
         }
         result.clip = try Records.copyOne(arena, clip);
@@ -3778,6 +3779,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
     }
 
     if (next.clip) |record| {
+        if (record.edge.gutter != .auto) try tape.noteGutters(gpa);
         if (tape.clipOf(node)) |i| {
             tape.clips.items[i].scroll = record.scroll;
             tape.clips.items[i].scrollbar = record.scrollbar;

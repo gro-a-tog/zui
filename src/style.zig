@@ -57,6 +57,9 @@ pub const Scrollbar = @import("scrollbar.zig").Look;
 /// How wide the bars over a scroll container are, as CSS's
 /// `scrollbar-width` says.
 pub const ScrollbarWidth = @import("scrollbar.zig").Width;
+/// The room a scroll container keeps for its vertical bar, as CSS's
+/// `scrollbar-gutter` says.
+pub const ScrollbarGutter = @import("scrollbar.zig").Gutter;
 pub const TextSpacing = text_spacing.TextSpacing;
 pub const Emphasis = text_spacing.Emphasis;
 
