@@ -1314,12 +1314,31 @@ pub fn shift(tape: *const Tape, node: u32, scale: f32) Point {
 /// as the last frame drew them, and whether or not the point is on it. Null
 /// where a plane would take the point from behind the viewer.
 pub fn pointInElement(core: *const Core, index: u32, node: u32, point: Point) ?Point {
-    const views: Views = .of(core);
-    const at = pointInView(&views, core.views.items(.parent), &core.scene, index, point) orelse return null;
-    const seen = pointAmongRects(&views, &core.scene, index, node, at) orelse return null;
-    const rect = views.tape[index].nodes.items(.rect)[node];
-    return .{ .x = seen.x - rect.x, .y = seen.y - rect.y };
+    const inside: PointIn = .of(core, index, point);
+    return inside.element(node);
 }
+
+/// A point of the window in the coordinates of one view, for a caller that
+/// asks `pointInElement` of many of its elements.
+pub const PointIn = struct {
+    views: Views,
+    drawn: *const scene.Scene,
+    index: u32,
+    at: ?Point,
+
+    pub fn of(core: *const Core, index: u32, point: Point) PointIn {
+        const views: Views = .of(core);
+        return .{ .views = views, .drawn = &core.scene, .index = index, .at = pointInView(&views, core.views.items(.parent), &core.scene, index, point) };
+    }
+
+    /// `pointInElement` for the element at `node` of the view.
+    pub fn element(inside: *const PointIn, node: u32) ?Point {
+        const at = inside.at orelse return null;
+        const seen = pointAmongRects(&inside.views, inside.drawn, inside.index, node, at) orelse return null;
+        const rect = inside.views.tape[inside.index].nodes.items(.rect)[node];
+        return .{ .x = seen.x - rect.x, .y = seen.y - rect.y };
+    }
+};
 
 /// Where `point`, in window coordinates, falls in the coordinates of view
 /// `index`, through the slots it and the views above it are mounted in.

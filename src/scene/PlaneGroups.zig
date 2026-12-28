@@ -74,7 +74,7 @@ pub const Pass = enum(u1) { compose, top };
 /// Spreads each context with a group that the items of `scene` from
 /// `first` on draw.
 pub noinline fn spread(scene: *Scene, gpa: Allocator, first: usize, pass: Pass) Allocator.Error!void {
-    const self = &scene.plane_groups;
+    const self = &scene.inserted.plane_groups;
     if (pass == .compose) self.clear(scene, gpa);
     const start = self.recordsLen(scene);
     self.items.clearRetainingCapacity();
@@ -165,8 +165,8 @@ fn addItems(self: *PlaneGroups, scene: *Scene, gpa: Allocator, first: u32, place
 /// Hands `visitor` the runs of records of part `index`, as
 /// `scene.emitContext` hands those of a whole context.
 pub fn emitPart(scene: *const Scene, gpa: Allocator, half_planes: *std.ArrayList(space.HalfPlane), index: u32, offset: Point, visitor: anytype) Allocator.Error!void {
-    if (index >= scene.plane_groups.parts.items.len) return;
-    const part = scene.plane_groups.parts.items[index];
+    if (index >= scene.inserted.plane_groups.parts.items.len) return;
+    const part = scene.inserted.plane_groups.parts.items[index];
     var within: Within(@TypeOf(visitor)) = .{ .scene = scene, .visitor = visitor, .marks = part.marks };
     try scenes.emitPlanes(scene, gpa, half_planes, part.segment, part.context, offset, &within);
 }
