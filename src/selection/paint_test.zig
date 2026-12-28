@@ -109,6 +109,8 @@ const places = [_]Place{
     .{ .css = ".around { transform: translate(8px, 6px) }", .from = .{ .x = 69, .y = 26 }, .to = .{ .x = 157, .y = 26 } },
     .{ .css = rotated, .from = .{ .x = 40, .y = 61 }, .to = .{ .x = 40, .y = 149 } },
     .{ .css = rotated, .from = .{ .x = 40, .y = 61 }, .to = .{ .x = 40, .y = 149 }, .is_mounted = true },
+    // Each struck letter reaches past its cell, and the last one past its span.
+    .{ .css = ".struck { letter-spacing: -4px }", .from = .{ .x = 53, .y = 20 }, .to = .{ .x = 133, .y = 20 } },
     .{ .css = ".around { writing-mode: vertical-lr } .p { width: auto; height: 180px }", .from = .{ .x = 20, .y = 61 }, .to = .{ .x = 20, .y = 149 } },
 };
 
@@ -194,7 +196,7 @@ test "a selected part shows as if its element had the look, wherever the line st
         try select(&selected, place);
         var declared = try open(declared_sheet, size, .{ .line = .{ .is_declared = true }, .is_mounted = place.is_mounted });
         defer declared.deinit();
-        const gap: usize = 120 + @as(usize, if (is_down) 0 else @intFromFloat(place.from.x - 61));
+        const gap: usize = @trunc((if (is_down) place.to.y else place.to.x) - 29);
         try expectSame(&selected, &declared, gap, is_down);
     };
 }

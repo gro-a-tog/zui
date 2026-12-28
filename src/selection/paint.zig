@@ -14,6 +14,7 @@ const emphasis_marks = @import("../scene/emphasis.zig");
 const text_decoration = @import("../scene/text_decoration.zig");
 const Tape = @import("../Tape.zig");
 const caret = @import("../text/caret.zig");
+const text_element = @import("../text/element.zig");
 const emphasis = @import("../text/emphasis.zig");
 const Core = @import("../Window.zig");
 const Highlight = @import("Highlight.zig");
@@ -58,7 +59,32 @@ const Spans = struct {
     bands: std.ArrayList(Band) = .empty,
 
     /// What of the flow of the lines belongs to a row, and the row's rectangles.
-    const Band = struct { top: f32, bottom: f32, first: u32, end: u32 };
+    const Band = struct {
+        top: f32,
+        bottom: f32,
+        first: u32,
+        end: u32,
+        /// Whether no letter of the text stands before the first rectangle on
+        /// the row, and whether none stands after the last.
+        is_outermost: [2]bool = .{ false, false },
+    };
+
+    /// The rectangles of a row, for its letters.
+    const Row = struct {
+        rects: []const Rect,
+        is_outermost: [2]bool,
+
+        /// The ends along the row of what rectangle `i` holds. A letter may
+        /// reach past its cell, and does so past an outermost rectangle where
+        /// no other letter can.
+        fn along(row: Row, i: usize, is_vertical: bool) [2]f32 {
+            const ends = alongOf(row.rects[i], is_vertical);
+            return .{
+                if (i == 0 and row.is_outermost[0]) -std.math.inf(f32) else ends[0],
+                if (i + 1 == row.rects.len and row.is_outermost[1]) std.math.inf(f32) else ends[1],
+            };
+        }
+    };
 
     fn deinit(spans: *Spans, gpa: Allocator) void {
         spans.rects.deinit(gpa);
@@ -81,17 +107,17 @@ const Spans = struct {
         spans.bands.items[spans.bands.items.len - 1].end += 1;
     }
 
-    /// The rectangles of the row whose band holds `y`, looking first at row
-    /// `hint`, which it moves there.
-    fn rowAt(spans: *const Spans, y: f32, hint: *usize) []const Rect {
+    /// The row whose band holds `y`, looking first at row `hint`, which it
+    /// moves there.
+    fn rowAt(spans: *const Spans, y: f32, hint: *usize) Row {
         const bands = spans.bands.items;
         for (0..bands.len) |i| {
             const at = (hint.* + i) % bands.len;
             if (y < bands[at].top or y >= bands[at].bottom) continue;
             hint.* = at;
-            return spans.rects.items[bands[at].first..bands[at].end];
+            return .{ .rects = spans.rects.items[bands[at].first..bands[at].end], .is_outermost = bands[at].is_outermost };
         }
-        return &.{};
+        return .{ .rects = &.{}, .is_outermost = .{ false, false } };
     }
 };
 
@@ -136,7 +162,7 @@ pub fn add(core: *Core, system: anytype, highlight: *Highlight, source: Source, 
     core.selection.room.waiting.clearRetainingCapacity();
     if (tape.nodes.items(.kind)[source.node] == .text) {
         painter.last = painter.drawnBy(source.node);
-        try painter.text(system, null, source.node, part);
+        try painter.text(system, null, source.node, part, .{ 0, @intCast(bytes.len) });
     } else {
         try painter.paragraph(system, part);
     }
@@ -218,16 +244,17 @@ const Painter = struct {
                 if (held[0] < held[1]) try painter.picture(n);
                 continue;
             }
-            if (held[0] < held[1]) try painter.text(system, p, n, held);
+            if (held[0] < held[1]) try painter.text(system, p, n, held, .{ unit.text_start, end });
             if (painter.drawnBy(n)) |drawn| if (drawn.first != drawn.end) {
                 painter.last = drawn;
             };
         }
     }
 
-    /// Adds the bytes of `part` that text element `n` shows, a run of paragraph
-    /// `p` or a text on rows of its own.
-    fn text(painter: *Painter, system: anytype, p: ?u32, n: u32, part: [2]u32) @TypeOf(system.*).Error!void {
+    /// Adds the bytes of `part`, which is all or some of `whole`, those that
+    /// text element `n` shows. It is a run of paragraph `p` or a text on rows of
+    /// its own.
+    fn text(painter: *Painter, system: anytype, p: ?u32, n: u32, part: [2]u32, whole: [2]u32) @TypeOf(system.*).Error!void {
         const core = painter.core;
         const tape = painter.tape;
         const room = &core.selection.room;
@@ -254,14 +281,27 @@ const Painter = struct {
             const top = if (r == 0) -std.math.inf(f32) else moved.y + row.top;
             const bottom = if (r + 1 == rows.list.items.len) std.math.inf(f32) else moved.y + @max(row.bottom, rows.list.items[r + 1].top);
             for (room.stretches.items) |stretch| {
-                const stood = painter.source.shownRect(.{ .x = moved.x + stretch.left, .y = moved.y + row.top, .w = stretch.right - stretch.left, .h = row.bottom - row.top });
-                const rect = painter.snapped(.{ .x = stood.x + by.x, .y = stood.y + by.y, .w = stood.w, .h = stood.h });
+                const rect = painter.stretchRect(row, stretch, moved, by);
                 if (!(rect.w > 0 and rect.h > 0)) continue;
                 if (!painter.isVisible(rect)) continue;
                 try spans.add(painter.gpa, top, bottom, rect);
             }
-            const band = spans.bands.getLastOrNull() orelse continue;
-            if (band.end - band.first > 1 and band.top == top) std.mem.sort(Rect, spans.rects.items[band.first..band.end], painter.source.mode.isVertical(), isAlongBefore);
+            if (spans.bands.items.len == 0) continue;
+            const band = &spans.bands.items[spans.bands.items.len - 1];
+            if (band.top != top) continue;
+            const is_vertical = painter.source.mode.isVertical();
+            const rects = spans.rects.items[band.first..band.end];
+            if (rects.len > 1) std.mem.sort(Rect, rects, is_vertical, isAlongBefore);
+            if (painter.look.color == null) continue;
+            const all: [2]u32 = .{ @max(whole[0], row.start), @min(whole[1], end) };
+            band.is_outermost = @splat(true);
+            if (from == all[0] and to == all[1]) continue;
+            try caret.spans(core.gpa, rows.clustersOf(row), painter.bytes[0..row.end], all[0], all[1], &room.stretches);
+            for (room.stretches.items) |stretch| {
+                const ends = alongOf(painter.stretchRect(row, stretch, moved, by), is_vertical);
+                if (ends[0] < alongOf(rects[0], is_vertical)[0]) band.is_outermost[0] = false;
+                if (ends[1] > alongOf(rects[rects.len - 1], is_vertical)[1]) band.is_outermost[1] = false;
+            }
         }
         if (spans.rects.items.len == 0) return;
         const found = drawn orelse return;
@@ -274,6 +314,13 @@ const Painter = struct {
         const around = try painter.linesAround(system, p, n, found);
         const is_ordered = if (p) |which| tape.paragraphScratch().?.kept.items[which].line_paint == .done else false;
         try painter.emit(found, around[0], around[1], spans, n, by, is_ordered);
+    }
+
+    /// Where the window shows `stretch` of `row`, which a break moved by `moved`
+    /// and the `relative` boxes around its text by `by`.
+    fn stretchRect(painter: *const Painter, row: text_element.SelectionRows.Row, stretch: caret.Span, moved: Point, by: Point) Rect {
+        const rect = painter.source.shownRect(.{ .x = moved.x + stretch.left, .y = moved.y + row.top, .w = stretch.right - stretch.left, .h = row.bottom - row.top });
+        return painter.snapped(.{ .x = rect.x + by.x, .y = rect.y + by.y, .w = rect.w, .h = rect.h });
     }
 
     /// How far the records of text element `n`, whose letters are `drawn`, reach
@@ -348,17 +395,17 @@ const Painter = struct {
         }
     }
 
-    /// Puts record `i` of `drawn` in `color` where `rects` hold it, in place of
-    /// the record, and returns whether they hold any of it. With `is_open` the
+    /// Puts record `i` of `drawn` in `color` where `row` holds it, in place of
+    /// the record, and returns whether it holds any of it. With `is_open` the
     /// record before it was replaced as well.
-    fn recolor(painter: *Painter, drawn: Drawn, i: u32, record: Record, rects: []const Rect, color: Color, is_open: bool) Allocator.Error!bool {
+    fn recolor(painter: *Painter, drawn: Drawn, i: u32, record: Record, row: Spans.Row, color: Color, is_open: bool) Allocator.Error!bool {
         const is_vertical = painter.source.mode.isVertical();
         const reach = alongOf(painter.shown(record.rect), is_vertical);
         // A dot of a dotted line is one color, that of its center.
         const is_round = record.kind == .quad and !std.meta.eql(record.a, @splat(0));
         const center = (reach[0] + reach[1]) / 2;
-        const is_met = for (rects) |rect| {
-            const along = alongOf(rect, is_vertical);
+        const is_met = for (0..row.rects.len) |k| {
+            const along = row.along(k, is_vertical);
             if (if (is_round) along[0] <= center and center < along[1] else along[0] < reach[1] and along[1] > reach[0]) break true;
         } else false;
         if (!is_met) return false;
@@ -373,8 +420,8 @@ const Painter = struct {
             return true;
         }
         var at = reach[0];
-        for (rects) |rect| {
-            const along = alongOf(rect, is_vertical);
+        for (0..row.rects.len) |k| {
+            const along = row.along(k, is_vertical);
             const from = std.math.clamp(along[0], at, reach[1]);
             const to = std.math.clamp(along[1], at, reach[1]);
             if (from >= to) continue;
