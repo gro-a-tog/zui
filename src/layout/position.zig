@@ -969,6 +969,25 @@ noinline fn hasRareBlock(scratch: *const Scratch, tape: *const Tape) bool {
     return false;
 }
 
+/// Along which axes, across and down, the window places element `node` of the
+/// laid out `tape` of a mounted view: those of an inset of a `fixed` element
+/// that it is or is inside, whose view hands it to the root.
+pub noinline fn isAgainstWindow(tape: *const Tape, node: u32) [2]bool {
+    var is_against: [2]bool = .{ false, false };
+    const scratch = tape.positionScratch() orelse return is_against;
+    if (scratch.viewport == null) return is_against;
+    const ends = tape.nodes.items(.end);
+    for (scratch.outs.items) |n| {
+        if (n > node) break;
+        if (node >= ends[n] or scratch.positionOf(n) != .fixed) continue;
+        if (containerAround(scratch, tape, n, .fixed) != null or (tape.declaredTransforms().len != 0 and touchesPlane(tape, n))) continue;
+        const inset = scratch.recordOf(n).?.inset;
+        if (inset.left != .auto or inset.right != .auto) is_against[0] = true;
+        if (inset.top != .auto or inset.bottom != .auto) is_against[1] = true;
+    }
+    return is_against;
+}
+
 /// Whether an element out of flow of the laid out `tape` has for its containing
 /// block the space the tape was laid out in.
 pub noinline fn isAgainstSpace(tape: *const Tape) bool {

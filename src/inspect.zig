@@ -201,7 +201,7 @@ pub fn rectOf(core: *const Core, element: css_tree.Element) geometry.Rect {
     const views = core.views.slice();
     const scale = core.scene.scale;
     const tape = &views.items(.tape)[element.view];
-    const at = scrolled(tape, scale, element.node, viewOrigin(views, scale, element.view));
+    const at = scrolled(tape, scale, element.node, hit.pastFixed(tape, element.node, viewOrigin(views, scale, element.view)));
     return windowRect(tape.nodes.items(.rect)[element.node], at);
 }
 

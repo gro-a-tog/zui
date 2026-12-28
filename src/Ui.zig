@@ -1791,7 +1791,7 @@ pub fn wasClicked(ui: *const Ui, node: Node) bool {
         .click => |key| key == ui.keyOf(node),
         .pointer => |delivered| delivered.target == ui.keyOf(node) and switch (delivered.event) {
             .click => |click| click.button == .left,
-            .drag, .drop => false,
+            .drag, .drop, .menu => false,
         },
         else => false,
     };
@@ -1804,7 +1804,7 @@ pub fn clicked(ui: *const Ui, node: Node) ?Pointer.Click {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
         .click => |click| click,
-        .drag, .drop => null,
+        .drag, .drop, .menu => null,
     };
 }
 
@@ -1815,7 +1815,7 @@ pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
         .drag => |drag| drag,
-        .click, .drop => null,
+        .click, .drop, .menu => null,
     };
 }
 
@@ -1826,19 +1826,26 @@ pub fn dragged(ui: *const Ui, node: Node) ?Pointer.Drag {
 pub fn acceptDrops(ui: *Ui, node: Node) void {
     // An event pass tests nothing against what its bodies declare.
     if (ui.mode != .render or ui.err != null) return;
-    const index = @backingInt(node);
-    const targets = &ui.tape.targets;
-    if (ui.tape.targetOf(index)) |found| {
-        targets.items[found].flags.droppable = true;
-        return;
+    const target = ui.targetFor(node) orelse return;
+    target.flags.droppable = true;
+}
+
+/// Where a menu for `node` was asked for, when the event this body runs for
+/// is a press of the right button on it. The press goes to the innermost
+/// element under the pointer whose body asks this, past the clickable
+/// elements inside it, and is then no click. A body that asks as it renders
+/// makes `node` take it. Null otherwise.
+pub fn askedForMenu(ui: *Ui, node: Node) ?geometry.Point {
+    if (ui.err != null) return null;
+    if (ui.mode == .render) {
+        const target = ui.targetFor(node) orelse return null;
+        target.flags.menu = true;
+        return null;
     }
-    const target: Tape.Target = .{ .node = index, .flags = .{ .droppable = true }, .hover = .{}, .active = .{}, .focus = .{}, .key_context = .none };
-    // Called before the element's children, as it most often is, the
-    // target goes after every other.
-    var at = targets.items.len;
-    while (at != 0 and targets.items[at - 1].node > index) at -= 1;
-    targets.insert(ui.core.gpa, at, target) catch |err| {
-        ui.err = err;
+    const delivered = ui.pointerEvent(node) orelse return null;
+    return switch (delivered) {
+        .menu => |at| at,
+        .click, .drag, .drop => null,
     };
 }
 
@@ -1901,7 +1908,7 @@ pub fn dropped(ui: *const Ui, node: Node, comptime T: type) ?T {
     const delivered = ui.pointerEvent(node) orelse return null;
     return switch (delivered) {
         .drop => |landed| if (landed.kind == Pointer.kindOf(T)) Pointer.payloadAs(&ui.core.pointer.payload, T) else null,
-        .click, .drag => null,
+        .click, .drag, .menu => null,
     };
 }
 
@@ -2681,20 +2688,22 @@ pub fn tabIndex(ui: *Ui, node: Node, index: i16) void {
 /// wrap. A body says so each time it renders the element.
 pub fn tabGroup(ui: *Ui, node: Node) void {
     if (ui.mode != .render or ui.err != null) return;
-    const index = @backingInt(node);
-    const tape = ui.tape;
-    if (tape.targetOf(index)) |target| {
-        tape.targets.items[target].flags.tab_group = true;
-        return;
-    }
-    var target: Tape.Target = .init(index, .{});
+    const target = ui.targetFor(node) orelse return;
     target.flags.tab_group = true;
-    // A body most often makes a group as soon as it opens it, before any
-    // element inside it has a target.
-    const at = std.sort.lowerBound(Tape.Target, tape.targets.items, index, orderTarget);
-    tape.targets.insert(ui.core.gpa, at, target) catch |err| {
+}
+
+/// The target of `node`, which gets one when its box declared none. Null
+/// when memory runs out, which the frame then fails with.
+fn targetFor(ui: *Ui, node: Node) ?*Tape.Target {
+    const index = @backingInt(node);
+    const targets = &ui.tape.targets;
+    if (ui.tape.targetOf(index)) |found| return &targets.items[found];
+    const at = std.sort.lowerBound(Tape.Target, targets.items, index, orderTarget);
+    targets.insert(ui.core.gpa, at, .init(index, .{})) catch |err| {
         ui.err = err;
+        return null;
     };
+    return &targets.items[at];
 }
 
 fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
