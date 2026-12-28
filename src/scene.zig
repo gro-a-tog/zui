@@ -1617,6 +1617,9 @@ pub const Group = struct {
     backdrop_alpha: f32 = 1,
     /// Whether the records of a mask follow those of its element.
     has_mask: bool = false,
+    /// Whether it is a blurred shadow, whose records are the whole shape
+    /// before the blur: a renderer with no room for its texture leaves it out.
+    is_shadow: bool = false,
     /// How far its filter reaches past what it reads, for a group whose
     /// records are in a run that `filter_reach.open` opened, and a rectangle
     /// that holds all it reads, what it draws and reads again too.

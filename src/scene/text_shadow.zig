@@ -290,7 +290,7 @@ pub noinline fn cast(target: *scene.Scene, gpa: Allocator, tape: *Tape, segment:
         const color = shadow.color orelse run.color;
         const group: ?u32 = if (isBlurred(shadow)) if (index) |segment_index| made: {
             const groups = &target.effects.items[segment_index].groups;
-            try groups.append(gpa, .{ .box = text_rect, .radii = .{}, .filter = blurOf(shadow.blur / 2) });
+            try groups.append(gpa, .{ .box = text_rect, .radii = .{}, .filter = blurOf(shadow.blur / 2), .is_shadow = true });
             const made: u32 = @intCast(groups.items.len - 1);
             records.items[at] = .group(made, text_rect, .open);
             at += 1;

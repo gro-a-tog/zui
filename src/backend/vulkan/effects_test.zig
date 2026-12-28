@@ -595,6 +595,78 @@ test "a pane of glass blurs what is behind it as the software renderer does, how
     }
 }
 
+/// A box over a page of glass, each with a backdrop filter, whose border
+/// shape makes each of its blurred shadows a group inside its own, and
+/// `faded` more groups between the two.
+const Shades = struct {
+    pub const Props = struct { classes: []const zui.Tape.Class, faded: u8 = 0 };
+
+    const sheet =
+        \\.page { width: 100%; height: 100%; backdrop-filter: blur(4px); background-color: #ffffff60 }
+        \\.box { position: absolute; top: 14px; left: 20px; width: 90px; height: 110px; background-color: #ffffff90; backdrop-filter: blur(3px); border-shape: polygon(0 10%, 40% 10%, 50% 0, 60% 10%, 100% 10%, 100% 100%, 0 100%) }
+        \\.shaded { box-shadow: 0 6px 12px #dc2626, 0 2px 6px #11182780, inset 0 0 6px 2px #2563eb, inset 0 1px 9px 2px #f59e0b }
+        \\.faded { width: 200px; height: 140px; filter: brightness(0.95) }
+        \\.large { top: 8px; left: 8px; width: 224px; height: 144px }
+    ;
+
+    pub fn render(_: *Shades, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .width = .fill, .height = .fill, .backgrounds = &stripes });
+        defer ui.close(root);
+        const page = ui.open(.{ .classes = &.{.named("page")} });
+        defer ui.close(page);
+        inside(ui, props, props.faded);
+    }
+
+    fn inside(ui: *Ui, props: Props, faded: u8) void {
+        if (faded == 0) return ui.close(ui.open(.{ .classes = props.classes }));
+        const around = ui.open(.{ .classes = &.{.named("faded")} });
+        defer ui.close(around);
+        inside(ui, props, faded - 1);
+    }
+};
+
+test "every blurred shadow of a shaped box over glass matches the software renderer's, though the layers have no room for all at once" {
+    var report: std.Io.Writer.Allocating = .init(gpa);
+    defer report.deinit();
+    var failed = false;
+    const cases = [_]struct { name: []const u8, size: zui.geometry.Size, classes: []const zui.Tape.Class, groups: usize }{
+        // The third shadow takes the home of the first.
+        .{ .name = "small", .size = .{ .w = 280, .h = 160 }, .classes = &.{ .named("box"), .named("shaded") }, .groups = 4 },
+        // The box takes the room that one shadow needs.
+        .{ .name = "large", .size = .{ .w = 240, .h = 160 }, .classes = &.{ .named("box"), .named("shaded"), .named("large") }, .groups = 3 },
+    };
+    for (cases) |case| for ([_]f32{ 1, 2 }) |scale| {
+        var window: zui.testing.Window = try .init(gpa, testing.io, Shades, .{ .classes = case.classes }, .{ .size = case.size, .scale = scale, .background = .rgb(0xffffff), .sheet = Shades.sheet });
+        defer window.deinit();
+        try window.frame();
+        var name_buffer: [32]u8 = undefined;
+        const difference = try compare(&window.core.scene, try std.mem.print(&name_buffer, "shades-{s}-scale-{d}", .{ case.name, scale }), case.groups, &report.writer);
+        // Four shadows over each other round once more.
+        failed = failed or difference.largest > tolerance + 1;
+    };
+    if (failed) {
+        std.debug.print("{s}", .{report.written()});
+        return error.TestUnexpectedResult;
+    }
+}
+
+test "a blurred shadow past the deepest group that the layers have room for is left out, and not drawn with no blur" {
+    const io = testing.io;
+    var pictures: [2][]u8 = undefined;
+    for (&pictures, [_][]const zui.Tape.Class{ &.{.named("box")}, &.{ .named("box"), .named("shaded") } }, 0..) |*picture, classes, i| {
+        errdefer for (pictures[0..i]) |made| gpa.free(made);
+        var window: zui.testing.Window = try .init(gpa, io, Shades, .{ .classes = classes, .faded = Planner.max_depth }, .{ .size = .{ .w = 240, .h = 160 }, .background = .rgb(0xffffff), .sheet = Shades.sheet });
+        defer window.deinit();
+        try window.frame();
+        var vulkan: Renderer = try .init(gpa, io, try test_context.get(), .headless, window.core.scene.pixelSize());
+        defer vulkan.deinit();
+        try vulkan.draw(&window.core.scene);
+        picture.* = try vulkan.readPixels(gpa);
+    }
+    defer for (pictures) |picture| gpa.free(picture);
+    try testing.expectEqualSlices(u8, pictures[0], pictures[1]);
+}
+
 /// Whether the blob and the swatch of `Moving` have gone to their places.
 var is_moved = false;
 
