@@ -7,6 +7,7 @@ const Field = @import("../edit.zig").Field;
 const geometry = @import("../geometry.zig");
 const Harness = @import("../testing.zig").Harness;
 const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
 const Ui = @import("../Ui.zig");
 const Point = geometry.Point;
 
@@ -315,6 +316,8 @@ test "a drag beside the text of a view that a mounted view mounts takes that tex
     try testing.expectEqualStrings("first", w.takeCopy(.primary) orelse return error.TestExpectedCopy);
     try drag(w, .{ .x = 30, .y = 50 }, .{ .x = 230, .y = 50 });
     try testing.expectEqualStrings("sec", w.takeCopy(.primary) orelse return error.TestExpectedCopy);
+    // The view around it paints nothing itself.
+    try testing.expectEqual(.text, w.cursor());
 }
 
 test "a press keeps the place it found through a scroll that comes before the next frame, and a click asks for no frame" {
@@ -398,16 +401,21 @@ const Pointed = struct {
         labeled(ui, .{ .cursor = .default }, "arrow");
         labeled(ui, .{ .clickable = true }, "button");
         const covered = ui.open(.{ .width = .fill, .position = .relative });
-        defer ui.close(covered);
         labeled(ui, .{}, "covered");
         ui.close(ui.open(.{ .position = .absolute, .inset = &.zero, .clickable = true }));
+        ui.close(covered);
+        // The window draws these two outside the views that declare them.
+        _ = ui.mount(Inner, .{ .classes = &.{.named("raised")} }, .{ .id = .index(1), .width = .fill });
+        _ = ui.mount(Inner, .{ .classes = &.{.named("turned")} }, .{ .id = .index(2), .width = .fill });
     }
 
     const Inner = struct {
-        pub const Props = struct {};
+        pub const Props = struct { classes: []const Tape.Class = &.{} };
 
-        pub fn render(_: *Inner, ui: *Ui, _: Inner.Props) !void {
-            labeled(ui, .{}, "inner");
+        pub fn render(_: *Inner, ui: *Ui, props: Inner.Props) !void {
+            const around = ui.open(.{ .width = .fill });
+            defer ui.close(around);
+            labeled(ui, .{ .classes = props.classes }, "inner");
         }
     };
 
@@ -423,7 +431,7 @@ const Pointed = struct {
 test "the pointer is an I-beam on the lines of a text that a press selects from, and nowhere else (css-ui-4 §6.1.1)" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();
-    const w = try harness.openWindow(Pointed, .{}, .{ .size = .{ .w = 200, .h = 200 }, .sheet = ".off { user-select: none }" });
+    const w = try harness.openWindow(Pointed, .{}, .{ .size = .{ .w = 200, .h = 200 }, .sheet = ".off { user-select: none } .raised { position: relative; z-index: 1 } .turned { transform: perspective(200px) rotateY(20deg) }" });
     const Case = struct { at: Point, shape: style.Cursor };
     const cases = [_]Case{
         .{ .at = .{ .x = 25, .y = 10 }, .shape = .text },
@@ -438,7 +446,11 @@ test "the pointer is an I-beam on the lines of a text that a press selects from,
         .{ .at = .{ .x = 15, .y = 90 }, .shape = .default },
         .{ .at = .{ .x = 15, .y = 110 }, .shape = .default },
         .{ .at = .{ .x = 15, .y = 130 }, .shape = .default },
-        .{ .at = .{ .x = 15, .y = 150 }, .shape = .default },
+        .{ .at = .{ .x = 25, .y = 150 }, .shape = .text },
+        .{ .at = .{ .x = 75, .y = 150 }, .shape = .default },
+        .{ .at = .{ .x = 25, .y = 170 }, .shape = .text },
+        .{ .at = .{ .x = 75, .y = 170 }, .shape = .default },
+        .{ .at = .{ .x = 15, .y = 190 }, .shape = .default },
     };
     for (cases) |case| {
         errdefer std.debug.print("at {d} {d}\n", .{ case.at.x, case.at.y });

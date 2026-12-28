@@ -112,6 +112,8 @@ const places = [_]Place{
     .{ .css = ".around { transform: translate(8px, 6px) }", .from = .{ .x = 69, .y = 26 }, .to = .{ .x = 157, .y = 26 } },
     .{ .css = rotated, .from = .{ .x = 40, .y = 61 }, .to = .{ .x = 40, .y = 149 } },
     .{ .css = rotated, .from = .{ .x = 40, .y = 61 }, .to = .{ .x = 40, .y = 149 }, .is_mounted = true },
+    // The view draws it in a plane of its own.
+    .{ .css = ".p { transform-origin: 0 0; transform: translate(40px, 0) rotate(90deg) }", .from = .{ .x = 40, .y = 61 }, .to = .{ .x = 40, .y = 149 }, .is_mounted = true },
     .{ .css = ".around { writing-mode: vertical-lr } .p { width: auto; height: 180px }", .from = .{ .x = 20, .y = 61 }, .to = .{ .x = 20, .y = 149 } },
 };
 
@@ -199,6 +201,8 @@ test "a selected part shows as if its element had the look, wherever the line st
         defer selected.deinit();
         try testing.expectEqual(null, selected.core.scene.inserted.highlight);
         try select(&selected, place);
+        // On the last letter that a press there selects from.
+        try testing.expectEqual(.text, selected.cursor());
         var declared = try open(declared_sheet, size, .{ .line = .{ .is_declared = true }, .is_mounted = place.is_mounted });
         defer declared.deinit();
         const gap: usize = @trunc((if (is_down) place.to.y else place.to.x) - 29);
@@ -307,19 +311,30 @@ test "the color of a selection reaches emphasis marks" {
     try testing.expect(Count.of(&marked, .rgb(0x0000ff), 150, 160) != 0);
 }
 
-test "a warm frame under a selection that gives a color allocates nothing" {
-    var failing: testing.FailingAllocator = .init(testing.allocator, .{});
-    var window = try openWith(failing.allocator(), base ++ ".p { text-emphasis: filled dot } .p::selection { background-color: #ffe000; color: #c00000 }", line_size, .{ .line = .{ .is_declared = false }, .is_mounted = false });
-    defer window.deinit();
-    for (0..3) |_| try select(&window, .{});
-    const before = failing.allocated_bytes;
-    try select(&window, .{});
-    window.core.is_stale = true;
-    const frames = window.core.frame;
-    try window.frame();
-    try testing.expect(window.core.frame != frames);
-    try testing.expectEqual(before, failing.allocated_bytes);
-    try testing.expect(window.core.scene.extras.highlight);
+test "a warm frame under a selection that gives a color, and the shape of the pointer over it, allocate nothing" {
+    // The look of the second comes through the slot of the view.
+    for ([_][]const u8{ ".p", ".around" }, [_]bool{ false, true }) |selector, is_mounted| {
+        errdefer std.debug.print("{s}\n", .{selector});
+        const sheet = try concat(&.{ base, ".p { text-emphasis: filled dot } ", selector, "::selection { background-color: #ffe000; color: #c00000 }" });
+        defer testing.allocator.free(sheet);
+        var failing: testing.FailingAllocator = .init(testing.allocator, .{});
+        var window = try openWith(failing.allocator(), sheet, line_size, .{ .line = .{ .is_declared = false }, .is_mounted = is_mounted });
+        defer window.deinit();
+        for (0..3) |_| {
+            try select(&window, .{});
+            try testing.expectEqual(.text, window.cursor());
+        }
+        try testing.expectEqual(Color.rgb(0xffe000), pixelAt(&window, 111, 11));
+        const before = failing.allocated_bytes;
+        try select(&window, .{});
+        window.core.is_stale = true;
+        const frames = window.core.frame;
+        try window.frame();
+        try testing.expect(window.core.frame != frames);
+        try testing.expectEqual(.text, window.cursor());
+        try testing.expectEqual(before, failing.allocated_bytes);
+        try testing.expect(window.core.scene.extras.highlight);
+    }
 }
 
 test "the color of a selection reaches the part of a letter outside its cell" {

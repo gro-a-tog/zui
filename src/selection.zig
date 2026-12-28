@@ -665,7 +665,7 @@ const Context = struct {
 };
 
 /// Fills `sources` with the texts of the window, or for a point only those of
-/// the views whose slots hold it, in the order their bodies
+/// the views that may show something there, in the order their bodies
 /// declared them, a mounted view's where its slot stands, `breaks` with where
 /// its tables part them, and `lists` with its measured lists.
 fn walk(core: *Core, point: ?Point) Allocator.Error!void {
@@ -910,8 +910,10 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             const padding = nodes.items(.layout)[n].padding;
             const child = nodes.items(.payload)[n];
             context.is_turned = is_turned;
-            if (only) |point| if (!is_turned and !holds(.{ .x = corner.x, .y = corner.y, .w = rect.w, .h = rect.h }, point)) continue;
-            if (child < core.views.len) try walkView(core, child, .{ .x = corner.x + padding.left, .y = corner.y + padding.top }, shown, context, only);
+            if (child >= core.views.len) continue;
+            const inside: Point = .{ .x = corner.x + padding.left, .y = corner.y + padding.top };
+            if (only) |point| if (!is_turned and !mayShowAt(core, child, inside, point)) continue;
+            try walkView(core, child, inside, shown, context, only);
             continue;
         }
         var annotated: ?Annotated = null;
@@ -939,6 +941,31 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .annotated = annotated,
         });
     }
+}
+
+/// Whether view `index`, which starts at `origin`, or a view inside it may show
+/// something at `point`. A view may overflow its slot.
+fn mayShowAt(core: *const Core, index: u32, origin: Point, point: Point) bool {
+    const views = core.views.slice();
+    const segment = views.items(.segment)[index];
+    const bounds = core.scene.segments.items[segment].bounds;
+    if (holds(.{ .x = origin.x + bounds.x, .y = origin.y + bounds.y, .w = bounds.w, .h = bounds.h }, point)) return true;
+    // The bounds leave out what it hands to a view around it.
+    const lifted = core.scene.lifted.items;
+    if (segment < lifted.len and lifted[segment].hands.items.len != 0) return true;
+    const tape = &views.items(.tape)[index];
+    const nodes = tape.nodes.slice();
+    const transforms = tape.declaredTransforms();
+    for (views.items(.children)[index].items) |child| {
+        const slot = views.items(.slot)[child];
+        if (transforms.len != 0 and css_position.planeAround(transforms, nodes.items(.end), slot) != Tape.Transform.none) return true;
+        const rect = nodes.items(.rect)[slot];
+        const padding = nodes.items(.layout)[slot].padding;
+        const shift = Placed.of(tape, slot, core.scene.scale).shift;
+        const inside: Point = .{ .x = origin.x + rect.x + padding.left - shift.x, .y = origin.y + rect.y + padding.top - shift.y };
+        if (mayShowAt(core, child, inside, point)) return true;
+    }
+    return false;
 }
 
 /// Adds where a table parts the text before from the next one.
