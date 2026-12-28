@@ -636,6 +636,20 @@ test "a grid in a line is as large as its orthogonal items where they stand with
     }
 }
 
+test "a box of another writing mode stands on whole pixels in a page with columns" {
+    const page = box("page", &.{ box("above", &.{}), turned("inner", &.{box("a", &.{})}), box("columns", &.{box("a", &.{})}) });
+    const css =
+        \\.page { display: flow-root; inline-size: 240px; block-size: 200px }
+        \\.above { display: block; block-size: 10.4px }
+        \\.inner { display: flow-root; inline-size: 20.3px }
+        \\.a { display: block; block-size: 12px }
+        \\.columns { display: block; columns: 2; inline-size: 100px }
+    ;
+    const inner: Rect = .{ .x = 0, .y = 10, .w = 12, .h = 21 };
+    try expectPlaces(&page, .vertical_lr, css, &.{.named("inner")}, &.{inner});
+    try expectPlaces(&page, .sideways_lr, css, &.{.named("inner")}, &.{inner});
+}
+
 test "the captions of an orthogonal table stand where its blocks start and end (CSS 2.2 §17.4)" {
     const page = box("page", &.{ turned("table", &.{ box("over", &.{}), box("row", &.{box("cell", &.{})}), box("under", &.{}) }), box("after", &.{}) });
     const css =

@@ -4905,6 +4905,13 @@ inline fn finishIn(comptime can_turn: bool, tape: *Tape, scale: f32) Allocator.E
         }
         if (!place.isSet() or place.flow == none) {
             rect.* = snappedDown(rect.*, 0, scale);
+            if (can_turn) {
+                // The box around may have another mode, whose blocks kept the
+                // fractions that this one has along its lines.
+                const right = snapped(rect.x + rect.w, scale);
+                rect.x = snapped(rect.x, scale);
+                rect.w = right - rect.x;
+            }
             continue;
         }
         const columns = scratch.all()[place.flow].columns.items;
@@ -6575,15 +6582,15 @@ test "a cell of text that a break goes through starts at its top and not at the 
     try testing.expectEqual(0, top + 2 * 20 + pieces[1].by.y);
 }
 
-/// A paragraph that stands `top` below the corner, with a box in its line, a
-/// text under it, and below them a box in columns where `has_columns`.
+/// A paragraph that stands `top` below the corner, with a box in its line, and
+/// a text under it, in the first column of the page or above a box in columns.
 const PixelLine = struct {
-    pub const Props = struct { top: f32, has_columns: bool };
+    pub const Props = struct { top: f32, columns: enum { none, around, below } };
 
     pub fn render(_: *PixelLine, ui: *Ui, props: Props) !void {
-        const page = ui.open(.{ .display = .block });
+        const page = ui.open(.{ .display = .block, .width = .{ .fixed = 300 }, .height = .{ .fixed = 150 }, .lengths = if (props.columns == .around) &two_filled else null });
         defer ui.close(page);
-        ui.close(ui.open(.{ .height = .{ .fixed = props.top } }));
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = props.top } }));
         {
             const paragraph = ui.openParagraph(.{ .display = .block }, .{});
             defer ui.closeParagraph(paragraph);
@@ -6591,21 +6598,21 @@ const PixelLine = struct {
             ui.close(ui.open(.{ .id = .named("inside"), .display = .inline_block, .width = .{ .fixed = 5 }, .height = .{ .fixed = 6 } }));
         }
         ui.write("b", .{ .size = 11, .line_height = 17.3 });
-        ui.close(ui.open(.{ .height = .{ .fixed = 20 }, .display = .block, .lengths = if (props.has_columns) &two_filled else null }));
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 }, .lengths = if (props.columns == .below) &two_filled else null }));
     }
 };
 
-test "a text that no column holds, and a box in its line, stand on the same pixels with columns elsewhere in the page" {
+test "a text and a box in its line stand on the same pixels in a column, above columns, and in a page without them" {
     const window_size: geometry.Size = .{ .w = 300, .h = 200 };
     const inside: Tape.Id = .named("inside");
     for (0..8) |i| {
         const top = 10 + @as(f32, @floatFromInt(i)) / 8;
         errdefer std.debug.print("{d} from the top\n", .{top});
-        var found: [2][3]Rect = undefined;
-        for (&found, [_]bool{ false, true }) |*rects, has_columns| {
+        var found: [3][3]Rect = undefined;
+        for (&found, [_]@FieldType(PixelLine.Props, "columns"){ .none, .around, .below }) |*rects, columns| {
             var harness: Harness = .init(testing.allocator, testing.io, .{});
             defer harness.deinit();
-            const driver = try harness.openWindow(PixelLine, .{ .top = top, .has_columns = has_columns }, .{ .size = window_size });
+            const driver = try harness.openWindow(PixelLine, .{ .top = top, .columns = columns }, .{ .size = window_size });
             rects[0] = (try driver.find(.{ .id = inside })).rect;
             var count: usize = 1;
             for (driver.window.core.scene.segments.items) |*segment| for (segment.records.items) |record| if (record.kind == .glyph) {
@@ -6614,6 +6621,7 @@ test "a text that no column holds, and a box in its line, stand on the same pixe
             };
         }
         try testing.expectEqual(found[0], found[1]);
+        try testing.expectEqual(found[0], found[2]);
     }
 }
 

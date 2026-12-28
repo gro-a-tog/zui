@@ -539,24 +539,23 @@ fn runColumns(
         }
         if (columns.is_changed and !columns.is_last) continue;
         const frame = if (has_regions) scratch.flows.?.frame else undefined;
-        settleCorners(tape, columns, space.scale, has_regions, context);
+        settleCorners(tape, space.scale, has_regions, context);
         try css_fragments.finish(tape, space.scale);
         if (has_regions) css_flows.turnTo(tape, frame, scratch.flows.?.screen);
         return size;
     }
 }
 
-/// Puts the texts that stand in columns of `tape`, whose heights keep the
-/// fractions of a device pixel until they are cut, on the pixel that the cut
-/// finds, and has each other round from where its corner stands, unless boxes
-/// of the tape have a writing mode of their own.
-fn settleCorners(tape: *const Tape, columns: *const css_columns.Scratch, scale: f32, has_modes: bool, context: anytype) void {
+/// Has the texts of a tape with columns, whose heights keep the fractions of
+/// a device pixel until they are cut, round from where their corners stand, or
+/// from the pixel that the cut finds where boxes have a writing mode of their
+/// own.
+fn settleCorners(tape: *const Tape, scale: f32, has_modes: bool, context: anytype) void {
     if (comptime !keepsCorners(@TypeOf(context))) return;
     for (tape.nodes.items(.kind), tape.nodes.items(.rect), 0..) |kind, rect, n| {
         if (kind != .text) continue;
         const at = rect.y * scale;
-        const off = if (has_modes or !columns.isOutside(tape, @intCast(n))) 0 else at - @floor(at + 0.5);
-        Axis.vertical.setCornerPart(leafCorner(context, @fromBackingInt(@intCast(n))), off);
+        Axis.vertical.setCornerPart(leafCorner(context, @fromBackingInt(@intCast(n))), if (has_modes) 0 else at - @floor(at + 0.5));
     }
 }
 
@@ -8596,13 +8595,15 @@ fn placeParagraphs(
         if (comptime keepsCorners(@TypeOf(context))) {
             kept.corner = leafCorner(context, @fromBackingInt(n)).*;
             kept.laid_shift = kept.shift;
-            if (!found.is_table_part) if (columns) |cut| if (cut.is_running and cut.isOutside(tape, n)) {
-                // The passes kept the fractions of its height for a cut that
-                // does not reach it.
+            if (!found.is_table_part) if (columns) |cut| if (cut.is_running) {
+                // The passes kept the fractions of its height for the cut,
+                // which puts it on its pixel where it moves it.
                 const at = rect.y * scale;
-                snap(.vertical, &rect, scale, 1 / scale);
-                rects[n] = rect;
-                Axis.vertical.setCornerPart(&kept.corner, at - rect.y * scale);
+                Axis.vertical.setCornerPart(&kept.corner, at - @floor(at + 0.5));
+                if (cut.isOutside(tape, n)) {
+                    snap(.vertical, &rect, scale, 1 / scale);
+                    rects[n] = rect;
+                }
             };
         }
         if (has_tables and !found.is_table_part) rects[n].w = roundedWidth(rect, kept.corner.offset().x, scale);
