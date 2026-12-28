@@ -1008,7 +1008,13 @@ fn sideLook(side: u32, at: Vec2, into: f32, out_of: f32) Look {
     const box_min = Vec2{ outer[0], outer[1] } - Vec2{ outer[2], outer[3] };
     const box_max = Vec2{ outer[0], outer[1] } + Vec2{ outer[2], outer[3] };
     const width = component(in.widths.*, side);
-    const across = if (into + out_of > 0.0) width * clamp(into / (into + out_of), 0.0, 1.0) else 0.0;
+    var across: f32 = 0.0;
+    if (cornerRadius(at - Vec2{ outer[0], outer[1] }, in.radii.*) <= 0.0) {
+        const distances: Vec4 = .{ at[1] - box_min[1], box_max[0] - at[0], box_max[1] - at[1], at[0] - box_min[0] };
+        across = clamp(component(distances, side), 0.0, width);
+    } else if (into + out_of > 0.0) {
+        across = width * clamp(into / (into + out_of), 0.0, 1.0);
+    }
     const is_across = side == 0 or side == 2;
     const along = if (is_across) at[0] - box_min[0] else at[1] - box_min[1];
     const side_length = if (is_across) box_max[0] - box_min[0] else box_max[1] - box_min[1];
