@@ -1,8 +1,9 @@
-//! Lines in the gaps of three containers, as css-gaps-1 has them: between the
-//! rows of a list, between chips that wrap, and across a grid of figures.
-//! `examples/gap-rules.css` says all of it, and the page declares no line and no
-//! element for one. The button changes between light and dark, which restyles
-//! the lines with the rest.
+//! Lines in the gaps of four containers, as css-gaps-1 has them: between the
+//! rows of a list, between chips that wrap, across a grid of figures, and between
+//! columns of keys and their tiers. `examples/gap-rules.css` says all of it, and
+//! the page declares no line and no element for one. The button changes between
+//! light and dark, which restyles the lines with the rest, and under the pointer
+//! the lines of the list move to another color.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -12,7 +13,7 @@ pub fn main(init: std.process.Init) !void {
     var app: zui.App(Native) = try .init(init.gpa, init.io, .{ .app_id = "dev.zui.gap-rules" });
     defer app.deinit();
     defer std.log.info("{d} frames, {d} bodies rendered", .{ app.stats.frames, app.stats.views_rendered });
-    const window = try app.openWindow(Page, .{}, .{ .title = "Lines in gaps", .size = .{ .w = 640, .h = 480 } });
+    const window = try app.openWindow(Page, .{}, .{ .title = "Lines in gaps", .size = .{ .w = 640, .h = 560 } });
     var diagnostics: zui.css.Diagnostics = .{};
     try window.content.setSheet(@embedFile("gap-rules.css"), &diagnostics);
     for (diagnostics.errors) |dropped| std.log.warn("examples/gap-rules.css:{f}", .{diagnostics.fmt(dropped)});
@@ -35,6 +36,8 @@ const Page = struct {
         .{ "South", "986", "7%" },
         .{ "West", "2,310", "31%" },
     };
+
+    const keys = [_][]const u8{ "Ctrl+K searches", "Ctrl+T opens a tab", "Ctrl+W closes it", "Ctrl+L edits the address", "F5 loads again", "F11 fills the screen", "Home goes up", "End goes down", "Tab moves the focus", "Enter opens it" };
 
     pub fn render(page: *Page, ui: *zui.Ui, _: Props) !void {
         const root = ui.open(.{ .classes = if (page.is_dark) &.{ .named("page"), .named("dark") } else &.{.named("page")} });
@@ -60,12 +63,17 @@ const Page = struct {
             defer ui.close(chips);
             for (languages, 0..) |language, i| cell(ui, i, &.{.named("chip")}, language);
         }
-        const grid = ui.open(.{ .classes = &.{.named("figures")} });
-        defer ui.close(grid);
-        cell(ui, 0, &.{.named("head")}, "Visits by region");
-        for (figures, 0..) |line, i| {
-            for (line, 1..) |figure, column| cell(ui, i * 3 + column, &.{.named("cell")}, figure);
+        {
+            const grid = ui.open(.{ .classes = &.{.named("figures")} });
+            defer ui.close(grid);
+            cell(ui, 0, &.{.named("head")}, "Visits by region");
+            for (figures, 0..) |line, i| {
+                for (line, 1..) |figure, column| cell(ui, i * 3 + column, &.{.named("cell")}, figure);
+            }
         }
+        const columns = ui.open(.{ .classes = &.{.named("keys")} });
+        defer ui.close(columns);
+        for (keys, 0..) |key, i| cell(ui, i, &.{.named("key")}, key);
     }
 
     fn cell(ui: *zui.Ui, index: usize, classes: []const zui.Tape.Class, words: []const u8) void {

@@ -149,6 +149,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .inline_align => ".p { white-space-trim: discard-inner; wrap-inside: avoid }",
         .font_sizes => ".a { font-size: 10px; transition: font-size 1s }",
         .float_shape_motions => ".a { float: left; shape-outside: circle(10px); transition: shape-outside 1s }",
+        .gap_rule_motions => ".a { rule: 2px solid red; transition: rule 1s }",
         .timelines => ".a { pointer-timeline: --card }",
         .moved_inherited => ".a { visibility: hidden; transition: visibility 1s }",
     };
@@ -194,6 +195,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .inline_align => if (tape.paragraphScratch()) |paragraphs| paragraphs.is_trimming and paragraphs.has_avoids else false,
         .font_sizes => styles.custom_motions.sizes.count() != 0,
         .float_shape_motions => styles.custom_motions.shapes.count() != 0,
+        .gap_rule_motions => styles.custom_motions.gap_rules.count() != 0,
         .timelines => window.core.scene.animations.timelines.named.count() != 0,
         // The view inside notes what it inherits, for its transitions.
         .moved_inherited => styles.views.items[1].handed_visibility == .hidden,

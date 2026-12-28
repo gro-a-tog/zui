@@ -39,7 +39,7 @@ const least_height = 1;
 const max_columns = 10_000;
 
 /// How far apart two edges count as one, less than a pixel of any screen.
-const tolerance = 1.0 / 64.0;
+pub const tolerance = 1.0 / 64.0;
 
 /// One column of a container.
 pub const Column = struct {
@@ -95,6 +95,16 @@ pub const Row = struct {
     is_apart: bool = false,
     /// Whether an element that spans the columns stands above it.
     is_under_span: bool = false,
+};
+
+/// The gap between two tiers of columns (css-multicol-2 §3.4).
+pub const TierGap = struct {
+    /// Where it starts and ends, in the flow of the container around.
+    top: f32,
+    bottom: f32,
+    /// The column of the container around that it stands in, or `none` where a
+    /// break took it (css-align-3 §8).
+    outer: u32,
 };
 
 /// What the walks so far found of a row of columns.
@@ -951,6 +961,9 @@ const Walk = struct {
             if (y > top and y >= top + height - tolerance) top += pitch;
         }
         if (height == inf) walk.state.spent += gap;
+        const start = if (height < inf) tier.end else y;
+        const is_clear = y <= start + tolerance;
+        if (is_clear) try c.gaps.append(walk.gpaOf(), .{ .top = start, .bottom = top, .outer = k });
         tier.* = .{
             .top = top,
             .end = top + height,
@@ -975,6 +988,7 @@ const Walk = struct {
         outer.* = walk.state;
         walk.state = inner;
         if (is_moved) walk.state.tier.pass(at.bottom - top);
+        if (is_moved and is_clear) c.gaps.items[c.gaps.items.len - 1].outer = none;
         return at;
     }
 
@@ -1498,6 +1512,24 @@ const Walk = struct {
         const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, n, orderGrid) orelse return false;
         const grid = &walk.tape.grids.items[found];
         return grid.template != null or grid.subgrid.isAny();
+    }
+
+    /// Whether `n` stacks its boxes down lanes, where it has no rows.
+    fn stacksDown(walk: *const Walk, n: u32) bool {
+        const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, n, orderGrid) orelse return false;
+        const grid = &walk.tape.grids.items[found];
+        const template = grid.template orelse return false;
+        return template.stackingAxis(grid.subgrid) == .vertical;
+    }
+
+    /// Whether item `n` is a subgrid of the rows around it, which its boxes
+    /// have sized already (css-grid-2 §9).
+    fn takesRows(walk: *const Walk, n: u32) bool {
+        const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, n, orderGrid) orelse return false;
+        const grid = &walk.tape.grids.items[found];
+        if (grid.template == null or !grid.subgrid.rows or n == 0 or !walk.isGrid(walk.parents[n])) return false;
+        if (walk.stacksDown(n) or walk.stacksDown(walk.parents[n])) return false;
+        return if (walk.recordOf(n)) |record| !record.contain.isIndependent() else true;
     }
 
     fn hasPicture(walk: *const Walk, n: u32) bool {
@@ -2573,12 +2605,12 @@ const Walk = struct {
             }
             walk.state.run = inf;
             for (cut.lanes.items[own[0]..own[1]]) |*lane| walk.state.run = @min(walk.state.run, lane.run);
-            const end = try walk.bandAt(b, b, top, column, is_top, is_cut) orelse moved: {
+            const end = try walk.bandAt(b, b, .{ top, 0 }, column, is_top, is_cut) orelse moved: {
                 if (is_first and !result.has_content and band.span == stacked.stack.lanes.items.len) return null;
                 try walk.takeBreak(if (is_first) (if (walk.state.is_avoiding) .violates_avoid else .perfect) else appeal);
                 column = try walk.next(column, if (is_first) walk.endOf(column) else top);
                 walk.state.best = null;
-                break :moved (try walk.bandAt(b, b, walk.startOf(column), column, true, true)).?;
+                break :moved (try walk.bandAt(b, b, .{ walk.startOf(column), 0 }, column, true, true)).?;
             };
             if (walk.gapsOf(n)) |gaps| {
                 const start = walk.contentTop(n);
@@ -2802,13 +2834,15 @@ const Walk = struct {
                     }
                 }
             }
-            const end = try walk.bandAt(b, range[0], top, column, is_top, is_cut) orelse moved: {
+            var held = walk.gapOver(b, range[0], top, cursor, column);
+            const end = try walk.bandAt(b, range[0], .{ top, held }, column, is_top, is_cut) orelse moved: {
                 if (!cursor.has_content) return null;
                 try walk.takeBreak(appeal);
                 column = try walk.next(column, top);
                 walk.state.best = null;
                 top = walk.startOf(column);
-                break :moved (try walk.bandAt(b, range[0], top, column, true, true)).?;
+                held = walk.gapOver(b, range[0], top, cursor, column);
+                break :moved (try walk.bandAt(b, range[0], .{ top, held }, column, true, true)).?;
             };
             if (walk.gapsOf(n)) |gaps| {
                 const start = walk.contentTop(n);
@@ -2829,6 +2863,23 @@ const Walk = struct {
             cursor = .{ .shift = end.bottom - band.bottom, .column = end.column, .natural = band.bottom, .has_content = true };
         }
         return cursor;
+    }
+
+    /// How much of the gap over band `b` lies in the column `k` that the end of
+    /// the one before moved the band to the `top` of. The band takes it as well
+    /// where a box goes on over the gap, so that what follows stays beside it.
+    fn gapOver(walk: *Walk, b: usize, from: usize, top: f32, above: Cursor, k: u32) f32 {
+        if (!above.has_content or k != above.column + 1) return 0;
+        const cut = walk.cutOf();
+        const over = cut.bands.items[b].top + above.shift - walk.endOf(above.column);
+        if (over <= tolerance or top > walk.startOf(k) + tolerance) return 0;
+        for (cut.bands.items[from..b], from..) |*earlier, e| {
+            if (e + earlier.span <= b) continue;
+            for (cut.items.items[earlier.first..][0..earlier.count]) |item| {
+                if (e + item.span > b) return over;
+            }
+        }
+        return 0;
     }
 
     /// Notes the place to break over band `b`, which starts at `top` under one
@@ -2883,8 +2934,10 @@ const Walk = struct {
     /// Places the boxes of band `b`, whose run starts at band `from`, each
     /// as a flow of its own, and returns where the lowest of those that end
     /// in the band ends. Null where the band has to start in another column.
-    fn bandAt(walk: *Walk, b: usize, from: usize, top: f32, k: u32, is_top: bool, is_cut: bool) Error!?End {
+    /// `start` is the top of the band and how much longer it is by a gap.
+    fn bandAt(walk: *Walk, b: usize, from: usize, start: [2]f32, k: u32, is_top: bool, is_cut: bool) Error!?End {
         const cut = walk.cutOf();
+        const top, const held = start;
         var band = cut.bands.items[b];
         if (band.solid == -inf) band.solid = band.bottom;
         const shift = top - band.top;
@@ -2956,11 +3009,11 @@ const Walk = struct {
             item.end = try walk.afterBreak(item.node, at.column, at.bottom);
             walk.state.best = was.best;
         }
-        var end = try walk.slideWithMargin(band.solid + shift - least, band.bottom + shift - least, k);
+        var end = try walk.slideWithMargin(band.solid + shift - least + held, band.bottom + shift - least + held, k);
         for (cut.bands.items[from .. b + 1], from..) |*earlier, e| {
             if (e + earlier.span <= b) continue;
             for (cut.items.items[earlier.first..][0..earlier.count]) |*item| {
-                if (@min(e + item.span, cut.bands.items.len) != b + 1) continue;
+                if (@min(e + item.span, cut.bands.items.len) != b + 1 or walk.takesRows(item.node)) continue;
                 const own = item.end.?;
                 const outer = try walk.slideWithMargin(own.bottom, own.bottom + walk.marginOf(item.node, .bottom), own.column);
                 if (outer.bottom > end.bottom + tolerance) end = .{ .bottom = outer.bottom, .column = @max(end.column, outer.column) };
@@ -2968,7 +3021,7 @@ const Walk = struct {
         }
         if (!walk.state.is_whole) for (cut.bands.items[from .. b + 1], from..) |*earlier, e| {
             for (cut.items.items[earlier.first..][0..earlier.count]) |*item| {
-                if (@min(e + item.span, cut.bands.items.len) == b + 1 and walk.isStretchedAcross(item.node)) walk.stretchTo(item.node, end);
+                if (@min(e + item.span, cut.bands.items.len) == b + 1 and walk.isStretchedAcross(item.node) and !walk.takesRows(item.node)) walk.stretchTo(item.node, end);
             }
         };
         if (band.row != none) walk.put(band.row, top, end.bottom, k, end.column);
@@ -3121,17 +3174,16 @@ const Walk = struct {
                 try cut.bands.append(gpa, .{ .top = top + row[0], .bottom = top + row[1], .first = 0 });
             }
             const bands = cut.bands.items[first_band..];
-            for (items) |*item| {
-                const start = walk.itemEdge(item.node, .first);
-                const end = walk.itemEdge(item.node, .last);
-                while (item.first + 1 < bands.len and bands[item.first + 1].top <= start + tolerance) item.first += 1;
-                while (item.first + item.span < bands.len and bands[item.first + item.span].top < end - tolerance) item.span += 1;
-            }
+            for (items) |*item| walk.putInBands(bands, item);
+        } else if (try walk.bandsAround(n)) {
+            const bands = cut.bands.items[first_band..];
+            for (cut.items.items[from..]) |*item| walk.putInBands(bands, item);
         } else if (items.len == 0) {
             return;
         } else if (walk.tracksOf(n, items)) |grid| {
-            for (items, 0..) |*item, i| {
-                const tracks = grid.itemTracks(.vertical, i);
+            var at: usize = 0;
+            for (items) |*item| {
+                const tracks = grid.itemTracks(.vertical, nextOwn(grid, &at).?);
                 item.first = tracks.start;
                 item.span = @max(tracks.end - tracks.start, 1);
             }
@@ -3170,6 +3222,55 @@ const Walk = struct {
         }
     }
 
+    /// Has grid item `item` go through the bands of `bands` that it lies in.
+    fn putInBands(walk: *const Walk, bands: []const Band, item: *Item) void {
+        const top = walk.itemEdge(item.node, .first);
+        const bottom = walk.itemEdge(item.node, .last);
+        while (item.first + 1 < bands.len and bands[item.first + 1].top <= top + tolerance) item.first += 1;
+        while (item.first + item.span < bands.len and bands[item.first + item.span].top < bottom - tolerance) item.span += 1;
+    }
+
+    /// Lists the rows that subgrid `n` takes from the grid around it, each
+    /// without its share of a wider gap (css-grid-2 §9). Returns false for a
+    /// grid that takes none.
+    fn bandsAround(walk: *Walk, n: u32) Error!bool {
+        if (!walk.takesRows(n)) return false;
+        const cut = walk.cutOf();
+        const at = for (cut.items.items, 0..) |item, i| {
+            if (item.node == n) break i;
+        } else return false;
+        const top = walk.contentTop(n);
+        const padding = walk.layouts[n].padding;
+        const bottom = walk.rects[n].y + walk.rects[n].h - padding.bottom;
+        var b = cut.bands.items.len;
+        while (b > 0) : (b -= 1) {
+            const band = cut.bands.items[b - 1];
+            if (band.count != 0 and band.first <= at and at < band.first + band.count) break;
+        } else return false;
+        const first = b - 1;
+        const end = @min(first + cut.items.items[at].span, cut.bands.items.len);
+        const half = (walk.rowGapOf(n) - walk.rowGapOf(walk.parents[n])) / 2;
+        for (first..end) |i| {
+            const band = cut.bands.items[i];
+            try cut.bands.append(walk.gpaOf(), .{
+                .top = if (i == first) top else band.top + half,
+                .bottom = if (i + 1 == end) bottom else band.bottom - half,
+                .first = 0,
+            });
+        }
+        return true;
+    }
+
+    /// The gap between the rows of grid `n`, which for a subgrid that sets none
+    /// is that of the grid around it.
+    fn rowGapOf(walk: *const Walk, n: u32) f32 {
+        const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, n, orderGrid) orelse return 0;
+        const template = walk.tape.grids.items[found].template orelse return 0;
+        if (template.row_gap == .auto) return if (walk.takesRows(n)) walk.rowGapOf(walk.parents[n]) else 0;
+        const padding = walk.layouts[n].padding;
+        return @max(template.row_gap.resolve(walk.rects[n].h - padding.top - padding.bottom) orelse 0, 0);
+    }
+
     fn isHigher(walk: *const Walk, a: Item, b: Item) bool {
         const left = walk.itemEdge(a.node, .first);
         const right = walk.itemEdge(b.node, .first);
@@ -3185,13 +3286,23 @@ const Walk = struct {
     fn tracksOf(walk: *const Walk, n: u32, items: []const Item) ?*const css_grid.Layout {
         const corner: Point = .{ .x = walk.rects[n].x + walk.layouts[n].padding.left, .y = walk.contentTop(n) };
         search: for (walk.tape.layout_scratch.?.grid_layouts.items) |*grid| {
-            if (grid.view.len != items.len or grid.trackCount(.vertical) == 0) continue;
-            for (items, 0..) |item, i| {
+            if (grid.view.len < items.len or grid.trackCount(.vertical) == 0) continue;
+            var at: usize = 0;
+            for (items) |item| {
                 const rect = walk.rects[item.node];
-                const placed = grid.itemRect(i);
+                const placed = grid.itemRect(nextOwn(grid, &at) orelse continue :search);
                 if (@abs(corner.y + placed.y - rect.y) > 1 or @abs(corner.x + placed.x - rect.x) > 1 or @abs(placed.h - rect.h) > 1) continue :search;
             }
-            return grid;
+            if (nextOwn(grid, &at) == null) return grid;
+        }
+        return null;
+    }
+
+    /// The next item of `grid` from `at` on that is not in a subgrid of it.
+    fn nextOwn(grid: *const css_grid.Layout, at: *usize) ?usize {
+        while (at.* < grid.view.len) {
+            defer at.* += 1;
+            if (grid.owns(&grid.view[at.*])) return at.*;
         }
         return null;
     }
@@ -3418,6 +3529,7 @@ const Walk = struct {
             outer = original;
             c.columns.clearRetainingCapacity();
             c.rows.clearRetainingCapacity();
+            c.gaps.clearRetainingCapacity();
             cut.pieces.shrinkRetainingCapacity(mark[0]);
             cut.floats.shrinkRetainingCapacity(mark[1]);
             walk.state = .{ .flow = m, .is_whole = false, .outer = &outer, .orphans = original.orphans, .widows = original.widows, .is_pinned = is_pinned };
@@ -3458,6 +3570,7 @@ const Walk = struct {
             if (tier.is_empty) {
                 end = tier.before;
                 held = tier.held;
+                if (c.gaps.items.len != 0 and c.gaps.items[c.gaps.items.len - 1].bottom >= last.y - tolerance) c.gaps.items.len -= 1;
             }
         }
         walk.state = outer;
@@ -4600,7 +4713,7 @@ pub noinline fn finish(tape: *Tape, scale: f32) Allocator.Error!void {
             null;
         for (container.columns.items, 0..) |*column, k| {
             const row = container.rows.items[column.row];
-            const across = @as(f32, @floatFromInt(k - row.first)) * (container.width + container.gap);
+            const across = container.acrossOf(@intCast(k - row.first));
             const by = around orelse byOf(scratch, place.flow, row.outer);
             column.by = .{ .x = across + by.x, .y = row.y - column.start + by.y };
             column.at = .{ .x = container.left + column.by.x, .y = row.y + by.y + moved };
@@ -5240,6 +5353,17 @@ test "each lane breaks by itself, and what a break has an item grow by pushes th
         &.{.{ 100, 30, 50, 20 }},
         &.{.{ 150, 10, 50, 20 }},
     }, &.{ inLane(&first_lane, broken), inLane(&second_lane, .high(110)), inLane(&first_lane, .high(20)), inLane(&second_lane, .high(20)) });
+}
+
+test "a subgrid of rows in a lane that stacks down has none to take, and pushes the items under it, css-grid-3 §7.1" {
+    const taking: Tree = .{ .box = .{ .display = .block, .grid = &.{}, .subgrid = .{ .rows = true } }, .of = &.{ .kept(80), .kept(30) } };
+    try expectLanesCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 50 } },
+        &.{ .{ 0, 0, 50, 100 }, .{ 100, 0, 50, 30 } },
+        &.{.{ 0, 0, 50, 80 }},
+        &.{.{ 100, 0, 50, 30 }},
+        &.{.{ 100, 30, 50, 20 }},
+    }, &.{ inLane(&first_lane, taking), inLane(&first_lane, .high(20)) });
 }
 
 test "a break forced before an item moves its lane alone, and one across both lanes starts under the lowest, css-grid-3 §7.1" {

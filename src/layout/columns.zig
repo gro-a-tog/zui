@@ -37,6 +37,8 @@ pub const Container = struct {
     out: u32 = none,
     /// Its writing mode, in whose flow its columns are.
     mode: style.WritingMode = .horizontal_tb,
+    /// Whether its columns go from the right to the left.
+    is_rtl: bool = false,
     /// Whether it was cut by itself, though a column around it may hold it.
     is_apart: bool = false,
     /// Where its content box starts and how wide it is, how many columns
@@ -71,11 +73,13 @@ pub const Container = struct {
     /// What `fragments.zig` made of its content.
     columns: std.ArrayList(fragments.Column) = .empty,
     rows: std.ArrayList(fragments.Row) = .empty,
+    gaps: std.ArrayList(fragments.TierGap) = .empty,
     plan: std.ArrayList(fragments.Plan) = .empty,
 
     fn deinit(container: *Container, gpa: Allocator) void {
         container.columns.deinit(gpa);
         container.rows.deinit(gpa);
+        container.gaps.deinit(gpa);
         container.plan.deinit(gpa);
     }
 
@@ -89,6 +93,13 @@ pub const Container = struct {
         container.count = used.count;
         container.width = used.width;
         return used.width;
+    }
+
+    /// How far column `k` of a row stands from where the passes lay it out, which
+    /// is on the left.
+    pub fn acrossOf(container: *const Container, k: u32) f32 {
+        const at: i64 = if (container.is_rtl) @as(i64, container.count) - 1 - k else k;
+        return @as(f32, @floatFromInt(at)) * (container.width + container.gap);
     }
 
     /// The width that its content gives a container, from `width`, the one
@@ -374,6 +385,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         container.outer = none;
         container.out = none;
         container.mode = if (turned) |flows| flows.modes.items[record.node] else if (layout_scratch.apart.has_modes) layout_scratch.flows.?.frame else .horizontal_tb;
+        container.is_rtl = record.is_rtl;
         container.is_apart = false;
         container.floor = 0;
         container.is_aligned = false;

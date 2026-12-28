@@ -43,6 +43,7 @@ const zooming = @import("zoom.zig");
 const line_snap = @import("line_snap.zig");
 const logical = @import("../logical.zig");
 const float_shape_motions = @import("float_shape_motions.zig");
+const gap_rule_motions = @import("gap_rule_motions.zig");
 const font_sizes = @import("font_sizes.zig");
 const firsts_cascade = @import("typographic.zig");
 const text_shadows = @import("text_shadows.zig");
@@ -1191,9 +1192,12 @@ noinline fn noteStepping(styles: *Styles) void {
     const rules = &styles.rules;
     for (styles.motions.stepping, 0..) |stepped, r| {
         if (stepped.contains(.font_size)) rules.features.insert(.font_sizes);
-        if (stepped.intersectWith(Motions.Stepped.float_shape).count() == 0) continue;
-        rules.features.insert(.float_shape_motions);
-        // The shape that it moves is in a record of the element.
+        const moves_shape = stepped.intersectWith(Motions.Stepped.float_shape).count() != 0;
+        const moves_lines = stepped.intersectWith(Motions.Stepped.gap_rules).count() != 0;
+        if (!moves_shape and !moves_lines) continue;
+        if (moves_shape) rules.features.insert(.float_shape_motions);
+        if (moves_lines) rules.features.insert(.gap_rule_motions);
+        // What it moves is in a record of the element.
         rules.record_rules.set(r);
         rules.has_records = true;
     }
@@ -1202,13 +1206,13 @@ noinline fn noteStepping(styles: *Styles) void {
 /// Whether a sheet of `features` may move a property of `Motions.Stepped`, one
 /// test for them all.
 fn stepsProperties(features: std.EnumSet(Rules.Feature)) bool {
-    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions })).count() != 0;
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .gap_rule_motions })).count() != 0;
 }
 
 /// Whether a sheet that uses `features` has work left for `endCascade`, which
 /// one test keeps out of every other.
 fn endsCascade(features: std.EnumSet(Rules.Feature)) bool {
-    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .floats, .replaced })).count() != 0;
+    return features.intersectWith(comptime .initMany(&.{ .font_sizes, .float_shape_motions, .gap_rule_motions, .floats, .replaced })).count() != 0;
 }
 
 /// Does to `styled`, which the cascade just made of the entries `entries` over
@@ -1229,11 +1233,12 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
     // An element that moves none ends what moved it before.
     if (!styles.motions.asks_element and !styles.motions.movesStepped(&styles.rules, entries)) {
         const has_animated = steps_animations and motions.animated.items.len != 0;
-        if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0) return;
+        if (!has_animated and motions.sizes.count() == 0 and motions.shapes.count() == 0 and motions.gap_rules.count() == 0) return;
         const place = styles.placeOf(core, up.element);
         if (has_animated) try motions.stepAnimations(gpa, &styles.customs, place, &.{}, now);
         if (motions.sizes.count() != 0) motions.dropSize(place.element);
         if (motions.shapes.count() != 0) motions.dropShape(gpa, place.element);
+        if (motions.gap_rules.count() != 0) motions.dropGapRules(gpa, place.element);
         return;
     }
     const place = styles.placeOf(core, up.element);
@@ -1248,8 +1253,9 @@ noinline fn endCascade(styles: *Styles, core: *const Core, entries: []const u32,
         .transition = built.transition,
     };
     if (styles.rules.features.contains(.font_sizes)) try font_sizes.apply(styles, core, entries, declared, up, styled, &step);
-    // A shape may be in `em` of the size that moves.
+    // A shape and a line may be in `em` of the size that moves.
     if (styles.rules.features.contains(.float_shape_motions)) try float_shape_motions.apply(styles, core, entries, up, styled, &step);
+    if (styles.rules.features.contains(.gap_rule_motions)) try gap_rule_motions.apply(styles, core, entries, up, styled, &step);
 }
 
 /// Whether the sheet's transitions may move custom properties.
@@ -1289,6 +1295,7 @@ pub fn stepCustomMotions(styles: *Styles, core: *Core) Allocator.Error!void {
     if (motions.animated.items.len != 0) try styles.followAnimated(core);
     if (motions.sizes.count() != 0) try font_sizes.reach(styles, core);
     if (motions.shapes.count() != 0) try float_shape_motions.reach(styles, core);
+    if (motions.gap_rules.count() != 0) try gap_rule_motions.reach(styles, core);
     // The live values that `followLive` moved wrote no text, which a
     // restyle may read.
     if (styles.stated.items.len != 0 or styles.pending.items.len != 0) styles.customs.flushLive();
