@@ -93,9 +93,9 @@ const KeyContext = struct {
 gpa: Allocator,
 io: Io,
 views: Rows = .empty,
-/// Where the columns of `views` lie. `reserveView` finds them again when it
-/// adds a row, since a mount that found them itself spent more on that than
-/// on finding its view.
+/// Where the columns of `views` lie, which `reserveView` finds again when it
+/// adds a row. What each frame, event or mount runs reads them here, since
+/// finding one costs it more than reading it.
 columns: Rows.Slice = .empty,
 /// Rows whose view was destroyed. It always has room for every row, so that
 /// destroying a view cannot fail.
@@ -442,7 +442,7 @@ pub fn deinit(core: *Self) void {
 pub fn invalidate(core: *Self, index: u32) void {
     if (stale_views.is_compiled) stale_views.noteMark(core, index);
     if (comptime Runs.is_hooked) core.runs.noteMarked(core, index);
-    const views = core.views.slice();
+    const views = core.columns;
     const dirty = views.items(.dirty);
     const parents = views.items(.parent);
     var at = index;
@@ -457,7 +457,7 @@ pub fn invalidate(core: *Self, index: u32) void {
 /// of `what` the last time it rendered. A view that is gone is left alone.
 pub fn wakeWatching(core: *Self, key: Tape.Key, what: view.Watches) void {
     const index = core.by_key.get(key) orelse return;
-    if (!core.views.items(.watches)[index].hasAny(what)) return;
+    if (!core.columns.items(.watches)[index].hasAny(what)) return;
     // The record of why the body runs says that a state it watched did.
     if (comptime Runs.is_hooked) core.runs.cause = .watched;
     defer if (comptime Runs.is_hooked) {
@@ -470,7 +470,7 @@ pub fn wakeWatching(core: *Self, key: Tape.Key, what: view.Watches) void {
 /// `offset` of their content shows at the clip's corner, and returns whether
 /// the offset changed. No body runs but one that asked `Ui.scrollOffset`.
 pub fn scrollTo(core: *Self, index: u32, clip: u32, offset: geometry.Point) bool {
-    const views = core.views.slice();
+    const views = core.columns;
     const entry = &views.items(.tape)[index].clips.items[clip];
     const next = entry.clamp(offset);
     if (std.meta.eql(next, entry.offset)) return false;
@@ -660,7 +660,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     }
     core.frame +%= 1;
     core.scene.arrangement +%= 1;
-    if (core.views.items(.dirty)[root].render) {
+    if (core.columns.items(.dirty)[root].render) {
         try core.render();
         markStage(stages, .declare);
         if (core.has_kept) {
@@ -685,7 +685,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // the next frame tries again.
     if (@as(u8, @bitCast(core.after_paint)) != 0) {
         try core.finishPaint(system, stages);
-    } else if (core.views.items(.dirty)[root].render) {
+    } else if (core.columns.items(.dirty)[root].render) {
         try core.paintAgain(system, stages);
     }
     // An element may have moved out from under the pointer, and paint left
@@ -695,9 +695,9 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // And so may the frame, which moved elements under the pointer.
     if (has_damage) {
         core.damageLooks(core.pending.records_patched - patched);
-        try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root], true);
+        try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], true);
     } else {
-        try composeScene(&core.scene, core.gpa, core.views.items(.segment)[root], false);
+        try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], false);
     }
     if (core.overlays.open.items.len != 0) {
         @branchHint(.unlikely);
@@ -843,10 +843,10 @@ noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 fn layoutRoot(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
     const zone = trace.Zone.begin(.{ .src = @src(), .name = "layout" });
     defer zone.end();
-    const views = core.views.slice();
     const width = core.scene.viewport.w;
     const height = core.scene.viewport.h;
-    if (core.isLaidOut(&views, root, width, height)) return;
+    if (core.isLaidOut(&core.columns, root, width, height)) return;
+    const views = core.columns;
     _ = try core.layoutView(system, &views, root, width, height);
     if (core.styles != null) try core.requery(system);
     if (core.scene.animations.measures != 0) try core.remeasure(system);
@@ -886,7 +886,7 @@ noinline fn requery(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
 /// Whether a view has work to do or the scene is behind the views, which is
 /// whether `update` has more to do than report what looks rewrote.
 fn hasWork(core: *const Self) bool {
-    const marks = core.views.items(.dirty)[root];
+    const marks = core.columns.items(.dirty)[root];
     return marks.render or marks.layout or core.repaint.items.len != 0 or core.is_stale;
 }
 

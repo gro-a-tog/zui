@@ -275,7 +275,7 @@ const Views = struct {
     segment: []const u32,
 
     fn of(core: *const Core) Views {
-        const rows = &core.views;
+        const rows = &core.columns;
         return .{
             .dirty = rows.items(.dirty),
             .tape = rows.items(.tape),
@@ -1424,7 +1424,7 @@ fn contains(rect: Rect, point: Point) bool {
 
 /// The key of the element `hit` names.
 pub fn keyOf(core: *const Core, hit: Hit) Tape.Key {
-    const tape = &core.views.items(.tape)[hit.view];
+    const tape = &core.columns.items(.tape)[hit.view];
     return tape.nodes.items(.key)[tape.targets.items[hit.target].node];
 }
 
@@ -1438,7 +1438,7 @@ pub const Ancestors = struct {
     node: ?u32,
 
     pub fn init(core: *const Core, hit: Hit) Ancestors {
-        const views = core.views.slice();
+        const views = core.columns;
         return .{ .views = views, .view = hit.view, .node = views.items(.tape)[hit.view].targets.items[hit.target].node };
     }
 

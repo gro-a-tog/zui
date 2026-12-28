@@ -383,8 +383,8 @@ pub fn writeDeclaration(resolver: *Resolver, gpa: Allocator, out: *std.Io.Writer
 
 /// The contextual value at `index` built from its holes, when it compiles
 /// into holes and one of them reads a live value now, or null to read it
-/// as any other.
-fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *const Customs, index: u32, context: Context) Allocator.Error!?Style.Value {
+/// as any other. Out of line, for the reason of `compute`.
+noinline fn fill(resolver: *Resolver, gpa: Allocator, rules: *const Rules, customs: *const Customs, index: u32, context: Context) Allocator.Error!?Style.Value {
     if (resolver.templates.items.len != rules.contextual.len) {
         resolver.forgetTemplates(gpa);
         try resolver.templates.appendNTimes(gpa, .unknown, rules.contextual.len);
