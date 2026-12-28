@@ -215,6 +215,15 @@ pub const Display = enum(u5) {
         return isBetween(display, .block, .inline_block);
     }
 
+    /// Whether its children that are cells stand in one row: a row of a table,
+    /// or a table or a group of rows, which CSS gives a row where it lacks one.
+    pub fn holdsCells(display: Display) bool {
+        return switch (display) {
+            .table_row, .table_row_group, .table_header_group, .table_footer_group, .table, .inline_table => true,
+            else => false,
+        };
+    }
+
     /// Whether it is a block in flow whose margins may collapse with those
     /// of its parent and its children: a `block`, or an `inline` outside a
     /// paragraph, which lays out as one.

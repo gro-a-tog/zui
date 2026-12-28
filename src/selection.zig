@@ -14,6 +14,7 @@ const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const css_position = @import("layout/position.zig");
 const ruby = @import("layout/ruby.zig");
+const accessibility = @import("accessibility.zig");
 const input = @import("input.zig");
 const scene = @import("scene.zig");
 const Tape = @import("Tape.zig");
@@ -23,9 +24,11 @@ const typographic = @import("css/cascade/typographic.zig");
 const Highlight = @import("selection/Highlight.zig");
 const nearest = @import("selection/nearest.zig");
 const paint = @import("selection/paint.zig");
+const Writer = @import("selection/Writer.zig");
 const Pointer = @import("Pointer.zig");
 const Core = @import("Window.zig");
-const WritingMode = @import("style.zig").WritingMode;
+const style = @import("style.zig");
+const WritingMode = style.WritingMode;
 const Point = geometry.Point;
 const Rect = geometry.Rect;
 const Color = geometry.Color;
@@ -270,6 +273,7 @@ pub const State = struct {
     /// on from.
     last_press: ?struct { at: Point, time: i64, count: u32 } = null,
     sources: std.ArrayList(Source) = .empty,
+    breaks: std.ArrayList(Writer.Break) = .empty,
     lists: std.ArrayList(Listed) = .empty,
     rows: text_element.SelectionRows = .empty,
     /// What painting the highlight keeps between frames.
@@ -290,6 +294,7 @@ pub const State = struct {
 
     pub fn deinit(state: *State, gpa: Allocator) void {
         state.sources.deinit(gpa);
+        state.breaks.deinit(gpa);
         state.lists.deinit(gpa);
         state.rows.deinit(gpa);
         state.room.deinit(gpa);
@@ -594,8 +599,18 @@ const Context = struct {
     next_row: u32 = 0,
     is_before_rows: bool = false,
     row: u32 = 0,
+    /// The row of a table in this tape that the walk is in, or what holds its
+    /// cells with no row around them, and how many cells of it started.
+    cells_node: u32 = std.math.maxInt(u32),
+    cells: u32 = 0,
     /// Whether a plane draws the view.
     is_turned: bool = false,
+
+    /// Whether it is that of an element that holds cells, and `outer` that of
+    /// the element around it.
+    fn isTable(context: *const Context, outer: *const Context) bool {
+        return context.cells_node != outer.cells_node;
+    }
 
     fn take(context: *Context, value: UserSelect, key: Tape.Key) void {
         switch (value) {
@@ -619,11 +634,12 @@ const Context = struct {
 };
 
 /// Fills `sources` with the texts of the window in the order their bodies
-/// declared them, a mounted view's where its slot stands, and `lists` with
-/// its measured lists.
+/// declared them, a mounted view's where its slot stands, `breaks` with where
+/// its tables part them, and `lists` with its measured lists.
 fn walk(core: *Core) Allocator.Error!void {
     const state = &core.selection;
     state.sources.clearRetainingCapacity();
+    state.breaks.clearRetainingCapacity();
     state.lists.clearRetainingCapacity();
     forgetStale(core);
     const viewport = core.scene.viewport;
@@ -739,20 +755,28 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
     const targets = tape.targets.items;
     const clips = tape.clips.items;
     const declared_transforms = tape.declaredTransforms();
+    const rare_layouts = tape.rare_layouts.items;
+    const described = tape.accessibles.items;
     const live = liveLayer(core);
     var paragraph: usize = 0;
     var target: usize = 0;
     var clip: usize = 0;
+    var rare_layout: usize = 0;
+    var description: usize = 0;
 
     var stack: [24]Context = undefined;
     stack[0] = inherited;
     stack[0].end = std.math.maxInt(u32);
     stack[0].list_node = std.math.maxInt(u32);
+    stack[0].cells_node = std.math.maxInt(u32);
     var depth: usize = 1;
 
     var n: u32 = 0;
     while (n < nodes.len) : (n += 1) {
-        while (depth > 1 and stack[depth - 1].end <= n) depth -= 1;
+        while (depth > 1 and stack[depth - 1].end <= n) {
+            depth -= 1;
+            if (stack[depth].isTable(&stack[depth - 1])) try addBreak(core, .row);
+        }
         const top = &stack[depth - 1];
         if (n != 0 and parents[n] == top.list_node) {
             // A list's first child stands for the rows before the first
@@ -783,6 +807,21 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
                 is_changed = true;
                 try state.lists.append(core.gpa, .{ .key = keys[n], .view = index, .rows = list.rows, .count = list.count });
             }
+        }
+
+        while (rare_layout < rare_layouts.len and rare_layouts[rare_layout].node < n) rare_layout += 1;
+        const display: style.Display = if (rare_layout < rare_layouts.len and rare_layouts[rare_layout].node == n) rare_layouts[rare_layout].display else .flex;
+        while (description < described.len and described[description].node < n) description += 1;
+        const role: accessibility.Role = if (description < described.len and described[description].node == n) described[description].role else .generic;
+        if (n != 0 and parents[n] == top.cells_node and (display == .table_cell or role == .cell)) {
+            if (top.cells != 0) try addBreak(core, .cell);
+            top.cells += 1;
+        }
+        if (display.holdsCells() or role == .row) {
+            context.cells_node = n;
+            context.cells = 0;
+            is_changed = true;
+            try addBreak(core, .row);
         }
 
         while (target < targets.len and targets[target].node < n) target += 1;
@@ -867,6 +906,12 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .annotated = annotated,
         });
     }
+}
+
+/// Adds where a table parts the text before from the next one.
+fn addBreak(core: *Core, kind: Writer.Break.Kind) Allocator.Error!void {
+    const state = &core.selection;
+    try state.breaks.append(core.gpa, .{ .source = @intCast(state.sources.items.len), .kind = kind });
 }
 
 /// Whether element `n` is a paragraph: one of `paragraphs` at `from` or
@@ -1163,67 +1208,49 @@ fn keepRow(core: *Core, system: anytype, which: u1, index: usize, offset: u32) @
     if (source.list == no_key) return;
     var first = index;
     while (first > 0 and sources[first - 1].list == source.list and sources[first - 1].row == source.row) first -= 1;
+    var before: Writer = .init(core, &kept.before, first);
+    defer before.finish();
+    var after: Writer = .init(core, &kept.after, index);
+    defer after.finish();
     var i = first;
     while (i < sources.len and sources[i].list == source.list and sources[i].row == source.row) : (i += 1) {
         if (sources[i].used == .none or sources[i].annotated != null) continue;
         const bytes = try rowsOf(core, system, i);
+        try before.next(i);
+        try after.next(i);
         if (sources[i].annotations != 0) {
             @branchHint(.unlikely);
             const at: Place = .{ .index = index, .offset = offset };
-            try appendAnnotated(core, system, &kept.before, .{ .start = .{ .index = first, .offset = 0 }, .end = at, .is_forward = true }, i, bytes);
-            try appendAnnotated(core, system, &kept.after, .{ .start = at, .end = .{ .index = sources.len, .offset = 0 }, .is_forward = true }, i, bytes);
+            try writeAnnotated(core, system, &before, .{ .start = .{ .index = first, .offset = 0 }, .end = at, .is_forward = true }, i, bytes);
+            try writeAnnotated(core, system, &after, .{ .start = at, .end = .{ .index = sources.len, .offset = 0 }, .is_forward = true }, i, bytes);
             continue;
         }
-        const cut: usize = if (i < index) bytes.len else if (i > index) 0 else @min(offset, bytes.len);
-        try appendText(core.gpa, &kept.before, bytes[0..cut]);
-        try appendText(core.gpa, &kept.after, bytes[cut..]);
+        const size: u32 = @intCast(bytes.len);
+        const cut = if (i < index) size else if (i > index) 0 else @min(offset, size);
+        try before.writePart(sources[i], bytes, .{ 0, cut });
+        try after.writePart(sources[i], bytes, .{ cut, size });
     }
 }
 
-/// Appends the part that `range` holds of source `index`, a paragraph that shows
+/// Writes the part that `range` holds of source `index`, a paragraph that shows
 /// `bytes`, with that of each of its annotations where it stands in the
 /// document, as a browser copies ruby.
-noinline fn appendAnnotated(core: *Core, system: anytype, out: *std.ArrayList(u8), range: Range, index: usize, bytes: []const u8) @TypeOf(system.*).Error!void {
+noinline fn writeAnnotated(core: *Core, system: anytype, writer: *Writer, range: Range, index: usize, bytes: []const u8) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     const sources = state.sources.items;
     const part = partOf(state, range, index, bytes.len) orelse .{ 0, 0 };
     var at = part[0];
-    var is_joined = false;
     for (sources[index + 1 ..][0..sources[index].annotations], index + 1..) |source, i| {
         const found = source.annotated orelse continue;
         if (found.source != index) continue;
         const to = std.math.clamp(found.offset, at, part[1]);
-        is_joined = try appendPart(core.gpa, out, bytes[at..to], is_joined);
+        try writer.writePart(sources[index], bytes, .{ at, to });
         at = to;
         const inner = try rowsOf(core, system, i);
-        const held = partOf(state, range, i, inner.len) orelse continue;
-        is_joined = try appendPart(core.gpa, out, inner[held[0]..held[1]], is_joined);
+        try writer.writePart(source, inner, partOf(state, range, i, inner.len) orelse continue);
     }
-    _ = try appendPart(core.gpa, out, bytes[at..part[1]], is_joined);
+    try writer.writePart(sources[index], bytes, .{ at, part[1] });
 }
-
-/// Appends `bytes` to `out` on a line of its own, without the mark that
-/// stands for a box among the texts of a paragraph.
-fn appendText(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8) Allocator.Error!void {
-    _ = try appendPart(gpa, out, bytes, false);
-}
-
-/// `appendText`, on the line that `out` ends in where `is_joined`. Returns
-/// whether what comes after goes on that line.
-fn appendPart(gpa: Allocator, out: *std.ArrayList(u8), bytes: []const u8, is_joined: bool) Allocator.Error!bool {
-    if (bytes.len == 0) return is_joined;
-    try out.ensureUnusedCapacity(gpa, bytes.len + 1);
-    if (out.items.len != 0 and !is_joined) out.appendAssumeCapacity('\n');
-    var rest = bytes;
-    while (std.mem.find(u8, rest, object_replacement)) |at| {
-        out.appendSliceAssumeCapacity(rest[0..at]);
-        rest = rest[at + object_replacement.len ..];
-    }
-    out.appendSliceAssumeCapacity(rest);
-    return true;
-}
-
-const object_replacement = "\u{fffc}";
 
 /// The part of source `index` that a selection over `range` holds, as
 /// bytes of its text `len` long, or null when it holds none of it.
@@ -1335,35 +1362,41 @@ fn collect(core: *Core, system: anytype, target: ?input.Selection) @TypeOf(syste
     out.clearRetainingCapacity();
     const start_kept = &state.kept[@intFromBool(!range.is_forward)];
     const end_kept = &state.kept[@intFromBool(range.is_forward)];
-    if (range.start.is_missing) try appendText(core.gpa, out, start_kept.after.items);
-    var is_provided = wanted == null;
     const reach = reachOf(state, range);
+    var writer: Writer = .init(core, out, reach[0]);
+    if (range.start.is_missing) try writer.block(start_kept.after.items);
+    var is_provided = wanted == null;
     for (reach[0]..reach[1]) |i| {
         const source = sources[i];
         // Its paragraph appends it.
         if (source.annotated != null) continue;
         if (wanted) |rows| {
             const is_listed = source.list == rows.list;
-            if (is_listed and source.row >= rows.rows.first and source.row < rows.rows.end) continue;
+            if (is_listed and source.row >= rows.rows.first and source.row < rows.rows.end) {
+                writer.skip(i);
+                continue;
+            }
             const is_past = if (is_listed) source.row >= rows.rows.end else i > range.start.index;
             if (!is_provided and is_past and state.provided.items.len != 0) {
-                try appendText(core.gpa, out, state.provided.items);
+                try writer.block(state.provided.items);
                 is_provided = true;
             }
         }
         const bytes = try rowsOf(core, system, i);
+        try writer.next(i);
         if (source.annotations != 0) {
             @branchHint(.unlikely);
-            try appendAnnotated(core, system, out, range, i, bytes);
+            try writeAnnotated(core, system, &writer, range, i, bytes);
             continue;
         }
         var part = partOf(state, range, i, bytes.len) orelse continue;
         if (range.start.is_missing and i == range.start.index) part[0] = 0;
         if (range.end.is_missing and i == range.end.index) part[1] = @intCast(bytes.len);
-        try appendText(core.gpa, out, bytes[part[0]..part[1]]);
+        try writer.writePart(source, bytes, part);
     }
-    if (!is_provided and state.provided.items.len != 0) try appendText(core.gpa, out, state.provided.items);
-    if (range.end.is_missing) try appendText(core.gpa, out, end_kept.before.items);
+    if (!is_provided) try writer.block(state.provided.items);
+    if (range.end.is_missing) try writer.block(end_kept.before.items);
+    writer.finish();
 
     try setText(core, out.items);
     if (target) |selection| if (out.items.len != 0) try core.text_input.copy(core.gpa, selection, out.items);
@@ -1464,12 +1497,12 @@ test {
     _ = nearest;
     _ = paint;
     _ = @import("selection/paint_test.zig");
+    _ = @import("selection/copy_test.zig");
     _ = @import("selection/drag_test.zig");
     _ = @import("selection/look_test.zig");
 }
 
 const testing = std.testing;
-const style = @import("style.zig");
 const Harness = @import("testing.zig").Harness;
 const Ui = @import("Ui.zig");
 

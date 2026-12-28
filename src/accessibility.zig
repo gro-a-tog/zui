@@ -160,6 +160,16 @@ pub const Description = struct {
 
     pub const Checked = enum { off, on, mixed };
 
+    /// Whether a copy of selected text reads it: the name of a picture, and
+    /// which cells are in one row.
+    pub fn isCopied(description: Description) bool {
+        return switch (description.role) {
+            .image => description.name != null,
+            .row, .cell => true,
+            else => false,
+        };
+    }
+
     /// The states the description declares.
     pub fn states(description: Description) States {
         var set: States = .empty;
