@@ -39,6 +39,9 @@ held: ?Held = null,
 /// The last press that landed on an element, which the next one counts on
 /// from. A drag forgets it.
 last: ?Last = null,
+/// Whether `last` is a press of the right button that asked for a menu and is
+/// still down.
+is_asking: bool = false,
 /// When presses count as one click after another.
 multi_click: MultiClick = .{},
 /// The shape the pointer shows now.
@@ -56,6 +59,10 @@ pub const Button = input.Event.Button;
 /// pixels along either axis, the pointer may move before the press is a
 /// drag.
 pub const drag_distance: f32 = 4;
+
+/// How long the button that asked for a menu stays down before its release
+/// chooses from it.
+pub const menu_hold: std.Io.Duration = .fromMilliseconds(200);
 
 /// When a press counts one more than the press before it.
 pub const MultiClick = struct {
@@ -493,6 +500,7 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         // The release of the press before never came.
         try letGo(core, .cancel);
     }
+    pointer.is_asking = false;
     if (button == .right and try askForMenu(core, at)) return;
     if (pointer.innermostPressable()) |over| {
         const now: i64 = @intCast(core.now.nanoseconds);
@@ -507,6 +515,13 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
     if (button == .left) try focus.pointerPressed(core);
 }
 
+/// Asks for a menu at `at`, where a press of the right button has dismissed
+/// another. The press does nothing else.
+pub fn askAgain(core: *Core, at: Point) Allocator.Error!void {
+    try place(core, at);
+    if (core.pointer.held == null) _ = try askForMenu(core, at);
+}
+
 /// Tells the innermost element the pointer is over whose body asks for a
 /// menu that one was asked for at `at`, as a browser sends `contextmenu`
 /// outward from the innermost element. False when no body asks.
@@ -516,9 +531,29 @@ fn askForMenu(core: *Core, at: Point) Allocator.Error!bool {
         if (over.flags.menu) break over;
     } else return false;
     const target = locate(core, over.ref) orelse return false;
-    pointer.last = null;
+    pointer.last = .{ .ref = over.ref, .button = .right, .position = at, .at = @intCast(core.now.nanoseconds), .count = 0 };
+    pointer.is_asking = true;
     try event_pass.run(core, target.view, .{ .pointer = .{ .target = over.ref.element, .event = .{ .menu = at } } });
     return true;
+}
+
+/// The right button that asked for a menu went up at `at`. On an element of
+/// the menu, away from the press, that is a click there, so that a menu can be
+/// chosen from with one press. A press let go at once chooses nothing.
+fn chooseAsked(core: *Core, at: Point) Allocator.Error!void {
+    const pointer = &core.pointer;
+    pointer.is_asking = false;
+    const asked = pointer.last orelse return;
+    if (core.now.nanoseconds - asked.at < menu_hold.nanoseconds) return;
+    if (@abs(at.x - asked.position.x) <= drag_distance and @abs(at.y - asked.position.y) <= drag_distance) return;
+    const over = pointer.innermostPressable() orelse return;
+    if (!over.flags.clickable) return;
+    const target = locate(core, over.ref) orelse return;
+    if (!Layer.isInOneWithout(core, target, locate(core, asked.ref))) return;
+    try event_pass.run(core, target.view, .{ .pointer = .{
+        .target = over.ref.element,
+        .event = .{ .click = .{ .button = .left, .count = 1, .position = at, .mods = core.modifiers } },
+    } });
 }
 
 /// Starts or extends a selection of text with a press of the left button
@@ -641,11 +676,13 @@ pub fn scrollChained(core: *Core, at: Point, delta: Point, chain: *scrolling.Cha
 /// Button `button` went up at `at`. When it went down on a clickable element
 /// that is the innermost one a press lands on under the pointer now, and
 /// the press did not become a drag, that is a click, and the bodies on the
-/// way to the element's view run for it. The release of a drag ends it. The
-/// window is laid out, as for `press`.
+/// way to the element's view run for it. The release of a drag ends it, and
+/// that of a press that asked for a menu may choose from it. The window is
+/// laid out, as for `press`.
 pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
     try place(core, at);
     const pointer = &core.pointer;
+    if (button == .right and pointer.is_asking) return chooseAsked(core, at);
     const held = pointer.held orelse return;
     if (held.button != button) return;
     if (held.dragged != null) return letGo(core, .end);
@@ -666,6 +703,7 @@ pub fn release(core: *Core, at: Point, button: Button) Allocator.Error!void {
 /// pointer away.
 pub fn leave(core: *Core) Allocator.Error!void {
     try place(core, null);
+    core.pointer.is_asking = false;
     if (core.pointer.held != null) try letGo(core, .cancel);
 }
 
@@ -2721,4 +2759,123 @@ test kindOf {
     try testing.expectEqual(Payload.Kind.files, kindOf(Files));
     try testing.expect(kindOf(Card) != kindOf(u32));
     try testing.expect(@backingInt(kindOf(Card)) > @backingInt(Payload.Kind.text));
+}
+
+/// Two messages of 100 by 60 beside each other, each with a clickable reaction
+/// of 20 by 20 in its corner. The menu of the one that `open` names lies under
+/// it, with two items of 100 by 20, from 60 down. In a popover, both messages
+/// stand in an anchored element of their own.
+const Messages = struct {
+    open: ?u32 = null,
+
+    pub const Props = struct { log: *Log, is_popover: bool = false };
+
+    const Log = struct {
+        asked: [2]u32 = @splat(0),
+        dismissed: u32 = 0,
+        reacted: u32 = 0,
+        chosen: ?usize = null,
+    };
+
+    pub fn render(self: *Messages, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .id = .named("page"), .width = .fill, .height = .{ .fixed = 0 } });
+        defer ui.close(page);
+        const line = ui.open(.{
+            .id = .named("line"),
+            .direction = .row,
+            .position = if (props.is_popover) .{ .anchored = .{ .to = page, .side = .bottom, .alignment = .start } } else .static,
+        });
+        defer ui.close(line);
+        for (0..2) |i| {
+            const message = ui.open(.{ .id = .index(i), .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 } });
+            defer ui.close(message);
+            if (ui.askedForMenu(message) != null) {
+                props.log.asked[i] += 1;
+                self.open = @intCast(i);
+            }
+            const reaction = ui.open(.{ .id = .index(10 + i), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .clickable = true });
+            ui.close(reaction);
+            if (ui.wasClicked(reaction)) props.log.reacted += 1;
+            if (self.open == @as(u32, @intCast(i))) self.menu(ui, props.log, message);
+        }
+    }
+
+    fn menu(self: *Messages, ui: *Ui, log: *Log, message: Ui.Node) void {
+        const box = ui.open(.{ .id = .named("menu"), .position = .{ .anchored = .{ .to = message, .side = .bottom, .alignment = .start } }, .dismiss = .outside_press });
+        defer ui.close(box);
+        if (ui.wasDismissed(box)) {
+            log.dismissed += 1;
+            self.open = null;
+        }
+        for (0..2) |i| {
+            const item = ui.open(.{ .id = .index(20 + i), .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .clickable = true });
+            ui.close(item);
+            if (!ui.wasClicked(item)) continue;
+            log.chosen = i;
+            self.open = null;
+        }
+    }
+
+    fn button(driver: *Harness.Driver, at: Point, which: Button, is_pressed: bool) !void {
+        try driver.act(&.{ .{ .pointer_move = at }, .{ .pointer_button = .{ .position = at, .button = which, .pressed = is_pressed } } });
+    }
+};
+
+test "letting go of the button that asked for a menu chooses the item it moved to" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Messages.Log = .{};
+    const driver = try harness.openWindow(Messages, .{ .log = &log }, .{ .size = .{ .w = 200, .h = 120 } });
+    const message: Point = .{ .x = 50, .y = 55 };
+    const item: Point = .{ .x = 50, .y = 90 };
+
+    try Messages.button(driver, message, .right, true);
+    try harness.advance(menu_hold);
+    try Messages.button(driver, item, .right, false);
+    try testing.expectEqual(Messages.Log{ .asked = .{ 1, 0 }, .chosen = 1 }, log);
+
+    // Let go at once, or where it went down, it leaves the menu open.
+    log = .{};
+    try Messages.button(driver, message, .right, true);
+    try Messages.button(driver, item, .right, false);
+    try testing.expectEqual(Messages.Log{ .asked = .{ 1, 0 } }, log);
+    try Messages.button(driver, .{ .x = 50, .y = 59 }, .right, true);
+    try harness.advance(menu_hold);
+    try Messages.button(driver, .{ .x = 50, .y = 62 }, .right, false);
+    try testing.expectEqual(Messages.Log{ .asked = .{ 2, 0 }, .dismissed = 1 }, log);
+    try Messages.button(driver, item, .left, true);
+    try Messages.button(driver, item, .left, false);
+    try testing.expectEqual(1, log.chosen);
+}
+
+test "letting go of the button that asked for a menu clicks nothing beside the menu" {
+    for ([_]bool{ false, true }) |is_popover| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var log: Messages.Log = .{};
+        const driver = try harness.openWindow(Messages, .{ .log = &log, .is_popover = is_popover }, .{ .size = .{ .w = 200, .h = 120 } });
+        try Messages.button(driver, .{ .x = 50, .y = 40 }, .right, true);
+        try harness.advance(menu_hold);
+        try Messages.button(driver, .{ .x = 110, .y = 10 }, .right, false);
+        try testing.expectEqual(Messages.Log{ .asked = .{ 1, 0 } }, log);
+    }
+}
+
+test "a press of the right button outside an open menu dismisses it and asks for the one there" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Messages.Log = .{};
+    const driver = try harness.openWindow(Messages, .{ .log = &log }, .{ .size = .{ .w = 200, .h = 120 } });
+    const first: Point = .{ .x = 50, .y = 40 };
+    const second: Point = .{ .x = 150, .y = 40 };
+    for ([_]Point{ first, second, second }) |at| {
+        try Messages.button(driver, at, .right, true);
+        try Messages.button(driver, at, .right, false);
+    }
+    try testing.expectEqual(Messages.Log{ .asked = .{ 1, 2 }, .dismissed = 2 }, log);
+
+    // Where no body asks, the press only dismisses.
+    try Messages.button(driver, .{ .x = 50, .y = 110 }, .right, true);
+    try Messages.button(driver, .{ .x = 50, .y = 110 }, .right, false);
+    try testing.expectEqual(Messages.Log{ .asked = .{ 1, 2 }, .dismissed = 3 }, log);
 }
