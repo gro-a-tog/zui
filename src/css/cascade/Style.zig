@@ -1379,22 +1379,24 @@ const axis_groups = [_][2]Property{
 };
 
 /// The properties of each CSS property that sets longhands, as
-/// `css.longhandsOf` names them, whose names are those of the properties
-/// here. `propertiesOf` reads it for a property its own table does not
-/// list.
+/// `css.longhandsOf` and `css.gapLonghandsOf` name them, whose names are
+/// those of the properties here. `propertiesOf` reads it for a property its
+/// own table does not list.
 const longhands = std.StaticStringMap([]const Property).initComptime(list: {
     @setEvalBranchQuota(2_000_000);
     var count: usize = 0;
     for (properties.mapped) |entry| {
-        if (classes.longhandsOf(entry.property).len != 0) count += 1;
+        if (classes.longhandsOf(entry.property).len + classes.gapLonghandsOf(entry.property).len != 0) count += 1;
     }
     var entries: [count]struct { []const u8, []const Property } = undefined;
     var at: usize = 0;
     for (properties.mapped) |entry| {
         const of = classes.longhandsOf(entry.property);
-        if (of.len == 0) continue;
-        var found: [of.len]Property = undefined;
-        for (of, &found) |longhand, *property| property.* = @field(Property, @tagName(longhand));
+        const of_gaps = classes.gapLonghandsOf(entry.property);
+        if (of.len + of_gaps.len == 0) continue;
+        var found: [of.len + of_gaps.len]Property = undefined;
+        for (of, found[0..of.len]) |longhand, *property| property.* = @field(Property, @tagName(longhand));
+        for (of_gaps, found[of.len..]) |longhand, *property| property.* = @field(Property, @tagName(longhand));
         const final = found;
         entries[at] = .{ entry.property, &final };
         at += 1;

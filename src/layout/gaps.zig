@@ -174,6 +174,11 @@ pub const Scratch = struct {
         noted.between.clearRetainingCapacity();
     }
 
+    /// Forgets the lines of that container, which `noteLine` then notes in order.
+    pub fn startLines(scratch: *Scratch, gpa: Allocator, index: u32) Allocator.Error!void {
+        (try scratch.notedAt(gpa, index)).lines.clearRetainingCapacity();
+    }
+
     /// Notes the gap from `edges[0]` to `edges[1]` between two items that follow
     /// each other in a line of that container.
     pub fn noteItemGap(scratch: *Scratch, gpa: Allocator, index: u32, edges: [2]f32) Allocator.Error!void {
@@ -183,11 +188,10 @@ pub const Scratch = struct {
 
     /// Notes a line of the flex container whose lengths are at `index`, which
     /// is `size` across it from `at` on and holds `count` items, after those it
-    /// placed before, or as the first. Where `mirrored` is the size of the
-    /// container across, the lines run from its end.
-    pub noinline fn noteLine(scratch: *Scratch, gpa: Allocator, index: u32, is_first: bool, at: f32, size: f32, count: u32, mirrored: ?f32) Allocator.Error!void {
+    /// placed before. Where `mirrored` is the size of the container across, the
+    /// lines run from its end.
+    pub noinline fn noteLine(scratch: *Scratch, gpa: Allocator, index: u32, at: f32, size: f32, count: u32, mirrored: ?f32) Allocator.Error!void {
         const lines = &(try scratch.notedAt(gpa, index)).lines;
-        if (is_first) lines.clearRetainingCapacity();
         const start = if (mirrored) |inner| inner - at - size else at;
         try lines.append(gpa, .{ .edges = .{ start, start + size }, .count = count });
     }

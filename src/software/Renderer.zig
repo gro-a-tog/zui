@@ -3596,19 +3596,21 @@ test "a translucent border lets the background show through it" {
     try expectPixel(&renderer, 10, 10, .rgb(0x000064));
 }
 
-test "a side of a box as wide as that side shows both halves of its style, across from its own edge" {
-    const cases = [_]struct { style.BorderStyles, geometry.Edges, Rect, [2][2]usize }{
-        .{ .{ .left = .groove }, .{ .left = 6 }, .{ .x = 4, .y = 2, .w = 6, .h = 16 }, .{ .{ 5, 10 }, .{ 8, 10 } } },
-        .{ .{ .top = .groove }, .{ .top = 6 }, .{ .x = 2, .y = 4, .w = 16, .h = 6 }, .{ .{ 10, 5 }, .{ 10, 8 } } },
+test "a double side as wide as its box shows both its lines, across from its own edge" {
+    const across: Rect = .{ .x = 4, .y = 2, .w = 6, .h = 16 };
+    const down: Rect = .{ .x = 2, .y = 4, .w = 16, .h = 6 };
+    const cases = [_]struct { style.BorderStyles, geometry.Edges, Rect }{
+        .{ .{ .left = .double }, .{ .left = 6 }, across }, .{ .{ .right = .double }, .{ .right = 6 }, across },
+        .{ .{ .top = .double }, .{ .top = 6 }, down },     .{ .{ .bottom = .double }, .{ .bottom = 6 }, down },
     };
+    const ink: Color = .rgb(0xc86432);
     for (cases) |case| {
-        const styles, const widths, const rect, const points = case;
-        var renderer = try drawRecords(.{ 20, 20 }, &.{.styledQuad(.{ .rect = rect, .border_color = .rgb(0xc86432), .border_widths = widths }, styles)});
+        const styles, const widths, const rect = case;
+        var renderer = try drawRecords(.{ 20, 20 }, &.{.styledQuad(.{ .rect = rect, .border_color = ink, .border_widths = widths }, styles)});
         defer renderer.deinit();
-        const first = pixelAt(&renderer, points[0][0], points[0][1]);
-        const second = pixelAt(&renderer, points[1][0], points[1][1]);
-        try testing.expect(!std.meta.eql(first, second));
-        try testing.expect(!std.meta.eql(first, black) and !std.meta.eql(second, black));
+        for ([_]Color{ ink, ink, black, black, ink, ink }, 4..) |expected, at| {
+            if (rect.w == 6) try expectPixel(&renderer, at, 10, expected) else try expectPixel(&renderer, 10, at, expected);
+        }
     }
 }
 

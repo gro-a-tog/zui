@@ -849,29 +849,9 @@ pub const Longhands = struct {
     shape_outside: ??*const style.FloatShape.Outside = null,
     shape_margin: ?style.Distance = null,
     shape_image_threshold: ?f32 = null,
-    /// The lines in the gaps of a container, as css-gaps-1 has them.
-    /// `gap_ink` is the text color, which a declaration that draws a line
-    /// reads for a line of no color.
-    column_rule_width: ?style.gap_rules.List(f32) = null,
-    column_rule_style: ?style.gap_rules.List(style.BorderStyle) = null,
-    column_rule_color: ?style.gap_rules.List(?Color) = null,
-    column_rule_break: ?style.gap_rules.Break = null,
-    column_rule_visibility_items: ?style.gap_rules.Visibility = null,
-    column_rule_inset_cap_start: ?style.gap_rules.Inset = null,
-    column_rule_inset_cap_end: ?style.gap_rules.Inset = null,
-    column_rule_inset_junction_start: ?style.gap_rules.Inset = null,
-    column_rule_inset_junction_end: ?style.gap_rules.Inset = null,
-    row_rule_width: ?style.gap_rules.List(f32) = null,
-    row_rule_style: ?style.gap_rules.List(style.BorderStyle) = null,
-    row_rule_color: ?style.gap_rules.List(?Color) = null,
-    row_rule_break: ?style.gap_rules.Break = null,
-    row_rule_visibility_items: ?style.gap_rules.Visibility = null,
-    row_rule_inset_cap_start: ?style.gap_rules.Inset = null,
-    row_rule_inset_cap_end: ?style.gap_rules.Inset = null,
-    row_rule_inset_junction_start: ?style.gap_rules.Inset = null,
-    row_rule_inset_junction_end: ?style.gap_rules.Inset = null,
-    rule_overlap: ?style.gap_rules.Overlap = null,
-    gap_ink: ?Color = null,
+    /// The longhands of css-gaps-1, null where the class sets none. Behind a
+    /// pointer, as few classes set one.
+    gap_rules: ?*const GapRules = null,
 
     pub const Name = std.meta.FieldEnum(Longhands);
 
@@ -921,14 +901,6 @@ pub const Longhands = struct {
         .break_before, .break_after,  .break_inside, .orphans,     .widows,      .box_decoration_break,
     };
 
-    /// The longhands of the lines in gaps, which no class composes.
-    pub const of_gap_rules = [_]Name{
-        .column_rule_width,           .column_rule_style,             .column_rule_color,                .column_rule_break,              .column_rule_visibility_items,
-        .column_rule_inset_cap_start, .column_rule_inset_cap_end,     .column_rule_inset_junction_start, .column_rule_inset_junction_end, .row_rule_width,
-        .row_rule_style,              .row_rule_color,                .row_rule_break,                   .row_rule_visibility_items,      .row_rule_inset_cap_start,
-        .row_rule_inset_cap_end,      .row_rule_inset_junction_start, .row_rule_inset_junction_end,      .rule_overlap,                   .gap_ink,
-    };
-
     /// The lists of a background past its images, which a class composes
     /// only with an image.
     pub const of_background = [_]Name{ .background_size, .background_position, .background_repeat, .background_clip, .background_origin, .background_attachment, .background_blend_mode, .background_position_x, .background_position_y };
@@ -975,6 +947,53 @@ pub const Longhands = struct {
             .columns = if (l.grid_template_columns) |tracks| tracks.is_subgrid else false,
             .rows = if (l.grid_template_rows) |tracks| tracks.is_subgrid else false,
         };
+    }
+};
+
+/// The lines in the gaps of a container, as css-gaps-1 has them, each null
+/// where the class does not set it. `gap_ink` is the text color, which a
+/// declaration that draws a line reads for a line of no color.
+pub const GapLonghands = struct {
+    column_rule_width: ?style.gap_rules.List(f32) = null,
+    column_rule_style: ?style.gap_rules.List(style.BorderStyle) = null,
+    column_rule_color: ?style.gap_rules.List(?Color) = null,
+    column_rule_break: ?style.gap_rules.Break = null,
+    column_rule_visibility_items: ?style.gap_rules.Visibility = null,
+    column_rule_inset_cap_start: ?style.gap_rules.Inset = null,
+    column_rule_inset_cap_end: ?style.gap_rules.Inset = null,
+    column_rule_inset_junction_start: ?style.gap_rules.Inset = null,
+    column_rule_inset_junction_end: ?style.gap_rules.Inset = null,
+    row_rule_width: ?style.gap_rules.List(f32) = null,
+    row_rule_style: ?style.gap_rules.List(style.BorderStyle) = null,
+    row_rule_color: ?style.gap_rules.List(?Color) = null,
+    row_rule_break: ?style.gap_rules.Break = null,
+    row_rule_visibility_items: ?style.gap_rules.Visibility = null,
+    row_rule_inset_cap_start: ?style.gap_rules.Inset = null,
+    row_rule_inset_cap_end: ?style.gap_rules.Inset = null,
+    row_rule_inset_junction_start: ?style.gap_rules.Inset = null,
+    row_rule_inset_junction_end: ?style.gap_rules.Inset = null,
+    rule_overlap: ?style.gap_rules.Overlap = null,
+    gap_ink: ?Color = null,
+
+    pub const Name = std.meta.FieldEnum(GapLonghands);
+};
+
+/// What a class sets of `GapLonghands`, and the declaration that set each of
+/// them last.
+pub const GapRules = struct {
+    longhands: GapLonghands = .{},
+    sources: [@typeInfo(GapLonghands).@"struct".field_names.len]u32 = @splat(0),
+
+    fn set(rules: *GapRules, comptime name: GapLonghands.Name, value: @FieldType(GapLonghands, @tagName(name)), declaration: u32) void {
+        @field(rules.longhands, @tagName(name)) = value;
+        rules.sources[@backingInt(name)] = declaration;
+    }
+
+    /// Sets the longhand `end` of the lines in the gaps of `axes`.
+    fn setAxes(rules: *GapRules, axes: GapRule.Axes, comptime end: []const u8, value: anytype, declaration: u32) void {
+        inline for (GapRule.Axes.all) |axis| {
+            if (axes.holds(axis)) rules.set(@field(GapLonghands.Name, @tagName(axis) ++ "_rule_" ++ end), value, declaration);
+        }
     }
 };
 
@@ -2012,6 +2031,13 @@ const Builder = struct {
         for (longhandsOf(mapping.property)) |name| switch (name) {
             inline else => |tag| @field(entry.longhands, @tagName(tag)) = initialLonghand(tag),
         };
+        if (entry.longhands.gap_rules) |held| if (GapRule.parse(mapping.property)) |rule| {
+            var rules = held.*;
+            for (rule.longhands()) |name| switch (name) {
+                inline else => |tag| @field(rules.longhands, @tagName(tag)) = null,
+            };
+            entry.longhands.gap_rules = b.keepOne(GapRules, rules) orelse return;
+        };
         // The sides of the padding and of a border's widths that the
         // declaration names go to 0, and the rest stay.
         if (std.mem.startsWith(u8, mapping.property, "padding")) {
@@ -2493,47 +2519,45 @@ const Builder = struct {
     fn applyGapRules(b: *Builder, entry: *Entry, property: []const u8, values: *Values) ?bool {
         const rule = GapRule.parse(property) orelse return null;
         const at = values.declaration;
+        var set: GapRules = if (entry.longhands.gap_rules) |held| held.* else .{};
         switch (rule.part) {
-            .overlap => setLonghand(entry, .rule_overlap, values.keyword(style.gap_rules.Overlap, &.{
+            .overlap => set.set(.rule_overlap, values.keyword(style.gap_rules.Overlap, &.{
                 .{ "row-over-column", .row_over_column }, .{ "column-over-row", .column_over_row },
             }) orelse return false, at),
             .line => {
                 const lines = values.ruleList(b, Values.RuleLine, Values.ruleLine) orelse return false;
-                setRule(entry, rule.axes, "width", b.partOf(f32, lines, "width") orelse return false, at);
-                setRule(entry, rule.axes, "style", b.partOf(style.BorderStyle, lines, "drawn") orelse return false, at);
-                setRule(entry, rule.axes, "color", b.partOf(?Color, lines, "color") orelse return false, at);
+                set.setAxes(rule.axes, "width", b.partOf(f32, lines, "width") orelse return false, at);
+                set.setAxes(rule.axes, "style", b.partOf(style.BorderStyle, lines, "drawn") orelse return false, at);
+                set.setAxes(rule.axes, "color", b.partOf(?Color, lines, "color") orelse return false, at);
             },
-            .width => setRule(entry, rule.axes, "width", values.ruleList(b, f32, Values.ruleWidth) orelse return false, at),
-            .style => setRule(entry, rule.axes, "style", values.ruleList(b, style.BorderStyle, Values.borderStyle) orelse return false, at),
-            .color => setRule(entry, rule.axes, "color", values.ruleList(b, ?Color, Values.ruleColor) orelse return false, at),
-            .@"break" => setRule(entry, rule.axes, "break", values.keyword(style.gap_rules.Break, &.{
+            .width => set.setAxes(rule.axes, "width", values.ruleList(b, f32, Values.ruleWidth) orelse return false, at),
+            .style => set.setAxes(rule.axes, "style", values.ruleList(b, style.BorderStyle, Values.borderStyle) orelse return false, at),
+            .color => set.setAxes(rule.axes, "color", values.ruleList(b, ?Color, Values.ruleColor) orelse return false, at),
+            .@"break" => set.setAxes(rule.axes, "break", values.keyword(style.gap_rules.Break, &.{
                 .{ "none", .none }, .{ "normal", .normal }, .{ "intersection", .intersection },
             }) orelse return false, at),
-            .@"visibility-items" => setRule(entry, rule.axes, "visibility_items", values.keyword(style.gap_rules.Visibility, &.{
+            .@"visibility-items" => set.setAxes(rule.axes, "visibility_items", values.keyword(style.gap_rules.Visibility, &.{
                 .{ "all", .all }, .{ "around", .around }, .{ "between", .between }, .{ "normal", .normal },
             }) orelse return false, at),
             inline .inset, .@"inset-cap", .@"inset-junction" => |part| {
                 const first = values.ruleInsets() orelse return false;
                 var insets = first ++ first;
                 if (part == .inset and values.isDelim('/')) insets[2..4].* = values.ruleInsets() orelse return false;
-                inline for (comptime part.ends(), 0..) |end, i| setRule(entry, rule.axes, end, insets[i], at);
+                inline for (comptime part.ends(), 0..) |end, i| set.setAxes(rule.axes, end, insets[i], at);
             },
             inline .@"inset-start", .@"inset-end", .@"inset-cap-start", .@"inset-cap-end", .@"inset-junction-start", .@"inset-junction-end" => |part| {
                 const inset = values.ruleInset() orelse return false;
-                inline for (comptime part.ends()) |end| setRule(entry, rule.axes, end, inset, at);
+                inline for (comptime part.ends()) |end| set.setAxes(rule.axes, end, inset, at);
             },
         }
         if (!values.isEnd()) return false;
-        // A line of no color takes the element's.
-        if (rule.part == .line or rule.part == .style) setLonghand(entry, .gap_ink, values.ink() orelse return false, at);
-        return true;
-    }
-
-    /// Sets the longhand `end` of the lines in the gaps of `axes`.
-    fn setRule(entry: *Entry, axes: GapRule.Axes, comptime end: []const u8, value: anytype, at: u32) void {
-        inline for (GapRule.Axes.all) |axis| {
-            if (axes.holds(axis)) setLonghand(entry, @field(Longhands.Name, @tagName(axis) ++ "_rule_" ++ end), value, at);
-        }
+        // A line of no color takes the element's, which the class may not
+        // know. The rest of the declaration counts even so.
+        const takes_ink = rule.part == .line or rule.part == .style;
+        const ink = if (takes_ink) values.ink() else null;
+        if (ink) |color| set.set(.gap_ink, color, at);
+        setLonghand(entry, .gap_rules, b.keepOne(GapRules, set) orelse return false, at);
+        return !takes_ink or ink != null;
     }
 
     /// The field `name` of each of `lines`, kept past the build.
@@ -3904,7 +3928,8 @@ const Builder = struct {
         b.composeImages(entry);
         // No field of the box holds a decoration, so the cascade composes
         // it, as `Ui.decorateText` declares one.
-        b.skipLonghands(entry, &(Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns ++ Longhands.of_gap_rules ++ Longhands.of_anchors));
+        b.skipLonghands(entry, &(Longhands.of_decoration ++ Longhands.of_spacing ++ Longhands.of_motion ++ Longhands.of_records ++ Longhands.of_scrolling ++ Longhands.of_columns ++ Longhands.of_anchors));
+        if (l.gap_rules) |rules| b.skipGapRules(rules);
         // Nor a text's shadows.
         if (l.text_shadow != null) b.skipLonghand(entry, .text_shadow);
     }
@@ -4060,7 +4085,17 @@ const Builder = struct {
     /// Lists the declaration that set longhand `name` of `entry` last as
     /// waiting for context, once. Out of line, as few classes set one.
     noinline fn skipLonghand(b: *Builder, entry: *const Entry, name: Longhands.Name) void {
-        const source = entry.sources[@backingInt(name)];
+        b.skipOnce(entry.sources[@backingInt(name)]);
+    }
+
+    /// `skipLonghand` for each longhand that `rules` sets.
+    noinline fn skipGapRules(b: *Builder, rules: *const GapRules) void {
+        inline for (@typeInfo(GapLonghands).@"struct".field_names, rules.sources) |name, source| {
+            if (@field(rules.longhands, name) != null) b.skipOnce(source);
+        }
+    }
+
+    fn skipOnce(b: *Builder, source: u32) void {
         for (b.unmapped[0..b.unmapped_len]) |listed| {
             if (listed.declaration == source) return;
         }
@@ -4293,7 +4328,6 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
     if (std.mem.eql(u8, property, "shape-image-threshold")) return &.{.shape_image_threshold};
     if (std.meta.stringToEnum(Scrolling, property)) |name| return name.longhands();
     if (std.meta.stringToEnum(Columnar, property)) |name| return name.longhands();
-    if (GapRule.parse(property)) |rule| return rule.longhands();
     const layout = std.meta.stringToEnum(Layout, property) orelse return &.{};
     return switch (layout) {
         .display => &.{.display},
@@ -4351,6 +4385,13 @@ pub fn longhandsOf(property: []const u8) []const Longhands.Name {
         .@"inset-inline" => &.{ .inset_left, .inset_right },
         else => &.{},
     };
+}
+
+/// The longhands of css-gaps-1 that a declaration of `property` sets, none for
+/// a property of another specification.
+pub fn gapLonghandsOf(property: []const u8) []const GapLonghands.Name {
+    const rule = GapRule.parse(property) orelse return &.{};
+    return rule.longhands();
 }
 
 /// The longhands that the flow-relative shorthands of both sides of an
@@ -4643,15 +4684,15 @@ const GapRule = struct {
         return null;
     }
 
-    fn longhands(rule: GapRule) []const Longhands.Name {
+    fn longhands(rule: GapRule) []const GapLonghands.Name {
         switch (rule.part) {
             .overlap => return &.{.rule_overlap},
             inline else => |part| switch (rule.axes) {
                 inline else => |axes| return comptime names: {
-                    var found: []const Longhands.Name = if (part == .line or part == .style) &.{.gap_ink} else &.{};
+                    var found: []const GapLonghands.Name = if (part == .line or part == .style) &.{.gap_ink} else &.{};
                     for (Axes.all) |axis| {
                         if (!axes.holds(axis)) continue;
-                        for (part.ends()) |end| found = found ++ [_]Longhands.Name{@field(Longhands.Name, @tagName(axis) ++ "_rule_" ++ end)};
+                        for (part.ends()) |end| found = found ++ [_]GapLonghands.Name{@field(GapLonghands.Name, @tagName(axis) ++ "_rule_" ++ end)};
                     }
                     break :names found;
                 },

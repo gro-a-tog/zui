@@ -3593,6 +3593,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
             const name = @tagName(tag);
             const T = Style.FieldOf(tag);
             if (comptime @hasField(classes.Longhands, name)) return .of(T, @field(named.longhands, name) orelse return null);
+            if (comptime @hasField(classes.GapLonghands, name)) return .of(T, @field((named.longhands.gap_rules orelse return null).longhands, name) orelse return null);
             return .of(T, @field(box, name) orelse return null);
         },
     };
@@ -3603,7 +3604,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
 /// class reads whatever another side of the declaration waits for.
 pub fn isLonghand(property: Style.Property) bool {
     return switch (property) {
-        inline else => |tag| comptime @hasField(classes.Longhands, @tagName(tag)) or tag.whole() != null,
+        inline else => |tag| comptime @hasField(classes.Longhands, @tagName(tag)) or @hasField(classes.GapLonghands, @tagName(tag)) or tag.whole() != null,
     };
 }
 

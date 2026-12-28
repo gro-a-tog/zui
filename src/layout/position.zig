@@ -1631,6 +1631,10 @@ fn exactWidth(scratch: *const Scratch, tape: *const Tape) f32 {
     return if (std.math.isNan(exact)) scratch.part.nodes.items(.rect)[0].w else exact;
 }
 
+fn holdsText(kinds: []const Tape.Kind) bool {
+    return std.mem.findScalar(Tape.Kind, kinds, .text) != null;
+}
+
 /// How far `x` stands from the device pixel nearest it at `scale`.
 fn offPixel(x: f32, scale: f32) f32 {
     const off = x - @floor(x * scale + 0.5) / scale;
@@ -2128,12 +2132,14 @@ fn placeOut(
     else
         placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, turned != null and top != null and bottom != null and startsReversed(tape, containerAround(scratch, tape, n, record.position) orelse 0)[1]);
     // It is laid out again from where it stands between device pixels, so that
-    // its edges and glyphs round as those of a box in flow do.
+    // its edges and glyphs round as those of a box in flow do. One with a
+    // picture and no text keeps its size, so that the picture has the same
+    // place in it wherever it stands.
     // A marker holds one text alone, which starts at its corner.
     const corner: Point = .{ .x = offPixel(x - (margin_left orelse 0), space.scale), .y = offPixel(y - (margin_top orelse 0), space.scale) };
     if (is_marker) {
         if (comptime layout.keepsCorners(@TypeOf(context))) layout.leafCorner(context, @fromBackingInt(n + 1)).* = .fromParts(.{ @floatCast(corner.x * space.scale), @floatCast(corner.y * space.scale) });
-    } else if (corner.x != 0 or corner.y != 0) {
+    } else if ((corner.x != 0 or corner.y != 0) and (!fragments.hasPicture(tape, n) or holdsText(scratch.part.nodes.items(.kind)))) {
         var from = room;
         from.corner = corner;
         _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
