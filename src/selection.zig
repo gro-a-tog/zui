@@ -12,6 +12,7 @@ const css_flows = @import("layout/flows.zig");
 const css_fragments = @import("layout/fragments.zig");
 const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
+const css_position = @import("layout/position.zig");
 const ruby = @import("layout/ruby.zig");
 const input = @import("input.zig");
 const scene = @import("scene.zig");
@@ -83,6 +84,8 @@ const Source = struct {
     /// it, which is empty when they show none of it.
     visible: Rect,
     used: Used,
+    /// Where in the top layer it is, as `Context.layer` says.
+    layer: u32,
     /// The element that declared `all` or `contain` around it, or no key.
     all: Tape.Key,
     contain: Tape.Key,
@@ -189,6 +192,11 @@ pub const State = struct {
     /// The scene's segment of the highlight.
     segment: u32 = no_segment,
     records: std.ArrayList(scene.Record) = .empty,
+    /// The segment of the highlight over the open elements of the top layer,
+    /// and where in `top_records` those of each end.
+    top_segment: u32 = no_segment,
+    top_records: std.ArrayList(scene.Record) = .empty,
+    top_ends: std.ArrayList(u32) = .empty,
     sources: std.ArrayList(Source) = .empty,
     lists: std.ArrayList(Listed) = .empty,
     rows: text_element.SelectionRows = .empty,
@@ -207,6 +215,8 @@ pub const State = struct {
 
     pub fn deinit(state: *State, gpa: Allocator) void {
         state.records.deinit(gpa);
+        state.top_records.deinit(gpa);
+        state.top_ends.deinit(gpa);
         state.sources.deinit(gpa);
         state.lists.deinit(gpa);
         state.rows.deinit(gpa);
@@ -428,6 +438,9 @@ pub noinline fn finish(core: *Core, system: anytype) @TypeOf(system.*).Error!voi
 const Context = struct {
     /// One past the last element it reaches, in its tape.
     end: u32 = std.math.maxInt(u32),
+    /// One more than the index in `core.overlays.open` of the innermost open
+    /// element around it, or 0 for the page under the top layer.
+    layer: u32 = 0,
     used: Used = .text,
     all: Tape.Key = no_key,
     contain: Tape.Key = no_key,
@@ -498,7 +511,7 @@ const Placed = struct {
 
     fn of(tape: *const Tape, node: u32, scale: f32) Placed {
         if (tape.positionScratch()) |positions| {
-            if (positions.records.items.len != 0) return .{ .shift = hit.shift(tape, node, scale) };
+            if (positions.records.items.len != 0) return .{ .shift = hit.shift(tape, node, scale), .cut = css_position.shownPart(tape, node, scale) };
         }
         const clips = tape.clips.items;
         if (clips.len == 0) return .{};
@@ -536,6 +549,36 @@ fn annotatedAt(state: *const State, place: ruby.Place) ?Annotated {
     return null;
 }
 
+/// The layer that element `node` of view `index` starts, as `Context.layer`
+/// says, or null where it is no open element.
+fn layerOf(core: *const Core, index: u32, node: u32) ?u32 {
+    for (core.overlays.open.items, 1..) |entry, layer| {
+        if (entry.view == index and entry.node == node and entry.isPlaced(core)) return @intCast(layer);
+    }
+    return null;
+}
+
+/// The first layer that takes input: that of the last modal element to open.
+fn liveLayer(core: *const Core) u32 {
+    const open = core.overlays.open.items;
+    var layer = open.len;
+    while (layer != 0) : (layer -= 1) {
+        if (open[layer - 1].modal != null and open[layer - 1].isPlaced(core)) break;
+    }
+    return @intCast(layer);
+}
+
+/// The layer that the pointer finds at `point`.
+fn layerAt(core: *const Core, point: Point) u32 {
+    const open = core.overlays.open.items;
+    var layer = open.len;
+    while (layer != 0) : (layer -= 1) {
+        const entry = open[layer - 1];
+        if (entry.isPlaced(core) and !entry.isPreview(core) and hit.isInOpen(core, entry, point)) break;
+    }
+    return @intCast(layer);
+}
+
 fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Context) Allocator.Error!void {
     const state = &core.selection;
     const tape = &core.views.items(.tape)[index];
@@ -552,6 +595,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
     const has_rubies = if (tape.paragraphScratch()) |scratch| scratch.has_rubies else false;
     const targets = tape.targets.items;
     const clips = tape.clips.items;
+    const live = liveLayer(core);
     var paragraph: usize = 0;
     var target: usize = 0;
     var clip: usize = 0;
@@ -578,6 +622,11 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
         }
         var context = top.*;
         var is_changed = false;
+
+        if (layerOf(core, index, n)) |layer| {
+            context.layer = layer;
+            is_changed = true;
+        }
 
         while (clip < clips.len and clips[clip].node < n) clip += 1;
         if (clip < clips.len and clips[clip].node == n) {
@@ -638,7 +687,9 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
         const placed: Placed = .of(tape, n, scale);
         const rect = rects[n];
         const corner: Point = .{ .x = origin.x + rect.x - placed.shift.x, .y = origin.y + rect.y - placed.shift.y };
-        const shown = if (placed.cut) |cut| scene.intersect(visible, .{ .x = origin.x + cut.x, .y = origin.y + cut.y, .w = cut.w, .h = cut.h }) else visible;
+        // No clip around an open element cuts it, and the window alone does.
+        const around: Rect = if (context.layer == inherited.layer) visible else .{ .w = core.scene.viewport.w, .h = core.scene.viewport.h };
+        const shown = if (placed.cut) |cut| scene.intersect(around, .{ .x = origin.x + cut.x, .y = origin.y + cut.y, .w = cut.w, .h = cut.h }) else around;
         if (kind == .slot) {
             const padding = nodes.items(.layout)[n].padding;
             const child = nodes.items(.payload)[n];
@@ -659,7 +710,9 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
             .size = .{ .w = rect.w, .h = rect.h },
             .mode = css_flows.Lines.of(tape, n).mode,
             .visible = shown,
-            .used = context.used,
+            // HTML §6.3.1: what a modal dialog makes inert acts as `none`.
+            .used = if (context.layer < live) .none else context.used,
+            .layer = context.layer,
             .all = context.all,
             .contain = context.contain,
             .list = context.list,
@@ -685,16 +738,34 @@ fn rowsOf(core: *Core, system: anytype, index: usize) @TypeOf(system.*).Error![]
 }
 
 /// The place under `point`, in window coordinates: in the text that shows
-/// there, or in the one that shows nearest to it. Null in a window that
-/// shows no text a person can select.
+/// there, or in the one that shows nearest to it, among those of the open
+/// element under the point where it has any. Null in a window that shows no
+/// text a person can select.
 fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?Place {
     const state = &core.selection;
-    var best: ?usize = null;
     var best_column: ?u32 = null;
+    const index = nearestSource(core, point, layerAt(core, point), &best_column) orelse
+        nearestSource(core, point, null, &best_column) orelse return null;
+    const source = state.sources.items[index];
+    const bytes = try rowsOf(core, system, index);
+    const at = source.flowPoint(point);
+    if (best_column) |column| {
+        @branchHint(.unlikely);
+        return .{ .index = index, .offset = offsetInColumn(core, source, bytes, column, at) };
+    }
+    const row_index = state.rows.rowAt(at.y) orelse return .{ .index = index, .offset = 0 };
+    const row = state.rows.list.items[row_index];
+    return .{ .index = index, .offset = caret.offsetAt(state.rows.clustersOf(row), bytes[0..row.end], at.x) };
+}
+
+/// The source nearest to `point` among those of `layer`, or of every layer
+/// for null, and in `best_column` its column there. Null for none.
+fn nearestSource(core: *const Core, point: Point, layer: ?u32, best_column: *?u32) ?usize {
+    var best: ?usize = null;
     var best_along = std.math.inf(f32);
     var best_across = std.math.inf(f32);
-    for (state.sources.items, 0..) |source, i| {
-        if (source.used == .none) continue;
+    for (core.selection.sources.items, 0..) |source, i| {
+        if (source.used == .none or (layer != null and source.layer != layer.?)) continue;
         var column: ?u32 = null;
         const box = scene.intersect(source.visible, boxAt(core, source, point, &column));
         if (!(box.w > 0 and box.h > 0)) continue;
@@ -708,22 +779,12 @@ fn locate(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!?P
         // is inside the other or over it.
         if (across < best_across or (across == best_across and along <= best_along)) {
             best = i;
-            best_column = column;
+            best_column.* = column;
             best_along = along;
             best_across = across;
         }
     }
-    const index = best orelse return null;
-    const source = state.sources.items[index];
-    const bytes = try rowsOf(core, system, index);
-    const at = source.flowPoint(point);
-    if (best_column) |column| {
-        @branchHint(.unlikely);
-        return .{ .index = index, .offset = offsetInColumn(core, source, bytes, column, at) };
-    }
-    const row_index = state.rows.rowAt(at.y) orelse return .{ .index = index, .offset = 0 };
-    const row = state.rows.list.items[row_index];
-    return .{ .index = index, .offset = caret.offsetAt(state.rows.clustersOf(row), bytes[0..row.end], at.x) };
+    return best;
 }
 
 /// The box of `source`, in window coordinates, or where columns broke it, the
@@ -1155,7 +1216,7 @@ fn collect(core: *Core, system: anytype, target: ?input.Selection) @TypeOf(syste
     if (range.end.is_missing) try appendText(core.gpa, out, end_kept.before.items);
 
     try setText(core, out.items);
-    if (target) |selection| try core.text_input.copy(core.gpa, selection, out.items);
+    if (target) |selection| if (out.items.len != 0) try core.text_input.copy(core.gpa, selection, out.items);
     state.provided.clearRetainingCapacity();
     if (wanted != null and !answered) {
         wanted.?.target = target;
@@ -1226,10 +1287,18 @@ fn lookOf(core: *Core, index: usize) Allocator.Error!Look {
 fn highlight(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     state.records.clearRetainingCapacity();
+    state.top_records.clearRetainingCapacity();
+    state.top_ends.clearRetainingCapacity();
     if (state.isActive()) {
         if (rangeOf(state)) |range| {
             const reach = reachOf(state, range);
-            for (reach[0]..reach[1]) |i| try highlightSource(core, system, range, i);
+            for (0..core.overlays.open.items.len + 1) |layer| {
+                const records = if (layer == 0) &state.records else &state.top_records;
+                for (reach[0]..reach[1]) |i| {
+                    if (state.sources.items[i].layer == layer) try highlightSource(core, system, range, i, records);
+                }
+                if (layer != 0) try state.top_ends.append(core.gpa, @intCast(records.items.len));
+            }
         } else {
             // An end's element is gone, and the selection with it.
             state.anchor = null;
@@ -1238,9 +1307,23 @@ fn highlight(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     }
     const root = core.views.items(.segment)[Core.root];
     try scene.setHighlight(&core.scene, core.gpa, root, &state.segment, &state.records);
+    try scene.setTopHighlight(&core.scene, core.gpa, &state.top_segment, &state.top_records, state.top_ends.items);
 }
 
-fn highlightSource(core: *Core, system: anytype, range: Range, index: usize) @TypeOf(system.*).Error!void {
+/// What `scene.composeTop` draws over the open element at `index` of
+/// `core.overlays.open`: the highlight of what is selected in it, or null for
+/// none.
+pub fn topOver(core: *Core, index: usize) ?scene.Top {
+    const state = stateOf(core) orelse return null;
+    if (state.top_segment == no_segment) return null;
+    const runs = core.scene.segments.items[state.top_segment].clips.items;
+    if (index >= runs.len or runs[index].first == runs[index].end) return null;
+    return .{ .segment = state.top_segment, .run = @intCast(index), .offset = .{} };
+}
+
+/// Appends to `records` the highlight of the part of source `index` that
+/// `range` holds.
+fn highlightSource(core: *Core, system: anytype, range: Range, index: usize, records: *std.ArrayList(scene.Record)) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     const source = state.sources.items[index];
     if (source.used == .none or !(source.visible.w > 0 and source.visible.h > 0)) return;
@@ -1271,17 +1354,16 @@ fn highlightSource(core: *Core, system: anytype, range: Range, index: usize) @Ty
             const bottom = @round((shown.y + shown.h) * scale) / scale;
             const rect = scene.intersect(source.visible, .{ .x = left, .y = top, .w = right - left, .h = bottom - top });
             if (!(rect.w > 0 and rect.h > 0)) continue;
-            if (look.background.a != 0) try state.records.append(core.gpa, .quad(.{ .rect = rect, .background = look.background }));
-            if (look.color) |color| try recolor(core, source, rect, color);
+            if (look.background.a != 0) try records.append(core.gpa, .quad(.{ .rect = rect, .background = look.background }));
+            if (look.color) |color| try recolor(core, source, rect, color, records);
         }
     }
 }
 
-/// Appends the glyphs that source `source` drew inside `rect`, in window
-/// coordinates, in `color`, each cut to `rect`, so that the selected part
-/// of a text shows in the color `::selection` gives it over the highlight.
-fn recolor(core: *Core, source: Source, rect: Rect, color: Color) Allocator.Error!void {
-    const state = &core.selection;
+/// Appends to `records` the glyphs that source `source` drew inside `rect`,
+/// in window coordinates, in `color`, each cut to `rect`, so that the selected
+/// part of a text shows in the color `::selection` gives it over the highlight.
+fn recolor(core: *Core, source: Source, rect: Rect, color: Color, records: *std.ArrayList(scene.Record)) Allocator.Error!void {
     const views = core.views.slice();
     const tape = &views.items(.tape)[source.view];
     const drawn = core.scene.segments.items[views.items(.segment)[source.view]].records.items;
@@ -1310,7 +1392,7 @@ fn recolor(core: *Core, source: Source, rect: Rect, color: Color) Allocator.Erro
             const dx: u16 = @intFromFloat(@round((cut.x - at.x) * scale));
             const dy: u16 = @intFromFloat(@round((cut.y - at.y) * scale));
             copied.a = .{ record.a[0] + dx, record.a[1] + dy, @intFromFloat(@round(cut.w * scale)), @intFromFloat(@round(cut.h * scale)) };
-            try state.records.append(core.gpa, copied);
+            try records.append(core.gpa, copied);
         }
     }
 }
@@ -1446,6 +1528,66 @@ const Turned = struct {
             defer ui.close(around);
             ui.write("aaaa bbbb", look);
         }
+    }
+};
+
+/// Two texts of a page, at 10 and 70, and between them an element that opens
+/// over the second and holds a text 60 under its corner: a modal dialog, or
+/// one that hangs from the first text.
+const Covered = struct {
+    pub const Props = struct { over: *Over };
+    const Over = enum { nothing, dialog, popover };
+
+    const look: style.Text = .{ .size = 20, .line_height = 20 };
+    const box: style.Box = .{ .id = .named("over"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .padding = .{ .top = 60 }, .background = .rgb(0xffffff) };
+
+    pub fn render(_: *Covered, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10), .gap = 20 });
+        defer ui.close(page);
+        const first = ui.open(.{});
+        ui.write("page one", look);
+        ui.close(first);
+        {
+            // A clip of the page cuts nothing of what opens inside it.
+            const around = ui.open(.{ .height = .{ .fixed = 0 }, .clip = true });
+            defer ui.close(around);
+            var over = box;
+            switch (props.over.*) {
+                .nothing => {},
+                .dialog => {
+                    const dialog = ui.openModal(over, .{});
+                    defer ui.close(dialog.node);
+                    ui.write("over", look);
+                },
+                .popover => {
+                    over.position = .{ .anchored = .{ .to = first } };
+                    const popover = ui.open(over);
+                    defer ui.close(popover);
+                    ui.write("over", look);
+                },
+            }
+        }
+        ui.write("page two", look);
+    }
+};
+
+/// A scroll area 40 tall of ten texts, each 20 tall, under a text of the page,
+/// in a view that places an element or none.
+const Scrolled = struct {
+    pub const Props = struct { has_placed: bool };
+
+    pub fn render(_: *Scrolled, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .padding = .all(10) });
+        defer ui.close(page);
+        ui.write("above", .{ .size = 20, .line_height = 20 });
+        const list = ui.open(.{ .id = .named("list"), .height = .{ .fixed = 40 }, .width = .fill, .scroll = .vertical });
+        defer ui.close(list);
+        for (0..10) |i| {
+            const row = ui.open(.{ .id = .index(i) });
+            defer ui.close(row);
+            ui.write("aaaa", .{ .size = 20, .line_height = 20 });
+        }
+        if (props.has_placed) ui.close(ui.open(.{ .position = .relative, .width = .{ .fixed = 10 }, .height = .{ .fixed = 10 } }));
     }
 };
 
@@ -1595,6 +1737,79 @@ test "a drag that selects runs no body, lays nothing out, and damages the rows i
     try testing.expectEqual(0, total.event_passes);
     try testing.expectEqual(0, total.event_views);
     try testing.expectEqualStrings("llo world\nsecond lin", try taken(w, .primary));
+}
+
+test "the text of a modal dialog shows its selection over the dialog, and what is behind it takes no part (HTML §6.3.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var over: Covered.Over = .dialog;
+    const w = try harness.openWindow(Covered, .{ .over = &over }, .{ .size = .{ .w = 200, .h = 200 } });
+    const core = &w.window.core;
+    const corner = (try w.find(.{ .id = .named("over") })).rect;
+    // From the padding of the dialog, level with a text of the page, to its
+    // own text.
+    try dragBetween(w, .{ .x = corner.x + 3, .y = corner.y + 5 }, .{ .x = corner.x + 29, .y = corner.y + 70 });
+    try testing.expectEqualStrings("ove", try taken(w, .primary));
+    try testing.expectEqual(0, highlighted(w).len);
+    const state = stateOf(core).?;
+    const records = core.scene.segments.items[state.top_segment].records.items;
+    try testing.expectEqual(1, records.len);
+    try testing.expectEqual(Rect{ .x = corner.x, .y = corner.y + 60, .w = 30, .h = 20 }, records[0].rect);
+    const items = core.scene.items.items;
+    try testing.expectEqual(state.top_segment, items[items.len - 1].segment);
+    // Past the dialog, its end is nearest.
+    try dragBetween(w, .{ .x = corner.x + 11, .y = corner.y + 70 }, .{ .x = 190, .y = 190 });
+    try testing.expectEqualStrings("ver", try taken(w, .primary));
+}
+
+test "a selection of the page is none while a modal dialog is open, and shows again once it closes" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var over: Covered.Over = .nothing;
+    const w = try harness.openWindow(Covered, .{ .over = &over }, .{ .size = .{ .w = 200, .h = 200 } });
+    try dragBetween(w, .{ .x = 10, .y = 20 }, .{ .x = 49, .y = 20 });
+    try testing.expectEqualStrings("page", try taken(w, .primary));
+    for ([_]Covered.Over{ .dialog, .nothing }) |shown| {
+        const is_live = shown == .nothing;
+        over = shown;
+        w.window.core.invalidate(Core.root);
+        try w.settle();
+        try testing.expectEqual(@intFromBool(is_live), highlighted(w).len);
+        try testing.expect(copy(&w.window.core));
+        try w.settle();
+        if (is_live) try testing.expectEqualStrings("page", try taken(w, .clipboard)) else try testing.expectEqual(null, w.takeCopy(.clipboard));
+    }
+}
+
+test "a drag in an open element selects its text and not one of the page under it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var over: Covered.Over = .popover;
+    const w = try harness.openWindow(Covered, .{ .over = &over }, .{ .has_damage = true, .size = .{ .w = 200, .h = 200 } });
+    // From where it covers a text of the page to its own text.
+    try dragBetween(w, .{ .x = 13, .y = 75 }, .{ .x = 39, .y = 100 });
+    try testing.expectEqualStrings("ove", try taken(w, .primary));
+    // One that goes on to the page takes the texts of both.
+    for (0..3) |_| {
+        try dragBetween(w, .{ .x = 31, .y = 100 }, .{ .x = 29, .y = 20 });
+        try testing.expectEqualStrings("ge one\nov", try taken(w, .primary));
+        try testing.expectEqual(1, highlighted(w).len);
+    }
+    try testing.expectEqual(0, w.lastFrame().allocated_bytes);
+}
+
+test "a highlight ends where the scroll area around its text cuts it" {
+    for ([_]bool{ false, true }) |has_placed| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const w = try harness.openWindow(Scrolled, .{ .has_placed = has_placed }, .{ .size = .{ .w = 200, .h = 200 } });
+        try dragBetween(w, .{ .x = 10, .y = 40 }, .{ .x = 49, .y = 60 });
+        try testing.expectEqual(2, highlighted(w).len);
+        try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 30 });
+        const quads = highlighted(w);
+        try testing.expectEqual(1, quads.len);
+        try testing.expectEqual(Rect{ .x = 10, .y = 30, .w = 40, .h = 10 }, quads[0].rect);
+    }
 }
 
 test "a warm drag that selects allocates nothing" {
