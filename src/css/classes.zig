@@ -2530,7 +2530,7 @@ const Builder = struct {
                 set.setAxes(rule.axes, "style", b.partOf(style.BorderStyle, lines, "drawn") orelse return false, at);
                 set.setAxes(rule.axes, "color", b.partOf(?Color, lines, "color") orelse return false, at);
             },
-            .width => set.setAxes(rule.axes, "width", values.ruleList(b, f32, Values.ruleWidth) orelse return false, at),
+            .width => set.setAxes(rule.axes, "width", values.ruleList(b, f32, Values.lineWidth) orelse return false, at),
             .style => set.setAxes(rule.axes, "style", values.ruleList(b, style.BorderStyle, Values.borderStyle) orelse return false, at),
             .color => set.setAxes(rule.axes, "color", values.ruleList(b, ?Color, Values.ruleColor) orelse return false, at),
             .@"break" => set.setAxes(rule.axes, "break", values.keyword(style.gap_rules.Break, &.{
@@ -5465,12 +5465,6 @@ const Values = struct {
         return if (height < 0) null else height;
     }
 
-    /// The width of a line in a gap, in the pixels that css-backgrounds-3
-    /// §3.3 suggests for the keywords.
-    fn ruleWidth(v: *Values) ?f32 {
-        return v.maybeKeyword(f32, &.{ .{ "thin", 1 }, .{ "medium", style.gap_rules.Rule.medium }, .{ "thick", 5 } }) orelse v.length();
-    }
-
     /// The color of a line in a gap, null inside for `currentcolor`.
     fn ruleColor(v: *Values) ??Color {
         if (v.isKeyword("currentcolor")) return @as(?Color, null);
@@ -5496,7 +5490,7 @@ const Values = struct {
                 v.index = start;
             }
             if (!has.width) {
-                if (v.ruleWidth()) |found| {
+                if (v.lineWidth()) |found| {
                     made.width = found;
                     has.width = true;
                     continue;
@@ -8831,12 +8825,13 @@ const Values = struct {
         return .{ .grow = grow orelse 1, .shrink = shrink orelse 1, .basis = found_basis orelse .{ .length = .{ .fixed = 0 } } };
     }
 
-    /// A gap: `normal`, which is none, or a length or a percentage that is not
-    /// negative, or a calculation of both, which layout clamps. A gap
-    /// written as zero is the negative zero, by which
-    /// `style.columns.isNormal` tells it from `normal`.
+    /// A gap: `normal`, which is none, a keyword of `<line-width>` (css-gaps-1
+    /// §2.1), or a length or a percentage that is not negative, or a
+    /// calculation of both, which layout clamps. A gap written as zero is the
+    /// negative zero, by which `style.columns.isNormal` tells it from `normal`.
     fn gapLength(v: *Values) ?style.Distance {
         if (v.isKeyword("normal")) return .{};
+        if (v.lineKeyword()) |width| return .{ .px = width };
         const gap = v.signedDistance(.non_negative) orelse return null;
         return if (gap.px == 0 and gap.percent == 0) .{ .px = -0.0 } else gap;
     }
