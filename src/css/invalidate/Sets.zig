@@ -303,8 +303,19 @@ const Builder = struct {
     reads_empty: bool = false,
     /// The compound whose `:has()` is visited, for `Reach.anchored`.
     anchor: Anchor = undefined,
+    /// The keys of each `Key.several`, in one run.
+    several: std.ArrayList(Feature) = .empty,
 
-    const Anchor = struct { key: ?Feature, is_beside: bool, reach: Reach };
+    const Anchor = struct { key: Key, is_beside: bool, reach: Reach };
+
+    /// The keys an element that matches a compound has.
+    const Key = union(enum) {
+        /// None that every such element has.
+        any,
+        one: Feature,
+        /// One of a run of `several`.
+        several: Sheet.Range,
+    };
 
     /// What a feature's set has gathered.
     const Gathered = struct {
@@ -318,14 +329,16 @@ const Builder = struct {
             is_all: bool = false,
             keys: std.ArrayList(Feature) = .empty,
 
-            fn add(keys: *Keys, gpa: Allocator, target: ?Feature) Allocator.Error!void {
+            fn add(keys: *Keys, b: *const Builder, key: Key) Allocator.Error!void {
                 if (keys.is_all) return;
-                const key = target orelse {
-                    keys.is_all = true;
-                    keys.keys.clearAndFree(gpa);
-                    return;
-                };
-                try keys.keys.append(gpa, key);
+                switch (key) {
+                    .any => {
+                        keys.is_all = true;
+                        keys.keys.clearAndFree(b.gpa);
+                    },
+                    .one => |feature| try keys.keys.append(b.gpa, feature),
+                    .several => |run| try keys.keys.appendSlice(b.gpa, b.several.items[run.start..run.end]),
+                }
             }
         };
     };
@@ -338,13 +351,14 @@ const Builder = struct {
         }
         b.found.deinit(b.gpa);
         for (&b.anchors) |*keys| keys.keys.deinit(b.gpa);
+        b.several.deinit(b.gpa);
     }
 
     fn addEntry(b: *Builder, entry: Index.Entry) Allocator.Error!void {
         const complex = b.index.complexes[entry.selector];
         if (complex.is_never) return;
-        const target = b.keyOf(b.index.compounds[complex.compounds.end - 1]);
-        try b.visitComplex(entry.selector, entry.rule, .self, target, .{ .is_entry = true, .key = null });
+        const target = try b.keyOf(b.index.compounds[complex.compounds.end - 1], entry.rule);
+        try b.visitComplex(entry.selector, entry.rule, .self, target, .{ .is_entry = true, .key = .any });
         // A rule inside `@scope` matches under a scoping root and above its
         // limits, each the subject or an ancestor of it (css-cascade-6
         // §scope-limits), and the roots of an inner scope in the outer one.
@@ -354,7 +368,7 @@ const Builder = struct {
             for ([_]Sheet.Range{ scoped.start, scoped.limit }) |list| {
                 var part = list.start;
                 while (part < list.end) : (part = b.index.sheet.selectors[part].complex.end) {
-                    for ([_]Reach{ .self, .descendants }) |outer| try b.visitComplex(part, scoped.rule, outer, target, .{ .is_entry = false, .key = null });
+                    for ([_]Reach{ .self, .descendants }) |outer| try b.visitComplex(part, scoped.rule, outer, target, .{ .is_entry = false, .key = .any });
                 }
             }
         }
@@ -365,12 +379,12 @@ const Builder = struct {
     /// matched against the same element as. `is_argument` holds for one of
     /// the list of a `:has()`, each of whose compounds stands inside or
     /// beside the anchor.
-    const Visit = struct { is_entry: bool, key: ?Feature, is_argument: bool = false };
+    const Visit = struct { is_entry: bool, key: Key, is_argument: bool = false };
 
     /// Gathers the features of the complex selector at part `part`, of
     /// style rule `rule`, whose subject stands to the entry's subject as
-    /// `outer` says. `target` is the key of the entry's subject, or null.
-    fn visitComplex(b: *Builder, part: u32, rule: u32, outer: Reach, target: ?Feature, visit: Visit) Allocator.Error!void {
+    /// `outer` says. `target` is the key of the entry's subject.
+    fn visitComplex(b: *Builder, part: u32, rule: u32, outer: Reach, target: Key, visit: Visit) Allocator.Error!void {
         const complex = b.index.complexes[part];
         if (complex.is_never) return;
         const compounds = b.index.compounds;
@@ -382,14 +396,14 @@ const Builder = struct {
             const is_subject = k == last;
             try b.visitCompound(compounds[k], rule, reach, target, .{
                 .is_entry = visit.is_entry and is_subject,
-                .key = if (is_subject) visit.key else null,
+                .key = if (is_subject) visit.key else .any,
             });
         }
         // The rule around a nested rule matches what stands left of its
         // first compound, through that compound's combinator.
         if (complex.lead == .parent) {
             const reach = Reach.of(compounds[first].combinator).then(within(compounds[first + 1 .. last + 1])).then(outer);
-            try b.visitNesting(rule, reach, target);
+            try b.visitNesting(rule, reach, target, .any);
         }
     }
 
@@ -404,9 +418,9 @@ const Builder = struct {
     /// Gathers the features of one compound. `visit.is_entry` holds for an
     /// entry's subject compound, whose user action pseudo-classes the
     /// cascade decides.
-    fn visitCompound(b: *Builder, compound: Index.Compound, rule: u32, reach: Reach, target: ?Feature, visit: Visit) Allocator.Error!void {
-        const own_key = b.keyOf(compound);
-        const key = own_key orelse visit.key;
+    fn visitCompound(b: *Builder, compound: Index.Compound, rule: u32, reach: Reach, target: Key, visit: Visit) Allocator.Error!void {
+        const own_key = try b.keyOf(compound, rule);
+        const key = if (own_key == .any) visit.key else own_key;
         var i = compound.start;
         while (i < compound.end) {
             const prepared = b.index.prepared[i];
@@ -417,19 +431,20 @@ const Builder = struct {
                 .tag => try b.add(.{ .kind = .tag, .atom = prepared.atom }, reach, target),
                 .state, .not_state => try b.add(.declaredState(prepared.state), reach, target),
                 .user_state => {
-                    try b.anchors[@backingInt(prepared.user_state)].add(b.gpa, key);
+                    try b.anchors[@backingInt(prepared.user_state)].add(b, key);
                     if (!visit.is_entry) try b.add(.userState(prepared.user_state), reach, target);
                 },
                 .pseudo => try b.visitPseudo(i, rule, reach, target, key),
-                .nesting => try b.visitNesting(rule, reach, target),
+                .nesting => try b.visitNesting(rule, reach, target, key),
                 .any, .never, .namespaced => {},
             }
             i = prepared.next;
         }
-        if (own_key == null) try b.add(.universal, reach, target);
+        // An element that matches one with a key brings the key's feature.
+        if (own_key == .any) try b.add(.universal, reach, target);
     }
 
-    fn visitPseudo(b: *Builder, i: u32, rule: u32, reach: Reach, target: ?Feature, key: ?Feature) Allocator.Error!void {
+    fn visitPseudo(b: *Builder, i: u32, rule: u32, reach: Reach, target: Key, key: Key) Allocator.Error!void {
         const pseudo = b.index.sheet.selectors[i].pseudo_class;
         const arguments: Sheet.Range = .{ .start = i + 1, .end = pseudo.end };
         switch (pseudo.kind) {
@@ -438,7 +453,7 @@ const Builder = struct {
             // sibling.
             .nth_child, .nth_last_child => if (arguments.len() != 0) {
                 try b.visitList(arguments, rule, reach, target, key);
-                try b.visitList(arguments, rule, Reach.siblings.then(reach), target, null);
+                try b.visitList(arguments, rule, Reach.siblings.then(reach), target, .any);
             },
             .has => try b.visitHas(arguments, rule, reach, target, key),
             // The language and the direction come from the element or the
@@ -462,11 +477,11 @@ const Builder = struct {
     /// Gathers the features of `range`, the argument of a `:has()` of a
     /// compound that `reach` leads from to the entry's subject and whose key
     /// is `key`.
-    fn visitHas(b: *Builder, range: Sheet.Range, rule: u32, reach: Reach, target: ?Feature, key: ?Feature) Allocator.Error!void {
+    fn visitHas(b: *Builder, range: Sheet.Range, rule: u32, reach: Reach, target: Key, key: Key) Allocator.Error!void {
         // `&` may bring one into the argument of another.
         if (reach == .everywhere or reach == .anchored) {
             try b.add(.inside, .everywhere, target);
-            return b.visitList(range, rule, .everywhere, target, null);
+            return b.visitList(range, rule, .everywhere, target, .any);
         }
         const parts = b.index.sheet.selectors;
         var at = range.start;
@@ -476,13 +491,13 @@ const Builder = struct {
             const lead = b.index.compounds[complex.compounds.start].combinator;
             b.anchor = .{ .key = key, .is_beside = Reach.of(lead) == .siblings, .reach = reach };
             try b.add(.inside, .anchored, target);
-            try b.visitComplex(at, rule, .anchored, target, .{ .is_entry = false, .key = null, .is_argument = true });
+            try b.visitComplex(at, rule, .anchored, target, .{ .is_entry = false, .key = .any, .is_argument = true });
         }
     }
 
     /// Gathers the features of each complex selector of the list in
     /// `range`.
-    fn visitList(b: *Builder, range: Sheet.Range, rule: u32, reach: Reach, target: ?Feature, key: ?Feature) Allocator.Error!void {
+    fn visitList(b: *Builder, range: Sheet.Range, rule: u32, reach: Reach, target: Key, key: Key) Allocator.Error!void {
         const parts = b.index.sheet.selectors;
         var at = range.start;
         while (at < range.end) : (at = parts[at].complex.end) try b.visitComplex(at, rule, reach, target, .{ .is_entry = false, .key = key });
@@ -490,30 +505,83 @@ const Builder = struct {
 
     /// Gathers the features of what `&` in rule `rule` stands for: the
     /// selectors of the style rule around it, or at the top, `:scope`,
-    /// which only where an element stands decides.
-    fn visitNesting(b: *Builder, rule: u32, reach: Reach, target: ?Feature) Allocator.Error!void {
+    /// which only where an element stands decides. `key` is the key of the
+    /// compound the `&` is in.
+    fn visitNesting(b: *Builder, rule: u32, reach: Reach, target: Key, key: Key) Allocator.Error!void {
         const parent = b.index.parents[rule];
         if (parent == Index.none) return b.add(.universal, reach, target);
-        try b.visitList(b.index.sheet.rules[parent].selectors, parent, reach, target, null);
+        try b.visitList(b.index.sheet.rules[parent].selectors, parent, reach, target, key);
     }
 
-    fn add(b: *Builder, feature: Feature, reach: Reach, target: ?Feature) Allocator.Error!void {
+    fn add(b: *Builder, feature: Feature, reach: Reach, target: Key) Allocator.Error!void {
         const result = try b.found.getOrPut(b.gpa, feature);
         if (!result.found_existing) result.value_ptr.* = .{};
         switch (reach) {
             .self => result.value_ptr.is_self = true,
             .anchored => {
                 const found = try result.value_ptr.anchored.getOrPutValue(b.gpa, b.anchor, .{});
-                try found.value_ptr.add(b.gpa, target);
+                try found.value_ptr.add(b, target);
             },
-            else => try result.value_ptr.reaches[@backingInt(reach) - 1].add(b.gpa, target),
+            else => try result.value_ptr.reaches[@backingInt(reach) - 1].add(b, target),
         }
     }
 
-    /// The key an element that matches `compound` has, as `Index` files
-    /// entries: an id before a class before an attribute's name before a
-    /// tag. Null for a compound with none.
-    fn keyOf(b: *const Builder, compound: Index.Compound) ?Feature {
+    /// The key an element that matches `compound`, of style rule `rule`, has,
+    /// as `Index` files entries: an id before a class before an attribute's
+    /// name before a tag. One with none of these takes the keys of an `:is()`,
+    /// a `:where()` or an `&`, each of whose selectors has one.
+    fn keyOf(b: *Builder, compound: Index.Compound, rule: u32) Allocator.Error!Key {
+        if (b.ownKeyOf(compound)) |own| return .{ .one = own };
+        const start = b.several.items.len;
+        if (!try b.addKeysWithin(compound, rule)) return .any;
+        return .{ .several = .{ .start = @intCast(start), .end = @intCast(b.several.items.len) } };
+    }
+
+    /// Adds to `several` the keys of the first `:is()`, `:where()` or `&` of
+    /// `compound` each of whose selectors has one, and returns whether there
+    /// is such a one.
+    fn addKeysWithin(b: *Builder, compound: Index.Compound, rule: u32) Allocator.Error!bool {
+        var i = compound.start;
+        while (i < compound.end) : (i = b.index.prepared[i].next) switch (b.index.prepared[i].tested()) {
+            .pseudo => {
+                const pseudo = b.index.sheet.selectors[i].pseudo_class;
+                switch (pseudo.kind) {
+                    .is, .where => if (try b.addKeysOfList(.{ .start = i + 1, .end = pseudo.end }, rule)) return true,
+                    else => {},
+                }
+            },
+            .nesting => {
+                const parent = b.index.parents[rule];
+                if (parent != Index.none and try b.addKeysOfList(b.index.sheet.rules[parent].selectors, parent)) return true;
+            },
+            else => {},
+        };
+        return false;
+    }
+
+    /// Adds to `several` a key of each complex selector of the list in
+    /// `range`, or nothing when one that can match has none, and returns
+    /// whether it added any.
+    fn addKeysOfList(b: *Builder, range: Sheet.Range, rule: u32) Allocator.Error!bool {
+        const start = b.several.items.len;
+        const parts = b.index.sheet.selectors;
+        var at = range.start;
+        while (at < range.end) : (at = parts[at].complex.end) {
+            const complex = b.index.complexes[at];
+            if (complex.is_never) continue;
+            const subject = b.index.compounds[complex.compounds.end - 1];
+            if (b.ownKeyOf(subject)) |own| {
+                try b.several.append(b.gpa, own);
+            } else if (!try b.addKeysWithin(subject, rule)) {
+                b.several.shrinkRetainingCapacity(start);
+                return false;
+            }
+        }
+        return b.several.items.len != start;
+    }
+
+    /// The best key among the simple selectors of `compound`, or null.
+    fn ownKeyOf(b: *const Builder, compound: Index.Compound) ?Feature {
         var best: ?Feature = null;
         var i = compound.start;
         while (i < compound.end) : (i = b.index.prepared[i].next) {
@@ -549,7 +617,7 @@ const Builder = struct {
             for (gathered.anchored.keys(), gathered.anchored.values()) |anchor, *subjects| {
                 var own: Gathered.Keys = .{};
                 defer own.keys.deinit(gpa);
-                try own.add(gpa, anchor.key);
+                try own.add(b, anchor.key);
                 try anchored.append(gpa, .{
                     .anchors = try settle(gpa, &keys, &own),
                     .is_beside = anchor.is_beside,
@@ -664,7 +732,47 @@ test "a selector's compounds reach where their combinators put them" {
     try testing.expect(sets.readsState(.hover));
     try testing.expect(!sets.readsState(.focus));
     // A compound with no key is reached by where an element stands.
-    try expect_keys(&.{ class("m"), class("s"), class("x") }, keyed.names(&sets, sets.get(.universal).?.descendants));
+    try expect_keys(&.{class("x")}, keyed.names(&sets, sets.get(.universal).?.descendants));
+}
+
+test "a compound of :is(), :where() or & has the keys of its selectors, and none when one of them has none" {
+    const source =
+        \\:is(.a, .b > .c:not(.d)):hover .m { }
+        \\.e, #f { &:active :where(.n, :is(.o, p)) { } }
+        \\:is(.g, :empty):focus .q { }
+        \\.h:is(.i, .j):focus-within { }
+    ;
+    var sheet = try Sheet.parse(testing.allocator, source, null);
+    defer sheet.deinit(testing.allocator);
+    var index: Index = try .init(testing.allocator, &sheet);
+    defer index.deinit(testing.allocator);
+    var sets: Sets = try .init(testing.allocator, &index);
+    defer sets.deinit(testing.allocator);
+    const expect = struct {
+        fn expect(of: *const Sets, comptime classes: []const []const u8, others: []const Feature, targets: Targets) !void {
+            var expected: [8]Feature = undefined;
+            var len: usize = 0;
+            for (classes) |name| {
+                expected[len] = .{ .kind = .class, .atom = @backingInt(Tape.Class.fromName(name)) };
+                len += 1;
+            }
+            for (others) |other| {
+                expected[len] = other;
+                len += 1;
+            }
+            std.mem.sortUnstable(Feature, expected[0..len], {}, Feature.lessThan);
+            try testing.expectEqualSlices(Feature, expected[0..len], of.keys[targets.keys.start..targets.keys.end]);
+            try testing.expect(!targets.is_all);
+        }
+    }.expect;
+    const id: Feature = .{ .kind = .id, .atom = @backingInt(Tape.Id.named("f")) };
+    const tag: Feature = .{ .kind = .tag, .atom = @backingInt(Tape.Tag.fromName("p")) };
+
+    try expect(&sets, &.{ "a", "c" }, &.{}, sets.anchors.get(.hover));
+    try expect(&sets, &.{"e"}, &.{id}, sets.anchors.get(.active));
+    try expect(&sets, &.{ "n", "o" }, &.{tag}, sets.get(.userState(.active)).?.descendants);
+    try testing.expect(sets.anchors.get(.focus).is_all);
+    try expect(&sets, &.{"h"}, &.{}, sets.anchors.get(.focus_within));
 }
 
 /// The elements of the window in the order of the plan, texts aside: those

@@ -3518,7 +3518,7 @@ pub fn step(core: *Core) Allocator.Error!void {
         core.pending.records_patched += rewritten;
         // The damage has them already, so the looks that `damageLooks` counts
         // are fewer than the records patched.
-        core.lit.refs_len = null;
+        core.relit.refs_len = null;
     } else {
         core.is_stale = true;
     }

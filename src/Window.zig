@@ -213,8 +213,8 @@ text_input: TextInput = .empty,
 is_accessible: bool = false,
 /// What the window keeps to tell that tool what changed.
 accessible: accessibility.Recorder = .empty,
-/// The elements that could show a look at the last `update`.
-lit: Lit = .{},
+/// The elements whose records looks rewrote and the damage has not taken.
+relit: Relit = .{},
 /// The looks of the components, such as a slider, that bodies offered the
 /// window (`css.Look.offer`), and whether a body offered one, so that
 /// `setSheet` runs every body when the window gains its first sheet or loses
@@ -915,69 +915,55 @@ fn takePending(core: *Self) void {
     core.pending = .{};
 }
 
-/// The elements that can show a look: those the pointer is over, the one a
-/// press landed on, and the one with the focus. A buffer and a length, as
-/// `prefixes_buffer` in std/Build/Cache.zig, so keeping it allocates nothing.
-const Lit = struct {
+/// The elements whose records looks rewrote since the damage last took them,
+/// each once. A buffer and a length, as `prefixes_buffer` in
+/// std/Build/Cache.zig, so keeping it allocates nothing.
+const Relit = struct {
     refs_buffer: [capacity]Pointer.Ref = undefined,
     /// Null when there were more than `capacity`.
     refs_len: ?u8 = 0,
 
     const capacity = 16;
 
-    fn of(core: *const Self) Lit {
-        var lit: Lit = .{};
-        for (core.pointer.hovered.items) |over| {
-            if (over.flags.hasAny(.looks)) lit.add(over.ref);
-        }
-        if (core.pointer.held) |held| {
-            if (held.over.flags.hasAny(.looks)) lit.add(held.over.ref);
-        }
-        if (core.focused) |ref| lit.add(ref);
-        return lit;
-    }
-
-    fn add(lit: *Lit, ref: Pointer.Ref) void {
-        const len = lit.refs_len orelse return;
-        if (len == capacity) {
-            lit.refs_len = null;
+    pub fn add(relit: *Relit, ref: Pointer.Ref) void {
+        const known = relit.refs() orelse return;
+        for (known) |other| if (other.element == ref.element) return;
+        if (known.len == capacity) {
+            relit.refs_len = null;
             return;
         }
-        lit.refs_buffer[len] = ref;
-        lit.refs_len = len + 1;
+        relit.refs_buffer[known.len] = ref;
+        relit.refs_len = @intCast(known.len + 1);
     }
 
-    fn refs(lit: *const Lit) ?[]const Pointer.Ref {
-        return lit.refs_buffer[0 .. lit.refs_len orelse return null];
+    fn refs(relit: *const Relit) ?[]const Pointer.Ref {
+        return relit.refs_buffer[0 .. relit.refs_len orelse return null];
     }
 };
 
 /// Adds to the damage the records that looks rewrote, `patched` of them,
-/// since the elements that could show a look were last taken. When those
-/// elements' segments moved on `patched` generations past their paints, only
-/// their records changed, and otherwise the segments are damaged whole.
+/// which are of the elements in `relit`. When those elements' segments moved
+/// on `patched` generations past their paints, only their records changed,
+/// and otherwise the segments are damaged whole.
 fn damageLooks(core: *Self, patched: u32) void {
-    // With no rewrite since they were last taken, every record stands as it
-    // was then, so the elements taken then still account for what changed.
     if (patched == 0) return;
-    const now: Lit = .of(core);
-    defer core.lit = now;
+    defer core.relit.refs_len = 0;
     const segments = core.scene.segments.items;
     const drawn = core.scene.drawn.items;
     const views = core.views.slice();
-    const sets: [2]?[]const Pointer.Ref = .{ core.lit.refs(), now.refs() };
-    var touched: [2 * Lit.capacity]u32 = undefined;
+    const refs = core.relit.refs();
+    var touched: [Relit.capacity]u32 = undefined;
     var touched_len: usize = 0;
     var changes: u32 = 0;
-    for (sets) |set| for (set orelse &.{}) |ref| {
+    for (refs orelse &.{}) |ref| {
         const at = Pointer.locate(core, ref) orelse continue;
         const index = views.items(.segment)[at.view];
         if (std.mem.findScalar(u32, touched[0..touched_len], index) != null) continue;
         touched[touched_len] = index;
         touched_len += 1;
         changes +%= segments[index].generation -% drawn[index].generation -% drawn[index].paints;
-    };
-    if (sets[0] == null or sets[1] == null or changes != patched) {
+    }
+    if (refs == null or changes != patched) {
         // A paint sets aside records that the looks have already rewritten,
         // so `compose` would find no difference in them.
         for (segments, drawn) |segment, *was| {
@@ -987,12 +973,12 @@ fn damageLooks(core: *Self, patched: u32) void {
         }
         return;
     }
-    for (sets) |set| for (set.?) |ref| {
+    for (refs.?) |ref| {
         const at = Pointer.locate(core, ref) orelse continue;
         const target = views.items(.tape)[at.view].targets.items[at.target];
         const index = views.items(.segment)[at.view];
         // `compose` compares a painted segment with what was drawn.
-        if (drawn[index].state != .composed or !target.flags.hasAny(.looks)) continue;
+        if (drawn[index].state != .composed) continue;
         // A look rewrites the element's record, and the shadow under it
         // when it has one, which comes first.
         const records = segments[index].records.items.len;
@@ -1003,7 +989,7 @@ fn damageLooks(core: *Self, patched: u32) void {
         for (target.record..@min(target.record + 2, records)) |record| {
             core.scene.damageRect(shownComposed(&core.scene, index, @intCast(record)));
         }
-    };
+    }
     // A painted segment keeps a generation it has moved past, so that
     // `compose` still compares it, and so does one that a plane draws.
     for (touched[0..touched_len]) |index| {

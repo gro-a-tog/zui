@@ -2441,6 +2441,33 @@ test "a press that lays the window out before the frame leaves the frame all of 
     for ([_]f32{ 0, 20 }) |y| try testing.expect(drawn.damage.holds(.of(.{ .x = 0, .y = y, .w = 60, .h = 20 }, drawn.scale, drawn.pixelSize())));
 }
 
+/// Two buttons in a tray, each with a look for the pointer.
+const Tray = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Tray, ui: *Ui, _: Props) !void {
+        const tray = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 100 }, .background = .rgb(0xeeeeee), .hover = .{ .background = .rgb(0xdddddd) } });
+        defer ui.close(tray);
+        for (0..2) |i| ui.close(ui.open(.{ .id = .index(i), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .background = .rgb(0xcccccc), .hover = .{ .background = .rgb(0xbbbbbb) } }));
+    }
+};
+
+test "an element that the pointer stays on is not drawn again as the pointer moves between those inside it" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Tray, .{}, .{ .has_damage = true, .size = .{ .w = 200, .h = 200 } });
+    defer window.deinit();
+    try window.frame();
+    try window.dispatch(.{ .pointer_move = .{ .x = 10, .y = 10 } });
+    try window.frame();
+    const scene = &window.core.scene;
+    const size = scene.pixelSize();
+    try testing.expect(scene.damage.holds(.of(.{ .x = 0, .y = 0, .w = 100, .h = 100 }, scene.scale, size)));
+    scene.damage.clear();
+    try window.dispatch(.{ .pointer_move = .{ .x = 10, .y = 30 } });
+    try window.frame();
+    for ([_]f32{ 0, 20 }) |y| try testing.expect(scene.damage.holds(.of(.{ .x = 0, .y = y, .w = 20, .h = 20 }, scene.scale, size)));
+    for (scene.damage.rects()) |rect| try testing.expect(!rect.overlaps(.of(.{ .x = 50, .y = 50, .w = 50, .h = 50 }, scene.scale, size)));
+}
+
 test "a hover that asks for a layout holds while the pointer moves on, and lays out once" {
     var clicks: [2]u32 = @splat(0);
     var harness: Harness = .init(testing.allocator, testing.io, .{});

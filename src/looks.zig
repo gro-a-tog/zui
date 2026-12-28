@@ -53,7 +53,10 @@ pub fn refresh(core: *Core, ref: Pointer.Ref) void {
     if (!target.flags.hasAny(.looks)) return;
     // Inlined by force, as std/hash/cityhash.zig inlines its mixing: LLVM does
     // not inline it on its own, and each hover would pay for the call.
-    if (@call(.always_inline, apply, .{ core, at, stateOf(core, ref.element) })) core.pending.records_patched += 1;
+    if (@call(.always_inline, apply, .{ core, at, stateOf(core, ref.element) })) {
+        core.pending.records_patched += 1;
+        core.relit.add(ref);
+    }
 }
 
 /// What the pointer and the keyboard are doing to the element with `key`.
