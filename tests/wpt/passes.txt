@@ -8025,6 +8025,7 @@ css/css-color/border-color-currentcolor.html
 css/css-color/border-left-color.xht
 css/css-color/border-right-color.xht
 css/css-color/border-top-color.xht
+css/css-color/clip-opacity-out-of-flow.html
 css/css-color/color-001.html
 css/css-color/color-002.html
 css/css-color/color-003.html
@@ -8724,6 +8725,7 @@ css/css-contain/quote-scoping-003.html
 css/css-contain/quote-scoping-004.html
 css/css-contain/quote-scoping-empty-style-boundaries.html
 css/css-content/attr-case-sensitivity-001.html
+css/css-content/attr-chained-pseudo-001.html
 css/css-content/element-replacement-display-contents.html
 css/css-content/element-replacement-display-none.html
 css/css-content/element-replacement-gradient.html
