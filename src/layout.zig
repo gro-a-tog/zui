@@ -5669,16 +5669,23 @@ fn Pass(
                 return sizes.pass.leastDown(sizes.nodes[item]);
             }
 
-            /// Lays item `item` out across again where its grid put it while
-            /// the grid stacked its items, and measures it down.
-            pub noinline fn layAcross(sizes: GridSizes, item: usize, rect: css_grid.Rect) Error!void {
+            /// Puts item `item` across at `rect`, where its grid put it while it
+            /// stacked its items.
+            pub noinline fn placeAcross(sizes: GridSizes, item: usize, rect: css_grid.Rect) void {
+                const columns = sizes.pass.columns;
+                // The first item is the first child of the grid.
+                const n = sizes.nodes[0] - 1;
+                const own = &columns.rect[sizes.nodes[item]];
+                own.x = columns.rect[n].x + columns.layout[n].padding.left + rect.x;
+                own.w = rect.w;
+            }
+
+            /// Lays item `item` out across again where `placeAcross` put it,
+            /// and measures it down.
+            pub noinline fn layAcross(sizes: GridSizes, item: usize) Error!void {
                 const pass = sizes.pass;
                 const columns = pass.columns;
                 const node = sizes.nodes[item];
-                // The first item is the first child of the grid.
-                const n = sizes.nodes[0] - 1;
-                columns.rect[node].x = columns.rect[n].x + columns.layout[n].padding.left + rect.x;
-                columns.rect[node].w = rect.w;
                 const last = columns.end[node];
                 if (last > node + 1) _ = try pass.measure(.horizontal, node + 1, last, pass.context);
                 try pass.arrange(.horizontal, node, last);
@@ -8976,7 +8983,7 @@ fn prepareGrids(scratch: *Tape.LayoutScratch, grids: []Tape.Grid, columns: Colum
         record.layout = layouts;
         layouts += 1;
         record.first = @intCast(scratch.grid_items.items.len);
-        try appendGridItems(scratch, columns, record.node);
+        try appendGridItems(scratch, columns, record.node, record.template.?.stackingAxis(.{}));
         record.last = @intCast(scratch.grid_items.items.len);
     }
     while (scratch.grid_layouts.items.len < layouts) try scratch.grid_layouts.append(gpa, .empty);
@@ -9003,8 +9010,8 @@ fn markSubgrids(columns: Columns, n: usize) usize {
 }
 
 /// Appends the children of grid `n` as items, each subgrid followed by its
-/// own items.
-fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) Allocator.Error!void {
+/// own items. `stacking` is the axis that `n` stacks them along, or null.
+fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize, stacking: ?css_grid.Axis) Allocator.Error!void {
     const gpa = scratch.gpa;
     const container = columns.gridOf(n).?;
     const is_reversed: [2]bool = .{ columns.rareLayoutOf(n).is_rtl, container.is_upward };
@@ -9021,17 +9028,22 @@ fn appendGridItems(scratch: *Tape.LayoutScratch, columns: Columns, n: usize) All
         item.may_share_columns = shares_columns or item.justify_self == .baseline or item.justify_self == .last_baseline;
         try scratch.grid_nodes.append(gpa, @intCast(c));
         if (!columns.isSubgrid(c)) continue;
-        try appendGridItems(scratch, columns, c);
         const record = columns.gridOf(c).?;
         const padding = columns.layout[c].padding;
-        scratch.grid_subgrids.appendAssumeCapacity(.{
+        const subgrid = scratch.grid_subgrids.addOneAssumeCapacity();
+        subgrid.* = .{
             .template = if (record.is_turned) record.template.?.turned(record.subgrid) else record.template.?.*,
             .columns = if (record.is_turned) record.subgrid.rows else record.subgrid.columns,
             .rows = if (record.is_turned) record.subgrid.columns else record.subgrid.rows,
             .insets = .{ .top = padding.top, .right = padding.right, .bottom = padding.bottom, .left = padding.left },
-            .count = @intCast(scratch.grid_items.items.len - index - 1),
-        });
-        scratch.grid_items.items[index].subgrid = &scratch.grid_subgrids.items[scratch.grid_subgrids.items.len - 1];
+        };
+        const own_stacking = if (stacking != null or subgrid.template.lanes != null) stacking: {
+            @branchHint(.unlikely);
+            break :stacking css_grid_lanes.join(subgrid, stacking);
+        } else null;
+        try appendGridItems(scratch, columns, c, own_stacking);
+        subgrid.count = @intCast(scratch.grid_items.items.len - index - 1);
+        scratch.grid_items.items[index].subgrid = subgrid;
     }
 }
 

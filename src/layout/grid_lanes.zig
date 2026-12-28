@@ -29,6 +29,9 @@ const none = std.math.maxInt(u32);
 pub const Stack = struct {
     /// The axis that the items stack along, or null in a grid.
     axis: ?Axis = null,
+    /// Whether this file sizes the tracks of the layout: those of a container
+    /// of lanes, and those that such a container takes from its parent.
+    is_sizing: bool = false,
     lanes: std.ArrayList(Lane) = .empty,
     /// Where each item of the layout lies along the stacking axis.
     spots: std.ArrayList(Spot) = .empty,
@@ -71,6 +74,12 @@ pub const Stack = struct {
         stack.holes.deinit(gpa);
         stack.copies.deinit(gpa);
         stack.* = undefined;
+    }
+
+    /// Makes the layout one of a grid, whose items stack along no axis.
+    pub fn leave(stack: *Stack) void {
+        stack.axis = null;
+        stack.is_sizing = false;
     }
 
     /// Whether placement takes the last tracks of `axis` first, which is then
@@ -205,7 +214,6 @@ const Lane = struct {
     is_closed: bool = false,
 };
 
-
 /// Where an item lies along the stacking axis, from the side that the items
 /// stack from.
 const Spot = struct {
@@ -230,6 +238,192 @@ const Hole = struct {
     before: u32,
 };
 
+/// The grid that a layout is in, which sizes the tracks that a subgrid takes
+/// from its parent.
+const Tree = struct {
+    root: *Layout,
+    /// The items of `root`, those of its subgrids among them.
+    items: []const Item,
+
+    /// The grid of `root`, where `items` are those of `layout`, which is `root`
+    /// or lays out a subgrid in it.
+    fn of(root: *Layout, layout: *const Layout, items: []const Item) Tree {
+        return .{ .root = root, .items = (items.ptr - layout.base)[0..root.placed.items.len] };
+    }
+
+    /// The items whose grid `layout` lays out, and those in the subgrids there.
+    fn itemsOf(tree: Tree, layout: *const Layout) []const Item {
+        return tree.items[layout.base..][0..layout.view.len];
+    }
+
+    /// The layout of the grid that the subgrid or item at `number` is in.
+    fn parentOf(tree: Tree, number: u32) *Layout {
+        const owner = tree.root.placed.items[number].owner;
+        return if (owner == Placed.none) tree.root else &tree.root.subgrids.items[tree.root.placed.items[owner].child];
+    }
+
+    /// The layout that sizes the tracks of `layout` along `axis`.
+    fn sizerOf(tree: Tree, layout: *Layout, axis: Axis) *Layout {
+        var own = layout;
+        while (own.self != Placed.none and tree.items[own.self].subgrid.?.axis(axis)) own = tree.parentOf(own.self);
+        return own;
+    }
+
+    /// The tracks of the grid axis of `layout`, where its parent has them if it
+    /// takes them from there.
+    fn tracksOf(tree: Tree, layout: *Layout) Tracks {
+        const axis = layout.stack.axis.?.other();
+        const from = tree.sizerOf(layout, axis);
+        const all = from.tracks[@backingInt(axis)].items;
+        if (from == layout) return .{ .all = all, .is_mirrored = false };
+        const run = tree.root.placed.items[layout.self].outer[@backingInt(axis)];
+        return .{ .all = all[run.start..run.end], .is_mirrored = layout.isTurned(axis) != from.isTurned(axis) };
+    }
+
+    /// Where the items of the subgrid at `number` may lie in the tracks of
+    /// `axis` that `layout` sizes.
+    fn roomOf(tree: Tree, layout: *const Layout, axis: Axis, number: u32) Room {
+        const index = @backingInt(axis);
+        const item = &tree.items[number];
+        const placed = &tree.root.placed.items[number];
+        const places = tree.placesOf(layout, axis, item, placed, false);
+        const child = &tree.root.subgrids.items[placed.child];
+        const margins = [2]f32{ item.margin.start(axis).resolve(null) orelse 0, item.margin.end(axis).resolve(null) orelse 0 };
+        const insets = &item.subgrid.?.insets;
+        return .{
+            .tracks = .{ .start = places.starts.start, .end = places.starts.end - 1 + places.span },
+            .is_fixed = places.starts.count() == 1 and !places.is_spread,
+            .span = places.span,
+            .has_lanes = child.stack.axis == axis.other(),
+            .edges = .{ places.extra[0] + margins[0] + insets.start(axis), places.extra[1] + margins[1] + insets.end(axis) },
+            .half = (child.gap[index] - tree.root.sizerGap(tree.items, number, axis)) / 2,
+        };
+    }
+
+    /// The places that an item could take in the tracks of `axis` that `layout`
+    /// sizes: every one for an item that finds its own (§track-sizing), and
+    /// inside a subgrid every one that the subgrid leaves it
+    /// (§subgrid-item-contributions). Where `is_free`, those are all.
+    fn placesOf(tree: Tree, layout: *const Layout, axis: Axis, item: *const Item, placed: *const Placed, is_free: bool) Places {
+        const index = @backingInt(axis);
+        const count: u32 = @intCast(layout.tracks[index].items.len);
+        var found: Places = if (placed.owner == layout.self) .{
+            .starts = .from(placed.outer[index].start, 1),
+            .span = placed.outer[index].count(),
+            .extra = placed.extra[index],
+            .is_spread = layout.stack.axis == axis.other() and placed.resolved[index] == .auto,
+        } else tree.roomOf(layout, axis, placed.owner).place(axis, item, placed);
+        if (is_free) {
+            found.span = spanOf(item.placement(axis));
+            found.is_spread = true;
+        }
+        if (is_free or (found.is_spread and placed.owner == layout.self)) found.starts = .{ .start = 0, .end = count + 1 - found.span };
+        return found;
+    }
+};
+
+/// Tracks of a grid axis in the order that a container has them.
+const Tracks = struct {
+    all: []grid.Track,
+    is_mirrored: bool,
+
+    fn at(tracks: Tracks, position: usize) *grid.Track {
+        return &tracks.all[if (tracks.is_mirrored) tracks.all.len - 1 - position else position];
+    }
+};
+
+/// The first tracks that an item could take, how many it spans, and what the
+/// subgrids around it keep clear at its edges.
+const Places = struct {
+    starts: Run,
+    span: u32,
+    extra: [2]f32,
+    /// Whether it finds its tracks as the items are stacked.
+    is_spread: bool,
+};
+
+/// Where the items of a subgrid may lie in the tracks that a layout sizes.
+const Room = struct {
+    tracks: Run,
+    /// Whether the subgrid is in those tracks, and not in some of them.
+    is_fixed: bool,
+    span: u32,
+    /// Whether its items stack across the axis.
+    has_lanes: bool,
+    /// What its margin, border and padding take at each edge, those around it
+    /// included, and what its gap takes at each side of an item away from them.
+    edges: [2]f32,
+    half: f32,
+
+    /// The places of `item` in it. One that finds its lanes takes the most
+    /// that any place would have it take.
+    fn place(room: Room, axis: Axis, item: *const Item, placed: *const Placed) Places {
+        const index = @backingInt(axis);
+        const run = placed.run[index];
+        const span = run.count();
+        const is_auto = room.has_lanes and placed.resolved[index] == .auto;
+        const is_spread = is_auto or !room.is_fixed;
+        var before = run.start;
+        var after = room.span - run.end;
+        if (item.is_in_reversed[index]) std.mem.swap(u32, &before, &after);
+        if (is_auto) before, after = .{ 0, 0 };
+        return .{
+            .starts = if (is_spread) .{ .start = room.tracks.start, .end = room.tracks.end + 1 - span } else .from(placed.outer[index].start, 1),
+            .span = span,
+            .extra = .{ if (before == 0) room.edges[0] else room.half, if (after == 0) room.edges[1] else room.half },
+            .is_spread = is_spread,
+        };
+    }
+};
+
+/// Makes `subgrid`, whose parent stacks its items along `stacking`, what it is
+/// laid out as, and returns the axis that its own items stack along
+/// (§subgrids). An axis that it takes from the stacking axis of its parent
+/// stacks in it too, and makes a grid a container of lanes.
+pub noinline fn join(subgrid: *grid.Subgrid, stacking: ?Axis) ?Axis {
+    const own = subgrid.template.stackingAxis(.{ .columns = subgrid.columns, .rows = subgrid.rows });
+    const axis = if (stacking) |parent| (if (subgrid.axis(parent)) parent else own) else own;
+    const found = axis orelse return null;
+    var lanes = subgrid.template.lanes orelse grid.Lanes{};
+    lanes.direction = switch (found) {
+        .horizontal => .row,
+        .vertical => .column,
+    };
+    subgrid.template.lanes = lanes;
+    switch (found) {
+        .horizontal => subgrid.columns = false,
+        .vertical => subgrid.rows = false,
+    }
+    return found;
+}
+
+/// Readies the stack of a subgrid that `template` lays out.
+pub fn enter(stack: *Stack, template: *const Template) void {
+    stack.leave();
+    if (template.lanes != null) {
+        @branchHint(.unlikely);
+        const lanes = template.lanes.?;
+        stack.axis = template.stackingAxis(.{});
+        stack.is_sizing = true;
+        stack.is_track_reversed = lanes.is_track_reversed;
+        stack.is_dense = lanes.is_dense;
+        stack.room = null;
+        stack.repeats = 0;
+    }
+}
+
+/// Finds which layouts of the grid of `root` size tracks that the items of a
+/// container of lanes find, once all of them are placed.
+pub noinline fn markSizers(root: *Layout, items: []const Item) void {
+    const tree: Tree = .of(root, root, items);
+    for (items, root.placed.items) |*item, *placed| {
+        if (item.subgrid == null) continue;
+        const child = &root.subgrids.items[placed.child];
+        const axis = child.stack.axis orelse continue;
+        tree.sizerOf(child, axis.other()).stack.is_sizing = true;
+    }
+}
+
 /// Takes up what `template` declares of the lanes of a container that is no
 /// subgrid, for content boxes of `spaces`, and returns `key`, the hash of what
 /// placement reads, with it. Sets in `repeats` how often a repeat of tracks
@@ -239,6 +433,7 @@ pub noinline fn prepare(layout: *Layout, template: *const Template, spaces: [2]S
     const lanes = template.lanes.?;
     const axis = template.stackingAxis(.{}).?;
     stack.axis = axis;
+    stack.is_sizing = true;
     stack.room = spaces[@backingInt(axis)].size();
     stack.is_track_reversed = lanes.is_track_reversed;
     stack.is_dense = lanes.is_dense;
@@ -350,21 +545,23 @@ fn collapse(layout: *Layout) void {
     }
 }
 
-/// `Layout.sizeTracks` for a container of `grid-lanes`: sizes the tracks of
-/// the grid axis, or stacks the items along the other, and returns the size
-/// of the tracks or of the stacking range.
-pub noinline fn sizeTracks(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, space: Space) Allocator.Error!f32 {
+/// `Layout.sizeTracks` where the items of a container of lanes find the tracks:
+/// sizes those of the grid axis, or stacks the items along the other, and
+/// returns the size of the tracks or of the stacking range. `root` lays out the
+/// grid that `layout` is in, itself for one of its own.
+pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, space: Space) Allocator.Error!f32 {
+    const tree: Tree = .of(root, layout, items);
     if (layout.stack.axis == axis) {
         if (axis == .horizontal) {
-            try stackAcross(layout, gpa, template, items, space);
+            try stackAcross(tree, layout, gpa, template, space);
         } else if (layout.stack.has_share and !std.meta.eql(space.size(), layout.stack.room)) {
-            try restack(layout, gpa, template, items, space.size());
+            try restack(tree, layout, gpa, template, space.size());
         }
         return layout.stack.extent;
     }
     const index = @backingInt(axis);
     if (layout.stack.repeats != 0) {
-        const repeats = try countRepeats(layout, gpa, axis, template, items);
+        const repeats = try countRepeats(tree, layout, gpa, axis, template);
         if (repeats != layout.stack.repeats) {
             layout.stack.repeats = repeats;
             var both: [2]u32 = @splat(0);
@@ -373,7 +570,7 @@ pub noinline fn sizeTracks(layout: *Layout, gpa: Allocator, axis: Axis, template
             if (axis == .vertical) layout.stack.is_recounted = true;
         }
     }
-    try sizeIntrinsic(layout, gpa, axis, template, items, space, false);
+    try sizeIntrinsic(tree, layout, gpa, axis, template, space, false);
     {
         const own = layout.view;
         layout.view = layout.stack.copies.items;
@@ -392,12 +589,12 @@ pub noinline fn sizeTracks(layout: *Layout, gpa: Allocator, axis: Axis, template
 /// Gives the tracks of `axis` what the items need of them at each place they
 /// could take (css-grid-2 §algo-init, §algo-content). Where `is_free`, so
 /// could those that declare their tracks.
-fn sizeIntrinsic(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, space: Space, is_free: bool) Allocator.Error!void {
+fn sizeIntrinsic(tree: Tree, layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, space: Space, is_free: bool) Allocator.Error!void {
     layout.initTracks(axis, template, space);
     layout.group.clearRetainingCapacity();
     layout.flexible.clearRetainingCapacity();
     layout.stack.copies.clearRetainingCapacity();
-    if (isContentSized(layout.tracks[@backingInt(axis)].items, space)) try gather(layout, gpa, axis, template, items, is_free);
+    if (isContentSized(layout.tracks[@backingInt(axis)].items, space)) try gather(tree, layout, gpa, axis, template, is_free);
     const own = layout.view;
     layout.view = layout.stack.copies.items;
     defer layout.view = own;
@@ -408,12 +605,12 @@ fn sizeIntrinsic(layout: *Layout, gpa: Allocator, axis: Axis, template: *const T
 /// the items size its tracks (§intrinsic-repeat). It counts each track of a
 /// repetition at the largest size that it takes in as many repetitions as hold
 /// every place of an item, wherever the items declare that they go.
-fn countRepeats(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item) Allocator.Error!u32 {
+fn countRepeats(tree: Tree, layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template) Allocator.Error!u32 {
     const index = @backingInt(axis);
     const space = layout.stack.fit;
     var room: grid.RepeatRoom = grid.RepeatRoom.of(space, template.gap(axis)) orelse return 1;
     var widest: u32 = 1;
-    for (items, layout.view) |*item, *placed| {
+    for (tree.itemsOf(layout), layout.view) |*item, *placed| {
         if (layout.isSizing(placed, axis)) widest = @max(widest, spanOf(item.placement(axis)));
     }
     const tracks = &layout.stack.tracks;
@@ -443,7 +640,7 @@ fn countRepeats(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Te
     };
     std.mem.swap(std.ArrayList(grid.Track), tracks, &layout.tracks[index]);
     defer std.mem.swap(std.ArrayList(grid.Track), tracks, &layout.tracks[index]);
-    try sizeIntrinsic(layout, gpa, axis, template, items, space, true);
+    try sizeIntrinsic(tree, layout, gpa, axis, template, space, true);
     const sized = layout.tracks[index].items;
     for (sized, 0..) |*track, at| {
         if (at >= first and at < first + each * times) continue;
@@ -493,44 +690,41 @@ fn settle(layout: *const Layout, axis: Axis, template: *const Template, items: [
 }
 
 /// Fills `copies` with the items at every place they could take, with the
-/// most that any of them contributes there. Items that find their own tracks
-/// and span as many share a copy at each place, since the tracks take the
-/// largest contribution alone (§optimized-track-sizing).
-fn gather(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, is_free: bool) Allocator.Error!void {
+/// most that any of them contributes there. Items that may go in any track and
+/// span as many share a copy at each place, since the tracks take the largest
+/// contribution alone (§optimized-track-sizing).
+fn gather(tree: Tree, layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, is_free: bool) Allocator.Error!void {
     const index = @backingInt(axis);
+    const items = tree.itemsOf(layout);
     const tracks = layout.tracks[index].items;
     const copies = &layout.stack.copies;
     const has_sharers = layout.sharers[index].items.len != 0;
-    if (has_sharers) try reachBaselines(layout, gpa, axis, items, is_free);
-    for (items, layout.view) |*item, *placed| {
-        if (!layout.isSizing(placed, axis)) continue;
-        const own = placed.outer[index];
-        defer placed.outer[index] = own;
-        const is_plain = grid.isPlain(item, axis, layout.ownerTemplate(template, items, placed));
-        const sharer = if (has_sharers) layout.sharerOf(axis, placed) else null;
-        if (!is_free and placed.resolved[index] == .definite) {
-            if (sharer) |found| shim(layout, axis, found, item, placed);
-            try addCopy(layout, gpa, index, own, contributionOf(layout, axis, item, placed, is_plain));
+    if (has_sharers) try reachBaselines(tree, layout, gpa, axis, is_free);
+    for (items, layout.view, layout.base..) |*item, *placed, number| {
+        if (!layout.isSizing(placed, axis)) {
+            if (placed.is_empty[index] and placed.sizer[index] == layout.depth) try holdEdges(tree, layout, gpa, axis, @intCast(number));
             continue;
         }
-        const own_places = placesOf(layout, axis, item, placed, is_free);
-        const span = own_places.span;
-        const places = own_places.starts.end;
+        const own, const own_extra = .{ placed.outer[index], placed.extra[index] };
+        defer placed.outer[index], placed.extra[index] = .{ own, own_extra };
+        const places = tree.placesOf(layout, axis, item, placed, is_free);
+        const span = places.span;
+        placed.extra[index] = places.extra;
+        const is_plain = grid.isPlain(item, axis, layout.ownerTemplate(template, items, placed));
+        const sharer = if (has_sharers) layout.sharerOf(axis, placed) else null;
+        const is_anywhere = places.is_spread and places.starts.count() == tracks.len + 1 - span;
         // The copies of a span lie one after another from its first place.
-        const first = for (copies.items, 0..) |*copy, at| {
+        const first = if (!is_anywhere) copies.items.len else for (copies.items, 0..) |*copy, at| {
             if (copy.resolved[index] == .auto and copy.resolved[index].auto == span) break at;
-        } else new: {
-            const at = copies.items.len;
-            for (0..places) |start| {
-                try addCopy(layout, gpa, index, .from(@intCast(start), span), .{});
-                copies.items[copies.items.len - 1].resolved[index] = .{ .auto = span };
-            }
-            break :new at;
+        } else copies.items.len;
+        if (first == copies.items.len) for (places.starts.start..places.starts.end) |start| {
+            try addCopy(layout, gpa, index, .from(@intCast(start), span), .{});
+            if (is_anywhere) copies.items[copies.items.len - 1].resolved[index] = .{ .auto = span };
         };
         var contribution: grid.Contribution = .{};
         var is_known = false;
-        for (copies.items[first..][0..places], 0..) |*copy, start| {
-            if (holdsClosed(tracks[start..][0..span])) {
+        for (copies.items[first..][0..places.starts.count()], places.starts.start..) |*copy, start| {
+            if (places.is_spread and holdsClosed(tracks[start..][0..span])) {
                 is_known = false;
                 continue;
             }
@@ -559,6 +753,30 @@ fn gather(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template
     }
 }
 
+/// Counts what the subgrid at `number` keeps clear at its edges in each track
+/// where one of them could be, as an item of no size there would take it
+/// (css-grid-2 §subgrid-size-contribution).
+fn holdEdges(tree: Tree, layout: *Layout, gpa: Allocator, axis: Axis, number: u32) Allocator.Error!void {
+    const index = @backingInt(axis);
+    const placed = &tree.root.placed.items[number];
+    const room = tree.roomOf(layout, axis, number);
+    var edges = room.edges;
+    // The items of a grid that stays where it is hold its edges.
+    if (room.is_fixed and !room.has_lanes) for (&edges, placed.has_edge[index]) |*edge, has_item| {
+        if (has_item) edge.* = 0;
+    };
+    if (layout.isTurned(axis)) std.mem.swap(f32, &edges[0], &edges[1]);
+    if (room.span == 1) edges = .{ edges[0] + edges[1], 0 };
+    // No section says that each track counts the larger edge where the subgrid
+    // finds its own, but the tests have it.
+    if (!room.is_fixed and room.span > 1) edges = @splat(@max(edges[0], edges[1]));
+    for (room.tracks.start..room.tracks.end + 1 - room.span) |start| {
+        for ([2]usize{ start, start + room.span - 1 }, edges) |at, edge| {
+            if (edge > 0) try addCopy(layout, gpa, index, .from(@intCast(at), 1), .{ .minimum = edge, .min_content = edge, .max_content = edge });
+        }
+    }
+}
+
 /// Whether one of `tracks` collapsed, so that no item goes in them unless it
 /// declares it.
 fn holdsClosed(tracks: []const grid.Track) bool {
@@ -568,36 +786,23 @@ fn holdsClosed(tracks: []const grid.Track) bool {
     return false;
 }
 
-/// The tracks of `axis` that `placed` may start in, and how many it spans.
-/// Where `is_free`, one that declares its tracks may go in all of them.
-fn placesOf(layout: *const Layout, axis: Axis, item: *const Item, placed: *const Placed, is_free: bool) struct { starts: Run, span: u32 } {
-    const index = @backingInt(axis);
-    const count: u32 = @intCast(layout.tracks[index].items.len);
-    if (!is_free) switch (placed.resolved[index]) {
-        .definite => {
-            const run = placed.outer[index];
-            return .{ .starts = .from(run.start, 1), .span = run.count() };
-        },
-        .auto => |span| return .{ .starts = .{ .start = 0, .end = count + 1 - span }, .span = span },
-    };
-    const span = spanOf(item.placement(axis));
-    return .{ .starts = .{ .start = 0, .end = count + 1 - span }, .span = span };
-}
-
 /// Finds for each track of `axis` how far the baselines lie inside it of the
 /// items that align by one and could share that of the track
 /// (§masonry-intrinsic-sizing).
-fn reachBaselines(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item, is_free: bool) Allocator.Error!void {
+fn reachBaselines(tree: Tree, layout: *Layout, gpa: Allocator, axis: Axis, is_free: bool) Allocator.Error!void {
     const index = @backingInt(axis);
     const reaches = &layout.baseline_reaches;
     try reaches.resize(gpa, layout.tracks[index].items.len);
     @memset(reaches.items, .{ 0, 0 });
     for (layout.sharers[index].items) |*sharer| {
-        const item = &items[sharer.number];
+        const item = &tree.itemsOf(layout)[sharer.number];
         const placed = &layout.view[sharer.number];
         if (grid.Sharer.isCyclic(axis, item, placed, layout.tracks[index].items)) continue;
+        const places = tree.placesOf(layout, axis, item, placed, is_free);
+        const own = placed.extra[index];
+        defer placed.extra[index] = own;
+        placed.extra[index] = places.extra;
         const reach = sharer.reach(axis, item, placed);
-        const places = placesOf(layout, axis, item, placed, is_free);
         for (places.starts.start..places.starts.end) |start| {
             const most = &reaches.items[layout.sharedTrackIn(axis, sharer, .from(@intCast(start), places.span))][@intFromBool(sharer.baseline.is_high)];
             most.* = @max(most.*, reach);
@@ -645,15 +850,15 @@ fn contributionOf(layout: *const Layout, axis: Axis, item: *const Item, placed: 
 
 /// Readies `stack` for the first item, in a content box `room` long along the
 /// stacking axis, or as long as its items for null.
-fn begin(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, room: ?f32) Allocator.Error!void {
+fn begin(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, room: ?f32) Allocator.Error!void {
     const stack = &layout.stack;
     const axis = stack.axis.?;
-    const across = @backingInt(axis.other());
-    const tracks = layout.tracks[across].items;
+    const tracks = tree.tracksOf(layout);
+    const count = tracks.all.len;
     const lanes = template.lanes.?;
-    try stack.lanes.resize(gpa, tracks.len);
+    try stack.lanes.resize(gpa, count);
     for (stack.lanes.items, 0..) |*lane, at| {
-        lane.* = .{ .is_closed = tracks[if (stack.is_track_reversed) tracks.len - 1 - at else at].is_collapsed };
+        lane.* = .{ .is_closed = tracks.at(if (stack.is_track_reversed) count - 1 - at else at).is_collapsed };
     }
     try stack.spots.resize(gpa, layout.view.len);
     stack.holes.clearRetainingCapacity();
@@ -661,39 +866,55 @@ fn begin(layout: *Layout, gpa: Allocator, template: *const Template, items: []co
     stack.extent = 0;
     stack.room = room;
     stack.has_share = template.gap(axis).isShare();
-    for (items, layout.view) |*item, *placed| {
+    for (tree.itemsOf(layout), layout.view) |*item, *placed| {
         if (!layout.owns(placed)) continue;
         if (item.size(axis).isShare() or item.minimum(axis).isShare() or item.maximum(axis).isShare()) stack.has_share = true;
     }
-    stack.tolerance = if (lanes.tolerance == .auto) inf else @max(lanes.tolerance.resolve(layout.size[across]) orelse 0, 0);
+    stack.tolerance = if (lanes.tolerance == .auto) inf else @max(lanes.tolerance.resolve(sizeAcross(tree, layout)) orelse 0, 0);
     layout.gap[@backingInt(axis)] = grid.resolveGap(template.gap(axis), room);
+}
+
+/// The size of the content box of `layout` along its grid axis.
+fn sizeAcross(tree: Tree, layout: *const Layout) f32 {
+    const axis = layout.stack.axis.?.other();
+    if (layout.self == Placed.none) return layout.size[@backingInt(axis)];
+    return tree.items[layout.self].subgrid.?.content(axis, &tree.root.placed.items[layout.self]);
 }
 
 /// Gives item `number` the tracks where the shortest lanes are, and returns
 /// whether they are others than it had.
-fn choose(layout: *Layout, number: u32) bool {
+fn choose(tree: Tree, layout: *Layout, number: u32) bool {
     const stack = &layout.stack;
     const index = @backingInt(stack.axis.?.other());
     const span = switch (layout.view[number].resolved[index]) {
         .definite => return false,
         .auto => |span| span,
     };
-    return take(layout, number, stack.turned(stack.find(span)));
+    return take(tree, layout, number, stack.turned(stack.find(span)));
 }
 
-fn take(layout: *Layout, number: u32, run: Run) bool {
+fn take(tree: Tree, layout: *Layout, number: u32, run: Run) bool {
     const placed = &layout.view[number];
     const index = @backingInt(layout.stack.axis.?.other());
     if (std.meta.eql(placed.run[index], run)) return false;
     placed.run[index] = run;
-    placed.outer[index] = run;
+    if (tree.root.has_subgrids) {
+        const at = layout.base + number;
+        tree.root.liftRange(tree.items, at, endOf(tree.items, at));
+    } else placed.outer[index] = run;
     return true;
+}
+
+/// One past the last item inside item `number` of `items`, itself for one that
+/// is no subgrid.
+fn endOf(items: []const Item, number: usize) usize {
+    return number + 1 + if (items[number].subgrid != null) grid.subgridCount(items, number) else 0;
 }
 
 /// Stacks item `number`, whose margin box is `outer` long, in its tracks, or
 /// under dense packing in the highest space that holds it, and returns whether
 /// that gave it other tracks, which it never does where `keeps_tracks`.
-fn stackItem(layout: *Layout, gpa: Allocator, number: u32, outer: f32, keeps_tracks: bool) Allocator.Error!bool {
+fn stackItem(tree: Tree, layout: *Layout, gpa: Allocator, number: u32, outer: f32, keeps_tracks: bool) Allocator.Error!bool {
     const stack = &layout.stack;
     const axis = stack.axis.?;
     const index = @backingInt(axis.other());
@@ -701,9 +922,9 @@ fn stackItem(layout: *Layout, gpa: Allocator, number: u32, outer: f32, keeps_tra
     const placed = &layout.view[number];
     const run = stack.turned(placed.run[index]);
     if (stack.is_dense and stack.holes.items.len != 0) {
-        if (findSpace(layout, keeps_tracks or placed.resolved[index] == .definite, run, outer)) |found| {
+        if (findSpace(tree, layout, keeps_tracks or placed.resolved[index] == .definite, run, outer)) |found| {
             try stack.fill(gpa, number, found.run, found.start, outer, gap);
-            return take(layout, number, stack.turned(found.run));
+            return take(tree, layout, number, stack.turned(found.run));
         }
     }
     try stack.put(gpa, number, run, outer, gap);
@@ -716,16 +937,17 @@ fn stackItem(layout: *Layout, gpa: Allocator, number: u32, outer: f32, keeps_tra
 /// null where it goes there. Of the places that are level, the first
 /// (§masonry-layout-algorithm). An item that `keeps_tracks` looks in its own
 /// alone.
-fn findSpace(layout: *const Layout, keeps_tracks: bool, run: Run, outer: f32) ?struct { run: Run, start: f32 } {
+fn findSpace(tree: Tree, layout: *Layout, keeps_tracks: bool, run: Run, outer: f32) ?struct { run: Run, start: f32 } {
     const stack = &layout.stack;
     const end = stack.level(run) orelse return null;
-    const size = usedSize(layout, run);
+    const tracks = tree.tracksOf(layout);
+    const size = usedSize(stack, tracks, run);
     const first, const last = if (keeps_tracks) .{ run.start, run.start + 1 } else .{ 0, @as(u32, @intCast(stack.lanes.items.len)) + 1 - run.count() };
     var least = end;
     for ([2]bool{ false, true }) |is_final| {
         for (first..last) |at| {
             const other: Run = .from(@intCast(at), run.count());
-            const skipped = if (@abs(usedSize(layout, other) - size) <= slack) stack.spaceIn(other, outer) else null;
+            const skipped = if (@abs(usedSize(stack, tracks, other) - size) <= slack) stack.spaceIn(other, outer) else null;
             const start = skipped orelse if (at == run.start) end else continue;
             if (start > end) continue;
             if (is_final and start <= least + stack.tolerance) return if (skipped == null) null else .{ .run = other, .start = start };
@@ -736,10 +958,10 @@ fn findSpace(layout: *const Layout, keeps_tracks: bool, run: Run, outer: f32) ?s
 }
 
 /// The size of the tracks of the lanes `run`.
-fn usedSize(layout: *const Layout, run: Run) f32 {
-    const tracks = layout.stack.turned(run);
+fn usedSize(stack: *const Stack, tracks: Tracks, run: Run) f32 {
+    const turned = stack.turned(run);
     var size: f32 = 0;
-    for (layout.tracks[@backingInt(layout.stack.axis.?.other())].items[tracks.start..tracks.end]) |*track| size += track.base;
+    for (turned.start..turned.end) |at| size += tracks.at(at).base;
     return size;
 }
 
@@ -775,33 +997,38 @@ fn limitsOf(axis: Axis, item: *const Item, content: [2]f32, room: ?f32, left: f3
 }
 
 /// Stacks the items across, from the widths that `Layout.measure` left.
-fn stackAcross(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, space: Space) Allocator.Error!void {
-    try begin(layout, gpa, template, items, space.size());
+fn stackAcross(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, space: Space) Allocator.Error!void {
+    const items = tree.itemsOf(layout);
+    try begin(tree, layout, gpa, template, space.size());
     for (layout.order.items) |number| {
-        _ = choose(layout, number);
+        _ = choose(tree, layout, number);
         const outer = outerSize(.horizontal, &items[number], &layout.view[number], layout.stack.room, space.constraint());
-        _ = try stackItem(layout, gpa, number, outer, false);
+        _ = try stackItem(tree, layout, gpa, number, outer, false);
     }
 }
 
 /// Stacks the items down, once the columns are placed: asks `context` for the
 /// height of each at the width of the columns it finds, which `context` first
-/// lays it out in where they are others than before.
-pub fn stackDown(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, context: anytype) !void {
+/// lays it out in where they are others than before. `root` lays out the grid
+/// that `layout` is in, itself for one of its own.
+pub fn stackDown(root: *Layout, layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, context: anytype) !void {
+    const tree: Tree = .of(root, layout, items);
     layout.sharers[1].clearRetainingCapacity();
-    try begin(layout, gpa, template, items, layout.stack.room);
+    try begin(tree, layout, gpa, template, layout.stack.room);
     var is_moved = false;
     for (layout.order.items) |number| {
         const placed = &layout.view[number];
-        if (choose(layout, number)) {
+        if (choose(tree, layout, number)) {
             is_moved = true;
-            if (moveAcross(layout, template, items, number)) try context.layAcross(layout.base + number, layout.itemRect(number));
+            try moveAcross(tree, layout, gpa, template, number, context);
         }
-        const height = try context.height(layout.base + number, placed.size[0]);
-        placed.content[1] = .{ height, height };
-        if (try stackItem(layout, gpa, number, outerSize(.vertical, &items[number], placed, layout.stack.room, null), false)) {
+        if (placed.child == Placed.none) {
+            const height = try context.height(layout.base + number, placed.size[0]);
+            placed.content[1] = .{ height, height };
+        }
+        if (try stackItem(tree, layout, gpa, number, outerSize(.vertical, &items[number], placed, layout.stack.room, null), false)) {
             is_moved = true;
-            if (moveAcross(layout, template, items, number)) try context.layAcross(layout.base + number, layout.itemRect(number));
+            try moveAcross(tree, layout, gpa, template, number, context);
         }
     }
     if (is_moved and layout.sharers[0].items.len != 0) try realign(layout, gpa, template, items, context);
@@ -815,27 +1042,64 @@ noinline fn realign(layout: *Layout, gpa: Allocator, template: *const Template, 
         const placed = &layout.view[sharer.number];
         const offset = placed.offset[0];
         layout.placeInTracks(.horizontal, template, items, &items[sharer.number], placed);
-        if (placed.offset[0] != offset) try context.layAcross(layout.base + sharer.number, layout.itemRect(sharer.number));
+        if (placed.offset[0] == offset) continue;
+        const number = layout.base + sharer.number;
+        try layAcross(context, number, layout.itemRect(sharer.number), true);
     }
 }
 
-/// Gives item `number` its place in its columns, and returns whether it is
-/// another than before.
-fn moveAcross(layout: *Layout, template: *const Template, items: []const Item, number: u32) bool {
-    const placed = &layout.view[number];
-    const offset, const size = .{ placed.offset[0], placed.size[0] };
-    settle(layout, .horizontal, template, items, &items[number], placed);
-    layout.placeInTracks(.horizontal, template, items, &items[number], placed);
-    return placed.offset[0] != offset or placed.size[0] != size;
+/// What asking `Context` for the size of an item fails with, or memory.
+fn Failure(Context: type) type {
+    const Result = @typeInfo(@TypeOf(Context.height)).@"fn".return_type.?;
+    return switch (@typeInfo(Result)) {
+        .error_union => |result| result.error_set || Allocator.Error,
+        else => Allocator.Error,
+    };
+}
+
+/// Tells `context` that item `number` now goes at `rect` across, and where
+/// `is_whole` has it lay out what the item holds there. A context whose items
+/// hold nothing to lay out declares no `placeAcross`.
+fn layAcross(context: anytype, number: usize, rect: grid.Rect, is_whole: bool) Failure(@TypeOf(context))!void {
+    if (comptime !std.meta.hasMethod(@TypeOf(context), "placeAcross")) return;
+    context.placeAcross(number, rect);
+    if (is_whole) try context.layAcross(number);
+}
+
+/// Gives item `number` its place in the columns that stacking found for it,
+/// and where it is another than before, lays out what it holds there again.
+fn moveAcross(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, number: u32, context: anytype) Failure(@TypeOf(context))!void {
+    const root = tree.root;
+    const first = layout.base + number;
+    const last = endOf(tree.items, first);
+    const moved = &root.placed.items[first];
+    const offset, const size = .{ moved.offset[0], moved.size[0] };
+    const sizer = tree.sizerOf(layout, .horizontal);
+    const items = tree.itemsOf(sizer);
+    // Where the content box of the grid that sizes the columns starts.
+    const base = if (sizer.self == Placed.none) 0 else root.placed.items[sizer.self].offset[0] + tree.items[sizer.self].subgrid.?.insets.left;
+    for (tree.items[first..last], root.placed.items[first..last]) |*item, *placed| {
+        if (placed.sizer[0] != sizer.depth) continue;
+        if (!placed.is_empty[0]) settle(sizer, .horizontal, template, items, item, placed);
+        sizer.placeInTracks(.horizontal, template, items, item, placed);
+        placed.offset[0] += base;
+    }
+    if (moved.offset[0] == offset and moved.size[0] == size) return;
+    if (last > first + 1) try root.arrangeSubgrids(gpa, .horizontal, tree.items, first, last);
+    for (tree.items[first..last], first..) |*item, at| {
+        try layAcross(context, at, root.itemRect(at), item.subgrid == null);
+    }
+    if (last > first + 1) try root.measureSubgrids(gpa, .vertical, tree.items, first, last, context);
 }
 
 /// Stacks the items down again in the tracks they have, in a content box
 /// `room` high.
-fn restack(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, room: ?f32) Allocator.Error!void {
-    try begin(layout, gpa, template, items, room);
+fn restack(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, room: ?f32) Allocator.Error!void {
+    const items = tree.itemsOf(layout);
+    try begin(tree, layout, gpa, template, room);
     for (layout.order.items) |number| {
         const outer = outerSize(.vertical, &items[number], &layout.view[number], room, null);
-        _ = try stackItem(layout, gpa, number, outer, true);
+        _ = try stackItem(tree, layout, gpa, number, outer, true);
     }
 }
 
@@ -871,15 +1135,19 @@ pub noinline fn arrange(layout: *Layout, template: *const Template, items: []con
         const spot = &stack.spots.items[number];
         const limit = @min(spot.limit, end);
         placed.area[index] = size;
-        alignItem(axis, template, item, placed, way, spot.outer, stack.room, limit - spot.start);
+        // `normal` gives an item the size of its content, but fills the area
+        // across with a subgrid inside another, as no section says and the
+        // tests have it.
+        const normal: grid.SelfAlignment = if (axis == .horizontal and layout.self != Placed.none and item.subgrid != null) .stretch else .flow_start;
+        alignItem(axis, template, item, placed, way, normal, spot.outer, stack.room, limit - spot.start);
         placed.offset[index] += base + origin + if (is_turned) stack.extent - limit else spot.start;
     }
 }
 
 /// Sizes and places an item along the stacking axis, `area` long from the
 /// gap before it to the one after, where its content gives its margin box a
-/// length of `outer`.
-fn alignItem(axis: Axis, template: *const Template, item: *const Item, placed: *Placed, way: css_alignment.Way, outer: f32, room: ?f32, area: f32) void {
+/// length of `outer`. `normal` is what it aligns as where it declares nothing.
+fn alignItem(axis: Axis, template: *const Template, item: *const Item, placed: *Placed, way: css_alignment.Way, normal: grid.SelfAlignment, outer: f32, room: ?f32, area: f32) void {
     const index = @backingInt(axis);
     const width = placed.area[0];
     const margins = [2]grid.Length{ item.margin.start(axis), item.margin.end(axis) };
@@ -887,9 +1155,7 @@ fn alignItem(axis: Axis, template: *const Template, item: *const Item, placed: *
     const after = (margins[1].resolve(width) orelse 0) + placed.extra[index][1];
     const is_auto_margin = margins[0] == .auto or margins[1] == .auto;
     const alignment = switch (item.declaredAlignment(axis, template)) {
-        // `normal` gives an item the size of its content, as no section says
-        // and the tests have it.
-        .auto, .normal => .flow_start,
+        .auto, .normal => normal,
         else => |alignment| alignment,
     };
     var size = outer - before - after;
