@@ -199,6 +199,21 @@ test "a selected part shows as if its element had the look, wherever the line st
     };
 }
 
+test "a look of an element under the pointer shows in the part that keeps its color, and fades both" {
+    const hovered = ".p:hover { color: #00a000 } .around:hover { opacity: 0.6 } ";
+    var selected = try open(base ++ hovered ++ ".p::selection { background-color: #ffe000; color: #c00000 }", line_size, .{ .line = .{ .is_declared = false }, .is_mounted = false });
+    defer selected.deinit();
+    var declared = try open(base ++ hovered ++ ".selected { background-color: #ffe000; color: #c00000 } .struck.selected { text-decoration-color: #c00000 }", line_size, .{ .line = .{ .is_declared = true }, .is_mounted = false });
+    defer declared.deinit();
+    const place: Place = .{};
+    try select(&selected, place);
+    try send(&declared, &.{.{ .pointer_move = place.to }});
+    try expectSame(&selected, &declared, 120, false);
+    const away: Point = .{ .x = 195, .y = 37 };
+    for ([_]*Window{ &selected, &declared }) |window| try send(window, &.{.{ .pointer_move = away }});
+    try expectSame(&selected, &declared, 120, false);
+}
+
 test "a selected picture shows through a wash of its color, an opaque one too (css-pseudo-4 §3.6.4)" {
     const Case = struct { look: []const u8, shown: Color };
     for ([_]Case{

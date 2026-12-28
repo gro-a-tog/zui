@@ -652,8 +652,9 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     const has_damage = core.scene.has_damage;
     const patched = if (has_damage) core.pending.records_patched else 0;
     if (has_damage) core.damageLooks(patched);
-    if (!core.hasWork()) {
-        // Looks alone changed some records. Every placement stands.
+    if (!core.hasWork() and !core.scene.extras.highlight) {
+        // Looks alone changed some records. Every placement stands, and no
+        // selection shows some of them in other colors.
         core.takePending();
         return core.stats.records_patched != 0;
     }
@@ -903,6 +904,7 @@ noinline fn keepScene(core: *Self, patched: u32) ?bool {
     core.has_kept = false;
     // `is_stale` is still as the events and the last frame left it.
     if (patched != 0 or core.hasWork() or core.after_paint.has_focus_request) return null;
+    if (core.scene.extras.highlight and core.pending.records_patched != 0) return null;
     core.takePending();
     return core.stats.records_patched != 0;
 }
