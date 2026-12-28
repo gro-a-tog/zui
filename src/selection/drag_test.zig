@@ -263,3 +263,55 @@ test "a drag takes the text nearest in the innermost element under the pointer t
         try testing.expectEqualStrings(case.copy, text);
     }
 }
+
+/// Texts at the left edge, and right of them a view with two rows, each of
+/// which mounts another view at the right edge of the window.
+const Nested = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Nested, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill, .direction = .row });
+        defer ui.close(page);
+        {
+            const side = ui.open(.{ .width = .{ .fixed = 20 } });
+            defer ui.close(side);
+            for ([_][]const u8{ "s0", "s1", "s2", "s3" }) |bytes| ui.write(bytes, look);
+        }
+        _ = ui.mount(Middle, .{}, .{ .width = .{ .grow = 1 } });
+    }
+
+    const Middle = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Middle, ui: *Ui, _: Middle.Props) !void {
+            const column = ui.open(.{ .width = .fill });
+            defer ui.close(column);
+            for ([_][]const u8{ "first", "second" }, 0..) |bytes, i| {
+                const row = ui.open(.{ .id = .index(i), .width = .fill, .align_cross = .end });
+                defer ui.close(row);
+                _ = ui.mount(Message, .{ .bytes = bytes }, .{ .width = .{ .fixed = 100 } });
+            }
+        }
+    };
+
+    const Message = struct {
+        pub const Props = struct { bytes: []const u8 };
+
+        pub fn render(_: *Message, ui: *Ui, props: Message.Props) !void {
+            const box = ui.open(.{ .width = .fill, .height = .{ .fixed = 40 }, .align_cross = .end });
+            defer ui.close(box);
+            ui.write(props.bytes, look);
+        }
+    };
+};
+
+test "a drag beside the text of a view that a mounted view mounts takes that text" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Nested, .{}, .{ .size = .{ .w = 260, .h = 80 } });
+    // Both ends are nearer to a text at the left edge.
+    try drag(w, .{ .x = 30, .y = 10 }, .{ .x = 40, .y = 50 });
+    try testing.expectEqualStrings("first", w.takeCopy(.primary) orelse return error.TestExpectedCopy);
+    try drag(w, .{ .x = 30, .y = 50 }, .{ .x = 230, .y = 50 });
+    try testing.expectEqualStrings("sec", w.takeCopy(.primary) orelse return error.TestExpectedCopy);
+}

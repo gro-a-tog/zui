@@ -139,7 +139,8 @@ fn holderUnder(core: *const Core, source: Source, before: ?Source, point: Point)
             at.node = parent;
         } else {
             if (at.view == Core.root) return found;
-            at = .{ .view = views.items(.parent)[at.view], .node = views.items(.slot)[at.view] };
+            at.node = views.items(.slot)[at.view];
+            at.view = views.items(.parent)[at.view];
             inside = .of(core, at.view, point);
         }
     }
