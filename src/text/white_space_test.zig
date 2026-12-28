@@ -285,10 +285,12 @@ test "a paragraph whose lines hold nothing has no height, and the margins around
     try testing.expectEqual(16, rectOf(&edged, 1).h);
 }
 
-test "an inline box on a line that holds nothing stands at the top of the line, with none of its leading (css-inline-3 §2.1)" {
+test "an inline box on a line that holds nothing stands at the top of the line, with no height (css-inline-3 §2.3)" {
     var window = try open(&.{ .{ .open = "r" }, .{ .open = "o" }, .close, .close }, ".p { line-height: 40px; white-space: normal } .r { position: relative } .o { position: absolute; top: 0; width: 5px; height: 5px }");
     defer window.deinit();
     try testing.expectEqual(0, rectOf(&window, 1).h);
+    const box = rectOf(&window, 3);
+    try testing.expectEqual([2]f32{ 0, 0 }, .{ box.y, box.h });
     try testing.expectEqual(0, rectOf(&window, 4).y);
 }
 

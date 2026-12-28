@@ -1086,13 +1086,20 @@ pub const Lines = struct {
         }
     }
 
-    /// Makes the lines phantoms, with no height (css-inline-3 §2.1), and so
-    /// with none of the leading of `root` above their inline boxes.
+    /// Makes the lines phantoms, with no height (css-inline-3 §2.3) and none of
+    /// the leading of `root`. Their inline boxes stand at the top, with no
+    /// height either.
     noinline fn flatten(lines: *Lines, root: Box) void {
         for (lines.lines.items) |*line| {
             const leading = line.baseline - root.ascent;
-            for (lines.fragments.items) |*fragment| fragment.rect.y -= leading;
-            for (lines.box_rects.items) |*rect| rect.y -= leading;
+            for (lines.fragments.items) |*fragment| {
+                fragment.rect.y = line.top;
+                fragment.rect.h = 0;
+            }
+            for (lines.box_rects.items) |*rect| {
+                rect.y = line.top;
+                rect.h = 0;
+            }
             line.baseline -= leading;
             line.height = 0;
         }
