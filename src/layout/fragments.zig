@@ -2481,6 +2481,7 @@ const Walk = struct {
     noinline fn lanes(walk: *Walk, n: u32, stacked: *const css_grid.Layout, mark: [2]usize, shift: f32, k: u32, is_pinned: bool) Error!?Cursor {
         const cut = walk.cutOf();
         try walk.gatherLanes(n, stacked, mark);
+        if (walk.gapsOf(n)) |gaps| try gaps.startBands(walk.tape.layout_scratch.?.gpa, walk.recordOf(n).?.lengths, cut.bands.items.len - mark[0]);
         const gap = stacked.gap[1];
         const base = cut.lanes.items.len;
         defer cut.lanes.shrinkRetainingCapacity(base);
@@ -2573,6 +2574,16 @@ const Walk = struct {
                 walk.state.best = null;
                 break :moved (try walk.bandAt(b, b, walk.startOf(column), column, true, true)).?;
             };
+            if (walk.gapsOf(n)) |gaps| {
+                const start = walk.contentTop(n);
+                try gaps.noteBand(walk.tape.layout_scratch.?.gpa, walk.recordOf(n).?.lengths, band.first - mark[1], .{
+                    .natural = .{ band.top - start, band.bottom - start },
+                    .top = top,
+                    .first = column,
+                    .bottom = end.bottom,
+                    .last = end.column,
+                }, 0);
+            }
             for (cut.lanes.items[own[0]..own[1]]) |*lane| lane.* = .{
                 .cursor = .{ .shift = end.bottom - band.bottom, .column = end.column, .natural = band.bottom, .has_content = true },
                 .best = walk.state.best,

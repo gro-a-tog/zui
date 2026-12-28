@@ -55,6 +55,9 @@ pub const Stack = struct {
     /// Whether the items stack from the end of the content box back, as
     /// `arrange` last placed them.
     is_reversed: bool = false,
+    /// Where the first items of the lanes may start and the last ones end,
+    /// from the start of the content box, once `arrange` placed them.
+    reach: [2]f32 = .{ 0, 0 },
     is_dense: bool = false,
     /// The items whose baselines are the container's first and last, as
     /// `noteBaselines` found them where the items stack down.
@@ -1129,6 +1132,7 @@ pub noinline fn arrange(layout: *Layout, template: *const Template, items: []con
         .normal, .stretch, .space_between, .flow_start => @max(stack.extent, size),
         else => stack.extent,
     };
+    stack.reach = if (is_turned) .{ origin + stack.extent - end, origin + stack.extent } else .{ origin, origin + end };
     layout.tracks[index].items[0].offset = origin;
     layout.tracks[index].items[0].base = stack.extent;
     layout.size[index] = size;
