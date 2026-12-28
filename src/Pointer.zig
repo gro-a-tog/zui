@@ -507,7 +507,12 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         const count = pointer.countPress(over.ref, button, at, now);
         pointer.held = .{ .over = over, .button = button, .start = at, .count = count };
         pointer.last = .{ .ref = over.ref, .button = button, .position = at, .at = now, .count = count };
-        if (button == .left) updateElement(core, over, .{ .press = true });
+        if (button == .left) {
+            updateElement(core, over, .{ .press = true });
+            // A window has one selection, as a document has, and the field
+            // takes it.
+            if (core.text_fields.states.contains(over.ref.element)) selection.clear(core);
+        }
     } else {
         pointer.last = null;
         if (button == .left) try pressText(core, at);

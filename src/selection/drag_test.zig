@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const testing = std.testing;
+const Field = @import("../edit.zig").Field;
 const geometry = @import("../geometry.zig");
 const Harness = @import("../testing.zig").Harness;
 const style = @import("../style.zig");
@@ -339,4 +340,37 @@ test "a press keeps the place it found through a scroll that comes before the ne
         try w.setModifiers(.{});
         try expectCopy(w, expected);
     }
+}
+
+/// A text over a text field and a button, each 20 tall.
+const Form = struct {
+    pub const Props = struct { model: *Field, text: *std.ArrayList(u8) };
+
+    pub fn render(_: *Form, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        ui.write("words", look);
+        _ = ui.textField(.named("field"), props.model, .{ .text = props.text, .gpa = testing.allocator, .width = .{ .fixed = 100 } });
+        ui.close(ui.open(.{ .id = .named("button"), .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .clickable = true, .focusable = true }));
+    }
+};
+
+test "a press into a text field ends the selection of the page, and one on a button leaves it" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var model: Field = .{};
+    var text: std.ArrayList(u8) = .empty;
+    defer text.deinit(testing.allocator);
+    const w = try harness.openWindow(Form, .{ .model = &model, .text = &text }, .{ .size = .{ .w = 200, .h = 100 } });
+    try drag(w, .{ .x = 1, .y = 10 }, .{ .x = 39, .y = 10 });
+    try w.click(.{ .id = .named("button") });
+    try expectCopy(w, "word");
+    const field = (try w.find(.{ .id = .named("field") })).center();
+    try move(w, field);
+    try testing.expect(w.window.core.selection.isActive());
+    try button(w, field, true);
+    try testing.expect(!w.window.core.selection.isActive());
+    try testing.expectEqual(0, w.window.core.scene.inserted.highlight.?.shown.items.len);
+    try button(w, field, false);
+    try testing.expectEqualStrings("", w.window.core.selection.text.items);
 }
