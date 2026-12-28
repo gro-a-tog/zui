@@ -329,18 +329,16 @@ pub fn System(comptime Stack: type) type {
         /// §10.8, css-inline-3 §4.2). The gap stays that of `face`.
         fn fallbackMetrics(system: *Self, face: text.FontId, px: f32, writing: Writing) text.Metrics {
             const own = system.metricsFrom(face, px, writing);
-            const half = own.line_gap / 2;
-            var top = own.ascent + half;
-            var bottom = own.descent + half;
+            const is_central = vertical.isCentral(writing);
+            var grown = vertical.grown(own, own, is_central);
             var last = face;
             for (system.glyphs.items) |glyph| {
                 if (glyph.font == last or glyph.font == face) continue;
                 last = glyph.font;
-                const other = system.metricsFrom(glyph.font, px, writing);
-                top = @max(top, other.ascent + other.line_gap / 2);
-                bottom = @max(bottom, other.descent + other.line_gap / 2);
+                const reach = vertical.grown(own, system.metricsFrom(glyph.font, px, writing), is_central);
+                grown = .{ @max(grown[0], reach[0]), @max(grown[1], reach[1]) };
             }
-            return .{ .ascent = top - half, .descent = bottom - half, .line_gap = own.line_gap };
+            return .{ .ascent = grown[0], .descent = grown[1], .line_gap = own.line_gap };
         }
 
         /// Each stretch of the glyphs just shaped that the stack drew in a
@@ -351,7 +349,6 @@ pub fn System(comptime Stack: type) type {
         fn fallbackRuns(system: *Self, gpa: Allocator, face: text.FontId, px: f32, writing: Writing) Allocator.Error![]const LineCache.Fallback {
             const own = system.metricsFrom(face, px, writing);
             const is_central = vertical.isCentral(writing);
-            const half = own.line_gap / 2;
             system.fallback_runs.clearRetainingCapacity();
             const glyphs = system.glyphs.items;
             var at: usize = 0;
@@ -363,13 +360,8 @@ pub fn System(comptime Stack: type) type {
                 }
                 var end = at + 1;
                 while (end < glyphs.len and glyphs[end].font == font) end += 1;
-                const other = system.metricsFrom(font, px, writing);
-                try system.fallback_runs.append(gpa, .{
-                    .first = @intCast(at),
-                    .end = @intCast(end),
-                    .ascent = vertical.rounded(@max(own.ascent + half, other.ascent + other.line_gap / 2) - half, is_central),
-                    .descent = vertical.rounded(@max(own.descent + half, other.descent + other.line_gap / 2) - half, is_central),
-                });
+                const ascent, const descent = vertical.grown(own, system.metricsFrom(font, px, writing), is_central);
+                try system.fallback_runs.append(gpa, .{ .first = @intCast(at), .end = @intCast(end), .ascent = ascent, .descent = descent });
                 at = end;
             }
             return system.fallback_runs.items;
@@ -386,10 +378,8 @@ pub fn System(comptime Stack: type) type {
             const own = system.metricsFrom(face, shaped_px, writing);
             const found = system.metricsFrom(other, shaped_px, writing);
             if (std.meta.eql(own, found)) return null;
-            const half = own.line_gap / 2;
             const is_central = vertical.isCentral(writing);
-            const ascent = vertical.rounded(@max(own.ascent + half, found.ascent + found.line_gap / 2) - half, is_central);
-            const descent = vertical.rounded(@max(own.descent + half, found.descent + found.line_gap / 2) - half, is_central);
+            const ascent, const descent = vertical.grown(own, found, is_central);
             const gap = @round(own.line_gap);
             const above = vertical.halfGap(gap, is_central);
             return .{ -ascent - above, descent + (gap - above) };
