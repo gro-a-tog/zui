@@ -2572,7 +2572,7 @@ pub fn Window(comptime Backend: type) type {
                         if (scroll.isMoving(core)) scroll.pressed(core);
                         if (core.overlays.open.items.len == 0 or !try Layer.pressOutside(core, button.position)) {
                             if (!core.scene.has_scroller or !scrollbar.press(core, button.position, button.button)) try Pointer.press(core, button.position, button.button);
-                        }
+                        } else if (button.button == .right) try window.askAgain(button.position);
                     } else {
                         if (!core.scene.has_scroller or !try scrollbar.release(core, button.position, button.button)) try Pointer.release(core, button.position, button.button);
                     }
@@ -2617,6 +2617,13 @@ pub fn Window(comptime Backend: type) type {
         /// The next frame draws what changed.
         fn layOut(window: *@This()) !void {
             return window.core.layOut(&window.text);
+        }
+
+        /// The press of the right button at `at` that dismissed an open
+        /// element, which asks for a menu where it is.
+        noinline fn askAgain(window: *@This(), at: geometry.Point) !void {
+            if (hit.isBlind(&window.core)) try window.layOut();
+            try Pointer.askAgain(&window.core, at);
         }
 
         /// The scroll by `delta` at `at` that `Pointer.scroll` refused with
