@@ -95,10 +95,25 @@ const Sizes = struct {
     }
 };
 
-/// The colors GTK 4's Adwaita gives an overlay bar on a light window, for a
-/// container whose `scrollbar-color` is `auto`.
-const default_thumb: Color = .rgba(0x0000005c);
-const default_track: Color = .rgba(0x00000014);
+/// The colors GTK 4's Adwaita gives an overlay bar on a window of each color
+/// scheme, for a container whose `scrollbar-color` is `auto`.
+const Platform = struct {
+    thumb: Color,
+    track: Color,
+
+    const light: Platform = .{ .thumb = .rgba(0x0000005c), .track = .rgba(0x00000014) };
+    const dark: Platform = .{ .thumb = .rgba(0xffffff73), .track = .rgba(0xffffff1a) };
+
+    /// Those of the used color scheme of element `node` of view `index`
+    /// (css-color-adjust-1 §2.1).
+    fn of(core: *const Core, index: u32, node: u32) Platform {
+        const styles = core.styles orelse return light;
+        return switch (styles.schemeOf(core, index, node)) {
+            .light => light,
+            .dark => dark,
+        };
+    }
+};
 
 /// A bar that shows: the container it is drawn over and where it stands
 /// in its fade.
@@ -379,8 +394,9 @@ pub fn place(core: *Core) Allocator.Error!void {
         if (entry.scrollbar == .none) continue;
         const sizes: Sizes = .of(entry.scrollbar);
         const colors = colorsOf(core, bar.view, entry.node, key);
-        const thumb_color = colors.thumb orelse default_thumb;
-        const track_color = colors.track orelse default_track;
+        const platform: Platform = .of(core, bar.view, entry.node);
+        const thumb_color = colors.thumb orelse platform.thumb;
+        const track_color = colors.track orelse platform.track;
         const first: u32 = @intCast(store.records.items.len);
         for ([_]Axis{ .vertical, .horizontal }) |axis| {
             const placed = placedOf(entry, axis, sizes, bar.is_hovered or is_dragged) orelse continue;
@@ -650,7 +666,7 @@ test "a scroll shows a bar over its container, which fades out a second later, a
     // The thumb is 40 long, its least, on a track of 96, and a quarter of
     // the way down it, by 14, as the container is a quarter of the way.
     const thumb: Rect = .{ .x = 114, .y = 16, .w = 4, .h = 40 };
-    try expectBars(driver, &.{.{ .rect = thumb, .color = default_thumb }});
+    try expectBars(driver, &.{.{ .rect = thumb, .color = Platform.light.thumb }});
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
     try driver.scroll(listed, .{ .y = 50 });
     try expectBars(driver, &.{.{ .rect = .{ .x = 114, .y = 30, .w = 4, .h = 40 } }});
@@ -703,8 +719,8 @@ test "the pointer near the edge widens the bar and shows its track, and a press 
     try expectBars(driver, &.{.{ .rect = .{ .x = 114, .y = 2, .w = 4, .h = 40 } }});
     try driver.moveTo(.{ .x = 116, .y = 80 });
     try expectBars(driver, &.{
-        .{ .rect = .{ .x = 110, .y = 2, .w = 8, .h = 96 }, .color = default_track },
-        .{ .rect = .{ .x = 110, .y = 2, .w = 8, .h = 40 }, .color = default_thumb },
+        .{ .rect = .{ .x = 110, .y = 2, .w = 8, .h = 96 }, .color = Platform.light.track },
+        .{ .rect = .{ .x = 110, .y = 2, .w = 8, .h = 40 }, .color = Platform.light.thumb },
     });
     try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
 
@@ -803,7 +819,7 @@ test "scrollbar-width none shows no bar though the container scrolls, and thin a
     const bars = try driver.window.renderer.bars(testing.allocator);
     defer testing.allocator.free(bars);
     try testing.expectEqual(1, bars.len);
-    try testing.expectEqual(default_thumb, bars[0].record.color);
+    try testing.expectEqual(Platform.light.thumb, bars[0].record.color);
     try testing.expectEqual(4, bars[0].record.rect.w);
 }
 
@@ -859,5 +875,35 @@ test "a sheet sets a container's scrollbar-width and its gutter, and its scrollb
     const bars = try driver.window.renderer.bars(testing.allocator);
     defer testing.allocator.free(bars);
     try testing.expectEqual(1, bars.len);
-    try testing.expectEqual(default_thumb, bars[0].record.color);
+    try testing.expectEqual(Platform.light.thumb, bars[0].record.color);
+}
+
+test "a bar of scrollbar-color auto takes the platform's colors by the color scheme of its container" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Classed, .{}, .{ .size = .{ .w = 120, .h = 120 }, .sheet = ".outer { color-scheme: light dark }" });
+    try driver.moveTo(.{ .x = 116, .y = 80 });
+    const track: Rect = .{ .x = 110, .y = 2, .w = 8, .h = 96 };
+    const thumb: Rect = .{ .x = 110, .y = 2, .w = 8, .h = 40 };
+    const light = [_]Expected{ .{ .rect = track, .color = Platform.light.track }, .{ .rect = thumb, .color = Platform.light.thumb } };
+    const dark = [_]Expected{ .{ .rect = track, .color = Platform.dark.track }, .{ .rect = thumb, .color = Platform.dark.thumb } };
+    try expectBars(driver, &light);
+
+    // A bar that shows follows the desktop's scheme, and runs no body.
+    driver.window.setDesktopPreferences(.{ .color_scheme = .dark });
+    try driver.settle();
+    try expectBars(driver, &dark);
+    try testing.expectEqual(0, driver.lastFrame().stats.views_rendered);
+
+    // The container's own scheme wins over the one around it, and a sheet
+    // that names none is light whatever the desktop's is.
+    try driver.window.setSheet(".outer { color-scheme: dark } .list { color-scheme: light }", null);
+    try driver.settle();
+    try expectBars(driver, &light);
+    try driver.window.setSheet(".outer { color-scheme: dark }", null);
+    try driver.settle();
+    try expectBars(driver, &dark);
+    try driver.window.setSheet(".outer { color: white }", null);
+    try driver.settle();
+    try expectBars(driver, &light);
 }
