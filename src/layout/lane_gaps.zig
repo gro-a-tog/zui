@@ -34,6 +34,13 @@ pub const Spot = struct {
     fn isBefore(_: void, a: Spot, b: Spot) bool {
         return if (a.track != b.track) a.track < b.track else a.range[0] < b.range[0];
     }
+
+    /// What an item across two tracks takes of the gap between them: its margin
+    /// box with a gap of `gap` on each side, and its own box, which negative
+    /// margins leave outside of that.
+    fn crossed(spot: *const Spot, gap: f32) [2]f32 {
+        return .{ @min(spot.aligned[0] - gap, spot.edges[0]), @max(spot.aligned[1] + gap, spot.edges[1]) };
+    }
 };
 
 /// What layout notes of a container of lanes, beside its tracks.
@@ -343,7 +350,7 @@ fn appendParts(view: *const View, sides: *const [2]Lane, start: End, end: End) A
         const at = from.at;
         for (sides, 0..) |*lane, side| for (lane.items) |*spot| {
             if (side == 0 and spot.is_across) {
-                for ([2]f32{ spot.aligned[0] - noted.gap, spot.aligned[1] + noted.gap }) |edge| if (edge > at) {
+                for (spot.crossed(noted.gap)) |edge| if (edge > at) {
                     to = @min(to, edge);
                 };
             } else if (visibility == .between and !spot.is_across) for (spot.edges) |edge| if (edge > at) {
@@ -355,7 +362,10 @@ fn appendParts(view: *const View, sides: *const [2]Lane, start: End, end: End) A
         var is_crossed = false;
         var is_beside: [2]bool = .{ false, false };
         for (sides, &is_beside, 0..) |*lane, *beside, side| for (lane.items) |*spot| {
-            if (side == 0 and spot.is_across and spot.aligned[0] - noted.gap <= middle and middle <= spot.aligned[1] + noted.gap) is_crossed = true;
+            if (side == 0 and spot.is_across) {
+                const crossed = spot.crossed(noted.gap);
+                if (crossed[0] <= middle and middle <= crossed[1]) is_crossed = true;
+            }
             if (spot.is_inside and @max(spot.edges[0], at) < @min(spot.edges[1], to)) beside.* = true;
         };
         try parts.append(finder.gpa, .{
