@@ -560,9 +560,9 @@ pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis:
         if (axis == .horizontal) {
             try stackAcross(tree, layout, gpa, template, space);
         } else if (layout.stack.has_share) {
-            const room = if (space.is_open) null else space.size();
-            if (template.gap(axis).isShare() or !std.meta.eql(room, layout.stack.room)) {
-                try restack(tree, layout, gpa, template, room, space.size());
+            if (space.size()) |size| {
+                const room = if (space.is_open) null else size;
+                if (room != null or template.gap(axis).isShare()) try restack(tree, layout, gpa, template, room, size);
             }
         }
         return layout.stack.extent;
@@ -1103,7 +1103,7 @@ fn moveAcross(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Temp
 
 /// Stacks the items down again in the tracks they have, in a content box
 /// `size` high, with their shares taken of `room`.
-fn restack(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, room: ?f32, size: ?f32) Allocator.Error!void {
+fn restack(tree: Tree, layout: *Layout, gpa: Allocator, template: *const Template, room: ?f32, size: f32) Allocator.Error!void {
     const items = tree.itemsOf(layout);
     try begin(tree, layout, gpa, template, room, size);
     for (layout.order.items) |number| {
