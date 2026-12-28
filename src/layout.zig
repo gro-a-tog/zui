@@ -5654,7 +5654,9 @@ fn Pass(
             else
                 pass.columns.limitOf(axis, axis.names().minimum, flexbox, extra, basis, 0);
             const high = if (isContentLimit(max))
-                try pass.measuredLimit(axis, c, max, room, padded)
+                // The rows of a table share its height, so its content is never
+                // shorter (css-tables-3 §height-distribution-algorithm).
+                if (axis == .vertical and pass.tables != null and pass.isTableBox(c)) std.math.inf(f32) else try pass.measuredLimit(axis, c, max, room, padded)
             else
                 pass.columns.limitOf(axis, axis.names().maximum, flexbox, extra, basis, std.math.inf(f32));
             return @max(@min(own, high), low, padding);

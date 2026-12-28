@@ -4437,6 +4437,16 @@ test "a collapsing table paints each edge's border once, the wider over the narr
     }
 }
 
+
+test "a height of its own content is no limit to a table (css-sizing-3 §3.2)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const Tables = Boxes(&.{.{ .box = .{ .id = .named("table"), .display = .table, .classes = &.{.named("table")} }, .inside = &.{
+        .{ .box = .{ .display = .table_row }, .inside = &.{.{ .box = .{ .display = .table_cell }, .inside = &.{comptime blockOf("content", 20, 10)} }} },
+    } }});
+    const driver = try harness.openWindow(Tables, .{}, .{ .size = .{ .w = 100, .h = 100 }, .sheet = ".table { height: 50px; max-height: min-content }" });
+    try testing.expectEqual(50, (try driver.find(.{ .id = .named("table") })).rect.h);
+}
 /// A box that a test declares as a value, and the boxes inside it.
 const Node = struct {
     box: style.Box,
