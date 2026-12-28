@@ -53,6 +53,9 @@ pub const Stack = struct {
     /// Whether an item or the gap has a share of that box.
     has_share: bool = false,
     is_track_reversed: bool = false,
+    /// Whether the items stack from the end of the content box back, as
+    /// `arrange` last placed them.
+    is_reversed: bool = false,
     is_dense: bool = false,
     /// The items whose baselines are the container's first and last, as
     /// `noteBaselines` found them where the items stack down.
@@ -1117,6 +1120,7 @@ pub noinline fn arrange(layout: *Layout, template: *const Template, items: []con
         .is_flow_reversed = template.lanes.?.is_fill_reversed,
     };
     const is_turned = way.is_reversed != way.is_flow_reversed;
+    stack.is_reversed = is_turned;
     const free = size - stack.extent;
     const content = template.content(axis);
     const origin = css_alignment.ofStack(content, way).offset(free);
@@ -1142,6 +1146,16 @@ pub noinline fn arrange(layout: *Layout, template: *const Template, items: []con
         alignItem(axis, template, item, placed, way, normal, spot.outer, stack.room, limit - spot.start);
         placed.offset[index] += base + origin + if (is_turned) stack.extent - limit else spot.start;
     }
+}
+
+/// Where item `number` starts and ends along the stacking axis, from the start
+/// of the content box, before its self-alignment moves it.
+pub fn rangeOf(layout: *const Layout, number: usize) [2]f32 {
+    const stack = &layout.stack;
+    const spot = &stack.spots.items[number];
+    const origin = layout.tracks[@backingInt(stack.axis.?)].items[0].offset;
+    const start = origin + if (stack.is_reversed) stack.extent - spot.start - spot.outer else spot.start;
+    return .{ start, start + spot.outer };
 }
 
 /// Sizes and places an item along the stacking axis, `area` long from the

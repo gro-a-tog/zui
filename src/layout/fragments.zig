@@ -15,6 +15,7 @@ const css_alignment = @import("alignment.zig");
 const css_columns = @import("columns.zig");
 const css_flows = @import("flows.zig");
 const css_grid = @import("grid.zig");
+const css_grid_lanes = @import("grid_lanes.zig");
 const geometry = @import("../geometry.zig");
 const inline_layout = @import("inline.zig");
 const layout = @import("../layout.zig");
@@ -218,6 +219,8 @@ pub const Cut = struct {
     /// The rows of boxes being placed, and their boxes.
     bands: std.ArrayList(Band) = .empty,
     items: std.ArrayList(Item) = .empty,
+    /// The lanes of the containers being placed that stack their boxes down.
+    lanes: std.ArrayList(Lane) = .empty,
     /// The column whose part of a transformed box paint draws, or null while
     /// it draws every column.
     shown: ?Spot = null,
@@ -241,6 +244,7 @@ pub const Cut = struct {
         cut.lows.deinit(gpa);
         cut.bands.deinit(gpa);
         cut.items.deinit(gpa);
+        cut.lanes.deinit(gpa);
     }
 
     /// The fragments of element `n`, empty where it is not broken.
@@ -466,7 +470,7 @@ const Band = struct {
     /// The element of a table's row, or `none`.
     row: u32 = none,
     /// Its boxes in `Cut.items`, and the most bands that one of them goes
-    /// through.
+    /// through, or how many lanes its box takes.
     first: u32,
     count: u32 = 0,
     span: u32 = 1,
@@ -475,9 +479,20 @@ const Band = struct {
     is_first: bool = false,
 };
 
+/// Where the flow of one lane of a container that stacks its boxes down
+/// stands, which goes on by itself (css-grid-3 §7.1).
+const Lane = struct {
+    cursor: Cursor,
+    best: ?Candidate,
+    kept: ?Candidate,
+    run: f32,
+    /// The band that came last in it.
+    last: usize = 0,
+};
+
 const Item = struct {
     node: u32,
-    /// The band it starts in, and how many it goes through.
+    /// The band it starts in, and how many it goes through, or its first lane.
     first: u32 = 0,
     span: u32 = 1,
     /// Where the walk left it.
@@ -1810,7 +1825,9 @@ const Walk = struct {
         const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, parent, orderGrid).?;
         const template = walk.tape.grids.items[found].template orelse return true;
         return switch (template.align_items) {
-            .auto, .normal, .stretch => true,
+            .stretch => true,
+            // Boxes stacked down are as high as their content.
+            .auto, .normal => template.stackingAxis(.{}) != .vertical,
             else => false,
         };
     }
@@ -2447,7 +2464,209 @@ const Walk = struct {
             cut.items.shrinkRetainingCapacity(mark[1]);
         }
         try walk.gather(n, k);
+        if (walk.isGrid(n)) if (walk.stackOf(n, cut.items.items.len - mark[1])) |stacked| return walk.lanes(n, stacked, mark, shift, k, is_pinned);
         return walk.bandsFrom(n, mark[0], shift, k, is_pinned);
+    }
+
+    /// Places the boxes of `n` that `stacked` put in lanes, whose bands and
+    /// lanes `gatherLanes` lists. Each lane goes on by itself, and a box in
+    /// several of them starts under the lowest (css-grid-3 §7.1).
+    noinline fn lanes(walk: *Walk, n: u32, stacked: *const css_grid.Layout, mark: [2]usize, shift: f32, k: u32, is_pinned: bool) Error!?Cursor {
+        const cut = walk.cutOf();
+        try walk.gatherLanes(n, stacked, mark);
+        const gap = stacked.gap[1];
+        const base = cut.lanes.items.len;
+        defer cut.lanes.shrinkRetainingCapacity(base);
+        const was = walk.state;
+        try cut.lanes.appendNTimes(walk.gpaOf(), .{
+            .cursor = .{ .shift = shift, .column = k, .natural = walk.contentTop(n) },
+            .best = was.best,
+            .kept = was.kept,
+            .run = was.run,
+        }, stacked.stack.lanes.items.len);
+        var result: Cursor = .{ .shift = shift, .column = k, .natural = -inf };
+        var bottom: f32 = -inf;
+        for (mark[0]..cut.bands.items.len) |b| {
+            const band = cut.bands.items[b];
+            const item = cut.items.items[band.first];
+            const line: u32 = @intCast(b - mark[0]);
+            const own = .{ base + item.first, base + item.first + band.span };
+            // Where the lowest of its lanes has it start.
+            var least = inf;
+            var top = -inf;
+            var column = k;
+            var joint: Joint = .{};
+            var above: ?*const Lane = null;
+            walk.state.best = null;
+            walk.state.kept = null;
+            for (cut.lanes.items[own[0]..own[1]]) |*lane| {
+                least = @min(least, lane.cursor.shift);
+                if (lane.best) |best| walk.offer(best);
+                if (!lane.cursor.has_content) continue;
+                const under = lane.cursor.natural + lane.cursor.shift + gap;
+                if (under >= top) {
+                    top = under;
+                    column = @max(column, lane.cursor.column);
+                    above = lane;
+                }
+                joint = walk.after(cut.items.items[cut.bands.items[lane.last].first].node, joint);
+            }
+            top = @max(top, band.top + least);
+            const lowest: ?End = if (above) |lane| .{ .bottom = lane.cursor.natural + lane.cursor.shift, .column = lane.cursor.column } else null;
+            const is_first = lowest == null;
+            var is_top = is_pinned and is_first;
+            var is_cut = false;
+            var appeal: Appeal = .last_resort;
+            if (!walk.state.is_whole) {
+                joint = walk.before(item.node, joint);
+                if (is_first) {
+                    // A break before the first box of a lane moves it alone.
+                    if (joint.is_forced and walk.rects[item.node].y + shift > walk.startOf(k) + tolerance) {
+                        column = try walk.next(k, walk.endOf(k));
+                        top = walk.startOf(column);
+                        is_top = true;
+                    }
+                } else {
+                    appeal = if (joint.avoids or walk.state.is_avoiding) .violates_avoid else .perfect;
+                    const end = walk.endOf(column);
+                    if (joint.is_forced) {
+                        column = try walk.force(column, lowest.?.bottom);
+                        walk.state.best = null;
+                        top = walk.startOf(column);
+                        is_top = true;
+                    } else if (walk.isEarly(n, line) or top > end + tolerance or (top > end - tolerance and band.bottom - band.top > tolerance)) {
+                        is_cut = walk.isEarly(n, line);
+                        if (!is_cut) {
+                            walk.noteShortage(top - end + walk.leastOfBand(band));
+                            try walk.takeBreak(appeal);
+                        }
+                        column = try walk.next(column, top);
+                        walk.state.best = null;
+                        top = walk.startOf(column);
+                        is_top = true;
+                    } else {
+                        is_top = top <= walk.startOf(column) + tolerance;
+                        if (!is_top) {
+                            walk.offer(.{ .node = n, .line = line, .appeal = appeal, .y = top, .column = column });
+                            for (cut.lanes.items[own[0]..own[1]]) |*lane| {
+                                walk.state.run = lane.run;
+                                if (appeal == .perfect and lane.cursor.has_content) walk.endRun(cut.bands.items[lane.last].solid + lane.cursor.shift, top);
+                                lane.run = walk.state.run;
+                            }
+                        }
+                    }
+                }
+            }
+            walk.state.run = inf;
+            for (cut.lanes.items[own[0]..own[1]]) |*lane| walk.state.run = @min(walk.state.run, lane.run);
+            const end = try walk.bandAt(b, b, top, column, is_top, is_cut) orelse moved: {
+                if (is_first and !result.has_content and band.span == stacked.stack.lanes.items.len) return null;
+                try walk.takeBreak(if (is_first) (if (walk.state.is_avoiding) .violates_avoid else .perfect) else appeal);
+                column = try walk.next(column, if (is_first) walk.endOf(column) else top);
+                walk.state.best = null;
+                break :moved (try walk.bandAt(b, b, walk.startOf(column), column, true, true)).?;
+            };
+            for (cut.lanes.items[own[0]..own[1]]) |*lane| lane.* = .{
+                .cursor = .{ .shift = end.bottom - band.bottom, .column = end.column, .natural = band.bottom, .has_content = true },
+                .best = walk.state.best,
+                .kept = walk.state.kept,
+                .run = walk.state.run,
+                .last = b,
+            };
+            result.has_content = true;
+            result.natural = @max(result.natural, band.bottom);
+            if (end.bottom > bottom) {
+                bottom = end.bottom;
+                result.column = end.column;
+            }
+        }
+        walk.state.best = if (result.column == k) was.best else null;
+        walk.state.kept = was.kept;
+        if (!result.has_content) return .{ .shift = shift, .column = k, .natural = walk.contentTop(n) };
+        result.shift = bottom - result.natural;
+        for (cut.lanes.items[base..]) |*lane| {
+            if (!lane.cursor.has_content or lane.cursor.natural + lane.cursor.shift < bottom - tolerance) continue;
+            walk.state.run = lane.run;
+            if (stacked.stack.lanes.items.len == 1) {
+                walk.state.best = lane.best;
+                walk.state.kept = lane.kept;
+            }
+        }
+        return result;
+    }
+
+    /// Lists the boxes of `n` that `stacked` put in lanes, each as a band, from
+    /// the top down, in place of the bands that `gather` listed from `mark` on.
+    fn gatherLanes(walk: *Walk, n: u32, stacked: *const css_grid.Layout, mark: [2]usize) Error!void {
+        const cut = walk.cutOf();
+        cut.bands.shrinkRetainingCapacity(mark[0]);
+        const items = cut.items.items[mark[1]..];
+        try cut.bands.ensureUnusedCapacity(walk.gpaOf(), items.len);
+        const top = walk.contentTop(n);
+        var c = n + 1;
+        var i = mark[1];
+        var is_ordered = false;
+        for (stacked.view, 0..) |*placed, number| {
+            if (!stacked.owns(placed)) continue;
+            const node = walk.nextInFlow(&c, walk.ends[n]).?;
+            const run = placed.run[0];
+            const start, const end = css_grid_lanes.rangeOf(stacked, number);
+            cut.items.items[i] = .{ .node = node, .first = run.start };
+            cut.bands.appendAssumeCapacity(.{
+                .top = @min(top + start, walk.itemEdge(node, .first)),
+                .bottom = @max(top + end, walk.itemEdge(node, .last)),
+                .solid = walk.rects[node].y + walk.rects[node].h,
+                .first = @intCast(i),
+                .count = 1,
+                .span = run.count(),
+            });
+            is_ordered = is_ordered or walk.orderOf(node) != 0;
+            i += 1;
+        }
+        const bands = cut.bands.items[mark[0]..];
+        if (is_ordered) std.sort.block(Band, bands, walk, isBandOrderedBefore);
+        if (stacked.stack.is_reversed) std.mem.reverse(Band, bands);
+        if (stacked.stack.is_dense) std.sort.block(Band, bands, {}, isAbove);
+    }
+
+    fn isBandOrderedBefore(walk: *const Walk, a: Band, b: Band) bool {
+        const items = walk.cutOf().items.items;
+        return walk.orderOf(items[a.first].node) < walk.orderOf(items[b.first].node);
+    }
+
+    /// Whether `stacked`, whose grid `root` lays out, put the boxes of `n` down
+    /// lanes where they lie, `count` of them.
+    fn isStackOf(walk: *const Walk, n: u32, count: usize, root: *const css_grid.Layout, stacked: *const css_grid.Layout) bool {
+        if (stacked.stack.axis != .vertical) return false;
+        const rect = walk.rects[n];
+        var corner: Point = .{ .x = rect.x + walk.layouts[n].padding.left, .y = walk.contentTop(n) };
+        if (stacked != root) {
+            const own = root.itemRect(stacked.self);
+            corner = .{ .x = rect.x - own.x, .y = rect.y - own.y };
+        }
+        var left = count;
+        var c = n + 1;
+        for (stacked.view, 0..) |*placed, number| {
+            if (!stacked.owns(placed)) continue;
+            if (left == 0) return false;
+            left -= 1;
+            const own = walk.rects[walk.nextInFlow(&c, walk.ends[n]) orelse return false];
+            const at = stacked.itemRect(number);
+            if (@abs(corner.y + at.y - own.y) > 1 or @abs(corner.x + at.x - own.x) > 1 or @abs(at.h - own.h) > 1) return false;
+        }
+        return left == 0;
+    }
+
+    /// The layout that stacked the `count` boxes of `n` down lanes, or null
+    /// where they stack down none or what the layout keeps is of another
+    /// container.
+    fn stackOf(walk: *const Walk, n: u32, count: usize) ?*const css_grid.Layout {
+        for (walk.tape.layout_scratch.?.grid_layouts.items) |*root| {
+            if (walk.isStackOf(n, count, root, root)) return root;
+            if (!root.has_subgrids) continue;
+            for (root.subgrids.items) |*subgrid| if (walk.isStackOf(n, count, root, subgrid)) return subgrid;
+        }
+        return null;
     }
 
     /// Places the bands of `n` from `from` on, of which each run of a column
