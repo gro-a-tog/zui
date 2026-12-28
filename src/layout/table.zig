@@ -3489,6 +3489,21 @@ fn contentAlign(alignment: style.AlignContent) VerticalAlign {
     return if (share == 0) .top else if (share == 1) .bottom else .middle;
 }
 
+fn alignOf(cell: *const Tape.RareLayout) VerticalAlign {
+    return if (cell.align_content == .stretch) cell.vertical_align else contentAlign(cell.align_content);
+}
+
+/// How far down its content box `cell` holds lines that leave `free` of it once
+/// a part of them has its share of the height, where they were to stand `shift`
+/// down before.
+pub fn lateShift(cell: *const Tape.RareLayout, shift: f32, free: f32) f32 {
+    return switch (alignOf(cell)) {
+        .top, .baseline => shift,
+        .middle => @max(free, 0) / 2,
+        .bottom => @max(free, 0),
+    };
+}
+
 /// The cell element `c` declares, which takes `handed` of what CSS
 /// inherits.
 fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
@@ -3520,7 +3535,7 @@ fn cellOf(source: Source, c: u32, handed: inherit.TableValues) Cell {
         .min_width = min_width,
         .max_width = max_width,
         .height = height,
-        .vertical_align = if (own.align_content == .stretch) own.vertical_align else contentAlign(own.align_content),
+        .vertical_align = alignOf(own),
         .border = source.borderOf(c),
         .insets = insets,
         .padding = .{
@@ -4517,6 +4532,51 @@ test "a child as high as a percent past its cell overflows the cell, whose row d
     const driver = try harness.openWindow(Cells, .{}, .{ .size = .{ .w = 100, .h = 100 } });
     try testing.expectEqual(40, (try driver.find(.{ .id = .named("cell") })).rect.h);
     try testing.expectEqual(80, (try driver.find(.{ .id = .named("child") })).rect.h);
+}
+
+const Shares = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Shares, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block });
+        defer ui.close(root);
+        const table = ui.open(.{ .display = .table, .height = .{ .fixed = 60 } });
+        defer ui.close(table);
+        const row = ui.open(.{ .display = .table_row });
+        defer ui.close(row);
+        const half: style.Box = .{ .width = .{ .fixed = 10 }, .height = .{ .percent = 0.5 } };
+        inline for (.{ .top, .middle, .bottom }, 0..) |vertical_align, i| {
+            const cell: style.Box = .{ .display = .table_cell, .vertical_align = vertical_align };
+            {
+                const blocks = ui.open(cell);
+                defer ui.close(blocks);
+                var block = half;
+                block.id = .index(2 * i);
+                block.display = .block;
+                ui.close(ui.open(block));
+            }
+            const lines = ui.openParagraph(cell, .{});
+            defer ui.closeParagraph(lines);
+            var inline_block = half;
+            inline_block.id = .index(2 * i + 1);
+            inline_block.display = .inline_block;
+            inline_block.classes = comptime &.{.fromName("half")};
+            ui.close(ui.open(inline_block));
+        }
+    }
+};
+
+test "a block and an inline block take their part of the height that the rows give a cell, which then aligns them (css-tables-3 §computing-the-table-height, CSS 2.2 §17.5.3)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Shares, .{}, .{ .size = .{ .w = 100, .h = 100 }, .sheet = ".half { vertical-align: top }" });
+    // A second layout measures the columns by the same widths.
+    for ([_]f32{ 100, 90 }) |width| {
+        try driver.act(&.{.{ .resize = .{ .size = .{ .w = width, .h = 100 }, .scale = 1 } }});
+        for ([_]f32{ 0, 0, 15, 15, 30, 30 }, 0..) |y, i| {
+            try expectRect(driver, .index(i), .{ .x = @floatFromInt(10 * i), .y = y, .w = 10, .h = 30 });
+        }
+    }
 }
 
 /// A box that a test declares as a value, and the boxes inside it.

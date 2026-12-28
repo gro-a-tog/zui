@@ -1169,6 +1169,11 @@ const Columns = struct {
             const is_hidden = flexbox.flex.basis != .auto and columns.isFlexColumn(parent);
             if (is_hidden and flexbox.flex.basis == .fixed and flexbox.flex.grow == 0 and flexbox.flex.shrink == 0) return true;
             if (!is_hidden and (height == .fixed or (height == .fit and flexbox.aspect_ratio > 0))) return true;
+            // The height of a cell is where it, its row or its table has one.
+            if (flexbox.display.isTablePart() and flexbox.display != .table_caption) {
+                n = parent;
+                continue;
+            }
             if (is_gridded and isGridContainer(columns, parent)) return !gridItem(columns, n).isContentSized(.vertical, columns.gridOf(parent).?.template.?);
             if (height != .percent and !is_hidden) {
                 if (height.isIntrinsic() or columns.isBlock(parent)) return false;
@@ -6509,7 +6514,7 @@ fn Pass(
         /// rows (CSS 2.2 section 17.5.3). A child whose height is a percent
         /// takes it of the height the rows gave the cell, where the cell, a
         /// row of its or the table declares one (css-tables-3
-        /// §computing-the-table-height), and starts at its top.
+        /// §computing-the-table-height).
         fn cellArrange(pass: Self, comptime axis: Axis, n: usize) Error!void {
             const tables = pass.tables.?;
             const at = tables.placeOf(n);
@@ -6520,12 +6525,15 @@ fn Pass(
                 .horizontal => try pass.blockArrange(.horizontal, n, rect.x + insets.left, @max(rect.w - insets.left - insets.right, 0)),
                 .vertical => {
                     const height = @max(rect.h - insets.top - insets.bottom, 0);
-                    var shift = table.cellShift(at.index);
-                    if (table.isDefiniteCell(at.index) and pass.hasShares(n)) {
+                    const is_definite = table.isDefiniteCell(at.index);
+                    if (is_definite and pass.hasShares(n)) {
                         try pass.resolvePercentHeights(n, height);
-                        shift = 0;
+                        table.cells.items[at.index].content = pass.stackHeight(n) + insets.top + insets.bottom;
                     }
+                    const shift = table.cellShift(at.index);
                     try pass.blockArrange(.vertical, n, rect.y + insets.top + shift, @max(height - shift, 0));
+                    // `lateHeight` reads it for what the lines of the cell hold.
+                    pass.scratch.block.entries.items[n].has_definite_height = is_definite;
                 },
             }
         }
@@ -7629,7 +7637,7 @@ noinline fn boundLateParts(
     // says which are definite.
     for (paragraphs.found.items) |found| {
         const kept = &paragraphs.kept.items[found.paragraph];
-        if (!kept.is_float_met or !kept.has_height_share or found.is_table_part) continue;
+        if (!kept.is_float_met or !kept.has_height_share) continue;
         if (partHeight(paragraphs, tape, found) != null) continue;
         const height = try lateHeight(paragraphs, tape, blockAround(paragraphs, tape, found)) orelse continue;
         const held = try leafSize(context, @fromBackingInt(found.node + 1), kept.part_limit);
@@ -7643,7 +7651,9 @@ noinline fn boundLateParts(
         if (kept.held_height == null) continue;
         // As in `boundParts`, which finds the width after this.
         if (tape.layout_scratch.?.has_natural_width) kept.part_limit = std.math.inf(f32);
-        const has_extremes = kept.atomic_extremes.items.len == kept.atomics.items.len;
+        // The height of a cell has no say in the widths of its columns.
+        const is_celled = laidOutRecord(tape, blockAround(paragraphs, tape, found)).display == .table_cell;
+        const has_extremes = !is_celled and kept.atomic_extremes.items.len == kept.atomics.items.len;
         try sizeParts(Error, paragraphs, tape, found.node, kept, has_extremes, scale, context, leafSize);
     }
     return true;
@@ -7667,16 +7677,22 @@ fn partHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, found
 
 /// The height of the content box of element `n` of `tape`, which holds the
 /// lines of a paragraph, where the last layout of the copy made it definite,
-/// as `isDefiniteLate` has it for a block container, or null.
+/// as `isDefiniteLate` has it for a block container and `cellArrange` for a
+/// cell, or null.
 fn lateHeight(paragraphs: *const inline_layout.Scratch, tape: *const Tape, n: u32) Allocator.Error!?f32 {
     const copy = &paragraphs.copy;
     const kept = &tape.layout_scratch.?.block;
     var at = paragraphs.before.items[n];
     const height = copy.nodes.items(.rect)[at].h;
-    if (try needsCopy(copy)) at = kept.before.items[at];
+    if (try needsCopy(copy)) {
+        // An element's own box is the last one made at it.
+        const past = kept.before.items[at + 1];
+        if (past == kept.before.items[at]) return null;
+        at = past - 1;
+    }
     if (at >= kept.entries.items.len) return null;
     const entry = &kept.entries.items[at];
-    const is_definite = switch (tape.nodes.items(.layout)[n].height) {
+    const is_definite = if (laidOutRecord(tape, n).display == .table_cell) entry.has_definite_height else switch (tape.nodes.items(.layout)[n].height) {
         .fixed => true,
         .fit, .percent => entry.has_definite_height,
         .grow => if (at == 0) entry.has_definite_height else !entry.is_in_flow,
@@ -8664,7 +8680,14 @@ fn placeParagraphs(
         if (found.is_table_part) {
             const outer = paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]];
             rects[n] = outer;
-            const shift = rect.y - outer.y - layouts[n].padding.top;
+            var shift = rect.y - outer.y - layouts[n].padding.top;
+            if (kept.held_height != null) {
+                @branchHint(.unlikely);
+                const room = outer.h - layouts[n].padding.top - layouts[n].padding.bottom;
+                const height = (try leafSize(context, @fromBackingInt(n + 1), rect.w)).h;
+                shift = css_table.lateShift(laidOutRecord(tape, n), shift, room - height);
+                rect.y = outer.y + layouts[n].padding.top + shift;
+            }
             if (shift > 0) padCell(tape, n, shift, &next_record);
             kept.fall = @max(shift, 0);
         }
