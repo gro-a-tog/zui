@@ -95,3 +95,43 @@ test "an automatic repeat fills the size that the limits of its container leave 
         try testing.expectEqual([2]f32{ case.x, case.y }, .{ own.x - lanes.x, own.y - lanes.y });
     };
 }
+
+/// A container of a subgrid of a subgrid of an item.
+const nested: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+    .{ .box = .{ .id = .named("lanes"), .classes = classes(&.{"lanes"}) }, .children = &.{
+        .{ .box = .{ .id = .named("subgrid"), .classes = classes(&.{"subgrid"}) }, .children = &.{
+            .{ .box = .{ .classes = classes(&.{"nested"}) }, .children = &.{
+                .{ .box = .{ .id = .named("item"), .classes = classes(&.{"item"}) } },
+            } },
+        } },
+    } },
+} };
+
+test "an empty subgrid that finds its tracks has each of them hold the sides of its gaps" {
+    const Case = struct {
+        rules: []const u8,
+        width: f32,
+    };
+    // Half of what the gap of 100 pixels has over the 20 of the container lies
+    // on each side of it.
+    const cases = [_]Case{
+        .{ .rules = "", .width = (3 * 80) + (2 * 20) },
+        .{ .rules = ".subgrid, .nested { grid-column: span 2 }", .width = (3 * 40) + (2 * 20) },
+        .{ .rules = ".nested { margin-left: 70px }", .width = (3 * 110) + (2 * 20) },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case.rules});
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer, "{s}\n{s}", .{
+            \\.page { display: block; width: 900px }
+            \\.lanes { display: grid-lanes; grid-template-columns: auto auto auto; gap: 20px; width: max-content }
+            \\.subgrid, .nested { display: grid; grid-template-columns: subgrid; gap: 100px; grid-column: span 3 }
+            \\.item { display: none }
+            ,
+            case.rules,
+        });
+        var window = try examples.open(&nested, sheet);
+        defer window.deinit();
+        try testing.expectEqual(case.width, examples.rect(&window, .named("lanes")).w);
+    }
+}

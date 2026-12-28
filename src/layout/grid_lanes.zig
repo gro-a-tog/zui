@@ -780,14 +780,23 @@ fn holdEdges(tree: Tree, layout: *Layout, gpa: Allocator, axis: Axis, number: u3
     };
     if (layout.isTurned(axis)) std.mem.swap(f32, &edges[0], &edges[1]);
     if (room.span == 1) edges = .{ edges[0] + edges[1], 0 };
-    // No section says that each track counts the larger edge where the subgrid
-    // finds its own, but the tests have it.
-    if (!room.is_fixed and room.span > 1) edges = @splat(@max(edges[0], edges[1]));
-    for (room.tracks.start..room.tracks.end + 1 - room.span) |start| {
-        for ([2]usize{ start, start + room.span - 1 }, edges) |at, edge| {
-            if (edge > 0) try addCopy(layout, gpa, index, .from(@intCast(at), 1), .{ .minimum = edge, .min_content = edge, .max_content = edge });
+    if (room.is_fixed or room.span == 1) {
+        for (room.tracks.start..room.tracks.end + 1 - room.span) |start| {
+            for ([2]usize{ start, start + room.span - 1 }, edges) |at, edge| try holdTrack(layout, gpa, index, @intCast(at), edge);
         }
+        return;
     }
+    // No section says that each track counts the most that any of them would
+    // where the subgrid finds its own, but the tests have it. An empty one
+    // keeps the sides of its gaps clear too.
+    const half = if (tree.root.subgrids.items[placed.child].view.len == 0) room.half else 0;
+    const most = @max(edges[0] + half, edges[1] + half, if (room.span > 2) 2 * half else 0);
+    for (room.tracks.start..room.tracks.end) |at| try holdTrack(layout, gpa, index, @intCast(at), most);
+}
+
+/// Has track `at` count `size`, what something of no size keeps clear in it.
+fn holdTrack(layout: *Layout, gpa: Allocator, index: usize, at: u32, size: f32) Allocator.Error!void {
+    if (size > 0) try addCopy(layout, gpa, index, .from(at, 1), .{ .minimum = size, .min_content = size, .max_content = size });
 }
 
 /// Whether one of `tracks` collapsed, so that no item goes in them unless it
