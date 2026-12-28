@@ -3373,7 +3373,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .splits_clips = is_layered and tape.clips.items.len != 0 and tape.layout_scratch.?.may_overlap and hasPulledBlock(tape), .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -3602,6 +3602,9 @@ const Planner = struct {
     has_late_columns: bool,
     /// Whether a paragraph of the tape has a block-level box among its runs.
     has_line_blocks: bool,
+    /// Whether a block that clips paints its background and its content apart,
+    /// as a negative margin may pull the next block between the two.
+    splits_clips: bool,
     /// Whether the elements in flow paint in layers or in the order their
     /// `order` gives, or an outline goes over them.
     is_rare: bool,
@@ -3850,9 +3853,9 @@ const Planner = struct {
                     if (planner.isWhole(node)) try scratch.wholes.append(gpa, .{ .node = node, .outlined = outlined });
                     try planner.meetOutline(node);
                 },
-                .open, .floor => try scratch.wholes.append(gpa, .{ .node = none, .outlined = outlined }),
+                .open, .copy, .floor => try scratch.wholes.append(gpa, .{ .node = none, .outlined = outlined }),
                 .borders => {},
-                .close, .copy, .sticky, .cut, .cell, .outline, .rules, .top, .lift, .lift_open, .lift_close, .forward, .plane_open, .plane_close => unreachable,
+                .close, .sticky, .cut, .cell, .outline, .rules, .top, .lift, .lift_open, .lift_close, .forward, .plane_open, .plane_close => unreachable,
             }
         }
         try planner.drawOutlines(0, alpha);
@@ -4054,11 +4057,33 @@ const Planner = struct {
         try scratch.steps.append(scratch.gpa, .{ .kind = .borders, .index = n, .alpha = alpha });
     }
 
-    /// Step 4 for block `c` in flow, whole when it clips.
+    /// Step 4 for block `c` in flow, whole when it clips and nothing comes
+    /// between its background and its content.
     fn blockBackground(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
-        const tape = planner.tape;
-        if (planner.scratch.clip_of.items[c] != none) return planner.whole(c, alpha);
+        if (planner.scratch.clip_of.items[c] != none) {
+            return if (planner.splits_clips) planner.clippedBackground(c, alpha) else planner.whole(c, alpha);
+        }
         try planner.own(c, alpha);
+        try planner.backgroundsIn(c, alpha);
+    }
+
+    /// Steps 4 and 5 for block `c` in flow, which clips: its floats paint
+    /// inside its clip.
+    noinline fn clippedBackground(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
+        const scratch = planner.scratch;
+        try planner.own(c, alpha);
+        try planner.step(.open, c);
+        const mark = scratch.floats.items.len;
+        try planner.backgroundsIn(c, alpha);
+        var f = if (planner.has_clamp) try planner.clampedFloats(mark, alpha) else mark;
+        while (f < scratch.floats.items.len) : (f += 1) try planner.whole(scratch.floats.items[f], alpha);
+        scratch.floats.shrinkRetainingCapacity(mark);
+        try planner.step(.close, 0);
+    }
+
+    /// Step 4 inside block `c` in flow.
+    fn backgroundsIn(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
+        const tape = planner.tape;
         if (isParagraphBox(tape, c)) {
             try planner.paragraphBackgrounds(c, alpha);
         } else if (holdsBlocks(tape, c) or rareLayoutOf(tape, c).display == .contents) {
@@ -4130,11 +4155,20 @@ const Planner = struct {
         }
     }
 
-    /// Step 7 for block `c` in flow, which `blockBackground` painted whole
-    /// when it clips.
+    /// Step 7 for block `c` in flow, unless it clips and `blockBackground`
+    /// painted it whole.
     fn blockContent(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
+        const clip = planner.scratch.clip_of.items[c];
+        if (clip == none) return planner.contentIn(c, alpha);
+        if (!planner.splits_clips) return;
+        try planner.step(.copy, clip);
+        try planner.contentIn(c, alpha);
+        try planner.step(.close, 0);
+    }
+
+    /// Step 7 inside block `c` in flow.
+    fn contentIn(planner: *Planner, c: u32, alpha: f32) Allocator.Error!void {
         const tape = planner.tape;
-        if (planner.scratch.clip_of.items[c] != none) return;
         if (isParagraphBox(tape, c)) return planner.inlineContent(c, alpha);
         if (holdsBlocks(tape, c) or rareLayoutOf(tape, c).display == .contents) return planner.blockForeground(c, alpha);
         try planner.flowInLayers(c, alpha);
@@ -5868,7 +5902,7 @@ test "a float paints above the backgrounds of the blocks in flow after it, and t
 /// A line with an atomic inline, in a cell with a background or in a block,
 /// and after it a block that a negative margin pulls over the line.
 const Pulled = struct {
-    pub const Props = struct { is_in_table: bool = false, pull: f32 = -20 };
+    pub const Props = struct { is_in_table: bool = false, pull: f32 = -20, clip: bool = false };
 
     pub fn render(_: *Pulled, ui: *Ui, props: Props) !void {
         const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
@@ -5878,7 +5912,7 @@ const Pulled = struct {
             defer ui.close(table);
             const row = ui.open(.{ .display = if (props.is_in_table) .table_row else .block });
             defer ui.close(row);
-            const cell = ui.open(.{ .display = if (props.is_in_table) .table_cell else .block, .background = gray });
+            const cell = ui.open(.{ .display = if (props.is_in_table) .table_cell else .block, .background = gray, .clip = props.clip });
             defer ui.close(cell);
             const line = ui.openParagraph(.{ .display = .block }, .{});
             defer ui.closeParagraph(line);
@@ -5903,6 +5937,17 @@ test "a block that a negative margin pulls over a line paints its background und
         const target = hit.find(&window.core, .{ .x = 10, .y = 10 }, .pointer).?;
         try testing.expectEqual(blue, tape.nodes.items(.paint)[tape.targets.items[target.target].node].background);
     }
+}
+
+test "a block that a negative margin pulls over a block that clips paints between its background and its content (CSS 2.2 Appendix E, steps 4 and 7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Pulled, .{ .clip = true, .pull = -10 }, small);
+    defer window.deinit();
+    try window.frame();
+    try expectDrawn(&window, &.{
+        .{ gray, .{ .w = 100, .h = 20 } },
+        .{ green, .{ .y = 10, .w = 30, .h = 20 } },
+        .{ blue, .{ .w = 40, .h = 20 } },
+    });
 }
 
 test "a tape whose boxes no negative margin moves paints in declaration order" {
