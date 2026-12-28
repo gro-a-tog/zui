@@ -11,7 +11,6 @@
 const std = @import("std");
 const css_alignment = @import("alignment.zig");
 const grid = @import("grid.zig");
-const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const Axis = grid.Axis;
 const Item = grid.Item;
@@ -1227,4 +1226,163 @@ pub fn edgeItem(layout: *const Layout, is_first: bool) ?u32 {
         if (lane.last != none) return if (is_first) lane.first else lane.last;
     }
     return null;
+}
+
+const testing = std.testing;
+
+/// Items whose content is a box of a width and a height.
+const Boxes = struct {
+    sizes: []const [2]f32,
+
+    pub fn width(boxes: Boxes, item: usize, _: grid.Intrinsic, _: ?f32) error{}!f32 {
+        return boxes.sizes[item][0];
+    }
+
+    pub fn height(boxes: Boxes, item: usize, _: f32) error{}!f32 {
+        return boxes.sizes[item][1];
+    }
+};
+
+/// A track list of `count` tracks of `size`.
+fn repeated(comptime count: u32, comptime size: grid.TrackSize) []const TrackPart {
+    return &.{.{ .repeat = .{ .count = .{ .times = count }, .parts = &.{.{ .track = size }} } }};
+}
+
+/// Lays `items` out in a content box of `spaces` and compares where each goes:
+/// its `x`, `y`, `w` and `h`.
+fn expectStacked(expected: []const [4]f32, template: Template, items: []const Item, spaces: [2]Space, sizes: []const [2]f32) !void {
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    _ = try layout.layOut(testing.allocator, &template, items, spaces, Boxes{ .sizes = sizes });
+    for (expected, 0..) |at, number| {
+        errdefer std.debug.print("item {d}: {any}\n", .{ number, layout.itemRect(number) });
+        const rect = layout.itemRect(number);
+        try testing.expectEqual(at, .{ rect.x, rect.y, rect.w, rect.h });
+    }
+}
+
+const three: Template = .{ .columns = repeated(3, .fixed(100)), .lanes = .{ .tolerance = .zero } };
+const in_three: [2]Space = .{ .definite(300), .max_content };
+
+test "§masonry-layout-algorithm: each item goes in the shortest lane, after the gap" {
+    var template = three;
+    template.row_gap = .{ .fixed = 10 };
+    try expectStacked(&.{
+        .{ 0, 0, 100, 50 },
+        .{ 100, 0, 100, 80 },
+        .{ 200, 0, 100, 30 },
+        .{ 200, 40, 100, 40 },
+        .{ 0, 60, 100, 20 },
+    }, template, &@as([5]Item, @splat(.{})), in_three, &.{ .{ 0, 50 }, .{ 0, 80 }, .{ 0, 30 }, .{ 0, 40 }, .{ 0, 20 } });
+}
+
+test "§masonry-layout-algorithm: lanes within the tolerance count as level, and the first after the last item is next" {
+    var template = three;
+    template.lanes.?.tolerance = .{ .fixed = 10 };
+    try expectStacked(&.{
+        .{ 0, 0, 100, 25 },
+        .{ 100, 0, 100, 20 },
+        .{ 200, 0, 100, 30 },
+        .{ 0, 25, 100, 10 },
+        .{ 100, 20, 100, 10 },
+    }, template, &@as([5]Item, @splat(.{})), in_three, &.{ .{ 0, 25 }, .{ 0, 20 }, .{ 0, 30 }, .{ 0, 10 }, .{ 0, 10 } });
+}
+
+test "§masonry-layout-algorithm: an item across several lanes starts under the longest, and dense packing fills the space it leaves" {
+    const items: []const Item = &.{ .{}, .{ .column = .lines(1, 3) }, .{ .column = .at(2) } };
+    const sizes: []const [2]f32 = &.{ .{ 0, 50 }, .{ 0, 20 }, .{ 0, 30 } };
+    try expectStacked(&.{ .{ 0, 0, 100, 50 }, .{ 0, 50, 200, 20 }, .{ 100, 70, 100, 30 } }, three, items, in_three, sizes);
+    var dense = three;
+    dense.lanes.?.is_dense = true;
+    try expectStacked(&.{ .{ 0, 0, 100, 50 }, .{ 0, 50, 200, 20 }, .{ 100, 0, 100, 30 } }, dense, items, in_three, sizes);
+}
+
+test "§grid-lanes-direction-property: the items stack from the end, or take the last lanes first" {
+    const sizes: []const [2]f32 = &.{ .{ 0, 50 }, .{ 0, 80 }, .{ 0, 30 }, .{ 0, 10 } };
+    const items: []const Item = &@as([4]Item, @splat(.{}));
+    var from_end = three;
+    from_end.lanes.?.is_fill_reversed = true;
+    try expectStacked(&.{ .{ 0, 30, 100, 50 }, .{ 100, 0, 100, 80 }, .{ 200, 50, 100, 30 }, .{ 200, 40, 100, 10 } }, from_end, items, in_three, sizes);
+    var from_last = three;
+    from_last.lanes.?.is_track_reversed = true;
+    try expectStacked(&.{ .{ 200, 0, 100, 50 }, .{ 100, 0, 100, 80 }, .{ 0, 0, 100, 30 }, .{ 0, 30, 100, 10 } }, from_last, items, in_three, sizes);
+}
+
+test "§grid-lanes-direction-property: rows alone have the items stack across" {
+    const template: Template = .{ .rows = repeated(2, .fixed(40)), .column_gap = .{ .fixed = 5 }, .lanes = .{ .tolerance = .zero } };
+    try expectStacked(&.{
+        .{ 0, 0, 60, 40 },
+        .{ 0, 40, 20, 40 },
+        .{ 25, 40, 30, 40 },
+        .{ 60, 40, 10, 40 },
+    }, template, &@as([4]Item, @splat(.{})), .{ .max_content, .max_content }, &.{ .{ 60, 10 }, .{ 20, 10 }, .{ 30, 10 }, .{ 10, 10 } });
+}
+
+test "§track-sizing: an item that finds its own lane counts in every one, and one that declares its lane in that alone" {
+    const template: Template = .{ .columns = repeated(3, .auto), .lanes = .{} };
+    const items: []const Item = &.{ .{}, .{ .column = .at(2) } };
+    try expectStacked(&.{ .{ 0, 0, 30, 10 }, .{ 30, 0, 80, 10 } }, template, items, .{ .max_content, .max_content }, &.{ .{ 30, 10 }, .{ 80, 10 } });
+    var layout: Layout = .empty;
+    defer layout.deinit(testing.allocator);
+    const size = try layout.layOut(testing.allocator, &template, items, .{ .max_content, .max_content }, Boxes{ .sizes = &.{ .{ 30, 10 }, .{ 80, 10 } } });
+    try testing.expectEqual(140, size.w);
+}
+
+test "§intrinsic-repeat: a repeat of tracks that the items size repeats as often as the largest item has room" {
+    const template: Template = .{ .columns = &.{.{ .repeat = .{ .count = .auto_fill, .parts = &.{.{ .track = .auto }} } }}, .lanes = .{}, .justify_content = .start };
+    try expectStacked(&.{ .{ 0, 0, 60, 10 }, .{ 60, 0, 60, 10 }, .{ 120, 0, 60, 10 }, .{ 0, 10, 60, 10 } }, template, &@as([4]Item, @splat(.{})), .{ .definite(200), .max_content }, &.{ .{ 60, 10 }, .{ 40, 10 }, .{ 50, 10 }, .{ 20, 10 } });
+}
+
+test "§repeat-auto-fit: the tracks that no item is expected in collapse" {
+    const template: Template = .{ .columns = &.{.{ .repeat = .{ .count = .auto_fit, .parts = &.{.{ .track = .fixed(100) }} } }}, .lanes = .{}, .justify_content = .end };
+    try expectStacked(&.{ .{ 100, 0, 100, 10 }, .{ 200, 0, 100, 10 } }, template, &@as([2]Item, @splat(.{})), in_three, &.{ .{ 0, 10 }, .{ 0, 10 } });
+}
+
+test "§masonry-align: an item aligns in the space up to the next one, and the last in what is left of the content box" {
+    const items: []const Item = &.{ .{ .align_self = .end }, .{ .column = .at(2) }, .{ .column = .lines(1, 3) }, .{ .column = .at(1), .align_self = .stretch } };
+    try expectStacked(&.{ .{ 0, 40, 100, 10 }, .{ 100, 0, 100, 50 }, .{ 0, 50, 200, 20 }, .{ 0, 70, 100, 130 } }, three, items, .{ .definite(300), .definite(200) }, &.{ .{ 0, 10 }, .{ 0, 50 }, .{ 0, 20 }, .{ 0, 5 } });
+}
+
+test "§masonry-content-align: the stacked items align as one in a taller content box" {
+    var template = three;
+    template.align_content = .center;
+    try expectStacked(&.{ .{ 0, 75, 100, 50 }, .{ 100, 75, 100, 10 } }, template, &@as([2]Item, @splat(.{})), .{ .definite(300), .definite(200) }, &.{ .{ 0, 50 }, .{ 0, 10 } });
+}
+
+test "§subgrids: an axis that a subgrid takes from the stacking axis stacks, and the other has the tracks of its parent" {
+    const nested: grid.Subgrid = nested: {
+        var own: grid.Subgrid = .{ .columns = true, .rows = true, .count = 3 };
+        _ = join(&own, .vertical);
+        break :nested own;
+    };
+    const items: []const Item = &.{ .{}, .{ .column = .lines(2, 4), .subgrid = &nested }, .{}, .{}, .{} };
+    try expectStacked(&.{
+        .{ 0, 0, 100, 15 },
+        .{ 100, 0, 200, 40 },
+        .{ 100, 0, 100, 30 },
+        .{ 200, 0, 100, 10 },
+        .{ 200, 10, 100, 30 },
+    }, three, items, in_three, &.{ .{ 0, 15 }, .{ 0, 0 }, .{ 0, 30 }, .{ 0, 10 }, .{ 0, 30 } });
+}
+
+test "a container of lanes laid out again allocates nothing" {
+    const template: Template = .{ .columns = repeated(4, .auto), .row_gap = .{ .fixed = 4 }, .lanes = .{ .is_dense = true } };
+    var items: [64]Item = @splat(.{});
+    var sizes: [64][2]f32 = undefined;
+    for (&items, &sizes, 0..) |*item, *size, i| {
+        size.* = .{ 20, @floatFromInt(10 + ((i * 7) % 50)) };
+        if (i % 9 == 4) item.column = .span(2);
+    }
+    var failing: std.testing.FailingAllocator = .init(testing.allocator, .{});
+    const gpa = failing.allocator();
+    var layout: Layout = .empty;
+    defer layout.deinit(gpa);
+    _ = try layout.layOut(gpa, &template, &items, in_three, Boxes{ .sizes = &sizes });
+    const before = failing.allocations;
+    for (0..3) |_| {
+        // Another height has every item stacked anew.
+        sizes[5][1] += 3;
+        _ = try layout.layOut(gpa, &template, &items, in_three, Boxes{ .sizes = &sizes });
+    }
+    try testing.expectEqual(before, failing.allocations);
 }

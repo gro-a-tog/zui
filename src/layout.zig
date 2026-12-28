@@ -9408,6 +9408,7 @@ test {
     _ = css_columns;
     _ = css_float;
     _ = css_grid_area;
+    _ = css_grid_lanes;
     _ = css_fragments;
     _ = leaf_callback;
 }

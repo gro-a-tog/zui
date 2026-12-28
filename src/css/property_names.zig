@@ -283,7 +283,6 @@ pub const names = [_][]const u8{
     "fill-size",
     "filter",
     "fit-tolerance",
-    "fit-tolerance",
     "flex",
     "flex-basis",
     "flex-direction",

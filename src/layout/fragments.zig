@@ -5135,6 +5135,52 @@ fn narrowKept(height: f32) Tree {
     return .block(.{ .width = .{ .fixed = 25 }, .height = .{ .fixed = height } }, &.{ .columns = .{ .break_inside = .avoid } }, &.{});
 }
 
+const two_lanes: css_grid.Template = .{
+    .columns = &.{.{ .repeat = .{ .count = .{ .times = 2 }, .parts = &.{.{ .track = .fixed(50) }} } }},
+    .lanes = .{},
+};
+const first_lane: css_grid.Placement = .at(1);
+const second_lane: css_grid.Placement = .at(2);
+const both_lanes: css_grid.Placement = .lines(1, 3);
+
+/// `tree` in the lanes that `placement` names.
+fn inLane(placement: *const css_grid.Placement, tree: Tree) Tree {
+    var own = tree;
+    own.box.grid_column = placement;
+    return own;
+}
+
+/// Compares where the box of `two_lanes` goes, and each box in it, where it
+/// holds `of` in two columns 100 high.
+fn expectLanesCut(expected: []const []const [4]f32, of: []const Tree) !void {
+    const box: Tree = .{ .box = .{ .display = .block, .grid = &two_lanes }, .of = of };
+    try expectCut(expected, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{box}));
+}
+
+test "each lane breaks by itself, and what a break has an item grow by pushes the items under it, css-grid-3 §7.1" {
+    const broken: Tree = .block(.{}, &.{}, &.{ .kept(80), .kept(30) });
+    try expectLanesCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 50 } },
+        &.{ .{ 0, 0, 50, 100 }, .{ 100, 0, 50, 30 } },
+        &.{.{ 0, 0, 50, 80 }},
+        &.{.{ 100, 0, 50, 30 }},
+        &.{ .{ 50, 0, 50, 100 }, .{ 150, 0, 50, 10 } },
+        &.{.{ 100, 30, 50, 20 }},
+        &.{.{ 150, 10, 50, 20 }},
+    }, &.{ inLane(&first_lane, broken), inLane(&second_lane, .high(110)), inLane(&first_lane, .high(20)), inLane(&second_lane, .high(20)) });
+}
+
+test "a break forced before an item moves its lane alone, and one across both lanes starts under the lowest, css-grid-3 §7.1" {
+    const forced: Tree = .block(.{ .height = .{ .fixed = 20 } }, &.{ .columns = .{ .break_before = .column } }, &.{});
+    try expectLanesCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 30 } },
+        &.{.{ 0, 0, 50, 10 }},
+        &.{.{ 50, 0, 50, 40 }},
+        &.{.{ 100, 0, 50, 20 }},
+        &.{.{ 100, 20, 100, 10 }},
+    }, &.{ inLane(&first_lane, .high(10)), inLane(&second_lane, .high(40)), inLane(&first_lane, forced), inLane(&both_lanes, .high(10)) });
+}
+
 test "a box that may not break goes to the next column, and one higher than every column goes past the end, css-break-3 §3 and §4.4" {
     try expectCut(&.{ &.{.{ 0, 0, 100, 50 }}, &.{.{ 100, 0, 100, 50 }} }, .block(.{ .height = .{ .fixed = 80 } }, &two_filled, &.{ .high(50), .kept(50) }));
     const clipping: Tree = .{ .box = .{ .display = .block, .height = .{ .fixed = 120 }, .clip = true } };

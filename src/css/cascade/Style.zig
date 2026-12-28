@@ -1638,7 +1638,6 @@ pub const Value = union(enum) {
             .{ []const []const u8, .areas },                                    .{ []const grid.TrackSize, .track_sizes },
             .{ classes.AutoFlow, .auto_flow },                                  .{ grid.SelfAlignment, .self_alignment },
             .{ classes.LanesDirection, .lanes_direction },                      .{ classes.LanesPack, .lanes_pack },
-            .{ classes.FitTolerance, .fit_tolerance },
             .{ grid.ContentAlignment, .content_alignment },                     .{ grid.Line, .line },
             .{ ?space.Mat4, .matrix },                                          .{ style.Pivot, .pivot },
             .{ style.TransformStyle, .transform_style },                        .{ ?f32, .distance },
@@ -1714,6 +1713,7 @@ pub const Value = union(enum) {
             .{ ?text.SizeAdjust, .font_size_adjust },                           .{ ?text.Palette, .font_palette },
             .{ ?style.text_spacing.Ruby.Overhang, .ruby_overhang },             .{ ?style.WritingMode, .writing_mode },
             .{ ?style.writing_mode.TextOrientation, .text_orientation },        .{ ?style.writing_mode.TextCombine, .text_combine_upright },
+            .{ classes.FitTolerance, .fit_tolerance },
         };
         inline for (kinds) |kind| {
             if (kind[0] == T) return kind[1];
