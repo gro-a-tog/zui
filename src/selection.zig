@@ -218,6 +218,9 @@ pub const State = struct {
     /// The word or the paragraph the press chose, in the anchor's
     /// element, which a drag by that unit never leaves out.
     chosen: [2]u32 = .{ 0, 0 },
+    /// The element around the anchor that no end leaves, or no key. It stands
+    /// here for when the anchor's row is no longer declared.
+    contain: Tape.Key = no_key,
     gestures: [16]Gesture = undefined,
     gestures_len: u8 = 0,
     /// Where the pointer is while the button that selects is down.
@@ -913,6 +916,7 @@ fn pressAt(core: *Core, system: anytype, pressed: Gesture.Press) @TypeOf(system.
     var at = positionOf(state, place);
     const sources = state.sources.items;
     const pressed_source = sources[place.index];
+    state.contain = pressed_source.contain;
     const is_on_text = pressed_source.isUnder(core, pressed.at);
     if (is_on_text and pressed_source.used == .all) {
         // A press on an element that is selected whole selects it, from
@@ -959,20 +963,8 @@ fn extendTo(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!
     var anchor = state.anchor orelse return;
     var place = try locate(core, system, point) orelse return;
     const from = placeOf(state, anchor) orelse return;
-    const sources = state.sources.items;
-    if (!from.is_missing and from.index < sources.len) {
-        const contain = sources[from.index].contain;
-        if (contain != no_key and sources[place.index].contain != contain) {
-            // The nearest text inside the containing element takes it.
-            const is_after = place.index > from.index;
-            var index = from.index;
-            while (true) {
-                const next = if (is_after) index + 1 else index -% 1;
-                if (next >= sources.len or sources[next].contain != contain) break;
-                index = next;
-            }
-            place = .{ .index = index, .offset = if (is_after) std.math.maxInt(u32) else 0 };
-        }
+    if (state.contain != no_key and state.sources.items[place.index].contain != state.contain) {
+        place = containedPlace(state, place, isBefore(state, place, from)) orelse return;
     }
     var focus = positionOf(state, place);
     if (state.unit != .grapheme) {
@@ -990,6 +982,25 @@ fn extendTo(core: *Core, system: anytype, point: Point) @TypeOf(system.*).Error!
         state.anchor = anchor;
     }
     state.focus = focus;
+}
+
+/// The edge of the text inside the element that contains the selection where a
+/// drag to `place`, outside it, stops: the first after `place` for one that
+/// goes backward, and otherwise the last before it. Null for no such text.
+fn containedPlace(state: *const State, place: Place, is_backward: bool) ?Place {
+    const sources = state.sources.items;
+    if (is_backward) {
+        for (sources[place.index..], place.index..) |source, i| {
+            if (source.contain == state.contain and source.used != .none) return .{ .index = i, .offset = 0 };
+        }
+        return null;
+    }
+    var i = place.index;
+    while (i != 0) {
+        i -= 1;
+        if (sources[i].contain == state.contain and sources[i].used != .none) return .{ .index = i, .offset = std.math.maxInt(u32) };
+    }
+    return null;
 }
 
 /// Keeps what of the row of end `which`, the anchor or the focus, the
@@ -1293,6 +1304,7 @@ test {
     _ = nearest;
     _ = paint;
     _ = @import("selection/paint_test.zig");
+    _ = @import("selection/drag_test.zig");
 }
 
 const testing = std.testing;

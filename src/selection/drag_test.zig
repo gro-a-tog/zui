@@ -1,0 +1,129 @@
+//! Tests of where a drag starts and ends, and of what the ends of a selection
+//! do in a list whose rows come and go. Letters are 10 wide and lines 20 tall.
+
+const std = @import("std");
+const testing = std.testing;
+const geometry = @import("../geometry.zig");
+const input = @import("../input.zig");
+const Harness = @import("../testing.zig").Harness;
+const style = @import("../style.zig");
+const Tape = @import("../Tape.zig");
+const Ui = @import("../Ui.zig");
+const Point = geometry.Point;
+
+const look: style.Text = .{ .size = 20, .line_height = 20 };
+
+fn move(w: *Harness.Driver, to: Point) !void {
+    try w.act(&.{.{ .pointer_move = to }});
+}
+
+fn button(w: *Harness.Driver, at: Point, pressed: bool) !void {
+    try w.act(&.{.{ .pointer_button = .{ .position = at, .button = .left, .pressed = pressed } }});
+}
+
+fn drag(w: *Harness.Driver, from: Point, to: Point) !void {
+    try move(w, from);
+    try button(w, from, true);
+    try move(w, .{ .x = (from.x + to.x) / 2, .y = (from.y + to.y) / 2 });
+    try move(w, to);
+    try button(w, to, false);
+}
+
+fn expectCopy(w: *Harness.Driver, expected: []const u8) !void {
+    try w.key("ctrl+c");
+    const text = w.takeCopy(.clipboard) orelse return error.TestExpectedCopy;
+    try testing.expectEqualStrings(expected, text);
+}
+
+/// A bar with a name, 20 tall, over a measured list of rows that each show
+/// "row" and their id. A click on the bar makes the edit that waits.
+const Talk = struct {
+    pub const Props = struct { rows: *Rows };
+
+    const Rows = struct {
+        ids: std.ArrayList(u32) = .empty,
+        edit: ?Edit = null,
+        /// What the body read as the selected text.
+        read: std.ArrayList(u8) = .empty,
+
+        /// The `len` rows from `start` give their place to `ids`.
+        const Edit = struct { start: usize, len: usize = 0, ids: []const u32 = &.{} };
+
+        fn init(count: u32) !Rows {
+            var rows: Rows = .{};
+            for (0..count) |i| try rows.ids.append(testing.allocator, @intCast(i));
+            return rows;
+        }
+
+        fn deinit(rows: *Rows) void {
+            rows.ids.deinit(testing.allocator);
+            rows.read.deinit(testing.allocator);
+        }
+    };
+
+    pub fn render(_: *Talk, ui: *Ui, props: Props) !void {
+        const rows = props.rows;
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const bar = ui.open(.{ .direction = .row, .id = .named("bar"), .width = .fill, .height = .{ .fixed = 20 } });
+        ui.write("name", look);
+        const edit = ui.open(.{ .id = .named("edit"), .width = .{ .fixed = 20 }, .height = .fill, .clickable = true });
+        const is_clicked = ui.wasClicked(edit);
+        ui.close(edit);
+        ui.close(bar);
+        rows.read.clearRetainingCapacity();
+        try rows.read.appendSlice(testing.allocator, ui.selectedText());
+        const list = ui.measuredList(.named("list"), .{ .count = rows.ids.items.len, .estimate = 20, .overscan = 1, .box = .{ .classes = &.{.named("list")}, .width = .fill, .height = .fill } });
+        defer ui.close(list.node);
+        if (is_clicked) if (rows.edit) |wanted| {
+            rows.edit = null;
+            try rows.ids.replaceRange(testing.allocator, wanted.start, wanted.len, wanted.ids);
+            ui.replaceRows(list, wanted.start, wanted.len, wanted.ids.len);
+        };
+        var buffer: [16]u8 = undefined;
+        for (list.first..list.end) |i| {
+            if (i >= rows.ids.items.len) break;
+            const id = rows.ids.items[i];
+            const row = ui.open(.{ .id = .index(id), .width = .fill });
+            defer ui.close(row);
+            ui.write(std.mem.print(&buffer, "row {d}", .{id}) catch unreachable, look);
+        }
+        if (ui.rowsToCopy(list)) |wanted| {
+            for (wanted.first..wanted.end) |i| ui.copyRow(list, i, std.mem.print(&buffer, "row {d}", .{rows.ids.items[i]}) catch unreachable);
+        }
+    }
+
+    fn open(harness: *Harness, rows: *Rows) !*Harness.Driver {
+        return harness.openWindow(Talk, .{ .rows = rows }, .{ .size = .{ .w = 200, .h = 120 }, .sheet = ".list { user-select: contain }" });
+    }
+
+    fn change(w: *Harness.Driver, rows: *Rows, edit: Rows.Edit) !void {
+        rows.edit = edit;
+        try w.click(.{ .id = .named("edit") });
+        try testing.expectEqual(null, rows.edit);
+    }
+};
+
+test "a drag that scrolled its first row away stays in the element that contains it (css-ui-4 §6.1)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var rows: Talk.Rows = try .init(80);
+    defer rows.deinit();
+    const w = try Talk.open(&harness, &rows);
+    try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 9999 });
+    try w.expectText("row 79");
+    const from = (try w.find(.{ .id = .index(79) })).rect;
+    const above: Point = .{ .x = 25, .y = 10 };
+    try move(w, .{ .x = 49, .y = from.y + 10 });
+    try button(w, .{ .x = 49, .y = from.y + 10 }, true);
+    try move(w, above);
+    var frames: u32 = 0;
+    while (w.find(.{ .id = .index(79) })) |_| : (frames += 1) {
+        try testing.expect(frames < 400);
+        try harness.advance(.fromMilliseconds(16));
+    } else |err| try testing.expectEqual(error.TargetNotFound, err);
+    try button(w, above, false);
+    const text = w.takeCopy(.primary) orelse return error.TestExpectedCopy;
+    try testing.expect(std.mem.startsWith(u8, text, "row "));
+    try testing.expect(std.mem.endsWith(u8, text, "\nrow 78\nrow 7"));
+}
