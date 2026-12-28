@@ -36,9 +36,11 @@ pub const UserSelect = user_select.UserSelect;
 /// The key that names no element.
 const no_key: Tape.Key = @fromBackingInt(0);
 
-/// One end of a selection: a byte of what a text or a paragraph shows.
+/// One end of a selection: a byte of what a text or a paragraph shows, or
+/// the edge between two rows of a measured list.
 pub const Position = struct {
-    /// The key of the text's element, or of the paragraph's.
+    /// The key of the text's element, or of the paragraph's, or no key for the
+    /// edge before `row`.
     element: Tape.Key,
     offset: u32,
     /// The measured list whose row holds the element, and the row, or no
@@ -221,6 +223,11 @@ pub const State = struct {
     /// The element around the anchor that no end leaves, or no key. It stands
     /// here for when the anchor's row is no longer declared.
     contain: Tape.Key = no_key,
+    /// Whether the row of the anchor, and that of the focus, was replaced since
+    /// the last frame.
+    is_replaced: [2]bool = .{ false, false },
+    /// Whether rows between the ends were replaced since `text` was gathered.
+    is_outdated: bool = false,
     gestures: [16]Gesture = undefined,
     gestures_len: u8 = 0,
     /// Where the pointer is while the button that selects is down.
@@ -426,6 +433,74 @@ pub fn provide(core: *Core, list: Tape.Key, row: u32, bytes: []const u8) Allocat
     state.provided.appendSliceAssumeCapacity(bytes);
 }
 
+/// Moves the ends of the selection with their rows, as the `gone` rows of list
+/// `list` from `from` give their place to `added` new ones. The next frame
+/// finds out whether an end whose own row was replaced still stands.
+pub fn replaceRows(core: *Core, list: Tape.Key, from: u32, gone: u32, added: u32) void {
+    const state = stateOf(core) orelse return;
+    if (state.anchor == null) return;
+    const ends = [2]*Position{ &state.anchor.?, &state.focus };
+    // Rows past both ends, or in front of both, change nothing between them.
+    var is_past = true;
+    var is_in_front = true;
+    for (ends, &state.is_replaced) |end, *is_replaced| {
+        if (end.list != list) {
+            is_past = false;
+            is_in_front = false;
+            continue;
+        }
+        if (end.row >= from) is_past = false;
+        if (end.row < from + gone) is_in_front = false;
+        if (end.row >= from and end.row < from + gone) is_replaced.* = true;
+        end.row = rowAfter(end.row, from, gone, added);
+    }
+    if (!is_past and !is_in_front) {
+        state.is_outdated = true;
+        // The bodies may declare what they declared before.
+        ask(core);
+    }
+    if (state.wanted) |*wanted| if (wanted.list == list) {
+        wanted.rows.first = rowAfter(wanted.rows.first, from, gone, added);
+        wanted.rows.end = @max(rowAfter(wanted.rows.end, from, gone, added), wanted.rows.first);
+    };
+}
+
+/// The number that `row` takes once rows were replaced, or for one of those
+/// replaced, that of the first new one.
+fn rowAfter(row: u32, from: u32, gone: u32, added: u32) u32 {
+    return if (row >= from + gone) row - gone + added else @min(row, from);
+}
+
+/// Takes each end whose row was replaced to the edge where the row stood, as
+/// a range of the DOM goes to where the node it was in is removed. An end whose
+/// element was declared again stays in it. Then gathers the text again where it
+/// holds other rows now.
+fn settleEnds(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
+    const state = &core.selection;
+    const is_replaced = state.is_replaced;
+    state.is_replaced = .{ false, false };
+    if (state.anchor == null) return;
+    const ends = [2]*Position{ &state.anchor.?, &state.focus };
+    for (ends, is_replaced, 0..) |end, was_replaced, which| {
+        if (!was_replaced) continue;
+        const index = for (state.sources.items, 0..) |source, i| {
+            if (source.key == end.element) break i;
+        } else {
+            end.* = .{ .element = no_key, .offset = 0, .list = end.list, .row = end.row };
+            state.kept[which].before.clearRetainingCapacity();
+            state.kept[which].after.clearRetainingCapacity();
+            continue;
+        };
+        end.row = state.sources.items[index].row;
+        try keepRow(core, system, @intCast(which), index, end.offset);
+    }
+    // A gesture that lasts and a copy that waits gather it when they end.
+    if (!state.is_outdated or state.held != null or state.wanted != null) return;
+    if (state.isActive()) return collect(core, system, null);
+    state.is_outdated = false;
+    try setText(core, "");
+}
+
 /// The end of a frame's paint in a window where a selection shows or a
 /// gesture waits: finds the texts of the window, takes each gesture to its
 /// place, and hands the scene the highlight. Out of line, so that
@@ -434,6 +509,7 @@ pub fn provide(core: *Core, list: Tape.Key, row: u32, bytes: []const u8) Allocat
 pub noinline fn finish(core: *Core, system: anytype) @TypeOf(system.*).Error!void {
     const state = &core.selection;
     try walk(core);
+    try settleEnds(core, system);
     const gestures = state.gestures[0..state.gestures_len];
     state.gestures_len = 0;
     for (gestures) |gesture| switch (gesture) {
@@ -877,7 +953,11 @@ fn rangeOf(state: *const State) ?Range {
 /// Whether the anchor comes before the focus when a row of one of them is
 /// not declared, which their rows tell where one list holds both.
 fn isListForward(state: *const State, anchor: Position, focus: Position, from: Place, to: Place) bool {
-    if (anchor.list == focus.list and anchor.list != no_key and anchor.row != focus.row) return anchor.row < focus.row;
+    if (anchor.list == focus.list and anchor.list != no_key) {
+        if (anchor.row != focus.row) return anchor.row < focus.row;
+        // The edge before the row comes before what is in it.
+        if ((anchor.element == no_key) != (focus.element == no_key)) return anchor.element == no_key;
+    }
     return !isBefore(state, to, from);
 }
 
@@ -1141,13 +1221,21 @@ fn wantedOf(state: *const State, range: Range) ?Wanted {
     if (key == no_key) return null;
     for (state.lists.items) |list| {
         if (list.key != key) continue;
-        const first = if (start.list == key) start.row + 1 else 0;
+        // A selection from the edge before a row holds the row.
+        const first = if (start.list == key) start.row + @intFromBool(start.element != no_key) else 0;
         const last = if (end.list == key) end.row else list.count;
         if (first >= last) return null;
         if (first >= list.rows.first and last <= list.rows.end) return null;
         return .{ .list = key, .rows = .{ .first = first, .end = last }, .target = null };
     }
     return null;
+}
+
+/// Whether both ends are in one row of a list, and neither is at its edge.
+fn isInOneRow(state: *const State) bool {
+    const anchor = state.anchor.?;
+    const focus = state.focus;
+    return anchor.list != no_key and anchor.list == focus.list and anchor.row == focus.row and anchor.element != no_key and focus.element != no_key;
 }
 
 /// Gathers the selected text, keeps it for the bodies that read it, and
@@ -1160,6 +1248,13 @@ fn collect(core: *Core, system: anytype, target: ?input.Selection) @TypeOf(syste
         state.wanted = null;
         return;
     };
+    state.is_outdated = false;
+    if (range.start.is_missing and range.end.is_missing and isInOneRow(state)) {
+        // The row went with all that the selection holds, and `text` keeps it.
+        state.wanted = null;
+        if (target) |selection| if (state.text.items.len != 0) try core.text_input.copy(core.gpa, selection, state.text.items);
+        return;
+    }
     const sources = state.sources.items;
     // The focus is declared when a gesture ends, and its row is kept for
     // a copy that comes once it is not.

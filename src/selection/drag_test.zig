@@ -127,3 +127,80 @@ test "a drag that scrolled its first row away stays in the element that contains
     try testing.expect(std.mem.startsWith(u8, text, "row "));
     try testing.expect(std.mem.endsWith(u8, text, "\nrow 78\nrow 7"));
 }
+
+test "the ends of a selection move with their rows when others come in front of them" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var rows: Talk.Rows = try .init(60);
+    defer rows.deinit();
+    const w = try Talk.open(&harness, &rows);
+    // From "w 1" to "row".
+    try drag(w, .{ .x = 21, .y = 50 }, .{ .x = 29, .y = 110 });
+    try expectCopy(w, "w 1\nrow 2\nrow 3\nrow");
+    try testing.expectEqualStrings("w 1\nrow 2\nrow 3\nrow", rows.read.items);
+    const pieces = w.window.core.scene.highlight.?.shown.items.len;
+    try Talk.change(w, &rows, .{ .start = 0, .ids = &.{ 100, 101, 102 } });
+    try testing.expectEqual(pieces, w.window.core.scene.highlight.?.shown.items.len);
+    try expectCopy(w, "w 1\nrow 2\nrow 3\nrow");
+    // Once none of the rows is declared, too.
+    try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 700 });
+    try w.expectNoText("row 4");
+    try Talk.change(w, &rows, .{ .start = 1, .len = 1, .ids = &.{ 200, 201, 202 } });
+    try expectCopy(w, "w 1\nrow 2\nrow 3\nrow");
+    try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = -9999 });
+    try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 120 });
+    try w.expectText("row 4");
+    try testing.expectEqual(pieces, w.window.core.scene.highlight.?.shown.items.len);
+    try expectCopy(w, "w 1\nrow 2\nrow 3\nrow");
+    // Rows past the ends move nothing either.
+    try Talk.change(w, &rows, .{ .start = 30, .len = 2 });
+    try expectCopy(w, "w 1\nrow 2\nrow 3\nrow");
+}
+
+test "an end whose row is replaced goes to the edge there, and rows replaced between the ends change the text" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const Case = struct { edit: Talk.Rows.Edit, copy: ?[]const u8 };
+    for ([_]Case{
+        // Between the ends.
+        .{ .edit = .{ .start = 2, .len = 1, .ids = &.{ 100, 101 } }, .copy = "w 1\nrow 100\nrow 101\nrow 3\nrow" },
+        // The row of the start, and that of the end.
+        .{ .edit = .{ .start = 1, .len = 1, .ids = &.{100} }, .copy = "row 100\nrow 2\nrow 3\nrow" },
+        .{ .edit = .{ .start = 4, .len = 1, .ids = &.{ 100, 101 } }, .copy = "w 1\nrow 2\nrow 3" },
+        // A row that is declared again as the element it was.
+        .{ .edit = .{ .start = 4, .len = 1, .ids = &.{4} }, .copy = "w 1\nrow 2\nrow 3\nrow" },
+        // Both, which leaves nothing.
+        .{ .edit = .{ .start = 0, .len = 6, .ids = &.{ 100, 101 } }, .copy = null },
+    }) |case| for ([_]bool{ false, true }) |is_scrolled| {
+        // An element that is not declared cannot be told from one that went.
+        if (is_scrolled and case.edit.ids.len == 1 and case.edit.ids[0] == 4) continue;
+        var rows: Talk.Rows = try .init(60);
+        defer rows.deinit();
+        const w = try Talk.open(&harness, &rows);
+        try drag(w, .{ .x = 21, .y = 50 }, .{ .x = 29, .y = 110 });
+        if (is_scrolled) try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 700 });
+        try Talk.change(w, &rows, case.edit);
+        errdefer std.debug.print("{any}, scrolled: {}\n", .{ case.edit, is_scrolled });
+        try testing.expectEqualStrings(case.copy orelse "", rows.read.items);
+        if (case.copy) |text| {
+            try expectCopy(w, text);
+        } else {
+            try w.key("ctrl+c");
+            try testing.expectEqual(null, w.takeCopy(.clipboard));
+        }
+    };
+}
+
+test "a copy of a part of one row holds that part once the row is no longer declared" {
+    for ([_][2]f32{ .{ 11, 49 }, .{ 49, 11 } }) |ends| {
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var rows: Talk.Rows = try .init(60);
+        defer rows.deinit();
+        const w = try Talk.open(&harness, &rows);
+        try drag(w, .{ .x = ends[0], .y = 50 }, .{ .x = ends[1], .y = 50 });
+        try expectCopy(w, "ow 1");
+        try w.scroll(.{ .id = .named("list") }, .{ .x = 0, .y = 700 });
+        try expectCopy(w, "ow 1");
+    }
+}
