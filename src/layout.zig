@@ -539,19 +539,24 @@ fn runColumns(
         }
         if (columns.is_changed and !columns.is_last) continue;
         const frame = if (has_regions) scratch.flows.?.frame else undefined;
+        settleCorners(tape, columns, space.scale, has_regions, context);
         try css_fragments.finish(tape, space.scale);
         if (has_regions) css_flows.turnTo(tape, frame, scratch.flows.?.screen);
-        dropCorners(tape.nodes.items(.kind), context);
         return size;
     }
 }
 
-/// Puts the texts of a tape with columns, whose heights keep the fractions of
-/// a device pixel until they are cut, on the pixel that the cut finds.
-fn dropCorners(kinds: []const Tape.Kind, context: anytype) void {
+/// Puts the texts that stand in columns of `tape`, whose heights keep the
+/// fractions of a device pixel until they are cut, on the pixel that the cut
+/// finds, and has each other round from where its corner stands, unless boxes
+/// of the tape have a writing mode of their own.
+fn settleCorners(tape: *const Tape, columns: *const css_columns.Scratch, scale: f32, has_modes: bool, context: anytype) void {
     if (comptime !keepsCorners(@TypeOf(context))) return;
-    for (kinds, 0..) |kind, n| {
-        if (kind == .text) leafCorner(context, @fromBackingInt(@intCast(n))).y = 0;
+    for (tape.nodes.items(.kind), tape.nodes.items(.rect), 0..) |kind, rect, n| {
+        if (kind != .text) continue;
+        const at = rect.y * scale;
+        const off = if (has_modes or !columns.isOutside(tape, @intCast(n))) 0 else at - @floor(at + 0.5);
+        Axis.vertical.setCornerPart(leafCorner(context, @fromBackingInt(@intCast(n))), off);
     }
 }
 
@@ -8542,7 +8547,7 @@ fn placeParagraphs(
         const padding: geometry.Edges = if (found.is_table_part) .{} else layouts[n].padding;
         // The leaf of a cell, whose lines go in it, is the last that the
         // copy gave the cell's element.
-        const rect = rects[n];
+        var rect = rects[n];
         if (found.is_table_part) {
             const outer = paragraphs.copy.nodes.items(.rect)[paragraphs.before.items[n]];
             rects[n] = outer;
@@ -8560,6 +8565,14 @@ fn placeParagraphs(
         if (comptime keepsCorners(@TypeOf(context))) {
             kept.corner = leafCorner(context, @fromBackingInt(n)).*;
             kept.laid_shift = kept.shift;
+            if (!found.is_table_part) if (columns) |cut| if (cut.is_running and cut.isOutside(tape, n)) {
+                // The passes kept the fractions of its height for a cut that
+                // does not reach it.
+                const at = rect.y * scale;
+                snap(.vertical, &rect, scale, 1 / scale);
+                rects[n] = rect;
+                Axis.vertical.setCornerPart(&kept.corner, at - rect.y * scale);
+            };
         }
         if (has_tables and !found.is_table_part) rects[n].w = roundedWidth(rect, kept.corner.offset().x, scale);
         // Inside a float or an atomic inline, the corner counts how far

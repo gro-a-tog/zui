@@ -6414,6 +6414,48 @@ test "a cell of text that a break goes through starts at its top and not at the 
     try testing.expectEqual(0, top + 2 * 20 + pieces[1].by.y);
 }
 
+/// A paragraph that stands `top` below the corner, with a box in its line, a
+/// text under it, and below them a box in columns where `has_columns`.
+const PixelLine = struct {
+    pub const Props = struct { top: f32, has_columns: bool };
+
+    pub fn render(_: *PixelLine, ui: *Ui, props: Props) !void {
+        const page = ui.open(.{ .display = .block });
+        defer ui.close(page);
+        ui.close(ui.open(.{ .height = .{ .fixed = props.top } }));
+        {
+            const paragraph = ui.openParagraph(.{ .display = .block }, .{});
+            defer ui.closeParagraph(paragraph);
+            ui.write("a", .{ .size = 11, .line_height = 17.3 });
+            ui.close(ui.open(.{ .id = .named("inside"), .display = .inline_block, .width = .{ .fixed = 5 }, .height = .{ .fixed = 6 } }));
+        }
+        ui.write("b", .{ .size = 11, .line_height = 17.3 });
+        ui.close(ui.open(.{ .height = .{ .fixed = 20 }, .display = .block, .lengths = if (props.has_columns) &two_filled else null }));
+    }
+};
+
+test "a text that no column holds, and a box in its line, stand on the same pixels with columns elsewhere in the page" {
+    const window_size: geometry.Size = .{ .w = 300, .h = 200 };
+    const inside: Tape.Id = .named("inside");
+    for (0..8) |i| {
+        const top = 10 + @as(f32, @floatFromInt(i)) / 8;
+        errdefer std.debug.print("{d} from the top\n", .{top});
+        var found: [2][3]Rect = undefined;
+        for (&found, [_]bool{ false, true }) |*rects, has_columns| {
+            var harness: Harness = .init(testing.allocator, testing.io, .{});
+            defer harness.deinit();
+            const driver = try harness.openWindow(PixelLine, .{ .top = top, .has_columns = has_columns }, .{ .size = window_size });
+            rects[0] = (try driver.find(.{ .id = inside })).rect;
+            var count: usize = 1;
+            for (driver.window.core.scene.segments.items) |*segment| for (segment.records.items) |record| if (record.kind == .glyph) {
+                rects[count] = record.rect;
+                count += 1;
+            };
+        }
+        try testing.expectEqual(found[0], found[1]);
+    }
+}
+
 test "a break leaves as many lines before it as orphans asks and after it as widows asks, css-break-3 §3.3" {
     const Case = struct { props: FourLines.Props, pieces: []const [3]u32 };
     for ([_]Case{

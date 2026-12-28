@@ -141,6 +141,8 @@ pub const Scratch = struct {
     is_running: bool = false,
     /// The device pixels of a logical one in the space they lay out in.
     scale: f32 = 1,
+    /// The first element of the tape that has the containers.
+    root: Tape.Key = undefined,
     /// Whether the cut found another height for a container than the passes
     /// took, so that they have to run again, which they do not after the last
     /// round.
@@ -191,6 +193,19 @@ pub const Scratch = struct {
     pub fn containerAt(scratch: *const Scratch, n: u32) ?u32 {
         const found = std.sort.binarySearch(Container, scratch.all(), n, orderContainer) orelse return null;
         return @intCast(found);
+    }
+
+    /// Whether no container is element `n` of `tape` or holds it. A part of the
+    /// tape that has the containers does not know, and says no.
+    pub noinline fn isOutside(scratch: *const Scratch, tape: *const Tape, n: u32) bool {
+        const keys = tape.nodes.items(.key);
+        if (keys[0] != scratch.root) return false;
+        const parents = tape.nodes.items(.parent);
+        var at = n;
+        while (true) : (at = parents[at]) {
+            for (scratch.all()) |container| if (container.key == keys[at]) return false;
+            if (at == 0) return true;
+        }
     }
 
     /// The first container at or after element `n`, as an index into `all`.
@@ -354,6 +369,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
     const ends = nodes.items(.end);
     const lengths = layout_scratch.lengths.items;
     scratch.drops.clearRetainingCapacity();
+    scratch.root = if (nodes.len != 0) keys[0] else undefined;
     try scratch.records.resize(gpa, nodes.len);
     @memset(scratch.records.items, none);
     try scratch.roles.resize(gpa, lengths.len);
