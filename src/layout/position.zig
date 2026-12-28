@@ -6740,6 +6740,24 @@ test "an aspect ratio gives a box out of flow its height between its insets, unl
     try testing.expectEqual(Rect{ .x = 10, .w = 50, .h = 100 }, (try driver.find(.{ .id = .named("tall") })).rect);
 }
 
+/// An absolute box that starts and is as wide as a fraction of a pixel says.
+const Fractions = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Fractions, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        declare(ui, .{ .id = .named("box"), .position = .absolute, .inset = &.{ .left = fixed(10.5), .top = fixed(3.75) }, .width = .{ .fixed = 20.25 }, .height = .{ .fixed = 9.5 }, .background = red });
+    }
+};
+
+test "each edge of a box out of flow goes on the device pixel nearest it, as those of a box in flow do" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Fractions, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    try testing.expectEqual(Rect{ .x = 11, .y = 4, .w = 20, .h = 9 }, (try driver.find(.{ .id = .named("box") })).rect);
+}
+
 /// A relative inline box that holds an absolute box, which holds another as
 /// large as its containing block.
 const OutOfLine = struct {

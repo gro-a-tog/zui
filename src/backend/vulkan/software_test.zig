@@ -327,6 +327,15 @@ const parts = parts: {
             .styledQuad(.{ .rect = .{ .x = 4, .y = 4, .w = 56, .h = 18 }, .background = white, .border_color = blue, .border_widths = .all(3) }, .all(.dashed)),
             .styledQuad(.{ .rect = .{ .x = 4, .y = 26, .w = 56, .h = 18 }, .background = white, .border_color = navy, .border_widths = .all(2) }, .all(.dotted)),
         } },
+        .{ .name = "sides as wide as their box", .records = &.{
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 4, .w = 56, .h = 6 }, .border_color = blue, .border_widths = .{ .top = 6 } }, .{ .top = .double }),
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 14, .w = 56, .h = 6 }, .border_color = orange, .border_widths = .{ .top = 6 } }, .{ .top = .groove }),
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 24, .w = 56, .h = 5 }, .border_color = navy, .border_widths = .{ .top = 5 } }, .{ .top = .ridge }),
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 32, .w = 5, .h = 14 }, .border_color = blue, .border_widths = .{ .left = 5 } }, .{ .left = .double }),
+            .styledQuad(.{ .rect = .{ .x = 14, .y = 32, .w = 6, .h = 14 }, .border_color = orange, .border_widths = .{ .left = 6 } }, .{ .left = .groove }),
+            .styledQuad(.{ .rect = .{ .x = 26, .y = 32, .w = 4, .h = 14 }, .border_color = navy, .border_widths = .{ .left = 4 } }, .{ .left = .dotted }),
+            .styledQuad(.{ .rect = .{ .x = 36, .y = 32, .w = 4, .h = 14 }, .border_color = blue, .border_widths = .{ .left = 4 } }, .{ .left = .dashed }),
+        } },
         .{ .name = "double, groove and inset sides", .records = &.{
             .styledQuad(.{ .rect = .{ .x = 4, .y = 4, .w = 26, .h = 20 }, .background = white, .border_color = blue, .border_widths = .all(6) }, .all(.double)),
             .styledQuad(.{ .rect = .{ .x = 34, .y = 4, .w = 26, .h = 20 }, .background = white, .border_color = orange, .border_widths = .all(6) }, .all(.groove)),
