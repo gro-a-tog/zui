@@ -62,6 +62,15 @@ pub const Column = struct {
     /// top left corner there, both in the flow of its container.
     by: Point = .{},
     at: Point = .{},
+    /// The first and the last baseline in it, as `baselinesIn` finds them.
+    baselines: [2]Baseline = @splat(.{}),
+
+    const Baseline = struct {
+        /// How far below the top of the content box of the container it lies.
+        y: f32 = 0,
+        /// The box whose baseline it is, or `none`.
+        of: u32 = none,
+    };
 
     /// Down to where box `n` goes in it before it goes on in the next one:
     /// what goes past its room, the boxes around that and those inside it go
@@ -4365,8 +4374,8 @@ fn holderOf(walk: *const Walk, f: u32) ?struct { paragraph: u32, index: usize } 
 }
 
 /// Finds where the columns put the baselines of each container inside `out`
-/// that something aligns by them: the highest and the lowest in all of its
-/// columns (css-align-3 §9.1).
+/// that something aligns by them: the highest of the first ones and the lowest
+/// of the last ones in its columns (css-align-3 §9.1).
 fn noteBaselines(walk: *const Walk, out: u32) void {
     if (walk.paragraphs == null) return;
     for (walk.scratch.all()) |*container| {
@@ -4379,13 +4388,13 @@ fn noteBaselines(walk: *const Walk, out: u32) void {
     }
 }
 
-/// The highest and the lowest baseline of the lines in the columns of
+/// The highest first and the lowest last baseline of the columns of
 /// `container`, from the top of its content box, or null where it has none.
-fn baselinesIn(walk: *const Walk, container: *const Container) ?[2]f32 {
+fn baselinesIn(walk: *const Walk, container: *Container) ?[2]f32 {
     const all = walk.scratch.all();
     const places = walk.cutOf().places.items;
     const around = places[container.node].flow;
-    var found: ?[2]f32 = null;
+    for (container.columns.items) |*column| column.baselines = @splat(.{});
     var n = container.node + 1;
     while (n < walk.ends[container.node]) : (n += 1) {
         if (walk.isOut(n) or walk.floatOf(n) != .none) {
@@ -4393,6 +4402,7 @@ fn baselinesIn(walk: *const Walk, container: *const Container) ?[2]f32 {
             continue;
         }
         const lines = &walk.paragraphs.?.kept.items[walk.paragraphOf(n) orelse continue].lines;
+        const of = stackedAround(walk, n, container.node);
         for (lines.lines.items, 0..) |line, i| {
             var y = walk.contentTop(n) + (line.top + line.baseline) / walk.scale;
             var flow = places[n].flow;
@@ -4405,16 +4415,39 @@ fn baselinesIn(walk: *const Walk, container: *const Container) ?[2]f32 {
                 break;
             } else y += places[n].top - walk.rects[n].y + walk.fallOf(n);
             // Out of the columns that hold the line to those around these.
+            var own = k;
             while (flow != around and flow != none) {
+                own = k;
                 const row = all[flow].rows.items[all[flow].columns.items[k].row];
                 y += row.y - all[flow].columns.items[k].start;
                 k = row.outer;
                 flow = places[all[flow].node].flow;
             }
             y -= container.rows.items[0].y;
-            found = if (found) |had| .{ @min(had[0], y), @max(had[1], y) } else .{ y, y };
+            const baselines = &container.columns.items[own].baselines;
+            const first = &baselines[0];
+            const last = &baselines[1];
+            if (first.of == none) first.* = .{ .y = y, .of = of } else if (first.of == of) first.y = @min(first.y, y);
+            last.* = .{ .y = if (last.of == of) @max(last.y, y) else y, .of = of };
         }
         n = walk.ends[n] - 1;
+    }
+    var found: ?[2]f32 = null;
+    for (container.columns.items) |column| {
+        const first, const last = column.baselines;
+        if (first.of == none) continue;
+        found = if (found) |had| .{ @min(had[0], first.y), @max(had[1], last.y) } else .{ first.y, last.y };
+    }
+    return found;
+}
+
+/// The outermost box around `n` inside `around`, or `n` itself, that only block
+/// containers hold there, so that it stands over or under what is beside it.
+fn stackedAround(walk: *const Walk, n: u32, around: u32) u32 {
+    var found = n;
+    var at = n;
+    while (at != around) : (at = walk.parents[at]) {
+        if (!walk.isBlockContainer(walk.displayOf(at)) or walk.isGrid(at)) found = at;
     }
     return found;
 }
@@ -6940,6 +6973,40 @@ test "columns align by the highest line in any of them, css-align-3 §9.1" {
     const rects = tape.nodes.items(.rect);
     // The second line stands at the top of the second column.
     try testing.expectEqual(Point{ .x = rects[found[0].node].w + 100, .y = rects[found[0].node].y }, Point{ .x = rects[found[1].node].x, .y = rects[found[1].node].y });
+}
+
+/// A line beside a column of two lines, the second of which stands `up` above
+/// the end of the first.
+const Overlapping = struct {
+    pub const Props = struct { alignment: style.AlignCross, up: f32 };
+
+    pub fn render(_: *Overlapping, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row, .align_cross = props.alignment, .padding = .{ .top = 50 } });
+        defer ui.close(row);
+        BesideColumns.writeLine(ui);
+        const columns = ui.open(.{ .display = .block, .width = .{ .fixed = 200 }, .height = .{ .fixed = 60 }, .lengths = &two_filled });
+        defer ui.close(columns);
+        BesideColumns.writeLine(ui);
+        {
+            const second = ui.open(.{ .display = .block, .margin = .{ .top = .{ .fixed = -props.up } } });
+            defer ui.close(second);
+            BesideColumns.writeLine(ui);
+        }
+        ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 60 } }));
+    }
+};
+
+test "columns align by the first or the last box in each, wherever it stands, css-align-3 §9.1" {
+    for ([_]style.AlignCross{ .baseline, .last_baseline }, [_]usize{ 1, 2 }) |alignment, line| for ([_]f32{ 0, 30 }) |up| {
+        errdefer std.debug.print("{t}, {d} up\n", .{ alignment, up });
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        const driver = try harness.openWindow(Overlapping, .{ .alignment = alignment, .up = up }, .{ .size = .{ .w = 400, .h = 200 } });
+        const tape = &driver.window.core.views.items(.tape)[0];
+        const found = tape.paragraphScratch().?.declared.items;
+        const rects = tape.nodes.items(.rect);
+        try testing.expectEqual(rects[found[line].node].y, rects[found[0].node].y);
+    };
 }
 
 /// Columns two lines high, whose paragraph holds a relative inline box of
