@@ -4244,14 +4244,7 @@ pub fn controlColorsOf(styles: *const Styles, core: *const Core, row: u32, node:
     if (node >= maps.len) return .{};
     const properties = styles.customs.carried(maps[node]);
     const source = styles.customs.sourceOf(styles.rules.sheet.source);
-    const preferred: css_color.Scheme = switch (core.preferences.color_scheme) {
-        .light => .light,
-        .dark => .dark,
-    };
-    var scheme: css_color.Scheme = .light;
-    for (properties) |property| {
-        if (tokenizer.eqlKeyword(property.name, "color-scheme")) scheme = color_scheme.used(property.value orelse &.{}, source, preferred);
-    }
+    const scheme = styles.schemeIn(core, maps[node]);
     const system = system_colors.palette(scheme, core.preferences.accent_color);
     const context: css_color.Context = .{ .current = .fromColor(current), .system = &system, .scheme = scheme };
     var colors: ControlColors = .{};
@@ -4261,6 +4254,29 @@ pub fn controlColorsOf(styles: *const Styles, core: *const Core, row: u32, node:
         field.* = css_color.parseColor(&reader, context);
     }
     return colors;
+}
+
+/// The used color scheme of element `node` of view `row`: light where no
+/// rule gives the element or one around it a `color-scheme`.
+pub fn schemeOf(styles: *const Styles, core: *const Core, row: u32, node: u32) css_color.Scheme {
+    if (!styles.rules.has_color_scheme or row >= styles.views.items.len) return .light;
+    const maps = styles.views.items[row].customs.items;
+    return if (node < maps.len) styles.schemeIn(core, maps[node]) else .light;
+}
+
+/// The used color scheme of an element whose custom properties are `map`:
+/// what its `color-scheme`, which goes with them (`Rules.isColorScheme`),
+/// offers of the scheme the user prefers. Inline, since a call shows in the
+/// restyle of a sheet that reads the scheme in many values.
+inline fn schemeIn(styles: *const Styles, core: *const Core, map: Customs.Map) css_color.Scheme {
+    const preferred: css_color.Scheme = switch (core.preferences.color_scheme) {
+        .light => .light,
+        .dark => .dark,
+    };
+    const source = styles.customs.sourceOf(styles.rules.sheet.source);
+    return for (styles.customs.carried(map)) |property| {
+        if (tokenizer.eqlKeyword(property.name, "color-scheme")) break color_scheme.used(property.value orelse &.{}, source, preferred);
+    } else .light;
 }
 
 /// `tokens` without the whitespace at either end.
@@ -4497,19 +4513,10 @@ pub const Parent = struct {
         return tree.declaredBy(parent.core, tree.originating(parent.core, parent.element));
     }
 
-    /// The element's used color scheme: what its `color-scheme`, which
-    /// goes with its custom properties (`Rules.isColorScheme`), offers of
-    /// the scheme the user prefers.
+    /// The element's used color scheme.
     fn schemeOf(parent: *Parent, styles: *const Styles) css_color.Scheme {
         if (parent.scheme) |known| return known;
-        const preferred: css_color.Scheme = switch (parent.core.preferences.color_scheme) {
-            .light => .light,
-            .dark => .dark,
-        };
-        const source = styles.customs.sourceOf(styles.rules.sheet.source);
-        const scheme: css_color.Scheme = for (styles.customs.carried(parent.customs)) |property| {
-            if (tokenizer.eqlKeyword(property.name, "color-scheme")) break color_scheme.used(property.value orelse &.{}, source, preferred);
-        } else .light;
+        const scheme = styles.schemeIn(parent.core, parent.customs);
         parent.scheme = scheme;
         return scheme;
     }
