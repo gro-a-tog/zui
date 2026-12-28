@@ -1598,9 +1598,6 @@ pub const Layout = struct {
         }
         try layout.prepareGrid(gpa, template, repeats, spans);
         const inherited_from = layout.names.items.len;
-        defer for ([2]Axis{ .horizontal, .vertical }, spans) |axis, span| {
-            if (layout.isTurned(axis) != parent.isTurned(axis)) if (span) |count| layout.turnNames(axis, inherited_from, @intCast(count));
-        };
 
         // The parent's explicit grid numbers the subgrid's first line so.
         var first: [2]i32 = undefined;
@@ -1650,6 +1647,9 @@ pub const Layout = struct {
                 try layout.names.append(gpa, .{ .axis = axis, .line = start, .name = area.name, .suffix = .start });
                 try layout.names.append(gpa, .{ .axis = axis, .line = stop, .name = area.name, .suffix = .end });
             }
+        }
+        for ([2]Axis{ .horizontal, .vertical }, spans) |axis, span| {
+            if (layout.isTurned(axis) != parent.isTurned(axis)) if (span) |count| layout.turnNames(axis, inherited_from, @intCast(count));
         }
         try layout.placeItems(gpa, template, items, spans);
     }

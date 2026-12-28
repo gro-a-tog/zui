@@ -107,6 +107,24 @@ const nested: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children
     } },
 } };
 
+test "a subgrid that runs the other way than its parent has the names of its lines before its items take them, css-grid-2 §subgrid-line-name-inheritance" {
+    for ([_][]const u8{ "grid", "grid-lanes" }) |display| for ([_][]const u8{ "1 / b", "b / -1" }, [_][2]f32{ .{ 20, 100 }, .{ 120, 80 } }) |column, expected| {
+        errdefer std.debug.print("{s}: {s}\n", .{ display, column });
+        var buffer: [512]u8 = undefined;
+        const sheet = try std.mem.print(&buffer,
+            \\.page {{ display: block; width: 500px }}
+            \\.lanes {{ display: {0s}; grid-template-columns: 20px 40px 60px 80px 100px 120px }}
+            \\.subgrid {{ display: {0s}; grid-template-columns: subgrid [] [] [b]; grid-column: 2 / 6; direction: rtl }}
+            \\.nested {{ display: {0s}; grid-template-columns: subgrid; grid-column: 2 / 5; direction: ltr }}
+            \\.item {{ height: 24px; grid-column: {1s} }}
+        , .{ display, column });
+        var window = try examples.open(&nested, sheet);
+        defer window.deinit();
+        const item = examples.rect(&window, .named("item"));
+        try testing.expectEqual(expected, .{ item.x - examples.rect(&window, .named("lanes")).x, item.w });
+    };
+}
+
 test "an empty subgrid that finds its tracks has each of them hold the sides of its gaps" {
     const Case = struct {
         rules: []const u8,

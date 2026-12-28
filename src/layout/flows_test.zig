@@ -676,17 +676,17 @@ test "an orthogonal subgrid takes the tracks of the grid it is in (css-grid-2 §
     try expectPlaces(&page, .vertical_rl, rows, &items, &.{ high, middle, low });
     try expectMixed(&page, rows);
     // Its columns are the rows of the page, from the bottom up where its lines
-    // run so. It takes the names of their lines in its own order.
+    // run so. A name is on the line that has it in the page.
     const columns =
         \\.page { display: grid; inline-size: 40px; block-size: 60px; grid-template-columns: 40px; grid-template-rows: [p] 10px 20px 30px [q] }
         \\.sub { display: grid; grid-row: 1 / -1; grid-template-columns: subgrid }
-        \\.a { grid-column: p } .c { grid-column-end: q }
+        \\.a, .b, .c { grid-row: 1 } .a { grid-column: p } .c { grid-column-end: q }
     ;
     const top: Rect = .{ .x = 0, .y = 0, .w = 40, .h = 10 };
     const center: Rect = .{ .x = 0, .y = 10, .w = 40, .h = 20 };
     const bottom: Rect = .{ .x = 0, .y = 30, .w = 40, .h = 30 };
     try expectPlaces(&page, .vertical_rl, columns, &items, &.{ top, center, bottom });
-    try expectPlaces(&page, .sideways_lr, columns, &items, &.{ bottom, center, top });
+    try expectPlaces(&page, .sideways_lr, columns, &items, &.{ top, center, bottom });
     try expectMixed(&page, columns);
 }
 
