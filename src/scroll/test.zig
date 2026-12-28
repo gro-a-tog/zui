@@ -646,7 +646,7 @@ test "a container of overflow: hidden snaps, and no wheel and no key moves it (c
     defer harness.deinit();
     const driver = try harness.openWindow(Nested, .{}, .{
         .size = .{ .w = 300, .h = 300 },
-        .sheet = ".outer { overflow: hidden; scroll-snap-type: y mandatory } .outer > * { scroll-snap-align: start } .inner { scroll-margin-top: -10px; overflow: hidden }",
+        .sheet = ".outer { overflow: hidden !important; scroll-snap-type: y mandatory } .outer > * { scroll-snap-align: start } .inner { scroll-margin-top: -10px; overflow: hidden !important }",
     });
     try testing.expectEqual(Point{ .y = 10 }, try driver.scrollOffset(outer));
     try driver.act(&.{.{ .scroll_from = .{ .position = .{ .x = 150, .y = 150 }, .delta = .{ .y = 40 }, .source = .wheel } }});
