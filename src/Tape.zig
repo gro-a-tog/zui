@@ -2359,6 +2359,10 @@ pub const LayoutScratch = struct {
     /// as a block container. Only such a one has blocks to stand over one
     /// another.
     has_block: bool = false,
+    /// Whether in the last layout an element that clips nothing had content past
+    /// the height it declares, which paints over the background of a block after
+    /// it.
+    has_spill: bool = false,
     /// Whether the sheet of the tape's window sets a `margin-trim`, for which
     /// layout looks only then.
     trims_margins: bool = false,

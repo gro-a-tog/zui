@@ -582,6 +582,7 @@ fn forgetLast(tape: *Tape) Allocator.Error!void {
     const scratch = tape.layout_scratch.?;
     scratch.is_ordered = false;
     scratch.has_block = false;
+    scratch.has_spill = false;
     scratch.end_margin = null;
     if (tape.grids.items.len != 0) {
         @branchHint(.unlikely);
@@ -2029,7 +2030,13 @@ fn Pass(
                 // Only here does a scroll container's content count, since
                 // the others are no smaller where they scroll.
                 .grow => if (axis.scrolls(layout.scroll)) padding else padded,
-                .fixed => |length| atLeast(length, padding),
+                .fixed => |length| fixed: {
+                    if (flexible and axis == .vertical and padded > length + 1) {
+                        @branchHint(.unlikely);
+                        pass.noteSpill(i);
+                    }
+                    break :fixed atLeast(length, padding);
+                },
                 // A share of what the content decides counts as `auto`
                 // (css-sizing-3 §5.2.1). A table takes the least of its
                 // columns, which `tableExtent` gives it.
@@ -2095,6 +2102,13 @@ fn Pass(
             return try pass.clampContent(axis, i, null, if (is_unmeasured) null else padded, extent);
         }
 
+        /// Notes for paint that the content of element `i` reaches past the
+        /// height it declares, over what follows, unless `i` clips it.
+        noinline fn noteSpill(pass: anytype, i: usize) void {
+            if (i == 0 or pass.columns.layout[i].scroll != .none or pass.columns.rareLayoutOf(i).context == .scroll_container) return;
+            pass.scratch.has_spill = true;
+        }
+
         /// What `extentOf` gives element `i` whose width is a percent, in
         /// passes of rows and columns, where `leafContent` left a leaf's content
         /// out of `padded`. Out of line, so that `measure` holds nothing for it.
@@ -2149,7 +2163,14 @@ fn Pass(
             const columns = pass.columns;
             const layout = &columns.layout[i];
             const sized = switch (axis.sizing(layout)) {
-                .fixed => |length| length + boxExtra(flexbox, padding),
+                .fixed => |length| fixed: {
+                    const extent = length + boxExtra(flexbox, padding);
+                    if (axis == .vertical and padded > extent + 1) {
+                        @branchHint(.unlikely);
+                        pass.noteSpill(i);
+                    }
+                    break :fixed extent;
+                },
                 .fit => |fit| fit: {
                     const extent = atLeast(atMost(padded, fit.max), fit.min);
                     if (!flexbox.isDerived()) break :fit extent;
@@ -2163,6 +2184,7 @@ fn Pass(
             };
             const held = columns.clampResolved(axis, flexbox, padding, null, sized);
             if (axis.minimum(flexbox) == .auto and axis.maximum(flexbox) == .auto) return held;
+            if (axis == .vertical and padded > held + 1) pass.noteSpill(i);
             return if (isLateLimit(axis.minimum(flexbox)) or isLateLimit(axis.maximum(flexbox))) try pass.noteLateLimits(axis, i, padded, held) else held;
         }
 

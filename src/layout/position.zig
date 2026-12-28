@@ -3391,7 +3391,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
         }
     }
 
-    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .splits_clips = is_layered and tape.clips.items.len != 0 and tape.layout_scratch.?.may_overlap and hasPulledBlock(tape), .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
+    var planner: Planner = .{ .scratch = scratch, .tape = tape, .is_layered = is_layered, .has_clips = tape.clips.items.len != 0 or cutCells(tape).len != 0, .has_order = has_order, .has_clamp = has_clamp, .has_late_columns = hasLateColumns(tape), .has_line_blocks = hasLineBlocks(tape), .splits_clips = is_layered and tape.clips.items.len != 0 and (tape.layout_scratch.?.has_spill or (tape.layout_scratch.?.may_overlap and hasPulledBlock(tape))), .is_rare = is_layered or has_order or scratch.outlines.items.len != 0, .root_members = root_members };
     switch (scratch.has_cuts) {
         inline else => |has_cuts| try planner.context(has_cuts, 0, 1),
     }
@@ -4285,14 +4285,14 @@ pub fn isLayered(tape: *const Tape) bool {
 }
 
 /// `isLayered` for a tape without a list of transforms, which has no table: an
-/// element floats, a negative margin pulls a block, or a paragraph reaches out
-/// of its box or holds a block. A tape with neither a float nor a block
-/// container pays three tests.
+/// element floats, a negative margin pulls a block, or an element or a paragraph
+/// reaches out of its box or holds a block. A tape with neither a float nor a
+/// block container pays three tests.
 pub fn isLayeredInFlow(tape: *const Tape) bool {
     const scratch = tape.layout_scratch orelse return false;
     if (scratch.floats != null and hasFloat(tape)) return true;
     if (!scratch.has_block) return false;
-    if (scratch.may_overlap and hasPulledBlock(tape)) return true;
+    if (scratch.has_spill or (scratch.may_overlap and hasPulledBlock(tape))) return true;
     return tape.declaredParagraphs().len != 0 and hasWideParagraph(tape);
 }
 
@@ -5966,6 +5966,49 @@ test "a block that a negative margin pulls over a block that clips paints betwee
         .{ green, .{ .y = 10, .w = 30, .h = 20 } },
         .{ blue, .{ .w = 40, .h = 20 } },
     });
+}
+
+/// A box of the sizes in `look` around a row 20 high, and a block with a
+/// background after it.
+const Spilling = struct {
+    pub const Props = struct { look: style.Box };
+
+    pub fn render(_: *Spilling, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .flow_root, .width = .{ .fixed = 100 } });
+        defer ui.close(root);
+        {
+            const box = ui.open(props.look);
+            defer ui.close(box);
+            const row = ui.open(.{ .direction = .row });
+            defer ui.close(row);
+            declare(ui, sized(40, 20, blue, .{}));
+        }
+        declare(ui, sized(30, 20, green, .{ .display = .block }));
+    }
+};
+
+test "the content of a box past the height it declares paints over the background of the block after it (CSS 2.2 Appendix E, steps 4 and 7)" {
+    const looks = [_]style.Box{
+        .{ .display = .block, .height = .{ .fixed = 10 } },
+        .{ .direction = .row, .height = .{ .fixed = 10 } },
+        .{ .direction = .row, .align_cross = .baseline, .height = .{ .fixed = 10 } },
+        .{ .direction = .row, .max_height = .{ .fixed = 10 } },
+    };
+    for (looks) |look| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Spilling, .{ .look = look }, small);
+        defer window.deinit();
+        try window.frame();
+        try expectDrawn(&window, &.{
+            .{ green, .{ .y = 10, .w = 30, .h = 20 } },
+            .{ blue, .{ .w = 40, .h = 20 } },
+        });
+    }
+
+    // One that clips keeps it inside, and paints as declared.
+    var window: TestWindow = try .init(testing.allocator, testing.io, Spilling, .{ .look = .{ .direction = .row, .height = .{ .fixed = 10 }, .clip = true } }, small);
+    defer window.deinit();
+    try window.frame();
+    try testing.expect(!isLayered(window.core.tapeOf(0)));
 }
 
 test "a tape whose boxes no negative margin moves paints in declaration order" {
