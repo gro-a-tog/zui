@@ -257,6 +257,37 @@ test "a box of a line that a change gives another display takes that display's p
     , Boxed(before, after).declare);
 }
 
+test "a line makes no room for a float that has no box (css-display-3 §2.5)" {
+    const Declare = struct {
+        fn page(ui: *Ui, is_changed: bool) void {
+            const lines = ui.openParagraph(.{ .width = .{ .fit = .{} } }, .{});
+            defer ui.closeParagraph(lines);
+            ui.write("a", .{});
+            const float = ui.open(.{ .classes = if (is_changed) classesOf(&.{ "float", "none" }) else classesOf(&.{"float"}) });
+            ui.write("bcd", .{});
+            ui.close(float);
+        }
+
+        fn bare(ui: *Ui, _: bool) void {
+            const lines = ui.openParagraph(.{ .width = .{ .fit = .{} } }, .{});
+            defer ui.closeParagraph(lines);
+            ui.write("a", .{});
+        }
+
+        fn width(declare: *const fn (_: *Ui, _: bool) void) !f32 {
+            var is_changed = true;
+            var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .declare = declare, .is_changed = &is_changed }, .{ .sheet = sheet });
+            defer window.deinit();
+            try window.frame();
+            return window.core.views.items(.tape)[Core.root].nodes.items(.rect)[1].w;
+        }
+
+        const sheet = ".float { float: left } .none { display: none }";
+    };
+    try testing.expectEqual(try Declare.width(Declare.bare), try Declare.width(Declare.page));
+    try expectRenewed(Declare.sheet, Declare.page);
+}
+
 /// A line in a query container 300 wide, in which a rule for a wide one shows
 /// a box.
 const Queried = struct {

@@ -4920,7 +4920,7 @@ pub fn floatOf(tape: *const Tape, n: u32) style.Float {
     if (tape.nodes.items(.kind)[n] != .box) return .none;
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return .none;
-    return if (rare_layouts[found].display == .contents) .none else rare_layouts[found].float;
+    return if (rare_layouts[found].display == .contents or rare_layouts[found].display == .none) .none else rare_layouts[found].float;
 }
 
 /// Adds element `n`, whose subtree ends before `ends[n]`, to `hidden`, a
