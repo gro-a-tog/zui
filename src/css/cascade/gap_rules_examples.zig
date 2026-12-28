@@ -308,8 +308,93 @@ test "a subgrid draws lines in the gaps it takes, css-gaps-1 §3" {
     try expectDrawn(&window, red, &.{.{ .x = 49, .y = 0, .w = 2, .h = 30 }});
 }
 
-/// A list, chips that wrap and a grid of figures, with lines between all of
-/// them, as examples/gap-rules.zig has them.
+/// Two columns of 40 pixels with 20 between them, in tiers 30 high with 10
+/// between those.
+const column_sheet =
+    \\.columns { display: block; width: 100px; columns: 2; column-height: 30px; column-wrap: wrap; column-fill: auto; gap: 10px 20px }
+    \\.item { height: 30px }
+    \\.half { height: 15px }
+    \\.across { column-span: all; height: 10px }
+    \\
+;
+
+test "lines stand between the columns of each tier and between the tiers, css-gaps-1 §3.2" {
+    const items = [_]Element{ box("item", &.{}), box("item", &.{}), box("item", &.{}), box("item", &.{}), box("item", &.{}) };
+    const base = column_sheet ++ ".columns { column-rule: 2px solid red; row-rule: 4px solid; row-rule-color: blue, lime } ";
+    const upper: Rect = .{ .x = 49, .y = 0, .w = 2, .h = 30 };
+    const lower: Rect = .{ .x = 49, .y = 40, .w = 2, .h = 30 };
+    // The last tier has one column.
+    const cases = [_]struct { []const u8, []const Rect, []const Rect }{
+        .{ "", &.{ upper, lower }, &.{.{ .x = 0, .y = 73, .w = 100, .h = 4 }} },
+        .{ "rule-break: none", &.{.{ .x = 49, .y = 0, .w = 2, .h = 70 }}, &.{.{ .x = 0, .y = 73, .w = 100, .h = 4 }} },
+        .{ "rule-visibility-items: all", &.{ upper, lower, .{ .x = 49, .y = 80, .w = 2, .h = 30 } }, &.{.{ .x = 0, .y = 73, .w = 100, .h = 4 }} },
+        .{ "rule-visibility-items: between", &.{ upper, lower }, &.{.{ .x = 0, .y = 73, .w = 40, .h = 4 }} },
+        .{ "row-rule-break: intersection; row-rule-inset: 1px / 5px", &.{ upper, lower }, &.{ .{ .x = 1, .y = 73, .w = 34, .h = 4 }, .{ .x = 65, .y = 73, .w = 34, .h = 4 } } },
+        .{ "column-rule-inset: overlap-join", &.{ .{ .x = 49, .y = 0, .w = 2, .h = 37 }, .{ .x = 49, .y = 33, .w = 2, .h = 44 } }, &.{.{ .x = 0, .y = 73, .w = 100, .h = 4 }} },
+    };
+    inline for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var window = try open(&box("columns", &items), base ++ ".columns { " ++ case[0] ++ " }");
+        defer window.deinit();
+        try expectDrawn(&window, red, case[1]);
+        try expectDrawn(&window, lime, case[2]);
+    }
+}
+
+test "a line ends at what spans the columns, css-gaps-1 §3.2" {
+    // The row under the element that spans them has one column.
+    const items = [_]Element{ box("half", &.{}), box("half", &.{}), box("across", &.{}), box("half", &.{}) };
+    const cases = [_]struct { []const u8, []const Rect }{
+        .{ "", &.{.{ .x = 49, .y = 0, .w = 2, .h = 15 }} },
+        .{ "column-rule-inset: 3px / 50%", &.{.{ .x = 49, .y = 3, .w = 2, .h = 9 }} },
+        .{ "rule-visibility-items: around", &.{ .{ .x = 49, .y = 0, .w = 2, .h = 15 }, .{ .x = 49, .y = 25, .w = 2, .h = 15 } } },
+        .{ "rule-visibility-items: around; rule-break: none", &.{.{ .x = 49, .y = 0, .w = 2, .h = 40 }} },
+        .{ "rule-break: none", &.{.{ .x = 49, .y = 0, .w = 2, .h = 25 }} },
+    };
+    inline for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        var window = try open(&box("columns", &items), column_sheet ++ ".columns { column-height: auto; column-rule: 2px solid red; " ++ case[0] ++ " }");
+        defer window.deinit();
+        try expectDrawn(&window, red, case[1]);
+    }
+}
+
+test "`all` shows lines beside the columns that a count asks for, css-gaps-1 §3.4" {
+    inline for (.{ .{ "columns: 3", 2 }, .{ "columns: 40px", 0 } }) |case| {
+        var window = try open(&box("columns", &.{box("item", &.{})}), ".columns { display: block; width: 160px; height: 50px; column-fill: auto; column-gap: 20px; column-rule: 2px solid red; rule-visibility-items: all; " ++ case[0] ++ " } .item { height: 30px }");
+        defer window.deinit();
+        const both = [_]Rect{ .{ .x = 49, .y = 0, .w = 2, .h = 50 }, .{ .x = 109, .y = 0, .w = 2, .h = 50 } };
+        try expectDrawn(&window, red, both[0..case[1]]);
+    }
+}
+
+test "a gap that a break took keeps its place in a list, css-gaps-1 §3.6" {
+    const items = [_]Element{ box("item", &.{}), box("item", &.{}), box("item", &.{}), box("item", &.{}) };
+    var window = try open(&box("outer", &.{box("columns", &items)}), column_sheet ++
+        \\.outer { display: block; width: 210px; height: 75px; columns: 2; column-gap: 10px; column-fill: auto }
+        \\.columns { column-count: 1; row-rule: 2px solid; row-rule-color: red, blue, lime }
+    );
+    defer window.deinit();
+    try expectDrawn(&window, red, &.{.{ .x = 0, .y = 34, .w = 100, .h = 2 }});
+    try expectDrawn(&window, blue, &.{});
+    try expectDrawn(&window, lime, &.{.{ .x = 110, .y = 34, .w = 100, .h = 2 }});
+}
+
+test "columns and their lines go from the right to the left, css-multicol-1 §3" {
+    const items = [_]Element{ box("item", &.{}), box("item", &.{}), box("item", &.{}) };
+    var window = try open(&box("page", &.{box("columns", &items)}),
+        \\.page { display: block }
+        \\.columns { display: block; direction: rtl; width: 100px; height: 20px; columns: 3; column-fill: auto; column-gap: 20px; column-rule: 2px solid; column-rule-color: red, blue }
+        \\.item { height: 20px; width: 10px; background: lime }
+    );
+    defer window.deinit();
+    try expectDrawn(&window, red, &.{.{ .x = 69, .y = 0, .w = 2, .h = 20 }});
+    try expectDrawn(&window, blue, &.{.{ .x = 29, .y = 0, .w = 2, .h = 20 }});
+    try expectDrawn(&window, lime, &.{ .{ .x = 90, .y = 0, .w = 10, .h = 20 }, .{ .x = 50, .y = 0, .w = 10, .h = 20 }, .{ .x = 10, .y = 0, .w = 10, .h = 20 } });
+}
+
+/// A list, chips that wrap, a grid of figures and columns, with lines between all
+/// of them.
 const Lines = struct {
     pub const Props = struct { revision: *const u32 };
 
@@ -332,7 +417,7 @@ test "a warm frame with lines in its gaps allocates nothing" {
         \\.list { display: flex; flex-direction: column; gap: 5px; row-rule: 1px solid red }
         \\.chips { display: flex; flex-flow: row wrap; gap: 5px 9px; column-rule: 2px dotted blue; row-rule: 1px solid red; row-rule-break: intersection }
         \\.figures { display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 5px 9px; row-rule: 2px solid red, repeat(auto, 1px solid blue); column-rule: 1px solid red; column-rule-inset: 2px }
-        \\.columns { display: flex; flex-direction: column; columns: 3; column-rule: 1px solid red }
+        \\.columns { display: block; columns: 3; column-height: 20px; column-wrap: wrap; gap: 5px; rule: 1px solid red }
         \\.row { height: 10px }
         \\.chip { width: 60px; height: 10px }
         \\.cell { height: 10px }

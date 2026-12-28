@@ -38,7 +38,7 @@ const least_height = 1;
 const max_columns = 10_000;
 
 /// How far apart two edges count as one, less than a pixel of any screen.
-const tolerance = 1.0 / 64.0;
+pub const tolerance = 1.0 / 64.0;
 
 /// One column of a container.
 pub const Column = struct {
@@ -94,6 +94,16 @@ pub const Row = struct {
     is_apart: bool = false,
     /// Whether an element that spans the columns stands above it.
     is_under_span: bool = false,
+};
+
+/// The gap between two tiers of columns (css-multicol-2 §3.4).
+pub const TierGap = struct {
+    /// Where it starts and ends, in the flow of the container around.
+    top: f32,
+    bottom: f32,
+    /// The column of the container around that it stands in, or `none` where a
+    /// break took it (css-align-3 §8).
+    outer: u32,
 };
 
 /// What the walks so far found of a row of columns.
@@ -936,6 +946,9 @@ const Walk = struct {
             if (y > top and y >= top + height - tolerance) top += pitch;
         }
         if (height == inf) walk.state.spent += gap;
+        const start = if (height < inf) tier.end else y;
+        const is_clear = y <= start + tolerance;
+        if (is_clear) try c.gaps.append(walk.gpaOf(), .{ .top = start, .bottom = top, .outer = k });
         tier.* = .{
             .top = top,
             .end = top + height,
@@ -960,6 +973,7 @@ const Walk = struct {
         outer.* = walk.state;
         walk.state = inner;
         if (is_moved) walk.state.tier.pass(at.bottom - top);
+        if (is_moved and is_clear) c.gaps.items[c.gaps.items.len - 1].outer = none;
         return at;
     }
 
@@ -3184,6 +3198,7 @@ const Walk = struct {
             outer = original;
             c.columns.clearRetainingCapacity();
             c.rows.clearRetainingCapacity();
+            c.gaps.clearRetainingCapacity();
             cut.pieces.shrinkRetainingCapacity(mark[0]);
             cut.floats.shrinkRetainingCapacity(mark[1]);
             walk.state = .{ .flow = m, .is_whole = false, .outer = &outer, .orphans = original.orphans, .widows = original.widows, .is_pinned = is_pinned };
@@ -3224,6 +3239,7 @@ const Walk = struct {
             if (tier.is_empty) {
                 end = tier.before;
                 held = tier.held;
+                if (c.gaps.items.len != 0 and c.gaps.items[c.gaps.items.len - 1].bottom >= last.y - tolerance) c.gaps.items.len -= 1;
             }
         }
         walk.state = outer;
@@ -4366,7 +4382,7 @@ pub noinline fn finish(tape: *Tape, scale: f32) Allocator.Error!void {
             null;
         for (container.columns.items, 0..) |*column, k| {
             const row = container.rows.items[column.row];
-            const across = @as(f32, @floatFromInt(k - row.first)) * (container.width + container.gap);
+            const across = container.acrossOf(@intCast(k - row.first));
             const by = around orelse byOf(scratch, place.flow, row.outer);
             column.by = .{ .x = across + by.x, .y = row.y - column.start + by.y };
             column.at = .{ .x = container.left + column.by.x, .y = row.y + by.y + moved };

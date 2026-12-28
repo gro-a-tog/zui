@@ -83,6 +83,8 @@ pub const Scratch = struct {
     met: std.ArrayList(Between) = .empty,
     /// The rows of a grid in a part of it.
     rows: std.ArrayList([2]f32) = .empty,
+    /// What stands under each other in a container of columns, in a part of it.
+    stretches: std.ArrayList(Stretch) = .empty,
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
         scratch.lines.deinit(gpa);
@@ -96,6 +98,7 @@ pub const Scratch = struct {
         scratch.between.deinit(gpa);
         scratch.met.deinit(gpa);
         scratch.rows.deinit(gpa);
+        scratch.stretches.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -825,22 +828,260 @@ const Finder = struct {
         try parts.append(finder.gpa, .{ .start = start, .end = .{ .at = inner[1] } });
     }
 
+    /// The lines between the columns of container `m` and between its tiers, in
+    /// each column of the container around that it stands in.
     fn ofColumns(finder: *const Finder, columns: *const css_columns.Scratch, m: u32) Allocator.Error!void {
         const container = &columns.all()[m];
-        try finder.scratch.frames.append(finder.gpa, .{ .mode = container.mode, .content = .{} });
-        const count: u32 = @intCast(container.columns.items.len);
-        for (container.columns.items, 0..) |column, k| {
-            const row = container.rows.items[column.row];
-            if (k == row.first or row.shown <= 0 or column.is_hidden) continue;
-            if (columns.cut.shown) |spot| if (!spot.holds(columns, m, @intCast(k))) continue;
-            try finder.scratch.lines.append(finder.gpa, .{
-                .axis = .column,
-                .across = .{ column.at.x - container.gap, column.at.x },
-                .along = .{ column.at.y, column.at.y + row.shown },
-                .index = @intCast(k - 1),
-                .count = count,
+        const rows = container.rows.items;
+        var most: u32 = 0;
+        for (0..rows.len) |r| most = @max(most, shownIn(container, r));
+        // A container that says how many columns it has keeps the gaps beside
+        // those that nothing filled.
+        if (container.declared.column_count > 0) most = @max(most, container.count);
+        var first: usize = 0;
+        while (first < rows.len) {
+            const outer = rows[first].outer;
+            const start = first;
+            while (first < rows.len and rows[first].outer == outer) first += 1;
+            if (columns.cut.shown) |spot| if (!spot.holds(columns, m, rows[start].first)) continue;
+            const tiers: Tiers = .{ .finder = finder, .container = container, .gaps = most -| 1 };
+            try tiers.stack(start, first);
+            const at = container.columns.items[rows[start].first].at;
+            try finder.scratch.frames.append(finder.gpa, .{
+                .mode = container.mode,
+                .content = .{ .x = at.x - container.acrossOf(0), .y = at.y - rows[start].y, .w = container.inner },
+                .is_rtl = container.is_rtl,
             });
+            try tiers.gather();
         }
+    }
+
+    /// How many columns of row `r` of `container` show.
+    fn shownIn(container: *const css_columns.Container, r: usize) u32 {
+        const first = container.rows.items[r].first;
+        var end = if (r + 1 < container.rows.items.len) container.rows.items[r + 1].first else container.columns.items.len;
+        while (end > first and container.columns.items[end - 1].is_hidden) end -= 1;
+        return @intCast(end - first);
+    }
+};
+
+/// What stands under each other in a container of columns, in one column of the
+/// container around.
+const Stretch = struct {
+    kind: enum {
+        /// A row of columns, of which the first `columns` hold something.
+        row,
+        /// The gap between two tiers, which is gap `index` of them.
+        gap,
+        /// Elements that span the columns.
+        span,
+    },
+    /// Where it starts and ends in the flow of the container around.
+    edges: [2]f32,
+    columns: u32 = 0,
+    index: u32 = 0,
+};
+
+/// The rows of columns of a container in one column of the container around,
+/// whose `Scratch.stretches` it reads.
+const Tiers = struct {
+    finder: *const Finder,
+    container: *const css_columns.Container,
+    /// How many gaps between columns there are.
+    gaps: u32,
+
+    /// Writes what stands from row `first` up to row `end` of the container.
+    fn stack(tiers: *const Tiers, first: usize, end: usize) Allocator.Error!void {
+        const container = tiers.container;
+        tiers.finder.scratch.stretches.clearRetainingCapacity();
+        const outer = container.rows.items[first].outer;
+        var next: usize = 0;
+        var is_under_span = false;
+        for (container.rows.items[first..end], first..) |*row, r| {
+            next = try tiers.stackGaps(next, outer, row.y);
+            is_under_span = is_under_span or row.is_under_span;
+            const count = Finder.shownIn(container, r);
+            // What spans the columns may leave a row with nothing in it.
+            if (row.shown <= 0 or count == 0) continue;
+            try tiers.push(.{ .kind = .row, .edges = .{ row.y, row.y + row.shown }, .columns = count }, is_under_span);
+            is_under_span = false;
+        }
+        _ = try tiers.stackGaps(next, outer, std.math.inf(f32));
+    }
+
+    /// Writes the gaps between tiers from gap `from` on that stand above `y` in
+    /// column `outer`, and returns the one after them.
+    fn stackGaps(tiers: *const Tiers, from: usize, outer: u32, y: f32) Allocator.Error!usize {
+        const gaps = tiers.container.gaps.items;
+        for (gaps[from..], from..) |gap, i| {
+            if (gap.outer != outer) continue;
+            if (gap.bottom > y + fragments.tolerance) return i;
+            try tiers.push(.{ .kind = .gap, .edges = .{ gap.top, gap.bottom }, .index = @intCast(i) }, false);
+        }
+        return gaps.len;
+    }
+
+    /// Writes `stretch` under the one written last, and before it what spans the
+    /// columns there.
+    fn push(tiers: *const Tiers, stretch: Stretch, is_under_span: bool) Allocator.Error!void {
+        const finder = tiers.finder;
+        const stretches = &finder.scratch.stretches;
+        if (stretches.last()) |last| {
+            const is_apart = stretch.edges[0] > last.edges[1] + fragments.tolerance;
+            if (is_apart or (is_under_span and last.kind == .row)) {
+                try stretches.append(finder.gpa, .{ .kind = .span, .edges = .{ last.edges[1], stretch.edges[0] } });
+            }
+        }
+        try stretches.append(finder.gpa, stretch);
+    }
+
+    /// Appends the lines in the gaps between the columns, and in those between
+    /// the tiers.
+    fn gather(tiers: *const Tiers) Allocator.Error!void {
+        const finder = tiers.finder;
+        const scratch = finder.scratch;
+        const rules = finder.rules;
+        const stretches = scratch.stretches.items;
+        if (rules.column.isShown()) for (0..tiers.gaps) |gap| {
+            scratch.parts.clearRetainingCapacity();
+            for (0..stretches.len) |i| if (tiers.partOf(i, gap)) |part| try scratch.parts.append(finder.gpa, part);
+            const breaks = if (rules.column.breaks == .normal) .intersection else rules.column.breaks;
+            try scratch.join(finder.gpa, &rules.column, breaks, .kept, .{
+                .axis = .column,
+                .across = .{ tiers.startOf(gap + 1) - tiers.container.gap, tiers.startOf(gap + 1) },
+                .along = undefined,
+                .index = @intCast(gap),
+                .count = tiers.gaps,
+                .frame = finder.frame(),
+            });
+        };
+        if (rules.row.isShown()) for (stretches, 0..) |stretch, i| {
+            if (stretch.kind != .gap) continue;
+            scratch.parts.clearRetainingCapacity();
+            for (0..tiers.gaps + 1) |c| try scratch.parts.append(finder.gpa, .{
+                .start = if (c == 0) .{ .at = 0 } else tiers.endBeside(i, c - 1, c),
+                .end = if (c == tiers.gaps) .{ .at = @max(tiers.container.inner, tiers.startOf(c)) } else tiers.endBeside(i, c, c),
+                .is_shown = tiers.isGapShown(i, c),
+            });
+            const breaks = if (rules.row.breaks == .normal) .none else rules.row.breaks;
+            // Browsers join a line between two tiers across the columns, as
+            // they do one between two lines of a flex container.
+            try scratch.join(finder.gpa, &rules.row, breaks, .merged, .{
+                .axis = .row,
+                .across = stretch.edges,
+                .along = undefined,
+                .index = stretch.index,
+                .count = @intCast(tiers.container.gaps.items.len),
+                .frame = finder.frame(),
+            });
+        };
+    }
+
+    /// Where column `c` of each row starts.
+    fn startOf(tiers: *const Tiers, c: usize) f32 {
+        return @as(f32, @floatFromInt(c)) * (tiers.container.width + tiers.container.gap);
+    }
+
+    /// The stretch `by` after stretch `i`, or null for none.
+    fn beside(tiers: *const Tiers, i: usize, by: isize) ?usize {
+        const at = @as(isize, @intCast(i)) + by;
+        return if (at >= 0 and at < tiers.finder.scratch.stretches.items.len) @intCast(at) else null;
+    }
+
+    /// Whether something stands in column `c` of stretch `i`. Where a container
+    /// starts or ends with a gap, what spans the columns stands beyond it.
+    fn isOccupied(tiers: *const Tiers, i: ?usize, c: usize) bool {
+        const stretch = if (i) |found| tiers.finder.scratch.stretches.items[found] else return true;
+        return stretch.kind != .row or c < stretch.columns;
+    }
+
+    fn isShown(visibility: gap_rules.Visibility, before: bool, after: bool) bool {
+        return switch (visibility) {
+            .all => true,
+            .around => before or after,
+            .between => before and after,
+            .normal => unreachable,
+        };
+    }
+
+    /// Whether the line in gap `gap` between two columns shows in stretch `i`,
+    /// a row of them.
+    fn isRowShown(tiers: *const Tiers, i: ?usize, gap: usize) bool {
+        const found = i orelse return false;
+        if (tiers.finder.scratch.stretches.items[found].kind != .row) return false;
+        const declared = tiers.finder.rules.column.visibility;
+        return isShown(if (declared == .normal) .between else declared, tiers.isOccupied(found, gap), tiers.isOccupied(found, gap + 1));
+    }
+
+    /// Whether the line in stretch `i`, a gap between two tiers, shows over
+    /// column `c`.
+    fn isGapShown(tiers: *const Tiers, i: usize, c: usize) bool {
+        const declared = tiers.finder.rules.row.visibility;
+        return isShown(if (declared == .normal) .all else declared, tiers.isOccupied(tiers.beside(i, -1), c), tiers.isOccupied(tiers.beside(i, 1), c));
+    }
+
+    /// The part of gap `gap` between two columns in stretch `i`, or null for the
+    /// gap between two tiers, which splits it.
+    fn partOf(tiers: *const Tiers, i: usize, gap: usize) ?Part {
+        const stretch = tiers.finder.scratch.stretches.items[i];
+        const start, const end = stretch.edges;
+        switch (stretch.kind) {
+            .gap => return null,
+            .row => {
+                const above = tiers.beside(i, -1);
+                return .{
+                    .start = tiers.endUnder(above, tiers.beside(i, -2), gap, start),
+                    .end = tiers.endUnder(tiers.beside(i, 1), tiers.beside(i, 2), gap, end),
+                    .is_shown = tiers.isRowShown(i, gap),
+                    .is_joined = !tiers.isInside(gap) and above != null and tiers.finder.scratch.stretches.items[above.?].kind == .span,
+                };
+            },
+            .span => {
+                const is_inside = tiers.isInside(gap);
+                return .{
+                    .start = .{ .at = start },
+                    .end = .{ .at = end },
+                    .is_crossed = is_inside,
+                    .is_shown = if (is_inside)
+                        tiers.isRowShown(tiers.beside(i, -1), gap) or tiers.isRowShown(tiers.beside(i, 1), gap)
+                    else
+                        tiers.finder.rules.column.visibility == .all,
+                    .is_joined = !is_inside,
+                };
+            },
+        }
+    }
+
+    /// Whether gap `gap` between two columns is one that an element which spans
+    /// them goes over. It reaches over none beside the columns that fit.
+    fn isInside(tiers: *const Tiers, gap: usize) bool {
+        return gap + 1 < tiers.container.count;
+    }
+
+    /// The end at `at` of the part of gap `gap` between two columns that is
+    /// beside stretch `i`, beyond which stretch `beyond` stands.
+    fn endUnder(tiers: *const Tiers, i: ?usize, beyond: ?usize, gap: usize, at: f32) End {
+        const found = i orelse return .{ .at = at };
+        const stretch = tiers.finder.scratch.stretches.items[found];
+        if (stretch.kind != .gap) return .{ .at = at };
+        const is_met = tiers.isRowShown(beyond, gap) or tiers.isGapShown(found, gap) or tiers.isGapShown(found, gap + 1);
+        return .{
+            .at = at,
+            .crossing = stretch.edges[1] - stretch.edges[0],
+            .line = if (is_met) tiers.finder.rules.row.widthAt(stretch.index, tiers.container.gaps.items.len, tiers.finder.scale) else null,
+        };
+    }
+
+    /// The end of the part of stretch `i`, a gap between two tiers, that is over
+    /// column `c`, at gap `gap` between two columns.
+    fn endBeside(tiers: *const Tiers, i: usize, gap: usize, c: usize) End {
+        const is_after = c > gap;
+        const is_met = tiers.isGapShown(i, if (is_after) gap else gap + 1) or tiers.isRowShown(tiers.beside(i, -1), gap) or tiers.isRowShown(tiers.beside(i, 1), gap);
+        return .{
+            .at = tiers.startOf(gap + 1) - if (is_after) 0 else tiers.container.gap,
+            .crossing = tiers.container.gap,
+            .line = if (is_met) tiers.finder.rules.column.widthAt(gap, tiers.gaps, tiers.finder.scale) else null,
+        };
     }
 };
 
