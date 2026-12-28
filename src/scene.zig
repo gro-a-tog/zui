@@ -1769,12 +1769,7 @@ pub fn setBars(scene: *Scene, gpa: Allocator, records: *std.ArrayList(Record), s
 pub fn setHighlight(scene: *Scene, gpa: Allocator, root: u32, held: *u32, records: *std.ArrayList(Record)) Allocator.Error!void {
     if (held.* == Bars.none) {
         if (records.items.len == 0) return;
-        try scene.segments.ensureUnusedCapacity(gpa, 1);
-        try scene.drawn.ensureUnusedCapacity(gpa, 1);
-        held.* = @intCast(scene.segments.items.len);
-        scene.segments.appendAssumeCapacity(.{});
-        // `drawn` keeps one for each segment, as the window keeps it.
-        if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
+        try addHighlight(scene, gpa, held);
     }
     const parent = &scene.segments.items[root];
     const children = parent.children.items;
@@ -1786,7 +1781,42 @@ pub fn setHighlight(scene: *Scene, gpa: Allocator, root: u32, held: *u32, record
     } else if (records.items.len == 0 and is_attached) {
         parent.children.items.len -= 1;
     }
-    const segment = &scene.segments.items[held.*];
+    try showHighlight(scene, gpa, held.*, records);
+}
+
+/// `setHighlight` for the text selected in the open elements of the top layer,
+/// which `composeTop` draws over every segment: run i of segment `held` holds
+/// the records of the i-th of them, up to `ends[i]`, for a `Top` over its own.
+pub fn setTopHighlight(scene: *Scene, gpa: Allocator, held: *u32, records: *std.ArrayList(Record), ends: []const u32) Allocator.Error!void {
+    if (held.* == Bars.none) {
+        if (records.items.len == 0) return;
+        try addHighlight(scene, gpa, held);
+    }
+    const runs = &scene.segments.items[held.*].clips;
+    runs.clearRetainingCapacity();
+    try runs.ensureTotalCapacity(gpa, ends.len);
+    var first: u32 = 0;
+    for (ends, 1..) |end, after| {
+        runs.appendAssumeCapacity(.{ .first = first, .end = end, .first_child = 0, .end_child = 0, .end_clip = @intCast(after), .origin = .{}, .rect = .{ .w = scene.viewport.w, .h = scene.viewport.h } });
+        first = end;
+    }
+    try showHighlight(scene, gpa, held.*, records);
+}
+
+/// Gives the scene a segment for a highlight and names it in `held`.
+fn addHighlight(scene: *Scene, gpa: Allocator, held: *u32) Allocator.Error!void {
+    try scene.segments.ensureUnusedCapacity(gpa, 1);
+    try scene.drawn.ensureUnusedCapacity(gpa, 1);
+    held.* = @intCast(scene.segments.items.len);
+    scene.segments.appendAssumeCapacity(.{});
+    // `drawn` keeps one for each segment, as the window keeps it.
+    if (scene.drawn.items.len + 1 == scene.segments.items.len) scene.drawn.appendAssumeCapacity(.{});
+}
+
+/// Swaps `records` into highlight segment `index` where they differ from what
+/// it holds, and damages what they change.
+fn showHighlight(scene: *Scene, gpa: Allocator, index: u32, records: *std.ArrayList(Record)) Allocator.Error!void {
+    const segment = &scene.segments.items[index];
     const before = segment.records.items;
     const now = records.items;
     if (std.mem.eql(u8, std.mem.sliceAsBytes(before), std.mem.sliceAsBytes(now))) return;
@@ -1805,8 +1835,8 @@ pub fn setHighlight(scene: *Scene, gpa: Allocator, root: u32, held: *u32, record
     segment.bounds = bounds;
     segment.generation +%= 1;
     // The damage is added, so `compose` finds the segment as it drew it.
-    if (held.* < scene.drawn.items.len) {
-        const drawn = &scene.drawn.items[held.*];
+    if (index < scene.drawn.items.len) {
+        const drawn = &scene.drawn.items[index];
         drawn.generation = segment.generation;
         drawn.covered = intersect(bounds, drawn.placement.clip);
     }
