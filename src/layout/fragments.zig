@@ -1474,15 +1474,21 @@ const Walk = struct {
     /// have it a box with a writing mode of its own.
     fn isMonolithic(walk: *const Walk, n: u32) bool {
         if (walk.layouts[n].scroll != .none or walk.isTurned(n)) return true;
-        const record = walk.recordOf(n) orelse return hasPicture(walk.tape, n);
+        const record = walk.recordOf(n) orelse return walk.hasPicture(n);
         if (record.contain.size == .size or record.context == .scroll_container) return true;
-        return record.display.isAtomicInline() or hasPicture(walk.tape, n);
+        return record.display.isAtomicInline() or walk.hasPicture(n);
     }
 
     fn isGrid(walk: *const Walk, n: u32) bool {
         const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, n, orderGrid) orelse return false;
         const grid = &walk.tape.grids.items[found];
         return grid.template != null or grid.subgrid.isAny();
+    }
+
+    fn hasPicture(walk: *const Walk, n: u32) bool {
+        const d = walk.tape.decorOf(n) orelse return false;
+        const decor = &walk.tape.decors.items[d];
+        return decor.image != null or decor.path != Tape.Decor.none;
     }
 
     /// What a block container holds.
@@ -3813,14 +3819,6 @@ const Walk = struct {
         return .{ .shift = by, .column = column, .natural = natural, .has_content = all.count != 0 };
     }
 };
-
-/// Whether element `n` of `tape` draws a picture, in its background or as its
-/// content.
-pub fn hasPicture(tape: *const Tape, n: u32) bool {
-    const d = tape.decorOf(n) orelse return false;
-    const decor = &tape.decors.items[d];
-    return decor.image != null or decor.path != Tape.Decor.none;
-}
 
 fn orderGrid(n: u32, grid: Tape.Grid) std.math.Order {
     return std.math.order(n, grid.node);
