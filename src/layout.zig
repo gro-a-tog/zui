@@ -746,6 +746,14 @@ fn runAs(
         if (gridded) if (scratch.gaps != null) try pass.whole.noteEmptyGrids();
     }
 
+    if (flexible and gridded and scratch.waits_for_rows) {
+        @branchHint(.unlikely);
+        scratch.waits_for_rows = false;
+        if (scratch.held_heights.items.len == 0 and try whole.columns.holdAreas(scratch)) {
+            defer scratch.held_heights.clearRetainingCapacity();
+            return runAs(true, true, corners, Error, tape, space, context, leafSize);
+        }
+    }
     return pass.rootSize(space.width);
 }
 
@@ -1210,6 +1218,23 @@ const Columns = struct {
             const padding = columns.layout[n].padding;
             if (columns.isDefinite(scratch, n)) heights.items[n] = @max(columns.rect[n].h - padding.top - padding.bottom, 0);
         }
+    }
+
+    /// Keeps the heights around each box whose ratio waited for the rows of a
+    /// grid to give it a width, and returns whether a width is another with
+    /// them (css-grid-2 §12.1, step 3). A picture has `runHeld`.
+    noinline fn holdAreas(columns: Columns, scratch: *Tape.LayoutScratch) Allocator.Error!bool {
+        var is_changed = false;
+        for (columns.rare_layouts) |*flexbox| {
+            const n = flexbox.node;
+            if (flexbox.aspect_ratio <= 0 or columns.layout[n].height != .percent or flexbox.isReplaced()) continue;
+            if (columns.layout[n].width == .fixed or !columns.isContainerDefinite(scratch, n)) continue;
+            try columns.keepHeights(scratch, n);
+            const rect = columns.rect[n];
+            if (@abs(columns.widthOfRatio(n, rect.h) - rect.w) > 1e-3) is_changed = true;
+        }
+        if (!is_changed) scratch.held_heights.clearRetainingCapacity();
+        return is_changed;
     }
 
     /// Whether element `n` lays its children out as a flex column.
@@ -2273,8 +2298,10 @@ fn Pass(
                 own
             else if (pass.transferred(.horizontal, i)) |ratio|
                 (if (hasContentFloor(.horizontal, flexbox, &pass.columns.layout[i])) @max(pass.calculated(.horizontal, .min_width, i, null, own), ratio) else ratio)
-            else
-                pass.columns.transferLimits(pass.scratch, i, .{}).hold(own);
+            else limited: {
+                if (gridded and pass.columns.layout[i].height == .percent) pass.scratch.waits_for_rows = true;
+                break :limited pass.columns.transferLimits(pass.scratch, i, .{}).hold(own);
+            };
             return pass.calculated(.horizontal, .width, i, null, contribution);
         }
 
@@ -12873,6 +12900,24 @@ test "a grid sizes its columns again once its rows give an item a height its wid
         .{ .x = 0, .y = 0, .w = 100, .h = 100 },
         .{ .x = 175, .y = 0, .w = 50, .h = 100 },
     }, tape);
+}
+
+test "a box in a grid item takes its width from the height the rows give the item (css-grid-2 §12.1)" {
+    var tape: Tape = .empty;
+    defer tape.deinit(std.testing.allocator);
+    const template: css_grid.Template = .{ .justify_items = .center };
+    const root = try appendGridded(&tape, .box, null, .{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 40 }, .grid = &template });
+    const item = try appendGridded(&tape, .box, root, .{ .height = .{ .percent = 1 } });
+    _ = try appendGridded(&tape, .box, item, .{ .height = .{ .percent = 1 }, .aspect_ratio = 1 });
+    // A second layout of the same tape starts from nothing the first kept.
+    for (0..2) |_| {
+        _ = try run(Allocator.Error, &tape, .{ .width = 800, .height = 600 }, {}, noLeaf);
+        try expectRects(&.{
+            .{ .x = 0, .y = 0, .w = 100, .h = 40 },
+            .{ .x = 30, .y = 0, .w = 40, .h = 40 },
+            .{ .x = 30, .y = 0, .w = 40, .h = 40 },
+        }, tape);
+    }
 }
 
 test "a grid lays its items out inside its border and its padding" {
