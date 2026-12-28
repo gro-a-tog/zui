@@ -184,6 +184,13 @@ test "a collapsible space after a preserved one stays (css-text-3 §4.1.1)" {
     defer window.deinit();
     try expectLines(&window, &.{"a  b"});
 }
+
+test "a box out of flow alone in its paragraph stands behind the indent of the line it would start (CSS 2.2 §10.3.7)" {
+    var window = try open(&.{.{ .atomic = "out" }}, ".p { width: 200px; text-indent: 30px } .out { position: absolute }");
+    defer window.deinit();
+    try testing.expectEqual(geometry.Rect{ .x = 30, .w = 10, .h = 10 }, rectOf(&window, 3));
+}
+
 test "a segment break after a zero width space goes, though a float stands between them (css-text-3 §4.1.3)" {
     var window = try open(&.{ .{ .text = "a\u{200b}" }, .{ .open = "f" }, .close, .{ .text = "\nb" } }, ".p { width: 200px; white-space: normal } .f { float: right; width: 8px; height: 4px }");
     defer window.deinit();

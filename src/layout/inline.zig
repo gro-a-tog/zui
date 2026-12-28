@@ -4693,8 +4693,10 @@ pub const Scratch = struct {
             return .{ .x = kept.penAtEnd(index, is_reversed), .y = line.top, .height = line.height };
         };
         const middle = rect.y + rect.h / 2;
+        // A line with nothing on it has no height (CSS 2.2 §9.4.2).
+        const is_bare = kept.shaped.glyphs.items.len == 0;
         for (lines.lines.items, 0..) |line, index| {
-            if (middle >= line.top + line.height) continue;
+            if (middle >= line.top + line.height and !is_bare) continue;
             const is_first = box.first == line.first;
             if (is_block) return .{ .y = if (is_first and !hasEdgeBefore(kept.shaped.boxes.items, standing.box)) line.top else line.top + line.height };
             // A run that reads the other way starts at its far side, and ends

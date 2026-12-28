@@ -76,6 +76,11 @@ pub const Display = struct {
         return result;
     }
 
+    /// Whether it is positioned out of flow and would stand on a line in it.
+    fn isPlacedOnLine(display: Display) bool {
+        return display.is_out_of_flow and !display.is_floating and (display.outer == .inline_box or display.outer == .atomic);
+    }
+
     fn eql(a: Display, b: Display) bool {
         return a.outer == b.outer and a.inner == b.inner and a.is_out_of_flow == b.is_out_of_flow and a.is_floating == b.is_floating and a.is_part == b.is_part;
     }
@@ -139,6 +144,9 @@ pub const Plan = struct {
     /// Whether its `text-indent` indents each line after a forced break too,
     /// as the cascade said, and with it each line after a block.
     indents_each_line: []bool,
+    /// Whether its `text-indent` or its `text-align` moves its first line, and
+    /// with it a box out of flow that would be alone on it, as the cascade said.
+    moves_line: []bool,
     /// The floats that the line after a `br` goes below, as the cascade said.
     clears: []style.Clear,
     /// Which elements span the columns around them.
@@ -241,6 +249,8 @@ pub const Plan = struct {
         @memset(starts_with_block, false);
         const indents_each_line = try arena.alloc(bool, n);
         @memset(indents_each_line, false);
+        const moves_line = try arena.alloc(bool, n);
+        @memset(moves_line, false);
         const clears = try arena.alloc(style.Clear, n);
         @memset(clears, .none);
         const is_spanner = try arena.alloc(bool, n);
@@ -281,7 +291,7 @@ pub const Plan = struct {
         // declares it, over a sheet's width.
         const may_have_width = mayDeclareWidth(page);
         if (!may_have_width) boxes[0].width = .fill;
-        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
+        return .{ .page = page, .boxes = boxes, .displays = displays, .rubies = rubies, .tape_nodes = tape_nodes, .is_known = is_known, .collapses = collapses, .has_block_part = has_block_part, .has_inline_part = has_inline_part, .starts_with_block = starts_with_block, .indents_each_line = indents_each_line, .moves_line = moves_line, .clears = clears, .is_spanner = is_spanner, .has_edges = has_edges, .is_cloned = is_cloned, .is_decorating = is_decorating, .is_space = is_space, .is_inline_box = is_inline_box, .bases = bases, .line_heights = line_heights, .trials = trials, .may_have_width = may_have_width, .arena = arena, .asks_empty = std.ascii.findIgnoreCase(page.sheet, ":empty") != null, .asks_has = std.ascii.findIgnoreCase(page.sheet, ":has(") != null };
     }
 
     /// Reads what the cascade of `core`'s last frame computed for each
@@ -340,6 +350,9 @@ pub const Plan = struct {
             const spacing = spacingOf(core, tape_node);
             if (spacing.text_indent.each_line != plan.indents_each_line[i]) is_changed = true;
             plan.indents_each_line[i] = spacing.text_indent.each_line;
+            const moves_line = !spacing.text_indent.isZero() or isAligned(core, tape_node);
+            if (moves_line and !plan.moves_line[i] and plan.holdsPlacedLine(@intCast(i))) is_changed = true;
+            plan.moves_line[i] = moves_line;
             const collapse = spacing.wrapping.collapse;
             if (collapse != plan.collapses[i] and holdsSpace(&plan.page.document, @intCast(i))) is_changed = true;
             plan.collapses[i] = collapse;
@@ -650,6 +663,15 @@ pub const Plan = struct {
                 .inline_box, .contents => if (plan.hasBlockAmong(child, is_inline or plan.isInlineBox(child)) and !plan.isUnbroken(child)) return true,
                 .none, .atomic => {},
             }
+        }
+        return false;
+    }
+
+    /// Whether a box out of flow that would stand on a line is a child of `node`.
+    fn holdsPlacedLine(plan: *const Plan, node: Document.Index) bool {
+        var children = plan.page.document.children(node);
+        while (children.next()) |child| {
+            if (plan.page.document.kind(child) == .element and plan.displays[child].isPlacedOnLine()) return true;
         }
         return false;
     }
@@ -1324,7 +1346,7 @@ const Walk = struct {
     /// or where the indent moves each line after a break (css-text-3 §7.1).
     fn run(walk: *Walk, steps: []const Step, around: *Around, holders: *Holders, is_first: bool) void {
         const has_inline = for (steps) |step| switch (step) {
-            .item => |node| if (walk.classOf(node) == .inline_level) break true,
+            .item => |node| if (walk.classOf(node) == .inline_level or (is_first and walk.isMovedWithLine(node))) break true,
             .parts => break true,
             .enter, .leave => |node| if (walk.plan.has_edges[node]) break true,
             .block => unreachable,
@@ -1365,6 +1387,12 @@ const Walk = struct {
             .block => unreachable,
         };
         for (0..around.len) |depth| walk.ui.close(opened[around.len - 1 - depth]);
+    }
+
+    /// Whether `node` is out of flow where its block moves the line that it
+    /// would start (CSS 2.2 §10.3.7).
+    fn isMovedWithLine(walk: *const Walk, node: Document.Index) bool {
+        return walk.document.kind(node) == .element and walk.plan.displays[node].isPlacedOnLine() and walk.plan.moves_line[walk.document.parent(node).?];
     }
 
     /// Whether `node`, which starts a line, floats as a child of its block.
