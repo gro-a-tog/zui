@@ -86,7 +86,7 @@ pub const Length = union(enum) {
 
     /// Its length against `basis`, or null where it is `auto`, a size of
     /// content, or a fraction of a length that is not known.
-    fn resolve(length: Length, basis: ?f32) ?f32 {
+    pub fn resolve(length: Length, basis: ?f32) ?f32 {
         return switch (length) {
             .auto, .min_content, .max_content, .fit_content => null,
             .fixed => |value| value,

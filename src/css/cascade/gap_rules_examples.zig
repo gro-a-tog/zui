@@ -308,6 +308,33 @@ test "a subgrid draws lines in the gaps it takes, css-gaps-1 §3" {
     try expectDrawn(&window, red, &.{.{ .x = 49, .y = 0, .w = 2, .h = 30 }});
 }
 
+test "columns break a subgrid where they break the rows it takes, css-gaps-1 §3.6" {
+    const items = comptime [_]Element{ box("item", &.{}), box("item", &.{}), box("item", &.{}) };
+    const base =
+        \\.columns { display: block; width: 210px; height: 50px; columns: 2; column-gap: 10px; column-fill: auto }
+        \\.grid { display: grid; grid-template-rows: repeat(4, 20px); row-gap: 10px; row-rule: 2px solid red }
+        \\.sub { display: grid; grid-row: span 3; grid-template-rows: subgrid; row-rule: 2px solid lime }
+        \\.item { background: blue }
+        \\
+    ;
+    // The third row starts the second column, and the subgrid with it. The row
+    // takes what the column left of the gap over it, which the subgrid spans.
+    const under: Rect = .{ .x = 110, .y = 34, .w = 100, .h = 2 };
+    const cases = [_]struct { []const u8, []const Element, []const Rect, []const Rect }{
+        .{ "", &.{}, &.{.{ .x = 0, .y = 24, .w = 100, .h = 2 }}, &.{} },
+        .{ "", &items, &.{.{ .x = 0, .y = 24, .w = 100, .h = 2 }}, &.{ .{ .x = 0, .y = 0, .w = 100, .h = 20 }, .{ .x = 0, .y = 30, .w = 100, .h = 20 }, .{ .x = 110, .y = 0, .w = 100, .h = 20 } } },
+        .{ ".sub { row-gap: 20px }", &items, &.{.{ .x = 0, .y = 24, .w = 100, .h = 2 }}, &.{ .{ .x = 0, .y = 0, .w = 100, .h = 15 }, .{ .x = 0, .y = 35, .w = 100, .h = 10 }, .{ .x = 110, .y = 0, .w = 100, .h = 15 } } },
+    };
+    inline for (cases) |case| {
+        errdefer std.debug.print("{s} {d}\n", .{ case[0], case[1].len });
+        var window = try open(&box("columns", &.{box("grid", &.{box("sub", case[1])})}), base ++ case[0]);
+        defer window.deinit();
+        try expectDrawn(&window, red, &.{under});
+        try expectDrawn(&window, lime, case[2]);
+        try expectDrawn(&window, blue, case[3]);
+    }
+}
+
 /// Two columns of 40 pixels with 20 between them, in tiers 30 high with 10
 /// between those.
 const column_sheet =
