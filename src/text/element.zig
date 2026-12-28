@@ -1417,7 +1417,6 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             .box => {
                 const edges = inlineEdges(tape, @intCast(n), layouts[n].padding, scale, limit);
                 try sinkValue(sink, [6]f32{ edges.padding.top, edges.padding.right, edges.padding.bottom, edges.padding.left, edges.margin[0], edges.margin[1] });
-                if (tape.rare_layouts.items.len != 0 or tape.declaredPositions().len != 0) try visitPlace(tape, @intCast(n), sink);
             },
             .icon => try sinkValue(sink, iconSize(layouts[n])),
             .slot => {
@@ -1427,20 +1426,40 @@ fn visitInputs(tape: *const Tape, paragraphs: *const inline_layout.Scratch, p: u
             },
         }
     }
+    if (tape.rare_layouts.items.len != 0 or tape.declaredPositions().len != 0) try visitPlaces(tape, declared, sink);
     if (is_apart) try visitBytes(tape, declared, sink) else try sink.update(tape.bytes.items[bytes_start..bytes_end]);
     if (tape.spacings != null) try visitSpacings(tape, declared, sink);
     if (paragraphs.firsts.items.len != 0) try typographic.visitInputs(paragraphs, p, sink);
 }
 
-/// Hands `sink` what box `n` of a paragraph is there: on its lines, and as
-/// what, beside them, or nothing. Out of line, as few boxes are not simply on
-/// a line.
-noinline fn visitPlace(tape: *const Tape, n: u32, sink: anytype) @TypeOf(sink.*).Error!void {
-    try sinkValue(sink, [_]u8{
-        @backingInt(inline_layout.levelOf(tape, n)),
-        @backingInt(inline_layout.floatOf(tape, n)),
-        @intFromBool(inline_layout.isOutOfFlow(tape, n)),
-    });
+/// Hands `sink` what each box of the paragraph `declared` that is more than an
+/// inline box on its lines is there. Only a box with a record of a layout or of
+/// a position can be, so the walk is of the records.
+noinline fn visitPlaces(tape: *const Tape, declared: Tape.Paragraph, sink: anytype) @TypeOf(sink.*).Error!void {
+    const end = tape.nodes.items(.end)[declared.node];
+    const rare_layouts = tape.rare_layouts.items;
+    for (rare_layouts[std.sort.upperBound(Tape.RareLayout, rare_layouts, declared.node, orderRareLayout)..]) |*record| {
+        if (record.node >= end) break;
+        try visitPlace(tape, declared.node, record.node, sink);
+    }
+    const positions = tape.declaredPositions();
+    for (positions[std.sort.upperBound(Tape.Position, positions, declared.node, orderPosition)..]) |*record| {
+        if (record.node >= end) break;
+        try visitPlace(tape, declared.node, record.node, sink);
+    }
+}
+
+fn visitPlace(tape: *const Tape, paragraph: u32, n: u32, sink: anytype) @TypeOf(sink.*).Error!void {
+    if (tape.nodes.items(.kind)[n] != .box) return;
+    const level = inline_layout.levelOf(tape, n);
+    const side = inline_layout.floatOf(tape, n);
+    const is_out = inline_layout.isOutOfFlow(tape, n);
+    if (level == .box and side == .none and !is_out) return;
+    try sinkValue(sink, [_]u32{ n - paragraph, @bitCast([_]u8{ @backingInt(level), @backingInt(side), @intFromBool(is_out), 0 }) });
+}
+
+fn orderPosition(n: u32, record: Tape.Position) std.math.Order {
+    return std.math.order(n, record.node);
 }
 
 /// Hands `sink` the bytes of the texts of the paragraph `declared`, those
