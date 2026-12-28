@@ -2,6 +2,8 @@
 //! A press lands on the innermost clickable or draggable element and holds
 //! the pointer until that button's release, which is a click with a count. A
 //! move past `drag_distance` on a draggable element makes the press a drag.
+//! A press of the right button goes to the innermost element whose body asks
+//! for a menu, when there is one, and holds nothing.
 //! Elements are kept by key, since a key outlives a render.
 
 const std = @import("std");
@@ -195,6 +197,8 @@ pub const Event = union(enum) {
     click: Click,
     drag: Drag,
     drop: Drop,
+    /// A menu was asked for, at this point of the window in logical pixels.
+    menu: Point,
 };
 
 /// A drop on a droppable element. Its payload is the drag's, which
@@ -489,6 +493,7 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         // The release of the press before never came.
         try letGo(core, .cancel);
     }
+    if (button == .right and try askForMenu(core, at)) return;
     if (pointer.innermostPressable()) |over| {
         const now: i64 = @intCast(core.now.nanoseconds);
         const count = pointer.countPress(over.ref, button, at, now);
@@ -500,6 +505,20 @@ pub fn press(core: *Core, at: Point, button: Button) Allocator.Error!void {
         if (button == .left) try pressText(core, at);
     }
     if (button == .left) try focus.pointerPressed(core);
+}
+
+/// Tells the innermost element the pointer is over whose body asks for a
+/// menu that one was asked for at `at`, as a browser sends `contextmenu`
+/// outward from the innermost element. False when no body asks.
+fn askForMenu(core: *Core, at: Point) Allocator.Error!bool {
+    const pointer = &core.pointer;
+    const over = for (pointer.hovered.items) |over| {
+        if (over.flags.menu) break over;
+    } else return false;
+    const target = locate(core, over.ref) orelse return false;
+    pointer.last = null;
+    try event_pass.run(core, target.view, .{ .pointer = .{ .target = over.ref.element, .event = .{ .menu = at } } });
+    return true;
 }
 
 /// Starts or extends a selection of text with a press of the left button
@@ -1929,6 +1948,99 @@ test "the middle and the right button click, and neither presses the element or 
     try driver.release();
     try testing.expectEqual(4, heard.clicks_len);
     try testing.expectEqual(Button.left, heard.clicks[3].button);
+}
+
+/// A message 100 by 60 at (10, 10) whose body asks for a menu, beside a
+/// clickable box 40 by 60 whose body does not. From its corner the message
+/// holds a view with a picture 40 by 60 that can be clicked and dragged, and
+/// a clickable reaction 20 by 20 whose body asks for a menu too, when
+/// `reaction_asks` says so.
+const Message = struct {
+    pub const Props = struct { log: *Log, reaction_asks: bool = false };
+
+    const Log = struct {
+        message_menu: ?Point = null,
+        reaction_menu: ?Point = null,
+        menus: u32 = 0,
+        clicks: u32 = 0,
+        drags: u32 = 0,
+    };
+
+    pub fn render(_: *Message, ui: *Ui, props: Props) !void {
+        const log = props.log;
+        const page = ui.open(.{ .direction = .row, .width = .fill, .height = .fill, .padding = .all(10), .gap = 10 });
+        defer ui.close(page);
+        {
+            const message = ui.open(.{ .id = .named("message"), .direction = .row, .width = .{ .fixed = 100 }, .height = .{ .fixed = 60 } });
+            defer ui.close(message);
+            _ = ui.mount(Picture, .{ .log = log }, .{ .id = .named("slot") });
+            const reaction = ui.open(.{ .id = .named("reaction"), .width = .{ .fixed = 20 }, .height = .{ .fixed = 20 }, .clickable = true });
+            ui.close(reaction);
+            if (ui.clicked(reaction) != null) log.clicks += 1;
+            if (props.reaction_asks) if (ui.askedForMenu(reaction)) |at| {
+                log.reaction_menu = at;
+                log.menus += 1;
+            };
+            // After a child that has a target of its own.
+            if (ui.askedForMenu(message)) |at| {
+                log.message_menu = at;
+                log.menus += 1;
+            }
+        }
+        const plain = ui.open(.{ .id = .named("plain"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 60 }, .clickable = true });
+        ui.close(plain);
+        if (ui.clicked(plain) != null) log.clicks += 1;
+    }
+
+    const Picture = struct {
+        pub const Props = struct { log: *Log };
+
+        pub fn render(_: *Picture, ui: *Ui, props: Picture.Props) !void {
+            const picture = ui.open(.{ .id = .named("picture"), .width = .{ .fixed = 40 }, .height = .{ .fixed = 60 }, .clickable = true, .draggable = true });
+            ui.close(picture);
+            if (ui.clicked(picture) != null) props.log.clicks += 1;
+            if (ui.dragged(picture) != null) props.log.drags += 1;
+        }
+    };
+};
+
+test "a press of the right button asks for a menu on the message around a clickable picture, and is no click and no drag" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Message.Log = .{};
+    const driver = try harness.openWindow(Message, .{ .log = &log }, .{ .size = .{ .w = 200, .h = 80 } });
+    const picture: Harness.Target = .{ .id = .named("picture") };
+
+    try driver.clickWith(picture, .right);
+    try testing.expectEqual(Message.Log{ .message_menu = .{ .x = 30, .y = 40 }, .menus = 1 }, log);
+    try driver.clickWith(.{ .id = .named("reaction") }, .right);
+    try testing.expectEqual(Message.Log{ .message_menu = .{ .x = 60, .y = 20 }, .menus = 2 }, log);
+
+    // The menu is asked for as the button goes down, and the pointer that
+    // moves on with it drags nothing.
+    try driver.hover(picture);
+    try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 30, .y = 40 }, .button = .right, .pressed = true } }});
+    try testing.expectEqual(3, log.menus);
+    try driver.moveTo(.{ .x = 45, .y = 40 });
+    try driver.act(&.{.{ .pointer_button = .{ .position = .{ .x = 45, .y = 40 }, .button = .right, .pressed = false } }});
+    try testing.expectEqual(Message.Log{ .message_menu = .{ .x = 30, .y = 40 }, .menus = 3 }, log);
+
+    try driver.clickWith(picture, .left);
+    try driver.clickWith(picture, .middle);
+    try testing.expectEqual(2, log.clicks);
+    try testing.expectEqual(3, log.menus);
+}
+
+test "a menu is asked for on the innermost element whose body asks, and an element outside any such one hears the right button's click" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    var log: Message.Log = .{};
+    const driver = try harness.openWindow(Message, .{ .log = &log, .reaction_asks = true }, .{ .size = .{ .w = 200, .h = 80 } });
+
+    try driver.clickWith(.{ .id = .named("reaction") }, .right);
+    try testing.expectEqual(Message.Log{ .reaction_menu = .{ .x = 60, .y = 20 }, .menus = 1 }, log);
+    try driver.clickWith(.{ .id = .named("plain") }, .right);
+    try testing.expectEqual(Message.Log{ .reaction_menu = .{ .x = 60, .y = 20 }, .menus = 1, .clicks = 1 }, log);
 }
 
 fn expectLinkColor(driver: *const Harness.Driver, expected: Color) !void {

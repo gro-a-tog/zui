@@ -73,8 +73,8 @@ pub const Cause = enum {
 pub const Causes = std.EnumSet(Cause);
 
 /// What an event pass delivered, as a person names it: the kinds of
-/// `event_pass.Delivery`, with a click of the pointer told from a drag or a
-/// drop.
+/// `event_pass.Delivery`, with a click of the pointer told from what else it
+/// does.
 pub const Delivery = enum {
     click,
     action,
@@ -83,7 +83,7 @@ pub const Delivery = enum {
     focus,
     text,
     scroll,
-    /// A drag or a drop of the pointer.
+    /// A drag or a drop of the pointer, or a menu asked for with it.
     pointer,
     wake,
     timer,
@@ -105,7 +105,7 @@ pub const Delivery = enum {
             .scroll => .scroll,
             .pointer => |delivered| switch (delivered.event) {
                 .click => .click,
-                .drag, .drop => .pointer,
+                .drag, .drop, .menu => .pointer,
             },
             .wake => .wake,
             .timer => .timer,

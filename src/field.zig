@@ -1339,7 +1339,7 @@ fn placeCaret(core: *Core, state: *const State) void {
     const reported = if (core.text_input.caret) |*reported| reported else return;
     const tape = &core.views.items(.tape)[state.view];
     const shown = tape.nodes.items(.rect)[state.caret];
-    const origin = viewOrigin(core, state.view);
+    const origin = hit.pastFixed(tape, state.caret, hit.viewOrigin(core, state.view));
     const moved = hit.shift(tape, state.caret, core.scene.scale);
     reported.placed = .{ .x = (origin.x + shown.x) - moved.x, .y = (origin.y + shown.y) - moved.y, .w = shown.w, .h = shown.h };
 }
@@ -1583,7 +1583,7 @@ fn rowsPoint(core: *const Core, key: Tape.Key, state: *const State, pointer: Poi
     const views = core.views.slice();
     if (!isDeclared(core, views, key, state) or views.items(.dirty)[state.view].layout) return null;
     const tape = &views.items(.tape)[state.view];
-    const origin = viewOrigin(core, state.view);
+    const origin = hit.pastFixed(tape, state.text, hit.viewOrigin(core, state.view));
     // The scroll containers around the text, of which the area's own box
     // is the innermost, moved it this far.
     const moved = hit.shift(tape, state.text, core.scene.scale);
@@ -1623,31 +1623,11 @@ fn textX(core: *const Core, key: Tape.Key, state: *const State, pointer: Point) 
     const views = core.views.slice();
     if (!isDeclared(core, views, key, state) or views.items(.dirty)[state.view].layout) return null;
     const tape = &views.items(.tape)[state.view];
-    const origin = viewOrigin(core, state.view);
+    const origin = hit.pastFixed(tape, state.area, hit.viewOrigin(core, state.view));
     const moved = hit.shift(tape, state.area, core.scene.scale);
     const flow: Flow = .of(tape, state);
     const at = flow.flowRect(.{ .x = (pointer.x - origin.x) + moved.x, .y = (pointer.y - origin.y) + moved.y });
     return (at.x - flow.area().x - state.aligned) + state.scroll;
-}
-
-/// Where view `index` has its origin in the window, through the slots it
-/// and the views above it are mounted in, as the last paint placed them.
-fn viewOrigin(core: *const Core, index: u32) Point {
-    const views = core.views.slice();
-    var origin: Point = .{};
-    var at = index;
-    while (at != Core.root) {
-        const parent = views.items(.parent)[at];
-        const slot = views.items(.slot)[at];
-        const tape = &views.items(.tape)[parent];
-        const rect = tape.nodes.items(.rect)[slot];
-        const padding = tape.nodes.items(.layout)[slot].padding;
-        const moved = hit.shift(tape, slot, core.scene.scale);
-        origin.x += (rect.x + padding.left) - moved.x;
-        origin.y += (rect.y + padding.top) - moved.y;
-        at = parent;
-    }
-    return origin;
 }
 
 /// Whether the field with `key` is what its view declared when it last
@@ -2723,6 +2703,49 @@ test "a click puts the caret at the boundary nearest the pointer" {
         try window.clickAt(name_field, alongText(click[0]));
         try testing.expectEqual(click[1], log.model.caret);
         try testing.expectEqual(click[1], log.model.anchor);
+    }
+}
+
+/// A `Form` in a box fixed 30 from the window's left, in a view mounted 100
+/// to the right of it.
+const FixedForm = struct {
+    pub const Props = struct { log: *Log };
+
+    pub fn render(_: *FixedForm, ui: *Ui, props: Props) !void {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .height = .fill });
+        defer ui.close(row);
+        ui.close(ui.open(.{ .width = .{ .fixed = 100 }, .height = .fill }));
+        _ = ui.mount(Panel, .{ .log = props.log }, .{ .id = .named("panel") });
+    }
+
+    const Panel = struct {
+        pub const Props = struct { log: *Log };
+
+        pub fn render(_: *Panel, ui: *Ui, props: Panel.Props) !void {
+            const root = ui.open(.{});
+            defer ui.close(root);
+            const box = ui.open(.{ .position = .fixed, .inset = &.{ .left = .{ .fixed = 30 }, .top = .{ .fixed = 0 } } });
+            defer ui.close(box);
+            const log = props.log;
+            _ = ui.textField(.named("name"), &log.model, .{ .text = &log.text, .gpa = log.gpa, .width = .{ .fixed = 200 }, .look = log.look });
+        }
+    };
+};
+
+test "a click puts the caret where the pointer is in a field that a mounted view fixes to the window" {
+    var log: Log = .{ .gpa = testing.allocator };
+    defer log.deinit();
+    var harness: Harness = .init(testing.allocator, testing.io, .{ .keymap = &test_keymap });
+    defer harness.deinit();
+    const window = try harness.openWindow(FixedForm, .{ .log = &log }, .{ .size = .{ .w = 400, .h = 300 } });
+
+    try testing.expectEqual(30, (try window.find(name_field)).rect.x);
+    try window.click(name_field);
+    try window.typeText("hello");
+    for ([_]struct { f32, usize }{ .{ 16, 2 }, .{ 1, 0 }, .{ 150, 5 } }) |click| {
+        try harness.advance(.fromSeconds(1));
+        try window.clickAt(name_field, alongText(click[0]));
+        try testing.expectEqual(click[1], log.model.caret);
     }
 }
 
