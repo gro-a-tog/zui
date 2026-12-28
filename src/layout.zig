@@ -5799,7 +5799,10 @@ fn Pass(
             const parts = pass.gridParts(n);
             const gpa = pass.scratch.gpa;
             const spaces = pass.gridSpaces(n, null);
-            if (axis == .horizontal) _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
+            if (axis == .horizontal) {
+                if (parts.template.lanes != null) parts.layout.stack.restart();
+                _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
+            }
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.measure(gpa, gridAxis(axis), parts.template, parts.items, sizes);
             const space = spaces[@intFromBool(axis == .vertical)];
@@ -5903,6 +5906,7 @@ fn Pass(
             // Its own width has no say in its min-content width, so an
             // automatic repeat counts no track in it (css-grid-2 §7.2.3.2).
             if (pass.columns.layout[n].width == .fixed) spaces[0] = pass.columns.gridSpace(pass.scratch, .horizontal, n, null);
+            if (parts.template.lanes != null) parts.layout.stack.restart();
             _ = try parts.layout.place(gpa, parts.template, parts.items, spaces);
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);

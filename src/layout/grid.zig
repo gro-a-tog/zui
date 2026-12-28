@@ -1322,6 +1322,7 @@ pub const Layout = struct {
         spaces: [2]Space,
         context: anytype,
     ) !struct { w: f32, h: f32 } {
+        layout.stack.restart();
         _ = try layout.place(gpa, template, items, spaces);
 
         try layout.measure(gpa, .horizontal, template, items, context);
@@ -1333,8 +1334,9 @@ pub const Layout = struct {
         try layout.arrange(gpa, .vertical, template, items, height);
 
         // §algo-grid-sizing, steps 3 and 4: once, when the rows changed a
-        // min-content width.
-        if (try layout.remeasureWidths(context)) {
+        // min-content width, or the rows are others than those that lanes were
+        // stacked across in.
+        if (try layout.remeasureWidths(context) or layout.stack.is_recounted) {
             _ = try layout.sizeTracks(gpa, .horizontal, template, items, sized(spaces[0], width));
             try layout.arrange(gpa, .horizontal, template, items, width);
             try layout.measure(gpa, .vertical, template, items, context);

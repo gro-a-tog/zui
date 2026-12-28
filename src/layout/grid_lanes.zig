@@ -69,8 +69,11 @@ pub const Stack = struct {
     is_counted: bool = false,
     /// The space along the grid axis that such a repeat fills.
     fit: Space = .max_content,
-    /// Whether that number changed after the items were stacked across.
+    /// Whether the rows came out others than those that the items were stacked
+    /// across in, by their number or by the sizes that stacking read.
     is_recounted: bool = false,
+    /// Whether the items gave the rows the sizes that they have.
+    has_rows: bool = false,
     /// The tracks that `countRepeats` sizes to find it.
     tracks: std.ArrayList(grid.Track) = .empty,
 
@@ -87,6 +90,14 @@ pub const Stack = struct {
     pub fn leave(stack: *Stack) void {
         stack.axis = null;
         stack.is_sizing = false;
+    }
+
+    /// Forgets the rows of the last layout, before the first pass of the next,
+    /// which may be of another container.
+    pub fn restart(stack: *Stack) void {
+        stack.repeats = 0;
+        stack.is_recounted = false;
+        stack.has_rows = false;
     }
 
     /// Whether placement takes the last tracks of `axis` first, which is then
@@ -561,6 +572,7 @@ pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis:
     const tree: Tree = .of(root, layout, items);
     if (layout.stack.axis == axis) {
         if (axis == .horizontal) {
+            if (!layout.stack.has_rows and readsRows(layout, template)) guessRows(layout, template);
             try stackAcross(tree, layout, gpa, template, space);
         } else if (layout.stack.has_share) {
             if (space.size()) |size| {
@@ -571,6 +583,13 @@ pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis:
         return layout.stack.extent;
     }
     const index = @backingInt(axis);
+    const is_stacked = axis == .vertical and readsRows(layout, template);
+    const stacked: u64 = if (is_stacked) hashRows(layout, layout.size[index]) else 0;
+    defer if (is_stacked) {
+        const size = space.size() orelse std.math.clamp(layout.sum(axis), space.min, @max(space.min, space.max));
+        layout.stack.has_rows = true;
+        if (hashRows(layout, size) != stacked) layout.stack.is_recounted = true;
+    };
     if (layout.stack.repeats != 0 and !layout.stack.is_counted) {
         // Items that fill the rows are as high as the count has made those.
         layout.stack.is_counted = axis == .vertical;
@@ -597,6 +616,38 @@ pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis:
     }
     if (layout.sharers[index].items.len != 0) try layout.shimBaselines(gpa, axis, items);
     return layout.sum(axis);
+}
+
+/// Whether stacking the items of `layout` across reads the sizes of its rows:
+/// for a tolerance that is a share of them, or to find a space as high.
+fn readsRows(layout: *const Layout, template: *const Template) bool {
+    if (layout.self != Placed.none) return false;
+    return template.lanes.?.tolerance.isShare() or layout.stack.is_dense;
+}
+
+/// Sizes the rows, and the content box down them, as though they held no item,
+/// before the items have heights.
+fn guessRows(layout: *Layout, template: *const Template) void {
+    const space = layout.stack.fit;
+    const own = layout.view;
+    layout.view = &.{};
+    defer layout.view = own;
+    layout.group.clearRetainingCapacity();
+    layout.flexible.clearRetainingCapacity();
+    layout.initTracks(.vertical, template, space);
+    layout.resolveIntrinsic(.vertical, space);
+    layout.maximize(.vertical, space);
+    layout.expandFlexible(.vertical, space);
+    layout.stretchAuto(.vertical, template.content(.vertical), space);
+    layout.size[1] = space.size() orelse std.math.clamp(layout.sum(.vertical), space.min, @max(space.min, space.max));
+}
+
+/// A hash of the rows of `layout`, in a content box `size` high.
+fn hashRows(layout: *const Layout, size: f32) u64 {
+    var hasher: std.hash.Wyhash = .init(0);
+    std.hash.autoHash(&hasher, @as(u32, @bitCast(size)));
+    for (layout.tracks[1].items) |*track| std.hash.autoHash(&hasher, @as(u32, @bitCast(track.base)));
+    return hasher.final();
 }
 
 /// Gives the tracks of `axis` what the items need of them at each place they
