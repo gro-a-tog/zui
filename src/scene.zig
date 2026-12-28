@@ -2966,8 +2966,7 @@ fn paintStacked(
         }
         // The decor of an element that paints of its own, looked for once.
         const found = if (step.kind == .own or step.kind == .group_open) tape.decorOf(step.index) orelse Tape.Decor.none else Tape.Decor.none;
-        const is_open = open_groups != 0 and groups[open_groups - 1].is_whole and groups[open_groups - 1].node == step.index;
-        if (found != Tape.Decor.none and !is_open and open_groups < groups.len and opensGroup(tape, found)) {
+        if (found != Tape.Decor.none and open_groups < groups.len and opensGroup(tape, found) and !isWhole(groups[0..open_groups], step.index)) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
             try openGroup(scene, gpa, tape, into, into_index, &tape.decors.items[found], step.alpha);
@@ -2977,7 +2976,7 @@ fn paintStacked(
             open_groups += 1;
             step.alpha = 1;
         }
-        if (curves and isolating.len != 0 and (step.kind == .own or step.kind == .group_open) and !is_open and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null) {
+        if (curves and isolating.len != 0 and (step.kind == .own or step.kind == .group_open) and open_groups < groups.len and std.mem.findScalar(u32, isolating, step.index) != null and !isWhole(groups[0..open_groups], step.index)) {
             const into = if (is_held) held else out;
             const into_index = if (is_held) spatial.segment else out_index;
             const open = try openIsolated(scene, gpa, into, into_index, nodes.items(.rect)[step.index]);
@@ -3423,6 +3422,13 @@ inline fn opensGroup(tape: *Tape, found: u32) bool {
 /// deeper paints its records with no effect of its own.
 const max_stacked_groups = 16;
 
+/// Whether a `group_open` started the last of `groups` for element `node`.
+fn isWhole(groups: []const StackedGroup, node: u32) bool {
+    if (groups.len == 0) return false;
+    const last = groups[groups.len - 1];
+    return last.is_whole and last.node == node;
+}
+
 /// An effect group that `paintStacked` has opened.
 const StackedGroup = struct {
     node: u32,
@@ -3451,8 +3457,7 @@ const StackedGroup = struct {
     /// layer, or starts or ends what the view hands on.
     fn endsAt(group: StackedGroup, tape: *const Tape, scratch: *const position.Scratch, step: position.Step) bool {
         const node = group.node;
-        if (step.kind == .group_close) return step.index <= node;
-        if (group.is_whole) return false;
+        if (group.is_whole) return step.kind == .group_close and step.index <= node;
         const end = tape.nodes.items(.end)[node];
         const element: u32 = switch (step.kind) {
             .own, .floor, .cut, .cell, .borders, .rules, .group_open => step.index,
@@ -3468,7 +3473,7 @@ const StackedGroup = struct {
             .plane_open => tape.declaredTransforms()[step.index].node,
             // A plane that closes ends the groups that opened in it.
             .plane_close => return group.is_held and node >= tape.declaredTransforms()[step.index].node,
-            .group_close => unreachable,
+            .group_close => return step.index <= node,
         };
         return element < node or element >= end;
     }

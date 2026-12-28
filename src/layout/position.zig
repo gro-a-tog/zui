@@ -3020,6 +3020,11 @@ pub const Step = struct {
     pub const Kind = enum(u8) {
         /// Paint the element's own records.
         own,
+        /// Start the group of element `index`, faded by `alpha`, where it has one,
+        /// before the clips that hold only a part of it.
+        group_open,
+        /// End what `group_open` started.
+        group_close,
         /// Open the run of the element's own clip, right after its records.
         open,
         /// Open a run that copies a clip: cut by its rectangle and moved by
@@ -3067,11 +3072,6 @@ pub const Step = struct {
         /// Draw the lines in the gaps of element `index`, faded by `alpha`.
         /// `plan` writes none: src/scene/gap_rules.zig adds them.
         rules,
-        /// Start the group of element `index`, faded by `alpha`, where it has one,
-        /// before the clips that hold only a part of it.
-        group_open,
-        /// End what `group_open` started.
-        group_close,
     };
 };
 
