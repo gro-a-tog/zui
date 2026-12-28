@@ -100,7 +100,7 @@ test "the width of a border, an outline and a column rule is a whole number of d
         try expectWidths(mixed, computed(&window, .named("mixed")).border_widths);
         try expectWidths(from_customs, computed(&window, .named("computed")).border_widths);
         try testing.expectApproxEqAbs(outline, computed(&window, .named("thin")).rare(.layers).outline_width, 1e-5);
-        try testing.expectApproxEqAbs(rule, tape.lengthsOf(&tape.rare_layouts.items[0]).?.columns.column_rule_width, 1e-5);
+        try testing.expectApproxEqAbs(rule, tape.lengthsOf(&tape.rare_layouts.items[0]).?.gap_rules.?.column.widths.at(0, 1), 1e-5);
         try testing.expectEqual(Edges{}, computed(&window, .named("none")).border_widths);
     }
 }

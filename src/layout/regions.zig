@@ -1059,7 +1059,9 @@ fn ownLengths(tape: *const Tape, record: *Tape.RareLayout, is_inside: bool, is_o
     const scratch = tape.layout_scratch.?;
     if (scratch.columns_use == .running) try scratch.columns.?.copyRole(record, is_inside, is_outside);
     try scratch.lengths.append(scratch.gpa, scratch.lengths.items[record.lengths]);
-    record.lengths = @intCast(scratch.lengths.items.len - 1);
+    const copy: u32 = @intCast(scratch.lengths.items.len - 1);
+    if (scratch.gaps) |gaps| try gaps.shareNotes(scratch.gpa, record.lengths, copy);
+    record.lengths = copy;
     return &scratch.lengths.items[record.lengths];
 }
 
@@ -1067,6 +1069,7 @@ fn ownLengths(tape: *const Tape, record: *Tape.RareLayout, is_inside: bool, is_o
 fn dropLengths(scratch: *Tape.LayoutScratch, count: usize) void {
     scratch.lengths.shrinkRetainingCapacity(count);
     if (scratch.columns_use == .running) scratch.columns.?.roles.shrinkRetainingCapacity(count);
+    if (scratch.gaps) |gaps| gaps.dropShares(count);
 }
 
 fn recordOf(tape: *const Tape, n: u32) ?*Tape.RareLayout {

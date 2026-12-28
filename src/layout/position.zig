@@ -2131,13 +2131,15 @@ fn placeOut(
         alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), if (turned != null) containerAround(scratch, tape, n, record.position) orelse 0 else 0, false, n)
     else
         placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, turned != null and top != null and bottom != null and startsReversed(tape, containerAround(scratch, tape, n, record.position) orelse 0)[1]);
-    // A box with a text is laid out again from where it stands between
-    // device pixels, so that the glyphs round as those of a box in flow do.
+    // It is laid out again from where it stands between device pixels, so that
+    // its edges and glyphs round as those of a box in flow do. One with a
+    // picture and no text keeps its size, so that the picture has the same
+    // place in it wherever it stands.
     // A marker holds one text alone, which starts at its corner.
     const corner: Point = .{ .x = offPixel(x - (margin_left orelse 0), space.scale), .y = offPixel(y - (margin_top orelse 0), space.scale) };
     if (is_marker) {
         if (comptime layout.keepsCorners(@TypeOf(context))) layout.leafCorner(context, @fromBackingInt(n + 1)).* = .fromParts(.{ @floatCast(corner.x * space.scale), @floatCast(corner.y * space.scale) });
-    } else if ((corner.x != 0 or corner.y != 0) and holdsText(scratch.part.nodes.items(.kind))) {
+    } else if ((corner.x != 0 or corner.y != 0) and (!fragments.hasPicture(tape, n) or holdsText(scratch.part.nodes.items(.kind)))) {
         var from = room;
         from.corner = corner;
         _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
@@ -2995,6 +2997,9 @@ pub const Step = struct {
         /// Draw the outline that is `index` of `Scratch.outlines`, faded by
         /// `alpha`.
         outline,
+        /// Draw the lines in the gaps of element `index`, faded by `alpha`.
+        /// `plan` writes none: src/scene/gap_rules.zig adds them.
+        rules,
     };
 };
 
@@ -3840,7 +3845,7 @@ const Planner = struct {
                 },
                 .open, .floor => try scratch.wholes.append(gpa, .{ .node = none, .outlined = outlined }),
                 .borders => {},
-                .close, .copy, .sticky, .cut, .cell, .outline, .top, .lift, .lift_open, .lift_close, .forward, .plane_open, .plane_close => unreachable,
+                .close, .copy, .sticky, .cut, .cell, .outline, .rules, .top, .lift, .lift_open, .lift_close, .forward, .plane_open, .plane_close => unreachable,
             }
         }
         try planner.drawOutlines(0, alpha);
@@ -6739,6 +6744,24 @@ test "an aspect ratio gives a box out of flow its height between its insets, unl
     try testing.expectEqual(Rect{ .x = 10, .w = 150, .h = 100 }, (try driver.find(.{ .id = .named("high") })).rect);
     try testing.expectEqual(Rect{ .x = 10, .w = 80, .h = 40 }, (try driver.find(.{ .id = .named("held") })).rect);
     try testing.expectEqual(Rect{ .x = 10, .w = 50, .h = 100 }, (try driver.find(.{ .id = .named("tall") })).rect);
+}
+
+/// An absolute box that starts and is as wide as a fraction of a pixel says.
+const Fractions = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Fractions, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        declare(ui, .{ .id = .named("box"), .position = .absolute, .inset = &.{ .left = fixed(10.5), .top = fixed(3.75) }, .width = .{ .fixed = 20.25 }, .height = .{ .fixed = 9.5 }, .background = red });
+    }
+};
+
+test "each edge of a box out of flow goes on the device pixel nearest it, as those of a box in flow do" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(Fractions, .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    try testing.expectEqual(Rect{ .x = 11, .y = 4, .w = 20, .h = 9 }, (try driver.find(.{ .id = .named("box") })).rect);
 }
 
 /// A relative inline box that holds an absolute box, which holds another as

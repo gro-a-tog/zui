@@ -255,6 +255,8 @@ one_class: ?OneClass = null,
 templates: Interned(grid.Template) = .{},
 /// The shapes of floats that restyles composed.
 float_shapes: Interned(style.FloatShape) = .{},
+/// The lines in the gaps of containers that restyles composed.
+gap_rules: Interned(style.gap_rules.Rules) = .{},
 /// The motion paths that restyles composed.
 offsets: Interned(style.Offset) = .{},
 /// The background layers and masks that styles composed from their
@@ -627,7 +629,7 @@ const needs_of_one: Needs = .initMany(&.{ .attributes, .siblings });
 /// that resolves at restyle, `currentcolor`, a percentage that a font size
 /// resolves, a system color, `light-dark()`, `var()`, `if()` and `attr()`,
 /// and the window that a `media()` test of `if()` reads. A shadow, an
-/// outline or a column rule that names no color takes the element's.
+/// outline or a line in a gap that names no color takes the element's.
 pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Property) Needs {
     // `column-gap: normal` and `fit-tolerance: normal` are the font size of
     // the container.
@@ -722,7 +724,7 @@ fn isUncolored(tokens: []const Token, source: []const u8) bool {
 /// element's own color.
 pub fn takesOwnColor(property: Style.Property) bool {
     return switch (property) {
-        .shadow, .more_shadows, .outline_color, .column_ink => true,
+        .shadow, .more_shadows, .outline_color, .gap_ink => true,
         else => false,
     };
 }
@@ -731,6 +733,7 @@ pub fn takesOwnColor(property: Style.Property) bool {
 /// `property`, or null. A font's properties take no color, so that a
 /// family such as `Menu` stays a family and `font: menu` a system font.
 pub fn systemColorOf(property: Style.Property, raw: []const u8) ?css_color.SystemColor {
+    @setEvalBranchQuota(10_000);
     const is_font = switch (property) {
         .line_height => true,
         inline else => |tag| comptime std.mem.startsWith(u8, @tagName(tag), "font_"),
@@ -1872,6 +1875,7 @@ pub fn deinitKeepingText(rules: *Rules, gpa: Allocator) Diagnostics {
 inline fn freeBuilt(rules: *Rules, gpa: Allocator) void {
     rules.templates.deinit(gpa);
     rules.float_shapes.deinit(gpa);
+    rules.gap_rules.deinit(gpa);
     rules.offsets.deinit(gpa);
     for (rules.painted.items) |*kept| gpa.free(kept.room);
     rules.painted.deinit(gpa);
@@ -3609,6 +3613,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
             const name = @tagName(tag);
             const T = Style.FieldOf(tag);
             if (comptime @hasField(classes.Longhands, name)) return .of(T, @field(named.longhands, name) orelse return null);
+            if (comptime @hasField(classes.GapLonghands, name)) return .of(T, @field((named.longhands.gap_rules orelse return null).longhands, name) orelse return null);
             return .of(T, @field(box, name) orelse return null);
         },
     };
@@ -3619,7 +3624,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
 /// class reads whatever another side of the declaration waits for.
 pub fn isLonghand(property: Style.Property) bool {
     return switch (property) {
-        inline else => |tag| comptime @hasField(classes.Longhands, @tagName(tag)) or tag.whole() != null,
+        inline else => |tag| comptime @hasField(classes.Longhands, @tagName(tag)) or @hasField(classes.GapLonghands, @tagName(tag)) or tag.whole() != null,
     };
 }
 

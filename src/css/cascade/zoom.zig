@@ -20,6 +20,7 @@ const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 const Tape = @import("../../Tape.zig");
+const line_snap = @import("line_snap.zig");
 const values = @import("../values.zig");
 
 /// The zoomed values that hold a list, each kept once, which tapes point
@@ -103,6 +104,7 @@ pub noinline fn apply(rules: *const Rules, parent: *Styles.Parent, computed: *St
 fn keepLists(kept: *Kept, parent: *Styles.Parent, computed: *Style) Allocator.Error!void {
     @setEvalBranchQuota(10_000);
     for (std.enums.values(Style.Property)) |property| {
+        if (line_snap.isList(property) and !computed.hasRare(.gap_rules)) continue;
         const value = computed.get(property);
         const holds_list = value.isCalculated() or switch (value) {
             inline else => |held| if (comptime holdsLength(@TypeOf(held)) and hasPointer(@TypeOf(held))) switch (@typeInfo(@TypeOf(held))) {
@@ -201,8 +203,9 @@ pub noinline fn scaleStyle(parent: *Styles.Parent, computed: *Style, factor: f32
     for (std.enums.values(Style.Property)) |property| {
         // The field holds the sides, which `property` is one of.
         if (property.whole() != null) continue;
-        // These start above 0, which would give each element columns or a grid.
-        if ((property == .column_em or property == .column_rule_width) and !computed.hasRare(.columns)) continue;
+        // These start above 0, which would give each element columns, lines or a grid.
+        if (property == .column_em and !computed.hasRare(.columns)) continue;
+        if (line_snap.isList(property) and !computed.hasRare(.gap_rules)) continue;
         if (property == .lanes_em and !computed.hasRare(.grid_template)) continue;
         const value = computed.get(property);
         const scaled: Style.Value = switch (value) {
@@ -270,7 +273,7 @@ fn holdsLength(comptime T: type) bool {
         geometry.Edges, geometry.Corners, geometry.Point, style.Distance, grid.TrackPart, space.Mat4 => true,
         style.Length, style.Sizing, style.Basis, grid.Breadth, grid.Length => true,
         style.text_decoration.Thickness, style.text_decoration.Offset, style.text_spacing.TabSize => true,
-        style.BorderSpacing, VerticalAlign, style.Filter, style.Transforms, grid.Length.Mixed, *const style.Calculation => true,
+        style.gap_rules.List(f32), style.BorderSpacing, VerticalAlign, style.Filter, style.Transforms, grid.Length.Mixed, *const style.Calculation => true,
         // A slice counts the pixels of its image.
         style.Gradient, classes.Slice => false,
         else => switch (@typeInfo(T)) {
@@ -346,6 +349,11 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
                 else => try scale(style.paint.Image, arena, from, factor),
             };
             scaled = held;
+        },
+        style.gap_rules.List(f32) => inline for (.{ "leading", "auto", "trailing" }) |part| {
+            const held = try arena.dupe(f32, @field(value, part));
+            for (held) |*width| width.* *= factor;
+            @field(scaled, part) = held;
         },
         // The numbers along a conic gradient are degrees.
         style.Conic => scaled.center = try scale(@TypeOf(value.center), arena, value.center, factor),

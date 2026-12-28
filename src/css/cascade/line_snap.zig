@@ -1,4 +1,4 @@
-//! The widths of borders, outlines and column rules, which compute to whole
+//! The widths of borders, outlines and the lines in gaps, which compute to whole
 //! device pixels (css-values-4 §snap-a-length-as-a-border-width), so that a
 //! line draws as sharp at a fractional scale as at a whole one.
 
@@ -7,6 +7,7 @@ const Allocator = std.mem.Allocator;
 const geometry = @import("../../geometry.zig");
 const Rules = @import("Rules.zig");
 const Style = @import("Style.zig");
+const style = @import("../../style.zig");
 
 /// What widths the rules of a sheet give lines.
 pub const Kind = enum {
@@ -22,13 +23,17 @@ pub const Kind = enum {
         var kind: Kind = .none;
         for (rules.applications) |application| {
             if (!isWidth(application.property)) continue;
-            if (application.value & Rules.contextual_value == 0) {
+            if (application.value & Rules.contextual_value != 0) {
+                // `snappedValue` has no room for a list.
+                if (isList(application.property)) return .split;
+            } else {
                 if (application.value & Rules.scaled_value != 0) return .split;
                 const is_whole = switch (rules.values[application.value]) {
                     .length => |length| length == @floor(length),
                     .edges => |edges| for ([_]f32{ edges.top, edges.right, edges.bottom, edges.left }) |length| {
                         if (length != @floor(length)) break false;
                     } else true,
+                    .rule_widths => |widths| areWhole(widths),
                     else => true,
                 };
                 if (!is_whole) return .split;
@@ -42,9 +47,22 @@ pub const Kind = enum {
 /// Whether `property` is the width of a line.
 pub fn isWidth(property: Style.Property) bool {
     return switch (property) {
-        .border_widths, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width, .outline_width, .column_rule_width => true,
+        .border_widths, .border_top_width, .border_right_width, .border_bottom_width, .border_left_width, .outline_width, .column_rule_width, .row_rule_width => true,
         else => false,
     };
+}
+
+/// Whether `property` is the widths of the lines in the gaps of a container.
+pub fn isList(property: Style.Property) bool {
+    return property == .column_rule_width or property == .row_rule_width;
+}
+
+/// Whether each of `widths` is a whole number of logical pixels.
+fn areWhole(widths: style.gap_rules.List(f32)) bool {
+    for ([_][]const f32{ widths.leading, widths.auto, widths.trailing }) |part| {
+        for (part) |width| if (width != @floor(width)) return false;
+    }
+    return true;
 }
 
 /// `width` as a line draws it at `scale`, in logical pixels: the whole device
@@ -85,7 +103,24 @@ pub noinline fn snap(arena: Allocator, computed: *Style, scale: f32) Allocator.E
     computed.border_widths = snappedEdges(computed.border_widths, scale);
     // These start above 0, which would give each element an outline's group.
     if (computed.hasRare(.layers)) try snapOne(arena, computed, .outline_width, scale);
-    if (computed.hasRare(.columns)) try snapOne(arena, computed, .column_rule_width, scale);
+    if (computed.hasRare(.gap_rules)) {
+        inline for (.{ "column_rule_width", "row_rule_width" }) |name| {
+            const widths = @field(computed.rare(.gap_rules), name);
+            const property = @field(Style.Property, name);
+            if (!areWhole(widths) or scale != @floor(scale)) try computed.set(arena, property, .{ .rule_widths = try snappedList(arena, widths, scale) });
+        }
+    }
+}
+
+/// `widths` with each one snapped at `scale`, in `arena`.
+pub fn snappedList(arena: Allocator, widths: style.gap_rules.List(f32), scale: f32) Allocator.Error!style.gap_rules.List(f32) {
+    var whole = widths;
+    inline for (.{ "leading", "auto", "trailing" }) |part| {
+        const held = try arena.dupe(f32, @field(widths, part));
+        for (held) |*width| width.* = snapped(width.*, scale);
+        @field(whole, part) = held;
+    }
+    return whole;
 }
 
 fn snapOne(arena: Allocator, computed: *Style, property: Style.Property, scale: f32) Allocator.Error!void {

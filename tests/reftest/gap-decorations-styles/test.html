@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; }
+@layer zui { div { display: flex; flex-direction: column; align-items: flex-start; flex-shrink: 0; box-sizing: border-box; } }
+/* WebKit has no css-gaps-1, so each line of zui's is an element here, at the
+   place that the specification gives it. Each lies under the items. */
+i { position: absolute; box-sizing: border-box; }
+.item { position: relative; }
+</style>
+<style id="sheet">
+.page { display: block; position: relative; width: 400px; height: 300px }
+.box { position: absolute; display: flex; background: #f1f5f9 }
+.item { background: #94a3b8 }
+.rows { left: 10px; top: 10px; flex-direction: column; width: 180px; gap: 8px; row-rule: 6px solid; row-rule-style: solid, dotted, dashed, double, groove, ridge, inset, outset; row-rule-color: repeat(auto, #dc2626, #2563eb) }
+.bar { width: 180px; height: 10px }
+.columns { left: 210px; top: 10px; flex-direction: row; height: 120px; gap: 8px; column-rule: 6px solid; column-rule-style: solid, dotted, repeat(auto, dashed), double, groove, ridge, inset, outset; column-rule-color: repeat(4, #dc2626, #2563eb) }
+.post { width: 12px; height: 120px }
+.thin { left: 210px; top: 150px; flex-direction: column; width: 180px; gap: 9px; row-rule: repeat(1, 1px solid #16a34a), 1px dotted #16a34a, 1px dashed #16a34a }
+</style>
+<div class="page">
+<div class="box rows"><i style="left: 0; top: 11px; width: 180px; height: 6px; border-top: 6px solid #dc2626"></i><i style="left: 0; top: 29px; width: 180px; height: 6px; border-top: 6px dotted #2563eb"></i><i style="left: 0; top: 47px; width: 180px; height: 6px; border-top: 6px dashed #dc2626"></i><i style="left: 0; top: 65px; width: 180px; height: 6px; border-top: 6px double #2563eb"></i><i style="left: 0; top: 83px; width: 180px; height: 6px; border-top: 6px groove #dc2626"></i><i style="left: 0; top: 101px; width: 180px; height: 6px; border-top: 6px ridge #2563eb"></i><i style="left: 0; top: 119px; width: 180px; height: 6px; border-top: 6px ridge #dc2626"></i><i style="left: 0; top: 137px; width: 180px; height: 6px; border-top: 6px groove #2563eb"></i><div class="item bar"></div><div class="item bar"></div><div class="item bar"></div><div class="item bar"></div><div class="item bar"></div><div class="item bar"></div><div class="item bar"></div><div class="item bar"></div><div class="item bar"></div></div>
+<div class="box columns"><i style="left: 13px; top: 0; width: 6px; height: 120px; border-left: 6px solid #dc2626"></i><i style="left: 33px; top: 0; width: 6px; height: 120px; border-left: 6px dotted #2563eb"></i><i style="left: 53px; top: 0; width: 6px; height: 120px; border-left: 6px dashed #dc2626"></i><i style="left: 73px; top: 0; width: 6px; height: 120px; border-left: 6px double #2563eb"></i><i style="left: 93px; top: 0; width: 6px; height: 120px; border-left: 6px groove #dc2626"></i><i style="left: 113px; top: 0; width: 6px; height: 120px; border-left: 6px ridge #2563eb"></i><i style="left: 133px; top: 0; width: 6px; height: 120px; border-left: 6px ridge #dc2626"></i><i style="left: 153px; top: 0; width: 6px; height: 120px; border-left: 6px groove #2563eb"></i><div class="item post"></div><div class="item post"></div><div class="item post"></div><div class="item post"></div><div class="item post"></div><div class="item post"></div><div class="item post"></div><div class="item post"></div><div class="item post"></div></div>
+<div class="box thin"><i style="left: 0; top: 14px; width: 180px; height: 0; border-top: 1px solid #16a34a"></i><i style="left: 0; top: 33px; width: 180px; height: 0; border-top: 1px dotted #16a34a"></i><i style="left: 0; top: 52px; width: 180px; height: 0; border-top: 1px dashed #16a34a"></i><div class="item bar"></div><div class="item bar"></div><div class="item bar"></div><div class="item bar"></div></div>
+</div>
