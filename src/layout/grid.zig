@@ -1263,6 +1263,13 @@ pub const Layout = struct {
         return layout.tracks[@backingInt(axis)].items[index].base;
     }
 
+    /// Whether lengths alone size track `index` of `axis`, so that its items
+    /// overflow it.
+    pub fn isTrackBounded(layout: *const Layout, axis: Axis, index: usize) bool {
+        const track = &layout.tracks[@backingInt(axis)].items[index];
+        return maxFunction(track.size, null) == .fixed and minFunction(track.size, null) == .fixed;
+    }
+
     /// Where track `index` of `axis` starts, from the start of the content
     /// box.
     pub fn trackOffset(layout: *const Layout, axis: Axis, index: usize) f32 {
