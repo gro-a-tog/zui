@@ -60,7 +60,7 @@ const Holder = struct {
 
     /// Whether `source` is inside it.
     fn holds(holder: Holder, core: *const Core, source: Source) bool {
-        const views = core.views.slice();
+        const views = core.columns;
         var view = source.view;
         var node = source.node;
         while (view != holder.view) {
@@ -101,7 +101,7 @@ fn around(core: *const Core, point: Point, layer: ?u32) [2]usize {
 /// it: only where the stacking contexts of a view say so.
 fn isOver(core: *const Core, a: Holder, b: Holder) bool {
     if (a.view != b.view) return false;
-    const tape = &core.views.items(.tape)[a.view];
+    const tape = &core.columns.items(.tape)[a.view];
     const positions = tape.positionScratch() orelse return false;
     const rank = positions.rank.items;
     if (rank.len != tape.nodes.len) return false;
@@ -112,7 +112,7 @@ fn isOver(core: *const Core, a: Holder, b: Holder) bool {
 /// The innermost element around `source`, itself included, that is under
 /// `point`, or null for none and for one that holds `before` too.
 fn holderUnder(core: *const Core, source: Source, before: ?Source, point: Point) ?Holder {
-    const views = core.views.slice();
+    const views = core.columns;
     var found: ?Holder = null;
     var at: Holder = .{ .view = source.view, .node = source.node };
     var inside: hit.PointIn = .of(core, at.view, point);
@@ -150,7 +150,7 @@ fn holderUnder(core: *const Core, source: Source, before: ?Source, point: Point)
 /// part of it nearest to `point`, whose column goes in `column`.
 fn boxAt(core: *const Core, source: Source, point: Point, column: *?u32) Rect {
     const whole = source.box();
-    const tape = &core.views.items(.tape)[source.view];
+    const tape = &core.columns.items(.tape)[source.view];
     const columns = tape.columnScratch() orelse return whole;
     const own = tape.nodes.items(.rect)[source.node];
     var nearest = whole;

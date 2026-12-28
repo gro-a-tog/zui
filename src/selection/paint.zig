@@ -145,7 +145,7 @@ pub const Room = struct {
 /// Adds to `highlight` the bytes from `part[0]` up to `part[1]` of `source`,
 /// which shows `bytes` on the rows that `text_element.selectionRows` left.
 pub fn add(core: *Core, system: anytype, highlight: *Highlight, source: Source, bytes: []const u8, part: [2]u32, look: Look) @TypeOf(system.*).Error!void {
-    const views = core.views.slice();
+    const views = core.columns;
     const tape = &views.items(.tape)[source.view];
     const box = tape.nodes.items(.rect)[source.node];
     var painter: Painter = .{

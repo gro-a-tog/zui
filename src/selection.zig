@@ -476,7 +476,7 @@ pub fn read(core: *Core, view: Tape.Key) Allocator.Error![]const u8 {
 /// Keeps `value` as what the element with `key` declares, for as long as
 /// the body of `view` declares it in each of its renders.
 pub fn declare(core: *Core, view: u32, key: Tape.Key, value: UserSelect) Allocator.Error!void {
-    const views = core.views.slice();
+    const views = core.columns;
     try made(core).declared.put(core.gpa, key, .{
         .value = value,
         .view = view,
@@ -682,7 +682,7 @@ fn walk(core: *Core, point: ?Point) Allocator.Error!void {
 fn forgetStale(core: *Core) void {
     const declared = &core.selection.declared;
     if (declared.count() == 0) return;
-    const views = core.views.slice();
+    const views = core.columns;
     var it = declared.iterator();
     while (it.next()) |entry| {
         const found = entry.value_ptr.*;
@@ -772,7 +772,7 @@ fn layerAt(core: *const Core, point: Point) u32 {
 
 fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Context, only: ?Point) Allocator.Error!void {
     const state = &core.selection;
-    const tape = &core.views.items(.tape)[index];
+    const tape = &core.columns.items(.tape)[index];
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
     const ends = nodes.items(.end);
@@ -946,7 +946,7 @@ fn walkView(core: *Core, index: u32, origin: Point, visible: Rect, inherited: Co
 /// Whether view `index`, which starts at `origin`, or a view inside it may show
 /// something at `point`. A view may overflow its slot.
 fn mayShowAt(core: *const Core, index: u32, origin: Point, point: Point) bool {
-    const views = core.views.slice();
+    const views = core.columns;
     const segment = views.items(.segment)[index];
     const bounds = core.scene.segments.items[segment].bounds;
     if (holds(.{ .x = origin.x + bounds.x, .y = origin.y + bounds.y, .w = bounds.w, .h = bounds.h }, point)) return true;
@@ -989,7 +989,7 @@ fn isParagraph(paragraphs: []const Tape.Paragraph, from: usize, n: u32) bool {
 /// The text of source `index` and its rows, in `state.rows`.
 fn rowsOf(core: *Core, system: anytype, index: usize) @TypeOf(system.*).Error![]const u8 {
     const source = core.selection.sources.items[index];
-    const tape = &core.views.items(.tape)[source.view];
+    const tape = &core.columns.items(.tape)[source.view];
     return text_element.selectionRows(system, core.gpa, tape, source.node, core.scene.scale, core.frame, &core.selection.rows);
 }
 
@@ -1040,7 +1040,7 @@ fn offsetInColumn(core: *const Core, source: Source, bytes: []const u8, column: 
 /// How far a break moved the row of `source` between `top` and `bottom`, and
 /// the column it is in. Null for a row that stands where layout put it.
 fn pieceOf(core: *const Core, source: Source, top: f32, bottom: f32) ?*const css_fragments.Piece {
-    return css_fragments.pieceAround(&core.views.items(.tape)[source.view], source.node, (top + bottom) / 2, core.scene.scale);
+    return css_fragments.pieceAround(&core.columns.items(.tape)[source.view], source.node, (top + bottom) / 2, core.scene.scale);
 }
 
 fn positionOf(state: *const State, place: Place) Position {
@@ -1504,7 +1504,7 @@ fn lookOf(core: *Core, index: usize) Allocator.Error!paint.Look {
     const accent = core.preferences.accent_color orelse default_accent;
     const default: paint.Look = .{ .background = .{ .r = accent.r, .g = accent.g, .b = accent.b, .a = highlight_alpha } };
     const styles = core.styles orelse return default;
-    const nodes = core.views.items(.tape)[source.view].nodes.slice();
+    const nodes = core.columns.items(.tape)[source.view].nodes.slice();
     const node = if (nodes.items(.kind)[source.node] == .text) nodes.items(.parent)[source.node] else source.node;
     const given = try typographic.selectionLookOf(styles, core, .{ .view = source.view, .node = node }, &core.selection.looks);
     if (given.isUnset()) return default;

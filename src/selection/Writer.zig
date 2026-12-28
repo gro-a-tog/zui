@@ -81,7 +81,7 @@ pub fn block(writer: *Writer, bytes: []const u8) Allocator.Error!void {
 /// `source` shows, with the name of each picture among them.
 pub fn writePart(writer: *Writer, source: Source, bytes: []const u8, part: [2]u32) Allocator.Error!void {
     var at = part[0];
-    const tape = &writer.core.views.items(.tape)[source.view];
+    const tape = &writer.core.columns.items(.tape)[source.view];
     if (tape.paragraphScratch()) |scratch| if (scratch.paragraphOfNode(source.node)) |p| {
         var last: ?u32 = null;
         for (scratch.kept.items[p].shaped.units.items) |unit| {
