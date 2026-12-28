@@ -172,6 +172,14 @@ pub const Breadth = union(enum) {
     /// as `calc(50% - 20px)` gives, which resolves as `percent` does
     /// (§track-sizes).
     mixed: Length.Mixed,
+
+    /// Whether it is CSS's `<fixed-breadth>`, a length or a percent.
+    fn isLength(breadth: Breadth) bool {
+        return switch (breadth) {
+            .fixed, .percent, .mixed => true,
+            .fr, .min_content, .max_content, .auto => false,
+        };
+    }
 };
 
 /// How one track sizes: CSS's `<track-size>` (§track-sizes).
@@ -214,6 +222,16 @@ pub const TrackSize = union(enum) {
     /// CSS's `fit-content(limit)`.
     pub fn fitContent(limit: Length) TrackSize {
         return .{ .fit_content = limit };
+    }
+
+    /// Whether it is CSS's `<fixed-size>`, as each track beside an automatic
+    /// repeat has to be (§auto-repeat).
+    pub fn isFixed(size: TrackSize) bool {
+        return switch (size) {
+            .breadth => |breadth| breadth.isLength(),
+            .range => |range| range.min.isLength() or range.max.isLength(),
+            .fit_content => false,
+        };
     }
 };
 
@@ -457,7 +475,7 @@ pub const Template = struct {
         };
     }
 
-    fn tracks(template: *const Template, axis: Axis) []const TrackPart {
+    pub fn tracks(template: *const Template, axis: Axis) []const TrackPart {
         return switch (axis) {
             .horizontal => template.columns,
             .vertical => template.rows,
@@ -1337,7 +1355,7 @@ pub const Layout = struct {
     /// often an `auto-fill` or `auto-fit` repeat repeats. Placement keeps its
     /// result while the template, the items and that count are unchanged.
     pub fn place(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, spaces: [2]Space) Allocator.Error!bool {
-        const repeats: [2]u32 = .{
+        var repeats: [2]u32 = .{
             autoRepeatCount(template.columns, spaces[0], template.column_gap),
             autoRepeatCount(template.rows, spaces[1], template.row_gap),
         };
@@ -1348,7 +1366,7 @@ pub const Layout = struct {
         layout.stack.axis = null;
         if (template.lanes != null) {
             @branchHint(.unlikely);
-            key = grid_lanes.prepare(layout, template, spaces, key);
+            key = grid_lanes.prepare(layout, template, spaces, key, &repeats);
         }
         if (layout.is_placed and key == layout.placement_key and layout.placed.items.len == items.len) {
             // Gaps, margins and insets move no item to other tracks, but the
@@ -1370,8 +1388,16 @@ pub const Layout = struct {
         const children = try layout.relate(gpa, items);
         while (layout.subgrids.items.len < children) try layout.subgrids.append(gpa, .empty);
         layout.has_subgrids = children > 0;
-        layout.has_turned_subgrids = false;
+        layout.placement_key = key;
+        try layout.placeTree(gpa, template, items, repeats);
+        layout.is_placed = true;
+        return true;
+    }
 
+    /// Places the items in a grid whose automatic repeats repeat `repeats`
+    /// times, and those of each subgrid in it, once `relate` has related them.
+    pub fn placeTree(layout: *Layout, gpa: Allocator, template: *const Template, items: []const Item, repeats: [2]u32) Allocator.Error!void {
+        layout.has_turned_subgrids = false;
         try layout.prepareGrid(gpa, template, repeats, .{ null, null });
         try layout.placeItems(gpa, template, items, .{ null, null });
         // Each subgrid places its items once its parent has placed it, and
@@ -1391,9 +1417,6 @@ pub const Layout = struct {
             try child.placeSubgrid(gpa, subgrid, items[index + 1 ..][0..count], parent, placed);
         }
         layout.lift(items);
-        layout.placement_key = key;
-        layout.is_placed = true;
-        return true;
     }
 
     /// Finds which subgrid each item is an item of, how deep it is, and
@@ -2480,7 +2503,7 @@ pub const Layout = struct {
 
     /// What `placed` shares along `axis` as this layout last measured it, or
     /// null where it aligns by no baseline.
-    fn sharerOf(layout: *const Layout, axis: Axis, placed: *const Placed) ?*const Sharer {
+    pub fn sharerOf(layout: *const Layout, axis: Axis, placed: *const Placed) ?*Sharer {
         const index = @backingInt(axis);
         const at = placed.sharer[index];
         const sharers = layout.sharers[index].items;
@@ -2766,7 +2789,11 @@ pub const Layout = struct {
 
     /// The track along `axis` whose baseline `sharer` shares.
     fn sharedTrack(layout: *const Layout, axis: Axis, sharer: *const Sharer) u32 {
-        const run = layout.view[sharer.number].outer[@backingInt(axis)];
+        return layout.sharedTrackIn(axis, sharer, layout.view[sharer.number].outer[@backingInt(axis)]);
+    }
+
+    /// The track whose baseline `sharer` shares in the tracks `run` of `axis`.
+    pub fn sharedTrackIn(layout: *const Layout, axis: Axis, sharer: *const Sharer, run: Run) u32 {
         return if (sharer.baseline.is_high != layout.isTurned(axis)) run.end - 1 else run.start;
     }
 
@@ -3737,6 +3764,17 @@ pub fn hasTracks(parts: []const TrackPart) bool {
     return false;
 }
 
+/// Whether every track of the list `parts` outside its automatic repeat is one
+/// that CSS allows there (§auto-repeat).
+pub fn isFixedAround(parts: []const TrackPart) bool {
+    for (parts) |part| switch (part) {
+        .names => {},
+        .track => |size| if (!size.isFixed()) return false,
+        .repeat => |repeat| if (repeat.count == .times and !isFixedAround(repeat.parts)) return false,
+    };
+    return true;
+}
+
 /// How many lines `parts`, part of a `<line-name-list>`, name, an automatic
 /// repeat left out.
 fn namedLines(parts: []const TrackPart) u32 {
@@ -3765,49 +3803,66 @@ fn autoRepeatCount(parts: []const TrackPart, space: Space, gap_length: Length) u
         }
     }
     const automatic = repeat orelse return 0;
-    const size = space.size();
-    const is_filling = size == null and space.max == inf;
-    const target = size orelse if (space.max != inf) space.max else if (space.min > 0) space.min else return 1;
-    const gap = @max(gap_length.resolve(target) orelse 0, 0);
-
-    var fixed: f32 = 0;
-    var fixed_count: f32 = 0;
+    var room: RepeatRoom = RepeatRoom.of(space, gap_length) orelse return 1;
+    const target = room.target;
     for (parts) |part| switch (part) {
         .names => {},
         .track => |track| {
-            fixed += definiteSize(track, target) orelse 0;
-            fixed_count += 1;
+            room.fixed += definiteSize(track, target) orelse 0;
+            room.fixed_count += 1;
         },
         .repeat => |inner| if (inner.count == .times) {
             const times: f32 = @floatFromInt(@max(inner.count.times, 1));
             for (inner.parts) |sub| {
                 if (sub != .track) continue;
-                fixed += times * (definiteSize(sub.track, target) orelse 0);
-                fixed_count += times;
+                room.fixed += times * (definiteSize(sub.track, target) orelse 0);
+                room.fixed_count += times;
             }
         },
     };
-    var each: f32 = 0;
-    var each_count: f32 = 0;
     for (automatic.parts) |part| {
         if (part != .track) continue;
-        each += definiteSize(part.track, target) orelse return 1;
-        each_count += 1;
+        room.each += definiteSize(part.track, target) orelse return 1;
+        room.each_count += 1;
     }
-    if (each_count == 0) return 0;
-    each = @max(each, 1);
-    // total(n) = before + n * per, with a gutter between every two tracks.
-    const before = fixed + (fixed_count - 1) * gap;
-    const per = each + each_count * gap;
-    const room = (target - before) / per;
-    const count: f32 = if (is_filling) @ceil(room - 1e-4) else @floor(room + 1e-4);
-    return @intFromFloat(std.math.clamp(count, 1, line_limit));
+    return room.count();
 }
+
+/// The length that an automatic repeat fills, and what its tracks and those
+/// around it take of that (§auto-repeat).
+pub const RepeatRoom = struct {
+    target: f32,
+    /// Whether the tracks are to reach `target`, not to stay in it.
+    is_filling: bool,
+    gap: f32,
+    /// The sizes and the number of the tracks around the repeat.
+    fixed: f32 = 0,
+    fixed_count: f32 = 0,
+    /// Those of the tracks of one repetition.
+    each: f32 = 0,
+    each_count: f32 = 0,
+
+    /// Null where `space` gives no length to fill, so that a repeat repeats
+    /// once.
+    pub fn of(space: Space, gap: Length) ?RepeatRoom {
+        const size = space.size();
+        const target = size orelse if (space.max != inf) space.max else if (space.min > 0) space.min else return null;
+        return .{ .target = target, .is_filling = size == null and space.max == inf, .gap = @max(gap.resolve(target) orelse 0, 0) };
+    }
+
+    /// How often the repeat repeats, with a gutter between every two tracks.
+    pub fn count(room: *const RepeatRoom) u32 {
+        if (room.each_count == 0) return 0;
+        const before = room.fixed + (room.fixed_count - 1) * room.gap;
+        const times = (room.target - before) / (@max(room.each, 1) + room.each_count * room.gap);
+        return @intFromFloat(std.math.clamp(if (room.is_filling) @ceil(times - 1e-4) else @floor(times + 1e-4), 1, line_limit));
+    }
+};
 
 /// The size a track counts as when an automatic repeat is counted: its
 /// upper bound when that is definite, floored by its lower bound when that
 /// is too, else its lower bound, else null.
-fn definiteSize(size: TrackSize, basis: f32) ?f32 {
+pub fn definiteSize(size: TrackSize, basis: f32) ?f32 {
     const min = minFunction(size, basis);
     const max = maxFunction(size, basis);
     const low: ?f32 = if (min == .fixed) min.fixed else null;

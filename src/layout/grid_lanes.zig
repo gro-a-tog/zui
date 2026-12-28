@@ -20,6 +20,7 @@ const Placed = grid.Placed;
 const Run = grid.Run;
 const Space = grid.Space;
 const Template = grid.Template;
+const TrackPart = grid.TrackPart;
 
 const inf = std.math.inf(f32);
 const none = std.math.maxInt(u32);
@@ -50,18 +51,25 @@ pub const Stack = struct {
     has_share: bool = false,
     is_track_reversed: bool = false,
     is_dense: bool = false,
-    /// The groups of items that share a baseline, while the tracks are sized.
-    groups: std.ArrayList(Group) = .empty,
     /// The items whose baselines are the container's first and last, as
     /// `noteBaselines` found them where the items stack down.
     edges: [2]u32 = .{ none, none },
+    /// How often an automatic repeat of tracks that their items size repeats
+    /// (§intrinsic-repeat), or 0 where the template has none.
+    repeats: u32 = 0,
+    /// The space along the grid axis that such a repeat fills.
+    fit: Space = .max_content,
+    /// Whether that number changed after the items were stacked across.
+    is_recounted: bool = false,
+    /// The tracks that `countRepeats` sizes to find it.
+    tracks: std.ArrayList(grid.Track) = .empty,
 
     pub fn deinit(stack: *Stack, gpa: Allocator) void {
         stack.lanes.deinit(gpa);
+        stack.tracks.deinit(gpa);
         stack.spots.deinit(gpa);
         stack.holes.deinit(gpa);
         stack.copies.deinit(gpa);
-        stack.groups.deinit(gpa);
         stack.* = undefined;
     }
 
@@ -197,18 +205,6 @@ const Lane = struct {
     is_closed: bool = false,
 };
 
-/// The items that could share a baseline in some track: those that span as
-/// many tracks and find their own, or that declare the same
-/// (§optimized-track-sizing).
-const Group = struct {
-    /// The first track that they declare, or `none`.
-    start: u32,
-    span: u32,
-    is_high: bool,
-    /// The most room that one of them needs before its baseline, or after it
-    /// where `is_high`.
-    reach: f32,
-};
 
 /// Where an item lies along the stacking axis, from the side that the items
 /// stack from.
@@ -236,8 +232,9 @@ const Hole = struct {
 
 /// Takes up what `template` declares of the lanes of a container that is no
 /// subgrid, for content boxes of `spaces`, and returns `key`, the hash of what
-/// placement reads, with it.
-pub noinline fn prepare(layout: *Layout, template: *const Template, spaces: [2]Space, key: u64) u64 {
+/// placement reads, with it. Sets in `repeats` how often a repeat of tracks
+/// that their items size last repeated, which `sizeTracks` counts again.
+pub noinline fn prepare(layout: *Layout, template: *const Template, spaces: [2]Space, key: u64, repeats: *[2]u32) u64 {
     const stack = &layout.stack;
     const lanes = template.lanes.?;
     const axis = template.stackingAxis(.{}).?;
@@ -245,7 +242,24 @@ pub noinline fn prepare(layout: *Layout, template: *const Template, spaces: [2]S
     stack.room = spaces[@backingInt(axis)].size();
     stack.is_track_reversed = lanes.is_track_reversed;
     stack.is_dense = lanes.is_dense;
+    const across = @backingInt(axis.other());
+    stack.fit = spaces[across];
+    if (hasContentRepeat(template.tracks(axis.other()))) {
+        stack.repeats = @max(stack.repeats, 1);
+        repeats[across] = stack.repeats;
+    } else stack.repeats = 0;
     return key *% 3 +% 1 +% @backingInt(axis);
+}
+
+/// Whether the items size a track of the automatic repeat in `parts`.
+fn hasContentRepeat(parts: []const TrackPart) bool {
+    for (parts) |part| {
+        if (part != .repeat or part.repeat.count == .times) continue;
+        for (part.repeat.parts) |inner| {
+            if (inner == .track and grid.definiteSize(inner.track, 0) == null) return true;
+        }
+    }
+    return false;
 }
 
 /// The lines and tracks of the stacking axis, in place of what the template
@@ -309,9 +323,10 @@ pub noinline fn place(layout: *Layout, gpa: Allocator, template: *const Template
     collapse(layout);
 }
 
-/// Collapses the tracks of an `auto-fit` repeat that no item is expected in:
-/// those of the items that declare their tracks hold one, and as many more
-/// as the others span (§repeat-auto-fit).
+/// Collapses the tracks of an `auto-fit` repeat that no item is expected in.
+/// The items that declare their tracks are in those, and the others are taken
+/// to fill as many tracks from the first on as they span together, where
+/// §repeat-auto-fit counts only tracks that hold none of the former.
 fn collapse(layout: *Layout) void {
     const index = @backingInt(layout.stack.axis.?.other());
     const tracks = layout.tracks[index].items;
@@ -330,12 +345,8 @@ fn collapse(layout: *Layout) void {
             .auto => |span| spans +|= span,
         }
     }
-    for (tracks) |*track| {
-        if (!track.is_collapsed) continue;
-        if (spans > 0) {
-            spans -= 1;
-            track.is_collapsed = false;
-        } else if (!track.is_auto_fit) track.is_collapsed = false;
+    for (tracks, 0..) |*track, at| {
+        if (at < spans or !track.is_auto_fit) track.is_collapsed = false;
     }
 }
 
@@ -352,17 +363,21 @@ pub noinline fn sizeTracks(layout: *Layout, gpa: Allocator, axis: Axis, template
         return layout.stack.extent;
     }
     const index = @backingInt(axis);
-    layout.initTracks(axis, template, space);
-    layout.group.clearRetainingCapacity();
-    layout.flexible.clearRetainingCapacity();
-    const copies = &layout.stack.copies;
-    copies.clearRetainingCapacity();
-    if (isContentSized(layout.tracks[index].items, space)) try gather(layout, gpa, axis, template, items);
+    if (layout.stack.repeats != 0) {
+        const repeats = try countRepeats(layout, gpa, axis, template, items);
+        if (repeats != layout.stack.repeats) {
+            layout.stack.repeats = repeats;
+            var both: [2]u32 = @splat(0);
+            both[index] = repeats;
+            try layout.placeTree(gpa, template, items, both);
+            if (axis == .vertical) layout.stack.is_recounted = true;
+        }
+    }
+    try sizeIntrinsic(layout, gpa, axis, template, items, space, false);
     {
         const own = layout.view;
-        layout.view = copies.items;
+        layout.view = layout.stack.copies.items;
         defer layout.view = own;
-        layout.resolveIntrinsic(axis, space);
         layout.maximize(axis, space);
         layout.expandFlexible(axis, space);
         layout.stretchAuto(axis, template.content(axis), space);
@@ -372,6 +387,93 @@ pub noinline fn sizeTracks(layout: *Layout, gpa: Allocator, axis: Axis, template
     }
     if (layout.sharers[index].items.len != 0) try layout.shimBaselines(gpa, axis, items);
     return layout.sum(axis);
+}
+
+/// Gives the tracks of `axis` what the items need of them at each place they
+/// could take (css-grid-2 §algo-init, §algo-content). Where `is_free`, so
+/// could those that declare their tracks.
+fn sizeIntrinsic(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, space: Space, is_free: bool) Allocator.Error!void {
+    layout.initTracks(axis, template, space);
+    layout.group.clearRetainingCapacity();
+    layout.flexible.clearRetainingCapacity();
+    layout.stack.copies.clearRetainingCapacity();
+    if (isContentSized(layout.tracks[@backingInt(axis)].items, space)) try gather(layout, gpa, axis, template, items, is_free);
+    const own = layout.view;
+    layout.view = layout.stack.copies.items;
+    defer layout.view = own;
+    layout.resolveIntrinsic(axis, space);
+}
+
+/// How often the automatic repeat of `template` along `axis` repeats, where
+/// the items size its tracks (§intrinsic-repeat). It counts each track of a
+/// repetition at the largest size that it takes in as many repetitions as hold
+/// every place of an item, wherever the items declare that they go.
+fn countRepeats(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item) Allocator.Error!u32 {
+    const index = @backingInt(axis);
+    const space = layout.stack.fit;
+    var room: grid.RepeatRoom = grid.RepeatRoom.of(space, template.gap(axis)) orelse return 1;
+    var widest: u32 = 1;
+    for (items, layout.view) |*item, *placed| {
+        if (layout.isSizing(placed, axis)) widest = @max(widest, spanOf(item.placement(axis)));
+    }
+    const tracks = &layout.stack.tracks;
+    tracks.clearRetainingCapacity();
+    // The first track of the repeat, how many it has, and how often they are
+    // here.
+    var first: usize = 0;
+    var each: usize = 0;
+    var times: usize = 0;
+    for (template.tracks(axis)) |part| switch (part) {
+        .names => {},
+        .track => |size| try tracks.append(gpa, .{ .size = size }),
+        .repeat => |repeat| {
+            const own = tracks.items.len;
+            for (repeat.parts) |inner| {
+                if (inner == .track) try tracks.append(gpa, .{ .size = inner.track });
+            }
+            const length = tracks.items.len - own;
+            if (length == 0) continue;
+            const copies = if (repeat.count == .times) @max(repeat.count.times, 1) else (2 * length + widest - 2) / length;
+            try tracks.ensureUnusedCapacity(gpa, (copies - 1) * length);
+            for (1..copies) |_| tracks.appendSliceAssumeCapacity(tracks.items[own..][0..length]);
+            if (repeat.count != .times) {
+                first, each, times = .{ own, length, copies };
+            }
+        },
+    };
+    std.mem.swap(std.ArrayList(grid.Track), tracks, &layout.tracks[index]);
+    defer std.mem.swap(std.ArrayList(grid.Track), tracks, &layout.tracks[index]);
+    try sizeIntrinsic(layout, gpa, axis, template, items, space, true);
+    const sized = layout.tracks[index].items;
+    for (sized, 0..) |*track, at| {
+        if (at >= first and at < first + each * times) continue;
+        room.fixed += sizeOf(track, room.target);
+        room.fixed_count += 1;
+    }
+    for (0..each) |at| {
+        var most: f32 = 0;
+        for (0..times) |time| most = @max(most, sizeOf(&sized[first + time * each + at], room.target));
+        room.each += most;
+        room.each_count += 1;
+    }
+    return room.count();
+}
+
+/// The size a track counts as when an automatic repeat is counted, once the
+/// items have sized it: the most it may take, as for a track of a length.
+fn sizeOf(track: *const grid.Track, basis: f32) f32 {
+    return grid.definiteSize(track.size, basis) orelse if (track.limit == inf) track.base else track.limit;
+}
+
+/// How many tracks an item of `placement` spans wherever it goes: one where
+/// the number of tracks decides that.
+fn spanOf(placement: grid.Placement) u32 {
+    if (placement.start == .span) return @max(placement.start.span.count, 1);
+    if (placement.end == .span) return @max(placement.end.span.count, 1);
+    if (placement.start != .nth or placement.end != .nth) return 1;
+    const start, const end = .{ placement.start.nth, placement.end.nth };
+    if (start.name != null or end.name != null or (start.index < 0) != (end.index < 0)) return 1;
+    return @max(@abs(end.index - start.index), 1);
 }
 
 /// Whether the content of the items has a say in the sizes of `tracks`.
@@ -394,26 +496,26 @@ fn settle(layout: *const Layout, axis: Axis, template: *const Template, items: [
 /// most that any of them contributes there. Items that find their own tracks
 /// and span as many share a copy at each place, since the tracks take the
 /// largest contribution alone (§optimized-track-sizing).
-fn gather(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item) Allocator.Error!void {
+fn gather(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template, items: []const Item, is_free: bool) Allocator.Error!void {
     const index = @backingInt(axis);
     const tracks = layout.tracks[index].items;
-    const count: u32 = @intCast(tracks.len);
     const copies = &layout.stack.copies;
-    if (layout.sharers[index].items.len != 0) try shimGroups(layout, gpa, axis, items);
+    const has_sharers = layout.sharers[index].items.len != 0;
+    if (has_sharers) try reachBaselines(layout, gpa, axis, items, is_free);
     for (items, layout.view) |*item, *placed| {
         if (!layout.isSizing(placed, axis)) continue;
         const own = placed.outer[index];
         defer placed.outer[index] = own;
         const is_plain = grid.isPlain(item, axis, layout.ownerTemplate(template, items, placed));
-        const span = switch (placed.resolved[index]) {
-            .definite => {
-                const contribution = contributionOf(layout, axis, item, placed, is_plain);
-                try addCopy(layout, gpa, index, own, contribution);
-                continue;
-            },
-            .auto => |span| span,
-        };
-        const places = count + 1 - span;
+        const sharer = if (has_sharers) layout.sharerOf(axis, placed) else null;
+        if (!is_free and placed.resolved[index] == .definite) {
+            if (sharer) |found| shim(layout, axis, found, item, placed);
+            try addCopy(layout, gpa, index, own, contributionOf(layout, axis, item, placed, is_plain));
+            continue;
+        }
+        const own_places = placesOf(layout, axis, item, placed, is_free);
+        const span = own_places.span;
+        const places = own_places.starts.end;
         // The copies of a span lie one after another from its first place.
         const first = for (copies.items, 0..) |*copy, at| {
             if (copy.resolved[index] == .auto and copy.resolved[index].auto == span) break at;
@@ -426,10 +528,18 @@ fn gather(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template
             break :new at;
         };
         var contribution: grid.Contribution = .{};
+        var is_known = false;
         for (copies.items[first..][0..places], 0..) |*copy, start| {
-            // Tracks that size alike take the same from an item.
-            if (start == 0 or !tracks[start - 1].sizesAs(&tracks[start + span - 1])) {
+            if (holdsClosed(tracks[start..][0..span])) {
+                is_known = false;
+                continue;
+            }
+            // Tracks that size alike take the same from an item that lines up
+            // with none in them.
+            if (!is_known or sharer != null or !tracks[start - 1].sizesAs(&tracks[start + span - 1])) {
+                is_known = true;
                 placed.outer[index] = copy.outer[index];
+                if (sharer) |found| shim(layout, axis, found, item, placed);
                 contribution = contributionOf(layout, axis, item, placed, is_plain);
             }
             const most = &copy.contribution[index];
@@ -449,34 +559,60 @@ fn gather(layout: *Layout, gpa: Allocator, axis: Axis, template: *const Template
     }
 }
 
-/// Gives each item that aligns by a baseline along `axis` the space that lines
-/// it up with the rest of its group, as though all of them were in one track.
-fn shimGroups(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item) Allocator.Error!void {
+/// Whether one of `tracks` collapsed, so that no item goes in them unless it
+/// declares it.
+fn holdsClosed(tracks: []const grid.Track) bool {
+    for (tracks) |*track| {
+        if (track.is_collapsed) return true;
+    }
+    return false;
+}
+
+/// The tracks of `axis` that `placed` may start in, and how many it spans.
+/// Where `is_free`, one that declares its tracks may go in all of them.
+fn placesOf(layout: *const Layout, axis: Axis, item: *const Item, placed: *const Placed, is_free: bool) struct { starts: Run, span: u32 } {
     const index = @backingInt(axis);
-    const groups = &layout.stack.groups;
-    groups.clearRetainingCapacity();
-    for ([2]bool{ false, true }) |is_final| {
-        for (layout.sharers[index].items) |*sharer| {
-            const item = &items[sharer.number];
-            const placed = &layout.view[sharer.number];
-            if (!is_final) sharer.shim = null;
-            if (grid.Sharer.isCyclic(axis, item, placed, layout.tracks[index].items)) continue;
+    const count: u32 = @intCast(layout.tracks[index].items.len);
+    if (!is_free) switch (placed.resolved[index]) {
+        .definite => {
             const run = placed.outer[index];
-            const wanted: Group = .{
-                .start = if (placed.resolved[index] == .auto) none else run.start,
-                .span = run.count(),
-                .is_high = sharer.baseline.is_high,
-                .reach = sharer.reach(axis, item, placed),
-            };
-            const group = for (groups.items) |*group| {
-                if (group.start == wanted.start and group.span == wanted.span and group.is_high == wanted.is_high) break group;
-            } else new: {
-                try groups.append(gpa, wanted);
-                break :new &groups.items[groups.items.len - 1];
-            };
-            if (is_final) sharer.shim = group.reach - wanted.reach else group.reach = @max(group.reach, wanted.reach);
+            return .{ .starts = .from(run.start, 1), .span = run.count() };
+        },
+        .auto => |span| return .{ .starts = .{ .start = 0, .end = count + 1 - span }, .span = span },
+    };
+    const span = spanOf(item.placement(axis));
+    return .{ .starts = .{ .start = 0, .end = count + 1 - span }, .span = span };
+}
+
+/// Finds for each track of `axis` how far the baselines lie inside it of the
+/// items that align by one and could share that of the track
+/// (§masonry-intrinsic-sizing).
+fn reachBaselines(layout: *Layout, gpa: Allocator, axis: Axis, items: []const Item, is_free: bool) Allocator.Error!void {
+    const index = @backingInt(axis);
+    const reaches = &layout.baseline_reaches;
+    try reaches.resize(gpa, layout.tracks[index].items.len);
+    @memset(reaches.items, .{ 0, 0 });
+    for (layout.sharers[index].items) |*sharer| {
+        const item = &items[sharer.number];
+        const placed = &layout.view[sharer.number];
+        if (grid.Sharer.isCyclic(axis, item, placed, layout.tracks[index].items)) continue;
+        const reach = sharer.reach(axis, item, placed);
+        const places = placesOf(layout, axis, item, placed, is_free);
+        for (places.starts.start..places.starts.end) |start| {
+            const most = &reaches.items[layout.sharedTrackIn(axis, sharer, .from(@intCast(start), places.span))][@intFromBool(sharer.baseline.is_high)];
+            most.* = @max(most.*, reach);
         }
     }
+}
+
+/// Gives `sharer` the space that lines its baseline up with the others of the
+/// tracks that `placed` says.
+fn shim(layout: *const Layout, axis: Axis, sharer: *grid.Sharer, item: *const Item, placed: *const Placed) void {
+    const index = @backingInt(axis);
+    sharer.shim = null;
+    if (grid.Sharer.isCyclic(axis, item, placed, layout.tracks[index].items)) return;
+    const track = layout.sharedTrackIn(axis, sharer, placed.outer[index]);
+    sharer.shim = layout.baseline_reaches.items[track][@intFromBool(sharer.baseline.is_high)] - sharer.reach(axis, item, placed);
 }
 
 fn addCopy(layout: *Layout, gpa: Allocator, index: usize, run: Run, contribution: grid.Contribution) Allocator.Error!void {
@@ -493,10 +629,10 @@ fn contributionOf(layout: *const Layout, axis: Axis, item: *const Item, placed: 
     const automatic = @max(layout.automaticMinimum(axis, item, placed, null), item.padding[index]);
     if (!is_plain) {
         var contribution = Layout.contributions(axis, item, placed, automatic);
-        const shim = layout.shimOf(axis, placed);
-        contribution.minimum += shim;
-        contribution.min_content += shim;
-        contribution.max_content += shim;
+        const space = layout.shimOf(axis, placed);
+        contribution.minimum += space;
+        contribution.min_content += space;
+        contribution.max_content += space;
         return contribution;
     }
     const extra = placed.extra[index][0] + placed.extra[index][1];

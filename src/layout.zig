@@ -5766,7 +5766,7 @@ fn Pass(
             try parts.layout.measure(gpa, gridAxis(axis), parts.template, parts.items, sizes);
             const space = spaces[@intFromBool(axis == .vertical)];
             const size = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
-            if (axis == .vertical and parts.layout.has_height_dependent) return pass.gridAgain(n, parts, space, size);
+            if (axis == .vertical and (parts.layout.has_height_dependent or parts.layout.stack.is_recounted)) return pass.gridAgain(n, parts, space, size);
             return size;
         }
 
@@ -5794,13 +5794,17 @@ fn Pass(
         /// height, its width is asked again. When one changed, the columns
         /// are sized again in the content box the pass across gave `n`, each
         /// item is laid out across again at its new width and measured down
-        /// again, and the rows are sized again. Returns the rows' height.
+        /// again, and the rows are sized again. So are they where the rows
+        /// that the items fill are others than those they were stacked across
+        /// in. Returns the rows' height.
         noinline fn gridAgain(pass: Self, n: usize, parts: GridParts, space: css_grid.Space, height: f32) Error!f32 {
             const columns = pass.columns;
             const gpa = pass.scratch.gpa;
             const sizes: GridSizes = .{ .pass = pass, .nodes = parts.nodes };
             try parts.layout.arrange(gpa, .vertical, parts.template, parts.items, pass.gridInner(.vertical, n) orelse height);
-            if (!try parts.layout.remeasureDependent(gpa, parts.template, parts.items, sizes)) return height;
+            const is_recounted = parts.layout.stack.is_recounted;
+            parts.layout.stack.is_recounted = false;
+            if (!try parts.layout.remeasureDependent(gpa, parts.template, parts.items, sizes) and !is_recounted) return height;
             const padding = columns.layout[n].padding;
             const start = columns.rect[n].x + padding.left;
             const inner = @max(columns.rect[n].w - padding.left - padding.right, 0);

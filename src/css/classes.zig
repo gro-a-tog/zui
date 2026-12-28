@@ -8929,17 +8929,17 @@ const Values = struct {
         while (!v.isEnd() and !v.isAtSlash()) : (len += 1) {
             if (len == max_parts) return null;
             parts[len] = v.trackPart(.{ .repeat = true, .tracks = !is_subgrid }) orelse return null;
-            if (is_subgrid) {
-                if (parts[len] != .repeat or parts[len].repeat.count == .times) continue;
+            if (parts[len] == .repeat and parts[len].repeat.count != .times) {
                 if (has_fill) return null;
                 has_fill = true;
-                continue;
             }
+            if (is_subgrid) continue;
             // Two lists of names in a row name one line, which CSS writes
             // as one list.
             if (len > 0 and parts[len] == .names and parts[len - 1] == .names) return null;
         }
         if (!is_subgrid and !grid.hasTracks(parts[0..len])) return null;
+        if (has_fill and !grid.isFixedAround(parts[0..len])) return null;
         return .{ .parts = v.builder.keep(grid.TrackPart, parts[0..len]) orelse return null, .is_subgrid = is_subgrid };
     }
 
@@ -10784,6 +10784,9 @@ test "repeat() names the lines of a subgrid, and a track list holds a track (css
         \\.track { display: grid; grid-template-columns: subgrid repeat(2, [a] 10px) }
         \\.names { display: grid; grid-template-columns: [a] [b] }
         \\.repeated { display: grid; grid-template-columns: 10px repeat(2, [a]) }
+        \\.filled { display: grid; grid-template-columns: repeat(auto-fill, 10px) repeat(auto-fit, 20px) }
+        \\.beside { display: grid; grid-template-columns: minmax(auto, 10px) repeat(auto-fill, auto) repeat(2, 1fr) }
+        \\.fixed { display: grid; grid-template-columns: minmax(10px, 1fr) repeat(auto-fill, auto) minmax(auto, 10px) }
     );
     const sub = app.class("sub").box;
     try expectSome(grid.Axes, .{ .columns = true }, sub.subgrid);
@@ -10792,7 +10795,8 @@ test "repeat() names the lines of a subgrid, and a track list holds a track (css
         .{ .repeat = .{ .count = .auto_fill, .parts = &.{ .{ .names = &.{"b"} }, .{ .names = &.{ "c", "d" } } } } },
         .{ .repeat = .{ .count = .{ .times = 2 }, .parts = &.{.{ .names = &.{"z"} }} } },
     }, sub.grid.?.?.columns);
-    try expectReasons(app, &.{ .value, .value, .value, .value, .value });
+    try std.testing.expectEqual(3, app.class("fixed").box.grid.?.?.columns.len);
+    try expectReasons(app, &.{ .value, .value, .value, .value, .value, .value, .value });
 }
 
 test "a grid tells normal from a gap of zero, and keeps a length beside a share (css-align-3 §8.1, css-grid-2 §9)" {
