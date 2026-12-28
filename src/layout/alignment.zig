@@ -20,6 +20,9 @@ pub const Way = struct {
     is_leftward: ?bool = null,
     /// Whether the text or the blocks of the aligned box run against it.
     is_self_reversed: bool = false,
+    /// Whether the items of `grid-lanes` stack from its end, or take its last
+    /// tracks first, which turns `flow-start` around alone.
+    is_flow_reversed: bool = false,
 };
 
 /// The part of the free space that goes before a box.
@@ -36,7 +39,7 @@ pub const Shares = struct {
     /// `share` of the space, and for a box that does not fit the start of
     /// `way`, where its content starts.
     fn safe(share: f32, way: Way) Shares {
-        return .{ .fits = share, .over = flowStart(way) };
+        return .{ .fits = share, .over = stackStart(way) };
     }
 
     fn unsafe(share: f32) Shares {
@@ -46,6 +49,12 @@ pub const Shares = struct {
 
 fn flowStart(way: Way) f32 {
     return if (way.is_reversed) 1 else 0;
+}
+
+/// Where the first item goes in a container of `grid-lanes`, and `flowStart`
+/// elsewhere.
+fn stackStart(way: Way) f32 {
+    return if (way.is_reversed != way.is_flow_reversed) 1 else 0;
 }
 
 fn selfStart(way: Way) f32 {
@@ -157,11 +166,14 @@ pub fn inGrid(alignment: style.AlignSelf) grid.SelfAlignment {
 /// `start` (css-align-3 §4.1).
 pub fn ofItem(alignment: grid.SelfAlignment, way: Way) Shares {
     return switch (alignment) {
-        .auto, .normal, .stretch, .start, .flow_start => .unsafe(flowStart(way)),
+        .start => .unsafe(flowStart(way)),
+        .auto, .normal, .stretch, .flow_start => .unsafe(stackStart(way)),
         .center => .unsafe(0.5),
         .center_safe => .safe(0.5, way),
-        .end, .flow_end => .unsafe(1 - flowStart(way)),
-        .end_safe, .flow_end_safe => .safe(1 - flowStart(way), way),
+        .end => .unsafe(1 - flowStart(way)),
+        .end_safe => .safe(1 - flowStart(way), way),
+        .flow_end => .unsafe(1 - stackStart(way)),
+        .flow_end_safe => .safe(1 - stackStart(way), way),
         .self_start, .baseline => .safe(selfStart(way), way),
         .self_start_unsafe => .unsafe(selfStart(way)),
         .self_end => .safe(1 - selfStart(way), way),
@@ -253,11 +265,35 @@ pub fn outOfReach(shares: Shares, size: f32, start: f32, extent: f32) f32 {
 /// one box.
 pub fn ofTracks(alignment: grid.ContentAlignment, way: Way) Shares {
     return switch (alignment) {
-        .normal, .stretch, .start, .flow_start, .space_between => .{},
+        .normal, .stretch, .start, .start_safe, .space_between => .{},
         .center => .unsafe(0.5),
         .center_safe, .space_around, .space_evenly => .safe(0.5, way),
-        .end, .flow_end => .unsafe(1),
-        .end_safe, .flow_end_safe => .safe(1, way),
+        .end => .unsafe(1),
+        .end_safe => .safe(1, way),
+        .flow_start => .unsafe(stackStart(way)),
+        .flow_end => .unsafe(1 - stackStart(way)),
+        .flow_end_safe => .safe(1 - stackStart(way), way),
+        .left => .safe(leftEdge(way), way),
+        .left_unsafe => .unsafe(leftEdge(way)),
+        .right => .safe(rightEdge(way), way),
+        .right_unsafe => .unsafe(rightEdge(way)),
+    };
+}
+
+/// Of `justify-content` and `align-content` along the axis that the items of
+/// `grid-lanes` stack along, for all of them as one box. The alignments that
+/// spread tracks give what they fall back to (css-grid-3 §6.3).
+pub fn ofStack(alignment: grid.ContentAlignment, way: Way) Shares {
+    return switch (alignment) {
+        .normal, .stretch, .space_between, .flow_start => .unsafe(stackStart(way)),
+        .start => .unsafe(flowStart(way)),
+        .start_safe => .safe(flowStart(way), way),
+        .center => .unsafe(0.5),
+        .center_safe, .space_around, .space_evenly => .safe(0.5, way),
+        .end => .unsafe(1 - flowStart(way)),
+        .end_safe => .safe(1 - flowStart(way), way),
+        .flow_end => .unsafe(1 - stackStart(way)),
+        .flow_end_safe => .safe(1 - stackStart(way), way),
         .left => .safe(leftEdge(way), way),
         .left_unsafe => .unsafe(leftEdge(way)),
         .right => .safe(rightEdge(way), way),

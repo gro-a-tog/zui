@@ -4980,7 +4980,7 @@ fn justifyContent(alignment: Alignment) ?struct { flex: style.AlignMain, grid: g
     return switch (alignment.keyword) {
         .normal => .{ .flex = .start, .grid = .normal },
         .stretch => .{ .flex = .start, .grid = .stretch },
-        .start => .{ .flex = .flow_start, .grid = .start },
+        .start => .{ .flex = .flow_start, .grid = alignment.pick(grid.ContentAlignment, .start_safe, .start) },
         .flex_start => .{ .flex = alignment.pick(style.AlignMain, .start_safe, .start), .grid = .flow_start },
         .left => .{ .flex = alignment.pick(style.AlignMain, .left, .left_unsafe), .grid = alignment.pick(grid.ContentAlignment, .left, .left_unsafe) },
         .right => .{ .flex = alignment.pick(style.AlignMain, .right, .right_unsafe), .grid = alignment.pick(grid.ContentAlignment, .right, .right_unsafe) },
@@ -5001,7 +5001,8 @@ fn alignContent(alignment: Alignment) ?struct { flex: style.AlignContent, grid: 
     return switch (alignment.keyword) {
         .normal => .{ .flex = .stretch, .grid = .normal },
         .stretch => .{ .flex = .stretch, .grid = .stretch },
-        .start, .baseline => .{ .flex = .flow_start, .grid = .start },
+        .start => .{ .flex = .flow_start, .grid = alignment.pick(grid.ContentAlignment, .start_safe, .start) },
+        .baseline => .{ .flex = .flow_start, .grid = .start_safe },
         .last_baseline => .{ .flex = .flow_end, .grid = .end_safe },
         .flex_start => .{ .flex = alignment.pick(style.AlignContent, .start_safe, .start), .grid = .flow_start },
         .end => .{ .flex = alignment.pickContent(.flow_end, .flow_end_unsafe, .flow_end_auto), .grid = alignment.pick(grid.ContentAlignment, .end_safe, .end) },

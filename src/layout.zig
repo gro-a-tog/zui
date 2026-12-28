@@ -23,6 +23,7 @@ const css_flow = @import("layout/flow.zig");
 const css_flows = @import("layout/flows.zig");
 const css_grid = @import("layout/grid.zig");
 const css_grid_area = @import("layout/grid_area.zig");
+const css_grid_lanes = @import("layout/grid_lanes.zig");
 const css_position = @import("layout/position.zig");
 const css_ratio = @import("layout/ratio.zig");
 const css_regions = @import("layout/regions.zig");
@@ -4240,6 +4241,7 @@ fn Pass(
             const inner = @max(columns.rect[n].h - padding.top - padding.bottom, 0);
             // Layout asks for the same rows, and returns what fails.
             const start = parts.layout.settleRows(pass.scratch.gpa, parts.template, parts.items, own.item, pass.rowSpace(own.root, inner), inner) catch return null;
+            pass.noteLanes(parts, own.item);
             const item = parts.layout.baselineItem(parts.template, parts.items, own.item, is_first) orelse return null;
             const c = parts.nodes[item.index];
             const rect = parts.layout.itemRect(item.index);
@@ -4247,6 +4249,15 @@ fn Pass(
             columns.rect[c].h = rect.h;
             defer columns.rect[c].h = measured;
             return padding.top + rect.y - start + if (item.takes_first) pass.ascentOf(c) else rect.h - pass.descentOf(c);
+        }
+
+        /// Finds which items give their baselines to the container of
+        /// `grid-lanes` that is item `subgrid` of the grid of `parts`, or that
+        /// grid for null, where they stack down.
+        fn noteLanes(pass: *const Self, parts: GridParts, subgrid: ?usize) void {
+            const layout = if (subgrid) |index| &parts.layout.subgrids.items[parts.layout.placed.items[index].child] else parts.layout;
+            if (layout.stack.axis != .vertical) return;
+            css_grid_lanes.noteBaselines(layout, GridSizes{ .pass = pass.*, .nodes = parts.nodes });
         }
 
         /// The grid that grid container `n` is in: the element that lays it
@@ -5658,6 +5669,35 @@ fn Pass(
                 return sizes.pass.leastDown(sizes.nodes[item]);
             }
 
+            /// Lays item `item` out across again where its grid put it while
+            /// the grid stacked its items, and measures it down.
+            pub noinline fn layAcross(sizes: GridSizes, item: usize, rect: css_grid.Rect) Error!void {
+                const pass = sizes.pass;
+                const columns = pass.columns;
+                const node = sizes.nodes[item];
+                // The first item is the first child of the grid.
+                const n = sizes.nodes[0] - 1;
+                columns.rect[node].x = columns.rect[n].x + columns.layout[n].padding.left + rect.x;
+                columns.rect[node].w = rect.w;
+                const last = columns.end[node];
+                if (last > node + 1) _ = try pass.measure(.horizontal, node + 1, last, pass.context);
+                try pass.arrange(.horizontal, node, last);
+                _ = try pass.measure(.vertical, node, last, pass.context);
+            }
+
+            /// How far down its grid the first or the last baseline of item
+            /// `item` lies at `rect`, where the grid put it: null for an item
+            /// that holds none, or where `stands_in` the one it is given.
+            pub noinline fn baselineIn(sizes: GridSizes, item: usize, rect: css_grid.Rect, is_first: bool, stands_in: bool) ?f32 {
+                const c = sizes.nodes[item];
+                const own = &sizes.pass.columns.rect[c];
+                const measured = own.h;
+                own.h = rect.h;
+                defer own.h = measured;
+                if (!stands_in and sizes.pass.heldBaseline(c, is_first) == null) return null;
+                return rect.y + if (is_first) sizes.pass.ascentOf(c) else rect.h - sizes.pass.descentOf(c);
+            }
+
             /// Where the first or the last baseline of an item along `axis`
             /// lies at the size its content gave it.
             pub fn baseline(sizes: GridSizes, item: usize, axis: css_grid.Axis, is_first: bool) css_grid.Baseline {
@@ -5858,9 +5898,12 @@ fn Pass(
         /// subgrids their baselines, once its rows are arranged.
         noinline fn markEdges(pass: Self, n: usize, parts: GridParts) void {
             const edges = &pass.scratch.grid_edges;
+            if (edges.is_asked) pass.noteLanes(parts, null);
             edges.mark(pass.columns.gridOf(n).?.edges, parts.layout, parts.template, parts.items, null);
             for (parts.nodes, parts.items, 0..) |node, *item, index| {
-                if (item.subgrid != null) edges.mark(pass.columns.gridOf(node).?.edges, parts.layout, parts.template, parts.items, index);
+                if (item.subgrid == null) continue;
+                if (edges.is_asked) pass.noteLanes(parts, index);
+                edges.mark(pass.columns.gridOf(node).?.edges, parts.layout, parts.template, parts.items, index);
             }
         }
 
