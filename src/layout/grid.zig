@@ -796,6 +796,9 @@ pub const Space = struct {
     /// Whether the tracks made the content box, which a maximum then cut:
     /// they grow to their limits past it.
     is_cut: bool = false,
+    /// Whether the content gives the content box its height, of which an item
+    /// of lanes then takes no share (CSS 2.2 §10.5), and only the gap does.
+    is_open: bool = false,
 
     /// A content box of a known size.
     pub fn definite(length: f32) Space {

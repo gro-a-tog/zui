@@ -51,9 +51,6 @@ pub const Stack = struct {
     room: ?f32 = null,
     /// Whether an item or the gap has a share of that box.
     has_share: bool = false,
-    /// Whether the content alone gives the container its height, of which an
-    /// item takes no share (CSS 2.2 §10.5), and only the gap does.
-    is_open: bool = false,
     is_track_reversed: bool = false,
     /// Whether the items stack from the end of the content box back, as
     /// `arrange` last placed them.
@@ -563,7 +560,7 @@ pub noinline fn sizeTracks(root: *Layout, layout: *Layout, gpa: Allocator, axis:
         if (axis == .horizontal) {
             try stackAcross(tree, layout, gpa, template, space);
         } else if (layout.stack.has_share) {
-            const room = if (layout.stack.is_open) null else space.size();
+            const room = if (space.is_open) null else space.size();
             if (template.gap(axis).isShare() or !std.meta.eql(room, layout.stack.room)) {
                 try restack(tree, layout, gpa, template, room, space.size());
             }

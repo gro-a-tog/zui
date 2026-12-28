@@ -4244,7 +4244,7 @@ fn Pass(
             const padding = columns.layout[n].padding;
             const inner = @max(columns.rect[n].h - padding.top - padding.bottom, 0);
             // Layout asks for the same rows, and returns what fails.
-            const start = parts.layout.settleRows(pass.scratch.gpa, parts.template, parts.items, own.item, pass.rowSpace(own.root, inner), inner) catch return null;
+            const start = parts.layout.settleRows(pass.scratch.gpa, parts.template, parts.items, own.item, pass.rowSpace(own.root, parts.layout, inner), inner) catch return null;
             pass.noteLanes(parts, own.item);
             const item = parts.layout.baselineItem(parts.template, parts.items, own.item, is_first) orelse return null;
             const c = parts.nodes[item.index];
@@ -5868,11 +5868,7 @@ fn Pass(
                 if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, inner)))
                     try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
             }
-            const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, inner) else .definite(inner);
-            if (axis == .vertical and parts.layout.stack.axis == .vertical and parts.layout.stack.has_share) {
-                @branchHint(.unlikely);
-                parts.layout.stack.is_open = !columns.isDefinite(pass.scratch, n);
-            }
+            const space: css_grid.Space = if (axis == .vertical) pass.rowSpace(n, parts.layout, inner) else .definite(inner);
             _ = try parts.layout.sizeTracks(gpa, gridAxis(axis), parts.template, parts.items, space);
             try parts.layout.arrange(gpa, gridAxis(axis), parts.template, parts.items, inner);
             for (parts.nodes, 0..) |node, index| {
@@ -5907,13 +5903,17 @@ fn Pass(
             }
         }
 
-        /// The space for the rows of the grid of element `n` in its content
-        /// box, `inner` high.
-        inline fn rowSpace(pass: *const Self, n: usize, inner: f32) css_grid.Space {
+        /// The space for the rows of the grid of element `n`, which `layout`
+        /// lays out, in its content box, `inner` high.
+        inline fn rowSpace(pass: *const Self, n: usize, layout: *const css_grid.Layout, inner: f32) css_grid.Space {
             const columns = pass.columns;
             var space: css_grid.Space = .definite(inner);
             if (columns.rareLayoutOf(n).max_height != .auto)
                 space.is_cut = columns.layout[n].height == .fit and !columns.isDefinite(pass.scratch, n);
+            if (layout.stack.has_share) {
+                @branchHint(.unlikely);
+                space.is_open = !columns.isDefinite(pass.scratch, n);
+            }
             return space;
         }
 
@@ -6035,7 +6035,7 @@ fn Pass(
                 const sizes: GridSizes = .{ .pass = pass.*, .nodes = parts.nodes };
                 if (try parts.layout.place(gpa, parts.template, parts.items, pass.gridSpaces(n, w)))
                     try parts.layout.measure(gpa, .horizontal, parts.template, parts.items, sizes);
-                for ([2]css_grid.Axis{ .horizontal, .vertical }, [2]f32{ w, h }, [2]css_grid.Space{ .definite(w), pass.rowSpace(n, h) }) |axis, inner, space| {
+                for ([2]css_grid.Axis{ .horizontal, .vertical }, [2]f32{ w, h }, [2]css_grid.Space{ .definite(w), pass.rowSpace(n, parts.layout, h) }) |axis, inner, space| {
                     _ = try parts.layout.sizeTracks(gpa, axis, parts.template, parts.items, space);
                     try parts.layout.arrange(gpa, axis, parts.template, parts.items, inner);
                 }
