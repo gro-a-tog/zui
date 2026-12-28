@@ -1140,17 +1140,27 @@ pub const Lines = struct {
     /// Cuts the line boxes to `trim`, as css-inline-3 §5.3 trims a block
     /// container: the lines move up so that the first line's over edge is the
     /// content box's top, and the height ends at the last line's under edge.
-    /// The floats the paragraph placed among its lines move with them. Out of
-    /// line, as few paragraphs trim.
+    /// The floats the paragraph placed among its lines move with them, and those
+    /// that end it alone with its end. Out of line, as few paragraphs trim.
     noinline fn trimEdges(lines: *Lines) void {
         const items = lines.lines.items;
-        if (items.len == 0) return;
-        const last = items[items.len - 1];
+        const boxes = lines.lineBoxes();
+        if (boxes.len == 0) return;
+        const last = boxes[boxes.len - 1];
         const start = if (lines.trim.over.unwrap()) |over| items[0].top + items[0].baseline - over else 0;
         const end = if (lines.trim.under.unwrap()) |under| last.height - last.baseline - under else 0;
         lines.size.h -= start + end;
         lines.flow_height -= start + end;
         defer if (lines.float_sizes.items.len != 0) lines.settleHeight();
+        if (boxes.len != items.len) {
+            const after = &items[boxes.len];
+            for (lines.own.items) |*area| {
+                if (area.top < after.top) continue;
+                area.top -= end;
+                area.bottom -= end;
+            }
+            after.top -= end;
+        }
         if (start == 0) return;
         for (items) |*line| line.top -= start;
         for (lines.positions.items) |*position| position.y -= start;
@@ -7816,6 +7826,35 @@ test "text-box-trim cuts a block to the edges of its first and last lines that t
     try testing.expectEqual(144, glyphs[12].y);
     try testing.expectEqual(Rect{ .x = 0, .y = 200, .w = 24, .h = 66 }, rects[14]);
     try testing.expectEqual(208, glyphs[16].y);
+}
+
+/// A paragraph of two lines with a float beside the first and one after the
+/// break that ends the second.
+const TrimmedAround = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *TrimmedAround, ui: *Ui, _: Props) !void {
+        const root = ui.open(.{ .display = .block });
+        defer ui.close(root);
+        const p = ui.openParagraph(.{ .classes = comptime &.{ .fromName("line"), .fromName("both") }, .display = .flow_root }, .{});
+        defer ui.closeParagraph(p);
+        ui.close(ui.open(.{ .float = .left, .width = .{ .fixed = 4 }, .height = .{ .fixed = 10 } }));
+        ui.write("a\nb\n", .{});
+        ui.close(ui.open(.{ .float = .right, .width = .{ .fixed = 4 }, .height = .{ .fixed = 10 } }));
+    }
+};
+
+test "text-box-trim cuts the last line of text, and a float after its break stands under the cut edge (css-inline-3 §5.3, CSS 2.2 §9.4.2)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, TrimmedAround, .{}, .{ .size = .{ .w = 100, .h = 200 }, .sheet =
+        \\.line { font-size: 16px; line-height: 32px; width: 24px; white-space: pre-line }
+        \\.both { text-box-trim: trim-both }
+    });
+    defer window.deinit();
+    try window.frame();
+    const rects = rectsOf(&window);
+    try testing.expectEqual(Rect{ .x = 0, .y = 0, .w = 24, .h = 58 }, rects[1]);
+    try testing.expectEqual(Rect{ .x = 0, .y = -8, .w = 4, .h = 10 }, rects[3]);
+    try testing.expectEqual(Rect{ .x = 20, .y = 48, .w = 4, .h = 10 }, rects[5]);
 }
 
 /// A paragraph with a box at the top of its line, one on its baseline and
