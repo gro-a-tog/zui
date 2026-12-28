@@ -2534,7 +2534,7 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
     }
     if (wrapping.hyphens.showsHyphen() and (kept.shaped.tailored.patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
         marks.hyphen = try appendHyphen(system, gpa, paragraphs.gpa, marks, anchor, value, scale, direction);
-        if (kept.shaped.units.items.len > 1) try shapeOwnHyphens(system, gpa, tape, paragraphs, p, scale);
+        try shapeOwnHyphens(system, gpa, tape, paragraphs, p, scale);
     }
 }
 

@@ -47,7 +47,7 @@ const Page = struct {
             const span = ui.open(.{});
             ui.write(props.words, .{});
             ui.close(span);
-            ui.write(rest, .{});
+            if (rest.len != 0) ui.write(rest, .{});
         } else ui.write(props.words, .{});
     }
 
@@ -267,12 +267,15 @@ test "a hyphen has the size, the string and the baseline of the text that it end
     // The span's "a", its soft hyphen and each character of its hyphen are 16
     // wide and 32 high.
     const page: Page.Props = .{ .words = "a\u{ad}", .rest = "bbbbb", .lang = null, .is_paragraph = true };
-    inline for (.{
+    // The span is all that the paragraph holds.
+    const sole: Page.Props = .{ .words = "a\u{ad}bbbbb", .rest = "", .lang = null, .is_paragraph = true };
+    inline for (.{ page, sole, page, page }, .{
+        .{ ".p { width: 48px } .p > * { font-size: 32px }", 3 },
         .{ ".p { width: 48px } .p > * { font-size: 32px }", 3 },
         .{ ".p { width: 48px } .p > * { font-size: 32px; vertical-align: super }", 3 },
         .{ ".p { width: 64px } .p > * { font-size: 32px; hyphenate-character: \"==\" }", 4 },
-    }) |case| {
-        var window: TestWindow = try .init(testing.allocator, testing.io, Page, page, .{ .sheet = block ++ ".p { hyphens: manual }" ++ case[0] });
+    }) |props, case| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, props, .{ .sheet = block ++ ".p { hyphens: manual }" ++ case[0] });
         defer window.deinit();
         try window.frame();
         const records = try window.renderer.records(testing.allocator);
