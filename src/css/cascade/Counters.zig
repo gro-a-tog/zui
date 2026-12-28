@@ -218,6 +218,8 @@ pub const View = struct {
     /// The list style its slot hands it, once a marker inside has read it
     /// since the view last restyled.
     handed: ?MarkerStyle = null,
+    /// Where its slot stood at the last walk, or null where none passed it.
+    slot: ?u32 = null,
 
     fn deinit(view: *View, gpa: Allocator) void {
         view.items.deinit(gpa);
@@ -236,6 +238,7 @@ pub const View = struct {
         view.bytes.clearRetainingCapacity();
         view.hidden.clearRetainingCapacity();
         view.handed = null;
+        view.slot = null;
     }
 
     /// The steps of `steps` of the elements inside element `node`, whose
@@ -730,18 +733,31 @@ fn flowOf(generated: *const Generated, tape: *const Tape, node: u32, use: Use) l
     return .{ .mode = tape.modeOf(element), .is_rtl = tape.isRightToLeft(element) };
 }
 
-/// Ends the restyle of view `row`, whose tape is `tape` and whose texts'
-/// rooms are `rooms`. Its counters need a walk when its steps changed. When
-/// a body that ran declared the same steps, each text takes back what the
-/// last walk wrote, unless it shows an attribute the body may have changed.
-pub fn endView(counters: *Counters, gpa: Allocator, generated: *const Generated, tape: *Tape, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
+/// Ends the restyle of view `row` of `core`, whose texts' rooms are `rooms`.
+/// Its counters need a walk when its steps changed or a view it mounts stands
+/// elsewhere. When a body that ran declared the same steps, each text takes
+/// back what the last walk wrote, unless it shows an attribute the body may
+/// have changed.
+pub fn endView(counters: *Counters, core: *Core, generated: *const Generated, rooms: *Generated.Rooms, row: u32, has_run: bool) Allocator.Error!void {
     const view = &counters.views.items[row];
-    if (!haveSameSteps(view.steps.items, view.last.items)) {
+    if (!haveSameSteps(view.steps.items, view.last.items) or (has_run and counters.haveSlotsMoved(core, row))) {
         counters.is_stale = true;
         return;
     }
     if (!has_run or !view.hasUses()) return;
-    if (!try restore(gpa, view, generated, tape, rooms)) counters.is_stale = true;
+    if (!try restore(core.gpa, view, generated, &core.views.items(.tape)[row], rooms)) counters.is_stale = true;
+}
+
+/// Whether a view that view `row` mounts stands elsewhere than the last walk
+/// passed it.
+fn haveSlotsMoved(counters: *const Counters, core: *const Core, row: u32) bool {
+    const slots = core.views.items(.slot);
+    for (core.views.items(.children)[row].items) |child| {
+        if (child >= counters.views.items.len) continue;
+        const passed = counters.views.items[child].slot orelse continue;
+        if (passed != slots[child]) return true;
+    }
+    return false;
 }
 
 fn haveSameSteps(steps: []const Step, last: []const Step) bool {
@@ -967,6 +983,8 @@ fn walkView(counters: *Counters, styles: *Styles, core: *Core, row: u32) Allocat
     if (views.items(.tape)[row].bullets) |bullets| bullets.clearRetainingCapacity();
     const children = views.items(.children)[row].items;
     const slots = views.items(.slot);
+    // The views a body mounted are in no order.
+    std.mem.sortUnstable(u32, children, @as([]const u32, slots), isBefore);
     var s: usize = 0;
     var c: usize = 0;
     var written = false;
@@ -979,12 +997,18 @@ fn walkView(counters: *Counters, styles: *Styles, core: *Core, row: u32) Allocat
             s += 1;
         } else {
             try counters.leaveInside(core.gpa, row, slot);
+            if (children[c] < counters.views.items.len) counters.views.items[children[c]].slot = slot;
             try counters.walkView(styles, core, children[c]);
             try counters.leaveView(core.gpa, children[c]);
             c += 1;
         }
     }
     if (written) try inherit.mark(core, row, .layout);
+}
+
+/// Whether the slot of view `a` stands before that of view `b`.
+fn isBefore(slots: []const u32, a: u32, b: u32) bool {
+    return slots[a] < slots[b];
 }
 
 /// Ends the scope of each counter of view `row` that reaches no element at

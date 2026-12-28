@@ -6,6 +6,7 @@ const std = @import("std");
 const testing = std.testing;
 const classesOf = @import("examples.zig").classes;
 const style = @import("../../style.zig");
+const Core = @import("../../Window.zig");
 const Tape = @import("../../Tape.zig");
 const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
@@ -46,11 +47,26 @@ fn expectRenewed(sheet: []const u8, declare: *const fn (ui: *Ui, is_changed: boo
         try testing.expectEqual(a.kind, b.kind);
         try testing.expectEqual(a.rect, b.rect);
     }
+    try expectSameTexts(&renewed.core, &window.core, Core.root, Core.root);
     const tapes = [_]*const Tape{ &renewed.core.views.items(.tape)[0], &window.core.views.items(.tape)[0] };
-    try testing.expectEqual(tapes[0].texts.items.len, tapes[1].texts.items.len);
-    for (tapes[0].texts.items, tapes[1].texts.items) |a, b| try testing.expectEqualStrings(tapes[0].textBytes(a), tapes[1].textBytes(b));
     for (0..tapes[0].declaredParagraphs().len) |i| {
         try testing.expectEqual(tapes[0].paragraphScratch().?.kept.items[i].corner, tapes[1].paragraphScratch().?.kept.items[i].corner);
+    }
+}
+
+/// Fails unless view `row` of `core` and the views inside it show the texts
+/// that view `expected_row` of `expected` and those inside it show.
+fn expectSameTexts(expected: *const Core, core: *const Core, expected_row: u32, row: u32) !void {
+    const tapes = [_]*const Tape{ &expected.views.items(.tape)[expected_row], &core.views.items(.tape)[row] };
+    try testing.expectEqual(tapes[0].texts.items.len, tapes[1].texts.items.len);
+    for (tapes[0].texts.items, tapes[1].texts.items) |a, b| try testing.expectEqualStrings(tapes[0].textBytes(a), tapes[1].textBytes(b));
+    const inside = core.views.items(.children)[row].items;
+    for (expected.views.items(.children)[expected_row].items) |mounted| {
+        const slot = expected.views.items(.slot)[mounted];
+        const same = for (inside) |child| {
+            if (core.views.items(.slot)[child] == slot) break child;
+        } else return error.TestExpectedView;
+        try expectSameTexts(expected, core, mounted, same);
     }
 }
 
@@ -148,6 +164,45 @@ test "a change of the list style reaches the markers of a view mounted inside (c
         try expectRenewed(sheet, Declare.slot);
         try expectRenewed(sheet, Declare.takenAway);
     }
+}
+
+test "the items of a list that are views count in their order after one leaves, comes or moves (css-lists-3 §4)" {
+    const Declare = struct {
+        fn items(ui: *Ui, ids: []const u32) void {
+            const list = ui.open(.{ .classes = classesOf(&.{"list"}) });
+            defer ui.close(list);
+            for (ids) |id| _ = ui.mount(List, .{}, .{ .id = .index(id) });
+        }
+
+        fn shorter(ui: *Ui, is_changed: bool) void {
+            items(ui, if (is_changed) &.{ 1, 2 } else &.{ 0, 1, 2 });
+        }
+
+        fn longer(ui: *Ui, is_changed: bool) void {
+            items(ui, if (is_changed) &.{ 0, 1, 2 } else &.{ 1, 2 });
+        }
+
+        fn swapped(ui: *Ui, is_changed: bool) void {
+            items(ui, if (is_changed) &.{ 1, 0 } else &.{ 0, 1 });
+        }
+
+        fn around(ui: *Ui, is_changed: bool) void {
+            const list = ui.open(.{ .classes = classesOf(&.{"list"}) });
+            defer ui.close(list);
+            if (is_changed) _ = ui.mount(List, .{}, .{ .id = .named("first") }) else ui.close(ui.open(.{}));
+            {
+                const item = ui.openParagraph(.{ .classes = classesOf(&.{"item"}) }, .{});
+                defer ui.closeParagraph(item);
+                ui.write("b", .{});
+            }
+            if (!is_changed) _ = ui.mount(List, .{}, .{ .id = .named("first") });
+        }
+    };
+    const sheet = ".list { counter-reset: list-item } .item { display: list-item; list-style-type: decimal }";
+    try expectRenewed(sheet, Declare.shorter);
+    try expectRenewed(sheet, Declare.longer);
+    try expectRenewed(sheet, Declare.swapped);
+    try expectRenewed(sheet, Declare.around);
 }
 
 /// A line with a box of the display `before`, and `after` once it changed.

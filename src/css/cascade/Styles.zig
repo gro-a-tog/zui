@@ -2576,7 +2576,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
     }
     // A target the sheet changed has a record only once paint reaches it.
     if (!has_run and styles.haveTargetsMoved(extended, tape, view)) change = change.max(.paint);
-    if (counts) try styles.counters.endView(gpa, &styles.generated, tape, &view.rooms, row, has_run);
+    if (counts) try styles.counters.endView(core, &styles.generated, &view.rooms, row, has_run);
     try inherit.mark(core, row, change);
     if (view.motions.items.len != 0 or animation.holds(core, row)) try animation.noteStyled(core, row, view.motions.items);
     // Each element whose transition moves custom properties noted what it
