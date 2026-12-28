@@ -97,6 +97,10 @@ const Pixel = struct { u32, u32, [4]u8 };
 /// out after about twenty loads in a process. It lives to the end.
 var host_instance: ?Host = null;
 
+/// Each of `programs` on the shared host once a scene drew with it, since a
+/// driver takes seconds to compile one.
+var compiled_programs: [programs.len]?Host.Program = @splat(null);
+
 /// The shared host. It outlives every test, so it takes the page allocator
 /// that the test runner builds each test's allocator on, and not
 /// `std.testing.allocator`, which checks for leaks when a test ends.
@@ -115,11 +119,10 @@ const Drawing = struct {
         for (scene.uploads) |upload| try host.upload(upload.format, upload.page, upload.rect, upload.texels);
 
         var drawing: Drawing = undefined;
-        for (programs, &drawing.pixels) |program, *pixels| {
-            var compiled: Host.Program = try .init(host, program.shaders);
-            defer compiled.deinit(host);
+        for (programs, &compiled_programs, &drawing.pixels) |program, *compiled, *pixels| {
+            if (compiled.* == null) compiled.* = try .init(host, program.shaders);
             const bytes = if (scene.passes.len != 0) std.mem.sliceAsBytes(scene.passes) else std.mem.sliceAsBytes(scene.records);
-            try host.draw(compiled, scene.frame, bytes, pixels);
+            try host.draw(compiled.*.?, scene.frame, bytes, pixels);
             try save(scene.name, program.name, pixels);
         }
         return drawing;
@@ -525,6 +528,19 @@ const scenes = struct {
             .styledQuad(.{ .rect = .{ .x = 34, .y = 2, .w = 28, .h = 28 }, .border_color = orange, .border_widths = .all(4), .corner_radii = .all(6) }, .all(.dotted)),
             .styledQuad(.{ .rect = .{ .x = 2, .y = 34, .w = 28, .h = 28 }, .background = .rgb(0xe0e0e0), .border_color = .rgb(0x8040c0), .border_widths = .all(6) }, .{ .top = .double, .right = .groove, .bottom = .ridge, .left = .inset }),
             .styledQuad(.{ .rect = .{ .x = 34, .y = 34, .w = 28, .h = 28 }, .background = blue, .border_color = .rgb(0x808080), .border_widths = .{ .top = 5, .right = 5, .bottom = 3, .left = 3 } }, .{ .top = .outset, .right = .outset, .bottom = .hidden, .left = .none }),
+        },
+    };
+
+    /// Sides as wide as their box, as a line in a gap is one: a double and a
+    /// ridge along it, and a double and a groove down it.
+    pub const sides: Scene = .{
+        .name = "sides",
+        .frame = .{ .background = .rgb(0x202020) },
+        .records = &.{
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 4, .w = 56, .h = 6 }, .border_color = yellow, .border_widths = .{ .top = 6 } }, .{ .top = .double }),
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 16, .w = 56, .h = 6 }, .border_color = .rgb(0x808080), .border_widths = .{ .bottom = 6 } }, .{ .bottom = .ridge }),
+            .styledQuad(.{ .rect = .{ .x = 4, .y = 28, .w = 6, .h = 32 }, .border_color = yellow, .border_widths = .{ .left = 6 } }, .{ .left = .double }),
+            .styledQuad(.{ .rect = .{ .x = 16, .y = 28, .w = 6, .h = 32 }, .border_color = .rgb(0x808080), .border_widths = .{ .right = 6 } }, .{ .right = .groove }),
         },
     };
 
@@ -1182,6 +1198,22 @@ test "a styled border draws each side in its style over the background" {
         // A hidden side and a side of no style show the background.
         .{ 48, 61, blue_pixel },
         .{ 35, 48, blue_pixel },
+    });
+}
+
+test "a double side as wide as its box shows both its lines" {
+    const drawing: Drawing = try .init(scenes.sides);
+    const between: [4]u8 = .{ 0x20, 0x20, 0x20, 255 };
+    try drawing.expectPixels(&.{
+        .{ 30, 4, yellow_pixel },
+        .{ 30, 5, yellow_pixel },
+        .{ 30, 6, between },
+        .{ 30, 7, between },
+        .{ 30, 8, yellow_pixel },
+        .{ 30, 9, yellow_pixel },
+        .{ 4, 44, yellow_pixel },
+        .{ 6, 44, between },
+        .{ 9, 44, yellow_pixel },
     });
 }
 
