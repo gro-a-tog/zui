@@ -319,6 +319,12 @@ pub const Plan = struct {
                 }) });
                 now.outer = .atomic;
             }
+            // The root always makes a box (css-display-3 §2.8).
+            if (i == 0 and now.outer == .contents) {
+                plan.boxes[0] = plan.boxes[0].with(.{ .display = .block });
+                now = .of(.block, .none, position);
+                is_changed = true;
+            }
             // An element whose content is no child box of its own shows
             // nothing without its box (css-display-3 §unbox-html).
             if (now.outer == .contents and isUnboxedWhole(&plan.page.document, @intCast(i))) now = .{ .outer = .none };
@@ -404,6 +410,7 @@ pub const Plan = struct {
         }
         if (!plan.is_viewport_known) {
             plan.is_viewport_known = true;
+            if (try plan.moveBackground(arena, core)) is_changed = true;
             if (try plan.placeRoot(arena, core)) is_changed = true;
             if (try plan.fillLines(arena, core)) is_changed = true;
             if (try plan.overflowSource(arena, core)) |node| {
@@ -441,10 +448,15 @@ pub const Plan = struct {
         const has_place = has_width or is_table or position != .static or computed.float != .none or inherits_font;
         // The images of a root belong to the canvas (css-backgrounds-3
         // §2.11.1), and zui paints them in its box, so such a root stays the
-        // window's.
-        if (computed.display == .none or computed.display == .contents or !has_place or hasImages(computed)) {
+        // window's. One whose images hang from its top has the window's height
+        // too.
+        if (computed.display == .none or computed.display == .contents or !has_place or hasImages(computed) or plan.boxes[0].gradient != null or plan.boxes[0].backgrounds.len != 0) {
             plan.boxes[0].width = .fill;
-            return plan.may_have_width;
+            const layers = if (plan.boxes[0].backgrounds.len != 0) plan.boxes[0].backgrounds else if (computed.layers) |own| own.backgrounds else &.{};
+            const is_from_top = plan.boxes[0].gradient == null and computed.gradient == null and areFromTop(layers);
+            if (computed.height != .fit or computed.min_height != .auto or !is_from_top) return plan.may_have_width;
+            plan.boxes[0] = plan.boxes[0].with(.{ .min_height = .{ .fixed = core.scene.viewport.h } });
+            return true;
         }
         plan.placed_root = .{ .size = computed.font_size.?, .is_reversed = computed.text_direction == .right_to_left };
         plan.boxes[0].width = .auto;
@@ -452,6 +464,26 @@ pub const Plan = struct {
         // formatting context (css-display-3 §root).
         plan.boxes[0] = plan.boxes[0].with(.{ .blend = .isolate });
         if (computed.display == .block) plan.boxes[0] = plan.boxes[0].with(.{ .display = .flow_root });
+        return true;
+    }
+
+    /// Has the root of an HTML page paint the background of its body where it has
+    /// none of its own, as if it declared it (css-backgrounds-3
+    /// §body-background). Returns whether the page must be declared again.
+    fn moveBackground(plan: *Plan, arena: Allocator, core: anytype) Allocator.Error!bool {
+        const body = plan.bodyOf() orelse return false;
+        if (plan.tape_nodes[0] == no_node or plan.tape_nodes[body] == no_node or plan.mayContain(body)) return false;
+        const root = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = plan.tape_nodes[0] });
+        if (root.background.a != 0 or hasImages(root)) return false;
+        const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = plan.tape_nodes[body] });
+        if (computed.display == .none or computed.display == .contents or (computed.background.a == 0 and !hasImages(computed))) return false;
+        const layers: []const style.Background = if (computed.layers) |layers| layers.backgrounds else &.{};
+        plan.boxes[0] = plan.boxes[0].with(.{
+            .background = computed.background,
+            .gradient = try copied(plan.arena, computed.gradient),
+            .backgrounds = try copied(plan.arena, layers),
+        });
+        plan.boxes[body] = plan.boxes[body].with(.{ .background = .transparent, .backgrounds = &.{} });
         return true;
     }
 
@@ -528,21 +560,29 @@ pub const Plan = struct {
     /// when both are (css-overflow-3 §overflow-propagation). The window cuts
     /// what the viewport would.
     fn overflowSource(plan: *const Plan, arena: Allocator, core: anytype) Allocator.Error!?Document.Index {
-        const document = &plan.page.document;
         if (try plan.isClipping(arena, core, 0)) return 0;
+        const body = plan.bodyOf() orelse return null;
+        return if (!plan.mayContain(body) and try plan.isClipping(arena, core, body)) body else null;
+    }
+
+    /// The body of an HTML page, or null.
+    fn bodyOf(plan: *const Plan) ?Document.Index {
+        const document = &plan.page.document;
         if (!document.isHtml(0, "html")) return null;
         var children = document.children(0);
         while (children.next()) |child| {
-            if (document.kind(child) != .element or !document.isHtml(child, "body")) continue;
-            // Containment of either keeps the overflow of the body its own
-            // (css-contain-2 §contain-property).
-            for ([_]Document.Index{ 0, child }) |node| {
-                if (document.attribute(node, "style")) |declarations| if (setsContain(declarations)) return null;
-            }
-            if (hasRuleOfRoots(plan.page.sheet, setsContain)) return null;
-            return if (try plan.isClipping(arena, core, child)) child else null;
+            if (document.kind(child) == .element and document.isHtml(child, "body")) return child;
         }
         return null;
+    }
+
+    /// Whether the root or `body` may be contained, which keeps what the body
+    /// declares its own (css-contain-2 §contain-property).
+    fn mayContain(plan: *const Plan, body: Document.Index) bool {
+        for ([_]Document.Index{ 0, body }) |node| {
+            if (plan.page.document.attribute(node, "style")) |declarations| if (setsContain(declarations)) return true;
+        }
+        return hasRuleOfRoots(plan.page.sheet, setsContain);
     }
 
     /// Whether `sets` holds for the declarations of a rule of `sheet` whose
@@ -971,6 +1011,63 @@ fn hasImages(computed: Computed) bool {
     const layers = computed.layers orelse return false;
     for (layers.backgrounds) |layer| if (layer.image != .none) return true;
     return false;
+}
+
+/// Whether `layers` have images, each of which has its place and its size
+/// whatever the height of the element.
+fn areFromTop(layers: []const style.Background) bool {
+    var has_image = false;
+    for (layers) |layer| {
+        if (layer.image != .none) has_image = true;
+        const is_picture = switch (layer.image) {
+            .none => continue,
+            .url, .picture => true,
+            else => false,
+        };
+        const height = switch (layer.size) {
+            .contain, .cover => return false,
+            .size => |size| size.height,
+        };
+        const has_height = switch (height) {
+            .auto => is_picture,
+            .length => |length| length.percent == 0,
+            .calculation => false,
+        };
+        const is_tiled = layer.repeat_y == .repeat or layer.repeat_y == .no_repeat;
+        if (!has_height or !is_tiled or layer.position.y.percent != 0 or layer.attachment != .scroll) return false;
+    }
+    return has_image;
+}
+
+/// `value` with all that it points at in `arena`.
+fn copied(arena: Allocator, value: anytype) Allocator.Error!@TypeOf(value) {
+    const T = @TypeOf(value);
+    switch (@typeInfo(T)) {
+        .optional => return if (value) |one| try copied(arena, one) else null,
+        .pointer => |pointer| switch (pointer.size) {
+            .one => {
+                const made = try arena.create(pointer.child);
+                made.* = try copied(arena, value.*);
+                return made;
+            },
+            .slice => {
+                const made = try arena.dupe(pointer.child, value);
+                for (made) |*one| one.* = try copied(arena, one.*);
+                return made;
+            },
+            .many, .c => comptime unreachable,
+        },
+        .@"struct" => |container| {
+            var made = value;
+            if (container.layout != .auto) return made;
+            inline for (container.field_names) |name| @field(made, name) = try copied(arena, @field(value, name));
+            return made;
+        },
+        .@"union" => switch (value) {
+            inline else => |payload, tag| return @unionInit(T, @tagName(tag), try copied(arena, payload)),
+        },
+        else => return value,
+    }
 }
 
 /// The box of an anonymous paragraph, which no selector counts: a block
