@@ -20,6 +20,7 @@ const contoured = @import("scene/contoured.zig");
 pub const Outline = @import("scene/Outline.zig");
 const plane_clip = @import("scene/plane_clip.zig");
 const border_image = @import("scene/border_image.zig");
+const Highlight = @import("selection/Highlight.zig");
 const PlaneGroups = @import("scene/PlaneGroups.zig");
 const plane_views = @import("scene/plane_views.zig");
 pub const fade = @import("scene/fade.zig");
@@ -1058,7 +1059,10 @@ pub const Extras = bitpack struct(u8) {
     /// A paint put an effect group into a plane, or a view, which may hold
     /// one. `PlaneGroups.spread` looks for groups there. It stays set too.
     plane_groups: bool = false,
-    reserved: u5 = 0,
+    /// Text or a picture shows selected, which `Highlight.splice` puts
+    /// among the items.
+    highlight: bool = false,
+    reserved: u4 = 0,
 };
 
 /// The curve of a rounded clip, as `compose` hands it to a renderer: what
@@ -1954,6 +1958,9 @@ pub const Scene = struct {
     plane_groups: PlaneGroups = .empty,
     /// Counts the passes of `plane_views.measure`.
     plane_pass: u32 = 0,
+    /// What shows a person's selection, made with the first one. The scene
+    /// frees it.
+    highlight: ?*Highlight = null,
     /// Moves on with each frame that may have changed more than what records
     /// hold, their marks of groups left out. A renderer keeps what it worked
     /// out of the rest while this stands, and never at 0, where a scene made
@@ -2037,6 +2044,10 @@ pub const Scene = struct {
         scene.curves.deinit(gpa);
         scene.placement_curves.deinit(gpa);
         scene.plane_groups.deinit(gpa);
+        if (scene.highlight) |highlight| {
+            highlight.deinit(gpa);
+            gpa.destroy(highlight);
+        }
         scene.* = undefined;
     }
 };
@@ -4030,7 +4041,15 @@ fn forgetHidden(tape: *Tape, hidden: []const u32) void {
     const ends = tape.nodes.items(.end);
     var targets = tape.targets.items;
     for (hidden) |first| {
-        for (first..ends[first]) |n| forgetHeld(tape, @intCast(n));
+        for (first..ends[first]) |n| switch (tape.nodes.items(.kind)[n]) {
+            .text => {
+                const run = &tape.texts.items[tape.nodes.items(.payload)[n]];
+                run.first_record = 0;
+                run.end_record = 0;
+            },
+            .icon => tape.icons.items[tape.nodes.items(.payload)[n]].record = Tape.Target.no_record,
+            .box, .slot => {},
+        };
         while (targets.len != 0 and targets[0].node < first) targets = targets[1..];
         while (targets.len != 0 and targets[0].node < ends[first]) : (targets = targets[1..]) targets[0].record = Tape.Target.no_record;
     }
@@ -6409,6 +6428,8 @@ fn orderLines(tape: *Tape, segment: *Segment, p: u32) Allocator.Error!void {
     if (kept.fragment_records.items.len != fragments.len or kept.records_layouts != kept.layouts) return;
     const records = segment.records.items;
     const start = tape.texts.items[payloads[paragraph + 1]].end_record;
+    // A plane or what the view hands holds them.
+    if (start > records.len) return;
     // The records paint drew for the paragraph: its quads and its runs'.
     var end = start;
     var count: usize = 0;
@@ -7162,6 +7183,7 @@ noinline fn composeExtras(comptime has_damage: bool, scene: *Scene, gpa: Allocat
             inline else => |curves| composeSegment(has_damage, .{ .bars = bars, .curves = curves }, scene, root, .{}, whole, 1, is_damaged, if (curves) Curve.none else {}),
         },
     }
+    if (scene.extras.highlight) try Highlight.splice(scene, gpa, 0);
     if (!scene.extras.plane_groups) return;
     if (has_damage) plane_views.place(scene);
     if (scene.effects.items.len != 0 or scene.contours.items.len != 0) try PlaneGroups.spread(scene, gpa, 0, .compose);
@@ -7212,6 +7234,7 @@ pub fn composeTop(scene: *Scene, gpa: Allocator, comptime has_damage: bool) Allo
             },
         }
     }
+    if (extras.highlight) try Highlight.splice(scene, gpa, first_item);
     if (extras.plane_groups and (scene.effects.items.len != 0 or scene.contours.items.len != 0)) try PlaneGroups.spread(scene, gpa, first_item, .top);
 }
 
@@ -8647,9 +8670,7 @@ inline fn paintContent(
             const drawn = try paintLaidText(scene, gpa, system, frame, tape, out, @intCast(n));
             if (is_held) {
                 if (tape.bullets != null) try paintHeldBullet(scene, gpa, system, tape, out, @intCast(n));
-                const run = &tape.texts.items[nodes.items(.payload)[n]];
-                run.first_record = 0;
-                run.end_record = 0;
+                forgetHeld(tape, @intCast(n));
             } else {
                 low.* = @min(low.*, @Vector(2, f32){ drawn.x, drawn.y });
                 high.* = @max(high.*, @Vector(2, f32){ drawn.x + drawn.w, drawn.y + drawn.h });
@@ -8673,8 +8694,8 @@ fn forgetHeld(tape: *Tape, n: u32) void {
     switch (nodes.items(.kind)[n]) {
         .text => {
             const run = &tape.texts.items[nodes.items(.payload)[n]];
-            run.first_record = 0;
-            run.end_record = 0;
+            run.first_record |= Tape.Text.held_flag;
+            run.end_record |= Tape.Text.held_flag;
         },
         .icon => tape.icons.items[nodes.items(.payload)[n]].record = Tape.Target.no_record,
         .box, .slot => {},
@@ -8944,7 +8965,7 @@ noinline fn withMounted(planes: []const Plane, which: u32, box: Rect, scale: f32
 /// `index` a rectangle that holds the 3D contexts inside the group too,
 /// with what its filter draws around them. Returns one that holds every
 /// group, or null when the view has none.
-fn growGroups(scene: *Scene, index: u32) ?Rect {
+pub fn growGroups(scene: *Scene, index: u32) ?Rect {
     const groups = scene.effects.items[index].groups.items;
     if (groups.len == 0) return null;
     const records = scene.segments.items[index].records.items;
@@ -9261,6 +9282,21 @@ pub fn emitContext(
 /// `emitContext` for a context of a view, with the marks of the effect
 /// groups in its planes among the records it hands out.
 pub fn emitPlanes(
+    scene: *const Scene,
+    gpa: Allocator,
+    half_planes: *std.ArrayList(space.HalfPlane),
+    index: u32,
+    context: u32,
+    offset: Point,
+    visitor: anytype,
+) Allocator.Error!void {
+    if (!scene.extras.highlight) return emitUncut(scene, gpa, half_planes, index, context, offset, visitor);
+    var cutter = scene.highlight.?.cutter(visitor);
+    return emitUncut(scene, gpa, half_planes, index, context, offset, &cutter);
+}
+
+/// `emitPlanes` without what shows a selection among the records.
+fn emitUncut(
     scene: *const Scene,
     gpa: Allocator,
     half_planes: *std.ArrayList(space.HalfPlane),
