@@ -18,6 +18,7 @@ const css_gaps = @import("gaps.zig");
 const css_grid = @import("grid.zig");
 const css_grid_lanes = @import("grid_lanes.zig");
 const geometry = @import("../geometry.zig");
+const grid_area = @import("grid_area.zig");
 const inline_layout = @import("inline.zig");
 const layout = @import("../layout.zig");
 const logical = @import("../css/logical.zig");
@@ -1530,6 +1531,12 @@ const Walk = struct {
         return grid.template != null or grid.subgrid.isAny();
     }
 
+    /// The first area of a box out of flow in the grid container `n`, or none.
+    fn outsOf(walk: *const Walk, n: u32) u32 {
+        const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, n, orderGrid) orelse return grid_area.Area.none;
+        return walk.tape.grids.items[found].outs;
+    }
+
     /// Whether `n` stacks its boxes down lanes, where it has no rows.
     fn stacksDown(walk: *const Walk, n: u32) bool {
         const found = std.sort.binarySearch(Tape.Grid, walk.tape.grids.items, n, orderGrid) orelse return false;
@@ -2846,6 +2853,7 @@ const Walk = struct {
             walk.state.over = around[0];
             walk.state.under = around[1];
         }
+        const outs = walk.outsOf(n);
         for (range[0]..range[1]) |b| {
             const band = walk.cutOf().bands.items[b];
             if (heads[0] != 0 or heads[1] != 0) {
@@ -2905,6 +2913,11 @@ const Walk = struct {
                 held = walk.gapOver(b, range[0], top, cursor, column);
                 break :moved (try walk.bandAt(b, range[0], .{ top, held }, column, true, true)).?;
             };
+            if (outs != grid_area.Area.none) {
+                const start = walk.contentTop(n);
+                const start_moved = start + shift;
+                grid_area.moveRow(walk.tape.layout_scratch.?.grid_areas.areas.items, outs, .{ band.top - start, band.bottom - start }, .{ top - start_moved, end.bottom - start_moved });
+            }
             if (walk.gapsOf(n)) |gaps| {
                 const start = walk.contentTop(n);
                 const lengths = walk.recordOf(n).?.lengths;
@@ -5568,6 +5581,22 @@ test "a break in an item makes a row of its content higher, and none that a leng
         &.{.{ 100, 0, 50, 30 }},
         &.{.{ 100, 30, 50, 20 }},
     }, &.{ .{ .track = .auto }, .{ .track = .auto } }, &items);
+}
+
+test "the area of a box out of flow goes with a row that a break moves, css-grid-2 §9" {
+    const zero: style.Length = .{ .fixed = 0 };
+    const out: Tree = .{ .box = .{ .position = .absolute, .inset = &.{ .top = zero, .right = zero, .bottom = zero, .left = zero }, .grid_row = &second_track } };
+    const template: css_grid.Template = .{ .rows = &.{ .{ .track = .auto }, .{ .track = .fixed(30) } }, .columns = two_lanes.columns };
+    try expectCut(&.{
+        &.{ .{ 0, 0, 100, 100 }, .{ 100, 0, 100, 100 } },
+        &.{ .{ 0, 0, 50, 100 }, .{ 100, 0, 50, 70 } },
+        &.{.{ 0, 0, 50, 70 }},
+        &.{.{ 100, 0, 50, 70 }},
+        &.{.{ 100, 70, 100, 30 }},
+    }, .block(.{ .height = .{ .fixed = 100 } }, &two_filled, &.{.{ .box = .{ .display = .block, .position = .relative, .grid = &template }, .of = &.{
+        inCell(&first_track, &first_track, .block(.{}, &.{}, &.{ .kept(70), .kept(70) })),
+        out,
+    } }}));
 }
 
 test "an item that ended above a break before its last row does not go on under it, css-break-3 §3.1" {
