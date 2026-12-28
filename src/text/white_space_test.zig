@@ -185,6 +185,14 @@ test "a segment break after a zero width space goes, though a float stands betwe
     try expectLines(&window, &.{"a\u{200b}\u{fffc}b"});
 }
 
+test "a segment break at the start of a box goes with the text before it, however long that text grew" {
+    const letters: [40][3]u8 = comptime @splat("\u{4e00}".*);
+    const more: []const Item = comptime &.{ .{ .open = "b" }, .{ .text = "\n" ++ std.mem.asBytes(&letters) }, .close };
+    var window = try open(comptime &[_]Item{.{ .text = "\u{4e00}" }} ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more ++ more, ".p { white-space: normal }");
+    defer window.deinit();
+    try testing.expectEqual(3 + 12 * 40 * 3, keptOf(&window).shaped.text.items.len);
+}
+
 test "under plaintext each forced break starts a bidi paragraph with a direction of its own" {
     var window = try open(&.{.{ .text = "ab\n\u{5d0}\u{5d1}" }}, ".p { width: 80px; white-space: pre; unicode-bidi: plaintext; text-align: start }");
     defer window.deinit();

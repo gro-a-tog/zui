@@ -2158,6 +2158,8 @@ noinline fn appendShown(gpa: Allocator, tape: *const Tape, run: Tape.Text, bytes
     const value: style.TextSpacing = if (run.spacing == .none) .{} else tape.spacings.?.get(run.spacing);
     const unit = &shaped.units.items[shaped.units.items.len - 1];
     if (value.wrapping.changesText()) {
+        // What stands before is a piece of the text, which must stay in its place.
+        try shaped.text.ensureUnusedCapacity(gpa, bytes.len);
         var state = spaceBefore(tape, shaped, first, value);
         const before = state.before;
         // One that starts a line leaves no place for that line to end.

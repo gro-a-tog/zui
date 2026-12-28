@@ -19,7 +19,7 @@ pub const State = struct {
     /// which leaves its soft wrap opportunity (css-text-3 §4.1.1).
     has_lost_space: bool = false,
     /// The text before the bytes, where the list that `append` appends to does
-    /// not end in it.
+    /// not end in it. It may lie in that list, which then has room for the bytes.
     before: []const u8 = "",
     language: Language = .none,
 };
