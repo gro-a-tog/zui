@@ -39,7 +39,8 @@ pub const max_holes = 8;
 pub const Hole = struct {
     /// Its name, in the sheet's source.
     name: []const u8,
-    /// `.universal` for one of no typed syntax, whose tokens `Pins` holds.
+    /// `.universal` for one of no typed syntax, whose tokens `Pins` holds,
+    /// which `compile` gives the syntax of `Pins.stand_in`.
     syntax: registered.Syntax,
     /// For each number of its value, the least and the most it may be for
     /// `fill`, the probes past which read other than predicted.
@@ -427,6 +428,10 @@ fn compileIn(arena_state: *std.heap.ArenaAllocator, gpa: Allocator, sheet: *cons
     const compiled: Holes = .{ .holes = holes, .prototype = prototype, .moves = moves.items, .forms = forms, .arena = undefined };
     const joint = try prober.read(values[0..holes.len], null) orelse return null;
     if (joint.shape != first.shape or !compiled.predicts(first.leaves, values[0..holes.len], joint.leaves)) return null;
+    // No leaf follows a pinned hole, so `fill` takes it as its stand-in.
+    for (holes) |*hole| {
+        if (hole.syntax == .universal) hole.syntax = Pins.stand_in.syntaxOf();
+    }
     return compiled;
 }
 
@@ -622,14 +627,13 @@ fn leafAt(compiled: *const Holes, l: u32, was: Leaf, values: []const registered.
 /// Whether `values`, the holes' computed values, lie where the moves hold.
 pub fn isInside(compiled: *const Holes, values: []const registered.Typed) bool {
     if (formsOf(values) != compiled.forms) return false;
-    for (compiled.holes, values) |hole, value| {
-        if (hole.syntax == .universal) continue;
+    for (compiled.holes, values) |*hole, value| {
         if (value.syntaxOf() != hole.syntax) return false;
-        const numbers = numbersOf(value);
-        for (0..partsOf(hole.syntax)) |part| {
-            if (!std.math.isFinite(numbers[part])) return false;
-            if (numbers[part] < hole.low[part] or numbers[part] > hole.high[part]) return false;
-        }
+        const numbers: @Vector(2, f64) = numbersOf(value);
+        const low: @Vector(2, f64) = hole.low;
+        const high: @Vector(2, f64) = hole.high;
+        // A NaN lies in no range, and the range of a fitted number is finite.
+        if (!@reduce(.And, (numbers >= low) & (numbers <= high))) return false;
     }
     return true;
 }
