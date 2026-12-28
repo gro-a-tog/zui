@@ -2487,9 +2487,10 @@ pub const Scratch = struct {
         /// Fills in each edge that only the span beside it shows, `spacing`
         /// away.
         fn fill(spans: []Span, spacing: f32) void {
-            for (1..spans.len) |i| {
-                if (std.math.isNan(spans[i].start)) spans[i].start = spans[i - 1].end + spacing;
-                if (std.math.isNan(spans[i - 1].end)) spans[i - 1].end = spans[i].start - spacing;
+            if (spans.len == 0) return;
+            for (spans[0 .. spans.len - 1], spans[1..]) |*before, *span| {
+                if (std.math.isNan(span.start)) span.start = before.end + spacing;
+                if (std.math.isNan(before.end)) before.end = span.start - spacing;
             }
         }
 
@@ -5584,6 +5585,21 @@ test "a column and a group of columns paint under a cell in a row that CSS makes
         .{ .x = 4, .y = 70, .w = 20, .h = 14 },
         .{ .x = 0, .y = 88, .w = 20, .h = 10 },
     }, painted);
+}
+
+test "a table with columns and no row paints nothing, in either model (CSS 2.2 §17.5)" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const red: Color = comptime .rgb(0xff0000);
+    const column: Node = comptime .{ .box = .{ .display = .table_column, .background = red } };
+    const group: Node = comptime .{ .box = .{ .display = .table_column_group, .background = red }, .inside = &.{column} };
+    const driver = try harness.openWindow(Boxes(&.{
+        .{ .box = .{ .display = .table, .border_collapse = .collapse }, .inside = &.{group} },
+        .{ .box = .{ .display = .table }, .inside = &.{ column, column } },
+    }), .{}, .{ .size = .{ .w = 100, .h = 100 } });
+    const painted = try paintedOf(driver, .quad);
+    defer testing.allocator.free(painted);
+    try testing.expectEqualSlices(geometry.Rect, &.{}, painted);
 }
 
 test "a table whose columns come first paints in tree order" {
