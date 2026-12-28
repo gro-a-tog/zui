@@ -3156,6 +3156,9 @@ pub fn shiftPart(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, 
         inner.shift = own;
         inner.corner = .fromParts(.{ @floatCast(base.x - before.x + now.x), @floatCast(base.y - before.y + now.y) });
         if (!inner.is_shaped or std.math.isNan(inner.limit)) continue;
+        // One out of flow in the box may not be measured yet, and still hold
+        // the elements of a paragraph that the last tape had in its place.
+        if (inner.placed.items.len != next - node - 1) continue;
         if (!inner.placed_corner.eql(inner.corner)) {
             inner.layouts +%= 1;
             try placeInside(tape, paragraphs, q, inner.limit, scale);
