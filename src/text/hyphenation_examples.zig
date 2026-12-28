@@ -263,6 +263,34 @@ test "a hyphen counts in the width of its row, and a word that an inline box cut
     }
 }
 
+test "a hyphen has the size, the string and the baseline of the text that it ends (css-text-4 §5.3)" {
+    // The span's "a", its soft hyphen and each character of its hyphen are 16
+    // wide and 32 high.
+    const page: Page.Props = .{ .words = "a\u{ad}", .rest = "bbbbb", .lang = null, .is_paragraph = true };
+    inline for (.{
+        .{ ".p { width: 48px } .p > * { font-size: 32px }", 3 },
+        .{ ".p { width: 48px } .p > * { font-size: 32px; vertical-align: super }", 3 },
+        .{ ".p { width: 64px } .p > * { font-size: 32px; hyphenate-character: \"==\" }", 4 },
+    }) |case| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Page, page, .{ .sheet = block ++ ".p { hyphens: manual }" ++ case[0] });
+        defer window.deinit();
+        try window.frame();
+        const records = try window.renderer.records(testing.allocator);
+        defer testing.allocator.free(records);
+        var rects: [16]geometry.Rect = undefined;
+        var count: usize = 0;
+        for (records) |record| {
+            if (record.kind != .glyph) continue;
+            rects[count] = record.rect;
+            count += 1;
+        }
+        try testing.expectEqual(case[1] + 5, count);
+        for (rects[1..case[1]], 1..) |rect, i| {
+            try testing.expectEqual(geometry.Rect{ .x = @floatFromInt(16 * i), .y = rects[0].y, .w = rects[0].w, .h = rects[0].h }, rect);
+        }
+    }
+}
+
 test "a row ends at a soft hyphen only where its hyphen fits, in a text as in a paragraph" {
     var buffer: [16]f32 = undefined;
     inline for (.{ false, true }) |is_paragraph| {

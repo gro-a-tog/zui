@@ -860,6 +860,8 @@ pub const Lines = struct {
     /// layout reads one comparison of it.
     wrapping: text_wrap.Wrapping = .none,
     hyphen_width: f32 = 0,
+    /// The hyphens of the units that have another, in the paragraph's `Marks`.
+    own_hyphens: []const OwnHyphen = &.{},
     /// The marks that `hanging-punctuation` hangs at the start of the first
     /// line, by its width, and at each break where one may (css-text-3 §8.2).
     start_hang: f32 = 0,
@@ -1436,7 +1438,7 @@ pub const Lines = struct {
         if (!content.isRightToLeft(line.first)) std.mem.reverse(u32, order);
         const shown = contentEnd(content, line.*);
         const hidden_before = lines.hidden.items.len;
-        var width = line.width - if (line.mark == .hyphen) lines.hyphen_width else 0;
+        var width = line.width - if (line.mark == .hyphen) lines.hyphenWidth(line.end) else 0;
         var i: usize = 0;
         while (i < order.len) {
             const cluster = glyphs[order[i]].cluster;
@@ -1474,7 +1476,7 @@ pub const Lines = struct {
         var shown = line.*;
         shown.end = at.glyph;
         line.end = if (mark == .overflow) at.glyph else contentEnd(content, shown);
-        line.width = @max(0, at.content_end - line.x) + lines.markWidth(mark) + if (mark == .overflow) 0 else Clone.after(lines.clones.items, at.glyph);
+        line.width = @max(0, at.content_end - line.x) + lines.markWidth(mark, at.glyph) + if (mark == .overflow) 0 else Clone.after(lines.clones.items, at.glyph);
         line.mark = mark;
     }
 
@@ -1505,15 +1507,20 @@ pub const Lines = struct {
         return lines.blocks.items.len != 0 and block_item.startsAt(lines, content, first);
     }
 
-    /// The width of `mark` at the end of a line.
-    fn markWidth(lines: *const Lines, mark: Marks.Kind) f32 {
+    /// The width of `mark` at the end of a line that ends before glyph `end`.
+    fn markWidth(lines: *const Lines, mark: Marks.Kind, end: u32) f32 {
         return switch (mark) {
             .none => 0,
-            .hyphen => lines.hyphen_width,
+            .hyphen => lines.hyphenWidth(end),
             .ellipsis => lines.ellipsis_width,
-            .hyphen_ellipsis => lines.hyphen_width + lines.ellipsis_width,
+            .hyphen_ellipsis => lines.hyphenWidth(end) + lines.ellipsis_width,
             .overflow => lines.overflow_width,
         };
+    }
+
+    /// The width of the hyphen that a line ending before glyph `end` shows.
+    fn hyphenWidth(lines: *const Lines, end: u32) f32 {
+        return OwnHyphen.widthBefore(lines.own_hyphens, end) orelse lines.hyphen_width;
     }
 
     /// Where `line`, the last that a clamp shows, ends before the block ellipsis
@@ -1527,8 +1534,8 @@ pub const Lines = struct {
         const has_hyphen = line.mark == .hyphen;
         const edges = Clone.after(lines.clones.items, line.end);
         // A mark before the ellipsis is no longer at the line's end.
-        const width = line.width - edges - if (has_hyphen) lines.hyphen_width else -lines.hungBy(content, line);
-        if (width + edges + (if (has_hyphen) lines.hyphen_width else 0) <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
+        const width = line.width - edges - if (has_hyphen) lines.hyphenWidth(line.end) else -lines.hungBy(content, line);
+        if (width + edges + (if (has_hyphen) lines.hyphenWidth(line.end) else 0) <= room + wrap.tolerance) return .{ .glyph = line.end, .x = line.x + width, .content_end = line.x + width, .mandatory = !has_hyphen, .kind = if (has_hyphen) .hyphen else .soft };
         const from = std.sort.partitionPoint(wrap.Break, content.breaks, line.first, isBreakBefore);
         var kept: ?wrap.Break = null;
         for (content.breaks[from..]) |b| {
@@ -2212,12 +2219,12 @@ pub const Lines = struct {
         }
         if (lines.gaps.items.len != 0) autospace.openRow(lines.gaps.items, line.first, line.end, levels, gaps);
         const broken = if (line.mark.hasHyphen()) brokenAgainst(content, line) else null;
-        if (broken) |g| gaps[g - line.first][if (content.isRightToLeft(line.first)) 1 else 0] += lines.hyphen_width;
+        if (broken) |g| gaps[g - line.first][if (content.isRightToLeft(line.first)) 1 else 0] += lines.hyphenWidth(line.end);
         // The white space that hangs at the end of a line that reads right to
         // left goes past its left, and the line's mark stands at its left.
         var pen = line.offset;
         if (content.isRightToLeft(line.first)) {
-            pen += lines.markWidth(line.mark) - if (broken != null) lines.hyphen_width else 0;
+            pen += lines.markWidth(line.mark, line.end) - if (broken != null) lines.hyphenWidth(line.end) else 0;
             if (!line.hides_glyphs) pen -= hangOf(content, line) - advancesIn(content.glyphs, shown, line.end);
             pen -= lines.hungBy(content, line);
         }
@@ -2290,7 +2297,7 @@ pub const Lines = struct {
         const g = brokenAgainst(content, line) orelse return null;
         const x = lines.positions.items[g].x;
         if (content.isRightToLeft(line.first)) return x - content.offsets[g] + content.glyphs[g].advance;
-        return x + content.offsets[g] - lines.hyphen_width;
+        return x + content.offsets[g] - lines.hyphenWidth(line.end);
     }
 
     /// Returns the fragment of box `b`, which is `part` of `line`, and gives
@@ -2903,6 +2910,8 @@ fn usesEmergency(wrapping: text_wrap.Wrapping, limit: f32) bool {
 const Hyphen = struct {
     /// 0 for a paragraph that shows none.
     width: f32 = 0,
+    /// As `Lines.own_hyphens`.
+    own: []const OwnHyphen = &.{},
     text: []const u8 = "",
     glyphs: []const text.ShapedGlyph = &.{},
     /// The paragraph's breaks, where one is by the patterns.
@@ -2915,7 +2924,7 @@ const Hyphen = struct {
     fn of(lines: *const Lines, content: Content) Hyphen {
         const hangs = lines.hangs.items;
         if (!lines.wrapping.hyphens.showsHyphen() or lines.hyphen_width == 0) return .{ .glyphs = content.glyphs, .hangs = hangs, .avoids = lines.avoids.items, .clones = lines.clones.items };
-        return .{ .width = lines.hyphen_width, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{}, .hangs = hangs, .avoids = lines.avoids.items, .clones = lines.clones.items };
+        return .{ .width = lines.hyphen_width, .own = lines.own_hyphens, .text = content.text, .glyphs = content.glyphs, .breaks = if (lines.has_patterns) content.breaks else &.{}, .hangs = hangs, .avoids = lines.avoids.items, .clones = lines.clones.items };
     }
 
     /// The room that a line ending at `b` takes past its content: for its
@@ -2938,9 +2947,8 @@ const Hyphen = struct {
     fn widthAt(hyphen: Hyphen, b: wrap.Break) f32 {
         if (hyphen.hangs.len != 0) if (hanging.Hang.find(hyphen.hangs, b.glyph)) |hang| return -hang.width;
         if (hyphen.width == 0 or b.mandatory or b.glyph >= hyphen.glyphs.len) return 0;
-        if (b.kind == .hyphen) return hyphen.width;
-        const cluster = hyphen.glyphs[b.glyph].cluster;
-        return if (std.mem.endsWith(u8, hyphen.text[0..cluster], soft_hyphen)) hyphen.width else 0;
+        if (b.kind != .hyphen and !std.mem.endsWith(u8, hyphen.text[0..hyphen.glyphs[b.glyph].cluster], soft_hyphen)) return 0;
+        return OwnHyphen.widthBefore(hyphen.own, b.glyph) orelse hyphen.width;
     }
 
     /// The break of `breaks` before `end` that ends a line from glyph `first`
@@ -2990,6 +2998,33 @@ const Hyphen = struct {
         if (width == 0) return;
         line.mark = .hyphen;
         line.width += width;
+    }
+};
+
+/// The hyphen of a unit whose text has another font or size than the
+/// paragraph's, or asks for another string.
+pub const OwnHyphen = struct {
+    /// The unit's glyphs, the first of them and one past the last.
+    first: u32,
+    end: u32,
+    /// As `Marks.size`.
+    size: u32,
+    mark: Marks.Mark,
+
+    /// That of `hyphens`, which stand in the order of their glyphs, in which a
+    /// line that ends before glyph `end` ends, or null for the paragraph's.
+    pub fn before(hyphens: []const OwnHyphen, end: u32) ?*const OwnHyphen {
+        if (hyphens.len == 0) return null;
+        return &hyphens[std.sort.binarySearch(OwnHyphen, hyphens, end, orderEnd) orelse return null];
+    }
+
+    fn widthBefore(hyphens: []const OwnHyphen, end: u32) ?f32 {
+        return (before(hyphens, end) orelse return null).mark.width;
+    }
+
+    fn orderEnd(end: u32, hyphen: OwnHyphen) std.math.Order {
+        if (end <= hyphen.first) return .lt;
+        return if (end > hyphen.end) .gt else .eq;
     }
 };
 
@@ -3843,6 +3878,8 @@ pub const Marks = struct {
     size: u32 = 0,
     glyphs: std.ArrayList(text.ShapedGlyph) = .empty,
     hyphen: ?Mark = null,
+    /// The hyphens of the units that have another, in the order of their glyphs.
+    own_hyphens: std.ArrayList(OwnHyphen) = .empty,
     ellipsis: ?Mark = null,
     overflow: ?Mark = null,
     /// The room before `overflow` where it is a string.
@@ -3882,12 +3919,14 @@ pub const Marks = struct {
 
     pub fn deinit(marks: *Marks, gpa: Allocator) void {
         marks.glyphs.deinit(gpa);
+        marks.own_hyphens.deinit(gpa);
         marks.* = undefined;
     }
 
     pub fn clearRetainingCapacity(marks: *Marks) void {
         marks.glyphs.clearRetainingCapacity();
-        marks.* = .{ .glyphs = marks.glyphs };
+        marks.own_hyphens.clearRetainingCapacity();
+        marks.* = .{ .glyphs = marks.glyphs, .own_hyphens = marks.own_hyphens };
     }
 
     /// Keeps a copy of the glyphs of `mark`.
@@ -3926,6 +3965,7 @@ pub const Marks = struct {
         for ([_]?Mark{ marks.hyphen, marks.ellipsis, marks.overflow }) |mark| {
             if (mark) |found| most = @max(most, found.end - found.first);
         }
+        for (marks.own_hyphens.items) |own| most = @max(most, own.mark.end - own.mark.first);
         return most;
     }
 };

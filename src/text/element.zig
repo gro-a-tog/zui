@@ -2533,24 +2533,46 @@ noinline fn shapeMarks(system: anytype, gpa: Allocator, tape: *const Tape, parag
         marks.overflow_room = try .of(system, gpa, overflow.string, value.autospaceIn(), value.autospace_size, anchor.font, px);
     }
     if (wrapping.hyphens.showsHyphen() and (kept.shaped.tailored.patterns or std.mem.find(u8, kept.shaped.text.items, "\u{ad}") != null)) {
-        const glyphs = if (value.hyphenation.character.slice()) |string|
-            try system.shapeString(gpa, string, anchor.font, px, direction, value.writing)
-        else
-            try markGlyphs(system, gpa, anchor.font, px, value.writing, "\u{2010}", "-");
-        marks.hyphen = try marks.append(paragraphs.gpa, glyphs);
-        const device: spacing.Device = .of(value, anchor.size, scale);
-        if (device.letter != 0) spaceHyphen(marks, device.letter);
+        marks.hyphen = try appendHyphen(system, gpa, paragraphs.gpa, marks, anchor, value, scale, direction);
+        if (kept.shaped.units.items.len > 1) try shapeOwnHyphens(system, gpa, tape, paragraphs, p, scale);
     }
 }
 
-/// Moves the characters of the hyphen of `marks` apart by `letter` device
-/// pixels, as `wrap.spaceMark` does.
-fn spaceHyphen(marks: *inline_layout.Marks, letter: f32) void {
-    const hyphen = &marks.hyphen.?;
-    const glyphs = marks.glyphs.items[hyphen.first..hyphen.end];
+/// Shapes the hyphen of each unit of paragraph `p` whose run has another font,
+/// size or hyphen than the anchor's. A hyphen has the style of the text that it
+/// ends (css-text-4 §5.3). Out of line, as few paragraphs have such a unit.
+noinline fn shapeOwnHyphens(system: anytype, gpa: Allocator, tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u32, scale: f32) @TypeOf(system.*).Error!void {
+    const kept = &paragraphs.kept.items[p];
+    const declared = paragraphs.declared.items[p];
+    const anchor = tape.texts.items[declared.anchor];
+    for (kept.shaped.units.items) |unit| {
+        if (unit.is_atomic or unit.first == unit.end) continue;
+        const run = tape.texts.items[tape.nodes.items(.payload)[declared.node + unit.element]];
+        if (run.size == anchor.size and std.meta.eql(run.font, anchor.font) and run.spacing == anchor.spacing) continue;
+        // A run with no spacing of its own has none, and the default string.
+        const value: style.TextSpacing = if (run.spacing == .none) .{} else tape.spacings.?.get(run.spacing);
+        const mark = try appendHyphen(system, gpa, paragraphs.gpa, &kept.marks, run, value, scale, .ofLevel(kept.shaped.base_level));
+        try kept.marks.own_hyphens.append(paragraphs.gpa, .{ .first = unit.first, .end = unit.end, .size = system.keySize(run.size * scale), .mark = mark });
+    }
+}
+
+/// Appends to `marks` the hyphen of `run`, whose spacing is `value`: its
+/// `hyphenate-character`, or the hyphen of its font, with its letter spacing.
+fn appendHyphen(system: anytype, gpa: Allocator, own_gpa: Allocator, marks: *inline_layout.Marks, run: Tape.Text, value: style.TextSpacing, scale: f32, direction: bidi.Direction) @TypeOf(system.*).Error!inline_layout.Marks.Mark {
+    const px = run.size * scale;
+    const shaped = if (value.hyphenation.character.slice()) |string|
+        try system.shapeString(gpa, string, run.font, px, direction, value.writing)
+    else
+        try markGlyphs(system, gpa, run.font, px, value.writing, "\u{2010}", "-");
+    var mark = try marks.append(own_gpa, shaped);
+    const device: spacing.Device = .of(value, run.size, scale);
+    if (device.letter == 0) return mark;
+    // The characters go apart as `wrap.spaceMark` moves them.
+    const glyphs = marks.glyphs.items[mark.first..mark.end];
     std.sort.insertion(text.ShapedGlyph, glyphs, {}, isLeftOf);
-    wrap.spaceMark(glyphs, letter);
-    hyphen.width = wrap.Ellipsis.fromGlyphs(glyphs).width;
+    wrap.spaceMark(glyphs, device.letter);
+    mark.width = wrap.Ellipsis.fromGlyphs(glyphs).width;
+    return mark;
 }
 
 fn isLeftOf(_: void, a: text.ShapedGlyph, b: text.ShapedGlyph) bool {
@@ -3031,6 +3053,7 @@ fn setStyled(kept: *inline_layout.Kept, value: style_text_spacing.TextSpacing, s
     kept.lines.wrapping = wrapping;
     kept.lines.has_patterns = kept.shaped.tailored.patterns;
     kept.lines.hyphen_width = kept.marks.widthOf(.hyphen);
+    kept.lines.own_hyphens = kept.marks.own_hyphens.items;
     kept.lines.ellipsis_width = kept.marks.widthOf(.ellipsis) - kept.marks.ellipsis_hang;
     kept.lines.overflow_width = kept.marks.widthOf(.overflow);
     kept.lines.overflow_room = kept.marks.overflow_room;
@@ -3296,7 +3319,9 @@ noinline fn appendMark(
     target: *scene.Scene,
     made: *std.ArrayList(scene.Record),
 ) @TypeOf(system.*).Error!bool {
-    const mark = kept.marks.of(kind) orelse return true;
+    const own = if (kind == .hyphen) inline_layout.OwnHyphen.before(kept.marks.own_hyphens.items, line.end) else null;
+    const mark = if (own) |found| found.mark else kept.marks.of(kind) orelse return true;
+    const size = if (own) |found| found.size else kept.marks.size;
     // An ellipsis stands after the hyphen.
     const hang = if (line.mark.hasEllipsis()) kept.marks.ellipsis_hang else 0;
     const content_view = kept.shaped.content();
@@ -3306,12 +3331,14 @@ noinline fn appendMark(
     const at = kept.corner.offset();
     const within = if (kind == .hyphen) kept.lines.hyphenWithin(content_view, line) else null;
     const x = at.x + (within orelse (line.offset + if (content_view.isRightToLeft(line.first)) beside else line.stretchedWidth(content_view) - mark.width - beside));
-    const pen: geometry.Point = .{ .x = x, .y = line.top + line.baseline + at.y };
+    // It stands on the baseline of its text, which `vertical-align` may move.
+    const y = if (own != null) kept.lines.positions.items[line.end - 1].y else line.top + line.baseline;
+    const pen: geometry.Point = .{ .x = x, .y = y + at.y };
     const glyphs = kept.marks.glyphs.items[mark.first..mark.end];
     const is_right_to_left = content_view.isRightToLeft(line.first);
     const width = widthOf(glyphs);
     const shown = (if (kind == .ellipsis) shownWidth(kept, line, width, glyphs, is_right_to_left) else null) orelse
-        return appendMarkGlyphs(system, gpa, kept.marks.size, glyphs, pen, scale, mode, target, made);
+        return appendMarkGlyphs(system, gpa, size, glyphs, pen, scale, mode, target, made);
     // The clusters of a string in two directions that the cut keeps need not
     // follow one another.
     var first: usize = 0;
