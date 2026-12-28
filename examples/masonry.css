@@ -1,12 +1,13 @@
 /* The window of examples/masonry.zig. `grid-lanes` puts each card in the column
    that is the shortest so far, or in the first after the last card where several
-   are within `fit-tolerance` of it, and `.rows` stacks the same cards across. */
+   are within `fit-tolerance` of it, and `.rows` stacks the same cards across. A
+   line stands between two lanes and goes around the cards that span both. */
 
 .page { display: flex; flex-direction: column; align-items: stretch; width: 100%; height: 100%; padding: 16px; gap: 16px; background-color: #f1f5f9; color: #0f172a; font-size: 14px; }
 .turn { align-self: flex-start; padding: 8px 16px; border-radius: 8px; background-color: #2563eb; color: #ffffff; }
 .lanes { display: grid-lanes; flex: 1; min-height: 0; gap: 12px; fit-tolerance: 12px; }
-.columns { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
-.rows { grid-template-rows: repeat(4, minmax(0, 1fr)); }
+.columns { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); column-rule: 2px solid #94a3b8; }
+.rows { grid-template-rows: repeat(4, minmax(0, 1fr)); row-rule: 2px solid #94a3b8; }
 .card { display: flex; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px; border-radius: 12px; background-color: #ffffff; box-shadow: 0 1px 3px #0f172a33; }
 .picture { flex: 1; border-radius: 6px; background-color: #93c5fd; }
 .card:nth-child(4n + 2) > .picture { background-color: #fca5a5; }
