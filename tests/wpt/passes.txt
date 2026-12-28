@@ -7392,6 +7392,8 @@ css/css-break/grid/grid-lanes/column-early-breaks-017.html
 css/css-break/grid/grid-lanes/column-early-breaks-018.html
 css/css-break/grid/grid-lanes/column-early-breaks-019.html
 css/css-break/grid/grid-lanes/column-early-breaks-020.html
+css/css-break/grid/grid-lanes/column-fragmented-baselines-001.html
+css/css-break/grid/grid-lanes/column-fragmented-baselines-002.html
 css/css-break/grid/grid-lanes/column-grid-lanes-oof-fragmentation-001.html
 css/css-break/grid/grid-lanes/column-grid-lanes-oof-fragmentation-002.html
 css/css-break/grid/grid-lanes/column-grid-lanes-oof-fragmentation-003.html
@@ -7469,6 +7471,7 @@ css/css-break/grid/grid-lanes/overflow-clip-005.html
 css/css-break/grid/grid-lanes/row-breaks-001.html
 css/css-break/grid/grid-lanes/row-breaks-002.html
 css/css-break/grid/grid-lanes/row-breaks-003.html
+css/css-break/grid/grid-lanes/row-breaks-004.html
 css/css-break/grid/grid-lanes/row-breaks-005.html
 css/css-break/grid/grid-lanes/row-breaks-006.html
 css/css-break/grid/grid-lanes/row-breaks-007.html
@@ -7488,7 +7491,10 @@ css/css-break/grid/grid-lanes/row-expansion-001.html
 css/css-break/grid/grid-lanes/row-expansion-002.html
 css/css-break/grid/grid-lanes/row-expansion-003.html
 css/css-break/grid/grid-lanes/row-expansion-004.html
+css/css-break/grid/grid-lanes/row-expansion-005.html
+css/css-break/grid/grid-lanes/row-expansion-006.html
 css/css-break/grid/grid-lanes/row-expansion-008.html
+css/css-break/grid/grid-lanes/row-fragmented-baselines-001.html
 css/css-break/grid/grid-lanes/row-grid-lanes-oof-fragmentation-001.html
 css/css-break/grid/grid-lanes/row-grid-lanes-oof-fragmentation-002.html
 css/css-break/grid/grid-lanes/row-grid-lanes-oof-fragmentation-003.html
@@ -7503,6 +7509,8 @@ css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-001.html
 css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-002.html
 css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-003.html
 css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-004.html
+css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-005.html
+css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-006.html
 css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-007.html
 css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-008.html
 css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-009.html
@@ -7525,6 +7533,7 @@ css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-025.html
 css/css-break/grid/grid-lanes/row-multi-lane-fragmentation-026.tentative.html
 css/css-break/grid/grid-lanes/row-single-lane-fragmentation-001.html
 css/css-break/grid/grid-lanes/row-single-lane-fragmentation-002.html
+css/css-break/grid/grid-lanes/row-single-lane-fragmentation-003.html
 css/css-break/grid/grid-lanes/row-single-lane-fragmentation-004.tentative.html
 css/css-break/grid/grid-lanes/row-single-lane-fragmentation-005.tentative.html
 css/css-break/grid/grid-lanes/row-single-lane-fragmentation-006.html
@@ -11443,7 +11452,10 @@ css/css-grid/grid-definition/grid-auto-fit-with-calc.html
 css/css-grid/grid-definition/grid-auto-repeat-aspect-ratio-001.html
 css/css-grid/grid-definition/grid-auto-repeat-aspect-ratio-002.html
 css/css-grid/grid-definition/grid-auto-repeat-intrinsic-001.html # positions
+css/css-grid/grid-definition/grid-auto-repeat-max-size-002.html # positions
 css/css-grid/grid-definition/grid-auto-repeat-min-max-size-001.html # positions
+css/css-grid/grid-definition/grid-auto-repeat-min-size-001.html # positions
+css/css-grid/grid-definition/grid-auto-repeat-min-size-002.html # positions
 css/css-grid/grid-definition/grid-auto-repeat-min-size-003.html # positions
 css/css-grid/grid-definition/grid-auto-repeat-min-size-004.html # positions
 css/css-grid/grid-definition/grid-auto-repeat-minmax.html
@@ -11841,11 +11853,17 @@ css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-002a.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-002b.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-003a.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-003b.html
+css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-003c.html
+css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-004a.html
+css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-004b.html
+css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-005a.html
+css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-005b.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-006a.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-006b.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-006c.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-007a.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-007b.html
+css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-008.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-009.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-010.html
 css/css-grid/grid-lanes/baseline/column-grid-lanes-item-baseline-001.html
@@ -11944,6 +11962,10 @@ css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-002-au
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-002-fr.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-002-mix1.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-002-mix2.html
+css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-003-auto.html
+css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-003-fr.html
+css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-004-auto.html
+css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-004-fr.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-005.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-006.html
 css/css-grid/grid-lanes/intrinsic-sizing/grid-lanes-intrinsic-sizing-rows-007-ref.html
@@ -12108,6 +12130,7 @@ css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/c
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/column-line-names-006.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/column-line-names-010.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/column-line-names-011.html
+css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/column-line-names-012.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/column-line-names-013.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/column-line-names-014.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/column-line-names-015.html
@@ -12119,6 +12142,7 @@ css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/r
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-006.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-010.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-011.html
+css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-012.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-013.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-014.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/line-names/row-line-names-015.html
@@ -12154,6 +12178,7 @@ css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-subgrid-with-column-standalone-axis-size-002.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-subgrid-with-different-borders-padding-and-gaps-001.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid-lanes/track-sizing/row-subgrid-with-scrollbar-001.html
+css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid/alignment/alignment-left-right-writing-modes.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid/column/grid-lanes-subgrid-001a.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid/column/grid-lanes-subgrid-004.html
 css/css-grid/grid-lanes/subgrid/grid-lanes-subgridded-to-grid/column/grid-lanes-subgrid-005.html
@@ -12217,7 +12242,9 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid-grid-gap-010.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid-grid-gap-011.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid-grid-gap-012.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid-grid-gap-013.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid-grid-gap-014.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid-grid-gap-015.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid-grid-gap-larger-001.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid-grid-gap-larger-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/column-subgrid-grid-gap-normal-001.html
@@ -12234,7 +12261,9 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-gr
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-010.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-011.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-012.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-013.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-014.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-015.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-larger-001.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-larger-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/gap/row-subgrid-grid-gap-normal-001.html
@@ -12303,6 +12332,7 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/colum
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-extra-margin-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-extra-margin-003.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-extra-margin-004.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-extra-margin-005.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-extra-margin-006.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-extra-margin-007.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/column-subgrid-extra-margin-008.html
@@ -12336,6 +12366,7 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-s
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-002.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-003.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-004.html
+css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-005.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-006.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-007.html
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/track-sizing/row-subgrid-extra-margin-008.html
@@ -12404,6 +12435,7 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-005.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-008.html # positions
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-009.html # positions
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-010.html # positions
+css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-011.html # positions
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-012.html # positions
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-013.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/column-auto-repeat-014.html
@@ -12473,6 +12505,7 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-005.tentative.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-006.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-007.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-009.html # positions
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-010.html # positions
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-011.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-012.html
@@ -12482,7 +12515,10 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-018.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-019.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-022.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-023.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-024.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-025.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-027.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-028.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-029.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/intrinsic-auto-repeat/row-auto-repeat-auto-030.html
@@ -12514,6 +12550,8 @@ css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-002.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-003.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-004.html
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-005.html
+css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-007.html # positions
+css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-008.html # positions
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-009.html # positions
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-010.html # positions
 css/css-grid/grid-lanes/track-sizing/auto-repeat/row-auto-repeat-011.html # positions
@@ -12805,6 +12843,7 @@ css/css-grid/subgrid/percentage-track-sizing.html
 css/css-grid/subgrid/placement-implicit-001.html
 css/css-grid/subgrid/repeat-auto-fill-002.html
 css/css-grid/subgrid/repeat-auto-fill-003.html
+css/css-grid/subgrid/repeat-auto-fill-004.html
 css/css-grid/subgrid/repeat-auto-fill-005.html
 css/css-grid/subgrid/repeat-auto-fill-007.html
 css/css-grid/subgrid/row-subgrid-intrinsic-size-transfer-001.html
@@ -13639,6 +13678,7 @@ css/css-multicol/multicol-fill-auto-002.xht
 css/css-multicol/multicol-fill-auto-003.xht
 css/css-multicol/multicol-fill-auto-004.html
 css/css-multicol/multicol-fill-auto-005.html
+css/css-multicol/multicol-fill-auto-block-children-001.xht
 css/css-multicol/multicol-fill-auto-block-children-002.xht
 css/css-multicol/multicol-fill-auto-block-children-003.html
 css/css-multicol/multicol-fill-balance-001.xht
