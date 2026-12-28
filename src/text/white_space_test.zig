@@ -711,6 +711,25 @@ test "each run spreads by its own text-justify" {
     try testing.expectEqual(48 + 8, penOf(&window, 6).x);
 }
 
+test "inter-character opens no gap between two letters of a cursive script (css-text-3 §6.4.4) and between two atomic inlines (§7.2)" {
+    const p = ".p { width: 56px; text-align-last: justify; text-justify: inter-character }";
+    // The line is 32 wide, and its two other places take 12 each.
+    var letters = try open(&.{.{ .text = "\u{645}\u{631}ab" }}, p);
+    defer letters.deinit();
+    for ([_]u32{ 0, 2, 4, 5 }, [_]f32{ 8, 0, 28, 48 }) |offset, x| try testing.expectEqual(x, penOf(&letters, offset).x);
+    // This one is 36 wide, which leaves 10 to each.
+    var blocks = try open(&.{ .{ .text = "a" }, .{ .atomic = "i" }, .{ .atomic = "i" }, .{ .text = "b" } }, p);
+    defer blocks.deinit();
+    for ([_]u32{ 0, 1, 4, 7 }, [_]f32{ 0, 18, 28, 48 }) |offset, x| try testing.expectEqual(x, penOf(&blocks, offset).x);
+}
+
+test "the innermost box around two letters says whether justify parts them (css-text-3 §6.4.1)" {
+    var window = try open(&.{ .{ .open = "b" }, .{ .text = "ab" }, .close, .{ .text = "cd" } }, ".p { width: 48px; text-align-last: justify; text-justify: inter-character } .b { text-justify: none }");
+    defer window.deinit();
+    // The line is 32 wide, and its other two places take 8 each.
+    for ([_]f32{ 0, 8, 24, 40 }, 0..) |x, offset| try testing.expectEqual(x, penOf(&window, @intCast(offset)).x);
+}
+
 test "justify adds room after a word separator of any script (css-text-3 §7.1)" {
     var window = try open(&.{.{ .text = "a\u{1361}b cccc" }}, ".p { width: 40px; white-space: normal; text-align: justify }");
     defer window.deinit();

@@ -504,6 +504,20 @@ pub fn isAround(boxes: []const Box, outer: u32, b: u32) bool {
     return at == outer;
 }
 
+/// The innermost inline box around both box `a` and box `b`, as an index into
+/// `boxes`.
+pub fn commonBox(boxes: []const Box, a: u32, b: u32) u32 {
+    // A box comes after the box around it.
+    var inner = @max(a, b);
+    var other = @min(a, b);
+    while (inner != other) {
+        const outer = boxes[inner].parent;
+        inner = @max(outer, other);
+        other = @min(outer, other);
+    }
+    return inner;
+}
+
 /// Whether a fragment of an inline box that reads in `direction` has the left
 /// and the right edge of the box: its start edge goes where the box `starts`,
 /// on the side it reads from, and its end edge where the box `ends` (CSS 2.2
@@ -911,9 +925,9 @@ pub const Lines = struct {
     has_tabs: bool = false,
     /// Whether the content holds an ogham space mark.
     has_ogham: bool = false,
-    /// For each unit, which places its `text-justify` spreads, where one of a
-    /// paragraph that `justify` spreads differs from the paragraph's own, or
-    /// nothing.
+    /// For each unit and then each inline box, which places its `text-justify`
+    /// spreads, where one of a paragraph that `justify` spreads differs from
+    /// the paragraph's own, or nothing.
     reaches: std.ArrayList(justify.Reach) = .empty,
     /// The edges that `text-box-trim` cuts the line boxes to, which
     /// `text/element.zig` sets for a paragraph that holds the first or the
@@ -3470,20 +3484,6 @@ pub const Shaped = struct {
         shaped.base_level = 0;
         shaped.is_phantom = false;
         shaped.ends_in_floats = false;
-    }
-
-    /// The innermost inline box around both box `a` and box `b`, as an
-    /// index into `boxes`.
-    pub fn commonBox(shaped: *const Shaped, a: u32, b: u32) u32 {
-        // A box comes after the box around it.
-        var inner = @max(a, b);
-        var other = @min(a, b);
-        while (inner != other) {
-            const outer = shaped.boxes.items[inner].parent;
-            inner = @max(outer, other);
-            other = @min(outer, other);
-        }
-        return inner;
     }
 
     /// Advances each tab to its stop on the line that `lines` cuts it to

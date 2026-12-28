@@ -2352,7 +2352,7 @@ noinline fn cutDigits(tape: *const Tape, declared: Tape.Paragraph, shaped: *inli
         defer last = unit;
         const before = last orelse continue;
         if (!std.ascii.isDigit(bytes[at - 1]) or !std.ascii.isDigit(bytes[at])) continue;
-        const combine = combineOf(tape, spacingOfBox(tape, declared, shaped, shaped.commonBox(before.box, unit.box)));
+        const combine = combineOf(tape, spacingOfBox(tape, declared, shaped, inline_layout.commonBox(shaped.boxes.items, before.box, unit.box)));
         if (combine.digits() == null) continue;
         if (combineOf(tape, spacingOfUnit(tape, declared, shaped, before.*)) != combine) continue;
         if (combineOf(tape, spacingOfUnit(tape, declared, shaped, unit.*)) != combine) continue;
@@ -2419,7 +2419,7 @@ fn tailorBoundaries(tape: *const Tape, paragraphs: *inline_layout.Scratch, p: u3
         const is_after_space = !before.is_atomic and white_space.isHanging(bytes, grapheme.previousBoundary(bytes, before.text_end));
         if (is_kept and is_after_space) continue;
         const ids: [2]style_text_spacing.Id = .{ spacingOfUnit(tape, declared, shaped, before), spacingOfUnit(tape, declared, shaped, unit) };
-        const outer = spacingOfBox(tape, declared, shaped, shaped.commonBox(before.box, unit.box));
+        const outer = spacingOfBox(tape, declared, shaped, inline_layout.commonBox(shaped.boxes.items, before.box, unit.box));
         if (is_kept and ids[0] == ids[1] and ids[0] == outer) continue;
         const around = rulesOf(tape, outer);
         var sides: [2]line_break.Rules = .{ rulesOf(tape, ids[0]), rulesOf(tape, ids[1]) };
@@ -2457,7 +2457,7 @@ pub fn spacingOfUnit(tape: *const Tape, declared: Tape.Paragraph, shaped: *const
 /// The spacing that inline box `box` of the paragraph hands its texts: the
 /// anchor's for the root, and otherwise that of a run right inside it, or of
 /// the first run anywhere inside when it holds none.
-fn spacingOfBox(tape: *const Tape, declared: Tape.Paragraph, shaped: *const inline_layout.Shaped, box: u32) style_text_spacing.Id {
+pub fn spacingOfBox(tape: *const Tape, declared: Tape.Paragraph, shaped: *const inline_layout.Shaped, box: u32) style_text_spacing.Id {
     if (box == 0) return tape.texts.items[declared.anchor].spacing;
     const nodes = tape.nodes.slice();
     const kinds = nodes.items(.kind);
