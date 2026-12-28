@@ -205,6 +205,30 @@ test "the items of a list that are views count in their order after one leaves, 
     try expectRenewed(sheet, Declare.around);
 }
 
+test "a reversed list starts at the number of its items after any change (css-lists-3 §4.4.2)" {
+    const Declare = struct {
+        fn items(ui: *Ui, count: usize) void {
+            for (0..count) |_| ui.close(ui.open(.{ .classes = classesOf(&.{"item"}) }));
+        }
+
+        fn shorter(ui: *Ui, is_changed: bool) void {
+            const list = ui.open(.{ .classes = classesOf(&.{"list"}) });
+            defer ui.close(list);
+            items(ui, if (is_changed) 2 else 3);
+        }
+
+        fn later(ui: *Ui, is_changed: bool) void {
+            if (is_changed) ui.close(ui.open(.{}));
+            const list = ui.open(.{ .classes = classesOf(&.{"list"}) });
+            defer ui.close(list);
+            items(ui, if (is_changed) 4 else 3);
+        }
+    };
+    const sheet = ".list { counter-reset: reversed(list-item) } .item { display: list-item; list-style-type: decimal }";
+    try expectRenewed(sheet, Declare.shorter);
+    try expectRenewed(sheet, Declare.later);
+}
+
 /// A line with a box of the display `before`, and `after` once it changed.
 fn Boxed(comptime before: []const u8, comptime after: []const u8) type {
     return struct {

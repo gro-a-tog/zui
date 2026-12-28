@@ -63,8 +63,10 @@ scopes: std.ArrayList(Scope) = .empty,
 /// The starts that the last walk worked out for its reversed counters with
 /// no integer, which the walk after it gives them.
 starts: std.ArrayList(Start) = .empty,
-/// Whether this walk met a reversed counter whose start it works out.
-has_counted: bool = false,
+/// How many of those counters the walk met, and whether it worked out another
+/// start for one than it gave it.
+counted: u32 = 0,
+has_new_start: bool = false,
 /// How deep the quotes the walk has passed nest.
 quote_depth: u32 = 0,
 /// One past the last element inside the element that makes no box that
@@ -951,20 +953,19 @@ pub fn walk(counters: *Counters, styles: *Styles, core: *Core) Allocator.Error!v
     // A walk that ran out of memory left some texts unwritten.
     errdefer counters.is_stale = true;
     counters.walks += 1;
-    counters.has_counted = false;
+    counters.has_new_start = false;
     try counters.walkTree(styles, core);
-    if (!counters.has_counted) {
-        counters.starts.clearRetainingCapacity();
-        return;
-    }
     // The starts the first walk worked out are now known.
-    try counters.walkTree(styles, core);
+    if (counters.has_new_start) try counters.walkTree(styles, core);
+    // The starts of counters that are gone give way once they are the most.
+    if (counters.starts.items.len > 2 * counters.counted) counters.starts.clearRetainingCapacity();
 }
 
 fn walkTree(counters: *Counters, styles: *Styles, core: *Core) Allocator.Error!void {
     counters.stack.clearRetainingCapacity();
     counters.scopes.clearRetainingCapacity();
     counters.quote_depth = 0;
+    counters.counted = 0;
     try counters.walkView(styles, core, Core.root);
     while (counters.stack.pop()) |instance| try counters.finish(core.gpa, instance);
 }
@@ -1046,13 +1047,16 @@ fn leaveScope(counters: *Counters) void {
 /// elements that counted it (css-lists-3 §4.4.2), for the walk after.
 fn finish(counters: *Counters, gpa: Allocator, instance: Instance) Allocator.Error!void {
     if (!instance.is_counted) return;
+    counters.counted += 1;
+    const value = instance.num +% instance.last;
     for (counters.starts.items) |*start| {
         if (start.view == instance.view and start.origin == instance.origin and start.name == instance.name) {
-            start.value = instance.num +% instance.last;
-            return;
+            if (start.value == value) return;
+            start.value = value;
+            break;
         }
-    }
-    try counters.starts.append(gpa, .{ .view = instance.view, .origin = instance.origin, .name = instance.name, .value = instance.num +% instance.last });
+    } else try counters.starts.append(gpa, .{ .view = instance.view, .origin = instance.origin, .name = instance.name, .value = value });
+    counters.has_new_start = true;
 }
 
 fn startOf(counters: *const Counters, row: u32, origin: u32, name: lists.Name) ?i32 {
@@ -1153,7 +1157,7 @@ fn reset(counters: *Counters, gpa: Allocator, row: u32, node: u32, parent: u32, 
         .is_counted = op.is_counted,
     };
     if (op.is_counted) {
-        if (counters.startOf(row, node, op.name)) |start| instance.value = start else counters.has_counted = true;
+        if (counters.startOf(row, node, op.name)) |start| instance.value = start;
     }
     // A sibling's counter of the same name gives way (css-lists-3 §4.4).
     if (counters.changeable(op.name)) |at| {
