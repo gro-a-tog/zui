@@ -1053,8 +1053,7 @@ noinline fn containedAround(scratch: *const Scratch, tape: *const Tape, n: u32, 
     while (true) : (at = parents[at]) {
         if (position == .absolute and (scratch.positionOf(at) != .static or willChangeOf(tape, at).contains_absolute)) return at;
         if (isTransformContainer(tape, at)) return at;
-        // The filter of the root element makes no containing block.
-        if (has_filter and at != 0) if (tape.decorOf(at)) |found| if (tape.decors.items[found].effect.isFilter() and rareLayoutOf(tape, at).display != .contents) return at;
+        if (has_filter and isFilterContainer(tape, at)) return at;
         if (at == 0) return null;
     }
 }
@@ -1074,7 +1073,7 @@ pub noinline fn containerPastSpans(scratch: *const Scratch, tape: *const Tape, n
     var at = parents[n];
     while (true) {
         if (position == .absolute and (scratch.positionOf(at) != .static or willChangeOf(tape, at).contains_absolute)) return at;
-        if (isTransformContainer(tape, at)) return at;
+        if (isTransformContainer(tape, at) or isFilterContainer(tape, at)) return at;
         if (at == 0) return null;
         const spanned = columns.spannedBy(&rareLayoutOf(tape, at));
         at = parents[at];
@@ -1105,6 +1104,14 @@ pub fn isTransformContainer(tape: *const Tape, n: u32) bool {
         .contents => false,
         else => true,
     };
+}
+
+/// Whether the filter of element `n` makes it such a containing block, as that
+/// of the root element does not (filter-effects-1 section 5).
+fn isFilterContainer(tape: *const Tape, n: u32) bool {
+    if (n == 0) return false;
+    const found = tape.decorOf(n) orelse return false;
+    return tape.decors.items[found].effect.isFilter() and rareLayoutOf(tape, n).display != .contents;
 }
 
 /// What `will-change` makes element `n`.

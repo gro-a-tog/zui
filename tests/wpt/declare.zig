@@ -25,7 +25,8 @@ pub const Display = struct {
     is_out_of_flow: bool = false,
     /// Whether it floats.
     is_floating: bool = false,
-    /// Whether it is positioned in flow: `relative` or `sticky`.
+    /// Whether it is positioned in flow, `relative` or `sticky`, or an inline
+    /// box whose filter makes it a containing block as such a position does.
     is_offset: bool = false,
     /// Whether it is a part of a table, which CSS makes a table around where
     /// none holds it: an inline table in an inline box (CSS 2.2 §17.2.1).
@@ -306,6 +307,7 @@ pub const Plan = struct {
             const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = tape_node });
             const position: style.Position = if (computed.placement) |placement| placement.position else .static;
             var now: Display = .of(computed.display, computed.float, position);
+            if (now.outer == .inline_box and isFiltered(&computed)) now.is_offset = true;
             const kind: Ruby = .of(computed.display);
             if (kind != plan.rubies[i]) is_changed = true;
             plan.rubies[i] = kind;
@@ -747,6 +749,13 @@ fn isDecorating(tape: *const Tape, node: u32) bool {
     const decor = tape.decorOf(node) orelse return false;
     const index = tape.decors.items[decor].effect.text_decoration;
     return index != 0 and !std.meta.eql(tape.decorations.?.entries.items[index - 1].declared.line, .none);
+}
+
+/// Whether an element of `computed` has a filter, which makes it the containing
+/// block of what is out of flow in it (filter-effects-1 §5).
+fn isFiltered(computed: anytype) bool {
+    const layers = computed.layers orelse return false;
+    return layers.filter.len != 0 or layers.backdrop_filter.len != 0;
 }
 
 /// Whether the element at `node` of `tape` draws its picture as the file

@@ -7138,6 +7138,16 @@ test "a relative offset inside the containing block of a box out of flow moves t
     try testing.expectEqual(Rect{ .x = 110, .y = 5, .w = 50, .h = 50 }, fragments[1].rect);
 }
 
+test "a box with a filter contains a fixed box over the columns that it goes on in, filter-effects-1 §5" {
+    var harness: Harness = .init(testing.allocator, testing.io, .{});
+    defer harness.deinit();
+    const driver = try harness.openWindow(WillContain, .{}, .{
+        .size = .{ .w = 400, .h = 200 },
+        .sheet = ".columns { display: block; width: 200px; height: 50px; columns: 2; column-gap: 0; column-fill: auto } .will { display: block; margin-left: 10px; height: 80px; filter: blur(0) } .out { display: block; position: fixed; left: 0; bottom: 0; width: 10px; height: 10px }",
+    });
+    try testing.expectEqual(Rect{ .x = 110, .y = 20, .w = 10, .h = 10 }, (try driver.find(.{ .id = .named("out") })).rect);
+}
+
 const LetterColumns = struct {
     /// What the container holds: a block for each column, the same with a
     /// float between them, or the letters themselves.
