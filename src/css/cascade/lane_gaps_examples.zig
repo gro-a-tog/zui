@@ -184,7 +184,7 @@ const Lines = struct {
 test "a warm frame with lines between lanes allocates nothing" {
     var failing: testing.FailingAllocator = .init(testing.allocator, .{});
     var revision: u32 = 0;
-    var window: TestWindow = try .init(failing.allocator(), testing.io, Lines, .{ .revision = &revision }, .{ .sheet = base ++ ".columns { width: 240px; height: 120px; columns: 2; column-gap: 20px }" });
+    var window: TestWindow = try .init(failing.allocator(), testing.io, Lines, .{ .revision = &revision }, .{ .sheet = base ++ ".columns { display: block; width: 240px; columns: 2; column-gap: 20px }" });
     defer window.deinit();
     for (0..2) |_| {
         revision += 1;
@@ -200,5 +200,6 @@ test "a warm frame with lines between lanes allocates nothing" {
         try testing.expectEqual(before.allocated_bytes, failing.allocated_bytes);
         try testing.expectEqual(before.freed_bytes, failing.freed_bytes);
     }
-    try testing.expect(window.core.views.items(.tape)[Core.root].layout_scratch.?.gaps.?.noted.items.len != 0);
+    // The last lanes stand in columns.
+    try testing.expect(window.core.views.items(.tape)[Core.root].layout_scratch.?.gaps.?.spots.items.len != 0);
 }
