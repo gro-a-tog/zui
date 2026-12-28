@@ -670,18 +670,29 @@ const Shelves = struct {
     /// The size of the target, or more on a side where a texture reaches
     /// past it.
     size: [2]u32,
+    /// The most pixels a layer may have along a side.
+    largest: u32,
     x: u32 = 0,
     y: u32 = 0,
     row: u32 = 0,
     /// The home that the filters of backdrops share, since each backdrop's
     /// picture is drawn before the next one's filters.
     shared: scene.PixelRect = .{},
+    /// Where the homes of what is inside the innermost open group begin, or
+    /// null while none of them may give its home up.
+    mark: ?Mark = null,
+
+    const Mark = struct { x: u32, y: u32, row: u32, shared: scene.PixelRect };
 
     /// How many times as tall as `size` the shelves are for the texture
     /// of a group with none around it, which has its own rectangle to go to.
     const texture_heights = 2;
-    /// How many for everything else, which goes undrawn with no home.
+    /// How many for everything else.
     const most_heights = 3;
+    /// How many for what is inside a group and finds no room in those, where
+    /// `largest` allows: a group of the window's size at each depth needs
+    /// one height more, and with no home it draws with no effect.
+    const nested_heights = 6;
 
     /// A home of `rect`'s size in shelves `heights` times as tall as `size`,
     /// and whether it fits. One that does not is `rect` itself, which
@@ -698,6 +709,35 @@ const Shelves = struct {
         shelves.x += rect.w;
         shelves.row = @max(shelves.row, rect.h);
         return .{ home, true };
+    }
+
+    /// A home for something inside a group, or for a step of the innermost
+    /// open one, as `place` gives one. With no room left it takes the homes
+    /// of the groups that closed inside the innermost, since each has drawn
+    /// into its texture by then, and more heights after that.
+    fn placeInside(shelves: *Shelves, rect: scene.PixelRect) struct { scene.PixelRect, bool } {
+        const home, const is_own = shelves.place(rect, most_heights);
+        if (is_own) return .{ home, true };
+        const full = shelves.*;
+        if (shelves.mark) |mark| {
+            shelves.rewind(mark);
+            const again, const has_room = shelves.place(rect, most_heights);
+            if (has_room) return .{ again, true };
+        }
+        const below, const has_room = shelves.place(rect, @max(most_heights, @min(nested_heights, shelves.largest / shelves.size[1])));
+        if (!has_room) shelves.* = full;
+        return .{ below, has_room };
+    }
+
+    fn here(shelves: *const Shelves) Mark {
+        return .{ .x = shelves.x, .y = shelves.y, .row = shelves.row, .shared = shelves.shared };
+    }
+
+    fn rewind(shelves: *Shelves, mark: Mark) void {
+        shelves.x = mark.x;
+        shelves.y = mark.y;
+        shelves.row = mark.row;
+        shelves.shared = mark.shared;
     }
 
     /// Makes the shelves as large as `extent` needs, which may reach past
@@ -727,7 +767,7 @@ const Shelves = struct {
             break :is_free true;
         };
         if (is_free) return home;
-        const own, const is_own = shelves.place(rect, most_heights);
+        const own, const is_own = if (parent == none) shelves.place(rect, most_heights) else shelves.placeInside(rect);
         if (is_own) shelves.shared = own;
         return if (is_own or parent == none) own else null;
     }
@@ -818,6 +858,8 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
     // with whether its mask's records have begun.
     var open: [max_depth]u32 = undefined;
     var masking: [max_depth]bool = undefined;
+    // Where the homes of what each holds begin.
+    var marks: [max_depth]Shelves.Mark = undefined;
     var depth: u32 = 0;
     // The groups open inside the innermost of those that draw with no
     // effect of their own, and the depth among them of the first whose
@@ -827,7 +869,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
     // The alphas of those groups, multiplied, but for one at 0, whose
     // records the walk passes over.
     var faded: f32 = 1;
-    var shelves: Shelves = .{ .size = size };
+    var shelves: Shelves = .{ .size = size, .largest = largest };
     const has_videos = drawn.videos.entries.items.len != 0;
     for (items, 0..) |item, item_index| {
         if (item.len == 0) continue;
@@ -859,7 +901,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     const group = &drawn.effects.items[item.segment].groups.items[mark.?.index];
                     if (ignored != 0 or depth == max_depth) {
                         ignored += 1;
-                        ignore(out, group.alpha, ignored, &faded, &skipping);
+                        ignore(out, bareAlpha(group), ignored, &faded, &skipping);
                         break :open;
                     }
                     const placement = drawn.placements.items[item.placement];
@@ -877,7 +919,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     // rectangle, whose texture the next group there takes
                     // over, as `keep` says. A group inside another has no
                     // such place, and draws with no effect.
-                    const home, const is_own = if (held.isEmpty() or is_backdrop_first) .{ held, false } else shelves.place(held, if (parent == none) Shelves.texture_heights else Shelves.most_heights);
+                    const home, const is_own = if (held.isEmpty() or is_backdrop_first) .{ held, false } else if (parent == none) shelves.place(held, Shelves.texture_heights) else shelves.placeInside(held);
                     // A picture has no step that draws into the layer of
                     // the group around it, so its own rectangle in the
                     // other layer serves it inside a group too. Its
@@ -885,7 +927,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     // state of a view transition over the new one.
                     if (held.isEmpty() or (!is_own and parent != none and group.picture == null)) {
                         ignored += 1;
-                        ignore(out, group.alpha, ignored, &faded, &skipping);
+                        ignore(out, bareAlpha(group), ignored, &faded, &skipping);
                         break :open;
                     }
                     const draw_index: u32 = @intCast(out.draws.items.len);
@@ -917,12 +959,16 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         .alpha = group.alpha,
                         .records = if (parent == none) .first else recordsLayer(group, drawn.filters, out.draws.items[parent].records),
                     };
+                    // The filters of its backdrop keep out of its home.
+                    shelves.mark = null;
                     try planBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &shelves, &draw, @intCast(item_index));
                     if (is_backdrop_first) draw.home = shelves.place(held, Shelves.texture_heights)[0];
                     try placeHeldBackdrop(gpa, out, drawn, group, placement, size, shapes_base, &draw);
                     try out.draws.append(gpa, draw);
                     open[depth] = draw_index;
                     masking[depth] = false;
+                    marks[depth] = shelves.here();
+                    shelves.mark = marks[depth];
                     depth += 1;
                 },
                 .mask => if (ignored != 0) {
@@ -944,7 +990,9 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                         // and one that finds none draws its layers over
                         // each other.
                         if (draw.mask_look.is_folded) {
-                            const fold_home, const is_own = shelves.place(draw.home, Shelves.most_heights);
+                            const fold_home, const is_own = shelves.placeInside(draw.home);
+                            marks[depth - 1] = shelves.here();
+                            shelves.mark = marks[depth - 1];
                             draw.fold_home = fold_home;
                             draw.mask_look.is_folded = is_own;
                         }
@@ -977,6 +1025,7 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
                     draw.is_local = group.filter.len == 0 and group.blend == .normal and group.picture == null and !draw.has_mask;
                     if (draw.is_local) draw.look = scene.group_stamp.look(group);
                     try planSteps(gpa, out, drawn, group, drawn.placements.items[open_item.placement], size, shapes_base, &shelves, draw_index);
+                    shelves.mark = if (depth == 0) null else marks[depth - 1];
                 },
             }
             if (depth != 0 and skipping == 0) run_start = index + 1;
@@ -984,6 +1033,12 @@ pub fn plan(gpa: Allocator, out: *Plan, drawn: *const scene.Scene, size: [2]u32,
         if (run_start) |run| try appendRun(gpa, out, .{ .item = @intCast(item_index), .first = run, .end = item.first + item.len, .owner = open[depth - 1], .part = if (masking[depth - 1]) .mask else .records, .opacity = faded });
     }
     try stamp(gpa, out, drawn, half_planes);
+}
+
+/// The alpha of `group` when it draws with no effect of its own, which
+/// leaves out a shadow.
+fn bareAlpha(group: *const scene.Group) f32 {
+    return if (group.is_shadow) 0 else group.alpha;
 }
 
 /// Counts the alpha of a group that draws with no effect of its own, the
@@ -1282,7 +1337,7 @@ fn blurSteps(deviation: f32, scale: f32) u16 {
 /// `home` in the other layer. Returns that layer and `home`, or null when no
 /// second home fits. `shift` is as `appendFilters` takes it.
 fn appendDropShadow(gpa: Allocator, out: *Plan, cast: style.DropShadow, scale: f32, source: scene.PixelRect, from: Layer, home: scene.PixelRect, shift: [2]f32, shapes_base: u32, shelves: *Shelves) Allocator.Error!?struct { Layer, scene.PixelRect } {
-    const second, const is_own = shelves.place(home, Shelves.most_heights);
+    const second, const is_own = shelves.placeInside(home);
     if (!is_own) return null;
     const to = other(from);
     const dx: i16 = @intFromFloat(std.math.clamp(@round(cast.offset.x * scale), -32768, 32767));
