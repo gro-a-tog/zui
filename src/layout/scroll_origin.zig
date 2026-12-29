@@ -10,6 +10,7 @@
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const alignment = @import("alignment.zig");
+const anchoring = @import("../scroll/anchoring.zig");
 const css_grid = @import("grid.zig");
 const flows = @import("flows.zig");
 const fragments = @import("fragments.zig");
@@ -36,16 +37,26 @@ pub const Origin = struct {
     shift: geometry.Point = .{},
     /// How far its offset moved from the last layout to keep its place.
     moved: geometry.Point = .{},
+    /// The size of its padding box, and which of the scratch's places are of
+    /// what it holds, where `anchoring` noted them.
+    port: geometry.Size = .{},
+    places: anchoring.Range = .{},
+    /// What stays where it shows, or null for one that shows its start.
+    held: ?anchoring.Held = null,
 };
 
 pub const Scratch = struct {
     /// Those of the last layout, by their nodes, and of the one before it.
     origins: std.ArrayList(Origin) = .empty,
     before: std.ArrayList(Origin) = .empty,
+    places: std.ArrayList(anchoring.Place) = .empty,
+    /// The frame of the window that last laid the tape out.
+    frame: u32 = 0,
 
     pub fn deinit(scratch: *Scratch, gpa: Allocator) void {
         scratch.origins.deinit(gpa);
         scratch.before.deinit(gpa);
+        scratch.places.deinit(gpa);
         scratch.* = undefined;
     }
 
@@ -71,8 +82,16 @@ pub const Scratch = struct {
         return std.math.order(node, origin.node);
     }
 
+    /// The container of `key` as the layout before left it, or null for one
+    /// that it did not list.
+    pub fn lastOf(scratch: *const Scratch, key: Tape.Key) ?*const Origin {
+        return for (scratch.before.items) |*origin| {
+            if (origin.key == key) break origin;
+        } else null;
+    }
+
     fn shiftBefore(scratch: *const Scratch, key: Tape.Key) geometry.Point {
-        return shiftIn(scratch.before.items, key);
+        return if (scratch.lastOf(key)) |origin| origin.shift else .{};
     }
 
     fn shiftIn(origins: []const Origin, key: Tape.Key) geometry.Point {
@@ -173,6 +192,11 @@ pub fn cornerOf(tape: *const Tape, n: u32) Corner {
         .is_right = is_rtl != if (is_row) record.reverse else is_cross_reversed,
         .is_bottom = if (is_row) is_cross_reversed else record.reverse,
     };
+}
+
+/// Where on screen the content of scroll container `n` starts.
+pub fn screenCornerOf(tape: *const Tape, n: u32) Corner {
+    return onScreen(cornerOf(tape, n), tape.modeOf(n));
 }
 
 /// The share of what does not fit that the content alignment of a container

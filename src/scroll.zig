@@ -12,12 +12,15 @@ const geometry = @import("geometry.zig");
 const hit = @import("hit.zig");
 const input = @import("input.zig");
 const Pointer = @import("Pointer.zig");
+const scroll_origin = @import("layout/scroll_origin.zig");
 const style = @import("style.zig");
 const Tape = @import("Tape.zig");
 const Core = @import("Window.zig");
 const Point = geometry.Point;
 
-pub const startOf = @import("layout/scroll_origin.zig").startOf;
+pub const cornerOf = scroll_origin.screenCornerOf;
+pub const startOf = scroll_origin.startOf;
+pub const anchoring = @import("scroll/anchoring.zig");
 pub const Curve = @import("scroll/Curve.zig");
 pub const snap = @import("scroll/snap.zig");
 pub const Velocity = @import("scroll/Velocity.zig");

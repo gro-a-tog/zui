@@ -135,6 +135,115 @@ test "a scroll container keeps its distance from its start as it grows, shrinks 
     try testing.expectEqual(Point{}, try driver.scrollOffset(list));
 }
 
+/// Messages of 40 each, the newest first in a list that stacks them upward,
+/// which a view of its own or an element around them may hold.
+const Chat = struct {
+    pub const Props = struct { state: *State };
+
+    const State = struct {
+        /// The number of the newest message and of the oldest.
+        newest: u32 = 8,
+        oldest: u32 = 1,
+        /// A message that is taller than the others, and its height.
+        tall: struct { u32, f32 } = .{ 0, 40 },
+        around: enum { nothing, element, view } = .nothing,
+        runs: u32 = 0,
+    };
+
+    pub fn render(_: *Chat, ui: *Ui, props: Props) !void {
+        props.state.runs += 1;
+        const page = ui.open(.{ .id = .named("page"), .classes = classes(&.{"page"}) });
+        defer ui.close(page);
+        const box = ui.open(.{ .id = .named("list"), .classes = classes(&.{"list"}), .scroll = .vertical });
+        defer ui.close(box);
+        switch (props.state.around) {
+            .nothing => declare(ui, props.state),
+            .element => {
+                const around = ui.open(.{ .id = .named("around"), .classes = classes(&.{"around"}) });
+                defer ui.close(around);
+                declare(ui, props.state);
+            },
+            .view => _ = ui.mount(Messages, .{ .state = props.state.* }, .{ .id = .named("around"), .classes = classes(&.{"slot"}) }),
+        }
+    }
+
+    const Messages = struct {
+        pub const Props = struct { state: State };
+
+        pub fn render(_: *Messages, ui: *Ui, props: Messages.Props) !void {
+            const around = ui.open(.{ .classes = classes(&.{"around"}) });
+            defer ui.close(around);
+            declare(ui, &props.state);
+        }
+    };
+
+    fn declare(ui: *Ui, state: *const State) void {
+        var number = state.newest;
+        while (number >= state.oldest) : (number -= 1) {
+            const height = if (number == state.tall[0]) state.tall[1] else 40;
+            ui.close(ui.open(.{ .id = .index(number), .classes = classes(&.{"message"}), .height = .{ .fixed = height } }));
+        }
+    }
+};
+
+test "what shows in a list away from its start stays while messages come in, grow and go (css-scroll-anchoring-1)" {
+    const sheet = try testing.allocator.printSentinel(
+        \\.page {{ display: flow-root; width: 300px; height: 300px }}
+        \\.list {{ display: flex; flex-direction: column-reverse; width: 100px; height: 100px }}
+        \\.around {{ display: flex; flex-direction: column-reverse; flex: none }}
+        \\.slot {{ display: block; flex: none; padding: 3px 0 }}
+        \\.message {{ flex: none }}
+    , .{}, 0);
+    defer testing.allocator.free(sheet);
+    for (std.enums.values(@FieldType(Chat.State, "around"))) |around| {
+        errdefer std.debug.print("{t}\n", .{around});
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: Chat.State = .{ .around = around };
+        const driver = try harness.openWindow(Chat, .{ .state = &state }, .{ .sheet = sheet });
+
+        // At its start the newest shows, whatever comes.
+        const newest = try rowOf(driver, 8);
+        state.newest = 9;
+        try renderAgain(driver);
+        try testing.expectEqual(newest, try rowOf(driver, 9));
+        state.newest = 8;
+        try renderAgain(driver);
+
+        // The first that shows whole is the third newest.
+        try driver.scroll(list, .{ .y = -70 });
+        const read = try rowOf(driver, 6);
+        for ([_]Chat.State{
+            .{ .newest = 9 },
+            .{ .newest = 12, .oldest = 3 },
+            .{ .newest = 12, .tall = .{ 12, 90 } },
+            .{ .newest = 12, .tall = .{ 2, 90 } },
+            .{ .newest = 8 },
+        }) |next| {
+            state = next;
+            state.around = around;
+            try renderAgain(driver);
+            try testing.expectEqual(read, try rowOf(driver, 6));
+        }
+        // One that goes leaves its place to the next that shows.
+        const next = try rowOf(driver, 5);
+        state.newest = 5;
+        try renderAgain(driver);
+        try testing.expect(try rowOf(driver, 5) >= next);
+        try testing.expectEqual(startOf(&driver.window), try driver.scrollOffset(list));
+    }
+}
+
+/// How far below the top of the list message `number` shows.
+fn rowOf(driver: *const Harness.Driver, number: u32) !f32 {
+    return (try driver.find(.{ .id = .index(number) })).rect.y - (try driver.find(list)).rect.y;
+}
+
+fn renderAgain(driver: *Harness.Driver) !void {
+    driver.window.invalidate();
+    try driver.settle();
+}
+
 test "the offset of a container whose start turns back to the left and the top starts there too" {
     const Turning = struct {
         pub const Props = struct { is_reversed: *const bool };
