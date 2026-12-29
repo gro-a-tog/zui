@@ -6609,6 +6609,9 @@ fn Pass(
                         columns.rect[cell.node].h = table.cellHeight(i);
                     }
                     pass.placeTableParts(.vertical, table, 0, content_top);
+                    if (comptime leaf_callback.isNested(Context)) {
+                        if (n == 0) pass.scratch.root_captions = .{ top - rect.y, below };
+                    }
                     rect.y = top;
                     rect.h = box_height;
                 },
@@ -8215,11 +8218,26 @@ fn sizePart(
     }
     // A box in a line stands where the line put it, and the line goes on
     // from where the box ends (CSS 2.2 section 10.3.9), so two boxes of 57.6
-    // pixels take 115.2 of a line.
+    // pixels take 115.2 of a line, and one 19.2 high makes a line as high.
     const placed = &part.nodes.items(.rect)[0];
     size.w += part.layout_scratch.?.root_width - placed.w;
     placed.w = part.layout_scratch.?.root_width;
+    if (!has_regions) keepHeight(part, &size);
     return size;
+}
+
+/// Gives the root of `part` the height it had before its edges moved to device
+/// pixels, and `size`, its margin box, with it. The captions of a table are in
+/// that margin box and not in the root (CSS 2.2 section 17.4).
+fn keepHeight(part: *Tape, size: *geometry.Size) void {
+    const scratch = part.layout_scratch.?;
+    const placed = &part.nodes.items(.rect)[0];
+    size.h += scratch.root_height - placed.h;
+    placed.h = scratch.root_height;
+    const records = part.rare_layouts.items;
+    if (records.len != 0 and records[0].node == 0 and records[0].display.isTable()) {
+        placed.h -= scratch.root_captions[0] + scratch.root_captions[1];
+    }
 }
 
 /// Lays out `part`, in which each element has its sides and sizes in its own
@@ -8289,6 +8307,7 @@ noinline fn sizeParagraphPart(
         size = if (has_regions) try runPart(Error, part, true, space, leaf, leafSize) else try runParagraphs(false, Error, part, space, leaf, leafSize);
     }
     part.nodes.items(.rect)[0].w = part.layout_scratch.?.root_width;
+    if (!has_regions) keepHeight(part, &size);
     return size;
 }
 

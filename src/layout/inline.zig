@@ -4278,12 +4278,13 @@ pub const Kept = struct {
         const y = @floor(corner.y + 0.5) / scale;
         const box = kept.float_rects.items[offset - 1];
         const left = @floor(corner.x + box.x * scale + 0.5);
+        const top = @floor(corner.y + box.y * scale + 0.5);
         const x = kept.partLeft(offset, scale, corner.x) / scale;
         kept.placed.items[offset - 1] = .{
             .x = left / scale,
-            .y = y + box.y,
+            .y = top / scale,
             .w = (@floor(corner.x + (box.x + box.w) * scale + 0.5) - left) / scale,
-            .h = box.h,
+            .h = (@floor(corner.y + (box.y + box.h) * scale + 0.5) - top) / scale,
         };
         for (offset + 1..ends[paragraph + offset] - paragraph) |e| {
             if (e - 1 >= kept.float_rects.items.len) break;
@@ -7089,6 +7090,24 @@ test "two inline blocks whose widths end between device pixels fill a line as wi
     try testing.expectEqual(21, rects[rects.len - 1].x);
     try testing.expectEqual(20, rects[rects.len - 1].w);
     try testing.expectEqual(21, rects[rects.len - 2].w);
+}
+
+fn declareBlocksBetweenRows(ui: *Ui, _: TestProps) void {
+    inline for (0..3) |_| {
+        ui.close(ui.open(.{ .display = .inline_block, .width = .{ .fixed = 20 }, .height = .{ .fixed = 19.25 }, .background = blue }));
+    }
+}
+
+test "an inline block whose height ends between device pixels makes a line as high, and each of its edges rounds (CSS 2.2 §10.8.1)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareBlocksBetweenRows), .{ .width = 20 }, .{});
+    defer window.deinit();
+    try window.frame();
+    // A line is 19.25 and the 4 of its text below the baseline.
+    const rects = rectsOf(&window);
+    for (rects[rects.len - 3 ..], [_]f32{ 0, 23, 47 }, [_]f32{ 19, 20, 19 }) |rect, y, h| {
+        try testing.expectEqual(y, rect.y);
+        try testing.expectEqual(h, rect.h);
+    }
 }
 
 fn declareBetweenPixels(ui: *Ui, _: TestProps) void {

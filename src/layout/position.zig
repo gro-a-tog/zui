@@ -2311,6 +2311,8 @@ fn placeOut(
         placed = scratch.part.nodes.items(.rect)[0];
     }
     scratch.noted.exact.items[scratch.index.items[n]] = .{ .off = offPixels(.{ .x = x, .y = y }, space.scale), .width = exact.w, .height = exact.h };
+    // The captions over a table are part of the box that its insets place.
+    if (flexbox.display == .table and layout_scratch.root_captions[0] != 0) placed.y = from.corner.y + (margin_top orelse 0);
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     if (against == .boxes or against == .grids or (is_top and !scratch.is_cut)) try moveRelative(comptime leaf_callback.isNested(@TypeOf(context)), scratch, tape, n, nodes.items(.end)[n], space);
 }

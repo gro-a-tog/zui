@@ -466,6 +466,39 @@ test "`margin-trim` cuts the margins that adjoin the edges of a block container,
     }
 }
 
+test "the captions of a table are part of the box that a line, a float and an inset place (CSS 2.2 §17.4)" {
+    const root: Element = .{ .box = .{ .classes = examples.classes(&.{"p"}) }, .is_paragraph = true, .children = &.{
+        .{ .box = .{ .id = .named("table"), .classes = examples.classes(&.{"table"}) }, .children = &.{
+            .{ .box = .{ .id = .named("caption"), .classes = examples.classes(&.{"caption"}) } },
+            .{ .box = .{ .classes = examples.classes(&.{"row"}) }, .children = &.{
+                .{ .box = .{ .classes = examples.classes(&.{"cell"}) } },
+            } },
+        } },
+        .{ .box = .{ .id = .named("after"), .classes = examples.classes(&.{"after"}) } },
+    } };
+    const sheet =
+        \\.p { display: block; position: relative; width: 30px; font-size: 1px; line-height: 0 }
+        \\.caption { display: table-caption; height: 8px } .row { display: table-row } .cell { display: table-cell; width: 30px; height: 20.5px }
+        \\.after { display: inline-block; vertical-align: top; width: 30px; height: 5px }
+    ;
+    const Case = struct { sheet: []const u8, table: f32, caption: f32, after: f32 };
+    for ([_]Case{
+        .{ .sheet = sheet ++ ".table { display: inline-table; vertical-align: top }", .table = 8, .caption = 0, .after = 29 },
+        .{ .sheet = sheet ++ ".table { display: inline-table; vertical-align: top; caption-side: bottom }", .table = 0, .caption = 21, .after = 29 },
+        .{ .sheet = sheet ++ ".table { display: table; float: left }", .table = 8, .caption = 0, .after = 29 },
+        .{ .sheet = sheet ++ ".table { display: table; position: absolute; top: 10px }", .table = 18, .caption = 10, .after = 0 },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.sheet[sheet.len..]});
+        var window = try examples.open(&root, case.sheet);
+        defer window.deinit();
+        const top = examples.rect(&window, .named("table"));
+        try testing.expectEqual(case.table, top.y);
+        try testing.expect(@abs(top.h - 20.5) <= 0.5);
+        try testing.expectEqual(case.caption, examples.rect(&window, .named("caption")).y);
+        try testing.expectEqual(case.after, examples.rect(&window, .named("after")).y);
+    }
+}
+
 test "an element of `display: contents` paints no shadow and no outline, and its children keep their own (css-display-3 §2.5)" {
     const root = comptime box("root", &.{box("none", &.{box("child", &.{})})});
     var window = try examples.open(&root, ".none { display: contents; box-shadow: 0 0 0 4px #ff0000, 0 0 0 8px #ff0000; outline: 2px solid #ff0000 } .child { height: 20px; box-shadow: 0 0 0 4px #0000ff }");

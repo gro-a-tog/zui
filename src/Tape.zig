@@ -2349,8 +2349,11 @@ pub const LayoutScratch = struct {
     /// last, before the root's edges moved to device pixels, where the root
     /// has a record.
     root_width: f32 = 0,
-    /// `root_width` for the height, in a layout of vertical writing modes.
+    /// `root_width` for the height, in a layout of a part.
     root_height: f32 = 0,
+    /// Written by layout: how much of `root_height` the captions over and under
+    /// a root that is a table take, where it is one.
+    root_captions: [2]f32 = .{ 0, 0 },
     /// Written by layout: whether the space it laid a root out in left the root
     /// narrower than its content.
     is_root_held: bool = false,
