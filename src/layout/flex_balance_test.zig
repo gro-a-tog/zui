@@ -125,6 +125,7 @@ test "each of the lines that `flex-line-count` asks for has as much of the room 
         .{ ".flex { flex-flow: column balance", .{ 0, 0, 100, 40 } },
         // Whether the container balances or not.
         .{ ".flex { flex-flow: column wrap", .{ 0, 0, 100, 40 } },
+        .{ ".lined { width: fit-content } .flex { flex-flow: column wrap", .{ 0, 0, 100, 40 } },
         .{ ".flex { flex-flow: column nowrap", .{ 0, 0, 200, 20 } },
         // A share is of the container.
         .{ ".lined { width: 50%; height: 10px } .flex { flex-flow: column wrap", .{ 0, 0, 110, 10 } },
@@ -134,6 +135,10 @@ test "each of the lines that `flex-line-count` asks for has as much of the room 
         defer testing.allocator.free(sheet);
         try expectPlaces(flex(lined), sheet, &.{.{ .named("a"), expected }});
     }
+    // An item that fits its content does so before the column has its lines.
+    try expectPlaces(flex(lined), ".flex { flex-flow: column wrap; width: 100px; height: 100px } .lined { width: fit-content } .item { display: inline-block; vertical-align: top; width: 100px; height: 20px }", &.{
+        .{ .named("a"), .{ 0, 0, 100, 40 } },
+    });
     // Along lines that run down, the room is the height of a row.
     try expectPlaces(flex(lined),
         \\.flex { flex-wrap: balance; flex-line-count: 2; height: 220px; gap: 20px; align-items: flex-start; align-content: flex-start }

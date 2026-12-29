@@ -7198,7 +7198,9 @@ fn Pass(
                 const rect = &columns.rect[c];
                 // Each item fits the container, whatever its line leaves
                 // it (§9.4 step 7).
-                rect.w = try pass.fitColumn(c, room - pass.margins(.horizontal, c, basis), pass.crossSize(.horizontal, n, c, inner), inner);
+                const around = pass.margins(.horizontal, c, basis);
+                const measured = pass.crossSize(.horizontal, n, c, inner);
+                rect.w = if (columns.layout[c].width == .fit_content) try pass.fitAcross(c, inner, around, measured) else try pass.fitColumn(c, room - around, measured, inner);
                 rect.x = start + columns.marginOn(columns.rareLayoutOf(c), .left, basis, 0);
                 exact.items[c].width = rect.w;
             }
