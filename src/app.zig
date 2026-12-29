@@ -441,7 +441,13 @@ pub fn App(comptime Backend: type) type {
                 if (exchange.asked.items.len != 0) {
                     const parent = desktop.windowIdentifier(window.platform);
                     for (exchange.asked.items) |*each| switch (each.request) {
-                        .file, .link, .awake => try window.desktop.ask(each, parent),
+                        .file, .awake => try window.desktop.ask(each, parent),
+                        .link => {
+                            const gpa = window.content.core.gpa;
+                            each.activation_token = try desktop.activationToken(window.platform, gpa);
+                            defer gpa.free(each.activation_token);
+                            try window.desktop.ask(each, parent);
+                        },
                         .quit => app.quit(),
                         .claim, .release, .notify, .withdraw, .store, .lookup, .delete => try app.request(each),
                     };
@@ -1067,6 +1073,8 @@ const Script = struct {
         /// `title`, which keeps the last one.
         requests: [16]windowing.Request = undefined,
         requests_len: usize = 0,
+        /// How many tokens the window was asked for.
+        tokens: usize = 0,
         title: [64]u8 = undefined,
         /// The name of the last icon by name, as `title` keeps the title.
         /// An icon by picture keeps its size and no pixels.
@@ -1188,6 +1196,11 @@ const Script = struct {
         pub fn windowIdentifier(window: *Window) []const u8 {
             _ = window;
             return "wayland:script";
+        }
+
+        pub fn activationToken(window: *Window, allocator: Allocator) Allocator.Error![]const u8 {
+            window.tokens += 1;
+            return allocator.dupe(u8, "script-token");
         }
     };
 
@@ -2994,6 +3007,7 @@ const ScriptedDesktop = struct {
             var copy = asked.*;
             var secret: []u8 = undefined;
             copy.request = try asked.request.clone(window.arena.allocator(), &secret);
+            copy.activation_token = try window.arena.allocator().dupe(u8, asked.activation_token);
             try window.asked.append(window.gpa, copy);
             try window.parents.append(window.gpa, try window.arena.allocator().dupe(u8, parent));
         }
@@ -3102,6 +3116,8 @@ test "a body's dialog reaches the desktop above its window, and the answer reach
     try testing.expectEqualStrings("*.txt", asked.request.file.filters[0].patterns[0].glob);
     try testing.expectEqual(Tape.Id.named("open"), asked.id);
     try testing.expectEqualStrings("wayland:script", scripted.parents.items[0]);
+    // A dialog raises itself above its window.
+    try testing.expectEqual(0, window.platform.tokens);
     try testing.expectEqual(0, window.content.core.exchange.asked.items.len);
     try testing.expectEqual(0, log.woken);
 
@@ -3121,7 +3137,7 @@ test "a body's dialog reaches the desktop above its window, and the answer reach
     try testing.expectEqual(0, log.failed);
 }
 
-test "a link goes to the desktop and nothing answers it" {
+test "a link goes to the desktop with a token that raises the browser, and nothing answers it" {
     var log: Opener.Log = .{};
     var app: DesktoppedApp = try .init(testing.allocator, testing.io, .{});
     defer app.deinit();
@@ -3131,6 +3147,7 @@ test "a link goes to the desktop and nothing answers it" {
     const asked = window.desktop.asked.items;
     try testing.expectEqual(1, asked.len);
     try testing.expectEqualStrings("https://ziglang.org/", asked[0].request.link);
+    try testing.expectEqualStrings("script-token", asked[0].activation_token);
     try testing.expectEqual(0, log.woken);
 }
 
