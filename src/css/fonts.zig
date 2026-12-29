@@ -27,6 +27,9 @@ pub const Reader = struct {
     source: []const u8,
     index: u32,
     end: u32,
+    /// Set when a math function did not read because it waits for the font of
+    /// an element.
+    waits: bool = false,
 
     pub fn peek(r: *Reader) ?Token {
         while (r.index < r.end and r.tokens[r.index].tag == .whitespace) r.index += 1;
@@ -114,12 +117,24 @@ pub const Reader = struct {
         return .{ .start = start, .end = r.index };
     }
 
-    /// A plain number that comes next, read past.
+    /// The value that comes next where `accepts` takes it, one token or a math
+    /// function, in its canonical unit, read past.
+    fn numeric(r: *Reader, accepts: css_values.Accepts) ?f64 {
+        var reader: css_values.Reader = .{ .tokens = r.tokens[0..r.end], .source = r.source, .index = r.index };
+        var nodes: [css_values.max_nodes]css_values.Node = undefined;
+        var table: css_values.Table = .{ .nodes = &nodes };
+        const value = css_values.parse(&reader, accepts, &table) orelse return null;
+        const known = value.resolve(nodes[0..@min(table.len, nodes.len)], .{}, accepts) orelse {
+            r.waits = true;
+            return null;
+        };
+        r.index = @intCast(reader.index);
+        return known.value;
+    }
+
+    /// A number that comes next, read past.
     fn number(r: *Reader) ?f64 {
-        const token = r.peek() orelse return null;
-        if (token.tag != .number) return null;
-        r.index += 1;
-        return tokenizer.numberValue(r.textOf(token));
+        return r.numeric(.number);
     }
 
     /// An integer of 0 or more that comes next, a number or a math
@@ -139,32 +154,19 @@ pub const Reader = struct {
 
     /// A percentage that comes next, as its number, read past.
     fn percentage(r: *Reader) ?f64 {
-        const token = r.peek() orelse return null;
-        if (token.tag != .percentage) return null;
-        r.index += 1;
-        return tokenizer.numberValue(r.textOf(token));
+        return r.numeric(.{ .percentages = .raw });
     }
 
-    /// An angle that comes next, in degrees, read past: a dimension in
-    /// `deg`, `grad`, `rad` or `turn`, or a bare 0.
-    fn angle(r: *Reader) ?f64 {
+    /// An angle from -90 to 90 degrees that comes next, in degrees, read past:
+    /// a dimension, a math function, or a bare 0. That is the range of
+    /// `oblique` (css-fonts-4 §2.3).
+    fn slant(r: *Reader) ?f64 {
         const token = r.peek() orelse return null;
-        const raw = r.textOf(token);
-        const degrees: f64 = switch (token.tag) {
-            .number => if (tokenizer.numberValue(raw) == 0) 0 else return null,
-            .dimension => degrees: {
-                const value = tokenizer.numberValue(raw);
-                const unit = tokenizer.unit(raw);
-                if (tokenizer.eqlKeyword(unit, "deg")) break :degrees value;
-                if (tokenizer.eqlKeyword(unit, "grad")) break :degrees value * 0.9;
-                if (tokenizer.eqlKeyword(unit, "rad")) break :degrees value * 180 / std.math.pi;
-                if (tokenizer.eqlKeyword(unit, "turn")) break :degrees value * 360;
-                return null;
-            },
-            else => return null,
-        };
-        r.index += 1;
-        return degrees;
+        if (token.tag == .number and tokenizer.numberValue(r.textOf(token)) == 0) {
+            r.index += 1;
+            return 0;
+        }
+        return r.numeric(.{ .dimension = .angle, .min = -90, .max = 90 });
     }
 };
 
@@ -208,12 +210,23 @@ const generics = [_]struct { []const u8, text.Family }{
     .{ "system-ui", .sans },
 };
 
+/// The generic families that no stack serves, which are names that one may
+/// find.
+const unserved_generics = [_][]const u8{ "cursive", "fantasy", "math" };
+
+/// Whether `word` is the keyword of a generic family, which no name of
+/// several identifiers starts with.
+fn isGeneric(word: []const u8) bool {
+    for (generics) |entry| if (tokenizer.eqlKeyword(word, entry[0])) return true;
+    for (unserved_generics) |name| if (tokenizer.eqlKeyword(word, name)) return true;
+    return false;
+}
+
 /// Reads a list of families (css-fonts-4 §2.1) into `list`: names, quoted
 /// or of identifiers, and generic families by their keywords, which only
-/// unquoted name one (§2.1.1). The generic families that no stack serves,
-/// as `cursive` and `fantasy`, are names a stack may find. Returns false
-/// when the list does not read: an entry of no identifier and no string, or
-/// no comma between two entries. Keeps no entry, so it allocates nothing.
+/// unquoted name one (§2.1.1). Returns false when the list does not read: an
+/// entry of no identifier and no string, a name that starts with a keyword,
+/// or no comma between two entries. Keeps no entry, so it allocates nothing.
 pub fn readFamilies(r: *Reader, list: *FamilyList) bool {
     return readEntries(null, r, list) catch |err| switch (err) {
         // With no arena nothing is allocated.
@@ -246,6 +259,8 @@ fn readEntries(arena: ?Allocator, r: *Reader, list: *FamilyList) Allocator.Error
                     is_one = false;
                 }
                 const word = r.textOf(first);
+                const is_keyword = if (is_one) tokenizer.isReserved(word) else isGeneric(word);
+                if (is_keyword) return false;
                 // Typed, so that a list read in the compiler stays optional.
                 const generic: ?text.Family = if (is_one) for (generics) |entry| {
                     if (tokenizer.eqlKeyword(word, entry[0])) break entry[1];
@@ -306,8 +321,7 @@ pub fn readWeight(r: *Reader) ?WeightValue {
     if (r.isKeyword("bold")) return .{ .weight = .bold };
     if (r.isKeyword("bolder")) return .bolder;
     if (r.isKeyword("lighter")) return .lighter;
-    const value = r.number() orelse return null;
-    if (value < 1 or value > 1000) return null;
+    const value = r.numeric(.{ .numbers = true, .min = 1, .max = 1000 }) orelse return null;
     return .{ .weight = .of(@floatCast(value)) };
 }
 
@@ -327,10 +341,9 @@ pub fn readStyle(r: *Reader) ?Slant {
     if (r.isKeyword("normal")) return .normal;
     if (r.isKeyword("italic")) return .{ .italic = true };
     if (!r.isKeyword("oblique")) return null;
-    const degrees = r.angle() orelse return .{ .italic = true, .oblique = default_oblique };
-    // §2.3 allows -90deg to 90deg. An angle of 0 is upright, which an
-    // oblique of 0 cannot say, so it reads as normal.
-    if (degrees < -90 or degrees > 90) return null;
+    const degrees = r.slant() orelse return if (r.waits) null else .{ .italic = true, .oblique = default_oblique };
+    // An angle of 0 is upright, which an oblique of 0 cannot say, so it reads
+    // as normal.
     const rounded: i8 = @intFromFloat(@round(degrees));
     if (rounded == 0) return .normal;
     return .{ .italic = true, .oblique = rounded };
@@ -346,10 +359,9 @@ pub fn readFaceStyle(r: *Reader) ?text.FaceRule.Style {
     if (r.isKeyword("italic")) return if (r.isEnd()) .italic else null;
     if (!r.isKeyword("oblique")) return null;
     if (r.isEnd()) return .{ .oblique = .{ default_oblique, default_oblique } };
-    const first = r.angle() orelse return null;
-    const second = if (r.isEnd()) first else r.angle() orelse return null;
+    const first = r.slant() orelse return null;
+    const second = if (r.isEnd()) first else r.slant() orelse return null;
     if (!r.isEnd()) return null;
-    for ([_]f64{ first, second }) |degrees| if (degrees < -90 or degrees > 90) return null;
     const low: i8 = @intFromFloat(@round(@min(first, second)));
     const high: i8 = @intFromFloat(@round(@max(first, second)));
     return .{ .oblique = .{ low, high } };
@@ -369,9 +381,7 @@ const width_keywords = [_]struct { []const u8, text.Stretch }{
 pub fn readStretch(r: *Reader) ?text.Stretch {
     if (r.isKeyword("normal")) return .normal;
     if (r.keyword(text.Stretch, &width_keywords)) |stretch| return stretch;
-    const percent = r.percentage() orelse return null;
-    if (percent < 0) return null;
-    return .of(@floatCast(percent));
+    return .of(@floatCast(r.numeric(.{ .percentages = .raw, .min = 0 }) orelse return null));
 }
 
 /// A system font keyword, `<system-font-family-name>` of css-fonts-4
@@ -527,10 +537,8 @@ pub fn readSettingsKept(kept: ?Kept, r: *Reader) Allocator.Error!?Settings {
             value = 1;
         } else if (r.isKeyword("off")) {
             value = 0;
-        } else if (r.peek()) |next| if (next.tag == .number) {
-            const read = r.number().?;
-            if (read < 0 or read != @floor(read)) return null;
-            value = std.math.lossyCast(u32, read);
+        } else if (r.peek()) |next| if (next.tag == .number or next.tag == .function) {
+            value = std.math.lossyCast(u32, r.numeric(.{ .numbers = true, .integer = true, .min = 0 }) orelse return null);
         };
         const entry: text.FeatureList.Entry = .{ .setting = .{ .tag = tag, .value = value } };
         builder.add(entry);
@@ -725,12 +733,17 @@ pub fn readPaletteKept(kept: ?KeptMixes, r: *Reader) Allocator.Error!?text.Palet
     r.index += @intCast(after.index);
     var parts: [css_color.max_mix_items]text.PaletteMix.Part = undefined;
     var len: usize = 0;
+    var specified: f64 = 0;
+    var omitted: usize = 0;
     while (true) {
         if (len == parts.len) return null;
         const before = r.percentage();
         const palette = try readPaletteKept(kept, r) orelse return null;
         const percentage = before orelse r.percentage();
-        if (percentage) |share| if (share < 0 or share > 100) return null;
+        if (percentage) |share| {
+            if (share < 0 or share > 100) return null;
+            specified += share;
+        } else omitted += 1;
         parts[len] = .{ .palette = palette, .percentage = percentage };
         len += 1;
         if (!r.isAtComma()) break;
@@ -738,6 +751,8 @@ pub fn readPaletteKept(kept: ?KeptMixes, r: *Reader) Allocator.Error!?text.Palet
     }
     // The end of the value closes what it left open.
     if (r.next()) |close| if (close.tag != .r_paren) return null;
+    const rest = css_color.shareOfRest(specified, omitted);
+    for (parts[0..len]) |*part| part.percentage = part.percentage orelse rest;
     const mix: text.PaletteMix = .{ .method = method, .parts = parts[0..len] };
     if (kept) |into| try into.add(mix);
     return mix.palette();
@@ -974,10 +989,16 @@ pub fn readVariantsKept(kept: ?Kept, r: *Reader) Allocator.Error!?Variants {
         // one keyword of each longhand takes it.
         const start = r.index;
         var one: Reader = .{ .tokens = r.tokens, .source = r.source, .index = start, .end = @min(r.end, start + 1) };
-        if (readLigatureKeyword(&one, &variants.ligatures)) {} else if (readCaps(&one)) |caps| {
+        if (readLigatureKeyword(&one, &variants.ligatures)) |is_new| {
+            if (!is_new) return null;
+        } else if (readCaps(&one)) |caps| {
             if (caps == .normal or variants.caps != .normal) return null;
             variants.caps = caps;
-        } else if (readNumericKeyword(&one, &variants.numeric)) {} else if (readEastAsianKeyword(&one, &variants.east_asian)) {} else if (readPosition(&one)) |position| {
+        } else if (readNumericKeyword(&one, &variants.numeric)) |is_new| {
+            if (!is_new) return null;
+        } else if (readEastAsianKeyword(&one, &variants.east_asian)) |is_new| {
+            if (!is_new) return null;
+        } else if (readPosition(&one)) |position| {
             if (position == .normal or variants.position != .normal) return null;
             variants.position = position;
         } else if (readEmoji(&one)) |emoji| {
@@ -991,40 +1012,34 @@ pub fn readVariantsKept(kept: ?Kept, r: *Reader) Allocator.Error!?Variants {
 }
 
 /// Reads one keyword of `font-variant-ligatures` other than `normal` and
-/// `none` into `ligatures`, and returns whether it read one.
-fn readLigatureKeyword(r: *Reader, ligatures: *Ligatures) bool {
-    var single = r.*;
-    const read = readLigatures(&single) orelse return false;
-    if (std.meta.eql(read, Ligatures.normal) or std.meta.eql(read, Ligatures.none)) return false;
-    inline for (@typeInfo(Ligatures).@"struct".field_names) |name| {
-        if (@field(read, name) != .normal) @field(ligatures, name) = @field(read, name);
+/// `none` into `ligatures`, and returns whether its group had none yet, or
+/// null for any other keyword.
+fn readLigatureKeyword(r: *Reader, ligatures: *Ligatures) ?bool {
+    const read = readLigatures(r) orelse return null;
+    if (std.meta.eql(read, Ligatures.none)) return null;
+    return addGroup(Ligatures, ligatures, read);
+}
+
+fn readNumericKeyword(r: *Reader, numeric: *Numeric) ?bool {
+    return addGroup(Numeric, numeric, readNumeric(r) orelse return null);
+}
+
+fn readEastAsianKeyword(r: *Reader, east_asian: *EastAsian) ?bool {
+    return addGroup(EastAsian, east_asian, readEastAsian(r) orelse return null);
+}
+
+/// Sets in `groups` the one group that `read` sets, and returns whether it had
+/// none yet, or null where `read` sets none.
+fn addGroup(comptime Groups: type, groups: *Groups, read: Groups) ?bool {
+    const normal: Groups = .normal;
+    inline for (@typeInfo(Groups).@"struct".field_names) |name| {
+        if (@field(read, name) != @field(normal, name)) {
+            const is_new = @field(groups, name) == @field(normal, name);
+            @field(groups, name) = @field(read, name);
+            return is_new;
+        }
     }
-    r.* = single;
-    return true;
-}
-
-fn readNumericKeyword(r: *Reader, numeric: *Numeric) bool {
-    var single = r.*;
-    const read = readNumeric(&single) orelse return false;
-    if (std.meta.eql(read, Numeric.normal)) return false;
-    if (read.figures != .normal) numeric.figures = read.figures;
-    if (read.spacing != .normal) numeric.spacing = read.spacing;
-    if (read.fractions != .normal) numeric.fractions = read.fractions;
-    numeric.ordinal = numeric.ordinal or read.ordinal;
-    numeric.slashed_zero = numeric.slashed_zero or read.slashed_zero;
-    r.* = single;
-    return true;
-}
-
-fn readEastAsianKeyword(r: *Reader, east_asian: *EastAsian) bool {
-    var single = r.*;
-    const read = readEastAsian(&single) orelse return false;
-    if (std.meta.eql(read, EastAsian.normal)) return false;
-    if (read.variant != .normal) east_asian.variant = read.variant;
-    if (read.width != .normal) east_asian.width = read.width;
-    east_asian.ruby = east_asian.ruby or read.ruby;
-    r.* = single;
-    return true;
+    return null;
 }
 
 /// What a sheet tells a text stack: each family list its declarations
@@ -1414,9 +1429,11 @@ fn faceOf(arena: Allocator, sheet: *const Sheet, rule: Sheet.Rule, lists: *std.A
                 if (r.isEnd()) face.stretch = null;
                 continue;
             }
-            const low = readStretch(&r) orelse continue;
-            const high = if (r.isEnd()) low else readStretch(&r) orelse continue;
-            face.stretch = .{ low, high };
+            const first = readStretch(&r) orelse continue;
+            const second = if (r.isEnd()) first else readStretch(&r) orelse continue;
+            if (!r.isEnd()) continue;
+            const is_ordered = @backingInt(first) <= @backingInt(second);
+            face.stretch = if (is_ordered) .{ first, second } else .{ second, first };
         } else if (tokenizer.eqlKeyword(name, "unicode-range")) {
             face.ranges = try readRanges(arena, &r) orelse continue;
         } else if (tokenizer.eqlKeyword(name, "font-feature-settings")) {
@@ -1764,7 +1781,8 @@ test readPalette {
         .{ "--Mine", .named("--Mine") },
         .{ "--\\4dine", .named("--Mine") },
         .{ "palette-mix(in lch longer hue, dark 30%, 20% --Mine)", (text.PaletteMix{ .method = .{ .space = .lch, .hue = .longer }, .parts = &.{ .{ .palette = .dark, .percentage = 30 }, .{ .palette = .named("--Mine"), .percentage = 20 } } }).palette() },
-        .{ "palette-mix(light, palette-mix(in srgb, dark, normal))", (text.PaletteMix{ .parts = &.{ .{ .palette = .light }, .{ .palette = (text.PaletteMix{ .method = .{ .space = .srgb }, .parts = &.{ .{ .palette = .dark }, .{ .palette = .normal } } }).palette() } } }).palette() },
+        // A part that names no percentage has its share of the rest.
+        .{ "palette-mix(light, palette-mix(in srgb, dark 10%, normal))", (text.PaletteMix{ .parts = &.{ .{ .palette = .light, .percentage = 50 }, .{ .palette = (text.PaletteMix{ .method = .{ .space = .srgb }, .parts = &.{ .{ .palette = .dark, .percentage = 10 }, .{ .palette = .normal, .percentage = 90 } } }).palette(), .percentage = 50 } } }).palette() },
         .{ "Mine", null },
         .{ "\"--Mine\"", null },
         .{ "palette-mix(in lch dark, light)", null },
@@ -1944,6 +1962,7 @@ test "a face says which of its weight, style and width it leaves to the font, an
         \\@font-face { font-family: Auto; src: url(a.ttf); font-weight: 700; font-weight: auto; font-style: italic; font-style: auto; font-width: condensed; font-width: auto }
         \\@font-face { font-family: Said; src: url(a.ttf); font-weight: 400; font-style: normal; font-width: normal; font-variation-settings: "wght" 300 }
         \\@font-face { font-family: Unread; src: url(a.ttf); font-weight: auto 400; font-style: auto 10deg; font-width: auto 100%; font-variation-settings: wght 300 }
+        \\@font-face { font-family: Turned; src: url(a.ttf); font-weight: 900 100; font-style: oblique 20deg -10deg; font-width: 200% 50% }
         \\.a { font-variation-settings: "wght" 300 }
         \\.b { font-variation-settings: "GRAD" 88, "slnt" -5 }
     , null);
@@ -1952,7 +1971,11 @@ test "a face says which of its weight, style and width it leaves to the font, an
     defer found.deinit();
     try find(&sheet, &.{}, &found);
     const rules = found.rules.items;
-    try testing.expectEqual(4, rules.len);
+    try testing.expectEqual(5, rules.len);
+    // A range may name its ends in either order.
+    try testing.expectEqual([2]text.Font.Weight{ .thin, .black }, rules[4].weight.?);
+    try testing.expectEqual(text.FaceRule.Style{ .oblique = .{ -10, 20 } }, rules[4].style);
+    try testing.expectEqual([2]text.Stretch{ .ultra_condensed, .ultra_expanded }, rules[4].stretch.?);
     for ([_]usize{ 0, 1, 3 }) |at| {
         try testing.expectEqual(null, rules[at].weight);
         try testing.expectEqual(text.FaceRule.Style.auto, rules[at].style);

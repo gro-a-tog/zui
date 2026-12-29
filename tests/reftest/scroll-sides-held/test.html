@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+@font-face { font-family: Inter; font-weight: 100 900; src: url("InterVariable.ttf"); }
+html, body { margin: 0; width: 400px; height: 300px; background: #ffffff; font: 14px Inter; color: #000000; }
+body { display: flex; flex-direction: column; align-items: flex-start; }
+@layer zui {
+  * { box-sizing: border-box }
+}
+</style>
+<style id="sheet">
+/* A box beside each container that follows an anchor in it, which starts at
+   its bottom or its right and is scrolled from there. */
+.page { display: block; position: relative; width: 400px; height: 300px }
+.port { display: flex; position: absolute; width: 100px; height: 100px; overflow: auto; scrollbar-width: none; background: #e2e8f0 }
+.up { left: 20px; top: 20px; flex-direction: column-reverse }
+.left { left: 160px; top: 20px; flex-direction: row-reverse }
+.turned { left: 20px; top: 160px; flex-direction: row; direction: rtl }
+.wrapped { left: 160px; top: 160px; flex-flow: row wrap-reverse }
+.item { display: block; flex: none; width: 60px; height: 40px }
+.left .item, .turned .item { width: 40px; height: 60px }
+.a { background: #dc2626 } .b { background: #f59e0b } .c { background: #16a34a } .d { background: #2563eb }
+.up .mark { anchor-name: --up } .left .mark { anchor-name: --left } .turned .mark { anchor-name: --turned } .wrapped .mark { anchor-name: --wrapped }
+.mark { background: #0f172a }
+.beside { display: block; position: absolute; width: 12px; height: 12px; background: #f97316 }
+.of-up { position-anchor: --up; position-area: right } .of-wrapped { position-anchor: --wrapped; position-area: right }
+.of-left { position-anchor: --left; position-area: bottom } .of-turned { position-anchor: --turned; position-area: bottom }
+</style>
+<div class="page">
+  <div class="port up"><div class="item d"></div><div class="item b"></div><div class="item mark"></div><div class="item c"></div><div class="item d"></div><div class="item a"></div></div>
+  <div class="port left"><div class="item d"></div><div class="item b"></div><div class="item mark"></div><div class="item c"></div><div class="item d"></div><div class="item a"></div></div>
+  <div class="port turned"><div class="item d"></div><div class="item b"></div><div class="item mark"></div><div class="item c"></div><div class="item d"></div><div class="item a"></div></div>
+  <div class="port wrapped"><div class="item d"></div><div class="item b"></div><div class="item mark"></div><div class="item c"></div><div class="item d"></div><div class="item a"></div></div>
+  <div class="beside of-up"></div>
+  <div class="beside of-left"></div>
+  <div class="beside of-turned"></div>
+  <div class="beside of-wrapped"></div>
+</div>
+<script>
+for (const port of document.querySelectorAll(".port")) port.scrollTo(-50, -50);
+</script>

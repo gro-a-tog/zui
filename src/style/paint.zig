@@ -916,6 +916,9 @@ pub const Images = struct {
     /// `object-position` where a function gives a side of it, in place of
     /// `Image.position`.
     object_position: ?*const AnyPosition = null,
+    /// Whether the picture shows past the element's content box and corners,
+    /// as `overflow: visible` lets it (css-overflow-3 §overflow-properties).
+    is_open: bool = false,
 
     /// Whether it says nothing that an element without one does not do.
     pub fn isEmpty(group: Images) bool {
@@ -923,9 +926,9 @@ pub const Images = struct {
     }
 
     /// Whether it says where the picture that the element draws goes in its
-    /// box.
+    /// box, or that it shows past it.
     pub fn placesPicture(group: *const Images) bool {
-        return group.view_box != null or group.object_position != null;
+        return group.view_box != null or group.object_position != null or group.is_open;
     }
 
     /// Whether it says the radii of corners and nothing else.

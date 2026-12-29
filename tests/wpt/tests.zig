@@ -76,7 +76,7 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "delayed.html", .bytes = "<!DOCTYPE html><html class=reftest-wait><link rel=match href=stacked-ref.html><style>div { width: 50px; height: 50px; background: green; transition: background-color 1s 1s } .on { background: red }</style><body><div></div><script>requestAnimationFrame(() => requestAnimationFrame(() => { document.querySelector('div').className = 'on'; document.documentElement.classList.remove('reftest-wait') }))</script>" },
     .{ .name = "unfonted.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><style id=face>@font-face { font-family: a; src: url(face.ttf) }</style><body><script>addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => face.remove())))</script>" },
     .{ .name = "scrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { writing-mode: vertical-rl; width: 50px; height: 50px; overflow: scroll } p { width: 100px; height: 50px; margin: 0; background: red } p + p { width: 50px; background: green } p + p + p { width: 100px; background: red }</style><body><section id=list><p></p><p></p><p></p></section><script>list.scrollLeft = -90; list.scrollBy(-10, 0)</script>" },
-    .{ .name = "unscrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>div { height: 50px; overflow: hidden } p { height: 100px }</style><body><div id=box><p></p></div><script>box.scrollTop = 10</script>" },
+    .{ .name = "hidden.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { width: 50px; height: 50px; overflow: hidden } p { height: 50px; margin: 0; background: red } p + p { background: green } p + p + p { background: red }</style><body><section id=box><p></p><p></p><p></p></section><script>box.scrollTop = 40; box.scrollBy(0, 10)</script>" },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
     .{ .name = "unbroken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span style='position: relative; z-index: 2'>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
@@ -96,6 +96,8 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "viewport-both.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { overflow: hidden } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "viewport-contain.html", .bytes = "<!DOCTYPE html><link rel=mismatch href=broken-ref.html><style>html { contain: paint } body { height: 0; overflow: hidden }</style><body>" ++ two_squares },
     .{ .name = "stacked-ref.html", .bytes = "<!DOCTYPE html><body>" ++ square },
+    .{ .name = "direction-body.html", .bytes = "<!DOCTYPE html><link rel=match href=direction-body-ref.html><style>body { direction: rtl; height: 0; margin: 0 } html::before, html::after { content: ''; height: 50px; background: green } html::before { display: inline-block; width: 50px; vertical-align: top } html::after { display: block; margin-top: 50px; margin-inline-end: calc(100% - 50px) }</style><body>" },
+    .{ .name = "direction-body-ref.html", .bytes = "<!DOCTYPE html><style>body { margin: 0; height: 0 } div { position: absolute; width: 50px; height: 50px; background: green }</style><body><div style='right: 0'></div><div style='left: 0; top: 100px'></div>" },
     .{ .name = "placed.html", .bytes = "<!DOCTYPE html><link rel=match href=placed-ref.html><style>html { position: absolute; right: 0; bottom: 0; width: 25%; height: 50% }" ++ filled },
     .{ .name = "placed-ref.html", .bytes = "<!DOCTYPE html><body><div style='position: fixed; right: 0; bottom: 0; width: 25%; height: 50%; background: green'></div>" },
     .{ .name = "wide.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>:root { width: 50px; height: 2rem; font-size: 25px }" ++ filled },
@@ -211,11 +213,10 @@ test "a script scrolls from where the content of a container starts (cssom-view-
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
-test "a page whose script scrolls what no person can is not run" {
-    const outcome = try runPage("unscrolled.html");
+test "a page whose script scrolls a box of overflow: hidden shows it there" {
+    const outcome = try runPage("hidden.html");
     defer outcome.deinit(testing.allocator);
-    try testing.expectEqual(.not_run, std.meta.activeTag(outcome));
-    try testing.expectEqualStrings("scrolls a box of overflow: hidden", outcome.not_run.detail);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
 test "a page whose script takes a font away is not run" {
@@ -370,6 +371,12 @@ test "the overflow of the root, or else of the body, is the viewport's (css-over
     }
 }
 
+test "the root uses the direction of the body and hands down its own (css-writing-modes-4 §8)" {
+    const outcome = try runPage("direction-body.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
 test "a root that has a width or a place of its own stands in the initial containing block (CSS 2.2 §10.1)" {
     for ([_][]const u8{ "placed.html", "wide.html", "wide-table.html" }) |name| {
         errdefer std.debug.print("{s}\n", .{name});
@@ -469,6 +476,9 @@ test "a test of positions passes when each number in it holds (cssom-view-1 §ex
         // An inline box is as large as its lines, and starts where its first
         // one does.
         "<body style='margin: 0; width: 60px'><p style='margin: 0; font: 16px/20px monospace'>ab <span class=a data-offset-x=24 data-offset-y=2 data-expected-width=40 data-expected-height=36 data-expected-client-width=0>cd efgh</span></p><script>document.fonts.ready.then(() => checkLayout('.a'));</script>",
+        // A box in a line is as high as its rounded height, and not as what
+        // its rounded edges leave.
+        "<body style='margin: 0'><p style='margin: 0; width: 10px; line-height: 0'><b style='display: inline-block; vertical-align: top; width: 10px; height: 10.75px'></b><b class=a data-expected-height=8 style='display: inline-block; vertical-align: top; width: 10px; height: 7.5px'></b></p><script>checkLayout('.a')</script>",
         // An element with no box reads 0, and a number may be off by less
         // than one.
         "<body><p class=a style='display: none' data-expected-width=0 data-offset-x=0></p><p class=a style='width: 20px' data-expected-width=20.9></p><script>checkLayout('.a')</script>",

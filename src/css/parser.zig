@@ -746,7 +746,12 @@ const Parser = struct {
                 if (nextSolid(&t).tag == .eof) return p.fail(.invalid_prelude, name.loc);
             },
             .keyframes, .counter_style, .font_palette_values, .position_try, .property => {
-                if (first.tag != .ident and !(at == .keyframes and first.tag == .string)) return p.fail(.invalid_prelude, first.loc);
+                const is_named = switch (first.tag) {
+                    .ident => at != .keyframes or !(tokenizer.isReserved(p.text(first)) or tokenizer.eqlKeyword(p.text(first), "none")),
+                    .string => at == .keyframes and p.text(first).len > 2,
+                    else => false,
+                };
+                if (!is_named) return p.fail(.invalid_prelude, first.loc);
                 const custom = p.text(first).len > 2 and std.mem.startsWith(u8, p.text(first), "--");
                 const needs_custom = at == .font_palette_values or at == .position_try or at == .property;
                 if (needs_custom and !custom) return p.fail(.invalid_prelude, first.loc);

@@ -886,8 +886,8 @@ pub const Synthesis = bitpack struct(u8) {
 };
 
 /// What the core asks of a stack that shapes with a variant, beyond the
-/// variant itself: whether the run is letter spaced, where css-text-3 §8.2
-/// asks that optional ligatures be off.
+/// variant itself: whether room opens between the letters of the run, where
+/// css-text-3 §8.2 asks that optional ligatures be off.
 pub const ShapeOptions = struct {
     variant: *const Variant = &.none,
     is_letter_spaced: bool = false,
@@ -1534,8 +1534,10 @@ test {
     _ = @import("text/decoration_break_test.zig");
     _ = @import("layout/block_column_test.zig");
     _ = @import("layout/block_item_test.zig");
+    _ = @import("layout/flex_balance_test.zig");
     _ = @import("layout/float_shape_test.zig");
     _ = @import("layout/flows_test.zig");
+    _ = @import("layout/scroll_origin_test.zig");
     _ = @import("layout/grid_again_test.zig");
     _ = @import("layout/wrap_end_test.zig");
     _ = @import("layout/ruby_test.zig");

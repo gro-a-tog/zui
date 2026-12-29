@@ -11,6 +11,7 @@ const Diagnostics = @import("../Diagnostics.zig");
 const imports = @import("../imports.zig");
 const check = @import("../match/check.zig");
 const Core = @import("../../Window.zig");
+const Counters = @import("Counters.zig");
 const Customs = @import("Customs.zig");
 const Generated = @import("Generated.zig");
 const Index = @import("../match/Index.zig");
@@ -26,10 +27,12 @@ const query = @import("../query.zig");
 const css_selector = @import("../selector.zig");
 const Sheet = @import("../Sheet.zig");
 const Radii = @import("Radii.zig");
+const Resolver = @import("Resolver.zig");
 const Style = @import("Style.zig");
 const Interned = @import("interned.zig").Interned;
 const anchors = @import("anchors.zig");
 const line_snap = @import("line_snap.zig");
+const LinearPoints = @import("../LinearPoints.zig");
 const attributes = @import("attributes.zig");
 const grid = @import("../../layout/grid.zig");
 const style = @import("../../style.zig");
@@ -608,6 +611,9 @@ pub const Contextual = struct {
     /// Whether the declaration's property is a shorthand, which gives the
     /// property its initial value where its value names none of it.
     is_shorthand: bool = false,
+    /// Whether it is read as in a flow in which each axis of the screen
+    /// starts at its far side (`Application.Follows.axis`).
+    is_far: bool = false,
 };
 
 /// What a contextual value needs to be computed.
@@ -658,7 +664,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
     // `column-gap: normal` and `fit-tolerance: normal` are the font size of
     // the container.
     var needs: Needs = if (takesOwnColor(property)) .initOne(.color) else if (property == .column_em or property == .lanes_em) .initOne(.font) else .empty;
-    for (tokens) |token| {
+    for (tokens, 0..) |token, i| {
         const raw = token.loc.slice(source);
         switch (token.tag) {
             .dimension => {
@@ -695,11 +701,45 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 // A `media()` test of `if()` reads the window's size and
                 // the user's preferences.
                 .window => needs.setUnion(.initMany(&.{ .viewport, .scheme })),
+                .shadow => if (isShadowUncolored(tokens[i + 1 ..], source)) needs.insert(.color),
             },
             else => {},
         }
     }
     return needs;
+}
+
+/// Whether each `var()` and `attr()` of `tokens` has a first argument, and a
+/// second one that reads, without which the value is invalid when it is parsed.
+/// What they name shows only once they are substituted (css-values-5
+/// §arbitrary-substitution).
+pub fn areSubstitutionsWhole(tokens: []const Token, source: []const u8) bool {
+    for (tokens, 1..) |token, next| {
+        if (token.tag != .function) continue;
+        // Fast path. Most name a property and nothing else.
+        if (tokens.len - next >= 2 and tokens[next].tag == .ident and tokens[next + 1].tag == .r_paren) continue;
+        const raw = token.loc.slice(source);
+        if (!css_values.isVar(raw) and functionOf(raw) != .attribute) continue;
+        const arguments = argumentsOf(tokens[next..]);
+        const comma = css_values.atTop(arguments, .comma) orelse arguments.len;
+        if (css_values.freeForm(arguments[0..comma]) == null) return false;
+        const fallback = css_values.trimmed(arguments[@min(comma + 1, arguments.len)..]);
+        if (fallback.len != 0 and css_values.freeForm(fallback) == null) return false;
+    }
+    return true;
+}
+
+/// The arguments of the function whose first one `tokens` starts with.
+fn argumentsOf(tokens: []const Token) []const Token {
+    var depth: u32 = 0;
+    return for (tokens, 0..) |token, i| switch (token.tag) {
+        .function, .l_paren => depth += 1,
+        .r_paren => {
+            if (depth == 0) break tokens[0..i];
+            depth -= 1;
+        },
+        else => {},
+    } else tokens;
 }
 
 /// Has `rules.handed_colors` hold `property` where it holds a color.
@@ -740,6 +780,12 @@ pub fn needsOfMoved(sheet: *const Sheet, d: Sheet.Declaration) Needs {
         if (token.tag == .ident and Style.Value.keyword(token.loc.slice(sheet.source)) != null) needs.insert(.defaults);
     }
     return needs;
+}
+
+/// Whether the `drop-shadow()` whose arguments `tokens` starts with names no
+/// color. Out of line, since `needsOf` reads every value and few have one.
+noinline fn isShadowUncolored(tokens: []const Token, source: []const u8) bool {
+    return isUncolored(css_values.trimmed(argumentsOf(tokens)), source, false);
 }
 
 /// Whether an item of the list `tokens` names no color. `none` is no item of
@@ -790,11 +836,11 @@ pub fn systemColorOf(property: Style.Property, raw: []const u8) ?css_color.Syste
 }
 
 /// What a function that `needsOf` knows needs of the element.
-const Function = enum { substitution, attribute, scheme, window, siblings };
+const Function = enum { substitution, attribute, scheme, window, siblings, shadow };
 
 const functions = std.StaticStringMapWithEql(Function, std.static_string_map.eqlAsciiIgnoreCase).initComptime(.{
-    .{ "var", .substitution },       .{ "if", .substitution },        .{ "attr", .attribute }, .{ "light-dark", .scheme }, .{ "media", .window },
-    .{ "sibling-index", .siblings }, .{ "sibling-count", .siblings },
+    .{ "var", .substitution },       .{ "if", .substitution },        .{ "attr", .attribute },     .{ "light-dark", .scheme }, .{ "media", .window },
+    .{ "sibling-index", .siblings }, .{ "sibling-count", .siblings }, .{ "drop-shadow", .shadow },
 });
 
 /// Which count of the element's siblings the function token `raw` opens
@@ -827,7 +873,7 @@ pub const Application = struct {
     /// How it follows the element's flow (`css.logical`).
     flow: Follows = .none,
 
-    pub const Follows = enum(u2) {
+    pub const Follows = enum(u3) {
         /// It names a property whatever the flow.
         none,
         /// It names the side or the corner that a flow-relative property
@@ -843,6 +889,10 @@ pub const Application = struct {
         /// is `rtl`. Both are sides of a line in every writing mode
         /// (css-writing-modes-4 §7.5).
         value,
+        /// It is a contextual value that names where an axis of the screen
+        /// starts or ends, read as in the initial flow, and the contextual
+        /// value after it is the same read as `Contextual.is_far`.
+        axis,
     };
 
     /// The property and the value it applies to an element whose flow is
@@ -852,6 +902,7 @@ pub const Application = struct {
             .none => .{ application.property, application.value },
             .direction, .mode => .{ Style.flowed(application.property, own), application.value },
             .value => .{ application.property, if (outer.is_rtl) application.value + 1 else application.value },
+            .axis => .{ application.property, application.value + @intFromBool(if (application.property == .background_position_x) own.startsFar(.x) else own.startsFar(.y)) },
         };
     }
 };
@@ -1205,7 +1256,10 @@ fn isReadElsewhere(property: properties.Name) bool {
         if (std.mem.startsWith(u8, name, prefix)) return true;
     }
     if (timelines.isRead(property)) return true;
-    return std.mem.eql(u8, name, "content") or std.mem.eql(u8, name, "quotes");
+    for ([_][]const u8{ "content", "quotes", "interpolate-size" }) |whole| {
+        if (std.mem.eql(u8, name, whole)) return true;
+    }
+    return false;
 }
 
 /// Marks the clamp of each important declaration of `line-clamp` in
@@ -1304,6 +1358,9 @@ pub const Feature = enum {
     /// A keyframe or a starting style holds a value that waits for its element,
     /// as `Motions.waits` says. `Styles` adds it, as it adds `font_sizes`.
     waiting_motions,
+    /// A rule sets `scrollbar-gutter`, whose room a scroll container's layout
+    /// keeps.
+    gutters,
 };
 
 /// The features `rules` uses, each by its own test.
@@ -1326,6 +1383,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         } else false,
         .text_fill => rules.sets.contains(.text_fill_color),
         .scrollbar_colors => rules.sets.contains(.scrollbar_color),
+        .gutters => rules.sets.contains(.scrollbar_gutter),
         .scrolling => inline for (@typeInfo(Style.Scrolling).@"struct".field_names) |name| {
             if (rules.sets.contains(@field(Style.Property, name))) break true;
         } else false,
@@ -1872,7 +1930,7 @@ fn noteFlow(rules: *Rules) bool {
             rules.noteModes(application.property);
             has_any = true;
         },
-        .value => has_any = true,
+        .value, .axis => has_any = true,
     };
     return has_any;
 }
@@ -2390,6 +2448,12 @@ const Builder = struct {
     /// Whether a declaration aligns the last line of a block by itself. Where
     /// none does, the `auto` that `text-align` resets it to applies nothing.
     aligns_last: bool = false,
+    /// Whether a declaration sets a part of the border image, which `border`
+    /// then resets.
+    has_border_image: bool = false,
+    /// Whether a declaration sets a part of the mask's border, which `mask`
+    /// then resets.
+    has_mask_border: bool = false,
     /// Whether the sheet names `grid-lanes`, without which no container
     /// reads its font size for `fit-tolerance`.
     names_lanes: bool = false,
@@ -2821,6 +2885,8 @@ const Builder = struct {
             if (isTrimming(sheet, d)) b.is_trimming = true;
             if (!b.is_anchoring and anchors.isAnchoring(sheet, d)) b.is_anchoring = true;
             if (isAligningLast(sheet, d)) b.aligns_last = true;
+            if (d.property.startsWith("border-image")) b.has_border_image = true;
+            if (d.property.startsWith("mask-border")) b.has_mask_border = true;
             if (!b.names_lanes and isNamingLanes(sheet, d)) b.names_lanes = true;
             if (d.property != .custom) continue;
             const needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .color);
@@ -2946,7 +3012,7 @@ const Builder = struct {
             return .{ .skip = .starting };
         }
         if (b.sheet.rules[r].at == .position_try) if (anchors.skipOfPositionTry(d)) |reason| return .{ .skip = reason };
-        if (d.property == .custom) return .{ .skip = .custom };
+        if (d.property == .custom) return .{ .skip = if (areSubstitutionsWhole(b.sheet.tokens[d.value.start..d.value.end], b.sheet.source)) .custom else .value };
         if (isColorScheme(d)) {
             const value = b.sheet.tokens[d.value.start..d.value.end];
             const is_keyword = value.len == 1 and value[0].tag == .ident and Style.Value.keyword(value[0].loc.slice(b.sheet.source)) != null;
@@ -2996,7 +3062,7 @@ const Builder = struct {
             // `from-font` is what the element's font measures.
             if (std.mem.eql(u8, mapping.property, "font-size-adjust") and needsOf(value, b.sheet.source, .font_size_adjust).count() != 0) return .contextual;
         }
-        if (css_values.hasVar(value, b.sheet.source)) return .contextual;
+        if (css_values.hasVar(value, b.sheet.source)) return if (areSubstitutionsWhole(value, b.sheet.source)) .contextual else .{ .skip = .value };
         if (query.Units.find(b.sheet, d.value)) |found| {
             // `min()` and `max()` of a container's size are no blend of
             // its sizes, but each of their arguments may be one.
@@ -3195,18 +3261,34 @@ const Builder = struct {
                     if (!applied) try b.skipped.append(b.gpa, .{ .declaration = @intCast(d), .reason = .context });
                 },
             }
-            try b.markFlow(declaration, first);
+            // `border` and `mask` reset what they cannot set
+            // (css-backgrounds-3 §border-shorthands, css-masking-1 §the-mask).
+            if ((b.has_border_image or b.has_mask_border) and b.applications.items.len != first) if (declaration.property.text()) |name| {
+                const reset: ?[]const u8 = if (b.has_border_image and std.mem.eql(u8, name, "border"))
+                    "border-image"
+                else if (b.has_mask_border and std.mem.eql(u8, name, "mask"))
+                    "mask-border"
+                else
+                    null;
+                if (reset) |shorthand| {
+                    const value: Style.Value = if (plans[d] == .keyword) plans[d].keyword else .initial;
+                    for (Style.propertiesOf(shorthand)) |property| try b.add(property, declaration.important, order, value);
+                }
+            };
+            try b.markFlow(@intCast(d), first);
         }
     }
 
     /// Marks how the applications from `first` on, all of declaration `d`,
     /// follow the element's flow (`Application.flow`): those of a
-    /// flow-relative property, and the one of a `float` or a `clear` whose
-    /// value names an inline side, after whose value goes the side it names
-    /// under `rtl`.
-    fn markFlow(b: *Builder, d: Sheet.Declaration, first: usize) Allocator.Error!void {
+    /// flow-relative property, the one of a `float` or a `clear` whose value
+    /// names an inline side, after whose value goes the side it names under
+    /// `rtl`, and the one of a side of a background's place whose value names
+    /// an end of its axis.
+    fn markFlow(b: *Builder, declaration: u32, first: usize) Allocator.Error!void {
         const added = b.applications.items[first..];
         if (added.len == 0) return;
+        const d = b.sheet.declarations[declaration];
         const name = d.property.text() orelse return;
         if (logical.followsOf(name)) |follows| {
             for (added) |*application| application.flow = switch (follows) {
@@ -3215,6 +3297,7 @@ const Builder = struct {
             };
             return;
         }
+        if (added[0].property == .background_position_x or added[0].property == .background_position_y) return b.markAxis(declaration, first);
         if (!logical.isFloatSide(name)) return;
         const value = b.sheet.tokens[d.value.start..d.value.end];
         if (value.len != 1 or value[0].tag != .ident or !logical.isInlineSide(value[0].loc.slice(b.sheet.source))) return;
@@ -3226,6 +3309,36 @@ const Builder = struct {
             else => return,
         });
         application.flow = .value;
+    }
+
+    /// Makes the application at `first`, all that `declaration` has, one that
+    /// follows its axis (`Application.Follows.axis`), where the value names an
+    /// end of one or a custom property that it reads may.
+    noinline fn markAxis(b: *Builder, declaration: u32, first: usize) Allocator.Error!void {
+        const sheet = b.sheet;
+        const value = sheet.declarations[declaration].value;
+        const tokens = sheet.tokens[value.start..value.end];
+        if (!namesAxisEnd(tokens, sheet.source)) {
+            if (!css_values.hasVar(tokens, sheet.source)) return;
+            for (sheet.declarations) |custom| {
+                if (custom.property == .custom and namesAxisEnd(sheet.tokens[custom.value.start..custom.value.end], sheet.source)) break;
+            } else return;
+        }
+        const application = b.applications.items[first];
+        b.applications.items.len = first;
+        try b.addContextual(application.property, application.is_important, application.order, declaration, needsOf(tokens, sheet.source, application.property), false);
+        var far = b.contextual.items[b.contextual.items.len - 1];
+        far.is_far = true;
+        try b.contextual.append(b.gpa, far);
+        b.applications.items[first].flow = .axis;
+    }
+
+    fn namesAxisEnd(tokens: []const Token, source: []const u8) bool {
+        for (tokens) |token| {
+            if (token.tag != .ident) continue;
+            for ([_][]const u8{ "x-start", "x-end", "y-start", "y-end" }) |word| if (tokenizer.eqlKeyword(token.loc.slice(source), word)) return true;
+        }
+        return false;
     }
 
     /// Appends the application of `property` that `choice` plans, with a
@@ -3609,11 +3722,12 @@ const SupportsDecider = struct {
         const declared: Sheet.Declaration = .{ .property = property, .name = name, .value = value, .important = false };
         if (containerOf(sheet, declared)) |plan| return plan == .container;
         const tokens = sheet.tokens[value.start..value.end];
-        if (properties.mapping(property) == null) return timelines.isSupported(property, .{ .tokens = tokens, .source = sheet.source });
+        const mapping = properties.mapping(property) orelse return timelines.isSupported(property, .{ .tokens = tokens, .source = sheet.source }) or decider.isTaken(raw, sheet.rangeText(value));
         if (tokens.len == 1 and tokens[0].tag == .ident and Style.Value.keyword(tokens[0].loc.slice(sheet.source)) != null) return true;
         // Only an element decides what a `var()` stands for.
-        if (css_values.hasVar(tokens, sheet.source)) return decider.parses(raw, sheet.rangeText(value));
-        if (needsOf(tokens, sheet.source, .color).contains(.siblings)) return decider.compilesCounted(raw, sheet, tokens);
+        if (css_values.hasVar(tokens, sheet.source)) return areSubstitutionsWhole(tokens, sheet.source) and decider.parses(raw, sheet.rangeText(value));
+        const first = Style.propertiesOf(mapping.property)[0];
+        if (needsOf(tokens, sheet.source, first).count() != 0) return decider.compilesSample(raw, sheet.source, first, tokens);
         return decider.compiles(raw, sheet.rangeText(value));
     }
 
@@ -3673,23 +3787,46 @@ const SupportsDecider = struct {
         return parsed.declarations.len == 1;
     }
 
-    /// `compiles` of `tokens` with a number for each count of siblings.
-    noinline fn compilesCounted(decider: *SupportsDecider, name: []const u8, sheet: *const Sheet, tokens: []const Token) bool {
+    /// Whether the part of zui that reads the property `name` from the sheet
+    /// itself takes `value`, asked of a sheet with that declaration alone.
+    noinline fn isTaken(decider: *SupportsDecider, name: []const u8, value: []const u8) bool {
+        if (decider.failure != null) return false;
+        return decider.isTakenIn(name, value) catch decider.fail();
+    }
+
+    fn isTakenIn(decider: *SupportsDecider, name: []const u8, value: []const u8) Allocator.Error!bool {
+        const gpa = decider.gpa;
+        const source = try std.mem.concat(gpa, u8, &.{ "s::before { ", name, ": ", value, " }" });
+        defer gpa.free(source);
+        var rules: Rules = undefined;
+        try rules.init(gpa, source, null);
+        defer rules.deinit(gpa);
+        if (rules.sheet.declarations.len != 1 or rules.skipped.len != 1) return false;
+        switch (rules.skipped[0].reason) {
+            .property => if (!isReadElsewhere(rules.sheet.declarations[0].property)) return false,
+            .custom => return true,
+            else => return false,
+        }
+        var points: LinearPoints = .{};
+        defer points.deinit(gpa);
+        var motions: Motions = try .init(gpa, &rules, &points);
+        defer motions.deinit(gpa);
+        if (motions.reads.items.len != 0) return true;
+        var generated: Generated = try .init(gpa, &rules);
+        defer generated.deinit(gpa);
+        if (generated.declarations.len != 0) return true;
+        var counters: Counters = try .init(gpa, &rules, &generated);
+        defer counters.deinit(gpa);
+        return counters.declarations.len != 0;
+    }
+
+    /// `compiles` of `tokens`, a value of `property`, with what an element
+    /// would give in the place of what they need of it.
+    noinline fn compilesSample(decider: *SupportsDecider, name: []const u8, source: []const u8, property: Style.Property, tokens: []const Token) bool {
         var value: std.Io.Writer.Allocating = .init(decider.gpa);
         defer value.deinit();
-        var is_counter = false;
-        for (tokens) |token| {
-            const raw = token.loc.slice(sheet.source);
-            if (token.tag == .function and siblingCounter(raw) != null) {
-                is_counter = true;
-            } else if (!is_counter) {
-                value.writer.writeAll(raw) catch return decider.fail();
-            } else if (token.tag == .r_paren) {
-                is_counter = false;
-                value.writer.writeAll("1") catch return decider.fail();
-            } else if (token.tag != .whitespace) return false;
-        }
-        return decider.compiles(name, value.written());
+        const is_written = Resolver.writeSampleOf(&value.writer, source, property, tokens) catch return decider.fail();
+        return is_written and decider.compiles(name, value.written());
     }
 
     /// Whether `name: value` reads as a class's declaration that zui maps.

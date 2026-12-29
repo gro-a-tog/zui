@@ -24,7 +24,9 @@ const grid = @import("grid.zig");
 const grid_area = @import("grid_area.zig");
 const ratio = @import("ratio.zig");
 const anchor = @import("../overlay/anchor.zig");
+const block_item = @import("block_item.zig");
 const css_anchor = @import("anchor.zig");
+const scroll_origin = @import("scroll_origin.zig");
 const column_anchor = @import("column_anchor.zig");
 const flows = @import("flows.zig");
 const fragments = @import("fragments.zig");
@@ -478,10 +480,9 @@ fn orderGrid(node: u32, record: Tape.Grid) std.math.Order {
 
 /// What a scroll needs to move a sticky element, or one that follows its
 /// anchor as `follow` says. Each inset of a sticky one that is not `auto`
-/// keeps the element's edge at least that far inside the scrollport, the
-/// padding box of the nearest scroll container around it, as the content
-/// scrolls, and the element never leaves its parent's content box
-/// (css-position-3 §3.4).
+/// keeps the element's edge at least that far inside the content box of the
+/// nearest scroll container around it, as the content scrolls, and the
+/// element never leaves its containing block (css-position-3 §3.4).
 pub const Sticky = struct {
     /// The element, as an index into the tape's `nodes`.
     node: u32,
@@ -489,6 +490,11 @@ pub const Sticky = struct {
     /// tape's `clips`, or `none` when no element around it scrolls, and the
     /// space its view lays out in is its scrollport.
     clip: u32,
+    /// The padding of that scroll container, which the element keeps out of.
+    padding: geometry.Edges = .{},
+    /// The nearest sticky element around it in that scroll container, as an
+    /// index into the tape's `nodes`, or `none`. It takes this one along.
+    outer: u32 = none,
     inset: style.Inset,
     /// What each `percent` inset adds, as `style.Lengths.inset` keeps a
     /// `calc()` of a length and a percentage, and what gives one in its
@@ -497,7 +503,7 @@ pub const Sticky = struct {
     calculations: style.CalculatedSides = .{},
     /// Its border box as it lies in flow, in the view's coordinates.
     rect: Rect,
-    /// Its parent's content box, which it does not leave.
+    /// The content box of its containing block, which it does not leave.
     bounds: Rect,
     /// What moves an element that stands against an anchor which scrolls, for
     /// which the fields but `node` say nothing.
@@ -528,8 +534,8 @@ pub const Sticky = struct {
 
     /// The offset along one axis from its leading and trailing insets and
     /// what a percent of each adds: `seen` is where the element's leading
-    /// edge shows, `start` where it lies in flow, and the bounds are its
-    /// parent's content box.
+    /// edge shows, `start` where it lies in flow, and the bounds are those of
+    /// its containing block.
     fn shift(insets: [2]style.Length, offsets: [2]f32, port_start: f32, port_size: f32, seen: f32, size: f32, start: f32, bounds_start: f32, bounds_size: f32) f32 {
         const leading, const trailing = insets;
         var moved: f32 = 0;
@@ -976,6 +982,7 @@ noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     const kept = &paragraphs.kept.items[paragraphs.paragraphOfNode(own.paragraph).?];
     const before = kept.startAtLineEnd(own.box, tape.isRightToLeft(own.paragraph));
     const count = own.count();
+    if (count == 0 and kept.lines.blocks.items.len != 0) return beforeBlocks(tape, n);
     if (count == 0 or (count == 1 and before == null)) return null;
     const borders = tape.nodes.items(.paint)[n].border_widths;
     const lines: flows.Lines = .of(tape, own.paragraph);
@@ -1020,14 +1027,25 @@ noinline fn blockOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     }
 }
 
+/// The containing block that element `n` makes as an inline box of blocks alone:
+/// its lines before and after them hold nothing, so it starts and ends at the
+/// start of a line and has no width.
+fn beforeBlocks(tape: *const Tape, n: u32) Rect {
+    var block = paddingBoxOf(tape, n);
+    if (tape.isRightToLeft(n)) block.x += block.w;
+    block.w = 0;
+    return block;
+}
+
 /// The smallest rectangle around the fragments of element `n` of `tape` as an
-/// inline box that lines break or put in another order, or null for any other
-/// element, which its rectangle holds whole.
+/// inline box that lines or block-level boxes break or that lines put in
+/// another order, and around those boxes, or null for any other element, which
+/// its rectangle holds whole.
 pub noinline fn rectOverLines(tape: *const Tape, n: u32, scale: f32) ?Rect {
     const paragraphs = tape.paragraphScratch() orelse return null;
     const own = paragraphs.fragmentsOf(tape, n) orelse return null;
-    if (own.count() < 2) return null;
-    var around: ?Rect = null;
+    var around = if (paragraphs.has_blocks) block_item.rectInside(&paragraphs.kept.items[paragraphs.paragraphOfNode(own.paragraph).?], tape, own.paragraph, n, scale) else null;
+    if (own.count() < 2 and around == null) return null;
     for (own.all) |fragment| {
         if (fragment.box != own.box) continue;
         const rect = column_anchor.lineRect(tape, n, own, fragment, scale);
@@ -1933,12 +1951,18 @@ fn placeAlong(basis: f32, leading: ?f32, trailing: ?f32, size: f32, margin_leadi
 }
 
 /// Where `justify` or `align-self` puts element `n`, out of flow between two
-/// insets, by `alignment.Between.place`. `around` is the element whose
-/// direction the axis runs by. Out of line, as few boxes out of flow are
-/// aligned.
-noinline fn alignedBetween(tape: *const Tape, between: alignment.Between, extent: f32, margins: [2]?f32, self: grid.SelfAlignment, around: u32, is_across: bool, n: u32) f32 {
+/// insets, by `alignment.Between.place`. `container` is the element that makes
+/// its containing block, or null for the space. Out of line, as few boxes out
+/// of flow are aligned.
+noinline fn alignedBetween(tape: *const Tape, between: alignment.Between, extent: f32, margins: [2]?f32, self: grid.SelfAlignment, container: ?u32, is_across: bool, position: style.Position, n: u32) f32 {
+    const around = container orelse 0;
     const way = if (is_across) wayIn(tape, around, n) else wayDown(tape, around, n);
-    return between.place(extent, margins, alignment.ofItem(self, way), way.is_reversed);
+    var aligned = between;
+    if (container != null and position == .absolute and css_anchor.isScrollContainer(tape, around)) {
+        const corner = scroll_origin.cornerIn(tape, around, if (turnedFlows(tape)) |turned| turned.frame else .horizontal_tb);
+        aligned.reach = if (if (is_across) corner.is_right else corner.is_bottom) .low else .high;
+    }
+    return aligned.place(extent, margins, alignment.ofItem(self, way), way.is_reversed);
 }
 
 /// Whether `justify-self` of element `n`, which is out of flow by `position`,
@@ -2332,13 +2356,13 @@ fn placeOut(
     const x = cb.x + if (anchored[0]) |across_by|
         across_by
     else if (!fills[0] and left != null and right != null)
-        alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, self_across, containerAround(scratch, tape, n, record.position) orelse 0, true, n)
+        alignedBetween(tape, .{ .size = cb.w, .leading = left.?, .trailing = right.? }, placed.w, .{ margin_left, margin_right }, self_across, containerAround(scratch, tape, n, record.position), true, record.position, n)
     else
         placeAlong(cb.w, left, right, placed.w, margin_left, margin_right, static.x + (margin_left orelse 0) - cb.x, true, left != null and right != null and isContainerReversed(scratch, tape, n, record.position, comptime leaf_callback.isNested(@TypeOf(context))));
     const y = cb.y + if (anchored[1]) |down_by|
         down_by
     else if (!fills[1] and top != null and bottom != null)
-        alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), if (turned != null) containerAround(scratch, tape, n, record.position) orelse 0 else 0, false, n)
+        alignedBetween(tape, .{ .size = cb.h, .leading = top.?, .trailing = bottom.? }, placed.h, .{ margin_top, margin_bottom }, if (is_swapped[1]) justify else alignment.inGrid(flexbox.align_self), containerAround(scratch, tape, n, record.position), false, record.position, n)
     else
         placeAlong(cb.h, top, bottom, placed.h, margin_top, margin_bottom, static.y + (margin_top orelse 0) - cb.y, false, turned != null and top != null and bottom != null and startsReversed(tape, containerAround(scratch, tape, n, record.position) orelse 0)[1]);
     // A marker holds one text alone, which starts at its corner.
@@ -2351,6 +2375,8 @@ fn placeOut(
         placed = scratch.part.nodes.items(.rect)[0];
     }
     scratch.noted.exact.items[scratch.index.items[n]] = .{ .off = offPixels(.{ .x = x, .y = y }, space.scale), .width = exact.w, .height = exact.h };
+    // The captions over a table are part of the box that its insets place.
+    if (flexbox.display == .table and layout_scratch.root_captions[0] != 0) placed.y = from.corner.y + (margin_top orelse 0);
     copyBack(scratch, tape, wayTo(.{ .x = x, .y = y }, .{ .x = placed.x, .y = placed.y }, space.scale));
     if (against == .boxes or against == .grids or (is_top and !scratch.is_cut)) try moveRelative(comptime leaf_callback.isNested(@TypeOf(context)), scratch, tape, n, nodes.items(.end)[n], space);
 }
@@ -2736,7 +2762,7 @@ fn isHeldFrom(flexbox: *const Tape.RareLayout, own: *const Tape.Layout, bottom: 
 }
 
 /// Where a line at `y` before element `n` of block container `parent`
-/// puts a box of no width beside the floats of `parent`, when `text_align`
+/// puts a box of no width beside the floats around it, when `text_align`
 /// aligns it (CSS 2.2 §9.5, css-text-3 §7.1): the left edge of an element
 /// `width` wide whose start edge stands there.
 fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f32, y: f32, text_align: inline_layout.TextAlign) f32 {
@@ -2744,9 +2770,17 @@ fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f3
     const ends = nodes.items(.end);
     var left = content.x;
     var right = content.x + content.w;
-    var c = parent + 1;
-    while (c < n) : (c = if (ends[c] > n) c + 1 else ends[c]) {
+    const floats = if (tape.layout_scratch) |scratch| scratch.floats else null;
+    var root = parent;
+    var c = n;
+    if (floats != null) {
+        while (root != 0 and isOpenBlock(tape, root)) root = boxParent(tape, root);
+        c = root + 1;
+    }
+    while (c < n) {
         const flexbox = rareLayoutOf(tape, c);
+        const is_open = ends[c] > n or isOpenBlock(tape, c);
+        defer c = if (is_open) c + 1 else ends[c];
         if (flexbox.float == .none) continue;
         const rect = nodes.items(.rect)[c];
         const lengths = marginsIn(tape, &flexbox, content.w);
@@ -2765,6 +2799,16 @@ fn besideFloats(tape: *const Tape, n: u32, parent: u32, content: Rect, width: f3
         else => if (is_rtl) right else left,
     };
     return if (is_rtl) start - width else start;
+}
+
+/// Whether element `n` is a block container in flow whose floats are in the
+/// formatting context around it (CSS 2.2 §9.4.1).
+fn isOpenBlock(tape: *const Tape, n: u32) bool {
+    const flexbox = rareLayoutOf(tape, n);
+    if (flexbox.display == .contents) return true;
+    if (flexbox.float != .none or !flexbox.isInContext(tape.nodes.items(.layout)[n].scroll)) return false;
+    const scratch = tape.positionScratch() orelse return false;
+    return isBlockContainer(tape, n) and isBlockContainer(tape, boxParent(tape, n)) and !scratch.positionOf(n).isOutOfFlow();
 }
 
 /// Whether a box in flow stands from element `begin` up to `end`.
@@ -2788,7 +2832,7 @@ fn flowPosition(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32,
         const is_trimmed = flexbox.contain.trims_end and !holdsFlow(scratch, tape, n, tape.nodes.items(.end)[parent]);
         return bottom + if (is_trimmed) 0 else passed.margins.collapsed();
     }
-    if (flexbox.align_content != .stretch) return alignedTop(scratch, tape, n, parent, content);
+    if (flexbox.align_content != .stretch or flexbox.display == .table_cell) return alignedTop(scratch, tape, n, parent, content);
     if (flexbox.contain.trims_start) return content.y;
     const own = &tape.nodes.items(.layout)[parent];
     const is_joined = parent != 0 and own.padding.top == 0 and flexbox.float == .none and
@@ -2831,7 +2875,7 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
     const free: [2]f32 = .{ content.w - outer.w, content.h - outer.h };
     // The one item of a flexbox with one line (css-flexbox-1 §4.1).
     const is_main_mirrored = flexbox.reverse != (is_row and flexbox.is_rtl);
-    const is_cross_mirrored = (flexbox.wrap == .wrap_reverse) != (!is_row and flexbox.is_rtl);
+    const is_cross_mirrored = flexbox.wrap.isReversed() != (!is_row and flexbox.is_rtl);
     const item = rareLayoutOf(tape, n);
     const is_self_reversed = if (turnedFlows(tape) == null) !is_row and item.is_rtl else startsReversed(tape, n)[if (is_row) 1 else 0];
     // A box out of flow that does not fit stays centered under these, where
@@ -2853,7 +2897,7 @@ fn staticPosition(comptime against: Against, scratch: *const Scratch, tape: *con
         else => |declared| declared,
     };
     const cross = alignment.ofCross(align_cross, .{
-        .is_reversed = flexbox.wrap == .wrap_reverse,
+        .is_reversed = flexbox.wrap.isReversed(),
         .is_self_reversed = is_self_reversed != is_cross_mirrored,
     }).offset(free[if (is_row) 1 else 0]);
     return if (is_row) .{
@@ -2923,9 +2967,10 @@ fn alignedIn(tape: *const Tape, n: u32, container: u32, room: Rect, outer: geome
 }
 
 /// The top of the content of block container `parent`, which its
-/// `align-content` moves, for a box out of flow `n` that no child in flow
-/// comes before: over the first child in flow after it, or where content of
-/// no height goes (css-align-3 §5.1.1).
+/// `align-content` moves, or the `vertical-align` of a cell (CSS 2.2 §17.5.3),
+/// for a box out of flow `n` that no child in flow comes before: over the
+/// first child in flow after it, or where content of no height goes
+/// (css-align-3 §5.1.1).
 noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, parent: u32, content: Rect) f32 {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
@@ -2942,7 +2987,9 @@ noinline fn alignedTop(scratch: *const Scratch, tape: *const Tape, n: u32, paren
         }
         c = ends[c];
     }
-    return content.y + alignment.ofBlocks(rareLayoutOf(tape, parent).align_content).offset(content.h);
+    const own = rareLayoutOf(tape, parent);
+    if (own.display == .table_cell) return content.y + css_table.lateShift(&own, 0, content.h);
+    return content.y + alignment.ofBlocks(own.align_content).offset(content.h);
 }
 
 /// Moves each `relative` element from `begin` up to `end` by its insets,
@@ -3127,8 +3174,8 @@ fn heightBasis(scratch: *const Scratch, tape: *const Tape, n: u32) ?f32 {
     return height;
 }
 
-/// Notes each sticky element, where it lies in flow, its parent's content
-/// box, and the scroll container around it.
+/// Notes each sticky element, where it lies in flow, the content box of its
+/// containing block, and the scroll container around it.
 pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     const nodes = tape.nodes.slice();
     const ends = nodes.items(.end);
@@ -3138,32 +3185,43 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     for (scratch.records.items) |*record| {
         if (record.position != .sticky or record.node == 0 or scratch.isHidden(ends, record.node)) continue;
         const n = record.node;
-        const parent = boxParent(tape, n);
+        const parent = flowContainer(tape, n);
         var clip: u32 = none;
+        var padding: geometry.Edges = .{};
+        var outer: u32 = none;
         var at = parents[n];
         while (true) : (at = parents[at]) {
             if (tape.clipOf(at)) |found| {
                 if (css_anchor.isScrollContainer(tape, at)) {
                     clip = found;
+                    padding = layout.subtractEdges(nodes.items(.layout)[at].padding, nodes.items(.paint)[at].border_widths);
                     break;
                 }
             }
+            if (outer == none and at != 0 and scratch.positionOf(at) == .sticky) outer = at;
             if (at == 0) break;
         }
         var bounds = inside(rects[parent], nodes.items(.layout)[parent].padding);
         if (clip != none and tape.clips.items[clip].node == parent) {
             // Its parent scrolls, and the content it holds runs on past its
-            // box: a header stays stuck through all of it.
+            // box: a header stays stuck through all of it, up to the padding
+            // that ends it. A box out of flow has none after it.
             var c = parent + 1;
             while (c < ends[parent]) : (c = ends[c]) {
-                bounds.w = @max(bounds.w, rects[c].x + rects[c].w - bounds.x);
-                bounds.h = @max(bounds.h, rects[c].y + rects[c].h - bounds.y);
+                const after: geometry.Edges = switch (scratch.positionOf(c)) {
+                    .absolute, .fixed, .anchored => padding,
+                    .static, .relative, .sticky => .{},
+                };
+                bounds.w = @max(bounds.w, rects[c].x + rects[c].w - after.right - bounds.x);
+                bounds.h = @max(bounds.h, rects[c].y + rects[c].h - after.bottom - bounds.y);
             }
         }
         const lengths = lengthsOf(tape, &rareLayoutOf(tape, n));
         try scratch.stickies.append(scratch.gpa, .{
             .node = n,
             .clip = clip,
+            .padding = padding,
+            .outer = outer,
             .inset = record.inset,
             .offsets = lengths.inset,
             .calculations = lengths.calculations.inset,
@@ -3173,13 +3231,29 @@ pub fn keepStickies(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     }
 }
 
-/// The scrollport of sticky element `sticky` and how far it is scrolled, as
-/// the last paint left its scroll container: the container's padding box,
-/// or for a sticky element with none around it, the root's box.
+/// The element whose content box is the containing block of `n`, which is in
+/// flow (CSS 2.2 §10.1): past the inline boxes, the anonymous paragraphs and
+/// the rows of a table around it.
+fn flowContainer(tape: *const Tape, n: u32) u32 {
+    var at = boxParent(tape, n);
+    while (at != 0) : (at = boxParent(tape, at)) switch (rareLayoutOf(tape, at).display) {
+        .@"inline", .table_row, .table_row_group, .table_header_group, .table_footer_group => {},
+        else => {
+            const paragraphs = tape.paragraphScratch() orelse break;
+            const found = paragraphs.paragraphOfNode(at) orelse break;
+            if (!paragraphs.declared.items[found].is_anonymous) break;
+        },
+    };
+    return at;
+}
+
+/// Where sticky element `sticky` stays and how far that is scrolled, as the
+/// last paint left its scroll container: the container's content box, or for
+/// a sticky element with none around it, the root's box.
 pub fn portOf(tape: *const Tape, sticky: Sticky, scale: f32) struct { Rect, Point } {
     if (sticky.clip == none) return .{ tape.nodes.items(.rect)[0], .{} };
     const clip = tape.clips.items[sticky.clip];
-    return .{ clip.rect, clip.placed(scale) };
+    return .{ inside(clip.rect, sticky.padding), clip.placed(scale) };
 }
 
 /// How far the scroll of its scrollport, as the last paint left it, moves
@@ -3196,7 +3270,19 @@ pub fn stickyOffset(tape: *const Tape, n: u32, scale: f32) Point {
 pub fn offsetOf(tape: *const Tape, sticky: Sticky, scale: f32) Point {
     if (sticky.follow) |follow| return follow.offset(tape, scale);
     const port, const scroll = portOf(tape, sticky, scale);
-    return sticky.offset(port, scroll, scale);
+    const outer = movedAround(tape, sticky.outer, scale);
+    return sticky.offset(port, .{ .x = scroll.x - outer.x, .y = scroll.y - outer.y }, scale);
+}
+
+/// How far sticky element `n` and those around it in its scroll container
+/// move together, or zero where `n` is `none`.
+pub fn movedAround(tape: *const Tape, n: u32, scale: f32) Point {
+    if (n == none) return .{};
+    const scratch = tape.positionScratch().?;
+    const sticky = scratch.stickies.items[scratch.stickyOf(n) orelse return .{}];
+    const own = offsetOf(tape, sticky, scale);
+    const outer = movedAround(tape, sticky.outer, scale);
+    return .{ .x = own.x + outer.x, .y = own.y + outer.y };
 }
 
 /// Marks a clip of `Scratch.clip_of` as the box of a cell of
@@ -7691,4 +7777,9 @@ test "the room that a scrollbar-gutter keeps is no part of a containing block (c
     try driver.window.setSheet(".list { overflow: auto }", null);
     try driver.settle();
     try testing.expectEqual(Rect{ .w = 100, .h = 50 }, (try driver.find(.{ .id = .named("inside") })).rect);
+}
+
+test {
+    _ = @import("sticky_test.zig");
+    _ = @import("static_position_test.zig");
 }

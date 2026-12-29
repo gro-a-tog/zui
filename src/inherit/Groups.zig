@@ -193,13 +193,24 @@ noinline fn stepSpaced(groups: *Groups, gpa: Allocator, parent: Group, declared:
 /// declare a spacing.
 pub noinline fn internSpacing(groups: *Groups, gpa: Allocator, value: style.TextSpacing) Allocator.Error!text_spacing.Id {
     if (std.meta.eql(value, style.TextSpacing.none)) return .none;
-    const table = groups.spacings orelse made: {
-        const made = try gpa.create(text_spacing.Table);
-        made.* = .empty;
-        groups.spacings = made;
-        break :made made;
-    };
+    const table = try groups.spacingTable(gpa);
     return table.intern(gpa, value);
+}
+
+/// Says that a text of the window has lines that no element around it
+/// declares, so that every tape paints its texts as `scene.hasLinedTexts` says.
+pub fn noteLinedText(groups: *Groups, gpa: Allocator) Allocator.Error!void {
+    const table = try groups.spacingTable(gpa);
+    table.has_lined = true;
+}
+
+/// The table of spacings, made the first time.
+fn spacingTable(groups: *Groups, gpa: Allocator) Allocator.Error!*text_spacing.Table {
+    if (groups.spacings) |table| return table;
+    const made = try gpa.create(text_spacing.Table);
+    made.* = .empty;
+    groups.spacings = made;
+    return made;
 }
 
 /// The spacing that `id` names.

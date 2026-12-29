@@ -14,6 +14,7 @@ const css_alignment = @import("alignment.zig");
 const css_flows = @import("flows.zig");
 const inline_layout = @import("inline.zig");
 const leaf_callback = @import("leaf_callback.zig");
+const line_balance = @import("line_balance.zig");
 const LineCache = @import("../text/LineCache.zig");
 const style = @import("../style.zig");
 const Tape = @import("../Tape.zig");
@@ -60,6 +61,9 @@ pub const Region = struct {
     /// The least length of its border box along its lines, where what lays it
     /// out as an item asks.
     least: ?f32 = null,
+    /// The largest of an item of a grid whose lines the grid cut shorter, which
+    /// its rows take for its content (css-grid-2 §algo-content).
+    most: ?f32 = null,
     /// Its border box in its flow before its edges moved to device pixels.
     exact: Size = .{},
     /// Where the baselines it holds lie below its top in its flow, where
@@ -621,7 +625,9 @@ fn layRegions(
         switch (displayOf(tape, region.node)) {
             .table, .inline_table => try keepLeast(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize),
             else => if (hasOwnLength(tape, &level.copy, region)) {
-                region.least = try leastOf(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
+                if (region.exact.w >= region.limit and isGrid(&level.copy, level.copy.nodes.items(.parent)[region.leaf]))
+                    region.most = try extremeOf(Error, .most, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
+                region.least = try extremeOf(Error, .least, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
                 // A text keeps the lines of its last layout, as the least has them.
                 try lay(Error, level, tape, frames, has_paragraphs, region, space.scale, context, leafSize);
             },
@@ -642,9 +648,10 @@ fn hasOwnLength(tape: *const Tape, copy: *const Tape, region: *const Region) boo
     };
 }
 
-/// The least length of `region` along its lines.
-fn leastOf(
+/// The least or the largest length of `region` along its lines.
+fn extremeOf(
     comptime Error: type,
+    extreme: enum { least, most },
     level: *Level,
     tape: *Tape,
     frames: Frames,
@@ -660,7 +667,11 @@ fn leastOf(
     defer around.leave(level);
     const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
     const leaf = leaf_callback.given(&own);
-    return least(Error, &level.part, .local, has_paragraphs, .{ .width = region.limit, .height = std.math.inf(f32), .scale = scale }, leaf, @TypeOf(leaf).size);
+    const space: layout.Space = .{ .width = if (extreme == .most) std.math.inf(f32) else region.limit, .height = std.math.inf(f32), .scale = scale };
+    return switch (extreme) {
+        .least => least(Error, &level.part, .local, has_paragraphs, space, leaf, @TypeOf(leaf).size),
+        .most => (try run(Error, &level.part, .local, has_paragraphs, space, leaf, @TypeOf(leaf).size)).w,
+    };
 }
 
 /// Has the leaf of `region`, a table, no smaller than what the cells need,
@@ -678,7 +689,7 @@ fn keepLeast(
 ) Error!void {
     const lengths = tape.layout_scratch.?.lengths.items.len;
     defer dropLengths(tape.layout_scratch.?, lengths);
-    const length = try leastOf(Error, level, tape, frames, has_paragraphs, region, scale, context, leafSize);
+    const length = try extremeOf(Error, .least, level, tape, frames, has_paragraphs, region, scale, context, leafSize);
     const around = try level.enterPart(tape, frames, region);
     defer around.leave(level);
     const own: Leaf(Error, leaf_callback.Outer(Error, @TypeOf(context), leafSize)) = .{ .context = context, .nodes = level.part_nodes.items, .regions = &.{} };
@@ -878,9 +889,11 @@ fn bound(copy: *const Tape, region: *Region, height: f32) void {
     } else {
         var parent = parents[region.leaf];
         while (parent != 0 and displayOf(copy, parent) == .contents) parent = parents[parent];
-        limit = definiteHeight(copy, parent, height) orelse @min(limit, largestHeight(copy, parent) orelse limit);
+        const definite = definiteHeight(copy, parent, height);
+        limit = definite orelse @min(limit, largestHeight(copy, parent) orelse limit);
         // The area of a grid item comes of the tracks.
         region.basis = if (isGrid(copy, parent)) null else limit;
+        if (definite != null) limit = lineRoom(copy, parent, limit);
     }
     if (region.is_cell) {
         const padding = nodes.items(.layout)[parents[region.leaf]].padding;
@@ -888,6 +901,23 @@ fn bound(copy: *const Tape, region: *Region, height: f32) void {
     }
     region.reach = limit;
     region.limit = @max(limit - marginsOf(copy, region.leaf, null), 0);
+}
+
+/// How much of `height`, that of the content box of element `n` of `copy`, an
+/// item of it may fill: its part where `n` is a row whose lines share it out
+/// between them (css-flexbox-2 §5.3), and else all of it.
+fn lineRoom(copy: *const Tape, n: u32, height: f32) f32 {
+    const record = recordOf(copy, n) orelse return height;
+    const lengths = copy.lengthsOf(record) orelse return height;
+    const count = lengths.columns.flex_line_count;
+    if (count < 2 or record.wrap == .nowrap or copy.nodes.items(.layout)[n].direction != .row or isGrid(copy, n)) return height;
+    switch (displayOf(copy, n)) {
+        .flex, .inline_flex => {},
+        else => return height,
+    }
+    const calculation = lengths.calculations.row_gap;
+    const gap = if (calculation) |found| found.resolve(height, 0) else record.line_gap + record.line_gap_percent * height;
+    return line_balance.sharedRoom(height, @intCast(count), @max(gap, 0));
 }
 
 /// What the margins of leaf `n` of `copy` take from the length of its lines,

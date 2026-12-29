@@ -1,6 +1,7 @@
 //! How the content of a box breaks: the columns of css-multicol-1, and what
 //! css-break-3 and css-break-4 let a box say of the breaks around it, inside
-//! it and through its own edges. A box holds it in `style.Lengths`, since few
+//! it and through its own edges, and the lines that css-flexbox-2 lets a flex
+//! container ask for. A box holds it in `style.Lengths`, since few
 //! elements set any of it.
 
 const std = @import("std");
@@ -35,6 +36,9 @@ pub const Columns = struct {
     orphans: ?i32 = null,
     widows: ?i32 = null,
     box_decoration_break: Decoration = .slice,
+    /// The fewest lines that a flex container spreads its items over, and how
+    /// many share its room across (css-flexbox-2 §5.3).
+    flex_line_count: i32 = 1,
 
     /// Whether a box that declares `columns` lays its content out in
     /// columns: whether it sets a width, a count or a height (css-multicol-2

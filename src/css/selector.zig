@@ -232,6 +232,17 @@ pub const PseudoClass = enum(u8) {
             else => pseudo.argument() == null,
         };
     }
+
+    /// Whether what it matches depends on where the element is in the tree.
+    pub fn isStructural(pseudo: PseudoClass) bool {
+        return switch (pseudo) {
+            .root, .empty, .scope, .has, .host, .host_context => true,
+            .nth_child, .nth_last_child, .first_child, .last_child, .only_child => true,
+            .nth_of_type, .nth_last_of_type, .first_of_type, .last_of_type, .only_of_type => true,
+            .nth_col, .nth_last_col => true,
+            else => false,
+        };
+    }
 };
 
 /// Pseudo-elements of CSS Pseudo-Elements Level 4 and the specifications
@@ -281,8 +292,44 @@ pub const PseudoElement = enum(u8) {
 
     pub fn isBare(pseudo: PseudoElement) bool {
         return switch (pseudo) {
-            .cue, .cue_region, .vendor, .view_transition_group, .view_transition_image_pair, .view_transition_old, .view_transition_new => true,
+            .cue, .cue_region, .vendor => true,
             else => pseudo.argument() == null,
+        };
+    }
+
+    /// Whether the pseudo-class `next` may come after it, itself or in a
+    /// logical combination: a user action, where its own specification names
+    /// no others (selectors-4 §pseudo-element-states).
+    pub fn takes(pseudo: PseudoElement, next: PseudoClass) bool {
+        return switch (next) {
+            .is, .where, .not, .vendor => true,
+            else => switch (pseudo) {
+                .vendor => true,
+                .part, .file_selector_button, .details_content, .picker, .checkmark, .picker_icon, .scroll_marker, .scroll_button => !next.isStructural(),
+                .view_transition_group, .view_transition_image_pair, .view_transition_old, .view_transition_new => next == .only_child,
+                .slotted, .selection, .target_text, .spelling_error, .grammar_error, .highlight, .column, .view_transition => false,
+                else => switch (next) {
+                    .hover, .active, .focus, .focus_visible, .focus_within => true,
+                    else => false,
+                },
+            },
+        };
+    }
+
+    /// Whether the pseudo-element `next` may come after it (selectors-4
+    /// §sub-pseudo-elements).
+    pub fn holds(pseudo: PseudoElement, next: PseudoElement) bool {
+        return switch (pseudo) {
+            .vendor => true,
+            .part, .details_content, .picker => next != .part and next != .slotted,
+            .slotted => switch (next) {
+                .before, .after, .marker, .placeholder, .file_selector_button, .details_content, .backdrop => true,
+                .checkmark, .picker_icon, .picker, .scroll_marker, .scroll_marker_group, .scroll_button, .vendor => true,
+                else => false,
+            },
+            .before, .after => next == .marker or next == .column or next == .vendor,
+            .column => next == .scroll_marker,
+            else => next == .vendor,
         };
     }
 };
@@ -532,6 +579,9 @@ const Parser = struct {
     is_forgiving: bool = true,
     /// Whether the complex selector being read holds an `&`.
     has_nesting: bool = false,
+    /// The pseudo-element before what is being read, in the same compound
+    /// selector or around the logical combination it is an argument of.
+    element: ?PseudoElement = null,
     /// Where the sheet starts whose `@namespace` rules declare prefixes.
     sheet_start: u32 = 0,
 
@@ -688,12 +738,15 @@ const Parser = struct {
         var specificity: Specificity = .{};
         const start = p.parts.len;
         const first = p.stream.peek();
+        const around = p.element;
+        defer p.element = around;
         if (try p.typeSelector()) |is_universal| {
+            if (around != null) return p.fail(.after_pseudo_element, first.loc);
             if (!is_universal) specificity.c +|= 1;
         }
-        var after_element = false;
         while (true) {
             const token = p.stream.peek();
+            const after_element = p.element != null;
             switch (token.tag) {
                 .hash => {
                     if (after_element) return p.fail(.after_pseudo_element, token.loc);
@@ -714,12 +767,7 @@ const Parser = struct {
                         _ = p.stream.next();
                         if (p.is_in_argument) return p.fail(.unexpected_token, p.stream.peek().loc);
                         specificity = specificity.add(try p.pseudoElement(false));
-                        after_element = true;
-                    } else {
-                        const pseudo = try p.pseudoClass();
-                        specificity = specificity.add(pseudo.specificity);
-                        after_element = after_element or pseudo.is_element;
-                    }
+                    } else specificity = specificity.add(try p.pseudoClass());
                 },
                 .delim => switch (p.stream.text(token)[0]) {
                     '.' => {
@@ -743,7 +791,7 @@ const Parser = struct {
             }
         }
         if (p.parts.len == start) return p.fail(.expected_selector, first.loc);
-        return .{ .specificity = specificity, .has_element = after_element };
+        return .{ .specificity = specificity, .has_element = p.element != null };
     }
 
     /// A type selector or `*`, with its namespace, if one is next. Returns
@@ -841,19 +889,20 @@ const Parser = struct {
 
     /// A pseudo-class after its `:`. The four pseudo-elements of CSS 2 may
     /// be written with one colon, and come out as pseudo-elements.
-    fn pseudoClass(p: *Parser) Error!struct { specificity: Specificity, is_element: bool } {
+    fn pseudoClass(p: *Parser) Error!Specificity {
         const token = p.stream.peek();
         if (token.tag != .ident and token.tag != .function) return p.fail(.expected_selector, token.loc);
         const name = nameOf(p.stream.text(token), token.tag == .function);
         inline for (.{ "before", "after", "first-line", "first-letter" }) |legacy| {
             if (token.tag == .ident and tokenizer.eqlKeyword(name, legacy)) {
                 if (p.is_in_argument) return p.fail(.unexpected_token, token.loc);
-                return .{ .specificity = try p.pseudoElement(true), .is_element = true };
+                return p.pseudoElement(true);
             }
         }
         var kind = lookup(PseudoClass, name) orelse return p.fail(.unknown_pseudo_class, token.loc);
         if (kind == .vendor and tokenizer.eqlKeyword(name, "-webkit-autofill")) kind = .autofill;
         if (kind == .has and p.is_in_has) return p.fail(.unexpected_token, token.loc);
+        if (p.element) |element| if (!element.takes(kind)) return p.fail(.after_pseudo_element, token.loc);
         const pseudo = try p.pseudoRest(PseudoClass, kind, token);
         var specificity = pseudo.specificity;
         // `:where()` adds nothing, and the others that take a list add only
@@ -863,7 +912,7 @@ const Parser = struct {
             .is, .not, .has => {},
             else => specificity.b +|= 1,
         }
-        return .{ .specificity = specificity, .is_element = false };
+        return specificity;
     }
 
     fn pseudoElement(p: *Parser, legacy: bool) Error!Specificity {
@@ -876,8 +925,10 @@ const Parser = struct {
         if (kind == .vendor and token.tag == .function and std.ascii.startsWithIgnoreCase(name, "-webkit-")) {
             return p.fail(.pseudo_class_form, token.loc);
         }
+        if (p.element) |element| if (!element.holds(kind)) return p.fail(.after_pseudo_element, token.loc);
         var specificity = (try p.pseudoRest(PseudoElement, kind, token)).specificity;
         specificity.c +|= 1;
+        p.element = kind;
         return specificity;
     }
 
@@ -900,9 +951,12 @@ const Parser = struct {
             if (!kind.isBare()) return p.fail(.pseudo_class_form, token.loc);
         } else {
             const form = kind.argument() orelse return p.fail(.pseudo_class_form, token.loc);
-            const outer = .{ p.is_in_argument, p.is_in_has };
-            defer p.is_in_argument, p.is_in_has = outer;
+            const outer = .{ p.is_in_argument, p.is_in_has, p.element };
+            defer p.is_in_argument, p.is_in_has, p.element = outer;
             p.is_in_argument = true;
+            // What a logical combination holds is held to what it comes after.
+            const is_logical = Kind == PseudoClass and (kind == .is or kind == .where or kind == .not);
+            if (!is_logical) p.element = null;
             if (Kind == PseudoClass and kind == .has) p.is_in_has = true;
             switch (form) {
                 .none => unreachable,
@@ -923,11 +977,17 @@ const Parser = struct {
                     }
                 },
                 .raw => try p.rawArgument(if (Kind == PseudoClass) switch (kind) {
-                    .dir => .ident,
+                    .dir, .state => .ident,
                     .lang => .languages,
-                    .vendor => .any,
-                    else => .some,
-                } else if (kind == .vendor) .any else .some),
+                    else => .any,
+                } else switch (kind) {
+                    .part => .idents,
+                    .highlight => .highlight,
+                    .scroll_button => .direction,
+                    .picker => .picker,
+                    .view_transition_group, .view_transition_image_pair, .view_transition_old, .view_transition_new => .transition,
+                    else => .any,
+                }),
             }
             const close = p.stream.next();
             if (close.tag != .r_paren) return p.fail(if (close.tag == .eof) .eof_in_block else .unexpected_token, close.loc);
@@ -950,10 +1010,18 @@ const Parser = struct {
     const Raw = enum {
         /// Anything, as a vendor's argument.
         any,
-        /// Something.
-        some,
         /// One ident, as `:dir()` takes.
         ident,
+        /// One ident or more, as `::part()` takes.
+        idents,
+        /// The name of a highlight, or `*`.
+        highlight,
+        /// Where a button scrolls, or `*` (css-overflow-5 §scroll-buttons).
+        direction,
+        /// `select`, the one element with a picker.
+        picker,
+        /// What `TransitionArgument` holds.
+        transition,
         /// Idents and strings with commas between, as `:lang()` takes.
         languages,
     };
@@ -963,10 +1031,33 @@ const Parser = struct {
         _ = p.stream.skipWhitespace();
         switch (form) {
             .any => p.skipItemsToParen(),
-            .some => {
+            .idents => while (true) {
+                const token = p.stream.next();
+                if (token.tag != .ident) return p.fail(.unexpected_token, token.loc);
+                _ = p.stream.skipWhitespace();
+                if (p.stream.peek().tag == .r_paren) return;
+            },
+            .highlight, .direction, .picker => {
+                const token = p.stream.next();
+                const is_name = if (token.tag == .ident) switch (form) {
+                    .direction => scroll_directions.has(p.stream.text(token)),
+                    .picker => tokenizer.eqlKeyword(p.stream.text(token), "select"),
+                    else => true,
+                } else form != .picker and p.stream.isDelim(token, '*');
+                if (!is_name) return p.fail(.unexpected_token, token.loc);
+                _ = p.stream.skipWhitespace();
+            },
+            .transition => {
                 const token = p.stream.peek();
-                if (token.tag == .r_paren) return p.fail(.unexpected_token, token.loc);
-                p.skipItemsToParen();
+                if ((token.tag == .ident and !tokenizer.isReserved(p.stream.text(token))) or p.stream.isDelim(token, '*')) {
+                    _ = p.stream.next();
+                } else if (!p.stream.isDelim(token, '.')) return p.fail(.unexpected_token, token.loc);
+                while (p.stream.isDelim(p.stream.peek(), '.')) {
+                    _ = p.stream.next();
+                    const class = p.stream.next();
+                    if (class.tag != .ident) return p.fail(.unexpected_token, class.loc);
+                }
+                _ = p.stream.skipWhitespace();
             },
             .ident, .languages => while (true) {
                 const token = p.stream.next();
@@ -978,6 +1069,11 @@ const Parser = struct {
             },
         }
     }
+
+    const scroll_directions: std.StaticStringMapWithEql(void, std.static_string_map.eqlAsciiIgnoreCase) = .initComptime(.{
+        .{"up"},          .{"down"},      .{"left"},         .{"right"},
+        .{"block-start"}, .{"block-end"}, .{"inline-start"}, .{"inline-end"},
+    });
 
     /// Skips the bytes of a raw argument, up to its `)`.
     fn skipItemsToParen(p: *Parser) void {

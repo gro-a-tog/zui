@@ -144,12 +144,9 @@ fn writeTokens(out: *Writer, arena: Allocator, text: []const u8) error{ WriteFai
     }
 }
 
-/// Whether zui takes `text`, the text of one rule, with no error in it.
+/// Whether zui keeps the rule that `text` is, whatever it drops inside it.
 pub fn isRule(arena: Allocator, text: []const u8) Allocator.Error!bool {
-    const sheet = css.Sheet.parse(arena, try arena.dupeSentinel(u8, text, 0), null) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.ParseCss => return false,
-    };
+    const sheet: css.Sheet = try .parseRecovering(arena, try arena.dupeSentinel(u8, text, 0));
     return sheet.rules.len != 0;
 }
 
@@ -189,6 +186,7 @@ test isRule {
     const arena = arena_state.allocator();
     try std.testing.expect(try isRule(arena, "@layer a, b;"));
     try std.testing.expect(!try isRule(arena, "@layer a b;"));
+    try std.testing.expect(try isRule(arena, "@position-try --a { none }"));
     try std.testing.expect(try isSameRule(arena, "@layer a,b;", "@layer a, b;"));
     try std.testing.expect(!try isSameRule(arena, "@layer a;", "@layer a, b;"));
 }

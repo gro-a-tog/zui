@@ -9,39 +9,24 @@ css/CSS2/text/letter-spacing-080.xht
 # Contradicts css/CSS2/normal-flow/max-height-separates-margin.html, which WebKitGTK, Chrome and Firefox pass: it wants the margin of a last child to pass the bottom of a block that `max-height` cuts (CSS 2.2 §8.3.1 and §10.7). No development build of a browser on wpt.fyi passes it, and WebKit did until 2.55.1.
 css/CSS2/margin-padding-clear/margin-collapse-038.xht
 
-# Contradict css-overflow-4 §4.2 (003 is 008 with the prefixed clamp beside it, as 008's comment says, and was recorded on lane wpt-crashes' branch alone, where it stopped crashing while `font` was still ignored): each expects the line "unbreakable" to give way whole to the block ellipsis, where the draft breaks it at any character once no soft wrap opportunity fits, as block-ellipsis-043, -044 and -045.tentative assert. Passing them fails 043. None of the six browser builds on wpt.fyi passes them.
-css/css-text/white-space/text-wrap-balance-line-clamp-003.html
-css/css-text/white-space/text-wrap-balance-line-clamp-008.html
-css/css-text/white-space/text-wrap-balance-line-clamp-011.html
-
 # The owner parked the two below on 2026-12-10, when the loader began to keep the attributes of `<html>` and to leave the canvas transparent under a root of `display: none`.
 
-# Contradicts css-backgrounds-3 on the canvas's background (its §2.11, as lane backgrounds-wpt read it): the test expects a root of `display: none` to color the canvas green, where the canvas is transparent for an element that generates no box, which `css/css-backgrounds/background-color-root-propagation-001.html` tests. Chrome, Firefox and WebKitGTK all fail it.
+# Contradicts css/css-backgrounds/background-color-root-propagation-001.html, which WebKitGTK, Chrome and Firefox pass: a root of `display: none` makes no box, so its background colors no canvas (css-backgrounds-3 §2.11.2), and the test expects the canvas green. No browser passes. (FFF)
 css/CSS2/box-display/root-box-003.xht
 
 # The owner parked the one below on 2026-12-11, when a text began to keep the fraction of a pixel its corner stands at, as WebKitGTK does.
 
-# Waits for nothing zui lacks: its box has `overflow: hidden` and its left edge at 17.6 pixels, so the clip goes to pixel 18, and the `A` that starts a line stands at 17.6 and draws a little ink in column 17, which the clip cuts. The reference does not clip, and the two differ by 2 pixels. WebKitGTK cuts the same ink: its pictures of one text in a box at 17.6 pixels with `overflow: hidden` and without, differ by 3 pixels in column 17. Passing it would mean drawing a text in a clipping box from a whole device pixel, which WebKitGTK does not do.
+# Waits for nothing zui lacks: its box has `overflow: hidden` and an edge between two pixels, so the clip cuts the little ink that the `A` at the start of a line has left of it, and the reference does not clip. Passing it would mean to draw a text in a clipping box from a whole pixel, which would move the text of every such box. Browsers pass it with fonts whose `A` has no ink there, and Chrome differs by a pixel too with the fonts that zui's tests have. (PPP)
 css/css-text/white-space/text-wrap-balance-line-clamp-005.html
 
 # The owner parked the 52 below on 2026-12-11, when an inline block, a float, a box out of flow in a paragraph and an inline grid became boxes of their own and each forced break began to end a line. Each passed only while one of those was not so. Lane inline-layout was sent back for them first and won back 21 others. The letters are WebKitGTK, Chrome and Firefox on wpt.fyi, P for a pass and F for a failure.
 
-# Wait for a float or a box out of flow that follows a forced break at the end of a paragraph to stand on the line after it (CSS 2.2 §9.5.1). It stands on the line before, with columns or without. (PPF and FPF.)
-css/css-break/widows-orphans-022.html
-
-# Wait for multi-column layout (css-multicol-1): a spanner's rule, and a mask on an inline box that is broken around a block and across columns. The masks passed until the loader of the tests declared an inline box that holds a block as no box (CSS 2.2 §9.2.1.1): as a box it was a block, as its reference's is. (PPP and FPP.)
+# Waits for the reference, which has no mask, to break its inline box around the block as the layout breaks the box of the test, so that both count the block as a line for `orphans` and `widows`. The test draws its box where Chrome does. (FPP)
 css/css-masking/mask-image/mask-image-ib-split.html
-css/css-masking/mask-image/mask-image-ib-split-2.html
-
-# Wait for a vertical writing mode (css-writing-modes-4). The five of css-grid are grids that are now real inline grids, with an item or a subgrid in `vertical-lr` or `vertical-rl`. (PPP)
-css/css-grid/grid-definition/grid-template-rows-fit-content-001.html
 
 # Waits for `alignment-baseline` (css-inline-3 §4.2.1), which zui does not read. Only Firefox passes. (FFP)
 css/css-inline/alignment-baseline/alignment-baseline-nested-001.html
 css/css-inline/alignment-baseline/alignment-baseline-nested-002.html
-
-# Waits for `text-transform: full-width` to map halfwidth katakana, hangul and symbols to their wide forms (css-text-3 §2.1). Only Firefox passes. (FFP)
-css/css-text/text-transform/text-transform-fullwidth-001.xht
 
 # Contradicts css-pseudo-4 §2.3.1: the text of a float is in the float's block container and not on the first formatted line of the block around it, so `::first-line` of that block does not color it, and the test expects it colored. Only Firefox passes. (FFP)
 css/CSS2/selectors/first-line-floats-002.xht
@@ -50,14 +35,11 @@ css/CSS2/selectors/first-line-floats-002.xht
 css/CSS2/visudet/inline-block-baseline-003.xht
 css/CSS2/visudet/inline-block-baseline-004.xht
 
-# No browser passes, and zui passed only while an inline block or an inline grid was no box of its own. (FFF)
+# Contradict UAX 14 and css-text-3 §5.1: each wants no break between an inline block and U+034F, the combining grapheme joiner, which Unicode has moved from the line breaking class GL to CM. An inline block has a break on either side but beside a character of the classes GL, WJ and ZWJ. No browser passes. (FFF)
 css/css-text/line-breaking/line-breaking-atomic-016.html
 css/css-text/line-breaking/line-breaking-atomic-017.html
 
 # The owner parked nine tests on 2026-12-15, when lane unicode-range began to load fonts in WOFF and WOFF2: until then no rule loaded these tests' WOFF fonts, so each drew its test and its reference alike in a fallback font, which hid the fault. Those below still wait. Lane font-language made `font-language-override-01` pass, and `system-ui-ja` and `system-ui-zh` once it read `lang`.
-
-# Waits for justification between characters to turn off optional ligatures, as letter spacing does.
-css/css-text/letter-spacing/letter-spacing-ligatures-001.html
 
 # Contradicts css-writing-modes-4 §6.4: `direction: rtl` turns the columns of a grid around and not its rows, and the reference counts the rows of a subgrid from the other end, as that of `column-line-names-008.html` counts its columns. No browser passes. (FFF)
 css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/row-line-names-008.html
@@ -65,11 +47,6 @@ css/css-grid/grid-lanes/subgrid/grid-subgridded-to-grid-lanes/line-names/row-lin
 # Contradict css-lists-3 §4.4: they want the items after a nested list counted by the outer list, though they increment the counter of the nested one, whose scope they are in.
 css/css-lists/li-value-reversed-007a.html
 css/css-lists/li-value-reversed-007b.html
-
-# Contradict css-tables-3 §3.3.2 and §3.8.2: they want no `border-spacing` for a column that no cell reaches and whose width is a percentage or zero, though a `col` defines it and the spacing of a table is one more than its columns.
-css/css-tables/col-definite-size-001.html
-css/css-tables/col-definite-min-size-001.html
-css/css-tables/col-definite-max-size-001.html
 
 # Wait for the 13 pixels that browsers give `medium` under a lone `font-family: monospace`, which the loader of the tests does not set. Their reference draws its rows at `font-size: 2em`, and from 16 pixels the last row is wider than the window and wraps, where the tests have `white-space: nowrap`.
 css/CSS2/tables/table-anonymous-objects-081.xht
@@ -80,35 +57,22 @@ css/CSS2/tables/table-anonymous-objects-084.xht
 # Contradicts css-color-4 `#resolving-other-colors`: `border: inherit` is to take the parent's `currentcolor` as the color it stood for there, as CSS 2.1 said, where `currentcolor` inherits as a keyword. No browser passes. (FFF)
 css/CSS2/cascade/inherit-computed-001.html
 
-# Wait for a negative `text-indent` to count against the first line alone in the widest width of a paragraph (css-text-3 §8.1). Only Chrome passes. (FPF)
-css/CSS2/text/text-indent-intrinsic-003.xht
-css/CSS2/text/text-indent-intrinsic-004.xht
-
-# Waits for the spacing after a letter to stand before the empty inline boxes that follow it (css-text-3 §9.2). No browser passes. (FFF)
+# Contradicts css-text-3 §8.2: the test wants all of the spacing of two letters after the empty inline boxes between them, where the section gives each side of a letter half of its spacing, so that the boxes stand in the middle. No browser passes. (FFF)
 css/css-text/letter-spacing/letter-spacing-205.html
 
-# Waits for `word-break: auto-phrase` to break a line between phrases (css-text-4 §6.2). (PPP)
+# Waits for a dictionary of Thai words, to which UAX 14 leaves the breaks of the script: without one a line of Thai breaks between two letters of a word. (PPP)
 css/css-text/word-break/auto-phrase/word-break-auto-phrase-002.html
 
 # Waits for nothing zui lacks: the reference names a class that none of its elements has, so it draws no box where the test draws one. No browser passes. (FFF)
 css/css-text/word-space-transform/word-space-transform-017.html
 
-# Wait for a vertical writing mode, and the last for the page to take `direction` from the body (css-writing-modes-4 §8).
-css/css-writing-modes/wm-propagation-002.html
-
-# Waits for `flex-wrap: balance` (css-flexbox-2).
-css/css-flexbox/balance/balance-percentage-size-002.html
-
-# Waits for `display: layout()` (css-layout-api-1), without which the box makes no columns.
+# Waits for `display: layout()` (css-layout-api-1), without which the box is a block container and its content makes columns. No browser passes. (FFF)
 css/css-multicol/with-custom-layout-on-same-element.https.html
 
 # Contradicts Unicode: the test wants `İ` in lowercase as `i` alone, where SpecialCasing.txt keeps the dot above it (U+0307), as text-transform-lowercase-102 asserts. No browser passes.
 css/css-text/text-transform/text-transform-upperlower-006.html
 
-# Waits for an inline block to round its edges from where its line puts it on the page, as a float does: one that stands at 11.2 pixels and is 136.4 wide ends at 147 where the float ends at 148. It passed while zui read no `border: thin solid`, which both pages draw. (PPP)
-css/CSS2/floats-clear/floats-141.xht
-
-# Waits for a picture under `filter()` to be scaled so that its edge and the edge of its shadow add up to opaque. zui scales the picture smoothly and draws its shadow after, so four columns where the two edges meet stay half transparent, as in WebKitGTK. The test passed while zui did not read `filter()` as an image and dropped the mask. (FPP)
+# Waits for `filter()` to draw at the resolution of a picture that is drawn larger, as Chrome and Firefox do. zui scales the picture smoothly and draws its shadow after, so the four columns where the two edges meet stay partly transparent, as in WebKitGTK. The test itself asks for the scaling first (filter-effects-1 §FilterCSSImageValue). (FPP)
 css/filter-effects/filter-function/filter-function-008.html
 
 # The owner parked the eight below on 2026-12-25. They contradict css-fonts-4 §2.1.5 and §5.2 on a system without the fonts of macOS: each wants a family that only macOS has, such as `'ui-serif'` or `'AppleSystemUIRounded'`, to look unlike the page's initial font, which a list with no font here falls back to. They passed while such a list fell back to zui's own font. WebKitGTK, Chrome and Firefox fail all eight on wpt.fyi.
@@ -123,3 +87,13 @@ css/css-fonts/standard-font-family-20.html
 
 # Contradicts css-lists-3 §3.4 as every browser reads it: its list holds an item with nothing inside, whose outside marker makes a line, and its reference has no line for it. WebKitGTK, Chrome and Firefox all fail it.
 css/css-display/run-in/run-in-listitem-between-001.xht
+
+# Contradict css/CSS2/floats/floats-wrap-bfc-with-margin-001.html and -002.tentative.html, which at least two of WebKitGTK, Chrome and Firefox pass: there a negative margin gives a box that starts a block formatting context no room beside a float, and one whose margin makes it wider than that room goes below the float. These two want the box beside the float, reaching out of its container by the margin. CSS 2.2 §9.5 leaves open when a box goes below a float. WebKitGTK, Chrome and Firefox fail both on wpt.fyi.
+css/CSS2/floats/floats-wrap-bfc-with-margin-006.tentative.html
+css/CSS2/floats/floats-wrap-bfc-with-margin-007.tentative.html
+
+# Contradicts css/css-text/white-space/trailing-ideographic-space-002.html and -027.html, which zui passes: a row of spaces and ideographic spaces at the end of a line hangs there whole (css-text-3 §4.1.2), and the test wants its ideographic spaces on a line of their own. (FPF)
+css/css-text/hyphens/hyphens-auto-004.html
+
+# Contradicts css-text-3 §7.3: a font shapes nothing across the edge of a bidi isolate, which the style sheet of css-ruby-1 makes of each `ruby`, and the reference kerns the space before one with the letter in it. Browsers pass it with a font that has no kerning there. (PPP)
+css/css-ruby/ruby-intrinsic-isize-002.html

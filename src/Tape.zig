@@ -19,11 +19,14 @@ const block = @import("layout/block.zig");
 const float = @import("layout/float.zig");
 const css_columns = @import("layout/columns.zig");
 const css_gaps = @import("layout/gaps.zig");
+const line_balance = @import("layout/line_balance.zig");
 const image_fit = @import("image/fit.zig");
 const inline_layout = @import("layout/inline.zig");
 const css_table = @import("layout/table.zig");
 const css_clamp = @import("layout/clamp.zig");
 const css_flows = @import("layout/flows.zig");
+const hidden = @import("scroll/hidden.zig");
+const scroll_origin = @import("layout/scroll_origin.zig");
 const Paths = @import("path/Declared.zig");
 const contour = @import("scene/contour.zig");
 const Decorations = @import("scene/text_decoration.zig").Declared;
@@ -527,11 +530,16 @@ pub const RareLayout = struct {
     }
 
     /// Whether every field but `node` has its default, as `std.meta.eql`
-    /// compares them.
+    /// compares them, but for a gap between lines that a sheet writes as
+    /// zero (`style.columns.isNormal`), which is no default.
     pub fn isPlain(record: *const RareLayout) bool {
         const plain: RareLayout = comptime .{ .node = none };
         inline for (@typeInfo(RareLayout).@"struct".field_names) |name| {
             if (comptime std.mem.eql(u8, name, "node")) continue;
+            if (comptime std.mem.eql(u8, name, "line_gap")) {
+                if (!std.math.isPositiveZero(record.line_gap)) return false;
+                continue;
+            }
             if (!isDefault(&@field(record, name), @field(plain, name))) return false;
         }
         return true;
@@ -1923,7 +1931,7 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
     if (!eqlItems(Paint, nodes.items(.paint), kept.items(.paint))) return false;
     if (!eqlItems(u8, tape.bytes.items, tape.last_bytes.items)) return false;
     if (!eqlItems(Text, tape.texts.items, tape.last_texts.items)) return false;
-    if (!eqlItems(Clip, tape.clips.items, tape.last_clips.items)) return false;
+    if (!eqlItems(Clip, tape.clips.items, tape.last_clips.items) and !eqlOpened(tape)) return false;
     inline for (info.field_names, info.field_types) |name, Field| {
         if (comptime isList(Field) and isSpared(name) and !isLazy(name)) {
             if (@field(tape, name).items.len != @field(spare, name).items.len) return false;
@@ -1964,6 +1972,16 @@ pub fn eqlKept(tape: *const Tape, spare: *const Tape) bool {
         if (!eqlItems(u8, tape.values.items, spare.values.items)) return false;
     }
     return eqlPaths(tape, spare) and Decorations.eqlDrawn(tape.decorations, spare.decorations, tape.decors.items);
+}
+
+/// Whether the clips that a render declared are those of the one before once
+/// those that a program scrolled are open again.
+noinline fn eqlOpened(tape: *const Tape) bool {
+    const scratch = tape.layout_scratch orelse return false;
+    const own = scratch.scrolls() orelse return false;
+    if (own.opened.items.len == 0) return false;
+    _ = hidden.open(tape);
+    return eqlItems(Clip, tape.clips.items, tape.last_clips.items);
 }
 
 /// Whether `layouts`, which a render declared, are `kept`, into which the
@@ -2082,6 +2100,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
 /// `Clip.isInCurve` for a clip that cuts along a curve. Out of line, as most
 /// clips have square corners.
 noinline fn isInCurveOf(tape: *const Tape, clip: *const Clip, point: geometry.Point) bool {
+    if (@import("scene/fragments.zig").isInCurve(tape, clip, point)) |is_inside| return is_inside;
     return @import("scene.zig").ClipShape.of(tape, clip).holds(point);
 }
 
@@ -2253,17 +2272,22 @@ pub const LayoutScratch = struct {
     /// What layout keeps for the blocks whose lines a `line-clamp` cuts, or
     /// null for a tape that never had one.
     clamp: ?*css_clamp.Scratch = null,
-    /// What layout keeps for the writing modes, or null for a tape that never
-    /// had a vertical one.
+    /// What layout keeps for the writing modes and for the scroll containers
+    /// whose content starts elsewhere than at the left and the top, or null for
+    /// a tape that never had a vertical mode or such a container.
     flows: ?*css_flows.Scratch = null,
-    /// What has `Window.layoutStandingIn` lay the tape out.
-    apart: Apart = .none,
+    /// What has `Window.layoutStandingIn` lay the tape out. A clip may scroll
+    /// before the tape has a layout scratch, so the first layout looks.
+    apart: Apart = .{ .has_scrollers = true },
     /// What layout and paint keep for the containers of columns, or null for a
     /// tape that never laid one out.
     columns: ?*css_columns.Scratch = null,
     /// What layout and paint keep for the lines in the gaps of the containers
     /// of the tape, once one of them has declared some.
     gaps: ?*css_gaps.Scratch = null,
+    /// What layout keeps for the flex containers whose lines balance, or null
+    /// for a tape that never laid one out.
+    line_balance: ?*line_balance.Scratch = null,
     /// Whether what holds the tape's view reads from right to left, which the
     /// view's elements do until one declares a direction.
     is_right_to_left: bool = false,
@@ -2338,6 +2362,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: the height of the space being laid out in, which a
     /// share of the first element's containing block is of.
     room_height: f32 = std.math.inf(f32),
+    /// `room_height` for the width, which a limit of a grid that repeats its
+    /// tracks may be a share of.
+    room_width: f32 = std.math.inf(f32),
     /// Written by the positioned layout: what the shares of the root are of while
     /// it is an element out of flow (CSS 2.2 §10.1), or null where that is the
     /// space. Not in `layout.Space`, which every view's layout fills.
@@ -2346,8 +2373,11 @@ pub const LayoutScratch = struct {
     /// last, before the root's edges moved to device pixels, where the root
     /// has a record.
     root_width: f32 = 0,
-    /// `root_width` for the height, in a layout of vertical writing modes.
+    /// `root_width` for the height, in a layout of a part.
     root_height: f32 = 0,
+    /// Written by layout: how much of `root_height` the captions over and under
+    /// a root that is a table take, where it is one.
+    root_captions: [2]f32 = .{ 0, 0 },
     /// Written by layout: whether the space it laid a root out in left the root
     /// narrower than its content.
     is_root_held: bool = false,
@@ -2419,13 +2449,16 @@ pub const LayoutScratch = struct {
         has_shape_image: bool = false,
         /// Whether `mode` or that of an element of the tape is vertical.
         has_modes: bool = false,
-        /// Whether the last layout moved the offsets of scroll containers to
-        /// where their vertical modes start, as `scroll_origin` says.
+        /// Whether a scroll container of the tape may start elsewhere than at
+        /// the left and the top, as `scroll_origin` says.
         has_origins: bool = false,
         /// Whether a clip of the tape ever kept room for a bar beside its
         /// content.
         has_gutters: bool = false,
-        _: u3 = 0,
+        /// Whether a clip of the tape may scroll, for `scroll_origin.mark` to
+        /// look at. That alone gives a view no pass of its own.
+        has_scrollers: bool = false,
+        _: u2 = 0,
 
         pub const none: Apart = .{};
     };
@@ -2465,6 +2498,12 @@ pub const LayoutScratch = struct {
     /// A containing block, and how long its lines are, which a share of a margin
     /// or of padding is of.
     pub const Containing = struct { size: geometry.Size, edges: f32 };
+
+    /// What layout keeps for the scroll containers of the tape, or null where
+    /// it keeps nothing.
+    pub fn scrolls(scratch: *const LayoutScratch) ?*scroll_origin.Scratch {
+        return if (scratch.flows) |flows| &flows.scrolls else null;
+    }
 
     pub fn deinit(scratch: *LayoutScratch) void {
         const gpa = scratch.gpa;
@@ -2518,6 +2557,10 @@ pub const LayoutScratch = struct {
             gaps.deinit(gpa);
             gpa.destroy(gaps);
         }
+        if (scratch.line_balance) |balance| {
+            balance.deinit(gpa);
+            gpa.destroy(balance);
+        }
         scratch.* = undefined;
     }
 
@@ -2552,6 +2595,14 @@ noinline fn makeLayoutScratch(tape: *Tape, gpa: Allocator) Allocator.Error!void 
     const scratch = try gpa.create(LayoutScratch);
     scratch.* = .{ .gpa = gpa };
     tape.layout_scratch = scratch;
+}
+
+/// What layout keeps for the scroll containers of the tape, which it makes
+/// with `gpa` when it has none.
+pub fn ensureScrolls(tape: *Tape, gpa: Allocator) Allocator.Error!*scroll_origin.Scratch {
+    const flows = try tape.ensureFlows(gpa);
+    tape.layout_scratch.?.apart.has_scrollers = true;
+    return &flows.scrolls;
 }
 
 /// What layout keeps for the writing modes of the tape, which it makes with
@@ -2729,6 +2780,12 @@ pub noinline fn noteTable(tape: *Tape, gpa: Allocator) Allocator.Error!void {
 pub noinline fn noteGutters(tape: *Tape, gpa: Allocator) Allocator.Error!void {
     try tape.ensureLayoutScratch(gpa);
     tape.layout_scratch.?.apart.has_gutters = true;
+}
+
+/// Notes that a clip of the tape scrolls. A tape that makes its layout scratch
+/// later has noted it.
+pub fn noteScroller(tape: *const Tape) void {
+    if (tape.layout_scratch) |scratch| scratch.apart.has_scrollers = true;
 }
 
 /// Notes that an element of the tape has a `line-clamp` or a `max-lines`. Out
@@ -3039,6 +3096,7 @@ pub fn appendClipAssumeCapacity(tape: *Tape, node: u32, key: Key, parent: u32, s
     const added = tape.clips.addOneAssumeCapacity();
     added.* = .{ .node = node, .key = key, .parent = parent, .scroll = scroll };
     if (scroll == .none) return;
+    tape.noteScroller();
     // A body mostly declares its clips where it declared them before.
     const last = tape.last_clips.items;
     const found = if (index < last.len and last[index].key == key) index else for (last, 0..) |clip, i| {
