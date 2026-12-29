@@ -868,6 +868,20 @@ test "an orthogonal item leaves its container no less than its longest word (css
     }
 }
 
+test "a row that takes the largest size of an orthogonal item takes it past the height of its grid (css-grid-2 §12.5)" {
+    const words: Element = .{ .box = .{ .id = .named("words"), .classes = classes(&.{ "words", "turned" }) }, .text = "a a a a a" };
+    const page = box("page", &.{words});
+    // Its content is nine letters of 8 long, and the grid as high as eight.
+    for ([_]struct { []const u8, f32 }{ .{ "max-content", 72 }, .{ "minmax(0, max-content)", 64 }, .{ "fit-content(68px)", 64 } }) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const css = try testing.allocator.printSentinel(".page {{ display: grid; height: 64px; grid-template-rows: {s}; font-size: 16px; line-height: 1 }} .words {{ justify-self: start }}", .{case[0]}, 0);
+        defer testing.allocator.free(css);
+        var window = try openMixed(&page, .horizontal_tb, .vertical_lr, css);
+        defer window.deinit();
+        try testing.expectEqual(case[1], placeOf(&window, .named("words")).h);
+    }
+}
+
 test "self-start and self-end are where an item of another mode starts and ends (css-align-3 §4.1)" {
     const page = box("page", &.{ turned("first", &.{}), turned("last", &.{}) });
     const row = ".page { display: flex; flex-direction: row; inline-size: 100px; block-size: 80px } .first { align-self: self-start } .last { align-self: self-end }\n";

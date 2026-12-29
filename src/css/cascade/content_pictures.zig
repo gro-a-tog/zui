@@ -260,6 +260,23 @@ test "the pictures of a generated box stand on one line with its strings, whatev
     }
 }
 
+test "a generated box with a picture gives a row the baseline of its line, whatever its display (css-align-3 §9.1)" {
+    const root: examples.Element = .{ .children = &.{
+        .{ .box = .{ .id = .named("row"), .classes = examples.classes(&.{"row"}) }, .children = &.{
+            .{ .box = .{ .id = .named("item"), .classes = examples.classes(&.{"item"}) }, .text = "x" },
+        } },
+    } };
+    var block: f32 = 0;
+    inline for (.{ "display: block;", "", "display: inline;", "display: flex; flex-direction: row;", "display: flex; flex-direction: column-reverse;" }) |display| {
+        var window = try examples.open(&root, ".row { display: flex; flex-direction: row; align-items: baseline; font-size: 40px } .item { display: block; font-size: 10px } .row::before { " ++ display ++ " content: \"a\" " ++ dot ++ " }");
+        defer window.deinit();
+        const top = examples.rect(&window, .named("item")).y;
+        if (block == 0) block = top;
+        try testing.expect(top > 0);
+        try testing.expectEqual(block, top);
+    }
+}
+
 test "list-style-image is the marker, and list-style-type where the image does not load (css-lists-3 §3.2)" {
     var buffer: [128]u8 = undefined;
     const root: examples.Element = .{ .children = &.{

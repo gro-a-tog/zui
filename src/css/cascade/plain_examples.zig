@@ -153,6 +153,7 @@ fn sheetOf(feature: Rules.Feature) []const u8 {
         .timelines => ".a { pointer-timeline: --card }",
         .moved_inherited => ".a { visibility: hidden; transition: visibility 1s }",
         .waiting_motions => ".a { animation: grow 1s } @keyframes grow { to { width: inherit } }",
+        .gutters => ".a { overflow: auto; scrollbar-gutter: stable }",
     };
 }
 
@@ -202,6 +203,7 @@ fn holdsWork(feature: Rules.Feature, is_plain_forced: bool) !bool {
         .moved_inherited => styles.views.items[1].handed_visibility == .hidden,
         // The keyframes are those of the element.
         .waiting_motions => styles.own_keyframes.memo.count() != 0,
+        .gutters => tape.nodes.items(.layout)[0].padding.right != 0,
     };
 }
 

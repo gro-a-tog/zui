@@ -116,6 +116,36 @@ test "the mask of a broken inline box goes on from one line to the next" {
     try testing.expectEqual(white, at(&window, 12, 40));
 }
 
+test "the mask of an inline box that a block breaks goes on over the block (css-masking-1 §mask-image)" {
+    const Page = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const root = ui.open(.{ .width = .fill, .height = .fill, .background = white, .padding = .all(10) });
+            defer ui.close(root);
+            const p = ui.openParagraph(.{ .width = .{ .fixed = 40 } }, .{});
+            defer ui.closeParagraph(p);
+            const half: style.Images = comptime .{ .mask = &.{.{ .image = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = red, .at = .share(0.5) }, .{ .color = .transparent, .at = .share(0.5) } } } } }} };
+            const box = ui.open(.{ .background = blue, .images = comptime &half });
+            defer ui.close(box);
+            ui.write("aa", .{ .size = 20, .line_height = 20, .color = .transparent });
+            ui.close(ui.open(.{ .display = .block, .height = .{ .fixed = 20 }, .background = blue }));
+            ui.write("aa", .{ .size = 20, .line_height = 20, .color = .transparent });
+        }
+    };
+    var window: Window = try .init(testing.allocator, testing.io, Page, .{}, .{ .size = .{ .w = width, .h = 80 } });
+    defer window.deinit();
+    window.core.scene.background = white;
+    try window.frame();
+    // The box is 80 long: 20 on the first line, the 40 of the block, and 20 on
+    // the last line.
+    for ([_]struct { usize, usize, Color }{ .{ 11, 20, blue }, .{ 28, 20, blue }, .{ 11, 40, blue }, .{ 28, 40, blue }, .{ 31, 40, white }, .{ 48, 40, white }, .{ 11, 60, white } }) |case| {
+        const x, const y, const color = case;
+        errdefer std.debug.print("at {d}, {d}\n", .{ x, y });
+        try testing.expectEqual(color, at(&window, x, y));
+    }
+}
+
 test "each fragment of a broken inline box that is cloned paints as a box of its own (css-break-3 §5.4)" {
     const framed: style.Images = .{ .border = .{ .source = .{ .linear = .{ .angle = 90, .stops = &.{ .{ .color = blue }, .{ .color = blue } } } }, .slice = @splat(.pixels(1)), .width = @splat(.{ .length = .pixels(2) }) } };
     for ([_]style.Lengths{ .{}, .{ .columns = .{ .box_decoration_break = .clone } } }, [_]Color{ white, blue }) |lengths, cut_edge| {

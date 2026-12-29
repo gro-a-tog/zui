@@ -167,6 +167,22 @@ test "a transform follows the case rules of the language of the nearest lang att
     try testing.expectEqual(style.text_spacing.Language.other, spacing(&window, .named("english")).text_transform.language);
 }
 
+test "a lang attribute gives the case rules of a transform that its element inherits (css-text-3 §2.1.1)" {
+    const lang: Tape.Attribute.Name = .fromName("lang");
+    const root: Element = .{ .box = .{ .id = .named("upper"), .classes = classes(&.{"upper"}) }, .children = &.{
+        .{ .box = .{ .id = .named("turkish"), .attributes = &.{.{ .name = lang, .value = "tr" }} }, .children = &.{
+            .{ .box = .{ .id = .named("inside"), .classes = classes(&.{"spaced"}) }, .text = "i" },
+        } },
+    } };
+    var window = try examples.open(&root, ".upper { text-transform: uppercase } .spaced { letter-spacing: 1px }");
+    defer window.deinit();
+    const Transform = @TypeOf(spacing(&window, .named("upper")).text_transform);
+    try testing.expectEqual(Transform{ .case = .uppercase }, spacing(&window, .named("upper")).text_transform);
+    for ([_]Tape.Id{ .named("turkish"), .named("inside") }) |id| {
+        try testing.expectEqual(Transform{ .case = .uppercase, .language = .turkic }, spacing(&window, id).text_transform);
+    }
+}
+
 /// The emphasis marks that the element named `id` computed and hands down.
 fn emphasisOf(window: *const TestWindow, id: Tape.Id) style.Emphasis {
     return if (spacing(window, id).emphasis) |emphasis| emphasis.* else .{};

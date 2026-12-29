@@ -160,6 +160,8 @@ pub const Scratch = struct {
                 if (all.at(i)) |edges| tracks.appendAssumeCapacity(edges);
             }
             ordinals.appendAssumeCapacity(@intCast(tracks.items.len));
+            // The gaps of the other axis cross all of a grid of no items.
+            if (all.count == 0) try tracks.append(gpa, .{ 0, all.size });
         }
         noted.lanes.axis = null;
         if (layout.stack.axis) |stacking| {
