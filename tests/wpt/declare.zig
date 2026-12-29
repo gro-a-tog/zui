@@ -193,6 +193,9 @@ pub const Plan = struct {
     /// place of its own and stands inside it, and null where the page's root is
     /// the window's.
     placed_root: ?PlacedRoot = null,
+    /// Whether the text of the root runs from right to left by the direction
+    /// of the body, or null where that is the root's own.
+    is_reversed: ?bool = null,
     /// Whether the page's source may give its root a width, which the first
     /// cascade then reads.
     may_have_width: bool,
@@ -447,6 +450,7 @@ pub const Plan = struct {
         if (!plan.is_viewport_known) {
             plan.is_viewport_known = true;
             if (try plan.moveBackground(arena, core)) is_changed = true;
+            if (try plan.takeDirection(arena, core)) is_changed = true;
             if (try plan.placeRoot(arena, core)) is_changed = true;
             if (try plan.fillLines(arena, core)) is_changed = true;
             if (try plan.overflowSource(arena, core)) |node| {
@@ -465,6 +469,24 @@ pub const Plan = struct {
     fn storedPicture(arena: Allocator, file: []const u8) Allocator.Error![]const u8 {
         const picture = zui.image.decodeStored(arena, file) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else file;
         return zui.image.encodePng(arena, picture.width, picture.height, picture.pixels);
+    }
+
+    /// Has the root use the direction of the body of an HTML page, which what
+    /// is in the root does not inherit from it (css-writing-modes-4 §8).
+    /// Returns whether the page must be declared again.
+    fn takeDirection(plan: *Plan, arena: Allocator, core: anytype) Allocator.Error!bool {
+        const body = plan.bodyOf() orelse return false;
+        if (plan.mayContain(body) or plan.tape_nodes[0] == no_node or plan.tape_nodes[body] == no_node) return false;
+        const computed = try zui.inspect.origins.computedOf(arena, core, .{ .view = 0, .node = plan.tape_nodes[body] });
+        const tape = &core.views.items(.tape)[0];
+        const is_reversed = tape.isRightToLeft(plan.tape_nodes[body]);
+        if (computed.display == .none or is_reversed == tape.isRightToLeft(plan.tape_nodes[0])) return false;
+        plan.is_reversed = is_reversed;
+        plan.boxes[0] = try withAttribute(plan.arena, plan.boxes[0], .{
+            .name = .named(body_direction_attribute),
+            .value = if (is_reversed) "rtl" else "ltr",
+        });
+        return true;
     }
 
     /// Puts the page's root inside the window's, by what the cascade of
@@ -494,7 +516,7 @@ pub const Plan = struct {
             plan.boxes[0] = plan.boxes[0].with(.{ .min_height = .{ .fixed = core.scene.viewport.h } });
             return true;
         }
-        plan.placed_root = .{ .size = computed.font_size.?, .is_reversed = computed.text_direction == .right_to_left };
+        plan.placed_root = .{ .size = computed.font_size.?, .is_reversed = plan.is_reversed orelse (computed.text_direction == .right_to_left) };
         plan.boxes[0].width = .auto;
         // The root makes a stacking context (CSS 2.2 §9.9.1) and a block
         // formatting context (css-display-3 §root).
@@ -971,6 +993,9 @@ fn boxOf(arena: Allocator, page: *const Page, node: Document.Index) Allocator.Er
 /// The attribute that the user agent sheet reads the direction of an
 /// element with `dir=auto` from.
 const direction_attribute = "zui-wpt-dir";
+
+/// The attribute of a root that uses the direction of the body.
+const body_direction_attribute = "zui-wpt-body-dir";
 
 /// The attribute of a `th` whose parent has a `text-align` for it to inherit,
 /// without which the user agent sheet centers it (HTML §15.3.8).
