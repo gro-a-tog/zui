@@ -171,6 +171,11 @@ pub const Hover = struct {
     /// Which elements the rule styles, from `node`.
     pub const Relation = enum { itself, inside, child, after, around };
 
+    /// Whether the rule floats what it styles.
+    pub fn floats(hover: Hover) bool {
+        return std.mem.startsWith(u8, restyles[hover.restyle], "float");
+    }
+
     /// Writes the rules of `hovers` that hold as `is_held` says, each by its
     /// element with its id and classes.
     pub fn describeAll(hovers: []const Hover, is_held: []const bool, document: *const Document, w: *Io.Writer) Io.Writer.Error!void {

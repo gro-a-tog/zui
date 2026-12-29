@@ -925,10 +925,14 @@ pub fn Renderer(comptime Backend: type) type {
         /// Whether one of `hovers` that `is_held` names styles the element around
         /// its own or the one after it, and the loader declares the one around in
         /// parts: the selector then finds the part that holds its own alone, or
-        /// nothing after it where that part ends.
+        /// nothing after it where that part ends. So too where one floats an
+        /// element that the loader declares in parts, which make no box to float.
         fn stylesPart(plan: *const declare.Plan, hovers: []const live.Hover, is_held: []const bool) bool {
             for (hovers, is_held) |hover, is_one| {
                 if (is_one and (hover.relation == .around or hover.relation == .after) and plan.isBroken(plan.page.document.parent(hover.node).?)) return true;
+                if (is_one and hover.floats()) for (hover.node..plan.page.document.end(hover.node)) |node| {
+                    if (plan.isBroken(@intCast(node))) return true;
+                };
             }
             return false;
         }
