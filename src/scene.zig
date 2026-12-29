@@ -3267,7 +3267,7 @@ fn paintStacked(
     }
     const is_empty = view.records.items.len == 0 and tape.targets.items.len == 0;
     view.bounds = if (is_empty) .{} else reachOfStuck(tape, view, 0, .{ .x = low[0], .y = low[1], .w = high[0] - low[0], .h = high[1] - low[1] });
-    if (scratch.is_nested) holdStrays(tape, view, is_empty);
+    if (scratch.is_nested and (scratch.met.is_layered or view.stacking.stickyRuns().len != 0 or standsOutside(tape.declaredPositions(), rects, view.bounds))) holdStrays(tape, view, is_empty);
     if (planes) {
         // An element inside a plane has no record in the view's segment for
         // a look to rewrite, and the plane segment's record goes to `looks`.
@@ -5794,6 +5794,14 @@ noinline fn holdStrays(tape: *const Tape, segment: *Segment, is_empty: bool) voi
     }
     const reached = reachOfStuck(tape, segment, 0, held orelse return);
     segment.bounds = if (is_empty) reached else hull(segment.bounds, reached);
+}
+
+/// Whether one of the elements that `positions` place stands outside `bounds`.
+/// Most views that position one have none, and pay this in place of `holdStrays`.
+noinline fn standsOutside(positions: []const Tape.Position, rects: []const Rect, bounds: Rect) bool {
+    return for (positions) |placed| {
+        if (!isWithin(rects[placed.node], bounds)) break true;
+    } else false;
 }
 
 /// Whether `outer` holds all of `rect`.

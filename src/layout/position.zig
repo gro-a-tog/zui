@@ -205,7 +205,10 @@ pub const Scratch = struct {
         has_open_context: bool = false,
         /// Written by `plan`: whether a step is a `group_open`.
         has_group: bool = false,
-        _: u4 = 0,
+        /// Written by `plan`: whether the elements in flow paint in layers, as
+        /// `isLayered` says.
+        is_layered: bool = false,
+        _: u3 = 0,
 
         pub const none: Met = .{};
     };
@@ -3640,6 +3643,7 @@ pub fn plan(scratch: *Scratch, tape: *const Tape) Allocator.Error!void {
     scratch.has_containers = hasContainers(tape);
     scratch.steps.clearRetainingCapacity();
     const is_layered = isLayered(tape);
+    scratch.met.is_layered = is_layered;
     const has_order = isOrdered(tape);
     scratch.is_planned = (is_layered or has_order or scratch.proxies.items.len != 0) and scratch.records.items.len == 0;
     scratch.lifts.clearRetainingCapacity();
