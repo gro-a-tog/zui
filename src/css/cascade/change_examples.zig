@@ -570,3 +570,26 @@ test "columns that lose their content keep the rules that the gaps of empty ones
         }
     }.declare);
 }
+
+/// A view of one box of the class `inner`.
+const InnerView = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *InnerView, ui: *Ui, _: Props) !void {
+        ui.close(ui.open(.{ .classes = classesOf(&.{"inner"}) }));
+    }
+};
+
+test "a change of zoom reaches a view inside whose font size stays (css-viewport-1 §zoom-property)" {
+    try expectRenewed(
+        \\.around { font-size: 0 }
+        \\.zoomed { zoom: 2 }
+        \\.inner { width: 20px; height: 10px; background-color: red }
+    , struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .classes = if (is_changed) classesOf(&.{ "around", "zoomed" }) else classesOf(&.{"around"}) });
+            defer ui.close(around);
+            _ = ui.mount(InnerView, .{}, .{ .id = .named("inner") });
+        }
+    }.declare);
+}

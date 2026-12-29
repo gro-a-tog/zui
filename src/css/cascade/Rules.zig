@@ -1185,6 +1185,8 @@ pub const Feature = enum {
     /// A rule sets `direction` or a vertical `writing-mode`, which each
     /// element hands down, or a side that follows them.
     flow,
+    /// A rule sets `zoom`, which multiplies the lengths of every element inside.
+    zoom,
     /// A rule makes boxes for `::before`, `::after` or `::marker`.
     generated,
     /// A rule for an element may set `content` to a picture, which then stands
@@ -1258,6 +1260,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
         .pointer_events => rules.sets.contains(.pointer_events),
         .text_align => rules.sets.contains(.text_align),
         .flow => rules.sets.contains(.text_direction) or rules.has_modes or rules.has_flow_relative,
+        .zoom => rules.has_zoom,
         .generated => !rules.index.generated.isEmpty(),
         .replaced => Generated.replacesElements(rules),
         .floats => rules.sets.contains(.float) or for (rules.values) |value| {

@@ -10,7 +10,8 @@ const Ui = @import("../../Ui.zig");
 const TestWindow = @import("../../testing.zig").Window;
 
 /// A box of the class `box`, and of `held` where a rule for the pointer is to
-/// hold without it, around a text and, where `has_view` says so, a view.
+/// hold without it, around a text, a box of the class `inner` and, where
+/// `has_view` says so, a view.
 const Page = struct {
     pub const Props = struct { is_held: bool, has_view: bool };
 
@@ -20,6 +21,7 @@ const Page = struct {
         const box = ui.open(.{ .classes = if (props.is_held) classesOf(&.{ "box", "held" }) else classesOf(&.{"box"}) });
         defer ui.close(box);
         ui.write("some words", .{});
+        ui.close(ui.open(.{ .classes = classesOf(&.{"inner"}) }));
         if (props.has_view) _ = ui.mount(Inside, .{}, .{ .id = .named("inside") });
     }
 };
@@ -31,6 +33,7 @@ const Inside = struct {
         const box = ui.open(.{ .width = .fill });
         defer ui.close(box);
         ui.write("more", .{});
+        ui.close(ui.open(.{ .classes = classesOf(&.{"inner"}) }));
     }
 };
 
@@ -38,7 +41,7 @@ const Inside = struct {
 /// over it, and `rest` before and after.
 fn expectPointed(comptime rest: []const u8, comptime hovered: []const u8) !void {
     const gpa = testing.allocator;
-    const options: TestWindow.Options = .{ .sheet = ".box { width: 100px; height: 100px; " ++ rest ++ " } .box:hover, .box.held { " ++ hovered ++ " }" };
+    const options: TestWindow.Options = .{ .sheet = ".box { width: 100px; height: 100px; " ++ rest ++ " } .box:hover, .box.held { " ++ hovered ++ " } .inner { width: 20px; height: 10px; background-color: red }" };
     for ([_]bool{ false, true }) |has_view| {
         var window: TestWindow = try .init(gpa, testing.io, Page, .{ .is_held = false, .has_view = has_view }, options);
         defer window.deinit();
@@ -62,4 +65,9 @@ test "a box and the view inside it take the direction of a rule for the pointer"
 
 test "a box gives back the margin of a rule for the pointer that gives it a text shadow" {
     try expectPointed("text-shadow: 1px 1px red", "text-shadow: 2px 2px blue; margin-left: 20px");
+}
+
+test "what is inside a box, a view among it, takes the zoom of a rule for the pointer" {
+    try expectPointed("font-size: 0", "zoom: 1.5");
+    try expectPointed("zoom: 2; font-size: 0", "zoom: 1");
 }

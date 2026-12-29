@@ -133,6 +133,38 @@ fn hasPointer(comptime T: type) bool {
     };
 }
 
+/// Starts the restyle of view `row`, which has `count` nodes, with the
+/// effective zoom of the element that its slot is.
+pub noinline fn begin(styles: *Styles, core: *const Core, row: u32, count: usize) Allocator.Error!void {
+    const view = &styles.views.items[row];
+    try view.zooms.resize(core.gpa, count);
+    view.handed_zoom = 1;
+    if (row == Core.root) return;
+    const views = core.views.slice();
+    const up = views.items(.parent)[row];
+    const slot = views.items(.slot)[row];
+    if (up < styles.views.items.len and slot < styles.views.items[up].zooms.items.len) view.handed_zoom = styles.views.items[up].zooms.items[slot];
+}
+
+/// Keeps the effective zoom of element `node` of `view`, whose own is `own`.
+pub fn note(view: *Styles.View, tape: *const Tape, node: u32, own: f32) void {
+    view.zooms.items[node] = own * keptAround(view, tape, node);
+}
+
+/// Whether element `node` of `view` had another effective zoom at the last
+/// restyle of the view than it has with `own`, which multiplies the lengths of
+/// every element inside it.
+pub fn isNew(view: *const Styles.View, tape: *const Tape, node: u32, own: f32) bool {
+    return view.zooms.items.len > node and view.zooms.items[node] != own * keptAround(view, tape, node);
+}
+
+/// The effective zoom of the element around element `node` of `view`, as the
+/// last restyle of the view found it.
+fn keptAround(view: *const Styles.View, tape: *const Tape, node: u32) f32 {
+    const parent = tape.nodes.items(.parent)[node];
+    return if (parent == node) view.handed_zoom else view.zooms.items[parent];
+}
+
 /// The product of the `zoom` of each element around the one that `parent`
 /// describes.
 fn effectiveOf(parent: *const Styles.Parent) f32 {
