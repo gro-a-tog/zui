@@ -515,6 +515,7 @@ fn runColumns(
     const scratch = tape.layout_scratch.?;
     columns.is_running = true;
     columns.scale = space.scale;
+    columns.room_height = space.height;
     scratch.detours.columns = .running;
     defer {
         columns.is_running = false;

@@ -753,3 +753,29 @@ test "lanes that their items size repeat as often as they fit once a change make
         }
     }.declare);
 }
+
+/// A view whose first element is of the class `columns`, and once it is changed
+/// of `half` too, around two boxes of the class `block`.
+const ColumnsView = struct {
+    pub const Props = struct { is_changed: bool };
+
+    pub fn render(_: *ColumnsView, ui: *Ui, props: Props) !void {
+        const box = ui.open(.{ .classes = if (props.is_changed) classesOf(&.{ "columns", "half" }) else classesOf(&.{"columns"}) });
+        defer ui.close(box);
+        for (0..2) |_| ui.close(ui.open(.{ .classes = classesOf(&.{"block"}) }));
+    }
+};
+
+test "a view that is columns with a percent height asks a slot that follows its content for what they need, and not for one column (css-multicol-1 §7)" {
+    inline for (.{ "", "padding: 4px" }) |padding| try expectRenewed(
+        \\.half { height: 50% }
+        \\.block { display: block; height: 20px; background: green }
+        \\.columns { display: block; columns: 2; width: 200px; background: silver;
+    ++ padding ++ "}", struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            const around = ui.open(.{ .display = .block });
+            defer ui.close(around);
+            _ = ui.mount(ColumnsView, .{ .is_changed = is_changed }, .{ .id = .named("inner"), .display = .block });
+        }
+    }.declare);
+}

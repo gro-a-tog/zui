@@ -1146,14 +1146,14 @@ const Walk = struct {
     /// Whether the containing block of `n`, whose height is a percent, has a
     /// height of its own.
     fn isDefiniteAround(walk: *const Walk, n: u32) bool {
-        if (n == 0) return true;
+        if (n == 0) return std.math.isFinite(walk.scratch.room_height);
         if (walk.isOut(n)) return true;
         var at = walk.parents[n];
         while (at != 0 and walk.displayOf(at) == .contents) at = walk.parents[at];
         return switch (walk.layouts[at].height) {
             .fixed => true,
             .percent => walk.isDefiniteAround(at),
-            .grow => at == 0,
+            .grow => at == 0 and std.math.isFinite(walk.scratch.room_height),
             else => false,
         };
     }

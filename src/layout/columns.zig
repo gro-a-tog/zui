@@ -158,6 +158,9 @@ pub const Scratch = struct {
     is_running: bool = false,
     /// The device pixels of a logical one in the space they lay out in.
     scale: f32 = 1,
+    /// The height of that space, which is infinite where only the content of
+    /// the first element is asked for.
+    room_height: f32 = std.math.inf(f32),
     /// The first element of the tape that has the containers.
     root: Tape.Key = undefined,
     /// Whether the cut found another height for a container than the passes
