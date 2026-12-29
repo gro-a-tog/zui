@@ -1239,6 +1239,8 @@ pub fn animatableOf(property: Style.Property) ?style.Animatable {
         .outline_offset => .outline_offset,
         .outline_style => .outline_style,
         .pointer_events => .pointer_events,
+        .transform_origin => .transform_origin,
+        .perspective_origin => .perspective_origin,
         else => null,
     };
 }
@@ -1759,6 +1761,8 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "outline-offset", &.{.outline_offset} },
         .{ "outline-style", &.{.outline_style} },
         .{ "pointer-events", &.{.pointer_events} },
+        .{ "transform-origin", &.{.transform_origin} },
+        .{ "perspective-origin", &.{.perspective_origin} },
     };
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
@@ -2523,6 +2527,11 @@ const Builder = struct {
                 },
                 .outline_style => frame.outline_style = longhands.outline_style,
                 .pointer_events => frame.pointer_events = longhands.pointer_events,
+                inline .transform_origin, .perspective_origin => |origin| {
+                    const name = @tagName(origin);
+                    const pivot: style.Pivot = @field(given, name) orelse .init(@field(box, name) orelse continue, @field(classes.lengthsOf(box), name));
+                    @field(frame, name) = try deep.dupe(arena, pivot);
+                },
             };
             piece.lengths = &lengths;
             try merge(arena, into, &piece);

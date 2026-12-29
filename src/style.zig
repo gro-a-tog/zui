@@ -1303,6 +1303,11 @@ pub const Animatable = enum(u6) {
     /// way through keyframes, and through a transition that allows discrete
     /// motion, and paints nothing.
     pointer_events,
+    /// `Box.transform_origin` and `Box.perspective_origin`, a length or a
+    /// percentage along each axis and the depth of the first, which move the
+    /// planes that turn or are seen about them.
+    transform_origin,
+    perspective_origin,
 
     pub const Set = std.EnumSet(Animatable);
 
@@ -1379,6 +1384,11 @@ pub const Animatable = enum(u6) {
             .transform, .translate, .rotate, .scale, .offset_distance, .offset_rotate => true,
             else => false,
         };
+    }
+
+    /// Whether it is a point that planes turn or are seen about.
+    pub fn isOrigin(property: Animatable) bool {
+        return property == .transform_origin or property == .perspective_origin;
     }
 
     /// The properties that move an element's plane.
@@ -1778,6 +1788,8 @@ pub const Keyframe = struct {
     outline_offset: ?f32 = null,
     outline_style: ?paint.BorderStyle = null,
     pointer_events: ?PointerEvents = null,
+    transform_origin: ?Pivot = null,
+    perspective_origin: ?Pivot = null,
     /// What its sizes and sides hold past their fields, or null for nothing.
     lengths: ?*const Keyframe.Lengths = null,
     /// The sides and the corners that it leaves to the element, of the

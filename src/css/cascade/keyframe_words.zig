@@ -49,6 +49,9 @@ pub const Given = struct {
     longhands: classes.Longhands = .{},
     /// The `transform`, which no class holds as a keyframe does.
     functions: ?[]const style.TransformFunction = null,
+    /// The origins that a keyword gives.
+    transform_origin: ?style.Pivot = null,
+    perspective_origin: ?style.Pivot = null,
 
     /// What stands for a keyword until an element is known, with its lists in
     /// `arena`.
@@ -118,6 +121,8 @@ pub const Given = struct {
                 .pointer_events = layers.pointer_events,
             },
             .functions = try functionsOf(arena, transforms),
+            .transform_origin = transforms.transform_origin,
+            .perspective_origin = transforms.perspective_origin,
         };
     }
 

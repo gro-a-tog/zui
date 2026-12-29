@@ -663,20 +663,24 @@ const Moved = bitpack struct(u128) {
     /// A property that moves its plane moved, an individual transform or
     /// the transform of an animation.
     plane: bool = false,
-    _: u57 = 0,
+    /// An origin moved, about which its plane turns or those inside it are
+    /// seen.
+    origin: bool = false,
+    _: u56 = 0,
 
     /// What a move of each property asks for, by property, of no element.
     const asked: [property_count]Moved = table: {
         var table: [property_count]Moved = undefined;
         for (std.enums.values(Property)) |property| {
-            const is_own = !property.isLayout() and property != .color and property != .visibility and property != .pointer_events and !property.isPlane();
+            const is_own = !property.isLayout() and property != .color and property != .visibility and property != .pointer_events and !property.isPlane() and !property.isOrigin();
             table[@backingInt(property)] = .{
                 .layout = property.isLayout(),
                 .own = is_own,
                 .opacity = property == .opacity,
                 .look = is_own and property != .opacity,
                 .recolor = property == .color,
-                .plane = property.isPlane(),
+                .plane = property.isPlane() or property.isOrigin(),
+                .origin = property.isOrigin(),
             };
         }
         break :table table;
@@ -988,9 +992,9 @@ pub const Stored = struct {
     own: Kept = .{ .filters = &.{} },
     /// The lengths of a property that functions give some of, or null.
     lengths: ?*length_lists.Lists = null,
-    /// The place of x and y of a translation with such a length, which the
-    /// element's transform record points at.
-    translate: style.paint.AnyPosition = .{},
+    /// The place of x and y of a translation or an origin with such a length,
+    /// which the element's transform record points at.
+    place: style.paint.AnyPosition = .{},
     /// The lists of shadows of an element that shows more than one.
     shadows: shadows.Lists = .{},
     /// The clip paths or the border shapes that a motion goes between, copied,
@@ -1843,7 +1847,7 @@ fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
 const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
 
 /// The properties whose lengths a math function may give.
-const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .padding, .gap, .radius, .translate, .offset_distance }));
+const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .padding, .gap, .radius, .translate, .offset_distance, .transform_origin, .perspective_origin }));
 
 /// Has `shown`, lengths of `property` that element `key` declares or showed,
 /// point at the copy that its `Stored` keeps. Out of line, as few lengths have a
@@ -3924,7 +3928,8 @@ fn movePlane(core: *Core, element: Moved) ?u32 {
     if (table.entries.getPtr(.{ .element = tape.nodes.items(.key)[element.node], .property = .transform })) |entry| {
         if (entry.value == .transform) entry.value.transform.pre = if (declared.individual.isSet()) individualMatrix(tape, declared) else .identity;
     }
-    if (!scene.setPlane(&core.scene, segment, declared.plane, shownOf(table, tape, declared))) return null;
+    if (element.origin) scene.setOrigins(&core.scene, segment, tape);
+    if (!scene.setPlane(&core.scene, segment, declared.plane, shownOf(table, tape, declared)) and !element.origin) return null;
     return segment;
 }
 
@@ -5113,6 +5118,7 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .visibility => visibilityShown(visibility.visibilityOf(tape, node)),
         .outline_color, .outline_width, .outline_offset, .outline_style => outlineShown(outlineOf(decor), property),
         .pointer_events => pointerEventsShown(if (hit.isPassedOver(tape, node, .auto)) .none else .auto),
+        inline .transform_origin, .perspective_origin => |origin| pivotShown(if (tape.transformOf(node)) |found| pivotOf(&tape.declaredTransforms()[found], origin).* else .{}, list),
     };
 }
 
@@ -5550,6 +5556,18 @@ fn translateShown(translate: ?style.Translate, list: *length_lists.List) Shown {
     const found = translate orelse return .{ .is_none = true };
     if (found.calculated) |by| return listShown(&.{ by.x, by.y, .pixels(found.z) }, list);
     return numbers(5, .{ found.x.px, found.x.percent, found.y.px, found.y.percent, found.z });
+}
+
+/// The origin `property` of the element whose 3D record is `declared`.
+fn pivotOf(declared: *Tape.Transform, comptime property: Property) *style.Pivot {
+    return if (property == .transform_origin) &declared.origin else &declared.perspective_origin;
+}
+
+/// An origin by its place across and down and its depth, as `translateShown`
+/// has a translation.
+fn pivotShown(pivot: style.Pivot, list: *length_lists.List) Shown {
+    if (pivot.calculated) |by| return listShown(&.{ by.x, by.y, .pixels(pivot.z) }, list);
+    return numbers(5, .{ pivot.at.x.px, pivot.at.x.percent, pivot.at.y.px, pivot.at.y.percent, pivot.z });
 }
 
 /// A turn by its axis and its angle, with `none` as no turn about an axis
@@ -6011,6 +6029,12 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
             record.moved_pointer_events = next;
             return was != next;
         },
+        inline .transform_origin, .perspective_origin => |origin| {
+            const found = tape.transformOf(node) orelse return false;
+            pivotOf(&tape.declaredTransforms()[found], origin).* = .{ .at = .{ .x = .{ .px = v[0], .percent = v[1] }, .y = .{ .px = v[2], .percent = v[3] } }, .z = v[4] };
+            // Only a paint places the origin of each fragment of a broken box.
+            return tape.columnScratch() != null;
+        },
     }
     return false;
 }
@@ -6153,12 +6177,18 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
         .translate => {
             const found = tape.transformOf(node) orelse return;
             const stored = table.stored.get(.{ .element = tape.nodes.items(.key)[node], .property = property }) orelse return;
-            stored.translate = .{ .x = items[0], .y = items[1] };
-            tape.declaredTransforms()[found].individual.translate = .{ .z = items[2].distance.px, .calculated = &stored.translate };
+            stored.place = .{ .x = items[0], .y = items[1] };
+            tape.declaredTransforms()[found].individual.translate = .{ .z = items[2].distance.px, .calculated = &stored.place };
         },
         .offset_distance => {
             const found = tape.transformOf(node) orelse return;
             tape.declaredTransforms()[found].individual.distance = items[0];
+        },
+        inline .transform_origin, .perspective_origin => |origin| {
+            const found = tape.transformOf(node) orelse return;
+            const stored = table.stored.get(.{ .element = tape.nodes.items(.key)[node], .property = property }) orelse return;
+            stored.place = .{ .x = items[0], .y = items[1] };
+            pivotOf(&tape.declaredTransforms()[found], origin).* = .{ .z = items[2].distance.px, .calculated = &stored.place };
         },
         else => unreachable,
     }
@@ -6265,6 +6295,7 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .outline_offset => numbers(1, .{keyframe.outline_offset.?}),
         .outline_style => outlineStyleShown(keyframe.outline_style.?),
         .pointer_events => pointerEventsShown(keyframe.pointer_events.?),
+        inline .transform_origin, .perspective_origin => |origin| pivotShown(@field(keyframe, @tagName(origin)).?, list),
     };
 }
 

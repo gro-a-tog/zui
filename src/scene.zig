@@ -9153,6 +9153,20 @@ pub fn setPlane(scene: *Scene, index: u32, plane: u32, transform: space.Mat4) bo
     return true;
 }
 
+/// Gives each plane of the view whose segment is `index` the origin and the
+/// perspective that `tape` declares now, as `openPlane` does, and sorts
+/// nothing. A broken element, of which each fragment has its own, keeps those
+/// it was painted with. Out of line, as few motions move an origin.
+pub noinline fn setOrigins(scene: *Scene, index: u32, tape: *const Tape) void {
+    if (index >= scene.spatial.items.len) return;
+    const planes = scene.spatial.items[index].planes.items;
+    for (tape.declaredTransforms(), 0..) |*declared, i| {
+        if (declared.plane >= planes.len) continue;
+        planes[declared.plane].origin = declared.origin.in(animation.referenceBox(tape, declared));
+        planes[declared.plane].perspective = perspectiveOf(tape, @intCast(i));
+    }
+}
+
 /// `setPlane` for an element that is broken, which has a plane for each of
 /// its fragments.
 noinline fn setFragments(spatial: *Spatial, plane: u32, transform: space.Mat4) bool {
