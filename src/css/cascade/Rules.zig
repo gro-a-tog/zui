@@ -136,6 +136,8 @@ has_environment: bool = false,
 /// What the values inside the sheet's `@keyframes` rules need of the element
 /// that runs them.
 keyframe_needs: Needs = .empty,
+/// What the declarations inside `@starting-style` need of an element.
+starting_needs: Needs = .empty,
 /// The rules with an application that a record of the element holds, such
 /// as a margin, a flex field or a containment, which a restyle of one
 /// element writes only through a restyle of its view, and whether there is
@@ -704,18 +706,25 @@ fn handColor(rules: *Rules, property: Style.Property) void {
 pub fn needsOfKeyframe(sheet: *const Sheet, rule: Sheet.Rule) Needs {
     var all: Needs = .empty;
     for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| {
-        if (d.important or d.property == .custom) continue;
-        var needs = needsOf(sheet.tokens[d.value.start..d.value.end], sheet.source, .background);
-        const name = sheet.propertyName(d);
-        if (std.ascii.eqlIgnoreCase(name, "text-shadow")) needs.remove(.color);
-        const takes_ink = std.ascii.eqlIgnoreCase(name, "box-shadow") or std.ascii.eqlIgnoreCase(name, "outline") or std.ascii.eqlIgnoreCase(name, "outline-color");
-        if (takes_ink and isUncolored(sheet.tokens[d.value.start..d.value.end], sheet.source)) needs.insert(.color);
-        for (sheet.tokens[d.value.start..d.value.end]) |token| {
-            if (token.tag == .ident and Style.Value.keyword(token.loc.slice(sheet.source)) != null) needs.insert(.defaults);
-        }
-        all.setUnion(needs);
+        if (!d.important) all.setUnion(needsOfMoved(sheet, d));
     }
     return all;
+}
+
+/// What the value of `d`, a declaration of a keyframe or of a starting style,
+/// needs of the element.
+pub fn needsOfMoved(sheet: *const Sheet, d: Sheet.Declaration) Needs {
+    if (d.property == .custom) return .empty;
+    const tokens = sheet.tokens[d.value.start..d.value.end];
+    var needs = needsOf(tokens, sheet.source, .background);
+    const name = sheet.propertyName(d);
+    if (std.ascii.eqlIgnoreCase(name, "text-shadow")) needs.remove(.color);
+    const takes_ink = std.ascii.eqlIgnoreCase(name, "box-shadow") or std.ascii.eqlIgnoreCase(name, "outline") or std.ascii.eqlIgnoreCase(name, "outline-color");
+    if (takes_ink and isUncolored(tokens, sheet.source)) needs.insert(.color);
+    for (tokens) |token| {
+        if (token.tag == .ident and Style.Value.keyword(token.loc.slice(sheet.source)) != null) needs.insert(.defaults);
+    }
+    return needs;
 }
 
 /// Whether an item of the list `tokens` names no color. `none` is no item.
@@ -948,6 +957,7 @@ pub fn initWith(rules: *Rules, gpa: Allocator, source: []const u8, looks: []cons
     rules.has_control_colors = builder.has_control_colors;
     rules.has_color_scheme = builder.has_color_scheme;
     rules.keyframe_needs = builder.keyframe_needs;
+    rules.starting_needs = builder.starting_needs;
     builder.scheme_rules = .{};
     errdefer rules.scheme_rules.deinit(gpa);
     rules.environment_rules = try rules.viewport_rules.clone(gpa);
@@ -1551,8 +1561,8 @@ fn fontUnitsOf(rules: *const Rules) std.EnumSet(FontUnit) {
         if (contextual.property == .font_size_adjust) units.setUnion(.full);
     }
     for (rules.custom_applications) |custom| noteFontUnits(&units, sheet.tokens[custom.value.start..custom.value.end], sheet.source);
-    for (sheet.rules) |rule| {
-        if (rule.kind != .keyframe) continue;
+    for (sheet.rules, 0..) |rule, r| {
+        if (rule.kind != .keyframe and !rules.starting_rules.isSet(r)) continue;
         for (sheet.declarations[rule.declarations.start..rule.declarations.end]) |d| noteFontUnits(&units, sheet.tokens[d.value.start..d.value.end], sheet.source);
     }
     return units;
@@ -2364,6 +2374,7 @@ const Builder = struct {
     has_control_colors: bool = false,
     has_color_scheme: bool = false,
     keyframe_needs: Needs = .empty,
+    starting_needs: Needs = .empty,
     record_rules: std.bit_set.Dynamic = .{},
     skipped: std.ArrayList(Skipped) = .empty,
     one_class: ?OneClass = null,
@@ -2889,6 +2900,7 @@ const Builder = struct {
         if (!b.is_live[r]) return .{ .skip = .condition };
         if (b.starting.isSet(r)) {
             b.noteWords(d);
+            b.starting_needs.setUnion(b.widened(needsOfMoved(b.sheet, d)));
             return .{ .skip = .starting };
         }
         if (b.sheet.rules[r].at == .position_try) if (anchors.skipOfPositionTry(d)) |reason| return .{ .skip = reason };

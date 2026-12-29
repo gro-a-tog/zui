@@ -173,7 +173,7 @@ pub const Element = struct {
         return read_given;
     }
 
-    fn ink(element: *const Element) Color {
+    pub fn ink(element: *const Element) Color {
         return element.up.own_color orelse element.up.color;
     }
 
