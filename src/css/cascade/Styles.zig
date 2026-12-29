@@ -2607,10 +2607,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
             if (own.color != null) sources[node] = node;
         }
         if (row == Core.root and node == 0) zooming.keepRootFont(styles, core, element, groups[node]);
-        if (styles_firsts and kinds[node] == .box) {
-            try followFirsts(styles, core, tape, view, element, groups, own_customs);
-            try firsts_cascade.readyPaint(core, row, node);
-        }
+        if (styles_firsts and kinds[node] == .box) try followFirsts(styles, core, tape, view, element, groups, own_customs);
         if (kinds[node] == .slot) {
             const child = payloads[node];
             const is_handed = switch (inherit.handDown(core, child, groups[node])) {
@@ -2710,12 +2707,12 @@ noinline fn handInherited(styles: *Styles, core: *Core, row: u32) Allocator.Erro
 }
 
 /// Styles the first line and the first letter of `element`, as
-/// `firsts_cascade.styleElement` does, and has the element follow the user
-/// action states their rules read. Out of line, as few sheets style
-/// either.
+/// `firsts_cascade.styleElement` does, readies them for paint, and has the
+/// element follow the user action states their rules read. Out of line, as few
+/// sheets style either.
 noinline fn followFirsts(
     styles: *Styles,
-    core: *const Core,
+    core: *Core,
     tape: *Tape,
     view: *View,
     element: tree.Element,
@@ -2723,6 +2720,7 @@ noinline fn followFirsts(
     customs: Customs.Map,
 ) Allocator.Error!void {
     const follows = try firsts_cascade.styleElement(styles, core, tape, element, groups, customs);
+    try firsts_cascade.readyPaint(core, element.view, element.node);
     if (follows.count() == 0) return;
     const followers = &view.followers;
     if (followers.items.len != 0 and followers.items[followers.items.len - 1].node == element.node) {
@@ -2749,11 +2747,28 @@ fn hintSize(declared: *Style) void {
     declared.height = Style.agent.height;
 }
 
+/// Readies `computed`, the style that the rules `applicable` give the element
+/// of picture `shown`, for layout to size it and for paint to cut it. Out of
+/// line, as few elements are pictures.
+noinline fn readyPicture(
+    styles: *Styles,
+    core: *const Core,
+    up: *const Parent,
+    applicable: []const u32,
+    computed: *Style,
+    declared: *const Saved,
+    shown: *const Tape.Image,
+    contained: Tape.RareLayout.Contain.Size,
+) Allocator.Error!void {
+    try sizePicture(up, computed, declared.layout, shown.left, naturalOf(core, shown), contained);
+    try styles.openPicture(core.gpa, up, applicable, computed);
+}
+
 /// Lets the picture of an element show past its box where one of the rules
 /// `applicable` gives `computed` its `overflow: visible`. A picture that no
 /// rule gives an `overflow` has `clip` (css-overflow-3 §overflow-properties),
-/// which paint cuts it by. Out of line, as few elements are pictures.
-noinline fn openPicture(styles: *Styles, gpa: Allocator, up: *const Parent, applicable: []const u32, computed: *Style) Allocator.Error!void {
+/// which paint cuts it by.
+fn openPicture(styles: *Styles, gpa: Allocator, up: *const Parent, applicable: []const u32, computed: *Style) Allocator.Error!void {
     if (!styles.rules.sets.contains(.overflow_x) or computed.overflow_x != .visible or computed.overflow_y != .visible) return;
     if (winnerBelow(&styles.rules, applicable, .overflow_x, .highest, null, up) == null) return;
     var group = computed.rare(.layers).*;
@@ -2959,8 +2974,7 @@ fn shareOrCascade(
     }
     if (up.failure) |err| return err;
     if (picture) |shown| if (!styles.rules.features.contains(.replaced) or !slot.is_replaced) {
-        try sizePicture(&up, &slot.styled.computed, declared.layout, shown.left, naturalOf(core, shown), contained.contain.size);
-        try styles.openPicture(gpa, &up, applicable, &slot.styled.computed);
+        try styles.readyPicture(core, &up, applicable, &slot.styled.computed, declared, shown, contained.contain.size);
     };
     slot.pointer = .of(&slot.declared, &slot.styled.computed);
     slot.current_color = currentOf(&styles.rules, &slot.styled.computed, &up);
@@ -3841,10 +3855,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         applicable = try styles.styleOne(core, entries, conditional, now, conditional.count() != 0 and styles.outreachesLook(core, element), &declared_style, &up, &styled);
         if (endsCascade(styles.rules.features)) try styles.endCascade(core, applicable, &declared_style, &up, &styled);
         if (up.failure) |err| return err;
-        if (picture) |shown| {
-            try sizePicture(&up, &styled.computed, declared.layout, shown.left, naturalOf(core, shown), contain.size);
-            try styles.openPicture(gpa, &up, applicable, &styled.computed);
-        }
+        if (picture) |shown| try styles.readyPicture(core, &up, applicable, &styled.computed, &declared, shown, contain.size);
         current_color = currentOf(&styles.rules, &styled.computed, &up);
         own = try ownOf(styles.rare.allocator(), core, element, outer, attached, &styled.computed);
         // An alignment that changed reaches what is inside the element.
