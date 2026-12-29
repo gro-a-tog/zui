@@ -7904,16 +7904,18 @@ pub fn keepOrigins(segment: *const Segment, drawn: *Drawn) void {
 
 /// Adds to the damage each record of painted segment `index` that differs
 /// from the record it was drawn with, where it was and where it is, and
-/// returns true. Returns false and adds nothing when `changes.damage` does. The
+/// returns true. Returns false and adds nothing when the two cannot be
+/// compared one by one, when too many differ, or when `changes.damage` does. The
 /// segment shows the part `covered` of the window.
 fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
     const records = segment.records.items;
     const before = drawn.records.items;
-    if (records.len != before.len or segment.clips.items.len != drawn.clips.items.len) return changes.damage(scene, index, covered);
+    if (records.len != before.len) return changes.damage(scene, index, covered);
+    if (segment.clips.items.len != drawn.clips.items.len or !std.meta.eql(covered, drawn.covered)) return false;
     for (segment.clips.items, drawn.clips.items) |a, b| {
-        if (!std.meta.eql(a, b)) return changes.damage(scene, index, covered);
+        if (!std.meta.eql(a, b)) return false;
     }
     // A repaint that changed nothing is the common case, a body that ran
     // because its parent did, and finds no record.
@@ -7921,7 +7923,7 @@ fn damageRecords(scene: *Scene, index: u32, covered: Rect) bool {
     var count: usize = 0;
     var next: usize = 0;
     while (findChanged(records, before, next)) |record| {
-        if (count == changed.len) return changes.damage(scene, index, covered);
+        if (count == changed.len) return false;
         changed[count] = @intCast(record);
         count += 1;
         next = record + 1;

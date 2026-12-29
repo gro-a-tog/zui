@@ -56,32 +56,41 @@ pub const Stay = struct {
 /// changed since it was drawn show and showed, and the views in it that draw in
 /// another order, and returns true. Returns false and adds nothing where that
 /// is most of the segment, or where a run that came, went or changed holds
-/// records that stay. The segment shows the part `covered` of the window.
+/// records that stay. The segment holds more or fewer records than it was drawn
+/// with, and shows the part `covered` of the window.
 pub noinline fn damage(scene: *Scene, index: u32, covered: Rect) bool {
     const segment = &scene.segments.items[index];
     const drawn = &scene.drawn.items[index];
+    const records = segment.records.items;
+    const before = drawn.records.items;
+    const shared: u32 = @intCast(@min(records.len, before.len));
+    const start: u32 = @intCast(scenes.findChanged(records[0..shared], before[0..shared], 0) orelse shared);
+    // A background that came or went is under the rest of the segment, which
+    // then needs no look.
+    if (if (records.len > shared) isMostOf(records[start], covered) else isMostOf(before[start], drawn.covered)) return false;
     // A top run is known by its index, which the drawn one may not have had.
     for (scene.top_layer.items) |top| if (top.segment == index) return false;
     if (drawn.origins.items.len != drawn.clips.items.len) return false;
 
-    const records = segment.records.items;
-    const before = drawn.records.items;
-    const shared = @min(records.len, before.len);
-    const start = scenes.findChanged(records[0..shared], before[0..shared], 0) orelse shared;
-    var splice: Splice = .{ .start = @intCast(start), .was = @intCast(before.len - shared), .now = @intCast(records.len - shared) };
+    var splice: Splice = .{ .start = start, .was = @intCast(before.len - shared), .now = @intCast(records.len - shared) };
+    const end = shared - countSameAtEnd(records[start + splice.now ..], before[start + splice.was ..]);
     // The records that differ though they stay, counted without those that came
-    // and went, which stand before them or, failing that, after them.
-    var changed: [scenes.max_damaged_records]u32 = undefined;
-    const len = findAllChanged(records[start + splice.now ..], before[start + splice.was ..], start, &changed) orelse len: {
-        const end = shared - countSameAtEnd(records[records.len - shared + start ..], before[before.len - shared + start ..]);
-        if (splice.was != splice.now) if (findAllChanged(records[start..end], before[start..end], start, &changed)) |len| {
-            splice.start = @intCast(end);
-            break :len len;
-        };
-        splice.was += @intCast(end - start);
-        splice.now += @intCast(end - start);
-        break :len 0;
-    };
+    // and went, which stand before them or after them, whichever leaves fewer.
+    var changed: []const u32 = &.{};
+    var rooms: [2][scenes.max_damaged_records]u32 = undefined;
+    if (start != end) {
+        const later = findAllChanged(records[start + splice.now .. end + splice.now], before[start + splice.was .. end + splice.was], start, &rooms[0]);
+        const earlier = findAllChanged(records[start..end], before[start..end], start, &rooms[1]);
+        if (earlier != null and (later == null or earlier.?.len < later.?.len)) {
+            splice.start = end;
+            changed = earlier.?;
+        } else if (later) |found| {
+            changed = found;
+        } else {
+            splice.was += end - start;
+            splice.now += end - start;
+        }
+    }
     if (splice.was + splice.now > max_records) return false;
 
     var paired: [max_runs]u32 = undefined;
@@ -89,7 +98,7 @@ pub noinline fn damage(scene: *Scene, index: u32, covered: Rect) bool {
     const runs = paired[0..segment.clips.items.len];
     if (!pairRuns(segment.clips.items, drawn.clips.items, splice, drawn.has_order, runs)) return false;
 
-    for (changed[0..len]) |record| damageRecord(scene, index, covered, if (record < splice.start) record else record + splice.now);
+    for (changed) |record| damageRecord(scene, index, covered, if (record < splice.start) record else record + splice.now);
     damageRange(scene, index, covered, splice.start, splice.now);
     // A scroll may have moved a run since it was drawn.
     for (segment.clips.items, runs, 0..) |run, was, at| {
@@ -100,7 +109,7 @@ pub noinline fn damage(scene: *Scene, index: u32, covered: Rect) bool {
         // drawn with.
         swapLists(segment, drawn);
         defer swapLists(segment, drawn);
-        for (changed[0..len]) |record| damageRecord(scene, index, drawn.covered, if (record < splice.start) record else record + splice.was);
+        for (changed) |record| damageRecord(scene, index, drawn.covered, if (record < splice.start) record else record + splice.was);
         damageRange(scene, index, drawn.covered, splice.start, splice.was);
         // The lists say where a scroll moved a run, not where it was drawn.
         for (segment.clips.items, drawn.origins.items, 0..) |run, origin, at| {
@@ -117,27 +126,39 @@ fn swapLists(segment: *Segment, drawn: *scenes.Drawn) void {
     std.mem.swap(std.ArrayList(Segment.Clip), &segment.clips, &drawn.clips);
 }
 
+/// Whether `record` draws over half or more of `covered`, by its size alone.
+fn isMostOf(record: Record, covered: Rect) bool {
+    const rect = scenes.drawnRect(record);
+    return 2 * rect.w * rect.h >= covered.w * covered.h;
+}
+
 /// The records where `a` and `b`, which are as long, differ, each counted from
-/// `first` on, written to `changed`, and how many there are. Null when
-/// `changed` has no room for them.
-fn findAllChanged(a: []const Record, b: []const Record, first: usize, changed: []u32) ?usize {
+/// `first` on and written to `changed`. Null when that has no room for them.
+fn findAllChanged(a: []const Record, b: []const Record, first: u32, changed: []u32) ?[]const u32 {
     var len: usize = 0;
     var next: usize = 0;
     while (scenes.findChanged(a, b, next)) |record| : (len += 1) {
         if (len == changed.len) return null;
-        changed[len] = @intCast(first + record);
+        changed[len] = first + @as(u32, @intCast(record));
         next = record + 1;
     }
-    return len;
+    return changed[0..len];
 }
 
 /// How many records at the end of `a` and `b`, which are as long, are the same.
-fn countSameAtEnd(a: []const Record, b: []const Record) usize {
-    var same: usize = 0;
-    while (same < a.len) : (same += 1) {
-        if (!std.mem.eql(u8, std.mem.asBytes(&a[a.len - 1 - same]), std.mem.asBytes(&b[b.len - 1 - same]))) break;
+/// Compares runs of records as bytes, as `findChanged` does.
+fn countSameAtEnd(a: []const Record, b: []const Record) u32 {
+    const run = 16;
+    var end = a.len;
+    while (end != 0) {
+        const start = end -| run;
+        if (!std.mem.eql(u8, std.mem.sliceAsBytes(a[start..end]), std.mem.sliceAsBytes(b[start..end]))) {
+            while (std.mem.eql(u8, std.mem.asBytes(&a[end - 1]), std.mem.asBytes(&b[end - 1]))) end -= 1;
+            break;
+        }
+        end = start;
     }
-    return same;
+    return @intCast(a.len - end);
 }
 
 /// Adds to the damage what `record` of segment `index` shows of `covered`.
