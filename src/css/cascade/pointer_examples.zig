@@ -254,3 +254,53 @@ test "a press finds each text where it stands while a rule for the pointer waits
         try window.frame();
     }
 }
+
+/// A line of text with an inline box of the class `box`, which holds letters
+/// and one of the class `inner`, which holds letters and one of the class
+/// `leaf`. The box has the class `held` as in `Page`.
+const Line = struct {
+    pub const Props = struct { is_held: bool };
+
+    pub fn render(_: *Line, ui: *Ui, props: Props) !void {
+        const root = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(root);
+        const paragraph = ui.openParagraph(.{ .width = .fill }, .{});
+        defer ui.closeParagraph(paragraph);
+        const box = ui.open(.{ .classes = if (props.is_held) classesOf(&.{ "box", "held" }) else classesOf(&.{"box"}) });
+        defer ui.close(box);
+        ui.write("before", .{});
+        const inner = ui.open(.{ .classes = classesOf(&.{"inner"}) });
+        defer ui.close(inner);
+        ui.write("inside", .{});
+        const leaf = ui.open(.{ .id = .named("leaf"), .classes = classesOf(&.{"leaf"}) });
+        defer ui.close(leaf);
+        ui.write("innermost", .{});
+    }
+};
+
+test "a rule for the pointer that reaches an element that makes no box in a line leaves each letter and colors those inside it (css-display-3 §2.5)" {
+    for ([_][]const u8{
+        ".inner:has(> .leaf:hover), .held .inner { background-color: aqua }",
+        ".inner:has(> .leaf:hover), .held .inner { color: teal; border-color: red }",
+        ".inner:hover, .held .inner { background-color: aqua; color: teal } .leaf:hover, .held .leaf { background-color: lime }",
+        ".inner { background-color: red } .inner:has(> .leaf:hover), .held .inner { background-color: aqua; color: teal }",
+        ".box:has(> .inner:hover), .box.held { color: teal } .inner:has(> .leaf:hover), .held .inner { container-type: size }",
+    }) |rules| {
+        errdefer std.debug.print("{s}\n", .{rules});
+        var buffer: [512]u8 = undefined;
+        const options: TestWindow.Options = .{ .sheet = try std.mem.print(&buffer, ".box, .leaf {{ display: inline }} .inner {{ display: contents }} {s}", .{rules}) };
+        var window: TestWindow = try .init(testing.allocator, testing.io, Line, .{ .is_held = false }, options);
+        defer window.deinit();
+        try window.frame();
+        const leaf = rect(&window, .named("leaf"));
+        for ([_]bool{ true, false, true }) |is_over| {
+            errdefer std.debug.print("{s} the letters\n", .{if (is_over) "over" else "past"});
+            try window.dispatch(if (is_over) .{ .pointer_move = .{ .x = leaf.x + 1, .y = leaf.y + 1 } } else .pointer_leave);
+            try window.frame();
+            var renewed: TestWindow = try .init(testing.allocator, testing.io, Line, .{ .is_held = is_over }, options);
+            defer renewed.deinit();
+            try renewed.frame();
+            try change_examples.expectSameRecords(&renewed, &window);
+        }
+    }
+}

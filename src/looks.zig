@@ -168,16 +168,17 @@ pub fn apply(core: *Core, at: hit.Hit, state: State) bool {
 /// a segment its view hands to the view around it, where `scene.heldLook`
 /// finds it. Damage covers where the 3D context that draws it shows, since
 /// `compose` never places the plane segment, or where the handed segment
-/// showed. Returns false for an element that neither holds. Out of line,
-/// and outside `refresh`, so that LLVM still inlines what a sheet's restyle
-/// on hover calls.
+/// showed. An element that neither holds draws nothing, and its look only
+/// colors the texts inside it. Out of line, and outside `refresh`, so that
+/// LLVM still inlines what a sheet's restyle on hover calls.
 noinline fn applyHeld(core: *Core, at: hit.Hit, state: State) bool {
     @branchHint(.cold);
     const views = core.views.slice();
     const index = views.items(.segment)[at.view];
-    const held, const record = scene.heldLook(&core.scene, index, at.target) orelse return false;
     const tape = &views.items(.tape)[at.view];
     const target = tape.targets.items[at.target];
+    const held, const record = scene.heldLook(&core.scene, index, at.target) orelse
+        return target.flags.tints and tintInside(core, at.view, target.node, state);
     const nodes = tape.nodes.slice();
     if (target.flags.animates or animation.movesLook(&core.scene.animations, nodes.items(.key)[target.node])) return animation.restate(core, at, state);
     const paint = resolve(nodes.items(.paint)[target.node], target, state);

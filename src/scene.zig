@@ -4062,7 +4062,8 @@ noinline fn paintAnyOwn(
         }
     }
     if (has_look) {
-        target.?.record = @intCast(lookRecord(segment, tape, n) orelse (first + laterShadows(segment.records.items[first..])));
+        const is_drawn = segment.records.items.len != first;
+        target.?.record = if (is_drawn) @intCast(lookRecord(segment, tape, n) orelse (first + laterShadows(segment.records.items[first..]))) else Tape.Target.no_record;
         target.?.alpha = alpha;
     }
     if (alpha != 1) {
@@ -6459,7 +6460,10 @@ noinline fn paintInlineBox(
     const boxes = kept.shaped.boxes.items;
     var b: u32 = 1;
     while (b < boxes.len and boxes[b].element != element) b += 1;
-    if (b == boxes.len or !kept.is_shaped) return null;
+    if (b == boxes.len or !kept.is_shaped) {
+        if (always) forgetLook(tape, element + paragraph);
+        return null;
+    }
     const lines: css_flows.Lines = .of(tape, paragraph);
     const origin = position.lineOrigin(tape, paragraph, kept.inset, @intCast(n));
     const at = kept.corner.offset();
@@ -6485,7 +6489,16 @@ noinline fn paintInlineBox(
             turnedQuad(look, rect, lines.mode, fragment.has_left, fragment.has_right));
         drawn = if (drawn) |inside| hull(inside, rect) else rect;
     }
+    if (always and drawn == null) forgetLook(tape, element + paragraph);
     return drawn;
+}
+
+/// Leaves the look of element `n`, which has just drawn nothing, with no
+/// record, since the one it was given is that of what paint draws next.
+noinline fn forgetLook(tape: *Tape, n: u32) void {
+    @branchHint(.cold);
+    const found = tape.targetOf(n) orelse return;
+    tape.targets.items[found].record = Tape.Target.no_record;
 }
 
 /// Puts the records of each paragraph of `tape` whose fragment reaches into
