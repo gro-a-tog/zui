@@ -315,6 +315,7 @@ pub const Scratch = struct {
         // The last layout, if there was one, found nothing positioned.
         if (scratch.index.items.len == 0 and is_put_in and records.len == 1) try forgetRecords(scratch, tape.nodes.len);
         const index = scratch.index.items;
+        if (records.len == 0) tape.layout_scratch.?.detours.has_old_positions = true;
         // The view declared other elements since, which a layout follows.
         if (index.len != tape.nodes.len) return;
         const at = std.sort.lowerBound(u32, scratch.removed.items, node, orderNode);
