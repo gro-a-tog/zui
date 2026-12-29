@@ -5,6 +5,7 @@
 const std = @import("std");
 const geometry = @import("../geometry.zig");
 const values = @import("../css/values.zig");
+const Distance = @import("paint.zig").Distance;
 const Anchored = @import("anchor.zig").Anchored;
 
 /// A length that only layout knows. It stands where a percentage stands,
@@ -50,6 +51,13 @@ pub const Calculation = union(enum) {
     /// What the fields beside a calculation hold: a percentage of nothing
     /// and this, since a length that adds nothing has no `Lengths`.
     pub const placeholder: f32 = 1;
+
+    /// What a length and a share, neither negative, hold beside a
+    /// calculation: the length it gives where a percentage is of nothing, and
+    /// the placeholder.
+    pub fn standIn(calculation: *const Calculation) Distance {
+        return .{ .px = @max(calculation.resolve(0, 0), 0), .percent = placeholder };
+    }
 
     /// What a side of a margin or an inset adds while its containing block is
     /// not known, where a percentage counts for nothing (css-sizing-3
@@ -116,16 +124,20 @@ pub const Calculations = struct {
     margin: Sides = .{},
     inset: Sides = .{},
     padding: Sides = .{},
+    /// Those of `row-gap` and `column-gap`. The gap that the box declares
+    /// then holds what `Calculation.standIn` gives.
+    row_gap: ?*const Calculation = null,
+    column_gap: ?*const Calculation = null,
 
     /// The sizes that may have one.
     pub const Name = enum { width, height, min_width, max_width, min_height, max_height, basis };
 
-    /// Whether a size or a side has a calculation.
+    /// Whether a size, a side or a gap has a calculation.
     pub fn isAny(calculations: *const Calculations) bool {
         inline for (@typeInfo(Name).@"enum".field_names) |name| {
             if (@field(calculations, name) != null) return true;
         }
-        return calculations.margin.isAny() or calculations.inset.isAny() or calculations.padding.isAny();
+        return calculations.margin.isAny() or calculations.inset.isAny() or calculations.padding.isAny() or calculations.row_gap != null or calculations.column_gap != null;
     }
 
     /// Whether one of them is over a size of content.

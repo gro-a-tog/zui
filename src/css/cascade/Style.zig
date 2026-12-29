@@ -1681,6 +1681,21 @@ pub const Value = union(enum) {
         return .{ .gap = .{ .px = @field(px, name), .percent = share } };
     }
 
+    /// The value of a gap. One that a calculation gives is a `mixed` one.
+    pub fn ofGap(any: style.paint.AnyDistance) Value {
+        const found = any.calculation orelse return .{ .gap = any.distance };
+        return .{ .mixed = .{ .length = .{ .percent = 0 }, .offset = any.distance.px, .calculation = found } };
+    }
+
+    /// The gap that this value, one of `ofGap`, holds.
+    pub fn asGap(value: Value) style.paint.AnyDistance {
+        return switch (value) {
+            .gap => |distance| .{ .distance = distance },
+            .mixed => |held| .{ .distance = .{ .px = held.offset, .percent = style.Calculation.placeholder }, .calculation = held.calculation },
+            else => unreachable,
+        };
+    }
+
     /// Whether a calculation gives this value of a size, of a side, or of a
     /// side of the padding.
     pub fn isCalculated(value: Value) bool {
@@ -2583,6 +2598,13 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
             result.grid_align_content = template.align_content;
             result.row_gap = distanceOf(template.row_gap);
             result.column_gap = distanceOf(template.column_gap);
+            const calculations: [2]?*const style.Calculation = .{ calculationOf(template.row_gap), calculationOf(template.column_gap) };
+            if (calculations[0] != null or calculations[1] != null) {
+                var lengths: style.Lengths = if (result.lengths) |found| found.* else .{};
+                lengths.calculations.row_gap = calculations[0];
+                lengths.calculations.column_gap = calculations[1];
+                try result.setLengths(arena, lengths);
+            }
         }
         try result.setRare(arena, .grid_lines, .{
             .grid_column_start = record.column.start,
@@ -2665,14 +2687,19 @@ fn distanceOf(length: grid.Length) style.Distance {
     return switch (length) {
         .fixed => |pixels| .pixels(if (pixels == 0) -0.0 else pixels),
         .percent => |fraction| .share(fraction),
-        .mixed => |mixed| .{ .px = mixed.px, .percent = mixed.percent },
+        .mixed => |mixed| if (mixed.calculation) |calculation| calculation.standIn() else .{ .px = mixed.px, .percent = mixed.percent },
         .auto, .min_content, .max_content, .fit_content => .{},
     };
 }
 
+/// What gives `length` in place of a fraction, or null.
+fn calculationOf(length: grid.Length) ?*const style.Calculation {
+    return if (length == .mixed) length.mixed.calculation else null;
+}
+
 /// The value of `property`, a property of the text's spacing group, of its
-/// wrapping group, `padding` or a side of it with a calculation. Each is
-/// built on the stack, so `get` reaches them through this one call: two such
+/// wrapping group, `padding`, or a side of it or a gap with a calculation.
+/// Each is built on the stack, so `get` reaches them through this one call: two such
 /// arms in `get` made LLVM set up a frame in `get`, six instructions for every
 /// property compared.
 noinline fn getWide(s: *const Style, property: Property) Value {
@@ -2682,6 +2709,7 @@ noinline fn getWide(s: *const Style, property: Property) Value {
         .padding_right => .ofPadding(.right, s.padding, s.lengths),
         .padding_bottom => .ofPadding(.bottom, s.padding, s.lengths),
         .padding_left => .ofPadding(.left, s.padding, s.lengths),
+        inline .row_gap, .column_gap => |tag| .ofGap(s.gapOf(tag)),
         .letter_spacing, .word_spacing, .text_indent, .tab_size, .text_transform, .font_family, .font_style, .font_stretch, .font_size_adjust, .font_palette, .font_feature_settings, .font_variation_settings, .font_variant_ligatures, .font_variant_caps, .font_variant_numeric, .font_variant_east_asian, .font_variant_position, .font_kerning, .font_synthesis_weight, .font_synthesis_style, .font_synthesis_small_caps, .font_synthesis_position, .font_variant_alternates, .font_variant_emoji, .font_language_override, .text_box_trim, .text_box_edge, .text_autospace, .text_autospace_size, .hanging_punctuation, .ruby_position, .ruby_align, .ruby_overhang, .writing_mode, .text_orientation, .text_combine_upright => s.getText(property),
         .white_space_collapse, .text_wrap_mode, .text_wrap_style, .overflow_wrap, .word_break, .line_break, .hyphens, .text_align_last, .text_justify, .text_overflow, .text_overflow_strings, .line_clamp, .block_ellipsis, .continues, .box_orient, .white_space_trim, .wrap_inside => s.getWrap(property),
         .text_emphasis_style, .text_emphasis_color, .text_emphasis_position, .text_emphasis_skip, .text_fill_color => s.getEmphasis(property),
@@ -2797,6 +2825,27 @@ inline fn getLength(s: *const Style, comptime property: Property) Value {
         .padding_top, .padding_right, .padding_bottom, .padding_left => .{ .gap = .{ .px = @field(s.padding, sideOf(property)), .percent = @field(lengths.padding, sideOf(property)) } },
         else => comptime unreachable,
     };
+}
+
+/// The gap `property`, with what gives it in place of its length.
+fn gapOf(s: *const Style, comptime property: Property) style.paint.AnyDistance {
+    return .{ .distance = @field(s, @tagName(property)), .calculation = if (s.lengths) |lengths| @field(lengths.calculations, @tagName(property)) else null };
+}
+
+/// Sets the gap `property` where its value or `lengths` holds a calculation.
+/// Out of line, as few gaps have one.
+noinline fn setGap(s: *Style, arena: Allocator, property: Property, value: Value) Allocator.Error!void {
+    const gap = value.asGap();
+    switch (property) {
+        inline .row_gap, .column_gap => |tag| {
+            @field(s, @tagName(tag)) = gap.distance;
+            var lengths: style.Lengths = if (s.lengths) |found| found.* else .{};
+            if (@field(lengths.calculations, @tagName(tag)) == gap.calculation) return;
+            @field(lengths.calculations, @tagName(tag)) = gap.calculation;
+            try s.setLengths(arena, lengths);
+        },
+        else => unreachable,
+    }
 }
 
 /// The side of the margin or of the padding that `property` sets alone.
@@ -2960,6 +3009,10 @@ pub fn get(s: *const Style, property: Property) Value {
             if (s.lengths) |lengths| if (@field(lengths.calculations.padding, sideOf(tag)) != null) continue :read .padding;
             return s.getLength(tag);
         },
+        inline .row_gap, .column_gap => |tag| {
+            if (@field(s, @tagName(tag)).percent == style.Calculation.placeholder) continue :read .padding;
+            return .{ .gap = @field(s, @tagName(tag)) };
+        },
         // A part is known here, so that it reads its side as directly as a
         // field is read and `get` stays small enough to be inlined.
         inline else => |tag| if (comptime tag.whole() != null)
@@ -3021,6 +3074,10 @@ pub fn set(s: *Style, arena: Allocator, property: Property, value: Value) Alloca
             @field(s, @tagName(tag)) = if (s.display.isTableBox() and (scrolls or s.display.isTableTrack())) .visible else value.overflow;
         },
         .transform => try s.setTransform(arena, value),
+        inline .row_gap, .column_gap => |tag| {
+            if (value != .gap or s.lengths != null) return s.setGap(arena, tag, value);
+            @field(s, @tagName(tag)) = value.gap;
+        },
         // A side of no style has no width (css-backgrounds-3
         // §border-width). The widths are set whole before the styles, and
         // one by one after them.
@@ -3256,8 +3313,8 @@ fn gridLonghands(s: *const Style) classes.Longhands {
     const t = s.rare(.grid_template);
     return .{
         .display = s.display,
-        .row_gap = s.row_gap,
-        .column_gap = s.column_gap,
+        .row_gap = s.gapOf(.row_gap),
+        .column_gap = s.gapOf(.column_gap),
         .grid_template_columns = t.grid_template_columns,
         .grid_template_rows = t.grid_template_rows,
         .grid_template_areas = t.grid_template_areas,

@@ -1004,6 +1004,13 @@ const Columns = struct {
         return if (flexbox.lengths == Tape.RareLayout.none) &no_lengths else &columns.lengths[flexbox.lengths];
     }
 
+    /// What gives the gap of flex container `n` along its direction, or between
+    /// its lines, in place of a share, or null.
+    fn gapCalculation(columns: *const Columns, n: usize, is_along: bool) ?*const style.Calculation {
+        const calculations = &columns.lengthsOf(columns.rareLayoutOf(n)).calculations;
+        return if ((columns.layout[n].direction == .row) == is_along) calculations.column_gap else calculations.row_gap;
+    }
+
     /// The margin of `flexbox` on `side` in logical pixels, where a percent is
     /// of `basis`, which is null while it is not known, and adds the offset its
     /// lengths hold for that side, as css-values-4 §10.9 resolves
@@ -5096,6 +5103,7 @@ fn Pass(
             const percent = columns.rareLayoutOf(n).gap_percent;
             if (percent == 0) return columns.layout[n].gap;
             const is_definite = columns.layout[n].direction == .row or columns.isContainerDefinite(pass.scratch, n + 1);
+            if (percent == style.Calculation.placeholder) if (columns.gapCalculation(n, true)) |calculation| return @max(calculation.resolve(if (is_definite) inner else 0, 0), 0);
             return @max(columns.layout[n].gap + if (is_definite) percent * inner else 0, 0);
         }
 
@@ -6865,7 +6873,7 @@ fn Pass(
                 lines += 1;
             }
             if (lines == 0) return .{};
-            const line_gap = @max(flexbox.line_gap + flexbox.line_gap_percent * inner, 0);
+            const line_gap = @max(if (flexbox.line_gap_percent == 0) flexbox.line_gap else pass.whole.sharedLineGap(n, inner), 0);
             var free = inner - total - line_gap * @as(f32, @floatFromInt(lines - 1));
             var stretch: f32 = 0;
             if (flexbox.align_content == .stretch and free > 0) {
@@ -6874,6 +6882,14 @@ fn Pass(
             }
             const spread = spreadLines(flexbox.align_content, free, lines, .{ .is_reversed = flexbox.wrap == .wrap_reverse });
             return .{ .start = spread.offset, .stretch = stretch, .between = line_gap + spread.between };
+        }
+
+        /// The gap between two lines of `n`, whose content box is `inner`
+        /// across, where a share of that or a calculation gives it.
+        noinline fn sharedLineGap(pass: *const Self, n: usize, inner: f32) f32 {
+            const flexbox = pass.columns.rareLayoutOf(n);
+            if (pass.columns.gapCalculation(n, false)) |calculation| return calculation.resolve(inner, 0);
+            return flexbox.line_gap + flexbox.line_gap_percent * inner;
         }
 
         /// The content box of a container across its direction.

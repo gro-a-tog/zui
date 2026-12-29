@@ -780,6 +780,7 @@ pub const Lengths = struct {
         if (lengths.min_height != 0 and partial.min_height != null) return false;
         if (lengths.max_height != 0 and partial.max_height != null) return false;
         if (lengths.basis != 0 and partial.flex != null) return false;
+        if ((lengths.calculations.row_gap != null or lengths.calculations.column_gap != null) and (partial.gap != null or partial.line_gap != null)) return false;
         if (!std.meta.eql(lengths.transform_origin, geometry.Point{}) and partial.transform_origin != null) return false;
         if (!std.meta.eql(lengths.perspective_origin, geometry.Point{}) and partial.perspective_origin != null) return false;
         if (lengths.is_ratio_auto and partial.aspect_ratio != null) return false;

@@ -207,29 +207,32 @@ pub const Position = struct {
     pub const top_left: Position = .{ .x = .{}, .y = .{} };
 };
 
-/// Where a background layer's image lies along one side of the area it is
-/// placed in, against how much larger the area is than the image, which is
-/// below zero for an image larger than the area.
-pub const LayerOffset = struct {
+/// A `Distance`, or the length that a math function of a length and a
+/// percentage gives, such as `min(50%, 20px)`, which no `Distance` holds.
+pub const AnyDistance = struct {
     distance: Distance = .{},
-    /// The length that a math function gives, such as `min(0%, 100%)`, where
-    /// no `Distance` holds it.
+    /// What gives the length in place of `distance`, or null.
     calculation: ?*const Calculation = null,
 
-    pub fn pixels(px: f32) LayerOffset {
+    pub fn pixels(px: f32) AnyDistance {
         return .{ .distance = .pixels(px) };
     }
 
-    pub fn share(percent: f32) LayerOffset {
+    pub fn share(percent: f32) AnyDistance {
         return .{ .distance = .share(percent) };
     }
 
     /// The length, in logical pixels, against `basis`.
-    pub fn resolve(offset: LayerOffset, basis: f32) f32 {
-        const calculation = offset.calculation orelse return offset.distance.resolve(basis);
+    pub fn resolve(any: AnyDistance, basis: f32) f32 {
+        const calculation = any.calculation orelse return any.distance.resolve(basis);
         return calculation.resolve(basis, 0);
     }
 };
+
+/// Where a background layer's image lies along one side of the area it is
+/// placed in, against how much larger the area is than the image, which is
+/// below zero for an image larger than the area.
+pub const LayerOffset = AnyDistance;
 
 /// Where a background layer's image lies, as `background-position`.
 pub const LayerPosition = struct {

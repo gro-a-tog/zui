@@ -3615,6 +3615,7 @@ pub fn valueOf(property: Style.Property, named: classes.Compiled.Named) ?Style.V
         .padding_right => .ofPadding(.right, box.padding orelse return null, box.lengths orelse null),
         .padding_bottom => .ofPadding(.bottom, box.padding orelse return null, box.lengths orelse null),
         .padding_left => .ofPadding(.left, box.padding orelse return null, box.lengths orelse null),
+        inline .row_gap, .column_gap => |tag| .ofGap(@field(named.longhands, @tagName(tag)) orelse return null),
         .border_top_width => .{ .length = (named.border_widths orelse return null).top },
         .border_right_width => .{ .length = (named.border_widths orelse return null).right },
         .border_bottom_width => .{ .length = (named.border_widths orelse return null).bottom },

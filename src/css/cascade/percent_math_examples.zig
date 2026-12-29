@@ -10,6 +10,7 @@ const Software = @import("../../software/Renderer.zig");
 const TestWindow = @import("../../testing.zig").Window;
 const Tape = @import("../../Tape.zig");
 const examples = @import("examples.zig");
+const compiled_classes = @import("../classes.zig");
 const Element = examples.Element;
 const classes = examples.classes;
 
@@ -163,4 +164,52 @@ test "the limit of a fit-content() width" {
             \\.placed > .fit { position: absolute; left: 0; top: 0 }
         , &cases);
     }
+}
+
+test "the gaps of a grid, a flex container and columns" {
+    const root = comptime box(&.{ "page", "container" }, &items);
+    try expectTurns(&root, page_sheet ++
+        \\.container { width: 80%; height: 80%; align-items: start; * }
+        \\.item { width: 10px; height: 8px }
+    , &.{
+        .{ "display: grid; grid-template-columns: auto auto; justify-content: start; column-gap: *", .{ "min(25%, 5em)", "25%", "50px" } },
+        .{ "display: grid; grid-template-columns: auto auto; row-gap: *", .{ "max(10%, 10px)", "10px", "10%" } },
+        .{ "display: grid; grid-template-columns: repeat(auto-fill, 10px); gap: *", .{ "min(15%, 25px)", "15%", "25px" } },
+        .{ "display: flex; flex-direction: row; column-gap: *", .{ "min(10%, 2em)", "10%", "20px" } },
+        .{ "display: flex; flex-direction: row; gap: *", .{ "clamp(3px, 10%, 20px)", "10%", "20px" } },
+        .{ "display: flex; flex-direction: column; row-gap: *", .{ "min(15%, 20px)", "15%", "20px" } },
+        .{ "display: flex; flex-flow: row wrap; align-content: start; gap: * 45%", .{ "min(20%, 25px)", "20%", "25px" } },
+        .{ "display: flex; flex-flow: column wrap; align-content: start; gap: 45% *", .{ "min(20%, 25px)", "20%", "25px" } },
+        .{ "display: flex; flex-direction: row-reverse; writing-mode: vertical-lr; gap: *", .{ "min(10%, 8px)", "10%", "8px" } },
+        .{ "display: block; columns: 2; column-gap: *", .{ "min(20%, 30px)", "20%", "30px" } },
+    });
+}
+
+test "a gap in a container of no definite height is what the function gives for a percentage of nothing" {
+    const root = comptime box(&.{ "page", "outer" }, &.{box(&.{ "column", "blue" }, &.{ box(&.{ "item", "red" }, &.{}), box(&.{ "item", "red" }, &.{}) })});
+    var drawn: [2]Drawn = undefined;
+    inline for (&drawn, .{ "max(50%, 7px)", "7px" }) |*one, gap| {
+        try one.init(&root, page_sheet ++
+            \\.outer { display: block }
+            \\.item { width: 10px; height: 8px }
+            \\.column { display: flex; flex-direction: column; width: 50px; gap:
+        ++ gap ++ "}", narrow);
+    }
+    defer for (&drawn) |*one| one.deinit();
+    try testing.expectEqualSlices(u8, drawn[1].software.pixels(), drawn[0].software.pixels());
+}
+
+test "a class holds the function of a gap, and one over it takes it away" {
+    const app = comptime compiled_classes.sheet(
+        \\.row { flex-direction: row; column-gap: min(50%, 20px); row-gap: 3px }
+        \\.over { display: flex; gap: 100% }
+        \\.turned { flex-direction: column }
+        \\.grid { display: grid; gap: min(50%, 20px) }
+    );
+    const calculations = app.class("row").box.lengths.?.?.calculations;
+    try testing.expect(calculations.column_gap != null and calculations.row_gap == null);
+    try testing.expectEqual(null, app.class("row").with(app.class("over")).box.lengths.?);
+    const turned = comptime app.class("row").with(app.class("turned"));
+    try testing.expect(turned.box.lengths.?.?.calculations.row_gap != null);
+    try testing.expect(app.class("grid").box.grid.?.?.column_gap.mixed.calculation != null);
 }

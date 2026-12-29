@@ -137,7 +137,7 @@ pub const Class = struct {
         var result = class.with(over);
         const bottom = (class.box.lengths orelse return result) orelse return result;
         if (over.box.lengths == null) return result;
-        const merged = mergedLengths(bottom.*, over.box, over.parts);
+        const merged = mergedLengths(class.box, bottom.*, over.box, over.parts);
         if (std.meta.eql(merged, style.Lengths{})) {
             result.box.lengths = @as(?*const style.Lengths, null);
             return result;
@@ -159,15 +159,15 @@ pub const Class = struct {
             const top = over.lengths orelse return under.lengths;
             return if (top == null and bottom.isLeftBy(over)) under.lengths else top;
         }
-        const merged = mergedLengths(bottom.*, over, set);
+        const merged = mergedLengths(under, bottom.*, over, set);
         if (std.meta.eql(merged, style.Lengths{})) return @as(?*const style.Lengths, null);
         const frozen = merged;
         return &frozen;
     }
 
-    /// The lengths `bottom` with each part that a field `over` sets taken
-    /// from `over`'s group, which `mergeLengths` and `withIn` keep.
-    fn mergedLengths(bottom: style.Lengths, over: style.Partial(style.Box), set: Parts) style.Lengths {
+    /// The lengths `bottom` of `under` with each part that a field `over`
+    /// sets taken from `over`'s group, which `mergeLengths` and `withIn` keep.
+    fn mergedLengths(under: style.Partial(style.Box), bottom: style.Lengths, over: style.Partial(style.Box), set: Parts) style.Lengths {
         const top = lengthsOf(over);
         var merged = bottom;
         if (over.width != null) {
@@ -209,6 +209,12 @@ pub const Class = struct {
                 merged.calculations.basis = top.calculations.basis;
             }
         }
+        const was: style.Direction = under.direction orelse .column;
+        const direction = over.direction orelse was;
+        // A gap that `over` leaves stays along the direction, which may turn.
+        if (was != direction) std.mem.swap(?*const style.Calculation, &merged.calculations.row_gap, &merged.calculations.column_gap);
+        if (if (direction == .row) over.line_gap else over.gap) |_| merged.calculations.row_gap = top.calculations.row_gap;
+        if (if (direction == .row) over.gap else over.line_gap) |_| merged.calculations.column_gap = top.calculations.column_gap;
         return merged;
     }
 
@@ -536,8 +542,8 @@ pub const Longhands = struct {
     /// `line_gap` by its direction, and a grid's gutters, each a length and
     /// a share of the container's content box, as css-align-3 §8.1 takes a
     /// percentage.
-    row_gap: ?style.Distance = null,
-    column_gap: ?style.Distance = null,
+    row_gap: ?style.paint.AnyDistance = null,
+    column_gap: ?style.paint.AnyDistance = null,
     flex_grow: ?f32 = null,
     flex_shrink: ?f32 = null,
     /// The basis and the margins, each with what a percentage of it adds,
@@ -1277,8 +1283,9 @@ fn isNormalGap(gap: style.Distance) bool {
 
 /// A grid's gutter from a gap: its length, its share of the content box, or
 /// both, and `auto` for `normal`.
-fn gridGap(gap: style.Distance) grid.Length {
-    return if (isNormalGap(gap)) .auto else gridLength(gap);
+fn gridGap(gap: style.paint.AnyDistance) grid.Length {
+    if (gap.calculation) |calculation| return .{ .mixed = .{ .percent = 0, .px = 0, .calculation = calculation } };
+    return if (isNormalGap(gap.distance)) .auto else gridLength(gap.distance);
 }
 
 /// A length, a share, or both, as a grid holds one.
@@ -3883,6 +3890,9 @@ const Builder = struct {
             entry.lengths.inset = offsetsOf(sides);
             entry.lengths.calculations.inset = calculationsOf(sides);
         }
+        // A grid container's gaps are its template's gutters alone.
+        const is_grid = if (l.display) |display| display.isGrid() else false;
+        if (!is_grid) b.composeGaps(entry);
         if (!std.meta.eql(entry.lengths, style.Lengths{})) {
             box.lengths = b.keepOne(style.Lengths, entry.lengths) orelse return;
         } else if (setsLengths(box.*)) {
@@ -3894,33 +3904,6 @@ const Builder = struct {
             const used = overflowOf(l.overflow_x orelse .visible, l.overflow_y orelse .visible);
             box.clip = used.clip;
             box.scroll = used.scroll;
-        }
-        // A grid container's gaps are its template's gutters alone.
-        const is_grid = if (l.display) |display| display.isGrid() else false;
-        if (!is_grid and (l.row_gap != null or l.column_gap != null)) {
-            if (box.direction) |direction| {
-                const gaps = gapsOf(direction, l.row_gap orelse .{}, l.column_gap orelse .{});
-                const along = if (direction == .row) l.column_gap else l.row_gap;
-                const across = if (direction == .row) l.row_gap else l.column_gap;
-                if (along != null) {
-                    box.gap = gaps.gap.px;
-                    box.gap_percent = @floatCast(gaps.gap.percent);
-                }
-                if (across != null) {
-                    box.line_gap = gaps.line_gap.px;
-                    box.line_gap_percent = @floatCast(gaps.line_gap.percent);
-                }
-            } else if (l.row_gap != null and l.column_gap != null and std.meta.eql(l.row_gap.?, l.column_gap.?)) {
-                box.gap = l.row_gap.?.px;
-                box.gap_percent = @floatCast(l.row_gap.?.percent);
-                box.line_gap = l.row_gap.?.px;
-                box.line_gap_percent = @floatCast(l.row_gap.?.percent);
-            } else {
-                // Which of the two is along the direction is the cascade's
-                // to know.
-                if (l.row_gap != null) b.skipLonghand(entry, .row_gap);
-                if (l.column_gap != null) b.skipLonghand(entry, .column_gap);
-            }
         }
         if (l.display) |display| {
             box.display = display.box();
@@ -3935,6 +3918,41 @@ const Builder = struct {
             // and is not listed for its part that only a grid reads.
             inline else => |tag| if (@field(l, @tagName(tag)) != null and !b.isPlaceItems(entry.sources[@backingInt(tag)])) b.skipLonghand(entry, tag),
         };
+    }
+
+    /// Composes the gaps of a flex container by the class's direction.
+    fn composeGaps(b: *Builder, entry: *Entry) void {
+        const box = &entry.class.box;
+        const l = &entry.longhands;
+        const row = l.row_gap orelse style.paint.AnyDistance{};
+        const column = l.column_gap orelse style.paint.AnyDistance{};
+        entry.lengths.calculations.row_gap = row.calculation;
+        entry.lengths.calculations.column_gap = column.calculation;
+        if (box.direction) |direction| {
+            const gaps = gapsOf(direction, row.distance, column.distance);
+            const along = if (direction == .row) l.column_gap else l.row_gap;
+            const across = if (direction == .row) l.row_gap else l.column_gap;
+            if (along != null) {
+                box.gap = gaps.gap.px;
+                box.gap_percent = @floatCast(gaps.gap.percent);
+            }
+            if (across != null) {
+                box.line_gap = gaps.line_gap.px;
+                box.line_gap_percent = @floatCast(gaps.line_gap.percent);
+            }
+        } else if (l.row_gap != null and l.column_gap != null and std.meta.eql(row, column)) {
+            box.gap = row.distance.px;
+            box.gap_percent = @floatCast(row.distance.percent);
+            box.line_gap = row.distance.px;
+            box.line_gap_percent = @floatCast(row.distance.percent);
+        } else {
+            // Which of the two is along the direction is the cascade's to
+            // know.
+            entry.lengths.calculations.row_gap = null;
+            entry.lengths.calculations.column_gap = null;
+            if (l.row_gap != null) b.skipLonghand(entry, .row_gap);
+            if (l.column_gap != null) b.skipLonghand(entry, .column_gap);
+        }
     }
 
     /// Composes the longhands of paint into the box: the styles and the
@@ -5218,21 +5236,13 @@ const Paddings = struct {
     share: geometry.Edges = .{},
     calculations: style.CalculatedSides = .{},
 
-    fn set(sides: *Paddings, side: Side, padding: Padding) void {
+    fn set(sides: *Paddings, side: Side, padding: style.paint.AnyDistance) void {
         side.set(&sides.px, padding.distance.px);
         side.set(&sides.share, padding.distance.percent);
         switch (side) {
             inline else => |tag| @field(sides.calculations, @tagName(tag)) = padding.calculation,
         }
     }
-};
-
-/// One side of the padding. Where a calculation gives it, the distance is
-/// what that comes to for a percentage of nothing, and the share
-/// `style.Calculation.placeholder`.
-const Padding = struct {
-    distance: style.Distance = .{},
-    calculation: ?*const style.Calculation = null,
 };
 
 /// What each of four lengths, top, right, bottom and left, adds to its
@@ -5251,7 +5261,14 @@ fn calculationsOf(sides: [4]style.Mixed(style.Length)) style.CalculatedSides {
 fn setsLengths(box: style.Partial(style.Box)) bool {
     return box.width != null or box.height != null or box.margin != null or box.inset != null or box.padding != null or
         box.min_width != null or box.max_width != null or box.min_height != null or box.max_height != null or
-        box.flex != null or box.aspect_ratio != null or box.transform_origin != null or box.perspective_origin != null;
+        box.flex != null or box.aspect_ratio != null or box.transform_origin != null or box.perspective_origin != null or
+        isStandIn(box.gap_percent) or isStandIn(box.line_gap_percent);
+}
+
+/// Whether the share `percent` of a gap reads as one that a calculation
+/// stands beside.
+fn isStandIn(percent: ?f16) bool {
+    return (percent orelse return false) == style.Calculation.placeholder;
 }
 
 /// The lengths group that a class's box holds, at zui's defaults where it
@@ -5875,21 +5892,18 @@ const Values = struct {
 
     /// One side of the padding, as `padding` reads it, or a calculation of
     /// which only layout knows the length.
-    fn paddingSide(v: *Values) ?Padding {
-        if (v.calculation()) |found| return .{
-            .distance = .{ .px = @max(found.resolve(0, 0), 0), .percent = style.Calculation.placeholder },
-            .calculation = found,
-        };
+    fn paddingSide(v: *Values) ?style.paint.AnyDistance {
+        if (v.calculation()) |found| return .{ .distance = found.standIn(), .calculation = found };
         return .{ .distance = v.padding() orelse return null };
     }
 
     /// 1 to 4 sides of the padding, spread over the four sides as
     /// `lengths` spreads them.
     fn paddings(v: *Values) ?Paddings {
-        var found: [4]Padding = undefined;
+        var found: [4]style.paint.AnyDistance = undefined;
         var len: usize = 0;
         while (len < 4 and !v.isEnd()) : (len += 1) found[len] = v.paddingSide() orelse return null;
-        const spread: [4]Padding = switch (len) {
+        const spread: [4]style.paint.AnyDistance = switch (len) {
             0 => return null,
             1 => @splat(found[0]),
             2 => .{ found[0], found[1], found[0], found[1] },
@@ -8938,11 +8952,12 @@ const Values = struct {
     /// §2.1), or a length or a percentage that is not negative, or a
     /// calculation of both, which layout clamps. A gap written as zero is the
     /// negative zero, by which `style.columns.isNormal` tells it from `normal`.
-    fn gapLength(v: *Values) ?style.Distance {
+    fn gapLength(v: *Values) ?style.paint.AnyDistance {
         if (v.isKeyword("normal")) return .{};
-        if (v.lineKeyword()) |width| return .{ .px = width };
+        if (v.lineKeyword()) |width| return .pixels(width);
+        if (v.calculation()) |found| return .{ .distance = found.standIn(), .calculation = found };
         const gap = v.signedDistance(.non_negative) orelse return null;
-        return if (gap.px == 0 and gap.percent == 0) .{ .px = -0.0 } else gap;
+        return .{ .distance = if (gap.px == 0 and gap.percent == 0) .{ .px = -0.0 } else gap };
     }
 
     /// One value of CSS Box Alignment: a keyword, `first baseline`, `last

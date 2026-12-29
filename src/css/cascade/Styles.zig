@@ -5368,7 +5368,7 @@ inline fn cascadeIn(comptime is_rare: bool, rules: *const Rules, entries: []cons
             if (is_rare and value == .calc_size) try computed.markCalcSize(parent.arena, property);
         }
     }
-    if (parent.own) |own| finishOwn(&winners, declared, parent, own, computed);
+    if (parent.own) |own| try finishOwn(&winners, declared, parent, own, computed);
     if (is_rare and rules.has_widthless_borders) widenBorders(rules, &winners, declared, parent, computed);
     // No origin sets `border-color` in CSS, so a border that no rule and
     // not the element colors takes the initial `currentcolor`, where zui's
@@ -5563,8 +5563,8 @@ noinline fn offerScoped(rules: *const Rules, entries: []const u32, parent: *cons
 /// gives it the `text-align` it inherits where neither a rule nor its own
 /// look aligns it (css-text-3 §text-align-property). Out of line, as few
 /// elements ask anything.
-noinline fn finishOwn(winners: *const Winners, declared: *const Style, parent: *const Parent, own: *const Own, computed: *Style) void {
-    if (own.keeps_gap or own.keeps_line_gap) keepGaps(winners, declared, own, computed);
+noinline fn finishOwn(winners: *const Winners, declared: *const Style, parent: *const Parent, own: *const Own, computed: *Style) Allocator.Error!void {
+    if (own.keeps_gap or own.keeps_line_gap) try keepGaps(winners, declared, own, parent.arena, computed);
     if (own.text_align != .start and computed.text_align != own.text_align and !winners.has(.text_align) and isLeftWith(declared, parent, .text_align)) computed.text_align = own.text_align;
 }
 
@@ -5572,14 +5572,14 @@ noinline fn finishOwn(winners: *const Winners, declared: *const Style, parent: *
 /// sets them: the gap along the direction the cascade computed, and the
 /// one across it (css-align-3 §gaps). Its declared style holds them along
 /// the direction it declared.
-fn keepGaps(winners: *const Winners, declared: *const Style, own: *const Own, computed: *Style) void {
-    const gap, const line_gap = if (declared.direction == .row) .{ declared.column_gap, declared.row_gap } else .{ declared.row_gap, declared.column_gap };
+fn keepGaps(winners: *const Winners, declared: *const Style, own: *const Own, arena: Allocator, computed: *Style) Allocator.Error!void {
+    const gap: Style.Property, const line_gap: Style.Property = if (declared.direction == .row) .{ .column_gap, .row_gap } else .{ .row_gap, .column_gap };
     const along: Style.Property, const across: Style.Property = if (computed.direction == .row) .{ .column_gap, .row_gap } else .{ .row_gap, .column_gap };
-    for ([_]struct { bool, Style.Property, style.Distance }{ .{ own.keeps_gap, along, gap }, .{ own.keeps_line_gap, across, line_gap } }) |kept| {
-        const keeps, const property, const value = kept;
+    for ([_]struct { bool, Style.Property, Style.Property }{ .{ own.keeps_gap, along, gap }, .{ own.keeps_line_gap, across, line_gap } }) |kept| {
+        const keeps, const property, const from = kept;
         if (!keeps) continue;
         if (winners.has(property) and !winners.ranks[@backingInt(property)].isBelow(Rules.Rank.attached)) continue;
-        if (property == .row_gap) computed.row_gap = value else computed.column_gap = value;
+        try computed.set(arena, property, declared.get(from));
     }
 }
 
@@ -6163,7 +6163,7 @@ test "a sheet with errors styles the window with what CSS keeps of it, and says 
     try testing.expectEqual(2, diagnostics.locationOf(diagnostics.errors[2].loc).line);
 
     // So does a math function that only layout resolves, where zui keeps none.
-    try window.setSheet(".card { row-gap: min(50%, 2px) }", &diagnostics);
+    try window.setSheet(".card { width: calc-size(fit-content(min(50%, 2px)), size) }", &diagnostics);
     try testing.expectEqual(1, diagnostics.errors.len);
     try testing.expectEqual(Diagnostics.Tag.unmapped_value, diagnostics.errors[0].tag);
 
