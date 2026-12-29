@@ -2338,10 +2338,10 @@ const Builder = struct {
         }
         const word: ?Style.Value = Customs.keywordOf(tokens, sheet.source) orelse if (needs.contains(.customs)) .unset else null;
         if (word == null and std.ascii.eqlIgnoreCase(name, "transform")) {
-            for (targets.items) |*target| if (target.frame == index) target.properties.remove(.transform);
             var functions: std.ArrayList(style.TransformFunction) = .empty;
             defer functions.deinit(b.gpa);
             if (try readFunctions(b.gpa, b.arena.allocator(), &cursor, &functions)) {
+                for (targets.items) |*target| if (target.frame == index) target.properties.remove(.transform);
                 frame.transform = if (Sum.of(functions.items)) |sum| sum.transforms else .identity;
                 frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
                 return;
@@ -2389,17 +2389,18 @@ const Builder = struct {
         defer parsed.deinit(gpa);
         var compiled = try classes.compileFlowing(gpa, &parsed, b.flow);
         defer compiled.deinit(gpa);
-        for (targets) |target| {
+        for (targets, 0..) |target, t| {
             if (target.class >= compiled.classes.len) continue;
             const compiled_class = &compiled.classes[target.class];
-            const own = parsed.rules[target.class].declarations;
-            const is_valid = for (compiled.unmapped) |unmapped| {
-                if (unmapped.declaration >= own.start and unmapped.declaration < own.end and unmapped.reason == .value) break false;
-            } else true;
-            // A starting style reaches an element with no value that is not valid
-            // but by a `var()` (css-variables-1 §invalid-at-computed-value-time).
-            const word: ?Style.Value = target.word orelse if (b.element != null and target.layer != null and !is_valid) .unset else null;
-            const given: keyframe_words.Given = if (word) |value|
+            const is_valid = isValid(&parsed, &compiled, target.class);
+            // An `unset` that stands for a value with a `var()` gives way to one
+            // that is valid, though no keyframe may hold it.
+            const is_fallback = if (target.word) |word| word == .unset and b.element != null and t + 1 < targets.len else false;
+            if (is_fallback) {
+                const next = &targets[t + 1];
+                if (next.frame == target.frame and std.mem.eql(u8, next.name, target.name) and isValid(&parsed, &compiled, next.class)) continue;
+            }
+            const given: keyframe_words.Given = if (target.word) |value|
                 if (b.element) |element| try element.read(.{ .name = target.name, .value = value, .layer = target.layer }, b.flow) else try .standIn(arena)
             else if (target.waits and is_valid)
                 try .standIn(arena)
@@ -2414,7 +2415,9 @@ const Builder = struct {
             var each = target.properties.iterator();
             while (each.next()) |property_set| switch (property_set) {
                 .background => frame.background = box.background,
-                .border_color => frame.border_color = box.border.color,
+                // `border` resets the color that it names none of to
+                // `currentcolor`.
+                .border_color => frame.border_color = box.border.color orelse if (is_valid and target.word == null) b.current else null,
                 .border_widths => frame.border_widths = box.border.widths,
                 .radius => {
                     frame.radius = box.radius orelse continue;
@@ -2524,6 +2527,15 @@ const Builder = struct {
             piece.lengths = &lengths;
             try merge(arena, into, &piece);
         }
+    }
+
+    /// Whether the property of class `class` of `sheet` takes the value there.
+    fn isValid(sheet: *const Sheet, compiled: *const classes.Compiled, class: u32) bool {
+        if (class >= compiled.classes.len) return false;
+        const own = sheet.rules[class].declarations;
+        return for (compiled.unmapped) |unmapped| {
+            if (unmapped.declaration >= own.start and unmapped.declaration < own.end and unmapped.reason == .value) break false;
+        } else true;
     }
 
     /// Reads every declaration of motion in a rule that applies: those inside

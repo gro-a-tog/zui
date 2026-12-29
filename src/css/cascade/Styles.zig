@@ -3666,7 +3666,7 @@ fn takenBy(styles: *Styles, core: *const Core, element: tree.Element) Allocator.
         if (!Style.eqlDeep(held.?.inheritedOf(application.property), handed)) return .other;
     };
     // So may its keyframes and its starting style.
-    if (rules.has_words) if (std.sort.binarySearch(animation.Declared, view.motions.items, node, orderMotion)) |at| if (view.motions.items[at].animation != null or view.motions.items[at].starting != null) return .other;
+    if (rules.motions_take) if (std.sort.binarySearch(animation.Declared, view.motions.items, node, orderMotion)) |at| if (view.motions.items[at].animation != null or view.motions.items[at].starting != null) return .other;
     return if (held == null) .nothing else .same;
 }
 
@@ -4776,7 +4776,7 @@ noinline fn stepMovingCustoms(styles: *Styles, core: *const Core, element: tree.
 /// parent's `outer`. An element whose declarations and whose parent's map
 /// were met before takes the map they made, and leaves `own_customs` as it
 /// was.
-fn computeCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
+pub fn computeCustoms(styles: *Styles, core: *const Core, element: tree.Element, entries: []const u32, outer: Customs.Map) Allocator.Error!Customs.Map {
     const gpa = core.gpa;
     const rules = &styles.rules;
     const now = styles.matched.input.of(element);
@@ -5979,7 +5979,7 @@ fn offerBelow(rules: *const Rules, entry: u32, property: Style.Property, ceiling
 
 /// The style rule of the application of `property` of rank `rank` among
 /// `entries`.
-fn ruleOf(rules: *const Rules, entries: []const u32, property: Style.Property, rank: Rules.Rank, parent: *const Parent) ?u32 {
+pub fn ruleOf(rules: *const Rules, entries: []const u32, property: Style.Property, rank: Rules.Rank, parent: *const Parent) ?u32 {
     for (entries) |entry| {
         const ranks = rules.ranksAt(entry, &.{ .core = parent.core, .element = parent.element });
         for (rules.applicationsOf(entry)) |application| {

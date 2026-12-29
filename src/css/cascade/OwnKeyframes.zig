@@ -11,6 +11,8 @@ const style = @import("../../style.zig");
 const figure = @import("../../style/figure.zig");
 const animations = @import("../../animation.zig");
 const logical = @import("../logical.zig");
+const Sheet = @import("../Sheet.zig");
+const css_values = @import("../values.zig");
 const keyframe_words = @import("keyframe_words.zig");
 const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
@@ -109,11 +111,16 @@ pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *St
 }
 
 /// `starting`, which `styles.motions` built, or where some of its values need the
-/// element, what they compute to for `element`, that of `parent`. It lives as long
+/// element, what they compute to for `resting`, that of `around`. It lives as long
 /// as what `resolve` gives.
-pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, parent: *Styles.Parent, element: *const keyframe_words.Element, starting: *const animations.Starting) Allocator.Error!*const animations.Starting {
+pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, around: *const Styles.Parent, resting: *const keyframe_words.Element, starting: *const animations.Starting) Allocator.Error!*const animations.Starting {
     const place = starting.place orelse return starting;
-    const styles = element.styles;
+    const styles = resting.styles;
+    var parent = around.*;
+    var up = resting.up.*;
+    var element = resting.*;
+    element.up = &up;
+    try enterStarting(&parent, &element);
     const motions = &styles.motions;
     kept.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &kept.text);
@@ -123,7 +130,7 @@ pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, parent: *Styles.Pare
     while (waiting.next()) |winner| {
         const read_start = &motions.startings[winner];
         out.writer.writeAll("own { ") catch return error.OutOfMemory;
-        try writeValue(gpa, &out, parent, read_start.declaration, styles.rules.starting_needs, read_start.layer, motions.rares.keys()[place].flow, &hasher, element);
+        try writeValue(gpa, &out, &parent, read_start.declaration, styles.rules.starting_needs, read_start.layer, motions.rares.keys()[place].flow, &hasher, &element);
         out.writer.writeAll("} ") catch return error.OutOfMemory;
     }
     out.writer.writeByte(0) catch return error.OutOfMemory;
@@ -137,9 +144,47 @@ pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, parent: *Styles.Pare
     try kept.memo.ensureUnusedCapacity(gpa, 1);
     var arena = kept.arena.promote(gpa);
     defer kept.arena = arena.state;
-    const made = try motions.readStartingOf(gpa, &arena, place, element, out.written()[0 .. out.written().len - 1 :0]);
+    const made = try motions.readStartingOf(gpa, &arena, place, &element, out.written()[0 .. out.written().len - 1 :0]);
     kept.memo.putAssumeCapacity(key, .{ .starting = made });
     return made;
+}
+
+/// Gives `parent`, that of `element`, and `element.up` the custom properties, the
+/// font size and the color that the element has where the rules inside
+/// `@starting-style` apply as well (css-transitions-2
+/// §defining-before-change-style).
+fn enterStarting(parent: *Styles.Parent, element: *const keyframe_words.Element) Allocator.Error!void {
+    const styles = element.styles;
+    const rules = &styles.rules;
+    const up = element.up;
+    std.mem.swap([]const Sheet.Range, &rules.runs, &rules.starting_runs);
+    std.mem.swap([]const Sheet.Range, &rules.custom_runs, &rules.starting_custom_runs);
+    defer {
+        std.mem.swap([]const Sheet.Range, &rules.runs, &rules.starting_runs);
+        std.mem.swap([]const Sheet.Range, &rules.custom_runs, &rules.starting_custom_runs);
+    }
+    for (element.entries) |entry| {
+        if (!rules.starting_rules.isSet(rules.index.entries[entry].rule) or rules.customsOf(entry).len == 0) continue;
+        const view = &styles.views.items[up.element.view];
+        const around = up.core.views.items(.tape)[up.element.view].nodes.items(.parent)[up.element.node];
+        const outer = if (around == up.element.node) view.handed_customs else view.customs.items[around];
+        up.customs = try styles.computeCustoms(up.core, up.element, element.entries, outer);
+        break;
+    }
+    for ([_]Style.Property{ .font_size, .color }) |property| {
+        const winner = Styles.winnerBelow(rules, element.entries, property, .highest, null, up) orelse continue;
+        const rule = Styles.ruleOf(rules, element.entries, property, winner.rank, up).?;
+        if (!rules.starting_rules.isSet(rule)) continue;
+        const value = Styles.resolveFrom(rules, element.entries, property, winner.rank, winner.value, &Style.initial, up, element.ink()) orelse .inherit;
+        switch (property) {
+            .font_size => up.font_size = if (value == .inherit) up.around.size else value.length,
+            else => up.own_color = if (value == .inherit) up.around.color else value.color,
+        }
+    }
+    if (up.failure) |err| return err;
+    parent.customs = up.customs;
+    parent.font_size = up.font_size;
+    parent.own_color = up.own_color;
 }
 
 /// Writes the `@keyframes` rule `rule` of the sheet with what `parent`'s
@@ -162,26 +207,35 @@ fn writeRule(gpa: Allocator, out: *std.Io.Writer.Allocating, styles: *Styles, pa
 }
 
 /// Writes the declaration `d` of the sheet, which has one of `needs`, with what
-/// `parent`'s element knows in place, or `unset` where a `var()` makes it nothing
-/// (css-variables-1 §invalid-at-computed-value-time). It adds to `hasher` what a
-/// CSS-wide keyword gives `element`, in the layer at `layer` for a starting style.
+/// `parent`'s element knows in place, after an `unset` that stands where a `var()`
+/// makes it no value of its property (css-variables-1
+/// §invalid-at-computed-value-time). It adds to `hasher` what a CSS-wide keyword
+/// gives `element`, in the layer at `layer` for a starting style.
 fn writeValue(gpa: Allocator, out: *std.Io.Writer.Allocating, parent: *Styles.Parent, d: u32, needs: Rules.Needs, layer: ?u32, flow: logical.Flow, hasher: *std.hash.Wyhash, element: *const keyframe_words.Element) Allocator.Error!void {
     const styles = element.styles;
     const sheet = &styles.rules.sheet;
-    const name = sheet.propertyName(sheet.declarations[d]);
+    const declaration = sheet.declarations[d];
+    const name = sheet.propertyName(declaration);
+    const known = declaration.property.text() orelse return;
     // `currentcolor` in `color` is the parent's color.
     const contextual: Rules.Contextual = .{ .declaration = d, .property = if (std.ascii.eqlIgnoreCase(name, "color")) .color else .background, .needs = needs };
+    const may_be_unset = css_values.hasVar(sheet.tokens[declaration.value.start..declaration.value.end], sheet.source);
+    if (may_be_unset) out.writer.print("{s}: unset; ", .{name}) catch return error.OutOfMemory;
     const start = out.written().len;
     try styles.resolver.writeDeclaration(gpa, out, sheet, &styles.customs, contextual, parent.contextOf(styles, contextual), parent.around.font.weight);
     const written = std.mem.trim(u8, out.written()[@min(start + name.len + 1, out.written().len)..], " ;");
-    // No property that moves takes a block, which would read as a rule.
-    const is_nothing = written.len == 0 or std.mem.findScalar(u8, written, '{') != null;
-    const word = if (is_nothing) .unset else Style.Value.keyword(written) orelse return;
-    if (is_nothing) {
-        out.shrinkRetainingCapacity(start);
-        out.writer.print("{s}: unset; ", .{name}) catch return error.OutOfMemory;
-    }
-    figure.hashValue(hasher, try element.read(.{ .name = sheet.declarations[d].property.text() orelse return, .value = word, .layer = layer }, flow));
+    // No property that moves takes a block, and what follows one would declare.
+    if (std.mem.findScalar(u8, written, '{') != null) out.shrinkRetainingCapacity(start);
+    const word = Style.Value.keyword(written) orelse if (may_be_unset and isInherited(known)) .unset else return;
+    figure.hashValue(hasher, try element.read(.{ .name = known, .value = word, .layer = layer }, flow));
+}
+
+/// Whether `unset` gives a property that `name` sets what the parent has.
+fn isInherited(name: []const u8) bool {
+    if (std.mem.eql(u8, name, "all")) return true;
+    return for (Style.propertiesOf(name)) |property| {
+        if (property.isInherited()) break true;
+    } else false;
 }
 
 /// A copy of `animation` whose items that wait run through the keyframes of
