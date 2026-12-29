@@ -593,6 +593,22 @@ test "a scroll container shows its start after its writing mode changes or it sc
     };
 }
 
+test "a paragraph shows its text where one with a floating first letter stood before it (css-pseudo-4 §2.2)" {
+    const Declare = struct {
+        fn declare(ui: *Ui, is_changed: bool) void {
+            for (0..if (is_changed) 2 else 1) |_| {
+                const plain = ui.openParagraph(.{ .width = .fill }, .{});
+                defer ui.closeParagraph(plain);
+                ui.write("words", .{});
+            }
+            const lettered = ui.openParagraph(.{ .classes = classesOf(&.{"lettered"}), .width = .fill }, .{});
+            defer ui.closeParagraph(lettered);
+            ui.write("a", .{});
+        }
+    };
+    try expectRenewed(".lettered { font-size: 50px } .lettered::first-letter { float: left }", Declare.declare);
+}
+
 test "a vertical scroll container in a view shows its start after the view went and came back (css-overflow-3 §scroll-origin-position)" {
     const Scroller = struct {
         pub const Props = struct {};
