@@ -2515,17 +2515,12 @@ pub fn nodeOf(tape: *const Tape, key: Tape.Key) ?u32 {
 
 /// Whether element `node` of `tape`, or one around it, declares
 /// `display: none`, and so makes no box. A tape's rare layout records need
-/// not follow its elements, so this walks them for each.
+/// not follow its elements, so this walks them.
 pub fn isHidden(tape: *const Tape, node: u32) bool {
-    const parents = tape.nodes.items(.parent);
-    var at = node;
-    while (true) {
-        for (tape.rare_layouts.items) |flexbox| {
-            if (flexbox.node == at and flexbox.display == .none) return true;
-        }
-        if (parents[at] == at) return false;
-        at = parents[at];
-    }
+    const ends = tape.nodes.items(.end);
+    return for (tape.rare_layouts.items) |*flexbox| {
+        if (flexbox.display == .none and flexbox.node <= node and node < ends[flexbox.node]) break true;
+    } else false;
 }
 
 /// Whether element `node` of `tape`, or one around it, is among `hidden`,
