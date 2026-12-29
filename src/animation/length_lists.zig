@@ -29,9 +29,14 @@ pub const List = struct {
 
     /// Whether every function among the lengths moves to any other length.
     pub fn isMovable(list: *const List) bool {
-        return for (list.items) |item| {
-            if (item.calculation) |calculation| if (!calculation.isMovable()) break false;
+        return for (0..max) |i| {
+            if (!list.moves(i)) break false;
         } else true;
+    }
+
+    /// Whether its length `i` moves to any other.
+    pub fn moves(list: *const List, i: usize) bool {
+        return if (list.items[i].calculation) |calculation| calculation.isMovable() else true;
     }
 
     /// How many trees its lengths hold together.
@@ -63,7 +68,7 @@ pub const Lists = struct {
         arena: std.heap.ArenaAllocator.State = .init,
     };
 
-    const Shown = struct {
+    pub const Shown = struct {
         list: List = .{},
         sums: Calculation.Sums = .{},
     };
@@ -117,14 +122,17 @@ pub const Lists = struct {
         return &shown.list;
     }
 
-    /// A copy of `list` that lasts as what `between` gives does.
+    /// A copy of `list` that lasts as what `between` gives does. A length that
+    /// does not move is that of `list`.
     pub fn show(lists: *Lists, list: *const List) *const List {
         const shown = lists.start(list.autos);
-        for (&shown.list.items, list.items) |*item, held| item.* = shown.sums.add(&.{.{ .of = held }});
+        for (&shown.list.items, list.items, 0..) |*item, held, i| item.* = if (list.moves(i)) shown.sums.add(&.{.{ .of = held }}) else held;
         return &shown.list;
     }
 
-    fn start(lists: *Lists, autos: u4) *Shown {
+    /// An empty list with the sides `autos`, which a frame fills. It lasts as what
+    /// `between` gives does.
+    pub fn start(lists: *Lists, autos: u4) *Shown {
         const shown = &lists.shown[lists.next];
         lists.next +%= 1;
         shown.sums.clear();
@@ -188,4 +196,14 @@ test "a side that is auto at one end stands where it is at the other, and lists 
     try testing.expectEqual(AnyDistance.pixels(8), shown.items[0]);
     try testing.expectApproxEqAbs(35, shown.items[1].resolve(100), 1e-3);
     try testing.expectApproxEqAbs(75, lists.sum(shown, from).items[1].resolve(100), 1e-3);
+}
+
+test "a length that does not move shows as it is" {
+    const gpa = testing.allocator;
+    var lists: Lists = .{};
+    defer lists.deinit(gpa);
+    const fixed: Calculation = .stretch;
+    const list: List = .of(&.{ .pixels(4), .{ .calculation = &fixed } });
+    try testing.expect(list.moves(0) and !list.moves(1) and !list.isMovable());
+    try testing.expectEqual(list.items, lists.show(&list).items);
 }
