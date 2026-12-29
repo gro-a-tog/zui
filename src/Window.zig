@@ -666,8 +666,11 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // The events since the last update may have rewritten records with
     // looks.
     const has_damage = core.scene.has_damage;
-    const patched = if (has_damage) core.pending.records_patched else 0;
-    if (patched != 0) core.damageLooks(patched);
+    var patched: u32 = 0;
+    if (has_damage) {
+        patched = core.pending.records_patched;
+        if (patched != 0) core.damageLooks(patched);
+    }
     if (!core.hasWork() and !core.scene.extras.composesLooks()) {
         // Looks alone changed some records. Every placement stands, no
         // selection shows some of them in other colors, and no copy holds them.
