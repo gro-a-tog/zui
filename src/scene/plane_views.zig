@@ -46,6 +46,8 @@ fn measureView(scene: *Scene, gpa: Allocator, index: u32) Allocator.Error!bool {
             try scenes.sortContexts(scene, index);
             if (scene.has_damage) scenes.damageContexts(scene, index);
             spatial.is_sorted = false;
+            // The bounds of the view changed after the groups held them.
+            if (scene.has_view_groups) scene.extras.view_groups = true;
         }
     }
     return spatial.is_changed;

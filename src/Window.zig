@@ -45,6 +45,7 @@ const fonts = @import("css/fonts.zig");
 const Sheet = @import("css/Sheet.zig");
 const Scene = @import("scene.zig").Scene;
 const layers = @import("scene/layers.zig");
+const view_groups = @import("scene/view_groups.zig");
 const stale_views = @import("debug/stale.zig");
 const FilterElement = @import("style/paint.zig").FilterElement;
 const paintSegment = @import("scene.zig").paint;
@@ -1957,6 +1958,7 @@ fn paint(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
         if (core.scene.is_lift_changed) try core.handUp(system, index);
         core.checkLists(index, tape);
     }
+    if (core.scene.has_view_groups) try view_groups.notePaints(&core.scene, core.gpa, core.repaint.items, segments);
     core.repaint.clearRetainingCapacity();
     if (core.scene.hiding.changed.items.len != 0) return core.paintInherited(system);
     if (system.atlas.generation != core.atlas_generation) try core.repaintText(system);
@@ -1989,10 +1991,17 @@ noinline fn handUp(core: *Self, system: anytype, index: u32) @TypeOf(system.*).E
         if (core.scene.has_damage) core.keepDrawn(segments[parent]);
         try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[parent], segments);
         if (core.scene.has_damage) try core.notePainted(system, tape, segments[parent]);
+        core.askForGroups();
         views.items(.dirty)[parent].paint = false;
         core.stats.segments_painted += 1;
         at = parent;
     }
+}
+
+/// Has `compose` measure the effect groups around views again, after a paint
+/// that `view_groups.notePaints` does not hear of.
+fn askForGroups(core: *Self) void {
+    if (core.scene.has_view_groups) core.scene.extras.view_groups = true;
 }
 
 /// Marks view `index` to run when a virtual list of its tape, as paint just
@@ -2035,6 +2044,7 @@ fn loadChosen(core: *Self, system: anytype, index: u32) @TypeOf(system.*).Error!
     if (core.scene.has_damage) core.keepDrawn(segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
     if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
+    core.askForGroups();
     core.stats.segments_painted += 1;
 }
 
@@ -2050,6 +2060,7 @@ fn makeRoomForImages(core: *Self, system: anytype, index: u32) @TypeOf(system.*)
     if (core.scene.has_damage) core.keepDrawn(segments[index]);
     try paintSegment(&core.scene, core.gpa, system, core.frame, core.tapeOf(index), segments[index], segments);
     if (core.scene.has_damage) try core.notePainted(system, core.tapeOf(index), segments[index]);
+    core.askForGroups();
     core.stats.segments_painted += 1;
     if (!store.wants.is_starved) return;
     store.wants.is_starved = false;
@@ -2105,6 +2116,7 @@ fn repaintText(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
             if (core.scene.has_damage) core.keepDrawn(segments[index]);
             try paintSegment(&core.scene, core.gpa, system, core.frame, tape, segments[index], segments);
             if (core.scene.has_damage) try core.notePainted(system, tape, segments[index]);
+            core.askForGroups();
             core.stats.segments_painted += 1;
         }
         if (system.atlas.generation == generation) {

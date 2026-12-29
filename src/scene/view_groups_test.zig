@@ -87,3 +87,50 @@ test "an effect around another shows what the views inside both draw" {
         \\.inside { display: block; background: green; width: 40px; height: 20px; filter: blur(2px) }
     );
 }
+
+/// `Inside` in a box that keeps its size, in a box of its own around it.
+const Boxed = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Boxed, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Hovered, .{}, .{});
+    }
+
+    const Hovered = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Hovered, ui: *Ui, _: Hovered.Props) !void {
+            const box = ui.open(.{ .classes = classesOf(&.{"box"}) });
+            defer ui.close(box);
+            declareInside(ui);
+        }
+    };
+};
+
+test "an effect shows what a view inside it draws once that alone changed" {
+    const sheet =
+        \\.around { position: absolute; left: 30px; top: 20px; width: 20px; height: 20px; display: block; opacity: 0.5 }
+        \\.box { display: block; width: 20px; height: 20px }
+        \\.inside { display: block; background: green; width: 20px; height: 20px }
+        \\
+    ;
+    inline for (.{ "width: 40px; height: 30px", "box-shadow: 0 0 8px black", "outline: 6px solid black", "translate: 10px 5px", "position: relative; left: 15px" }) |declared| {
+        errdefer std.debug.print("{s}\n", .{declared});
+        const changed = " .inside { " ++ declared ++ " }";
+        var window: Window = try .init(testing.allocator, testing.io, Boxed, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet ++ ".box:hover" ++ changed });
+        defer window.deinit();
+        try window.frame();
+        for ([_]f32{ 35, 45, 5 }, [_][]const u8{ sheet ++ ".box" ++ changed, sheet ++ ".box" ++ changed, sheet }) |x, expected| {
+            try window.dispatch(.{ .pointer_move = .{ .x = x, .y = 25 } });
+            try window.frame();
+            var renewed: Window = try .init(testing.allocator, testing.io, Boxed, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = expected });
+            defer renewed.deinit();
+            try renewed.frame();
+            try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+        }
+    }
+}

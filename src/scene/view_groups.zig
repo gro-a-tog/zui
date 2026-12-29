@@ -3,6 +3,7 @@
 //! group here, once every view has painted.
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const geometry = @import("../geometry.zig");
 const filter_reach = @import("filter_reach.zig");
 const scenes = @import("../scene.zig");
@@ -11,9 +12,36 @@ const Plane = scenes.Plane;
 const Rect = geometry.Rect;
 const Scene = scenes.Scene;
 
+/// Notes that the views of `rows` were painted, whose segments `segments` gives
+/// by their rows, and asks for `hold` where one draws elsewhere than it did.
+pub noinline fn notePaints(scene: *Scene, gpa: Allocator, rows: []const u32, segments: []const u32) Allocator.Error!void {
+    const reaches = &scene.reaches;
+    const missing = scene.segments.items.len - reaches.items.len;
+    // Equal to no bounds.
+    if (missing != 0) try reaches.appendNTimes(gpa, .{ .x = std.math.nan(f32) }, missing);
+    for (rows) |row| {
+        const index = segments[row];
+        const bounds = scene.segments.items[index].bounds;
+        const is_same = std.meta.eql(bounds, reaches.items[index]);
+        reaches.items[index] = bounds;
+        if (!is_same or holdsViews(scene, index)) scene.extras.view_groups = true;
+    }
+}
+
+/// Whether views may stand in the view of segment `index`, which its paint may
+/// have moved.
+fn holdsViews(scene: *const Scene, index: u32) bool {
+    if (scene.segments.items[index].children.items.len != 0) return true;
+    if (index < scene.lifted.items.len and scene.lifted.items[index].segments.items.len != 0) return true;
+    if (index >= scene.spatial.items.len) return false;
+    const spatial = &scene.spatial.items[index];
+    return spatial.gpa != null and scene.segments.items[spatial.segment].children.items.len != 0;
+}
+
 /// Has each effect group of `scene` hold what the views inside it draw. Call it
 /// after every paint and before `compose` reads the bounds of a view.
 pub noinline fn hold(scene: *Scene) void {
+    scene.extras.view_groups = false;
     for (scene.effects.items, 0..) |*effects, index| {
         if (effects.groups.items.len == 0 and effects.cuts == 0) continue;
         if (scene.segments.items[index].planes_of != Plane.none) continue;

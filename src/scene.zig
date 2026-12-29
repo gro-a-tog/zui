@@ -1060,8 +1060,8 @@ pub const Extras = bitpack struct(u8) {
     /// A paint put an effect group into a plane, or a view, which may hold
     /// one. `PlaneGroups.spread` looks for groups there. It stays set too.
     plane_groups: bool = false,
-    /// A paint put a view into an effect group, which `view_groups.hold` then
-    /// has hold what the view draws. It stays set too.
+    /// A view draws elsewhere than it did, in a scene with an effect group
+    /// around views, which `view_groups.hold` then has hold what they draw.
     view_groups: bool = false,
     /// Text or a picture shows selected, which `Highlight.splice` puts
     /// among the items.
@@ -1879,6 +1879,12 @@ pub const Scene = struct {
     /// no scroll container asks nothing of its scrollbars when the pointer
     /// moves or presses.
     has_scroller: bool = false,
+    /// Set once a paint puts a view into an effect group, so that a window
+    /// with no such group asks nothing of where its views draw.
+    has_view_groups: bool = false,
+    /// By the index of its segment, the bounds that each view was painted
+    /// with last, once `has_view_groups` is set.
+    reaches: std.ArrayList(Rect) = .empty,
     /// The scrollbars that show, which `compose` draws after the runs of
     /// their containers.
     bars: Bars = .{},
@@ -1958,6 +1964,7 @@ pub const Scene = struct {
             drawn.origins.deinit(gpa);
         }
         scene.drawn.deinit(gpa);
+        scene.reaches.deinit(gpa);
         for (scene.spatial.items) |*spatial| spatial.deinit(gpa);
         scene.spatial.deinit(gpa);
         scene.animations.deinit(gpa);
@@ -5529,6 +5536,7 @@ fn holdViews(scene: *Scene, segment: *const Segment, index: u32, group: u32, own
     if (closed.end_child == closed.first_child) return;
     closed.own = own;
     closed.limit = limit;
+    scene.has_view_groups = true;
     scene.extras.view_groups = true;
 }
 
@@ -7799,6 +7807,8 @@ pub inline fn moveClip(scene: *Scene, view: u32, index: u32, placed: Point) void
 /// numbers for the place cross the call in registers.
 noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, x: f32, y: f32) void {
     const placed: Point = .{ .x = x, .y = y };
+    // A sticky element may take a view along.
+    if (scene.has_view_groups) scene.extras.view_groups = true;
     moveStacked(&scene.segments.items[view], index, placed);
     if (view >= scene.lifted.items.len) return;
     for (scene.lifted.items[view].segments.items) |lift| moveStacked(&scene.segments.items[lift], index, placed);
@@ -7807,6 +7817,7 @@ noinline fn moveStackedView(scene: *Scene, view: u32, index: u32, x: f32, y: f32
 /// Moves the runs of segment `view` that hold an element which follows its
 /// anchor to where the scrolls of `tape`, its view's, put that anchor now.
 pub noinline fn moveFollowers(scene: *Scene, view: u32, tape: *const Tape) void {
+    if (scene.has_view_groups) scene.extras.view_groups = true;
     followIn(&scene.segments.items[view], tape);
     if (view >= scene.lifted.items.len) return;
     for (scene.lifted.items[view].segments.items) |lift| followIn(&scene.segments.items[lift], tape);
