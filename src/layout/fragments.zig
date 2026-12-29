@@ -4672,10 +4672,9 @@ fn hideFrom(container: *Container, k: u32) void {
     for (all[@min(k, all.len)..]) |*column| column.is_hidden = true;
 }
 
-/// Hides what an element opened past column `last` of container `flow`, where
-/// a box around it clips it, and the columns of the containers around that
-/// hold no other. `shown` counts the columns of each that showed something
-/// before, from `flow` outward.
+/// Hides what an element opened past column `last` of container `flow`, where a
+/// box around it clips it, and the columns around that hold no other. `shown`
+/// counts the columns of each container that showed something, from `flow` outward.
 fn hidePast(all: []Container, flow: u32, last: u32, shown: *const [max_nesting]u32) void {
     var at = flow;
     var k = last;

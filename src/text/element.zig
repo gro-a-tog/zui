@@ -2174,10 +2174,9 @@ fn spaceBefore(tape: *const Tape, shaped: *const inline_layout.Shaped, first: u3
     };
 }
 
-/// Whether the space before `end` in the text of a paragraph whose first element
-/// is `first` is one that no space after it collapses into: a preserved one
-/// (css-text-3 §4.1.1), or one of a unit of `units` that `isCombinedBox` is true
-/// of.
+/// Whether no space collapses into the one before `end` in the text of a paragraph
+/// whose first element is `first`: it is preserved (css-text-3 §4.1.1), or of a
+/// unit that `isCombinedBox` is true of.
 fn endsInKeptSpace(tape: *const Tape, units: []const inline_layout.Unit, end: usize, first: u32) bool {
     var u = units.len;
     while (u > 0) {

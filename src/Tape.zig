@@ -2338,10 +2338,9 @@ pub const LayoutScratch = struct {
     /// Written by layout: the height of the space being laid out in, which a
     /// share of the first element's containing block is of.
     room_height: f32 = std.math.inf(f32),
-    /// Written by the positioned layout: the containing block that the shares
-    /// of the root are of while it lays out an element out of flow, whose space
-    /// its insets may take some of (CSS 2.2 §10.1), or null where it is the
-    /// space. Kept here, not in `layout.Space`, which every view's layout fills.
+    /// Written by the positioned layout: what the shares of the root are of while
+    /// it is an element out of flow (CSS 2.2 §10.1), or null where that is the
+    /// space. Not in `layout.Space`, which every view's layout fills.
     containing: ?Containing = null,
     /// Written by layout: the width of the root of the tape that it laid out
     /// last, before the root's edges moved to device pixels, where the root

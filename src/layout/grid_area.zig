@@ -85,10 +85,9 @@ pub fn mark(areas: []Area, first: u32, layout: *const grid.Layout, items: []cons
     }
 }
 
-/// Moves the edges down of the areas linked from `first` that go by a row of
-/// their container, which the cut into columns took from `natural` to `placed`,
-/// each a top and a bottom from the start of the content box. The rows come
-/// from the top down.
+/// Moves the edges down of the areas linked from `first` that go by a row, which
+/// the cut into columns took from `natural` to `placed`, each a top and a bottom
+/// in the content box. The rows come from the top down.
 pub fn moveRow(areas: []Area, first: u32, natural: [2]f32, placed: [2]f32) void {
     const tolerance = 0.01;
     var at = first;

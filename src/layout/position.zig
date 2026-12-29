@@ -3791,10 +3791,9 @@ const Planner = struct {
         return null;
     }
 
-    /// `context` for stacking context `n`, a member of `around` from which an
-    /// element out of flow leaves a clip inside `base`, as `baseOf` found it: each
-    /// part of it opens the clips there that apply to it, all in one group
-    /// (css-overflow-3 §3, css-color-4 §3.2).
+    /// `context` for stacking context `n`, a member of `around`, where `baseOf`
+    /// found `base`: each part of it opens the clips inside `base` that apply to
+    /// it, all in one group (css-overflow-3 §3, css-color-4 §3.2).
     noinline fn apart(planner: *Planner, n: u32, around: u32, base: u32, outer: f32) Allocator.Error!void {
         const scratch = planner.scratch;
         const alpha = outer * opacityOf(planner.tape, n);

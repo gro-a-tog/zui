@@ -2842,8 +2842,7 @@ fn Pass(
         }
 
         /// Whether `n` is a cell of a table. A percent of its height is `auto`
-        /// for the height of its row, whatever height it declares, and takes its
-        /// part of the height that the rows get (css-tables-3
+        /// until the rows have theirs, whatever height it declares (css-tables-3
         /// §computing-the-table-height).
         fn isCell(pass: *const Self, n: usize) bool {
             return flexible and pass.tables != null and pass.columns.rareLayoutOf(n).display == .table_cell;
@@ -5026,11 +5025,9 @@ fn Pass(
             while (c < pass.columns.end[n]) : (c = pass.columns.end[c]) pass.resolveCalculations(axis, c, inner, inner);
         }
 
-        /// Puts what each calculation of element `c` along `axis` gives, in a
-        /// containing block `inner` long of which `room` is free, in the place of
-        /// its length, which leaves out what `boxExtra` gives. A percentage of
-        /// each margin is of the width (CSS 2.2 §8.3), so the pass across
-        /// resolves all four.
+        /// Puts what each calculation of `c` gives along `axis`, less `boxExtra`, in
+        /// the place of its length, in a containing block `inner` long with `room`
+        /// free. The pass across resolves all four margins (CSS 2.2 §8.3).
         fn resolveCalculations(pass: *const Self, comptime axis: Axis, c: usize, inner: f32, room: f32) void {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(c);
