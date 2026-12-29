@@ -666,11 +666,13 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     // The events since the last update may have rewritten records with
     // looks.
     const has_damage = core.scene.has_damage;
-    const patched = if (has_damage) core.pending.records_patched else 0;
-    if (has_damage) core.damageLooks(patched);
-    if (!core.hasWork() and !core.scene.extras.highlight) {
-        // Looks alone changed some records. Every placement stands, and no
-        // selection shows some of them in other colors.
+    if (has_damage) {
+        core.relit.damaged = 0;
+        if (core.pending.records_patched != 0) core.damageLooks();
+    }
+    if (!core.hasWork() and !core.scene.extras.composesLooks()) {
+        // Looks alone changed some records. Every placement stands, no
+        // selection shows some of them in other colors, and no copy holds them.
         core.takePending();
         return core.stats.records_patched != 0;
     }
@@ -680,7 +682,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
         try core.render();
         markStage(stages, .declare);
         if (core.has_kept) {
-            if (core.keepScene(patched)) |is_changed| return is_changed;
+            if (core.keepScene()) |is_changed| return is_changed;
         }
     }
     core.is_stale = true;
@@ -710,7 +712,7 @@ fn updateScene(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).
     focus.afterPaint(core);
     // And so may the frame, which moved elements under the pointer.
     if (has_damage) {
-        core.damageLooks(core.pending.records_patched - patched);
+        if (core.pending.records_patched != core.relit.damaged) core.damageLooks();
         try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], true);
     } else {
         try composeScene(&core.scene, core.gpa, core.columns.items(.segment)[root], false);
@@ -842,7 +844,10 @@ fn paintAgain(core: *Self, system: anytype, stages: anytype) @TypeOf(system.*).E
 /// what this changed. A second caller of `update` would keep LLVM from
 /// inlining it into the frame, so this calls the parts that have several.
 noinline fn layOut(core: *Self, system: anytype) @TypeOf(system.*).Error!void {
-    if (core.scene.has_damage) core.damageLooks(core.pending.records_patched);
+    if (core.scene.has_damage) {
+        core.relit.damaged = 0;
+        if (core.pending.records_patched != 0) core.damageLooks();
+    }
     core.is_stale = true;
     if (core.views.items(.dirty)[root].render) try core.render();
     _ = try core.layoutIfNeeded(system, &core.views.slice(), root, core.scene.viewport.w, core.scene.viewport.h);
@@ -916,11 +921,11 @@ pub fn needsFrame(core: *const Self) bool {
 /// Ends an `update` whose bodies all declared what they declared before and
 /// in which nothing else changed, and returns whether looks rewrote records,
 /// or null when the frame has more to do. Out of line, as few frames keep.
-noinline fn keepScene(core: *Self, patched: u32) ?bool {
+noinline fn keepScene(core: *Self) ?bool {
     core.has_kept = false;
     // `is_stale` is still as the events and the last frame left it.
-    if (patched != 0 or core.hasWork() or core.after_paint.has_focus_request) return null;
-    if (core.scene.extras.highlight and core.pending.records_patched != 0) return null;
+    if ((core.scene.has_damage and core.relit.damaged != 0) or core.hasWork() or core.after_paint.has_focus_request) return null;
+    if (core.scene.extras.composesLooks() and core.pending.records_patched != 0) return null;
     core.takePending();
     return core.stats.records_patched != 0;
 }
@@ -937,82 +942,96 @@ fn takePending(core: *Self) void {
 /// each once. A buffer and a length, as `prefixes_buffer` in
 /// std/Build/Cache.zig, so keeping it allocates nothing.
 const Relit = struct {
-    refs_buffer: [capacity]Pointer.Ref = undefined,
-    /// Null when there were more than `capacity`.
-    refs_len: ?u8 = 0,
+    elements_buffer: [capacity]Element = undefined,
+    /// Null when there were more than `capacity`, and when a look colored a
+    /// view inside its element.
+    elements_len: ?u8 = 0,
+    /// How many of the records that looks rewrote since the last frame are in
+    /// the damage. A window that keeps none leaves it as it is.
+    damaged: u32 = 0,
 
     const capacity = 16;
 
-    pub fn add(relit: *Relit, ref: Pointer.Ref) void {
-        const known = relit.refs() orelse return;
-        for (known) |other| if (other.element == ref.element) return;
+    /// An element and the record of its view's segment that a look rewrote. The
+    /// number is kept, since a restyle before the next paint takes it from the
+    /// element.
+    const Element = struct { ref: Pointer.Ref, record: u32 };
+
+    pub fn add(relit: *Relit, ref: Pointer.Ref, record: u32) void {
+        const known = relit.elements() orelse return;
+        for (known) |other| if (other.ref.element == ref.element) return;
         if (known.len == capacity) {
-            relit.refs_len = null;
+            relit.elements_len = null;
             return;
         }
-        relit.refs_buffer[known.len] = ref;
-        relit.refs_len = @intCast(known.len + 1);
+        relit.elements_buffer[known.len] = .{ .ref = ref, .record = record };
+        relit.elements_len = @intCast(known.len + 1);
     }
 
-    fn refs(relit: *const Relit) ?[]const Pointer.Ref {
-        return relit.refs_buffer[0 .. relit.refs_len orelse return null];
+    fn elements(relit: *const Relit) ?[]const Element {
+        return relit.elements_buffer[0 .. relit.elements_len orelse return null];
     }
 };
 
-/// Adds to the damage the records that looks rewrote, `patched` of them,
-/// which are of the elements in `relit`. When those elements' segments moved
-/// on `patched` generations past their paints, only their records changed,
-/// and otherwise the segments are damaged whole.
-fn damageLooks(core: *Self, patched: u32) void {
-    if (patched == 0) return;
-    defer core.relit.refs_len = 0;
+/// Adds to the damage the records that looks rewrote and that it does not have,
+/// which is at least one, and which are of the elements in `relit`. When those
+/// elements' segments moved on as many generations past their paints, only
+/// their records changed, and otherwise the segments are damaged whole.
+fn damageLooks(core: *Self) void {
+    const patched = core.pending.records_patched - core.relit.damaged;
+    core.relit.damaged = core.pending.records_patched;
+    defer core.relit.elements_len = 0;
+    const elements = core.relit.elements() orelse return core.damageChanged();
     const segments = core.scene.segments.items;
     const drawn = core.scene.drawn.items;
-    const views = core.views.slice();
-    const refs = core.relit.refs();
-    var touched: [Relit.capacity]u32 = undefined;
-    var touched_len: usize = 0;
+    const rows = core.views.items(.segment);
+    // The segment of each element whose view is still there, and its record.
+    var changed: [Relit.capacity]struct { segment: u32, record: u32 } = undefined;
+    var changed_len: usize = 0;
     var changes: u32 = 0;
-    for (refs orelse &.{}) |ref| {
-        const at = Pointer.locate(core, ref) orelse continue;
-        const index = views.items(.segment)[at.view];
-        if (std.mem.findScalar(u32, touched[0..touched_len], index) != null) continue;
-        touched[touched_len] = index;
-        touched_len += 1;
-        changes +%= segments[index].generation -% drawn[index].generation -% drawn[index].paints;
+    for (elements) |element| {
+        const index = rows[core.by_key.get(element.ref.view) orelse continue];
+        const is_known = for (changed[0..changed_len]) |other| {
+            if (other.segment == index) break true;
+        } else false;
+        if (!is_known) changes +%= segments[index].generation -% drawn[index].generation -% drawn[index].paints;
+        changed[changed_len] = .{ .segment = index, .record = element.record };
+        changed_len += 1;
     }
-    if (refs == null or changes != patched) {
-        // A paint sets aside records that the looks have already rewritten,
-        // so `compose` would find no difference in them. It damages a lift
-        // painted since the last one whole, by its generation.
-        for (segments, drawn) |segment, *was| {
-            if (segment.generation == was.generation or was.paints != 0 or was.state == .painted) continue;
-            core.scene.damageRect(was.covered);
-            was.generation = segment.generation;
-        }
-        return;
-    }
-    for (refs.?) |ref| {
-        const at = Pointer.locate(core, ref) orelse continue;
-        const target = views.items(.tape)[at.view].targets.items[at.target];
-        const index = views.items(.segment)[at.view];
+    if (changes != patched) return core.damageChanged();
+    for (changed[0..changed_len]) |one| {
+        const index = one.segment;
         // `compose` compares a painted segment with what was drawn.
         if (drawn[index].state != .composed) continue;
         // A look rewrites the element's record, and the shadow under it
         // when it has one, which comes first.
         const records = segments[index].records.items.len;
-        // `no_record`, which an element keeps whose record a plane or what
+        // `no_record`, which an element has whose record a plane or what
         // its view hands holds, is past them all, as in `looks.apply`, and
         // `looks.applyHeld` damaged where such a record shows.
-        if (target.record >= records) continue;
-        for (target.record..@min(target.record + 2, records)) |record| {
+        if (one.record >= records) continue;
+        for (one.record..@min(one.record + 2, records)) |record| {
             core.scene.damageRect(shownComposed(&core.scene, index, @intCast(record)));
         }
     }
     // A painted segment keeps a generation it has moved past, so that
     // `compose` still compares it, and so does one that a plane draws.
-    for (touched[0..touched_len]) |index| {
+    for (changed[0..changed_len]) |one| {
+        const index = one.segment;
         if (drawn[index].state == .held) core.scene.damageMounted(index) else drawn[index].generation = segments[index].generation -% drawn[index].paints;
+    }
+}
+
+/// Damages whole each segment whose records looks changed since it was drawn.
+/// Out of line, as `damageLooks` knows the records of most looks.
+noinline fn damageChanged(core: *Self) void {
+    // A paint sets aside records that the looks have already rewritten, so
+    // `compose` would find no difference in them. It damages a lift painted
+    // since the last one whole, by its generation.
+    for (core.scene.segments.items, core.scene.drawn.items) |segment, *was| {
+        if (segment.generation == was.generation or was.paints != 0 or was.state == .painted) continue;
+        core.scene.damageRect(was.covered);
+        was.generation = segment.generation;
     }
 }
 
@@ -2224,6 +2243,7 @@ fn destroyView(core: *Self, index: u32) void {
     tape.clearRetainingCapacity();
     // The next view in this row starts with no offsets.
     tape.last_clips.clearRetainingCapacity();
+    if (tape.layout_scratch) |scratch| if (scratch.flows) |turned| turned.scrolls.origins.clearRetainingCapacity();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
     if (core.scene.spatial.items.len != 0) dropSpatial(&core.scene, views.items(.segment)[index]);
@@ -4590,6 +4610,100 @@ test "a box that a view hands to the one around it is damaged when it fills besi
         errdefer std.debug.print("early {}: {any}\n", .{ is_early, window.core.scene.damage.rects() });
         try testing.expect(window.core.scene.damage.holds(.{ .x = 50, .w = 50, .h = 20 }));
     }
+}
+
+/// A view that hands a box 100 by 20 out of flow to the view around it, and one
+/// 50 by 20 inside it with a hover look.
+const HandedInside = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *HandedInside, ui: *Ui, _: Props) !void {
+        _ = ui.mount(Boxes, .{}, .{ .width = .fill, .height = .fill });
+    }
+
+    const Boxes = struct {
+        pub const Props = struct {};
+
+        pub fn render(_: *Boxes, ui: *Ui, _: Boxes.Props) !void {
+            const boxes = ui.open(.{ .width = .fill, .height = .fill });
+            defer ui.close(boxes);
+            const outer = ui.open(.{ .position = .relative, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .background = .rgb(0x303030) });
+            defer ui.close(outer);
+            ui.close(ui.open(.{
+                .id = .named("lit"),
+                .position = .absolute,
+                .width = .{ .fixed = 50 },
+                .height = .{ .fixed = 20 },
+                .background = .rgb(0x808080),
+                .hover = .{ .background = .rgb(0xa0a0a0) },
+            }));
+        }
+    };
+};
+
+test "the look of a box handed on inside another is painted over its own record" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, HandedInside, .{}, .{ .size = .{ .w = 100, .h = 20 } });
+    defer window.deinit();
+    try window.frame();
+    for ([_]?geometry.Point{ null, .{ .x = 25, .y = 10 }, null }) |place| {
+        try window.dispatch(if (place) |at| .{ .pointer_move = at } else .pointer_leave);
+        try window.frame();
+        const lit: geometry.Color = if (place == null) .rgb(0x808080) else .rgb(0xa0a0a0);
+        var colors: [2]geometry.Color = undefined;
+        for (&colors, window.core.scene.items.items) |*color, item| color.* = window.core.scene.segments.items[item.segment].records.items[item.first].color;
+        try testing.expectEqualSlices(geometry.Color, &.{ .rgb(0x303030), lit }, &colors);
+    }
+}
+
+/// A scroll container around a tall box and one after it, in a view of its own
+/// or in the window's.
+const AfterTall = struct {
+    const Shown = struct { is_view: bool, position: style.Position, is_shown: *const bool };
+
+    pub const Props = Shown;
+
+    pub fn render(_: *AfterTall, ui: *Ui, props: Shown) !void {
+        const around = ui.open(.{ .display = .block, .width = .fill, .height = .fill });
+        defer ui.close(around);
+        const given: Boxes.Given = .{ .position = props.position, .is_shown = props.is_shown.* };
+        if (props.is_view) _ = ui.mount(Boxes, given, .{}) else Boxes.declareIn(ui, given);
+    }
+
+    const Boxes = struct {
+        const Given = struct { position: style.Position, is_shown: bool };
+
+        pub const Props = Given;
+
+        pub fn render(_: *Boxes, ui: *Ui, props: Given) !void {
+            declareIn(ui, props);
+        }
+
+        fn declareIn(ui: *Ui, props: Given) void {
+            const scroller = ui.open(.{ .width = .{ .fixed = 100 }, .height = .{ .fixed = 50 }, .display = .block, .scroll = .vertical });
+            defer ui.close(scroller);
+            ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 200 } }));
+            ui.close(ui.open(.{ .display = if (props.is_shown) .block else .none, .position = props.position, .inset = &.{ .bottom = .{ .fixed = 0 } }, .width = .{ .fixed = 100 }, .height = .{ .fixed = 20 }, .background = .rgb(0x808080) }));
+        }
+    };
+};
+
+test "a positioned box that goes damages where it stuck or a scroll put it, in a view of its own too" {
+    for ([_]bool{ false, true }) |is_view| for ([_]style.Position{ .sticky, .relative }) |position| {
+        errdefer std.debug.print("{t}{s}\n", .{ position, if (is_view) " in a view" else "" });
+        var is_shown = true;
+        var window: TestWindow = try .init(testing.allocator, testing.io, AfterTall, .{ .is_view = is_view, .position = position, .is_shown = &is_shown }, .{ .size = .{ .w = 100, .h = 50 }, .has_damage = true });
+        defer window.deinit();
+        try window.frame();
+        if (position == .relative) {
+            try window.dispatch(.{ .scroll = .{ .position = .{ .x = 50, .y = 25 }, .delta = .{ .y = 170 } } });
+            try window.frame();
+        }
+        window.core.scene.damage.clear();
+        is_shown = false;
+        window.invalidate();
+        try window.frame();
+        try testing.expect(window.core.scene.damage.holds(.{ .y = 30, .w = 100, .h = 20 }));
+    };
 }
 
 test "a view that goes damages what it showed" {

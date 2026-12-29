@@ -5,6 +5,7 @@
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const style = @import("zui").style;
 const Document = @import("Document.zig");
 const Plan = @import("declare.zig").Plan;
 
@@ -36,6 +37,25 @@ pub fn revisionsOf(arena: Allocator, plan: *const Plan) Allocator.Error![]const 
     }
     return revisions;
 }
+
+/// The boxes of `plan`, those that start a view of `revisions` marked for
+/// `sheet`.
+pub fn boxesOf(arena: Allocator, plan: *const Plan, revisions: []const u64) Allocator.Error![]style.Box {
+    const boxes = try arena.dupe(style.Box, plan.boxes);
+    for (boxes, revisions, plan.displays, 0..) |*box, revision, display, i| {
+        // A table and a picture are as wide as what they hold.
+        if (revision == 0 or display.inner == .table or plan.pictures.contains(@intCast(i))) continue;
+        const mark = [_]style.Attribute{.{ .name = .named(mark_name), .value = "" }};
+        box.* = box.with(.{ .attributes = try std.mem.concat(arena, style.Attribute, &.{ box.attributes, &mark }) });
+    }
+    return boxes;
+}
+
+const mark_name = "zui-wpt-view";
+
+/// The rule before all others that gives the first element of a view, which
+/// fits its content in its slot, the width that a block has in the flow.
+pub const sheet = ":where([" ++ mark_name ++ "]) { width: stretch }\n";
 
 /// Whether `node`, a child of `up`, is a block in its flow inside the body.
 fn mayStart(plan: *const Plan, node: Document.Index, up: Document.Index) bool {
