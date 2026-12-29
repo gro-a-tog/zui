@@ -712,6 +712,8 @@ pub const Longhands = struct {
     text_autospace_size: ?f32 = null,
     /// css-text-3's `hanging-punctuation` (§8.2).
     hanging_punctuation: ?style.text_spacing.Hanging = null,
+    /// css-text-5's `text-fit` (§1.1).
+    text_fit: ?style.text_spacing.Fit = null,
     ruby_position: ?style.text_spacing.Ruby.Position = null,
     ruby_align: ?style.text_spacing.Ruby.Align = null,
     ruby_overhang: ?style.text_spacing.Ruby.Overhang = null,
@@ -915,7 +917,7 @@ pub const Longhands = struct {
         .text_emphasis_skip,    .text_fill_color,       .text_autospace,            .text_autospace_size,     .font_variation_settings,
         .block_ellipsis,        .continues,             .hanging_punctuation,       .ruby_position,           .ruby_align,
         .wrap_inside,           .box_orient,            .font_size_adjust,          .font_palette,            .ruby_overhang,
-        .writing_mode,          .text_orientation,      .text_combine_upright,
+        .writing_mode,          .text_orientation,      .text_combine_upright,      .text_fit,
     };
 
     /// The longhands of the individual transforms and the motion path,
@@ -3225,6 +3227,8 @@ const Builder = struct {
             setLonghand(entry, .text_autospace_size, size, at);
         } else if (eql(u8, property, "hanging-punctuation")) {
             setLonghand(entry, .hanging_punctuation, values.hangingPunctuation() orelse return false, at);
+        } else if (eql(u8, property, "text-fit")) {
+            setLonghand(entry, .text_fit, values.textFit() orelse return false, at);
         } else if (eql(u8, property, "ruby-position")) {
             setLonghand(entry, .ruby_position, values.keyword(style.text_spacing.Ruby.Position, &.{ .{ "over", .over }, .{ "under", .under } }) orelse return false, at);
         } else if (eql(u8, property, "ruby-align")) {
@@ -4852,6 +4856,7 @@ const spacing_longhands = std.StaticStringMap([]const Longhands.Name).initCompti
     .{ "text-autospace", &[_]Longhands.Name{.text_autospace} },
     .{ "text-autospace-size", &[_]Longhands.Name{.text_autospace_size} },
     .{ "hanging-punctuation", &[_]Longhands.Name{.hanging_punctuation} },
+    .{ "text-fit", &[_]Longhands.Name{.text_fit} },
     .{ "ruby-position", &[_]Longhands.Name{.ruby_position} },
     .{ "ruby-align", &[_]Longhands.Name{.ruby_align} },
     .{ "ruby-overhang", &[_]Longhands.Name{.ruby_overhang} },
@@ -6065,6 +6070,8 @@ const Values = struct {
     /// Whether the next token is `stretch`, by its own name or WebKit's older
     /// one, which it reads.
     fn isStretch(v: *Values) bool {
+        const token = v.peek() orelse return false;
+        if (token.tag != .ident) return false;
         return v.isKeyword("stretch") or v.isKeyword("-webkit-fill-available");
     }
 
@@ -6906,6 +6913,17 @@ const Values = struct {
         };
     }
 
+    /// `text-fit`: `none`, `grow` or `shrink`, then which lines scale and then
+    /// the percentage that limits them, each at most once (css-text-5 §1.1).
+    fn textFit(v: *Values) ?style.text_spacing.Fit {
+        const Fit = style.text_spacing.Fit;
+        return .{
+            .kind = v.maybeKeyword(Fit.Kind, &.{ .{ "none", .none }, .{ "grow", .grow }, .{ "shrink", .shrink } }) orelse return null,
+            .lines = v.maybeKeyword(Fit.Lines, &.{ .{ "consistent", .consistent }, .{ "per-line", .per_line }, .{ "per-line-all", .per_line_all } }) orelse .consistent,
+            .limit = if (v.isEnd()) Fit.unlimited else v.percentage() orelse return null,
+        };
+    }
+
     fn textAutospace(v: *Values) ?text.autospace.Autospace {
         if (v.isKeyword("no-autospace")) return if (v.isEnd()) .none else null;
         if (v.isKeyword("normal") or v.isKeyword("auto")) return if (v.isEnd()) .normal else null;
@@ -7417,6 +7435,14 @@ const Values = struct {
     fn isAtShare(v: *Values) bool {
         const token = v.peek() orelse return false;
         return token.tag == .percentage or (token.tag == .function and css_values.isMathFunction(&v.readerAt(v.index), token));
+    }
+
+    /// A percentage of either sign, as a share of 1.
+    fn percentage(v: *Values) ?f32 {
+        if (!v.isAtShare()) return null;
+        v.index += 1;
+        const share = v.numericOf(.{ .percentages = .raw }, null) orelse return null;
+        return @floatCast(share.value / 100);
     }
 
     /// The percentage that `isAtShare` found, from 0 to 100, as a share of 1.

@@ -1302,6 +1302,8 @@ pub const Feature = enum {
     floats,
     /// A rule styles a first line or a first letter.
     firsts,
+    /// A rule sets `text-fit`, by which a paragraph scales its lines.
+    text_fit,
     /// A rule or a keyframe sets `text-shadow`, which the texts take from
     /// their elements.
     text_shadows,
@@ -1377,6 +1379,7 @@ fn featuresOf(rules: *const Rules) std.EnumSet(Feature) {
             if (value == .display and value.display.box().isTablePart()) break true;
         } else false,
         .firsts => !rules.index.typographic.isEmpty(),
+        .text_fit => rules.sets.contains(.text_fit),
         // Keyframes give shadows to an element that no rule gives any.
         .text_shadows => rules.sets.contains(.text_shadow) or for (rules.sheet.declarations) |d| {
             if (d.property == comptime properties.lookup("text-shadow").?) break true;
