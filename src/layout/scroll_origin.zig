@@ -219,7 +219,12 @@ pub fn cornerOf(tape: *const Tape, n: u32) Corner {
 
 /// Where on screen the content of scroll container `n` starts.
 pub fn screenCornerOf(tape: *const Tape, n: u32) Corner {
-    return onScreen(cornerOf(tape, n), tape.modeOf(n));
+    return cornerIn(tape, n, .horizontal_tb);
+}
+
+/// Where the content of scroll container `n` starts in a flow of `mode`.
+pub fn cornerIn(tape: *const Tape, n: u32, mode: style.WritingMode) Corner {
+    return turnedCorner(cornerOf(tape, n), tape.modeOf(n), mode);
 }
 
 /// The share of what does not fit that the content alignment of a container
@@ -341,10 +346,14 @@ pub fn settle(tape: *Tape, scale: f32) void {
 
 /// `corner` of an element of `mode`, as the screen has it.
 fn onScreen(corner: Corner, mode: style.WritingMode) Corner {
+    return turnedCorner(corner, mode, .horizontal_tb);
+}
+
+fn turnedCorner(corner: Corner, from: style.WritingMode, to: style.WritingMode) Corner {
     const Sides = struct { left: bool, right: bool, top: bool, bottom: bool };
     const own: Sides = .{ .left = !corner.is_right, .right = corner.is_right, .top = !corner.is_bottom, .bottom = corner.is_bottom };
-    const screen = flows.turned(Sides, own, mode, .horizontal_tb);
-    return .{ .is_right = screen.right, .is_bottom = screen.bottom };
+    const turned = flows.turned(Sides, own, from, to);
+    return .{ .is_right = turned.right, .is_bottom = turned.bottom };
 }
 
 /// `length` in whole device pixels, so that what moves by it stays on them.

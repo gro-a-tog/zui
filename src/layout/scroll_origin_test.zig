@@ -110,6 +110,33 @@ test "a scroll container starts where its lines and items do, past which its con
     }
 }
 
+test "a box out of flow larger than its container runs past it where that scrolls to (css-align-3 §4.4.1.2)" {
+    for ([_]struct { []const u8, []const u8, Size, Point }{
+        // The size of the content, and where the box shows from the start.
+        .{ "display: block", "start", .{ .w = 200, .h = 200 }, .{ .x = 50, .y = 50 } },
+        .{ "display: block", "center", .{ .w = 150, .h = 150 }, .{} },
+        .{ "display: block", "end", .{ .w = 150, .h = 150 }, .{} },
+        .{ "display: block; direction: rtl", "start", .{ .w = 200, .h = 200 }, .{ .x = -100, .y = 50 } },
+        .{ "display: block; direction: rtl", "end", .{ .w = 150, .h = 150 }, .{ .x = -50 } },
+        .{ "display: block; writing-mode: vertical-rl", "start", .{ .w = 200, .h = 200 }, .{ .x = -100, .y = 50 } },
+        .{ "display: flex; flex-direction: column-reverse", "end", .{ .w = 150, .h = 200 }, .{ .y = -100 } },
+        .{ "display: flex; flex-direction: column-reverse", "start", .{ .w = 200, .h = 150 }, .{ .x = 50, .y = -50 } },
+    }) |case| {
+        const css, const place, const content, const first = case;
+        errdefer std.debug.print("{s} {s}\n", .{ css, place });
+        const declared = try testing.allocator.print("position: relative; {s} }} .list .item {{ position: absolute; inset: 50px; width: 150px; height: 150px; place-self: {s}", .{ css, place });
+        defer testing.allocator.free(declared);
+        const sheet = try sheetOf(testing.allocator, declared);
+        defer testing.allocator.free(sheet);
+        var harness: Harness = .init(testing.allocator, testing.io, .{});
+        defer harness.deinit();
+        var state: List.State = .{ .items = 1 };
+        const driver = try harness.openWindow(List, .{ .state = &state }, .{ .sheet = sheet });
+        try testing.expectEqual(content, driver.window.core.views.items(.tape)[0].clips.items[0].content);
+        try testing.expectEqual(first, try shown(driver, 0));
+    }
+}
+
 test "a scroll container keeps its distance from its start as it grows, shrinks and changes its flow" {
     var harness: Harness = .init(testing.allocator, testing.io, .{});
     defer harness.deinit();

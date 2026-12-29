@@ -250,14 +250,17 @@ pub const Between = struct {
     size: f32,
     leading: f32,
     trailing: f32,
+    /// Which end of the containing block scrolls to what runs past it.
+    reach: enum { neither, low, high } = .neither,
 
     /// How far from the start of the containing block a border box of
     /// `extent` goes by `shares`, with these margins, where null is `auto`.
     /// Margins that are `auto` take the space that is left over. A box that
     /// is larger than the space between its insets keeps inside the
-    /// containing block where it fits it (css-align-3 §4.4.1.2), unless its
-    /// alignment is `safe`, and covers the start of one it is larger than,
-    /// which is its high end where `is_reversed`.
+    /// containing block where it fits it (css-align-3 §4.4.1.2), or runs past
+    /// it at the end of `reach`, unless its alignment is `safe`, and covers
+    /// the start of one it is larger than, which is its high end where
+    /// `is_reversed`.
     pub fn place(between: Between, extent: f32, margins: [2]?f32, shares: Shares, is_reversed: bool) f32 {
         const before = margins[0] orelse 0;
         const outer = before + extent + (margins[1] orelse 0);
@@ -268,8 +271,8 @@ pub const Between = struct {
         }
         const start = between.leading + shares.offset(free);
         if (free >= 0 or shares.fits != shares.over) return start + before;
-        const least = @min(between.leading, 0);
-        const most = between.size - @min(between.trailing, 0) - outer;
+        const least = if (between.reach == .low) -std.math.inf(f32) else @min(between.leading, 0);
+        const most = if (between.reach == .high) std.math.inf(f32) else between.size - @min(between.trailing, 0) - outer;
         return (if (is_reversed) @min(@max(start, least), most) else @max(@min(start, most), least)) + before;
     }
 };
