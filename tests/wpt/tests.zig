@@ -119,6 +119,7 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "auto-ref.html", .bytes = "<!DOCTYPE html>" ++ hebrew ++ "<body><div style='direction: rtl'>\u{5d0}<b></b></div>" },
     .{ .name = "picture.html", .bytes = "<!DOCTYPE html><link rel=match href=picture-ref.html><style>body { font: 50px/50px serif } img { vertical-align: top } b { display: flex }</style><body><img src=green.png width=50><img src=green.png style='display: block; height: 50px'><b><img src='" ++ green_url ++ "' height=50></b>" },
     .{ .name = "embedded.html", .bytes = "<!DOCTYPE html><link rel=match href=picture-ref.html><style>body { font: 50px/0 serif } * { vertical-align: top } object, embed, video, canvas { background: green }</style><body><object data=green.png width=50 height=25><p style='width: 500px; height: 500px; background: red'>no</p></object><audio></audio><video poster=green.png style='display: block' width=50 height=25></video><embed src=green.png width=50 height=50><canvas width=20 height=10 style='display: block; width: 50px'></canvas><object><div style='width: 50px; height: 25px; background: green'></div></object><img style='background: red'>" },
+    .{ .name = "unnamed.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><style>body { font: 50px/0 serif } img { width: 50px; height: 50px; vertical-align: top; background: green }</style><body><img>" },
     .{ .name = "annotated.html", .bytes = "<!DOCTYPE html><style>body { border-collapse: collapse; margin: 0 } .cell { display: table-cell; border: 3px solid blue } rt { font-size: 8px; ruby-align: start }</style><div><ruby>xx<rt>a<div class=cell>b1</div></rt></ruby></div>" },
     .{ .name = "glass.html", .bytes = "<!DOCTYPE html><link rel=match href=glass-ref.html><style>html { opacity: 0.5 } body { background: rgb(119 119 119 / 50%) }</style><body>" ++ square },
     .{ .name = "glass-ref.html", .bytes = "<!DOCTYPE html><style>html { background: rgb(221 221 221) }</style><body><div style='opacity: 0.5'>" ++ square ++ "</div>" },
@@ -412,6 +413,12 @@ test "a block in an inline box stays out of the 3D space around the box (css-tra
 
 test "a picture stands for an object, an embed and a video, a clear one for a canvas, an object with no data shows its content and an img that names no picture nothing" {
     const outcome = try runPage("embedded.html");
+    defer outcome.deinit(testing.allocator);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
+}
+
+test "an img that names no picture is a replaced element, which takes a width and a height (HTML §15.4.2)" {
+    const outcome = try runPage("unnamed.html");
     defer outcome.deinit(testing.allocator);
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }

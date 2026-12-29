@@ -367,6 +367,13 @@ pub const Plan = struct {
                 now = .of(.@"inline", .none, position);
                 is_changed = true;
             }
+            // A line holds a replaced element whole (css-display-3
+            // §inner-model). Only one that shows a picture is so by itself.
+            if (now.outer == .inline_box and !now.is_out_of_flow and plan.showsNothing(@intCast(i))) {
+                plan.boxes[i] = plan.boxes[i].with(.{ .display = .inline_block });
+                now.outer = .atomic;
+                is_changed = true;
+            }
             // A box that turns out to be positioned in flow is declared
             // again only where that changes how: the pass below says so of one
             // not known yet.
@@ -693,6 +700,12 @@ pub const Plan = struct {
 
     fn isAnnotation(plan: *const Plan, node: Document.Index) bool {
         return plan.rubies[node] == .annotation;
+    }
+
+    /// Whether `node` is an image that names no picture.
+    fn showsNothing(plan: *const Plan, node: Document.Index) bool {
+        const bytes = plan.pictures.get(node) orelse return false;
+        return bytes.len == 0;
     }
 
     /// Whether `node` is an inline box in flow, or an element of `display:
@@ -1389,6 +1402,13 @@ const Walk = struct {
     /// when they do not decode.
     fn picture(walk: *Walk, node: Document.Index, bytes: []const u8) void {
         const tape_node = walk.ui.nodes.len;
+        // One that names no picture has no natural size (HTML §15.4.2).
+        if (bytes.len == 0) {
+            walk.ui.is_replaced = true;
+            const opened = walk.open(node);
+            walk.ui.is_replaced = false;
+            return walk.ui.close(opened);
+        }
         const shown = walk.ui.image(.{ .bytes = bytes }, walk.plan.boxes[node], .{});
         if (shown == .shown) walk.plan.tape_nodes[node] = @intCast(tape_node);
     }
