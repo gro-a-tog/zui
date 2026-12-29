@@ -280,3 +280,25 @@ test "an item that stacking gives another lane stands as far from its pixel as t
     };
     try testing.expectEqual(items.children.len, count);
 }
+
+const moved: Element = .{ .box = .{ .classes = classes(&.{"page"}) }, .children = &.{
+    .{ .box = .{ .classes = classes(&.{"lanes"}) }, .children = &.{
+        .{ .box = .{ .classes = classes(&.{"above"}) } },
+        .{ .box = .{ .id = .named("subgrid"), .classes = classes(&.{"subgrid"}) }, .children = &.{
+            .{ .box = .{ .classes = classes(&.{"item"}) } },
+        } },
+    } },
+} };
+
+test "a subgrid that stacking gives another lane has its edges on whole pixels" {
+    var window = try examples.open(&moved,
+        \\.page { display: block; width: 300px }
+        \\.lanes { display: grid-lanes; grid-template-columns: min-content max-content; width: max-content }
+        \\.above { grid-column: 1; width: 8px; height: 20px }
+        \\.subgrid { display: grid-lanes; grid-template-columns: subgrid; border: 2px solid green }
+        \\.item { width: 40.25px; height: 20px }
+    );
+    defer window.deinit();
+    const subgrid = examples.rect(&window, .named("subgrid"));
+    try testing.expectEqual([2]f32{ 44, 45 }, .{ subgrid.x, subgrid.w });
+}

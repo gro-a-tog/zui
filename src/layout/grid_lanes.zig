@@ -1170,13 +1170,13 @@ fn Failure(Context: type) type {
     };
 }
 
-/// Tells `context` that item `number` now goes at `rect` across, and where
-/// `is_whole` has it lay out what the item holds there. A context whose items
-/// hold nothing to lay out declares no `placeAcross`.
+/// Tells `context` that item `number` now goes at `rect` across, and has it
+/// lay the item out there, with what it holds where it `is_whole`. A context
+/// whose items hold nothing to lay out declares no `placeAcross`.
 fn layAcross(context: anytype, number: usize, rect: grid.Rect, is_whole: bool) Failure(@TypeOf(context))!void {
     if (comptime !std.meta.hasMethod(@TypeOf(context), "placeAcross")) return;
     context.placeAcross(number, rect);
-    if (is_whole) try context.layAcross(number);
+    try context.layAcross(number, is_whole);
 }
 
 /// Gives item `number` its place in the columns that stacking found for it,

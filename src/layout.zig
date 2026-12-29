@@ -5813,11 +5813,13 @@ fn Pass(
             }
 
             /// Lays item `item` out across again where `placeAcross` put it,
-            /// and measures it down.
-            pub noinline fn layAcross(sizes: GridSizes, item: usize) Error!void {
+            /// and measures it down. A subgrid, which is not `is_whole`, only
+            /// takes its pixels, since its grid lays out what it holds.
+            pub noinline fn layAcross(sizes: GridSizes, item: usize, is_whole: bool) Error!void {
                 const pass = sizes.pass;
                 const columns = pass.columns;
                 const node = sizes.nodes[item];
+                if (!is_whole) return snap(.horizontal, &columns.rect[node], pass.scale, 1 / pass.scale);
                 const last = columns.end[node];
                 if (last > node + 1) _ = try pass.measure(.horizontal, node + 1, last, pass.context);
                 try pass.arrange(.horizontal, node, last);
