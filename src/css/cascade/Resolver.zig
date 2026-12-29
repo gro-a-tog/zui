@@ -512,7 +512,7 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
         error.OutOfMemory => error.OutOfMemory,
         error.ParseCss => invalid,
     };
-    const compiled = try classes.compileUsing(arena, arena, &parsed);
+    const compiled = try classes.compileUsing(arena, arena, &parsed, .initial);
     if (has_substituted) switch (contextual.property) {
         .font_family, .font_feature_settings, .font_variation_settings, .font_variant_alternates, .font_palette => {
             if (resolver.named == null) resolver.named = .init(gpa);

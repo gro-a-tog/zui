@@ -1306,6 +1306,50 @@ pub const Animatable = enum(u6) {
 
     pub const Set = std.EnumSet(Animatable);
 
+    /// A side or a corner of a property that has four, which CSS declares and
+    /// animates by itself. Those of a property stand together, in the order of
+    /// `geometry.Edges` or `geometry.Corners`.
+    pub const Side = enum(u5) {
+        padding_top,
+        padding_right,
+        padding_bottom,
+        padding_left,
+        margin_top,
+        margin_right,
+        margin_bottom,
+        margin_left,
+        inset_top,
+        inset_right,
+        inset_bottom,
+        inset_left,
+        border_top_width,
+        border_right_width,
+        border_bottom_width,
+        border_left_width,
+        radius_top_left,
+        radius_top_right,
+        radius_bottom_right,
+        radius_bottom_left,
+
+        pub const Set = std.EnumSet(Side);
+
+        const groups = [_]Animatable{ .padding, .margin, .inset, .border_widths, .radius };
+
+        /// The property that it is a side or a corner of.
+        pub fn whole(side: Side) Animatable {
+            return groups[@backingInt(side) / 4];
+        }
+
+        /// The sides or the corners of `property`, or null for a property that has
+        /// none.
+        pub fn of(property: Animatable) ?[4]Side {
+            const group = std.mem.findScalar(Animatable, &groups, property) orelse return null;
+            var sides: [4]Side = undefined;
+            for (&sides, 4 * group..) |*side, at| side.* = @fromBackingInt(@intCast(at));
+            return sides;
+        }
+    };
+
     /// The properties that a transition moves with no leave to move
     /// discretely.
     pub const interpolated: Set = Set.initOne(.pointer_events).complement();
@@ -1736,6 +1780,9 @@ pub const Keyframe = struct {
     pointer_events: ?PointerEvents = null,
     /// What its sizes and sides hold past their fields, or null for nothing.
     lengths: ?*const Keyframe.Lengths = null,
+    /// The sides and the corners that it leaves to the element, of the
+    /// properties that it sets, whatever their fields hold.
+    unset: Animatable.Side.Set = .empty,
 
     /// The pixels that a percentage of each property adds, as `calc(100% -
     /// 20px)` holds both, or what a share adds to its pixels, and the
@@ -1768,6 +1815,17 @@ pub const Keyframe = struct {
             inline else => |tag| @field(keyframe, @tagName(tag)) != null,
         };
     }
+
+    /// Whether it sets `side`.
+    pub fn setsSide(keyframe: *const Keyframe, side: Animatable.Side) bool {
+        return keyframe.sets(side.whole()) and !keyframe.unset.contains(side);
+    }
+
+    /// Whether it sets `property` on some of its sides or corners alone.
+    pub fn isSplit(keyframe: *const Keyframe, property: Animatable) bool {
+        const sides = Animatable.Side.of(property) orelse return false;
+        return keyframe.sets(property) and keyframe.unset.intersectWith(.initMany(&sides)).count() != 0;
+    }
 };
 
 /// What CSS's `@keyframes` rule names: the keyframes of an animation, in
@@ -1785,6 +1843,17 @@ pub const Keyframes = struct {
             inline for (comptime std.enums.values(Animatable)) |property| {
                 if (frame.sets(property)) set.insert(property);
             }
+        }
+        return set;
+    }
+
+    /// The properties that some keyframe sets on some of their sides or corners
+    /// alone, each of which then moves between the keyframes that set it.
+    pub fn split(keyframes: *const Keyframes) Animatable.Set {
+        var set: Animatable.Set = .empty;
+        for (keyframes.frames) |*frame| {
+            var sides = frame.unset.iterator();
+            while (sides.next()) |side| if (frame.sets(side.whole())) set.insert(side.whole());
         }
         return set;
     }
@@ -2874,6 +2943,23 @@ test "a partial of a struct with an optional field can set it to null" {
     try std.testing.expectEqual(@as(?Color, null), cleared.background.?);
     try std.testing.expectEqual(@as(??Color, null), (Look2{}).background);
     try std.testing.expect(look.isSet());
+}
+
+test "keyframes are split in the properties of which one sets some sides alone" {
+    const left: Animatable.Side.Set = .initOne(.inset_left);
+    const frames = [_]Keyframe{
+        .{ .offset = 0, .inset = .{}, .padding = .{}, .unset = left.complement() },
+        .{ .offset = 1, .margin = .{}, .radius = .all(4) },
+    };
+    try std.testing.expect(frames[0].setsSide(.inset_left));
+    try std.testing.expect(!frames[0].setsSide(.inset_top));
+    try std.testing.expect(!frames[0].setsSide(.margin_left));
+    try std.testing.expect(frames[0].isSplit(.inset));
+    try std.testing.expect(!frames[0].isSplit(.margin));
+    const keyframes: Keyframes = .{ .name = "move", .frames = &frames };
+    try std.testing.expectEqual(Animatable.Set.initMany(&.{ .inset, .padding }), keyframes.split());
+    try std.testing.expectEqual([4]Animatable.Side{ .radius_top_left, .radius_top_right, .radius_bottom_right, .radius_bottom_left }, Animatable.Side.of(.radius).?);
+    for (std.enums.values(Animatable.Side)) |side| try std.testing.expect(std.mem.findScalar(Animatable.Side, &Animatable.Side.of(side.whole()).?, side) != null);
 }
 
 test "resolved text properties take what a text sets over what it inherits" {

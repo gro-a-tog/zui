@@ -346,6 +346,16 @@ pub const View = struct {
         return if (parent == node) view.handed_flow else view.flows.items[parent];
     }
 
+    /// The flow of element `node` of `tape`, whose computed style is `computed`,
+    /// while the view keeps any.
+    noinline fn flowOf(view: *const View, tape: *const Tape, node: u32, computed: *const Style) logical.Flow {
+        const outer = view.flowAround(tape, node).?;
+        return .{
+            .mode = modeOf(computed) orelse outer.mode,
+            .is_rtl = if (computed.text_direction) |direction| direction == .right_to_left else outer.is_rtl,
+        };
+    }
+
     /// Whether element `node` of `tape` lies in another flow than the initial
     /// one, or has a mode that its body declared, which the rules around it may
     /// take back.
@@ -1203,6 +1213,7 @@ fn noteMotions(styles: *Styles) void {
     styles.declares_customs = styles.rules.custom_applications.len != 0 or styles.motions.custom_frames.len != 0;
     if (styles.motions.stepping.len != 0) styles.noteStepping();
     if (styles.motions.mayMove(styles.handedDown())) styles.rules.features.insert(.moved_inherited);
+    if (styles.motions.follows_flow) styles.rules.features.insert(.flow);
     if (styles.motions.has_stated) styles.rules.may_state_unlooked = true;
     styles.matched.marked = if (styles.rules.has_records) &styles.rules.record_rules else null;
 }
@@ -2429,7 +2440,7 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
         // Asked here, so that an element of a sheet with none calls nothing.
         const own_customs = if (styles.steps_customs) try styles.stepCustoms(core, element, entries, outer_customs) else outer_customs;
         view.customs.items[node] = own_customs;
-        const subject: Rules.Subject = .{ .core = core, .element = element };
+        var subject: Rules.Subject = .{ .core = core, .element = element };
         const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &subject);
         if (contained.container) |found| {
             try view.containers.append(gpa, .{ .node = node, .container = found, .size = sizeOf(core, row, view, node) });
@@ -2506,13 +2517,14 @@ fn restyleViewIn(styles: *Styles, core: *Core, row: u32, comptime extended: bool
                 has_own = true;
                 if (marks_mode) own.spacing = try styles.markImportantMode(shared.applicable.items, own.spacing);
                 if (hyphenates) hyphenated = shared.applicable.items;
+                if (tracks_flow) subject.flow = view.flowOf(tape, node, computed);
                 const moves = try styles.motions.resolve(gpa, &styles.rules, shared.applicable.items, &subject);
                 if (moves.sizes) |own_sizes| try view.sizes.append(gpa, .{ .node = node, .sizes = own_sizes });
                 if (moves.transition) |list| if (!has_run) try animation.keepBefore(core, row, node, list, .whole);
                 if (moves.transition != null or moves.animation != null) try view.motions.append(gpa, .{
                     .node = node,
                     .transition = moves.transition,
-                    .animation = if (styles.motions.waiting_rules.len != 0) try styles.readKeyframes(core, element, outer, own, own_customs, moves.animation) else moves.animation,
+                    .animation = if (styles.motions.waiting_rules.len != 0) try styles.readKeyframes(core, element, outer, own, own_customs, subject.flow, moves.animation) else moves.animation,
                     .transform = moves.transform,
                     .starting = moves.starting,
                     .sizes = if (styles.motions.sets_sizes) styles.sizesOf(core, row, node) else .numeric_only,
@@ -3731,7 +3743,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     // A custom property inherits, so a change of the element's reaches
     // every element inside it.
     if (own_customs != view.customs.items[node]) return styles.restyleView(core, row);
-    const subject: Rules.Subject = .{ .core = core, .element = element };
+    var subject: Rules.Subject = .{ .core = core, .element = element };
     const contained: Contained = if (styles.rules.container_applications.len == 0) .{} else try styles.containedAmong(entries, &subject);
     const has_new_container = try setContainer(gpa, core, row, view, node, contained.container);
     if (has_new_container) styles.has_container_change = true;
@@ -3793,8 +3805,9 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
     if (has_new_markers) return styles.restyleView(core, row);
     // The transitions the element's new values call for start as a body's
     // change starts them.
+    if (view.flows.items.len > node) subject.flow = view.flowOf(tape, node, &styled.computed);
     var moves = try styles.motions.resolve(gpa, &styles.rules, applicable, &subject);
-    if (styles.motions.waiting_rules.len != 0) moves.animation = try styles.readKeyframes(core, element, outer, own, own_customs, moves.animation);
+    if (styles.motions.waiting_rules.len != 0) moves.animation = try styles.readKeyframes(core, element, outer, own, own_customs, subject.flow, moves.animation);
     try styles.setMotions(core, row, node, moves);
     const group = if (std.meta.eql(own, style.Inherited{})) outer else try core.groups.step(gpa, outer, own);
     if (group != view.groups.items[node]) return styles.restyleView(core, row);
@@ -3942,8 +3955,9 @@ fn recordLive(styles: *Styles, core: *const Core, element: tree.Element, outer: 
 
 /// `declared`, the animation of `element`, with its keyframes read where their values need
 /// what the element knows: its custom properties `customs`, and the font
-/// and the color that its `own` over those of the group `outer` give it.
-noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Element, outer: inherit.Group, own: style.Inherited, customs: Customs.Map, declared: ?*const style.Animation) Allocator.Error!?*const style.Animation {
+/// and the color that its `own` over those of the group `outer` give it, and its
+/// `flow`.
+noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Element, outer: inherit.Group, own: style.Inherited, customs: Customs.Map, flow: logical.Flow, declared: ?*const style.Animation) Allocator.Error!?*const style.Animation {
     const animated = declared orelse return null;
     const around = core.groups.get(outer);
     const shown = around.with(own);
@@ -3960,7 +3974,7 @@ noinline fn readKeyframes(styles: *Styles, core: *const Core, element: tree.Elem
         // Below 0 it is a number.
         if (shown.line_height > 0) up.line_height.? /= zoom;
     }
-    const read = try styles.own_keyframes.resolve(core.gpa, styles, &up, animated, zoom);
+    const read = try styles.own_keyframes.resolve(core.gpa, styles, &up, animated, zoom, flow);
     if (up.failure) |err| return err;
     return read;
 }

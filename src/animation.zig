@@ -326,7 +326,7 @@ pub const Shown = struct {
     /// `isInterpolable` for two values of which `held` holds one. Out of line,
     /// as few motions move one.
     noinline fn canReshape(a: Shown, b: Shown) bool {
-        if (a.class == .lengths or b.class == .lengths) return a.class != .discrete and b.class != .discrete;
+        if (a.class == .lengths or b.class == .lengths) return a.class != .discrete and b.class != .discrete and (heldLengths(a) orelse &length_lists.List{}).isMovable() and (heldLengths(b) orelse &length_lists.List{}).isMovable();
         if (a.isShadow() or b.isShadow()) return a.isShadow() and b.isShadow() and shadows.isInterpolable(a.items().slice(), b.items().slice());
         if (a.class == .border or b.class == .border) return a.class == b.class and a.held.border.isMovable(b.held.border);
         return a.held.clip != null and b.held.clip != null and a.held.clip.?.isMovable(b.held.clip.?);
@@ -370,11 +370,15 @@ pub const Shown = struct {
     }
 
     /// `lengthList` of a value of `property`, whose numbers are otherwise where
-    /// it is a radius, as `radiiShown` has them.
+    /// it is a radius, as `radiiShown` has them, or widths of a border.
     fn lengthsAs(shown: Shown, property: Property) length_lists.List {
-        if (property != .radius or shown.class == .lengths) return shown.lengthList();
+        if ((property != .radius and property != .border_widths) or shown.class == .lengths) return shown.lengthList();
         const values: [@typeInfo(Vector).vector.len]f32 = shown.vector;
         var list: length_lists.List = .{};
+        if (property == .border_widths) {
+            for (list.items[0..4], values[0..4]) |*of, px| of.* = .pixels(px);
+            return list;
+        }
         for (&list.items, 0..) |*of, i| of.* = switch (shown.class) {
             .percent => .share(values[i]),
             .other => .pixels(values[i]),
@@ -580,6 +584,8 @@ pub const Keyframed = struct {
     keyframes: *const style.Keyframes,
     /// The properties that `keyframes` sets, as `runThrough` found them.
     sets: Property.Set = .empty,
+    /// Those of them of which a keyframe sets some sides or corners alone.
+    split: Property.Set = .empty,
     /// A hash of the keyframes' name, which tells another animation from
     /// this one across a new sheet.
     name: u64,
@@ -620,6 +626,7 @@ pub const Keyframed = struct {
     pub fn runThrough(keyframed: *Keyframed, keyframes: *const style.Keyframes) void {
         keyframed.keyframes = keyframes;
         keyframed.sets = keyframes.properties();
+        keyframed.split = keyframes.split();
         keyframed.is_inherited = keyframed.sets.intersectWith(inherited).count() != 0;
     }
 
@@ -1558,7 +1565,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             // (css-transitions-1 §starting, css-transitions-2
             // §defining-before-change-style).
             var held: length_lists.List = undefined;
-            var start = if (declared.isShadow()) try startOfShadows(core, row, key, node, property, starting, is_hidden) else if (bare.was and !is_hidden and outline_properties.contains(property)) outlineShown(null, property) else startOf(core, row, key, node, property, starting, is_hidden, &held);
+            var start = if (declared.isShadow()) try startOfShadows(core, row, key, node, property, starting, is_hidden) else if (bare.was and !is_hidden and outline_properties.contains(property)) outlineShown(null, property) else startOf(core, row, key, node, property, starting, declared, is_hidden, &held);
             if (property == .outline_color) if (start) |*from| inkOutline(core, row, node, from);
             if (start) |*from| if (from.class == .lengths) try keepLengthsBeside(table, gpa, key, property, from, after);
             if (holdsShape(property)) if (start) |*from| {
@@ -1596,7 +1603,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
             moving.delay = item.delay;
             moving.running = null;
             var held: length_lists.List = undefined;
-            const given = if (is_hidden) null else if (declared.isShadow()) try startingShadows(table, tape, gpa, key, node, property, starting) else startingOf(starting, property, tape, node, &held);
+            const given = if (is_hidden) null else if (declared.isShadow()) try startingShadows(table, tape, gpa, key, node, property, starting) else startingOf(starting, property, tape, node, declared, &held);
             if (declared.isShadow()) moving.moveBy(try listsWith(table, gpa, key, property, given));
             moving.settleAt(after);
             if (!is_hidden) {
@@ -1928,8 +1935,10 @@ noinline fn reserveLengths(table: *Table, tape: *const Tape, gpa: Allocator, key
                 is_held = is_held or shown.class == .lengths or (is_radius and shown.class != .number);
                 if (shown.class == .lengths) most = @max(most, list.countParts());
             }
-            // A step is between two of them.
-            parts += 2 * most;
+            const is_split = item.keyframes.split().contains(property);
+            is_held = is_held or (is_split and own.class == .discrete);
+            // A step is between two of them, or two for each side.
+            parts += (if (is_split) @as(usize, 8) else 2) * most;
         }
         if (!is_held) continue;
         try ensureStored(table, gpa, key, property);
@@ -2279,24 +2288,43 @@ fn declareFunctions(core: *Core, row: u32, key: Tape.Key, rest: Mat4, rest_funct
 }
 
 /// Where the transition of `property` of element `key`, which has no entry,
-/// starts: what it showed before the change, or what `starting` gives, or
-/// null when it rests where it is. `list` takes the lengths of `starting`.
-fn startOf(core: *const Core, row: u32, key: Tape.Key, node: u32, property: Property, starting: ?*const Starting, is_hidden: bool, list: *length_lists.List) ?Shown {
+/// starts: what it showed before the change, or what `starting` gives beside
+/// `declared`, or null when it rests where it is. `list` takes the lengths of
+/// `starting`.
+fn startOf(core: *const Core, row: u32, key: Tape.Key, node: u32, property: Property, starting: ?*const Starting, declared: Shown, is_hidden: bool, list: *length_lists.List) ?Shown {
     if (is_hidden) return null;
     if (beforeOf(core, row, key, property)) |before| switch (before) {
         .shown => |shown| return shown,
         .transform => return null,
         .none => {},
     };
-    return startingOf(starting, property, &core.views.items(.tape)[row], node, list);
+    return startingOf(starting, property, &core.views.items(.tape)[row], node, declared, list);
 }
 
-/// The value of `property` that `starting` gives, whose lengths go into `list`,
-/// or null for none.
-fn startingOf(starting: ?*const Starting, property: Property, tape: *const Tape, node: u32, list: *length_lists.List) ?Shown {
+/// The value of `property` that `starting` gives, with each side it leaves out
+/// as `declared`, the element's own, has it. Its lengths go into `list`. Null for
+/// none.
+fn startingOf(starting: ?*const Starting, property: Property, tape: *const Tape, node: u32, declared: Shown, list: *length_lists.List) ?Shown {
     const found = starting orelse return null;
     if (property == .transform or !found.values.sets(property)) return null;
-    return encodeKeyframe(&found.values, property, tape, node, list);
+    const shown = encodeKeyframe(&found.values, property, tape, node, list);
+    return if (found.values.isSplit(property) and declared.class != .discrete) startingSides(&found.values, property, shown, declared, list) else shown;
+}
+
+/// `shown`, which `values` gives of `property`, with each side that they leave
+/// out as `declared` has it, in `list`. Out of line, as few rules start one side.
+noinline fn startingSides(values: *const style.Keyframe, property: Property, shown: Shown, declared: Shown, list: *length_lists.List) Shown {
+    var sides = shown.lengthsAs(property);
+    const own = declared.lengthsAs(property);
+    const width: usize = if (property == .radius) 2 else 1;
+    for (Property.Side.of(property).?, 0..) |side, i| {
+        if (values.setsSide(side)) continue;
+        const bit = @as(u4, 1) << @intCast(i);
+        sides.autos = (sides.autos & ~bit) | (own.autos & bit);
+        @memcpy(sides.items[i * width ..][0..width], own.items[i * width ..][0..width]);
+    }
+    list.* = sides;
+    return shownIn(list, property);
 }
 
 /// What element `key` of the view at row `row` showed of `property` before
@@ -2852,7 +2880,7 @@ fn stacked(table: *const Table, tape: *const Tape, key: Tape.Key, property: Prop
         const keyframed = &entry.value.keyframes;
         if (!keyframed.sets.contains(property)) continue;
         const at = css.sample(keyframed.timing, keyframed.elapsed(now)) orelse continue;
-        under = keyframeValue(keyframed, stored, tape, property, at, under);
+        under = if (keyframed.split.contains(property)) keyframeSides(keyframed, stored, tape, property, at, under) else keyframeValue(keyframed, stored, tape, property, at, under);
     }
     return under;
 }
@@ -2871,6 +2899,43 @@ pub fn heldColor(table: *const Table, tape: *const Tape, key: Tape.Key) Shown {
 /// two it adds at 0 and at 1.
 const max_stops = 32;
 
+/// The keyframes that set a property, or one side of it, where they stand, with
+/// the element's own value at 0 and at 1 where none does (css-animations-1 §3).
+const Stops = struct {
+    stops: [max_stops]css.Stop,
+    /// The keyframe at each, or null for the element's own value.
+    frames: [max_stops]?*const style.Keyframe,
+    len: usize,
+
+    /// Finds those of `property`, or of its side `side`.
+    inline fn gather(found: *Stops, keyframed: *const Keyframed, property: Property, side: ?Property.Side) void {
+        var len: usize = 0;
+        for (keyframed.keyframes.frames) |*frame| {
+            if (!(if (side) |one| frame.setsSide(one) else frame.sets(property))) continue;
+            if (len == 0 and frame.offset > 0) {
+                found.stops[0] = .{ .offset = 0, .easing = keyframed.easing };
+                found.frames[0] = null;
+                len = 1;
+            }
+            if (len == max_stops - 1) break;
+            found.stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse keyframed.easing };
+            found.frames[len] = frame;
+            len += 1;
+        }
+        if (len != 0 and found.stops[len - 1].offset < 1) {
+            found.stops[len] = .{ .offset = 1, .easing = keyframed.easing };
+            found.frames[len] = null;
+            len += 1;
+        }
+        found.len = len;
+    }
+
+    /// The two of them that `at` is between.
+    inline fn around(found: *const Stops, at: f32) css.Interval {
+        return if (found.len == 1) .{ .first = 0, .second = 0, .fraction = 0 } else css.between(found.stops[0..found.len], at);
+    }
+};
+
 /// The value of `property` that `keyframed` gives at `at` over `base`,
 /// between the two keyframes that set it on either side, with `base` at 0
 /// and 1 where none does (css-animations-1 §3). A discrete value changes
@@ -2878,28 +2943,11 @@ const max_stops = 32;
 /// shadows of an element that shows more than one, and lengths that a function
 /// gives.
 fn keyframeValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tape, property: Property, at: f32, base: Shown) Shown {
-    var stops: [max_stops]css.Stop = undefined;
-    var frames: [max_stops]?*const style.Keyframe = undefined;
-    var len: usize = 0;
-    for (keyframed.keyframes.frames) |*frame| {
-        if (!frame.sets(property)) continue;
-        if (len == 0 and frame.offset > 0) {
-            stops[0] = .{ .offset = 0, .easing = keyframed.easing };
-            frames[0] = null;
-            len = 1;
-        }
-        if (len == max_stops - 1) break;
-        stops[len] = .{ .offset = frame.offset, .easing = frame.easing orelse keyframed.easing };
-        frames[len] = frame;
-        len += 1;
-    }
-    if (len == 0) return base;
-    if (stops[len - 1].offset < 1) {
-        stops[len] = .{ .offset = 1, .easing = keyframed.easing };
-        frames[len] = null;
-        len += 1;
-    }
-    const interval: css.Interval = if (len == 1) .{ .first = 0, .second = 0, .fraction = 0 } else css.between(stops[0..len], at);
+    var stops: Stops = undefined;
+    stops.gather(keyframed, property, null);
+    if (stops.len == 0) return base;
+    const frames = &stops.frames;
+    const interval = stops.around(at);
     if (base.isShadow()) if (stored) |found| {
         const kept = &found.shadows;
         const from = frameList(keyframed, kept.slots.getPtr(.first), tape, property, frames[interval.first], &base);
@@ -2928,6 +2976,78 @@ fn keyframeValue(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tap
     if (from.isShadow()) return .ofShadow(vector, shadowBetween(from, to));
     const class = if (to.class == .percent or from.is_none) to.class else from.class;
     return .{ .vector = vector, .class = class, .autos = from.autos, .filters = from.filters };
+}
+
+/// `keyframeValue` for a property of which some keyframe sets some sides or
+/// corners alone: each goes between the keyframes that set it, and one that none
+/// sets stays as `base` has it. Out of line, as few keyframes set one side.
+noinline fn keyframeSides(keyframed: *const Keyframed, stored: ?*Stored, tape: *const Tape, property: Property, at: f32, base: Shown) Shown {
+    var own = base.lengthsAs(property);
+    // The element's record alone holds a function that does not move, such as
+    // `anchor()`, on each side that no motion wrote.
+    if (base.class == .discrete) {
+        const left = read(tape, keyframed.node, property, &own);
+        if (left.class != .discrete) own = left.lengthsAs(property);
+    }
+    var local: length_lists.Lists.Shown = .{};
+    const lists = if (stored) |found| found.lengths else null;
+    const shown = if (lists) |found| found.start(0) else &local;
+    const width: usize = if (property == .radius) 2 else 1;
+    for (Property.Side.of(property).?, 0..) |side, i| {
+        const bit = @as(u4, 1) << @intCast(i);
+        var stops: Stops = undefined;
+        stops.gather(keyframed, property, side);
+        const interval: css.Interval = if (stops.len == 0) .{ .first = 0, .second = 0, .fraction = 0 } else stops.around(at);
+        const frames: [2]?*const style.Keyframe = if (stops.len == 0) .{ null, null } else .{ stops.frames[interval.first], stops.frames[interval.second] };
+        var ends: [2]length_lists.List = @splat(own);
+        for (&ends, frames) |*end, frame| if (frame) |found| {
+            var list: length_lists.List = undefined;
+            end.* = encodeKeyframe(found, property, tape, keyframed.node, &list).lengthsAs(property);
+        };
+        const nearer = &ends[@intFromBool(interval.fraction >= 0.5)];
+        const is_auto = [2]bool{ ends[0].autos & bit != 0, ends[1].autos & bit != 0 };
+        shown.list.autos |= nearer.autos & bit;
+        // One that is `auto` at one end stands where it is at the other.
+        const weights: [2]f32 = if (is_auto[0] == is_auto[1]) .{ 1 - interval.fraction, interval.fraction } else if (is_auto[0]) .{ 0, 1 } else .{ 1, 0 };
+        for (i * width..(i + 1) * width) |n| {
+            if (!ends[0].moves(n) or !ends[1].moves(n)) {
+                shown.list.items[n] = nearer.items[n];
+                continue;
+            }
+            var under: f32 = 0;
+            if (keyframed.composition != .replace and own.autos & bit == 0 and own.moves(n)) for (frames, is_auto, weights) |frame, stands, weight| {
+                if (frame != null and !stands) under += weight;
+            };
+            shown.list.items[n] = shown.sums.add(&.{ .{ .of = ends[0].items[n], .weight = weights[0] }, .{ .of = ends[1].items[n], .weight = weights[1] }, .{ .of = own.items[n], .weight = under } });
+        }
+    }
+    return if (lists == null) shownIn(&shown.list, property) else .ofLengths(&shown.list);
+}
+
+/// `list`, the lengths of the sides or the corners of `property`, as the numbers
+/// that move among themselves where there are such, as `Shown.lengthsAs` reads
+/// them.
+fn shownIn(list: *const length_lists.List, property: Property) Shown {
+    var pixels: [length_lists.List.max]f32 = undefined;
+    var shares: [length_lists.List.max]f32 = undefined;
+    for (&list.items, &pixels, &shares) |item, *px, *share| {
+        if (item.calculation != null) return .ofLengths(list);
+        px.*, share.* = .{ item.distance.px, item.distance.percent };
+    }
+    switch (property) {
+        .border_widths => return numbers(4, pixels[0..4].*),
+        .radius => {
+            const has_share = !css.eql(shares, @splat(0));
+            if (has_share) return if (css.eql(pixels, @splat(0))) .{ .vector = shares, .class = .percent } else .ofLengths(list);
+            const own = [4]f32{ pixels[0], pixels[2], pixels[4], pixels[6] };
+            return if (std.mem.eql(f32, &own, &.{ pixels[1], pixels[3], pixels[5], pixels[7] })) numbers(4, own) else .{ .vector = pixels, .class = .other };
+        },
+        else => {
+            var vector: [length_lists.List.max]f32 = undefined;
+            for (0..4) |side| vector[2 * side ..][0..2].* = .{ pixels[side], shares[side] };
+            return .{ .vector = vector, .autos = list.autos };
+        },
+    }
 }
 
 /// The class of one shadow on its way between two that interpolate, of which

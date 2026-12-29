@@ -11,6 +11,7 @@ const Core = @import("../Window.zig");
 const Index = @import("match/Index.zig");
 const Input = @import("match/Input.zig");
 const LinearPoints = @import("LinearPoints.zig");
+const logical = @import("logical.zig");
 const properties = @import("properties.zig");
 const OwnMotions = @import("cascade/OwnMotions.zig");
 const Rules = @import("cascade/Rules.zig");
@@ -26,6 +27,7 @@ const motion = @import("../motion.zig");
 const space = @import("../space.zig");
 const style = @import("../style.zig");
 const deep = @import("../style/deep.zig");
+const Side = style.Animatable.Side;
 const tree = @import("tree.zig");
 const Token = tokenizer.Token;
 const Attachment = animation.timelines.Attachment;
@@ -52,6 +54,8 @@ starting_runs: []const Sheet.Range,
 /// What the winners of an element's longhands and of its starting style
 /// built, by the winners.
 built: BuiltMap = .empty,
+/// Each `Rare` that an element had, in whose place its keys name it.
+rares: std.array_hash_map.Auto(Rare, void) = .empty,
 /// Where a `@keyframes` rule stands inside `@media`, for each of
 /// `keyframes` its rule, the gate around it and its layer's place, and
 /// whether it applies now. Empty in any other sheet.
@@ -113,9 +117,12 @@ timelines: css_timelines.Declarations,
 /// Whether a transition moves `color` and not every property, in a sheet
 /// where an element may draw in its color, as `inkedBy` finds.
 moves_ink: bool = false,
-/// For each of `keyframes`, its rule, where a value of it needs the element
-/// that runs it (`Rules.needsOfKeyframe`) or its zoom, or `none`. Empty where the sheet
-/// has no such value.
+/// Whether keyframes or a starting style set a flow-relative property, whose
+/// sides are those of the element's flow.
+follows_flow: bool = false,
+/// For each of `keyframes`, its rule, where it needs the element that runs it
+/// for a value (`Rules.needsOfKeyframe`), its zoom or its flow, or `none`. Empty
+/// where the sheet has no such rule.
 waiting_rules: []const u32 = &.{},
 /// The items of the animations of `built` whose keyframes hold such a value,
 /// which `OwnKeyframes` reads for each element.
@@ -202,45 +209,58 @@ pub const Winners = [longhand_count]u32;
 
 const animatable_count = @typeInfo(style.Animatable).@"enum".field_names.len;
 
-/// For each property of `style.Animatable`, the index into `startings` of
-/// the declaration that gives the element's starting style its value, or
-/// `none`.
-pub const StartingWinners = [animatable_count]u32;
+/// For each property of `style.Animatable`, and after them for each `Side`, the
+/// index into `startings` of the declaration that gives the element's starting
+/// style its value, or `none`. A property that has sides has none itself.
+pub const StartingWinners = [animatable_count + @typeInfo(Side).@"enum".field_names.len]u32;
+
+/// What an important declaration of an element holds against its animations
+/// (css-cascade-5 §cascade-sort).
+pub const Fixed = struct {
+    /// The properties that have no sides, every part of which one sets.
+    properties: style.Animatable.Set = .empty,
+    sides: Side.Set = .empty,
+
+    fn isEmpty(fixed: Fixed) bool {
+        return fixed.properties.count() == 0 and fixed.sides.count() == 0;
+    }
+};
 
 /// What one element's motions are built from.
 pub const Key = struct {
     winners: Winners,
-    /// Read, as `fixed` is, only where `has_more` says, as few elements have
-    /// a starting style or an important declaration beside an animation.
-    starting: StartingWinners,
-    /// The properties that an important declaration holds against the
-    /// element's animations.
-    fixed: style.Animatable.Set = .empty,
-    /// The properties that the element draws in its `color`, and that a
-    /// transition of the color moves.
-    inked: style.Animatable.Set = .empty,
-    /// What the element's animations follow, as
-    /// `css_timelines.Declarations.followedBy` reads it, or `none` for the clock.
-    timeline: u32 = none,
-    has_more: bool = false,
+    /// The place in `rares` of what few elements have beside their winners, or
+    /// `none`.
+    rare: u32 = none,
 
-    /// Hashes and compares the winners, and the rest of a key that has more,
-    /// each in one call of `std.hash.Wyhash.hash`.
     pub const Context = struct {
         pub fn hash(_: Context, key: Key) u64 {
-            const winners = std.hash.Wyhash.hash(0, std.mem.asBytes(&key.winners));
-            if (!key.has_more) return winners;
-            return std.hash.Wyhash.hash(winners ^ key.fixed.bits.mask ^ @bitReverse(@as(u64, key.inked.bits.mask)) ^ std.hash.int(@as(u64, key.timeline)), std.mem.asBytes(&key.starting));
+            return std.hash.Wyhash.hash(key.rare, std.mem.asBytes(&key.winners));
         }
 
         /// Compares the winners as one vector of their known length, with no
         /// length check and no loop.
         pub fn eql(_: Context, a: Key, b: Key) bool {
             const Lanes = @Vector(longhand_count, u32);
-            if (a.has_more != b.has_more or @reduce(.Or, @as(Lanes, a.winners) != @as(Lanes, b.winners))) return false;
-            return !a.has_more or (std.mem.eql(u32, &a.starting, &b.starting) and a.fixed.eql(b.fixed) and a.inked.eql(b.inked) and a.timeline == b.timeline);
+            return a.rare == b.rare and @reduce(.And, @as(Lanes, a.winners) == @as(Lanes, b.winners));
         }
     };
+};
+
+/// What an element has beside its winners where it has a starting style, an
+/// important declaration beside an animation, a timeline, or a transition of the
+/// color that it draws in.
+pub const Rare = struct {
+    starting: StartingWinners = @splat(none),
+    fixed: Fixed = .{},
+    /// The properties that the element draws in its `color`, and that a
+    /// transition of the color moves.
+    inked: style.Animatable.Set = .empty,
+    /// What the element's animations follow, as
+    /// `css_timelines.Declarations.followedBy` reads it, or `none` for the clock.
+    timeline: u32 = none,
+    /// The flow that the flow-relative declarations of `starting` follow.
+    flow: logical.Flow = .initial,
 };
 
 /// One declaration inside `@starting-style`: what it gives the style an
@@ -253,6 +273,9 @@ pub const StartingRead = struct {
     values: style.Keyframe,
     /// The functions of the `transform` it sets.
     transform: ?*const style.TransformList = null,
+    /// Whether its sides are those of the initial flow, which the element's own
+    /// turns.
+    is_flowed: bool = false,
 };
 
 pub const none = std.math.maxInt(u32);
@@ -266,8 +289,7 @@ const Gated = struct { rule: u32, gate: u32, layer: u32, applies: bool };
 pub const Waiting = struct {
     /// Their rule in the sheet.
     rule: u32,
-    /// The properties an important declaration holds against them.
-    fixed: style.Animatable.Set,
+    fixed: Fixed,
 };
 
 /// What one element's winners make.
@@ -524,11 +546,12 @@ pub fn init(gpa: Allocator, rules: *const Rules, points: *LinearPoints) Allocato
         .step_frames = step_frames,
         .step_runs = step_runs,
         .stepping = stepping,
+        .follows_flow = builder.follows_flow,
         .waiting_rules = waiting_rules,
         .gated = gated,
         .moves_ink = movesColorAlone(reads, builder.items.items) and rules.drawsInColor(),
         .weighs_animations = keyframes.len != 0 and for (rules.applications) |application| {
-            if (application.is_important and animatableOf(application.property) != null) break true;
+            if (application.is_important and isMoved(application.property)) break true;
         } else timeline_declarations.runs.len != 0,
         .timelines = timeline_declarations,
     };
@@ -558,7 +581,7 @@ fn isMotion(motions: *const Motions, rules: *const Rules, entry: u32) bool {
     if (run.start != run.end or motions.timelines.declares(rule)) return true;
     if (!motions.weighs_animations) return false;
     return for (rules.applicationsOf(entry)) |application| {
-        if (application.is_important and animatableOf(application.property) != null) break true;
+        if (application.is_important and isMoved(application.property)) break true;
     } else false;
 }
 
@@ -584,6 +607,7 @@ pub fn deinit(motions: *Motions, gpa: Allocator) void {
     var before = motions.built_before.valueIterator();
     while (before.next()) |built| built.deinit(gpa);
     motions.built_before.deinit(gpa);
+    motions.rares.deinit(gpa);
     gpa.free(motions.gated);
     motions.own_arena.promote(gpa).deinit();
     motions.forgotten.promote(gpa).deinit();
@@ -601,7 +625,7 @@ pub inline fn resolve(motions: *Motions, gpa: Allocator, rules: *const Rules, en
 }
 
 noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject) Allocator.Error!Built {
-    var key: Key = .{ .winners = @splat(none), .starting = undefined };
+    var key: Key = .{ .winners = @splat(none) };
     const winners = &key.winners;
     var ranks: [longhand_count]Rules.Rank = undefined;
     for (entries) |entry| {
@@ -624,20 +648,14 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     // Only a transition moves the functions of a transform or starts from
     // a starting style, so an element with none builds what its other
     // winners make.
-    if (!hasTransition(winners.*)) {
-        winners[@backingInt(Longhand.transform)] = none;
-    } else if (motions.startings.len != 0) {
-        key.starting = @splat(none);
-        key.has_more = motions.startingWinners(rules, entries, subject, &key.starting);
-    }
-    if (motions.weighs_animations and winners[@backingInt(Longhand.animation_name)] != none) try motions.weighAnimation(gpa, rules, entries, subject, &key);
-    if (motions.moves_ink and winners[@backingInt(Longhand.transition_property)] != none) {
-        key.inked = inkedBy(rules, entries, subject);
-        if (key.inked.count() != 0) {
-            if (!key.has_more) key.starting = @splat(none);
-            key.has_more = true;
-        }
-    }
+    const has_transition = hasTransition(winners.*);
+    if (!has_transition) winners[@backingInt(Longhand.transform)] = none;
+    const parts: Parts = .{
+        .starting = has_transition and motions.startings.len != 0,
+        .animation = motions.weighs_animations and winners[@backingInt(Longhand.animation_name)] != none,
+        .inked = motions.moves_ink and winners[@backingInt(Longhand.transition_property)] != none,
+    };
+    if (parts != Parts{}) key.rare = try motions.rareOf(gpa, rules, entries, subject, parts);
     const found = try motions.built.getOrPut(gpa, key);
     if (!found.found_existing) {
         errdefer _ = motions.built.remove(key);
@@ -646,14 +664,29 @@ noinline fn resolveReads(motions: *Motions, gpa: Allocator, rules: *const Rules,
     return found.value_ptr.*;
 }
 
-/// Adds to `key`, that of the element `subject` which has an animation, the
-/// properties that hold against it and what it follows.
-noinline fn weighAnimation(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, key: *Key) Allocator.Error!void {
-    key.fixed = fixedBy(rules, entries);
-    key.timeline = try motions.timelines.followedOf(gpa, rules, entries, subject);
-    if (key.fixed.count() == 0 and key.timeline == none) return;
-    if (!key.has_more) key.starting = @splat(none);
-    key.has_more = true;
+/// Which parts of `Rare` an element may have.
+const Parts = bitpack struct(u3) { starting: bool = false, animation: bool = false, inked: bool = false };
+
+/// The place in `rares` of what `entries` give the element `subject` of `parts`,
+/// or `none` where they give nothing.
+noinline fn rareOf(motions: *Motions, gpa: Allocator, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, parts: Parts) Allocator.Error!u32 {
+    const flow: logical.Flow = if (subject) |element| element.flow else .initial;
+    var rare: Rare = .{};
+    var has_any = false;
+    if (parts.starting and motions.startingWinners(rules, entries, subject, &rare.starting)) {
+        rare.flow = flow;
+        has_any = true;
+    }
+    if (parts.animation) {
+        rare.fixed = fixedBy(rules, entries, flow);
+        rare.timeline = try motions.timelines.followedOf(gpa, rules, entries, subject);
+        if (!rare.fixed.isEmpty() or rare.timeline != none) has_any = true;
+    }
+    if (parts.inked) {
+        rare.inked = inkedBy(rules, entries, subject);
+        if (rare.inked.count() != 0) has_any = true;
+    }
+    return if (has_any) @intCast((try motions.rares.getOrPut(gpa, rare)).index) else none;
 }
 
 /// Puts in the place of each of `winners` that waits for the element
@@ -800,11 +833,12 @@ fn winnerOf(motions: *const Motions, rules: *const Rules, longhand: Longhand, su
 
 /// Reads the one `@keyframes` rule of the sheet `source` into `arena` as the
 /// keyframes of `item`, which the rule stands in the place of, with their
-/// lengths times `zoom` and without the properties `fixed`.
-pub fn readKeyframesOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, current: ?geometry.Color, zoom: f32, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
+/// lengths times `zoom`, the sides of their flow-relative properties as `flow`
+/// has them, and without what `fixed` holds.
+pub fn readKeyframesOf(motions: *const Motions, gpa: Allocator, arena: *std.heap.ArenaAllocator, rules: *const Rules, source: [:0]const u8, item: *const style.Animation, current: ?geometry.Color, zoom: f32, flow: logical.Flow, fixed: Fixed) Allocator.Error!*const style.Keyframes {
     var sheet = try Sheet.parseRecovering(gpa, source);
     defer sheet.deinit(gpa);
-    var builder: Builder = .{ .gpa = gpa, .points = motions.points, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.*, .current = current };
+    var builder: Builder = .{ .gpa = gpa, .points = motions.points, .sheet = &sheet, .index = &rules.index, .skipped = &.{}, .layers = rules.layers, .starting_rules = &rules.starting_rules, .arena = arena.*, .current = current, .flow = flow };
     defer {
         arena.* = builder.arena;
         builder.arena = .init(gpa);
@@ -997,20 +1031,28 @@ pub fn stepTransitionsOf(motions: *const Motions, built: *const Built) *const St
     return if (built.steps == .none) comptime &StepTransitions.initFill(null) else &motions.step_transitions.items[@backingInt(built.steps)];
 }
 
-/// The properties whose every part an important declaration of `entries`
-/// sets, which wins over an animation (css-cascade-5 §cascade-sort).
-noinline fn fixedBy(rules: *const Rules, entries: []const u32) style.Animatable.Set {
+/// What the important declarations of `entries` hold against the animations of
+/// an element whose flow is `flow`: each side by itself, and a property that has
+/// none where they set its every part.
+noinline fn fixedBy(rules: *const Rules, entries: []const u32, flow: logical.Flow) Fixed {
     var important: std.EnumSet(Style.Property) = .empty;
     for (entries) |entry| {
-        for (rules.applicationsOf(entry)) |application| if (application.is_important) important.insert(application.property);
+        for (rules.applicationsOf(entry)) |application| if (application.is_important) important.insert(application.flowing(flow, .initial)[0]);
     }
-    var fixed: style.Animatable.Set = .empty;
+    var fixed: Fixed = .{};
     var moving: style.Animatable.Set = .empty;
     for (std.enums.values(Style.Property)) |property| {
+        const is_important = important.contains(property);
+        const sides = sidesOf(property);
+        if (sides.count() != 0) {
+            if (is_important) fixed.sides.setUnion(sides);
+            continue;
+        }
         const animatable = animatableOf(property) orelse continue;
-        (if (important.contains(property)) &fixed else &moving).insert(animatable);
+        (if (is_important) &fixed.properties else &moving).insert(animatable);
     }
-    return fixed.differenceWith(moving);
+    fixed.properties = fixed.properties.differenceWith(moving);
+    return fixed;
 }
 
 /// The properties that `entries` give `currentcolor`. It computes to itself,
@@ -1066,7 +1108,8 @@ noinline fn inkedBy(rules: *const Rules, entries: []const u32, subject: ?*const 
 /// §defining-before-change-style). What the element sets itself is not
 /// weighed.
 fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []const u32, subject: ?*const Rules.Subject, winners: *StartingWinners) bool {
-    var ranks: [animatable_count]Rules.Rank = undefined;
+    var ranks: [@typeInfo(StartingWinners).array.len]Rules.Rank = undefined;
+    const flow: logical.Flow = if (subject) |element| element.flow else .initial;
     var has_any = false;
     for (entries) |entry| {
         const run = motions.starting_runs[rules.index.entries[entry].rule];
@@ -1074,9 +1117,11 @@ fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []cons
         for (motions.startings[run.start..run.end], run.start..) |read, r| {
             var rank = if (read.important) entry_ranks.important else entry_ranks.normal;
             rank.order = @intCast(@min(read.declaration, std.math.maxInt(u22)));
-            for (std.enums.values(style.Animatable)) |property| {
-                if (!read.values.sets(property)) continue;
-                const at = @backingInt(property);
+            for (0..winners.len) |slot| {
+                const at = switch (placeAt(slot)) {
+                    .property => |property| if (Side.of(property) == null and read.values.sets(property)) slot else continue,
+                    .side => |side| if (read.values.setsSide(side)) slotOf(if (read.is_flowed) flowedSide(side, flow) else side) else continue,
+                };
                 if (winners[at] != none and rank.isBelow(ranks[at])) continue;
                 winners[at] = @intCast(r);
                 ranks[at] = rank;
@@ -1087,12 +1132,60 @@ fn startingWinners(motions: *const Motions, rules: *const Rules, entries: []cons
     if (!has_any) return false;
     for (entries) |entry| {
         for (rules.applicationsOf(entry)) |application| {
-            const property = animatableOf(application.property) orelse continue;
-            const at = @backingInt(property);
-            if (winners[at] != none and ranks[at].isBelow(rules.ranksAt(entry, subject).of(application))) winners[at] = none;
+            const rank = rules.ranksAt(entry, subject).of(application);
+            const own = application.flowing(flow, .initial)[0];
+            var sides = sidesOf(own).iterator();
+            while (sides.next()) |side| {
+                const at = slotOf(side);
+                if (winners[at] != none and ranks[at].isBelow(rank)) winners[at] = none;
+            }
+            const at = @backingInt(animatableOf(own) orelse continue);
+            if (winners[at] != none and ranks[at].isBelow(rank)) winners[at] = none;
         }
     }
     return true;
+}
+
+/// What a place of `StartingWinners` is for.
+const Place = union(enum) { property: style.Animatable, side: Side };
+
+fn placeAt(slot: usize) Place {
+    return if (slot < animatable_count) .{ .property = @fromBackingInt(@intCast(slot)) } else .{ .side = @fromBackingInt(@intCast(slot - animatable_count)) };
+}
+
+fn slotOf(side: Side) usize {
+    return animatable_count + @as(usize, @backingInt(side));
+}
+
+/// The side or the corner that `side`, one of the initial flow, names in `flow`.
+fn flowedSide(side: Side, flow: logical.Flow) Side {
+    const property: Style.Property = switch (side) {
+        inline else => |tag| @field(Style.Property, @tagName(tag)),
+    };
+    var sides = sidesOf(Style.flowed(property, flow)).iterator();
+    return sides.next().?;
+}
+
+/// The sides or the corners that a property of the cascade sets of one of
+/// `Side`, or none.
+fn sidesOf(property: Style.Property) Side.Set {
+    switch (property) {
+        inline else => |tag| {
+            const name = @tagName(tag);
+            if (comptime @hasField(Side, name)) return comptime .initOne(@field(Side, name));
+            if (comptime !@hasField(style.Animatable, name)) return .empty;
+            return comptime if (Side.of(@field(style.Animatable, name))) |sides| .initMany(&sides) else .empty;
+        },
+    }
+}
+
+fn isFlowRelative(declaration: Sheet.Declaration) bool {
+    return logical.followsOf(declaration.property.text() orelse return false) != null;
+}
+
+/// Whether an animation or a transition moves what `property` sets.
+fn isMoved(property: Style.Property) bool {
+    return animatableOf(property) != null or sidesOf(property).count() != 0;
 }
 
 /// The property of `style.Animatable` that a property of the cascade sets,
@@ -1161,22 +1254,9 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
     defer motions.own_arena = own_arena.state;
     const arena = if (motions.isOwn(&key.winners)) own_arena.allocator() else motions.arena.allocator();
     const winners = key.winners;
+    const rare: *const Rare = if (key.rare == none) &.{} else &motions.rares.keys()[key.rare];
     var built: Built = .{};
-    var starting: ?*animation.Starting = null;
-    if (key.has_more) for (key.starting, 0..) |winner, at| {
-        if (winner == none) continue;
-        const kept = starting orelse made: {
-            const made = try arena.create(animation.Starting);
-            made.* = .{};
-            starting = made;
-            break :made made;
-        };
-        const read = motions.startings[winner];
-        switch (@as(style.Animatable, @fromBackingInt(@intCast(at)))) {
-            inline else => |property| @field(kept.values, @tagName(property)) = @field(read.values, @tagName(property)),
-        }
-        if (at == @backingInt(style.Animatable.transform)) kept.transform = read.transform;
-    };
+    const starting: ?*animation.Starting = if (std.mem.findNone(u32, &rare.starting, &.{none}) != null) try motions.startingOf(arena, rare) else null;
     built.starting = starting;
     if (winners[@backingInt(Longhand.interpolate_size)] != none) built.sizes = motions.listOf(winners, .interpolate_size, &.{.{ .sizes = .numeric_only }})[0].sizes;
     if (hasTransition(winners)) {
@@ -1204,11 +1284,11 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             if (item.allows_discrete or !item.properties.contains(.pointer_events)) continue;
             for (list[0 .. i + 1]) |*named| named.properties.remove(.pointer_events);
         }
-        const moves_color = key.inked.count() != 0 and for (list) |item| {
+        const moves_color = rare.inked.count() != 0 and for (list) |item| {
             if (item.properties.contains(.color)) break true;
         } else false;
         if (moves_color) {
-            var inked = key.inked;
+            var inked = rare.inked;
             // Shadows are more than their color, so an item that names them
             // moves them.
             for (list) |item| if (item.properties.contains(.shadow)) inked.remove(.shadow);
@@ -1245,7 +1325,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
             const index = motions.appliedKeyframes(name.keyframes orelse continue) orelse continue;
             const item = try arena.create(style.Animation);
             const duration = durationOf(durations[i % durations.len]);
-            const timeline = if (key.timeline == none) null else try motions.attach(arena, key.timeline, i, durations[i % durations.len]);
+            const timeline = if (rare.timeline == none) null else try motions.attach(arena, rare.timeline, i, durations[i % durations.len]);
             const run = motions.custom_runs[index];
             const step_run = motions.step_runs[index];
             count +%= 1;
@@ -1267,7 +1347,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 .index = count,
             });
             item.* = .{
-                .keyframes = try heldKeyframes(arena, try timedKeyframes(arena, try attachedKeyframes(arena, &motions.keyframes[index], timeline != null), duration), key.fixed),
+                .keyframes = try heldKeyframes(arena, try timedKeyframes(arena, try attachedKeyframes(arena, &motions.keyframes[index], timeline != null), duration), rare.fixed),
                 .duration = duration,
                 .easing = timed(easings[i % easings.len].easing, duration),
                 .delay = delays[i % delays.len].time,
@@ -1278,7 +1358,7 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
                 .composition = compositions[i % compositions.len].composition,
                 .timeline = timeline,
             };
-            if (motions.waiting_rules.len != 0 and motions.waiting_rules[index] != none) try motions.waiting.put(gpa, item, .{ .rule = motions.waiting_rules[index], .fixed = key.fixed });
+            if (motions.waiting_rules.len != 0 and motions.waiting_rules[index] != none) try motions.waiting.put(gpa, item, .{ .rule = motions.waiting_rules[index], .fixed = rare.fixed });
             if (last) |previous| previous.next = item else first = item;
             last = item;
         }
@@ -1286,6 +1366,32 @@ fn build(motions: *Motions, gpa: Allocator, key: Key) Allocator.Error!Built {
         built.custom_animations = custom_animations.items;
     }
     return built;
+}
+
+/// What the winners of `rare` among the declarations of `@starting-style` give, in
+/// `arena`.
+noinline fn startingOf(motions: *const Motions, arena: Allocator, rare: *const Rare) Allocator.Error!*animation.Starting {
+    const starting = try arena.create(animation.Starting);
+    starting.* = .{};
+    var merging: Merging = .init(&starting.values);
+    for (rare.starting, 0..) |winner, slot| {
+        if (winner == none) continue;
+        const read = &motions.startings[winner];
+        switch (placeAt(slot)) {
+            .property => |property| {
+                merging.add(&read.values, property);
+                if (property == .transform) starting.transform = read.transform;
+            },
+            .side => |side| {
+                const source = if (!read.is_flowed) side else for (Side.of(side.whole()).?) |own| {
+                    if (flowedSide(own, rare.flow) == side) break own;
+                } else unreachable;
+                merging.addSide(&read.values, source, side);
+            },
+        }
+    }
+    try merging.finish(arena);
+    return starting;
 }
 
 /// The duration that an item of `animation-duration` is on the clock.
@@ -1502,16 +1608,21 @@ fn timedKeyframes(arena: Allocator, keyframes: *const style.Keyframes, duration:
     return copy;
 }
 
-/// `keyframes`, or a copy in `arena` that moves no property of `fixed`.
-fn heldKeyframes(arena: Allocator, keyframes: *const style.Keyframes, fixed: style.Animatable.Set) Allocator.Error!*const style.Keyframes {
-    const held = fixed.intersectWith(keyframes.properties());
-    if (held.count() == 0) return keyframes;
+/// `keyframes`, or a copy in `arena` that moves nothing of `fixed`.
+fn heldKeyframes(arena: Allocator, keyframes: *const style.Keyframes, fixed: Fixed) Allocator.Error!*const style.Keyframes {
+    const moved = keyframes.properties();
+    const held = fixed.properties.intersectWith(moved);
+    var sides: Side.Set = .empty;
+    var each = fixed.sides.iterator();
+    while (each.next()) |side| if (moved.contains(side.whole())) sides.insert(side);
+    if (held.count() == 0 and sides.count() == 0) return keyframes;
     const frames = try arena.dupe(style.Keyframe, keyframes.frames);
     for (frames) |*frame| {
-        var names = held.iterator();
-        while (names.next()) |property| switch (property) {
-            inline else => |tag| @field(frame, @tagName(tag)) = null,
-        };
+        frame.unset.setUnion(sides);
+        inline for (comptime std.enums.values(style.Animatable)) |property| {
+            const is_held = if (comptime Side.of(property)) |own| frame.unset.supersetOf(comptime .initMany(&own)) else held.contains(property);
+            if (is_held) @field(frame, @tagName(property)) = null;
+        }
     }
     const copy = try arena.create(style.Keyframes);
     copy.* = .{ .name = keyframes.name, .frames = frames };
@@ -1540,15 +1651,12 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "background-color", &.{.background} },
         .{ "border", &.{ .border_color, .border_widths } },
         .{ "border-color", &.{.border_color} },
-        .{ "border-radius", &.{.radius} },
-        .{ "border-width", &.{.border_widths} },
         .{ "box-shadow", &.{.shadow} },
         .{ "color", &.{.color} },
         .{ "column-gap", &.{.gap} },
         .{ "gap", &.{.gap} },
         .{ "height", &.{.height} },
         .{ "opacity", &.{.opacity} },
-        .{ "padding", &.{.padding} },
         .{ "rotate", &.{.rotate} },
         .{ "row-gap", &.{.gap} },
         .{ "scale", &.{.scale} },
@@ -1558,16 +1666,6 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
         .{ "transform", &.{.transform} },
         .{ "translate", &.{.translate} },
         .{ "width", &.{.width} },
-        .{ "margin", &.{.margin} },
-        .{ "margin-top", &.{.margin} },
-        .{ "margin-right", &.{.margin} },
-        .{ "margin-bottom", &.{.margin} },
-        .{ "margin-left", &.{.margin} },
-        .{ "inset", &.{.inset} },
-        .{ "top", &.{.inset} },
-        .{ "right", &.{.inset} },
-        .{ "bottom", &.{.inset} },
-        .{ "left", &.{.inset} },
         .{ "min-width", &.{.min_width} },
         .{ "max-width", &.{.max_width} },
         .{ "min-height", &.{.min_height} },
@@ -1590,7 +1688,13 @@ fn animatedBy(name: []const u8) style.Animatable.Set {
     for (table) |entry| {
         if (std.ascii.eqlIgnoreCase(entry[0], name)) return .initMany(entry[1]);
     }
-    return .empty;
+    const known = (properties.lookup(name) orelse return .empty).text() orelse return .empty;
+    // One that names sides or corners, such as `margin-inline`, moves the
+    // property that has them.
+    return for (Style.propertiesOf(known)) |property| {
+        var sides = sidesOf(property).iterator();
+        if (sides.next()) |side| break .initOne(side.whole());
+    } else .empty;
 }
 
 /// Reads tokens of one value: its items, split at the commas outside any
@@ -1912,8 +2016,12 @@ const Builder = struct {
     /// Whether the sheet sets `zoom`, which multiplies the lengths of a
     /// keyframe by the zoom of each element that runs it.
     has_zoom: bool = false,
+    /// Whether a declaration names a flow-relative property, as `Motions` says.
+    follows_flow: bool = false,
     /// The color of the element whose own keyframes are read.
     current: ?geometry.Color = null,
+    /// Its writing mode and its direction.
+    flow: logical.Flow = .initial,
     /// `Rules.contextual`, among them the values of `Stepped` of the
     /// keyframes.
     contextual: []const Rules.Contextual = &.{},
@@ -1966,6 +2074,7 @@ const Builder = struct {
         var has_waiting = false;
         for (found.items) |r| {
             var needs: Rules.Needs = .empty;
+            var is_flowed = false;
             var inside = sheet.children(r);
             while (inside.next()) |k| {
                 const rule = sheet.rules[k];
@@ -1976,11 +2085,13 @@ const Builder = struct {
                     // css-animations-1 §keyframes: an important one is
                     // invalid here.
                     if (d.important) continue;
+                    is_flowed = is_flowed or isFlowRelative(d);
                     try b.readKeyframeValue(&frame, @intCast(read.items.len), d, &text.writer, &targets);
                 }
                 try read.append(b.gpa, frame);
             }
-            const is_waiting = b.has_zoom or needs.count() != 0;
+            b.follows_flow = b.follows_flow or is_flowed;
+            const is_waiting = b.has_zoom or is_flowed or needs.count() != 0;
             if (is_waiting) has_waiting = true;
             try b.waiting_rules.append(b.gpa, if (is_waiting) r else none);
         }
@@ -2032,9 +2143,9 @@ const Builder = struct {
                 if (earlier) |k| {
                     const group = b.frames.items[start + k .. kept];
                     std.mem.rotate(style.Keyframe, group, 1);
-                    merge(&group[group.len - 1], frame);
+                    try merge(b.arena.allocator(), &group[group.len - 1], &frame);
                 } else if (frame.range == null and kept > start and b.frames.items[kept - 1].offset == frame.offset) {
-                    merge(&b.frames.items[kept - 1], frame);
+                    try merge(b.arena.allocator(), &b.frames.items[kept - 1], &frame);
                 } else {
                     b.frames.items[kept] = frame;
                     kept += 1;
@@ -2120,6 +2231,8 @@ const Builder = struct {
         frame: u32,
         /// More than one of a shorthand.
         properties: style.Animatable.Set,
+        /// The sides and the corners of them that the declaration names.
+        sides: Side.Set,
         class: u32,
     };
 
@@ -2142,8 +2255,13 @@ const Builder = struct {
             frame.functions = try b.arena.allocator().dupe(style.TransformFunction, functions.items);
             return;
         }
-        const set = animatedBy(name);
+        const known = d.property.text() orelse return;
+        const flow: logical.Flow = if (logical.followsOf(known) == null) .initial else b.flow;
+        const turned = logical.turned(known, flow).property;
+        const set = animatedBy(logical.physicalOf(turned) orelse turned);
         if (set.count() == 0 or set.contains(.transform)) return;
+        var sides: Side.Set = .empty;
+        for (Style.propertiesOf(known)) |property| sides.setUnion(sidesOf(Style.flowed(property, flow)));
         const class: u32 = @intCast(targets.items.len);
         text.print(".k{d} {{ ", .{class}) catch return error.OutOfMemory;
         // A shadow and an outline that name no color take the element's.
@@ -2151,7 +2269,7 @@ const Builder = struct {
             text.print("color: #{x:0>2}{x:0>2}{x:0>2}{x:0>2}; ", .{ c.r, c.g, c.b, c.a }) catch return error.OutOfMemory;
         };
         text.print("{s}: {s} }}\n", .{ name, sheet.rangeText(d.value) }) catch return error.OutOfMemory;
-        try targets.append(b.gpa, .{ .frame = index, .properties = set, .class = class });
+        try targets.append(b.gpa, .{ .frame = index, .properties = set, .sides = sides, .class = class });
     }
 
     /// Reads the values `targets` note with `css.compile`, and writes each
@@ -2169,55 +2287,58 @@ const Builder = struct {
             error.ParseCss => return,
         };
         defer parsed.deinit(gpa);
-        var compiled = try classes.compile(gpa, &parsed);
+        var compiled = try classes.compileFlowing(gpa, &parsed, b.flow);
         defer compiled.deinit(gpa);
         for (targets) |target| {
             if (target.class >= compiled.classes.len) continue;
             const box = compiled.classes[target.class].class.box;
             const inherited = compiled.classes[target.class].class.text;
             const longhands = compiled.classes[target.class].longhands;
-            const frame = &frames[target.frame];
+            const into = &frames[target.frame];
+            var lengths: style.Keyframe.Lengths = .{};
+            var piece: style.Keyframe = .{ .offset = into.offset, .unset = target.sides.complement() };
+            const frame = &piece;
             var each = target.properties.iterator();
             while (each.next()) |property_set| switch (property_set) {
-                .background => frame.background = box.background orelse frame.background,
-                .border_color => frame.border_color = box.border.color orelse frame.border_color,
-                .border_widths => frame.border_widths = box.border.widths orelse frame.border_widths,
+                .background => frame.background = box.background,
+                .border_color => frame.border_color = box.border.color,
+                .border_widths => frame.border_widths = box.border.widths,
                 .radius => {
                     frame.radius = box.radius orelse continue;
-                    try setOffset(arena, frame, "radii", if (longhands.corner_radii) |*radii| try deep.dupe(arena, @as(?*const [4]style.paint.Contour.AnyRadius, radii)) else null);
+                    if (longhands.corner_radii) |*radii| lengths.radii = try deep.dupe(arena, @as(*const [4]style.paint.Contour.AnyRadius, radii));
                 },
                 .shadow => if (box.shadow) |shadow| {
                     const later: []const style.Shadow = if (box.more_shadows) |more| (if (more) |found| found.list else &.{}) else &.{};
                     frame.shadow = if (shadow) |first| try std.mem.concat(arena, style.Shadow, &.{ &.{first}, later }) else &.{};
                 },
-                .opacity => frame.opacity = box.opacity orelse frame.opacity,
+                .opacity => frame.opacity = box.opacity,
                 inline .width, .height, .min_width, .max_width, .min_height, .max_height => |property| {
                     const name = @tagName(property);
-                    const lengths = classes.lengthsOf(box);
-                    const calculation = @field(lengths.calculations, name);
+                    const held = classes.lengthsOf(box);
+                    const calculation = @field(held.calculations, name);
                     // A keyframe has no place for a size of content or of
                     // the room left, and sets nothing by one.
                     if (calculation) |found| if (found.* != .nodes) continue;
                     @field(frame, name) = @field(box, name) orelse continue;
-                    try setOffset(arena, frame, name, @field(lengths, name));
-                    try setCalculation(arena, frame, name, calculation);
+                    @field(lengths, name) = @field(held, name);
+                    @field(lengths.calculations, name) = try deep.dupe(arena, calculation);
                 },
                 .padding => {
                     frame.padding = box.padding orelse continue;
-                    const lengths = classes.lengthsOf(box);
-                    try setOffset(arena, frame, "padding_share", lengths.padding);
-                    try setCalculation(arena, frame, "padding", lengths.calculations.padding);
+                    const held = classes.lengthsOf(box);
+                    lengths.padding_share = held.padding;
+                    lengths.calculations.padding = try deep.dupe(arena, held.calculations.padding);
                 },
                 .gap => {
                     frame.gap = box.gap orelse continue;
-                    try setOffset(arena, frame, "gap_share", box.gap_percent orelse 0);
-                    try setCalculation(arena, frame, "column_gap", classes.lengthsOf(box).calculations.column_gap);
+                    lengths.gap_share = box.gap_percent orelse 0;
+                    lengths.calculations.column_gap = try deep.dupe(arena, classes.lengthsOf(box).calculations.column_gap);
                 },
-                .color => frame.color = inherited.color orelse frame.color,
+                .color => frame.color = inherited.color,
                 // A decoration's `currentcolor` names no color a keyframe
                 // holds, and sets none.
                 .text_decoration_color => if (longhands.text_decoration_color) |color| {
-                    frame.text_decoration_color = color orelse frame.text_decoration_color;
+                    frame.text_decoration_color = color;
                 },
                 .text_shadow => if (longhands.text_shadow) |held| if (held) |list| {
                     frame.text_shadow = try arena.dupe(style.TextShadow, list);
@@ -2236,19 +2357,19 @@ const Builder = struct {
                     frame.scale = found orelse .{};
                 },
                 .margin => {
-                    const lengths = classes.lengthsOf(box);
+                    const held = classes.lengthsOf(box);
                     // Nor has it one for a side that an anchor gives.
-                    if (!lengths.calculations.margin.isMovable()) continue;
+                    if (!held.calculations.margin.isMovable()) continue;
                     frame.margin = box.margin orelse continue;
-                    try setOffset(arena, frame, "margin", lengths.margin);
-                    try setCalculation(arena, frame, "margin", lengths.calculations.margin);
+                    lengths.margin = held.margin;
+                    lengths.calculations.margin = try deep.dupe(arena, held.calculations.margin);
                 },
                 .inset => if (box.inset) |found| {
-                    const lengths = classes.lengthsOf(box);
-                    if (!lengths.calculations.inset.isMovable()) continue;
+                    const held = classes.lengthsOf(box);
+                    if (!held.calculations.inset.isMovable()) continue;
                     frame.inset = if (found) |inset| inset.* else .{};
-                    try setOffset(arena, frame, "inset", lengths.inset);
-                    try setCalculation(arena, frame, "inset", lengths.calculations.inset);
+                    lengths.inset = held.inset;
+                    lengths.calculations.inset = try deep.dupe(arena, held.calculations.inset);
                 },
                 // What the compiled sheet holds goes with it, so the
                 // keyframe keeps a copy.
@@ -2271,41 +2392,22 @@ const Builder = struct {
                 .offset_distance => if (longhands.offset_distance) |found| {
                     frame.offset_distance = try deep.dupe(arena, found);
                 },
-                .offset_rotate => frame.offset_rotate = longhands.offset_rotate orelse frame.offset_rotate,
-                .visibility => frame.visibility = longhands.visibility orelse frame.visibility,
+                .offset_rotate => frame.offset_rotate = longhands.offset_rotate,
+                .visibility => frame.visibility = longhands.visibility,
                 .outline_color => if (longhands.outline_color) |color| {
-                    frame.outline_color = color orelse b.current orelse frame.outline_color;
+                    frame.outline_color = color orelse b.current;
                 },
-                .outline_width => frame.outline_width = longhands.outline_width orelse frame.outline_width,
+                .outline_width => frame.outline_width = longhands.outline_width,
                 // `inset` takes the width that the keyframe names before it.
                 .outline_offset => if (longhands.outline_offset) |offset| {
-                    frame.outline_offset = offset orelse -(frame.outline_width orelse (style.Outline{}).width);
+                    frame.outline_offset = offset orelse -(into.outline_width orelse (style.Outline{}).width);
                 },
-                .outline_style => frame.outline_style = longhands.outline_style orelse frame.outline_style,
-                .pointer_events => frame.pointer_events = longhands.pointer_events orelse frame.pointer_events,
+                .outline_style => frame.outline_style = longhands.outline_style,
+                .pointer_events => frame.pointer_events = longhands.pointer_events,
             };
+            piece.lengths = &lengths;
+            try merge(arena, into, &piece);
         }
-    }
-
-    /// Sets `name` of the lengths of `frame`, what a percentage adds or what gives
-    /// its radii, to `offset`, in `arena` where that is something.
-    fn setOffset(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, offset: @FieldType(style.Keyframe.Lengths, name)) Allocator.Error!void {
-        if (std.meta.eql(@field(frame.lengthsOf(), name), offset)) return;
-        const lengths = try arena.create(style.Keyframe.Lengths);
-        lengths.* = frame.lengthsOf().*;
-        @field(lengths, name) = offset;
-        frame.lengths = lengths;
-    }
-
-    /// Sets the calculation of the size, the sides or the gap `name` of `frame` to a
-    /// copy of `calculation` in `arena`, since what the compiled sheet holds
-    /// goes with it, or to none.
-    fn setCalculation(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, calculation: @FieldType(style.Calculations, name)) Allocator.Error!void {
-        if (std.meta.eql(@field(frame.lengthsOf().calculations, name), calculation)) return;
-        const lengths = try arena.create(style.Keyframe.Lengths);
-        lengths.* = frame.lengthsOf().*;
-        @field(lengths.calculations, name) = try deep.dupe(arena, calculation);
-        frame.lengths = lengths;
     }
 
     /// Reads every declaration of motion in a rule that applies: those inside
@@ -2372,6 +2474,8 @@ const Builder = struct {
             const declaration = b.sheet.declarations[d];
             var frame: style.Keyframe = .{ .offset = 0 };
             try b.readKeyframeValue(&frame, @intCast(frames.items.len), declaration, text, targets);
+            const is_flowed = isFlowRelative(declaration);
+            b.follows_flow = b.follows_flow or is_flowed;
             var list: ?*const style.TransformList = null;
             if (frame.functions) |functions| {
                 const kept = try b.arena.allocator().create(style.TransformList);
@@ -2379,7 +2483,7 @@ const Builder = struct {
                 list = kept;
             }
             try frames.append(b.gpa, frame);
-            try b.startings.append(b.gpa, .{ .declaration = @intCast(d), .important = declaration.important, .values = frame, .transform = list });
+            try b.startings.append(b.gpa, .{ .declaration = @intCast(d), .important = declaration.important, .values = frame, .transform = list, .is_flowed = is_flowed });
         }
     }
 
@@ -2775,13 +2879,122 @@ fn shareOf(cursor: Cursor, part: Cursor.Part) ?f32 {
     return @floatCast(tokenizer.numberValue(cursor.text(part.start)) / 100);
 }
 
-/// Puts what `later` sets over `earlier`, which stands at the same offset.
-fn merge(earlier: *style.Keyframe, later: style.Keyframe) void {
-    inline for (@typeInfo(style.Keyframe).@"struct".field_names) |name| {
-        if (comptime std.mem.eql(u8, name, "offset")) continue;
-        if (@field(later, name)) |value| @field(earlier, name) = value;
-    }
+/// Puts what `later` sets over `earlier`, which stands at the same offset, with
+/// lengths in `arena`.
+fn merge(arena: Allocator, earlier: *style.Keyframe, later: *const style.Keyframe) Allocator.Error!void {
+    if (later.easing) |easing| earlier.easing = easing;
+    if (later.functions) |functions| earlier.functions = functions;
+    var merging: Merging = .init(earlier);
+    for (std.enums.values(style.Animatable)) |property| if (later.sets(property)) merging.add(later, property);
+    try merging.finish(arena);
 }
+
+/// Gathers what several declarations set in one keyframe, each side and each
+/// corner by itself (css-animations-1 §keyframes), with what its lengths hold
+/// past its fields.
+const Merging = struct {
+    into: *style.Keyframe,
+    lengths: style.Keyframe.Lengths,
+    radii: [4]style.paint.Contour.AnyRadius,
+
+    const side_names = [_][]const u8{ "top", "right", "bottom", "left" };
+    const corner_names = [_][]const u8{ "top_left", "top_right", "bottom_right", "bottom_left" };
+
+    fn init(into: *style.Keyframe) Merging {
+        const lengths = into.lengthsOf();
+        return .{ .into = into, .lengths = lengths.*, .radii = if (lengths.radii) |radii| radii.* else @splat(.box) };
+    }
+
+    /// Takes what `from` sets of `property`.
+    fn add(merging: *Merging, from: *const style.Keyframe, property: style.Animatable) void {
+        if (Side.of(property)) |sides| {
+            for (sides) |side| if (from.setsSide(side)) merging.addSide(from, side, side);
+            return;
+        }
+        const lengths = from.lengthsOf();
+        switch (property) {
+            .padding, .margin, .inset, .border_widths, .radius => unreachable,
+            inline .width, .height, .min_width, .max_width, .min_height, .max_height => |size| {
+                const name = @tagName(size);
+                @field(merging.into, name) = @field(from, name);
+                @field(merging.lengths, name) = @field(lengths, name);
+                @field(merging.lengths.calculations, name) = @field(lengths.calculations, name);
+            },
+            .gap => {
+                merging.into.gap = from.gap;
+                merging.lengths.gap_share = lengths.gap_share;
+                merging.lengths.calculations.column_gap = lengths.calculations.column_gap;
+            },
+            inline else => |other| @field(merging.into, @tagName(other)) = @field(from, @tagName(other)),
+        }
+    }
+
+    /// Takes the side `source` of `from`, which sets it, as `side` of the same
+    /// property.
+    fn addSide(merging: *Merging, from: *const style.Keyframe, source: Side, side: Side) void {
+        const into = merging.into;
+        const sides = Side.of(side.whole()).?;
+        const lengths = from.lengthsOf();
+        const first = @backingInt(sides[0]);
+        const at = @backingInt(side) - first;
+        const source_at = @backingInt(source) - first;
+        switch (side.whole()) {
+            inline .padding, .margin, .inset, .border_widths => |property| {
+                const name = @tagName(property);
+                if (@field(into, name) == null) {
+                    @field(into, name) = .{};
+                    into.unset.setUnion(.initMany(&sides));
+                }
+                move(@TypeOf(@field(into, name).?), &side_names, &@field(into, name).?, at, &@field(from, name).?, source_at);
+                if (property == .border_widths) return into.unset.remove(side);
+                const more = if (property == .padding) "padding_share" else name;
+                move(geometry.Edges, &side_names, &@field(merging.lengths, more), at, &@field(lengths, more), source_at);
+                move(style.CalculatedSides, &side_names, &@field(merging.lengths.calculations, name), at, &@field(lengths.calculations, name), source_at);
+            },
+            .radius => {
+                if (into.radius == null) {
+                    into.radius = .all(0);
+                    into.unset.setUnion(.initMany(&sides));
+                }
+                move(geometry.Corners, &corner_names, &into.radius.?, at, &from.radius.?, source_at);
+                merging.radii[at] = if (lengths.radii) |radii| radii[source_at] else .box;
+            },
+            else => unreachable,
+        }
+        into.unset.remove(side);
+    }
+
+    /// Puts the field that `names` lists at `source_at` of `source` where it lists
+    /// `at` of `target`.
+    fn move(comptime T: type, comptime names: []const []const u8, target: *T, at: usize, source: *const T, source_at: usize) void {
+        const value = switch (source_at) {
+            inline 0...3 => |i| @field(source, names[i]),
+            else => unreachable,
+        };
+        switch (at) {
+            inline 0...3 => |i| @field(target, names[i]) = value,
+            else => unreachable,
+        }
+    }
+
+    /// Writes the lengths of what it took into the keyframe, in `arena`.
+    fn finish(merging: *Merging, arena: Allocator) Allocator.Error!void {
+        const has_radii = for (merging.radii) |radius| {
+            if (radius != .box) break true;
+        } else false;
+        merging.lengths.radii = null;
+        if (has_radii) {
+            const radii = try arena.create([4]style.paint.Contour.AnyRadius);
+            radii.* = merging.radii;
+            merging.lengths.radii = radii;
+        }
+        merging.into.lengths = null;
+        if (std.meta.eql(merging.lengths, style.Keyframe.Lengths{})) return;
+        const lengths = try arena.create(style.Keyframe.Lengths);
+        lengths.* = merging.lengths;
+        merging.into.lengths = lengths;
+    }
+};
 
 /// Forgets the lists of functions of `frames` where each fits its
 /// `Transforms` and no two differ in the kind of a function, since the

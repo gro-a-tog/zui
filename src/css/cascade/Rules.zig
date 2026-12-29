@@ -2233,6 +2233,8 @@ const MediaOpen = struct {
 pub const Subject = struct {
     core: *const Core,
     element: tree.Element,
+    /// Its writing mode and its direction, in a sheet that follows them.
+    flow: logical.Flow = .initial,
 };
 
 /// The ranks of entry `entry` where it matches `subject`, with the
