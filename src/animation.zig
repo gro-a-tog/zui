@@ -528,10 +528,18 @@ pub const Moving = struct {
         moving.settleAt(moving.target);
     }
 
-    /// Whether it moves a size that has pixels and a share on its way, which
-    /// `style.Lengths` holds the pixels of.
-    fn isMixed(moving: *const Moving) bool {
+    /// Whether it moves a size that has pixels and a share on its way, or a
+    /// padding or a gap that has a share, of which `style.Lengths` holds a part.
+    fn isMixed(moving: *const Moving, property: Property) bool {
+        const has_shares = property == .padding or property == .gap;
+        if (!isSize(property) and !has_shares) return false;
         if (moving.target.class == .lengths or moving.stored != null) return true;
+        if (has_shares) {
+            var most = @abs(moving.target.vector);
+            if (moving.running) |*running| most += @abs(running.from) + @abs(running.to);
+            const shares: Vector = .{ 0, 1, 0, 1, 0, 1, 0, 1 };
+            return @reduce(.Add, most * shares) != 0;
+        }
         if (!moving.target.isLength()) return false;
         const running = moving.running orelse return false;
         const either = @abs(running.from) + @abs(running.to);
@@ -1495,6 +1503,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
     }
     if (animated != null and wanted.intersectWith(length_properties).count() != 0) try reserveLengths(table, tape, gpa, key, node, wanted, animated, &fresh);
     if (wanted.intersectWith(size_properties).count() != 0) if (mixesSizes(animated, &fresh)) try ensureOffsets(tape, gpa, node);
+    if (animated != null and (wanted.contains(.padding) or wanted.contains(.gap))) if (addsShares(animated)) try ensureOffsets(tape, gpa, node);
     if (wanted.intersectWith(shadow_properties).count() != 0) try keepShadows(table, tape, gpa, key, node, wanted, animated, &fresh);
     if (wanted.contains(.outline_color)) inkOutline(core, row, node, &fresh[@backingInt(Property.outline_color)]);
     if (wanted.contains(.clip_path)) try keepClips(core, row, key, .clip_path, animated, &fresh[@backingInt(Property.clip_path)]);
@@ -1598,7 +1607,7 @@ fn takeInElement(core: *Core, row: u32, motions: Motions, is_hidden: bool) Alloc
         }
         const entered = &found.value_ptr.value.property;
         entered.is_bare = bare.is;
-        if (isSize(property) and entered.isMixed()) try ensureOffsets(tape, gpa, node);
+        if (entered.isMixed(property)) try ensureOffsets(tape, gpa, node);
         const at_now = entered.at(now);
         if (holdsShape(property) and !at_now.is_none) try tape.markStepped(gpa);
         const is_handed = handed_down.contains(property);
@@ -1801,7 +1810,7 @@ fn orderTarget(node: u32, target: Tape.Target) std.math.Order {
 const size_properties: Property.Set = .initMany(&.{ .width, .height, .min_width, .max_width, .min_height, .max_height });
 
 /// The properties whose lengths a math function may give.
-const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .translate, .offset_distance }));
+const length_properties: Property.Set = size_properties.unionWith(.initMany(&.{ .margin, .inset, .padding, .gap, .translate, .offset_distance }));
 
 /// Has `shown`, lengths of `property` that element `key` declares or showed,
 /// point at the copy that its `Stored` keeps. Out of line, as few lengths have a
@@ -2118,6 +2127,16 @@ fn mixesSizes(animated: ?*const style.Animation, fresh: *const [property_count]S
         }
         if (has_pixels and has_share) return true;
     }
+    return false;
+}
+
+/// Whether a keyframe of `animated` gives a padding or a gap a share.
+fn addsShares(animated: ?*const style.Animation) bool {
+    var at = animated;
+    while (at) |item| : (at = item.next) for (item.keyframes.frames) |*frame| {
+        const lengths = frame.lengthsOf();
+        if (lengths.gap_share != 0 or !std.meta.eql(lengths.padding_share, .{})) return true;
+    };
     return false;
 }
 
@@ -4876,8 +4895,8 @@ fn read(tape: *const Tape, node: u32, property: Property, list: *length_lists.Li
         .opacity => numbers(1, .{if (decor) |found| found.opacity else 1}),
         .width => sizeShown(tape, node, layout.width, .width, list),
         .height => sizeShown(tape, node, layout.height, .height, list),
-        .padding => edgesShown(minus(layout.padding, paint.border_widths)),
-        .gap => numbers(1, .{layout.gap}),
+        .padding => paddingShown(tape, node, list),
+        .gap => distanceShown(gapOf(tape, node), list),
         .border_widths => edgesShown(paint.border_widths),
         .color => textColorShown(tape, node),
         .translate => translateShown(individualOf(tape, node).translate, list),
@@ -5195,6 +5214,64 @@ fn rareLayoutShown(tape: *const Tape, node: u32, property: Property, list: *leng
 fn insetShown(tape: *const Tape, node: u32, list: *length_lists.List) Shown {
     const lengths = lengthsAt(tape, node) orelse &no_lengths;
     return sidesShown(if (positionOf(tape, node)) |found| tape.declaredPositions()[found].inset else style.Inset{}, lengths.inset, &lengths.calculations.inset, list);
+}
+
+/// The padding of element `node` of `tape`. `list` is as `read` has it.
+fn paddingShown(tape: *const Tape, node: u32, list: *length_lists.List) Shown {
+    const padding = minus(tape.nodes.items(.layout)[node].padding, tape.nodes.items(.paint)[node].border_widths);
+    const found = rareLayoutOf(tape, node) orelse return pairsShown(padding, .{}, &.{}, list);
+    const record = &tape.rare_layouts.items[found];
+    const lengths = tape.lengthsOf(record) orelse &no_lengths;
+    return pairsShown(record.declaredPadding(padding), lengths.padding, &lengths.calculations.padding, list);
+}
+
+/// The gap along the direction of element `node` of `tape`.
+fn gapOf(tape: *const Tape, node: u32) style.paint.AnyDistance {
+    const layout = tape.nodes.items(.layout)[node];
+    var gap: style.paint.AnyDistance = .pixels(layout.gap);
+    const found = rareLayoutOf(tape, node) orelse return gap;
+    const record = &tape.rare_layouts.items[found];
+    gap.distance.percent = record.gap_percent;
+    const lengths = tape.lengthsOf(record) orelse return gap;
+    gap.calculation = if (layout.direction == .row) lengths.calculations.column_gap else lengths.calculations.row_gap;
+    return gap;
+}
+
+/// Gives element `node` of `tape` the padding `sides`, the top one first. The
+/// take-in gave it lengths of its own where a side has a share.
+fn writePadding(tape: *Tape, node: u32, sides: *const [4]style.paint.AnyDistance) void {
+    var padding: geometry.Edges = .{};
+    var shares: geometry.Edges = .{};
+    var calculations: style.CalculatedSides = .{};
+    inline for (side_names, sides) |name, *side| {
+        const held: style.Distance = if (side.calculation) |calculation| calculation.standIn() else side.distance;
+        // Layout adds a share to pixels, which may be below zero beside one.
+        @field(padding, name) = if (held.percent == 0) @max(held.px, 0) else held.px;
+        @field(shares, name) = held.percent;
+        @field(calculations, name) = side.calculation;
+    }
+    const whole = &tape.nodes.items(.layout)[node].padding;
+    whole.* = plus(tape.nodes.items(.paint)[node].border_widths, padding);
+    const found = rareLayoutOf(tape, node) orelse return;
+    const record = &tape.rare_layouts.items[found];
+    // The next layout takes away what the last one added.
+    whole.* = plus(whole.*, record.padding_added);
+    const lengths = lengthsAt(tape, node) orelse return;
+    lengths.padding = shares;
+    lengths.calculations.padding = calculations;
+    record.has_padding_share = record.has_padding_share or lengths.hasPaddingShare();
+}
+
+/// Gives element `node` of `tape` the gap `gap` along its direction, as
+/// `writePadding` gives it a padding.
+fn writeGap(tape: *Tape, node: u32, gap: style.paint.AnyDistance) void {
+    const layout = &tape.nodes.items(.layout)[node];
+    const held: style.Distance = if (gap.calculation) |calculation| calculation.standIn() else gap.distance;
+    layout.gap = held.px;
+    const found = rareLayoutOf(tape, node) orelse return;
+    tape.rare_layouts.items[found].gap_percent = held.percent;
+    const lengths = lengthsAt(tape, node) orelse return;
+    (if (layout.direction == .row) &lengths.calculations.column_gap else &lengths.calculations.row_gap).* = gap.calculation;
 }
 
 const no_lengths: style.Lengths = .{};
@@ -5563,8 +5640,8 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                 @field(lengths, @tagName(size)) = v[0];
             };
         },
-        .padding => layout.padding = plus(paint.border_widths, edgesOf(v)),
-        .gap => layout.gap = v[0],
+        .padding => writePadding(tape, node, shown.lengthList().items[0..4]),
+        .gap => writeGap(tape, node, .{ .distance = .{ .px = v[0], .percent = v[1] } }),
         .border_widths => {
             const padding = minus(layout.padding, paint.border_widths);
             paint.border_widths = edgesOf(v);
@@ -5834,6 +5911,14 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
             tape.positionScratch().?.records.items[found].inset = sidesIn(style.Inset, list, &held.inset, &held.calculations.inset);
             tape.layout_scratch.?.has_calculation = true;
         },
+        .padding => {
+            writePadding(tape, node, items[0..4]);
+            tape.layout_scratch.?.has_calculation = true;
+        },
+        .gap => {
+            writeGap(tape, node, items[0]);
+            tape.layout_scratch.?.has_calculation = true;
+        },
         .translate => {
             const found = tape.transformOf(node) orelse return;
             const stored = table.stored.get(.{ .element = tape.nodes.items(.key)[node], .property = property }) orelse return;
@@ -5914,8 +5999,11 @@ fn encodeKeyframe(keyframe: *const style.Keyframe, property: Property, tape: *co
         .shadow => shadowShown(if (keyframe.shadow.?.len == 0) null else keyframe.shadow.?[0]),
         .opacity => numbers(1, .{keyframe.opacity.?}),
         inline .width, .height => |size| keyframeSize(keyframe, size, list),
-        .padding => edgesShown(keyframe.padding.?),
-        .gap => numbers(1, .{keyframe.gap.?}),
+        .padding => pairsShown(keyframe.padding.?, keyframe.lengthsOf().padding_share, &keyframe.lengthsOf().calculations.padding, list),
+        .gap => distanceShown(.{
+            .distance = .{ .px = keyframe.gap.?, .percent = keyframe.lengthsOf().gap_share },
+            .calculation = keyframe.lengthsOf().calculations.column_gap,
+        }, list),
         .border_widths => edgesShown(keyframe.border_widths.?),
         .color => colorShown(keyframe.color.?),
         .translate => translateShown(keyframe.translate.?, list),
@@ -6018,6 +6106,18 @@ fn sidesShown(sides: anytype, offsets: geometry.Edges, calculations: *const styl
         }
     }
     const shown: Shown = .{ .vector = vector, .autos = autos };
+    return if (calculations.isAny()) calculatedSides(shown, calculations, list) else shown;
+}
+
+/// The four sides of a padding, each as its pixels and its share. `calculations`
+/// and `list` are as `sidesShown` has them.
+fn pairsShown(sides: geometry.Edges, shares: geometry.Edges, calculations: *const style.CalculatedSides, list: *length_lists.List) Shown {
+    var vector: Vector = @splat(0);
+    inline for (side_names, 0..) |side, i| {
+        vector[i * 2] = @field(sides, side);
+        vector[i * 2 + 1] = @field(shares, side);
+    }
+    const shown: Shown = .{ .vector = vector };
     return if (calculations.isAny()) calculatedSides(shown, calculations, list) else shown;
 }
 

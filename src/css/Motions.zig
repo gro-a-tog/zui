@@ -2201,8 +2201,17 @@ const Builder = struct {
                     try setOffset(arena, frame, name, @field(lengths, name));
                     try setCalculation(arena, frame, name, calculation);
                 },
-                .padding => frame.padding = box.padding orelse frame.padding,
-                .gap => frame.gap = box.gap orelse frame.gap,
+                .padding => {
+                    frame.padding = box.padding orelse continue;
+                    const lengths = classes.lengthsOf(box);
+                    try setOffset(arena, frame, "padding_share", lengths.padding);
+                    try setCalculation(arena, frame, "padding", lengths.calculations.padding);
+                },
+                .gap => {
+                    frame.gap = box.gap orelse continue;
+                    try setOffset(arena, frame, "gap_share", box.gap_percent orelse 0);
+                    try setCalculation(arena, frame, "column_gap", classes.lengthsOf(box).calculations.column_gap);
+                },
                 .color => frame.color = inherited.color orelse frame.color,
                 // A decoration's `currentcolor` names no color a keyframe
                 // holds, and sets none.
@@ -2277,8 +2286,8 @@ const Builder = struct {
         }
     }
 
-    /// Sets what the percentage of the size or the sides `name` of `frame` adds
-    /// to `offset`, in `arena` where that is something.
+    /// Sets what `name` of the lengths of `frame` adds to `offset`, in `arena`
+    /// where that is something.
     fn setOffset(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, offset: @FieldType(style.Keyframe.Lengths, name)) Allocator.Error!void {
         if (std.meta.eql(@field(frame.lengthsOf(), name), offset)) return;
         const lengths = try arena.create(style.Keyframe.Lengths);
@@ -2287,7 +2296,7 @@ const Builder = struct {
         frame.lengths = lengths;
     }
 
-    /// Sets the calculation of the size or the sides `name` of `frame` to a
+    /// Sets the calculation of the size, the sides or the gap `name` of `frame` to a
     /// copy of `calculation` in `arena`, since what the compiled sheet holds
     /// goes with it, or to none.
     fn setCalculation(arena: Allocator, frame: *style.Keyframe, comptime name: []const u8, calculation: @FieldType(style.Calculations, name)) Allocator.Error!void {

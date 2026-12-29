@@ -1738,8 +1738,8 @@ pub const Keyframe = struct {
     lengths: ?*const Keyframe.Lengths = null,
 
     /// The pixels that a percentage of each property adds, as `calc(100% -
-    /// 20px)` holds both, and the calculations that stand in for its sizes,
-    /// as `style.Lengths` holds them for an element.
+    /// 20px)` holds both, or what a share adds to its pixels, and the
+    /// calculations, as `style.Lengths` holds them for an element.
     pub const Lengths = struct {
         width: f32 = 0,
         height: f32 = 0,
@@ -1749,6 +1749,9 @@ pub const Keyframe = struct {
         max_height: f32 = 0,
         margin: geometry.Edges = .{},
         inset: geometry.Edges = .{},
+        padding_share: geometry.Edges = .{},
+        gap_share: f32 = 0,
+        /// That of the gap is the one of `column-gap`.
         calculations: Calculations = .{},
     };
 

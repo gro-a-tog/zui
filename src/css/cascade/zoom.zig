@@ -369,13 +369,15 @@ fn scale(comptime T: type, arena: Allocator, value: T, factor: f32) Allocator.Er
             inline for (.{ "r0", "r1", "r2" }) |row| @field(scaled, row).w *= factor;
             inline for (.{ "x", "y", "z" }) |column| @field(scaled.r3, column) /= factor;
         },
-        style.Keyframe.Lengths => inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, Field| switch (Field) {
-            f32 => {
-                @field(scaled, name) *= factor;
-                @field(scaled.calculations, name) = try scaleCalculation(arena, @field(value.calculations, name), factor);
-            },
-            geometry.Edges => @field(scaled, name) = try scale(Field, arena, @field(value, name), factor),
-            else => {},
+        style.Keyframe.Lengths => {
+            inline for (@typeInfo(T).@"struct".field_names, @typeInfo(T).@"struct".field_types) |name, Field| switch (Field) {
+                // Nor do these shares hold a length.
+                f32, geometry.Edges => if (comptime !std.mem.endsWith(u8, name, "_share")) {
+                    if (Field == f32) @field(scaled, name) *= factor else @field(scaled, name) = try scale(Field, arena, @field(value, name), factor);
+                },
+                else => {},
+            };
+            scaled.calculations = try scale(style.Calculations, arena, value.calculations, factor);
         },
         geometry.Edges, geometry.Corners, geometry.Point, style.BorderSpacing => {
             inline for (@typeInfo(T).@"struct".field_names) |name| @field(scaled, name) *= factor;
