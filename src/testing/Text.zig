@@ -77,17 +77,18 @@ pub fn shape(
     direction: text.Direction,
     out: *std.ArrayList(text.ShapedGlyph),
 ) Allocator.Error!void {
-    return stack.shapeRun(gpa, line, font, px, direction, true, out);
+    return stack.shapeRun(.ligatures, gpa, line, font, px, direction, out);
 }
 
+/// `shape`, with the ligature of `<=` or without it.
 fn shapeRun(
     stack: *Text,
+    comptime forms: enum { ligatures, letters },
     gpa: Allocator,
     line: []const u8,
     font: text.FontId,
     px: f32,
     direction: text.Direction,
-    has_ligatures: bool,
     out: *std.ArrayList(text.ShapedGlyph),
 ) Allocator.Error!void {
     stack.shape_calls += 1;
@@ -96,7 +97,7 @@ fn shapeRun(
     var x: f32 = 0;
     var offset: usize = 0;
     while (offset < line.len) {
-        if (has_ligatures and std.mem.startsWith(u8, line[offset..], "<=")) {
+        if (forms == .ligatures and std.mem.startsWith(u8, line[offset..], "<=")) {
             try out.append(gpa, .{ .glyph = 0x2264, .font = font, .x = x, .y = 0, .advance = advance, .cluster = @intCast(offset) });
             x += advance;
             offset += 2;
@@ -132,7 +133,11 @@ pub fn shapeWith(
     out: *std.ArrayList(text.ShapedGlyph),
 ) Allocator.Error!void {
     const first = out.items.len;
-    try stack.shapeRun(gpa, line, font, px, direction, !options.is_letter_spaced, out);
+    if (options.is_letter_spaced) {
+        try stack.shapeRun(.letters, gpa, line, font, px, direction, out);
+    } else {
+        try stack.shape(gpa, line, font, px, direction, out);
+    }
     if (!options.is_upright) return;
     for (out.items[first..], 0..) |*glyph, index| {
         if (glyph.glyph == 0x3002) glyph.glyph = 0xfe12;
