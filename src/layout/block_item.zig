@@ -239,11 +239,14 @@ pub noinline fn append(
     const shaped = &kept.shaped;
     const offset = n - first;
     const before: u32 = @intCast(shaped.text.items.len);
-    if (startsWithRoom(shaped, paragraphs.edges.items, box)) {
+    const edges = paragraphs.edges.items;
+    const holder = if (startsWithRoom(shaped, edges, box)) box else if (isLineEmpty(shaped)) boxWithRoom(shaped, edges) else null;
+    if (holder) |held| {
         // The start edge of a box stays on the line before (css-break-3 §5.4),
-        // where the break takes a glyph to hold it.
+        // as an empty box with an edge does (CSS 2.2 §9.4.2), where the break
+        // takes a glyph to hold it.
         try shaped.units.append(own_gpa, .{
-            .element = shaped.boxes.items[box].element,
+            .element = shaped.boxes.items[held].element,
             .box = box,
             .first = 0,
             .end = 0,
@@ -317,6 +320,18 @@ fn startsWithRoom(shaped: *const Shaped, edges: []const Edge, box: u32) bool {
         b = shaped.boxes.items[b].parent;
     }
     return false;
+}
+
+/// The inline box with an edge that takes room where the text of `shaped` ends
+/// now, or null for none.
+fn boxWithRoom(shaped: *const Shaped, edges: []const Edge) ?u32 {
+    var e = edges.len;
+    while (e != 0 and edges[e - 1].offset == shaped.text.items.len) {
+        e -= 1;
+        const box = shaped.boxes.items[edges[e].box];
+        if (if (edges[e].is_start) box.hasStartRoom() else box.hasEndRoom()) return edges[e].box;
+    }
+    return null;
 }
 
 /// Whether nothing but floats, outside markers and runs whose spaces all went
