@@ -136,6 +136,17 @@ test "an ic in a custom property that only keyframes declare has the window meas
     try testing.expectEqual(40, examples.rect(&window, .named("mono")).w);
 }
 
+test "an ic that only a starting style declares has the window measure a 水" {
+    const root: Element = .{ .children = &.{.{ .box = .{ .id = .named("mono"), .classes = classes(&.{"mono"}) } }} };
+    var window = try open(&root,
+        \\.mono { font: 20px monospace; width: 200px; transition: width 4000s linear -1000s }
+        \\@starting-style { .mono { width: 4ic } }
+    );
+    defer window.deinit();
+    // A quarter of the way from 40 px.
+    try testing.expectEqual(80, examples.rect(&window, .named("mono")).w);
+}
+
 test "an element's ex measures the face that its style and its axes choose" {
     const root: Element = .{ .children = &.{
         .{ .box = .{ .classes = classes(&.{ "mono", "slanted" }) } },

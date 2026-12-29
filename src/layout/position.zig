@@ -1736,25 +1736,25 @@ fn layOutPart(
     // paragraph.
     part.texts = tape.texts;
     defer part.texts = .empty;
-    // What another try of the root noted is not this one's.
-    tape.layout_scratch.?.root_height = std.math.nan(f32);
-    const noted = scratch.index.items[scratch.part_nodes.items[0]];
-    if (noted != none) scratch.noted.exact.items[noted] = .{};
     const size = try layout.runInFlow(Error, part, space, leaf, @TypeOf(leaf).size);
     copyBack(scratch, tape, by);
     return size;
 }
 
 /// How large element `n`, the root of the part that `layOutPart` laid out last,
-/// is before its edges moved to device pixels.
+/// is before its edges moved to device pixels. A part whose boxes differ in
+/// writing mode notes no width.
 fn exactSize(scratch: *const Scratch, tape: *const Tape, n: u32) geometry.Size {
-    const snapped = scratch.part.nodes.items(.rect)[0];
-    const height = tape.layout_scratch.?.root_height;
     const width = scratch.noted.exact.items[scratch.index.items[n]].width;
     return .{
-        .w = if (width == 0) snapped.w else width,
-        .h = if (std.math.isNan(height)) snapped.h else height,
+        .w = if (width == 0) scratch.part.nodes.items(.rect)[0].w else width,
+        .h = tape.layout_scratch.?.root_height,
     };
+}
+
+/// Forgets what the last try of element `n` noted, before another.
+fn forgetExact(scratch: *Scratch, n: u32) void {
+    scratch.noted.exact.items[scratch.index.items[n]] = .{};
 }
 
 /// How far from its device pixel a margin box starts along an axis where its
@@ -1781,6 +1781,13 @@ fn offPixels(point: Point, scale: f32) Point {
     const is_on = @abs(off) * scales <= @as(Pair, @splat(wrap.tolerance));
     const x, const y = @select(f32, is_on, @as(Pair, @splat(0)), off);
     return .{ .x = x, .y = y };
+}
+
+/// Whether `a` and `b` stand apart along an axis on the device pixels at `scale`.
+fn isApart(a: Point, b: Point, scale: f32) bool {
+    const Pair = @Vector(2, f32);
+    const way = @as(Pair, .{ a.x, a.y }) - @as(Pair, .{ b.x, b.y });
+    return @reduce(.Or, @abs(way) * @as(Pair, @splat(scale)) > @as(Pair, @splat(wrap.tolerance)));
 }
 
 /// The least width of the root of the part that `layOutPart` laid out last
@@ -2048,6 +2055,7 @@ noinline fn placeFitting(
         const room = insetBlockOf(scratch, tape, n, block);
         // Where the insets cross, nothing fits.
         if ((room.w >= 0 and room.h >= 0) or trials.isLast()) {
+            forgetExact(scratch, n);
             if (scratch.is_cut)
                 try placeOut(.columns, Error, scratch, tape, tape.nodes.slice(), n, space, context, leafSize, home)
             else
@@ -2254,6 +2262,7 @@ fn placeOut(
         if (cut < declared_width.fit.max and exactSize(scratch, tape, n).w >= cut) {
             const least = try leastWidthOfPart(Error, scratch, tape, room, context, leafSize);
             root.width = .{ .fit = .{ .min = across.sizing.fit.min, .max = @min(declared_width.fit.max, @max(cut, least)) } };
+            forgetExact(scratch, n);
             _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
         }
     }
@@ -2297,7 +2306,7 @@ fn placeOut(
     const corner = offPixels(.{ .x = x - (margin_left orelse 0), .y = y - (margin_top orelse 0) }, space.scale);
     if (is_marker) {
         if (comptime layout.keepsCorners(@TypeOf(context))) layout.leafCorner(context, @fromBackingInt(n + 1)).* = .fromParts(.{ @floatCast(corner.x * space.scale), @floatCast(corner.y * space.scale) });
-    } else if (@max(@abs(corner.x - from.corner.x), @abs(corner.y - from.corner.y)) * space.scale > wrap.tolerance) {
+    } else if (isApart(corner, from.corner, space.scale)) {
         from.corner = corner;
         _ = try layOutPart(Error, scratch, tape, from, context, leafSize, .{}, is_static);
         placed = scratch.part.nodes.items(.rect)[0];

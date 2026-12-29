@@ -544,6 +544,14 @@ fn read(resolver: *Resolver, gpa: Allocator, sheet: *const Sheet, radii: *Radii,
     return .{ .value = valueOf(&kept_compiled, contextual.property).? };
 }
 
+/// `writeValue` for no element in particular, which tells whether a property
+/// takes `tokens`, where they need no custom property.
+pub fn writeSample(writer: *std.Io.Writer, source: []const u8, tokens: []const Token) std.Io.Writer.Error!bool {
+    const font: css_values.Font = .fallback(16, 15, 20);
+    const context: Context = .{ .font = font, .root = font, .viewport = .init(.{ .width = 1000, .height = 1000 }), .color = .transparent, .customs = .empty };
+    return writeValue(writer, source, .background, tokens, context, &.{}, .regular);
+}
+
 /// Writes a sheet of one class that declares `tokens`, which point into
 /// `source`, for the property of `contextual`, with what `context` knows in
 /// the place of what they need, and a NUL after it. Returns false when the

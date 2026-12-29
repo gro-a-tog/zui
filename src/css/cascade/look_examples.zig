@@ -120,6 +120,18 @@ test "revert rolls back to a component's look, and to zui's default where no loo
     try testing.expectEqual(Edges.all(0), examples.computed(&window, .named("other")).padding);
 }
 
+test "revert in a keyframe is what a component's look says, and revert-layer what the program does" {
+    for ([_][]const u8{ "revert", "revert-layer" }, [_]f32{ 4, 9 }) |word, padding| {
+        const sheet = try testing.allocator.print(".meter {{ padding: 9px; animation: move 4s linear paused }} @keyframes move {{ from {{ padding: {s} }} to {{ padding: 100px }} }}", .{word});
+        defer testing.allocator.free(sheet);
+        var shown: Shown = .{};
+        var window = try open(&shown, sheet);
+        defer window.deinit();
+        const border = 5;
+        try testing.expectEqual(Edges.all(padding + border), paddingOf(&window, .named("meter")));
+    }
+}
+
 test "revert-layer in the lowest layer of the program's sheet rolls back to a component's look" {
     var shown: Shown = .{};
     var window = try open(&shown,

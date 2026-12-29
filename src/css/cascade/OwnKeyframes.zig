@@ -8,12 +8,16 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Color = @import("../../geometry.zig").Color;
 const style = @import("../../style.zig");
+const figure = @import("../../style/figure.zig");
+const animations = @import("../../animation.zig");
 const logical = @import("../logical.zig");
+const keyframe_words = @import("keyframe_words.zig");
+const Style = @import("Style.zig");
 const Styles = @import("Styles.zig");
 const Rules = @import("Rules.zig");
 const OwnKeyframes = @This();
 
-memo: std.hash_map.Auto(Key, *const style.Animation) = .empty,
+memo: std.hash_map.Auto(Key, Made) = .empty,
 /// What `memo` holds.
 arena: std.heap.ArenaAllocator.State = .init,
 /// What `forget` took from `arena`, which running animations point into
@@ -24,12 +28,15 @@ text: std.ArrayList(u8) = .empty,
 /// How many animations `memo` holds before `isFull`.
 limit: u32 = 256,
 
-/// What tells the animation of one element from another's.
+/// What the sheet gives elements, or what one of them makes of it.
+const Made = union(enum) { animation: *const style.Animation, starting: *const animations.Starting };
+
+/// What tells the animation or the starting style of one element from another's.
 const Key = struct {
-    /// The animation the sheet gives them.
-    animation: *const style.Animation,
-    /// A hash of its keyframes' rules, as written out, and of the element's
-    /// zoom, flow and color.
+    /// What the sheet gives them.
+    given: Made,
+    /// A hash of its keyframes' rules, as written out, of what its CSS-wide
+    /// keywords give, and of the element's zoom, flow and color.
     digest: u64,
 };
 
@@ -73,36 +80,71 @@ pub fn freeForgotten(kept: *OwnKeyframes, gpa: Allocator) void {
 /// `animation`, a list that `styles.motions` built, or where some of its
 /// keyframes need the element, a list whose keyframes hold what they compute
 /// to for the element of `parent`, whose zoom is `zoom` and whose flow is `flow`.
-/// It lives until `reset` or the second `forget`.
-pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *Styles.Parent, animation: *const style.Animation, zoom: f32, flow: logical.Flow) Allocator.Error!*const style.Animation {
+/// `element` is that element. The list lives until `reset` or the second
+/// `forget`.
+pub fn resolve(kept: *OwnKeyframes, gpa: Allocator, styles: *Styles, parent: *Styles.Parent, animation: *const style.Animation, zoom: f32, flow: logical.Flow, element: *const keyframe_words.Element) Allocator.Error!*const style.Animation {
     const motions = &styles.motions;
     kept.text.clearRetainingCapacity();
     var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &kept.text);
     defer kept.text = out.toArrayList();
+    var hasher: std.hash.Wyhash = .init((@as(u64, @as(u8, @bitCast(flow))) << 32) | @as(u32, @bitCast(zoom)));
     var at: ?*const style.Animation = animation;
     while (at) |item| : (at = item.next) {
         const waiting = motions.waiting.get(item) orelse continue;
-        try writeRule(gpa, &out, styles, parent, waiting.rule);
+        try writeRule(gpa, &out, styles, parent, waiting.rule, flow, &hasher, element);
         out.writer.writeByte(0) catch return error.OutOfMemory;
     }
     if (out.written().len == 0) return animation;
     const color = if (styles.rules.keyframe_needs.contains(.color)) parent.own_color else null;
-    var hasher: std.hash.Wyhash = .init((@as(u64, @as(u8, @bitCast(flow))) << 32) | @as(u32, @bitCast(zoom)));
     if (color) |own| hasher.update(&.{ own.r, own.g, own.b, own.a });
     hasher.update(out.written());
-    const key: Key = .{ .animation = animation, .digest = hasher.final() };
-    if (kept.memo.get(key)) |found| return found;
+    const key: Key = .{ .given = .{ .animation = animation }, .digest = hasher.final() };
+    if (kept.memo.get(key)) |found| return found.animation;
     try kept.memo.ensureUnusedCapacity(gpa, 1);
     var arena = kept.arena.promote(gpa);
     defer kept.arena = arena.state;
-    const made = try read(gpa, &arena, styles, animation, color, zoom, flow, out.written());
-    kept.memo.putAssumeCapacity(key, made);
+    const made = try read(gpa, &arena, styles, animation, color, zoom, flow, element, out.written());
+    kept.memo.putAssumeCapacity(key, .{ .animation = made });
+    return made;
+}
+
+/// `starting`, which `styles.motions` built, or where some of its values need the
+/// element, what they compute to for `element`, that of `parent`. It lives as long
+/// as what `resolve` gives.
+pub fn resolveStarting(kept: *OwnKeyframes, gpa: Allocator, parent: *Styles.Parent, element: *const keyframe_words.Element, starting: *const animations.Starting) Allocator.Error!*const animations.Starting {
+    const place = starting.place orelse return starting;
+    const styles = element.styles;
+    const motions = &styles.motions;
+    kept.text.clearRetainingCapacity();
+    var out: std.Io.Writer.Allocating = .fromArrayList(gpa, &kept.text);
+    defer kept.text = out.toArrayList();
+    var hasher: std.hash.Wyhash = .init((@as(u64, place) << 32) | @as(u32, @bitCast(element.zoom)));
+    var waiting = motions.waitingStarts(place);
+    while (waiting.next()) |winner| {
+        const read_start = &motions.startings[winner];
+        out.writer.writeAll("own { ") catch return error.OutOfMemory;
+        try writeValue(gpa, &out, parent, read_start.declaration, styles.rules.starting_needs, read_start.layer, motions.rares.keys()[place].flow, &hasher, element);
+        out.writer.writeAll("} ") catch return error.OutOfMemory;
+    }
+    out.writer.writeByte(0) catch return error.OutOfMemory;
+    if (styles.rules.starting_needs.contains(.color)) {
+        const ink = element.ink();
+        hasher.update(&.{ ink.r, ink.g, ink.b, ink.a });
+    }
+    hasher.update(out.written());
+    const key: Key = .{ .given = .{ .starting = starting }, .digest = hasher.final() };
+    if (kept.memo.get(key)) |found| return found.starting;
+    try kept.memo.ensureUnusedCapacity(gpa, 1);
+    var arena = kept.arena.promote(gpa);
+    defer kept.arena = arena.state;
+    const made = try motions.readStartingOf(gpa, &arena, place, element, out.written()[0 .. out.written().len - 1 :0]);
+    kept.memo.putAssumeCapacity(key, .{ .starting = made });
     return made;
 }
 
 /// Writes the `@keyframes` rule `rule` of the sheet with what `parent`'s
-/// element knows in the place of what its values need.
-fn writeRule(gpa: Allocator, out: *std.Io.Writer.Allocating, styles: *Styles, parent: *Styles.Parent, rule: u32) Allocator.Error!void {
+/// element knows in the place of what its values need, as `writeValue` does.
+fn writeRule(gpa: Allocator, out: *std.Io.Writer.Allocating, styles: *Styles, parent: *Styles.Parent, rule: u32, flow: logical.Flow, hasher: *std.hash.Wyhash, element: *const keyframe_words.Element) Allocator.Error!void {
     const sheet = &styles.rules.sheet;
     out.writer.writeAll("@keyframes own { ") catch return error.OutOfMemory;
     var inside = sheet.children(rule);
@@ -112,23 +154,39 @@ fn writeRule(gpa: Allocator, out: *std.Io.Writer.Allocating, styles: *Styles, pa
         out.writer.print("{s} {{ ", .{sheet.rangeText(keyframe.prelude)}) catch return error.OutOfMemory;
         for (sheet.declarations[keyframe.declarations.start..keyframe.declarations.end], keyframe.declarations.start..) |declaration, d| {
             if (declaration.important or declaration.property == .custom) continue;
-            const contextual: Rules.Contextual = .{
-                .declaration = @intCast(d),
-                // `currentcolor` in `color` is the parent's color.
-                .property = if (std.ascii.eqlIgnoreCase(sheet.propertyName(declaration), "color")) .color else .background,
-                .needs = styles.rules.keyframe_needs,
-            };
-            const context = parent.contextOf(styles, contextual);
-            try styles.resolver.writeDeclaration(gpa, out, sheet, &styles.customs, contextual, context, parent.around.font.weight);
+            try writeValue(gpa, out, parent, @intCast(d), styles.rules.keyframe_needs, null, flow, hasher, element);
         }
         out.writer.writeAll("} ") catch return error.OutOfMemory;
     }
     out.writer.writeAll("}") catch return error.OutOfMemory;
 }
 
+/// Writes the declaration `d` of the sheet, which has one of `needs`, with what
+/// `parent`'s element knows in place, or `unset` where a `var()` makes it nothing
+/// (css-variables-1 §invalid-at-computed-value-time). It adds to `hasher` what a
+/// CSS-wide keyword gives `element`, in the layer at `layer` for a starting style.
+fn writeValue(gpa: Allocator, out: *std.Io.Writer.Allocating, parent: *Styles.Parent, d: u32, needs: Rules.Needs, layer: ?u32, flow: logical.Flow, hasher: *std.hash.Wyhash, element: *const keyframe_words.Element) Allocator.Error!void {
+    const styles = element.styles;
+    const sheet = &styles.rules.sheet;
+    const name = sheet.propertyName(sheet.declarations[d]);
+    // `currentcolor` in `color` is the parent's color.
+    const contextual: Rules.Contextual = .{ .declaration = d, .property = if (std.ascii.eqlIgnoreCase(name, "color")) .color else .background, .needs = needs };
+    const start = out.written().len;
+    try styles.resolver.writeDeclaration(gpa, out, sheet, &styles.customs, contextual, parent.contextOf(styles, contextual), parent.around.font.weight);
+    const written = std.mem.trim(u8, out.written()[@min(start + name.len + 1, out.written().len)..], " ;");
+    // No property that moves takes a block, which would read as a rule.
+    const is_nothing = written.len == 0 or std.mem.findScalar(u8, written, '{') != null;
+    const word = if (is_nothing) .unset else Style.Value.keyword(written) orelse return;
+    if (is_nothing) {
+        out.shrinkRetainingCapacity(start);
+        out.writer.print("{s}: unset; ", .{name}) catch return error.OutOfMemory;
+    }
+    figure.hashValue(hasher, try element.read(.{ .name = sheet.declarations[d].property.text() orelse return, .value = word, .layer = layer }, flow));
+}
+
 /// A copy of `animation` whose items that wait run through the keyframes of
 /// `written`, a rule and a NUL for each.
-fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, animation: *const style.Animation, color: ?Color, zoom: f32, flow: logical.Flow, written: []const u8) Allocator.Error!*const style.Animation {
+fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, animation: *const style.Animation, color: ?Color, zoom: f32, flow: logical.Flow, element: *const keyframe_words.Element, written: []const u8) Allocator.Error!*const style.Animation {
     var rest = written;
     var first: ?*style.Animation = null;
     var last: ?*style.Animation = null;
@@ -139,7 +197,7 @@ fn read(gpa: Allocator, arena: *std.heap.ArenaAllocator, styles: *const Styles, 
         copy.next = null;
         if (styles.motions.waiting.get(item)) |waiting| {
             const len = std.mem.findScalar(u8, rest, 0).?;
-            copy.keyframes = try styles.motions.readKeyframesOf(gpa, arena, &styles.rules, rest[0..len :0], item, color, zoom, flow, waiting.fixed);
+            copy.keyframes = try styles.motions.readKeyframesOf(gpa, arena, &styles.rules, rest[0..len :0], item, color, zoom, flow, waiting.fixed, element);
             rest = rest[len + 1 ..];
         }
         if (last) |previous| previous.next = copy else first = copy;
@@ -183,22 +241,23 @@ test "var(), em, currentcolor and calc() of a keyframe are those of each element
     try testing.expectEqual(@as(Color, .rgb(0x0000ff)), background(&window, .named("b")));
 }
 
-test "a later declaration at the same offset wins, an invalid var() sets nothing, and an important declaration holds" {
+test "a later declaration at the same offset wins, an invalid var() is unset, and an important declaration holds" {
     var window = try examples.open(&pair,
         \\@keyframes grow {
-        \\  from { width: 0px; height: 10px }
-        \\  to { width: var(--to); height: var(--none); min-width: 8em }
+        \\  from { width: 0px; height: 10px; padding-top: 10px }
+        \\  to { width: var(--to); height: var(--none); padding-top: var(--none); min-width: 8em }
         \\  100% { width: 40px }
         \\}
-        \\.box { height: 30px; font-size: 10px; --to: 100px; animation: grow 4s linear -2s paused }
+        \\.box { height: 30px; padding-top: 30px; font-size: 10px; --to: 100px; animation: grow 4s linear -2s paused }
         \\.b { min-width: 0px !important }
         \\.a { min-width: 0px }
     );
     defer window.deinit();
     const a = examples.rect(&window, .named("a"));
     const b = examples.rect(&window, .named("b"));
-    try testing.expectEqual(@as([2]f32, .{ 40, 20 }), .{ a.w, a.h });
-    try testing.expectEqual(@as([2]f32, .{ 20, 20 }), .{ b.w, b.h });
+    // The height is `auto` from half way on, and the padding is half way to 0.
+    try testing.expectEqual(@as([2]f32, .{ 40, 5 }), .{ a.w, a.h });
+    try testing.expectEqual(@as([2]f32, .{ 20, 5 }), .{ b.w, b.h });
 }
 
 test "a keyframe in vw follows the window, and a memo that filled up is made again" {
