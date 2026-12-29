@@ -235,7 +235,7 @@ fn findAnchored(comptime passes: bool, views: *const Views, drawn: *const scene.
             if (place == position.none or (own != null and place <= best)) continue;
             const at = position.reach(tape, inner, point, scale) orelse continue;
             if (!isOn(true, tape, inner, at, scale, null) or hiding.contains(inner)) continue;
-            const taker = takerAround(passes, views, index, inner, node, sought) orelse continue;
+            const taker = takerAround(passes, views, drawn, index, inner, node, sought) orelse continue;
             own = taker.target;
             best = place;
         }
@@ -282,7 +282,6 @@ fn findAnchored(comptime passes: bool, views: *const Views, drawn: *const scene.
 /// The columns of the views that a hit test reads, taken once for each test
 /// rather than handing every column of the rows down.
 const Views = struct {
-    core: *const Core,
     dirty: []const view.Dirty,
     tape: []const Tape,
     children: []const std.ArrayList(u32),
@@ -292,7 +291,6 @@ const Views = struct {
     fn of(core: *const Core) Views {
         const rows = &core.columns;
         return .{
-            .core = core,
             .dirty = rows.items(.dirty),
             .tape = rows.items(.tape),
             .children = rows.items(.children),
@@ -457,7 +455,7 @@ fn targetFrom(tape: *const Tape, node: u32, outermost: u32, flags: Tape.Target.F
 /// no flag looked for: the nearest element around it that has one, in its view or
 /// in those around that, or with `anchored`, inside that element of the view.
 /// Null when the pointer passes over the element or none has.
-fn takerAround(comptime passes: bool, views: *const Views, index: u32, node: u32, anchored: ?u32, sought: Sought(passes)) ?Hit {
+fn takerAround(comptime passes: bool, views: *const Views, drawn: *const scene.Scene, index: u32, node: u32, anchored: ?u32, sought: Sought(passes)) ?Hit {
     const tape = &views.tape[index];
     switch (tape.nodes.items(.kind)[node]) {
         // The elements of the view that a slot mounts stand for it.
@@ -472,15 +470,18 @@ fn takerAround(comptime passes: bool, views: *const Views, index: u32, node: u32
     if (passes and sought.contains(node)) return null;
     const flags = if (passes) sought.wanted.flags else sought;
     if (targetFrom(tape, node, anchored orelse 0, flags)) |target| return .{ .view = index, .target = target };
-    return if (anchored == null) takerAbove(views, index, flags) else null;
+    return if (anchored == null) takerAbove(views, drawn, index, flags) else null;
 }
 
-/// The nearest element around the slot of view `index`, in the view that mounts
-/// it or in one around that, that has one of `flags`. An open anchored element
-/// keeps the pointer from what is around it.
-noinline fn takerAbove(views: *const Views, index: u32, flags: Tape.Target.Flags) ?Hit {
-    const parents = views.core.columns.items(.parent);
-    const open = views.core.overlays.open.items;
+/// The nearest element around the slot of view `index` of the window that shows
+/// `drawn`, in the view that mounts it or in one around that, that has one of
+/// `flags`. An open anchored element keeps the pointer from what is around it.
+noinline fn takerAbove(views: *const Views, drawn: *const scene.Scene, index: u32, flags: Tape.Target.Flags) ?Hit {
+    // Read back from the scene here, since a field of `Views` would be a store in
+    // every test.
+    const core: *const Core = @fieldParentPtr("scene", drawn);
+    const parents = core.columns.items(.parent);
+    const open = core.overlays.open.items;
     var at = index;
     while (at != Core.root) {
         const slot = views.slot[at];
@@ -740,7 +741,7 @@ fn findAmong(comptime passes: bool, views: *const Views, drawn: *const scene.Sce
         if (has_lifts and scratch.liftOf(ends, node) != lift) continue;
         const at = position.reach(tape, node, point, scale) orelse continue;
         if (!isOn(true, tape, node, at, scale, null) or hiding.contains(node)) continue;
-        best = takerAround(passes, views, index, node, null, sought) orelse continue;
+        best = takerAround(passes, views, drawn, index, node, null, sought) orelse continue;
         best_place = place;
     }
 
@@ -952,7 +953,7 @@ fn findStackedSpatial(comptime passes: bool, views: *const Views, drawn: *const 
         if (position.planeAround(declared, ends, node) != none) continue;
         const at = position.reach(tape, node, point, scale) orelse continue;
         if (!isOn(true, tape, node, at, scale, null) or hiding.contains(node)) continue;
-        best = takerAround(passes, views, index, node, null, sought) orelse continue;
+        best = takerAround(passes, views, drawn, index, node, null, sought) orelse continue;
         best_place = place;
     }
     for (spatial.contexts.items, 0..) |context, c| {
@@ -1071,9 +1072,11 @@ fn findInPlane(comptime passes: bool, hiding: *const Hiding, views: *const Views
     } else false;
     var under: ?Hit = null;
     // An element that a transform moves takes the pointer for one around it. The
-    // plane's own is looked at where one may be, and those inside where any is.
-    if ((own == null and (has_outer or index != Core.root)) or (record + 1 != declared.len and declared[record + 1].node < ends[element])) {
-        if (findMoved(passes, hiding, views, index, spatial, plane, declared[record..], if (own == null) null else lowest_slot, device, local, sought, scale)) |moved| {
+    // plane's own is looked at where one may be and the loop above did not look
+    // at it, and those inside where any is.
+    const is_own_open = own == null and (has_outer or index != Core.root) and !isWanted(targets, i + @intFromBool(has_outer), element, flags);
+    if (is_own_open or (record + 1 != declared.len and declared[record + 1].node < ends[element])) {
+        if (findMoved(passes, hiding, views, drawn, index, spatial, plane, declared[record..], if (own == null) null else lowest_slot, device, local, sought, scale)) |moved| {
             under = moved.hit;
             lowest_slot = moved.node;
         }
@@ -1093,11 +1096,17 @@ fn findInPlane(comptime passes: bool, hiding: *const Hiding, views: *const Views
     return if (passes) sought.takerOf(views, index, targets[found.target].node, found) else found;
 }
 
+/// Whether element `node` has one of `flags`, where `targets[first]` is the first
+/// target from the element on.
+fn isWanted(targets: []const Tape.Target, first: usize, node: u32, flags: Tape.Target.Flags) bool {
+    return first != targets.len and targets[first].node == node and targets[first].flags.hasAny(flags);
+}
+
 /// The last of the elements that `moved` places, from the plane's own on, that
 /// plane `plane` of view `index` draws at the point, after element `after` where
 /// it is not null, and the element around it that takes the pointer for it. Out of
 /// line, since few planes hold an element that is no target and moves.
-noinline fn findMoved(comptime passes: bool, hiding: *const Hiding, views: *const Views, index: u32, spatial: *const scene.Spatial, plane: u32, moved: []const Tape.Transform, after: ?u32, device: Point, local: Point, sought: Sought(passes), scale: f32) ?struct { node: u32, hit: Hit } {
+noinline fn findMoved(comptime passes: bool, hiding: *const Hiding, views: *const Views, drawn: *const scene.Scene, index: u32, spatial: *const scene.Spatial, plane: u32, moved: []const Tape.Transform, after: ?u32, device: Point, local: Point, sought: Sought(passes), scale: f32) ?struct { node: u32, hit: Hit } {
     const tape = &views.tape[index];
     const end = tape.nodes.items(.end)[moved[0].node];
     var last = moved.len;
@@ -1109,7 +1118,7 @@ noinline fn findMoved(comptime passes: bool, hiding: *const Hiding, views: *cons
         const at = pointIn(spatial, tape, plane, node, device, local) orelse continue;
         const reached = reachWithin(tape, node, at.point, scale, at.element) orelse continue;
         if (!isOn(true, tape, node, reached, scale, at.spot) or hiding.contains(node)) continue;
-        return .{ .node = node, .hit = takerAround(passes, views, index, node, null, sought) orelse continue };
+        return .{ .node = node, .hit = takerAround(passes, views, drawn, index, node, null, sought) orelse continue };
     }
     return null;
 }
@@ -1156,7 +1165,7 @@ fn findInStackedPlane(comptime passes: bool, hiding: *const Hiding, views: *cons
         const at = pointIn(spatial, tape, plane, node, device, local) orelse continue;
         const reached = position.reachWithin(tape, node, at.point, scale, at.element) orelse continue;
         if (!isOn(true, tape, node, reached, scale, at.spot) or hiding.contains(node)) continue;
-        best = takerAround(passes, views, index, node, null, sought) orelse continue;
+        best = takerAround(passes, views, drawn, index, node, null, sought) orelse continue;
         best_place = place;
     }
     for (views.children[index].items) |child| {
