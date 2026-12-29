@@ -637,7 +637,7 @@ const Painter = struct {
         if (!(px > 0)) return;
         const face = try text_element.faceOf(system, painter.gpa, tape, run);
         var span: Span = .{ .scale = painter.scale, .x = 0, .width = 0, .baseline = 0, .size = px, .ascent = 0, .descent = 0 };
-        const drop = painter.measureSpan(&span, system, tape, face, run);
+        var drop = painter.measureSpan(&span, system, tape, face, run);
         const mode = text_element.writingOf(tape, run).mode;
         // A text inside a float or an atomic inline is on the lines of
         // the paragraph inside that box, which is a block container of
@@ -653,9 +653,18 @@ const Painter = struct {
             const units = kept.shaped.units.items;
             const element = n - paragraph;
             var u = inline_layout.unitOf(units, element) orelse return;
-            // A first line and a first letter cut a text into units (css-pseudo-4 §2).
+            // A first line and a first letter cut a text into units (css-pseudo-4
+            // §2), and so does `text-fit`, which scales each with its line.
+            var factor: f32 = 1;
             while (u < units.len and units[u].element == element) : (u += 1) {
-                if (!units[u].is_atomic) try painter.paintUnit(system, tape, kept, units[u], paragraph, decorator, run, span, drop);
+                if (units[u].is_atomic) continue;
+                const own = typographic.factorOf(tape, paragraph, units[u]);
+                if (own != factor) {
+                    factor = own;
+                    span.size = px * factor;
+                    drop = painter.measureSpan(&span, system, tape, face, run);
+                }
+                try painter.paintUnit(system, tape, kept, units[u], paragraph, decorator, run, span, drop, factor);
             }
             return;
         }
@@ -730,7 +739,7 @@ const Painter = struct {
                 painter.line_count = 1;
                 const drop = painter.measureSpan(&span, system, tape, face, shown);
                 const first = painter.segment.records.items.len;
-                if (!unit.is_atomic) try painter.paintUnit(system, tape, kept, unit, declared.node, declared.node, run, span, drop);
+                if (!unit.is_atomic) try painter.paintUnit(system, tape, kept, unit, declared.node, declared.node, run, span, drop, 1);
                 try painter.noteFirst(drawn, .{ .by = .{ .first_line = declared.node }, .text = n, .first = @intCast(first), .end = undefined, .color = painter.look.color });
             };
             const letter = firsts.letter orelse continue;
@@ -743,7 +752,7 @@ const Painter = struct {
             if (unit.is_atomic)
                 try painter.paintFloating(system, tape, kept, declared.node, run, span, drop)
             else
-                try painter.paintUnit(system, tape, kept, unit, declared.node, n, run, span, drop);
+                try painter.paintUnit(system, tape, kept, unit, declared.node, n, run, span, drop, 1);
             try painter.noteFirst(drawn, .{ .by = .{ .first_letter = declared.node }, .text = n, .first = @intCast(first), .end = undefined, .color = painter.look.color });
         }
     }
@@ -819,8 +828,9 @@ const Painter = struct {
 
     /// Appends the lines that element `decorator` draws across `unit`, which is
     /// of text `run` in the paragraph at `paragraph`, whose lines are `kept`.
-    /// `own_span` and `own_drop` are what `measureSpan` found for `run`.
-    fn paintUnit(painter: *Painter, system: anytype, tape: *Tape, kept: *const inline_layout.Kept, unit: inline_layout.Unit, paragraph: u32, decorator: u32, run: Tape.Text, own_span: Span, own_drop: f32) @TypeOf(system.*).Error!void {
+    /// `own_span` and `own_drop` are what `measureSpan` found for `run` at
+    /// `factor`, that of the line in an element's lines.
+    fn paintUnit(painter: *Painter, system: anytype, tape: *Tape, kept: *const inline_layout.Kept, unit: inline_layout.Unit, paragraph: u32, decorator: u32, run: Tape.Text, own_span: Span, own_drop: f32, factor: f32) @TypeOf(system.*).Error!void {
         const nodes = tape.nodes.slice();
         const units = kept.shaped.units.items;
         var span = own_span;
@@ -836,7 +846,7 @@ const Painter = struct {
                 shift = below;
                 // The span of a first line has its font already.
                 const of = if (painter.first != null) run else if (outer == 0) tape.texts.items[nodes.items(.payload)[paragraph + 1]] else text_element.boxRun(tape, decorator) orelse run;
-                const size = of.size * painter.scale;
+                const size = of.size * factor * painter.scale;
                 if (size > 0 and painter.first == null) {
                     const outer_face = try text_element.faceOf(system, painter.gpa, tape, of);
                     span.size = size;
