@@ -67,7 +67,7 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "delayed.html", .bytes = "<!DOCTYPE html><html class=reftest-wait><link rel=match href=stacked-ref.html><style>div { width: 50px; height: 50px; background: green; transition: background-color 1s 1s } .on { background: red }</style><body><div></div><script>requestAnimationFrame(() => requestAnimationFrame(() => { document.querySelector('div').className = 'on'; document.documentElement.classList.remove('reftest-wait') }))</script>" },
     .{ .name = "unfonted.html", .bytes = "<!DOCTYPE html><link rel=match href=stacked-ref.html><style id=face>@font-face { font-family: a; src: url(face.ttf) }</style><body><script>addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => face.remove())))</script>" },
     .{ .name = "scrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { writing-mode: vertical-rl; width: 50px; height: 50px; overflow: scroll } p { width: 100px; height: 50px; margin: 0; background: red } p + p { width: 50px; background: green } p + p + p { width: 100px; background: red }</style><body><section id=list><p></p><p></p><p></p></section><script>list.scrollLeft = -90; list.scrollBy(-10, 0)</script>" },
-    .{ .name = "unscrolled.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>div { height: 50px; overflow: hidden } p { height: 100px }</style><body><div id=box><p></p></div><script>box.scrollTop = 10</script>" },
+    .{ .name = "hidden.html", .bytes = "<!DOCTYPE html><link rel=match href=wide-ref.html><style>body { margin: 0 } section { width: 50px; height: 50px; overflow: hidden } p { height: 50px; margin: 0; background: red } p + p { background: green } p + p + p { background: red }</style><body><section id=box><p></p><p></p><p></p></section><script>box.scrollTop = 40; box.scrollBy(0, 10)</script>" },
     .{ .name = "broken.html", .bytes = "<!DOCTYPE html><link rel=match href=broken-ref.html><body><span>" ++ two_squares ++ "</span>" },
     .{ .name = "broken-ref.html", .bytes = "<!DOCTYPE html><body>" ++ two_squares },
     .{ .name = "white.html", .bytes = "<!DOCTYPE html><link rel=match href=white-ref.html><style>p { width: 20px; height: 20px; margin: 0; background: green } .a:empty, .b { background: red } .b:empty { background: green }</style><body><p class=a> </p><p class=b></p>" },
@@ -201,11 +201,10 @@ test "a script scrolls from where the content of a container starts (cssom-view-
     try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
-test "a page whose script scrolls what no person can is not run" {
-    const outcome = try runPage("unscrolled.html");
+test "a page whose script scrolls a box of overflow: hidden shows it there" {
+    const outcome = try runPage("hidden.html");
     defer outcome.deinit(testing.allocator);
-    try testing.expectEqual(.not_run, std.meta.activeTag(outcome));
-    try testing.expectEqualStrings("scrolls a box of overflow: hidden", outcome.not_run.detail);
+    try testing.expectEqual(.pass, std.meta.activeTag(outcome));
 }
 
 test "a page whose script takes a font away is not run" {
