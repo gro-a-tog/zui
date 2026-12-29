@@ -698,7 +698,7 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
                 // A `media()` test of `if()` reads the window's size and
                 // the user's preferences.
                 .window => needs.setUnion(.initMany(&.{ .viewport, .scheme })),
-                .shadow => if (isUncolored(css_values.trimmed(argumentsOf(tokens[i + 1 ..])), source, false)) needs.insert(.color),
+                .shadow => if (isShadowUncolored(tokens[i + 1 ..], source)) needs.insert(.color),
             },
             else => {},
         }
@@ -713,6 +713,8 @@ pub fn needsOf(tokens: []const Token, source: []const u8, property: Style.Proper
 pub fn areSubstitutionsWhole(tokens: []const Token, source: []const u8) bool {
     for (tokens, 1..) |token, next| {
         if (token.tag != .function) continue;
+        // Fast path. Most name a property and nothing else.
+        if (tokens.len - next >= 2 and tokens[next].tag == .ident and tokens[next + 1].tag == .r_paren) continue;
         const raw = token.loc.slice(source);
         if (!css_values.isVar(raw) and functionOf(raw) != .attribute) continue;
         const arguments = argumentsOf(tokens[next..]);
@@ -775,6 +777,12 @@ pub fn needsOfMoved(sheet: *const Sheet, d: Sheet.Declaration) Needs {
         if (token.tag == .ident and Style.Value.keyword(token.loc.slice(sheet.source)) != null) needs.insert(.defaults);
     }
     return needs;
+}
+
+/// Whether the `drop-shadow()` whose arguments `tokens` starts with names no
+/// color. Out of line, since `needsOf` reads every value and few have one.
+noinline fn isShadowUncolored(tokens: []const Token, source: []const u8) bool {
+    return isUncolored(css_values.trimmed(argumentsOf(tokens)), source, false);
 }
 
 /// Whether an item of the list `tokens` names no color. `none` is no item of
