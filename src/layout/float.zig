@@ -1416,6 +1416,36 @@ test "the max-content width of a line beside a float counts its indent (css-text
     try testing.expectEqual(20 + 12 + 2 * 8, rectsOf(&window)[2].w);
 }
 
+/// A box as wide as the least and one as wide as the most that `words` take
+/// under an indent of -24.
+fn Outdented(comptime words: []const u8) type {
+    return Flow(struct {
+        fn declare(ui: *Ui) void {
+            for ([_]style.Sizing{ .min_content, .max_content }) |width| {
+                const box_node = ui.open(.{ .display = .block, .width = width });
+                defer ui.close(box_node);
+                ui.styleText(.{ .spacing = &.{ .text_indent = .{ .length = .pixels(-24) } } });
+                const p = ui.openParagraph(.{}, .{});
+                defer ui.closeParagraph(p);
+                ui.write(words, .{});
+            }
+        }
+    }.declare);
+}
+
+test "a negative indent narrows the first line, and no width leaves a break untaken or is less than the least (css-sizing-3 §2.1)" {
+    inline for (.{ "a b", "aaaa b", "aa bbb b" }, .{ .{ 8, 8 }, .{ 8, 24 }, .{ 24, 40 } }) |words, widths| {
+        var window: TestWindow = try .init(testing.allocator, testing.io, Outdented(words), .{}, .{});
+        defer window.deinit();
+        try window.frame();
+        var found: std.ArrayList(f32) = .empty;
+        defer found.deinit(testing.allocator);
+        const nodes = window.core.tapeOf(Core.root).nodes;
+        for (nodes.items(.parent), nodes.items(.rect), 0..) |parent, rect, i| if (parent == 0 and i > 0) try found.append(testing.allocator, rect.w);
+        try testing.expectEqualSlices(f32, &widths, found.items);
+    }
+}
+
 /// A block of each class around a float 30 high.
 fn declareContexts(ui: *Ui) void {
     inline for (.{ "hidden", "clip", "plain" }) |name| {

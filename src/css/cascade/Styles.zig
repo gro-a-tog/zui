@@ -1846,7 +1846,7 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
     if (gates.gates.len == 0) return .{ .entries = entries, .has_units = styles.hasUnits(entries), .needs_environment = styles.needsEnvironment(entries) };
     styles.open.clearRetainingCapacity();
     try styles.open.ensureTotalCapacity(core.gpa, entries.len);
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var finder: Finder(.element) = .{ .styles = styles, .core = core, .element = element };
     var reach: u64 = 0;
     var has_units = false;
     var needs_environment = false;
@@ -1869,7 +1869,7 @@ fn openOf(styles: *Styles, core: *const Core, element: tree.Element, entries: []
 /// container.
 pub fn keepOpen(styles: *const Styles, core: *const Core, element: tree.Element, entries: *std.ArrayList(u32)) bool {
     if (styles.rules.typographic_reach == 0) return false;
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element, .is_pseudo = true };
+    var finder: Finder(.pseudo_element) = .{ .styles = styles, .core = core, .element = element };
     var kept: usize = 0;
     for (entries.items) |entry| {
         const gate = styles.rules.gateOf(entry);
@@ -1887,7 +1887,7 @@ pub fn isOpenFor(styles: *Styles, core: *const Core, element: tree.Element, entr
     const gate = styles.rules.gateOf(entry);
     if (gate == query.Gates.none) return true;
     styles.views.items[element.view].reach |= styles.rules.gates.gates[gate].chain;
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var finder: Finder(.element) = .{ .styles = styles, .core = core, .element = element };
     return styles.rules.gates.isOpen(gate, styles.media_open, &finder);
 }
 
@@ -1914,56 +1914,58 @@ fn hasUnits(styles: *const Styles, entries: []const u32) bool {
 /// the nearest ancestor that is one of that name, with containment along
 /// the axes it reads, and of the scroll-state type for a `scroll-state()`
 /// query, or for a `style()` query alone with no name, the nearest
-/// ancestor of all (css-conditional-5 §query-container).
-const Finder = struct {
-    styles: *const Styles,
-    core: *const Core,
-    element: tree.Element,
-    /// Whether the query is one for a pseudo-element of `element`, which then
-    /// is the nearest of its ancestors.
-    is_pseudo: bool = false,
-    has_asked: bool = false,
+/// ancestor of all (css-conditional-5 §query-container). For a pseudo-element
+/// `of` it, `element` is the nearest of its ancestors.
+fn Finder(comptime of: enum { element, pseudo_element }) type {
+    return struct {
+        const Self = @This();
 
-    pub fn find(finder: *Finder, wanted: query.Node.Container) ?query.evaluate.Found {
-        finder.has_asked = true;
-        const views = finder.styles.views.items;
-        var ancestors: tree.Ancestors = .init(finder.core, finder.element);
-        var next = if (finder.is_pseudo) finder.element else ancestors.next();
-        while (next) |up| : (next = ancestors.next()) {
-            if (wanted.isStyleOnly()) return .{ .element = pack(up) };
-            if (up.view >= views.len) continue;
-            const list = views[up.view].containers.items;
-            const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
-            const is_vertical = isVertical(finder.styles, finder.core, up);
-            if (!list[at].container.answers(wanted, is_vertical)) continue;
-            const size = list[at].size;
-            return .{
-                .is_vertical = is_vertical,
-                .size = if (size != null and finder.styles.rules.has_zoom) zooming.unzoomed(finder.core, up, size.?) else size,
-                .element = pack(up),
-                .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},
-                .stuck = if (wanted.reads_scroll_state) position.stickyOffset(&finder.core.views.items(.tape)[up.view], up.node, finder.core.scene.scale) else .{},
-            };
+        styles: *const Styles,
+        core: *const Core,
+        element: tree.Element,
+        has_asked: bool = false,
+
+        pub fn find(finder: *Self, wanted: query.Node.Container) ?query.evaluate.Found {
+            finder.has_asked = true;
+            const views = finder.styles.views.items;
+            var ancestors: tree.Ancestors = .init(finder.core, finder.element);
+            var next: ?tree.Element = if (of == .pseudo_element) finder.element else ancestors.next();
+            while (next) |up| : (next = ancestors.next()) {
+                if (wanted.isStyleOnly()) return .{ .element = pack(up) };
+                if (up.view >= views.len) continue;
+                const list = views[up.view].containers.items;
+                const at = std.sort.binarySearch(QueryContainer, list, up.node, orderContainer) orelse continue;
+                const is_vertical = isVertical(finder.styles, finder.core, up);
+                if (!list[at].container.answers(wanted, is_vertical)) continue;
+                const size = list[at].size;
+                return .{
+                    .is_vertical = is_vertical,
+                    .size = if (size != null and finder.styles.rules.has_zoom) zooming.unzoomed(finder.core, up, size.?) else size,
+                    .element = pack(up),
+                    .scrollable = if (wanted.reads_scroll_state) scrollableOf(finder.core, up) else .{},
+                    .stuck = if (wanted.reads_scroll_state) position.stickyOffset(&finder.core.views.items(.tape)[up.view], up.node, finder.core.scene.scale) else .{},
+                };
+            }
+            return null;
         }
-        return null;
-    }
 
-    /// Whether the custom property `feature` names has a value other than
-    /// its initial one on the container `found`, or that value is the one
-    /// `feature` names (css-conditional-5 §style-container).
-    pub fn matchesStyle(finder: *Finder, found: query.evaluate.Found, feature: query.Node.StyleFeature) bool {
-        const sheet = &finder.styles.rules.sheet;
-        const name = sheet.tokenText(feature.name);
-        const element = unpack(found.element);
-        const customs = &finder.styles.customs;
-        // The container's computed value, with each `var()` in it
-        // substituted, once a restyle has reached it.
-        const held = computedCustom(finder.styles, element, name) orelse
-            if (customValueOf(finder.styles, finder.core, element, name)) |value| sheet.tokens[value.start..value.end] else null;
-        const wanted = if (feature.has_value) sheet.tokens[feature.value.start..feature.value.end] else null;
-        return customs.answersStyle(customs.sourceOf(sheet.source), name, held, wanted);
-    }
-};
+        /// Whether the custom property `feature` names has a value other than
+        /// its initial one on the container `found`, or that value is the one
+        /// `feature` names (css-conditional-5 §style-container).
+        pub fn matchesStyle(finder: *Self, found: query.evaluate.Found, feature: query.Node.StyleFeature) bool {
+            const sheet = &finder.styles.rules.sheet;
+            const name = sheet.tokenText(feature.name);
+            const element = unpack(found.element);
+            const customs = &finder.styles.customs;
+            // The container's computed value, with each `var()` in it
+            // substituted, once a restyle has reached it.
+            const held = computedCustom(finder.styles, element, name) orelse
+                if (customValueOf(finder.styles, finder.core, element, name)) |value| sheet.tokens[value.start..value.end] else null;
+            const wanted = if (feature.has_value) sheet.tokens[feature.value.start..feature.value.end] else null;
+            return customs.answersStyle(customs.sourceOf(sheet.source), name, held, wanted);
+        }
+    };
+}
 
 fn pack(element: tree.Element) u64 {
     return (@as(u64, element.view) << 32) | element.node;
@@ -2023,7 +2025,7 @@ fn customValueOf(styles: *const Styles, core: *const Core, element: tree.Element
     var at: ?tree.Element = element;
     while (at) |current| : (at = tree.parent(core, current)) {
         var best: ?struct { Rules.Rank, Sheet.Range } = null;
-        var finder: Finder = .{ .styles = styles, .core = core, .element = current };
+        var finder: Finder(.element) = .{ .styles = styles, .core = core, .element = current };
         for (styles.matched.rulesOf(current)) |entry| {
             const customs = rules.customsOf(entry);
             if (customs.len == 0) continue;
@@ -2750,8 +2752,8 @@ fn hintSize(declared: *Style) void {
 /// Lets the picture of an element show past its box where one of the rules
 /// `applicable` gives `computed` its `overflow: visible`. A picture that no
 /// rule gives an `overflow` has `clip` (css-overflow-3 §overflow-properties),
-/// which paint cuts it by.
-fn openPicture(styles: *Styles, gpa: Allocator, up: *const Parent, applicable: []const u32, computed: *Style) Allocator.Error!void {
+/// which paint cuts it by. Out of line, as few elements are pictures.
+noinline fn openPicture(styles: *Styles, gpa: Allocator, up: *const Parent, applicable: []const u32, computed: *Style) Allocator.Error!void {
     if (!styles.rules.sets.contains(.overflow_x) or computed.overflow_x != .visible or computed.overflow_y != .visible) return;
     if (winnerBelow(&styles.rules, applicable, .overflow_x, .highest, null, up) == null) return;
     var group = computed.rare(.layers).*;
@@ -3894,7 +3896,7 @@ fn restyleAlone(styles: *Styles, core: *Core, element: tree.Element) Allocator.E
         try styled.computed.nextRecords(&next_records, gpa, styles.rare.allocator(), &styles.rules, tape, node, &declared_style, &declared.records, &current, outer_align);
         if (contain != Tape.RareLayout.Contain.none) try Style.containRecords(&next_records, styles.rare.allocator(), tape, node, contain, &current);
         if (styles.rules.features.contains(.inline_align)) try styled.computed.alignRecords(&next_records, styles.rare.allocator(), node);
-        if (view.flows.items.len > node) noteFlow(&next_records, tape, view, node, &styled.computed.layoutColumn(declared.layout), &styled.computed);
+        if (view.flows.items.len > node) noteFlow(&next_records, tape, view, node, &styled.computed.layoutColumn(.gutter, declared.layout), &styled.computed);
         is_records_restyled = !next_records.eql(&declared.records);
         if (!next_records.eql(&current)) {
             // A hidden element keeps its place, so a paint alone shows it.
@@ -5184,7 +5186,7 @@ fn put(
     const nodes = tape.nodes.slice();
     const layout = &nodes.items(.layout)[node];
     const paint = &nodes.items(.paint)[node];
-    const next_layout = computed.layoutColumn(declared.layout);
+    const next_layout = computed.layoutColumn(if (extended) .gutter else .no_gutter, declared.layout);
     const next_paint = computed.paintColumn();
     // Most elements paint as the body declared, whose decor then stays where
     // it is: a copy of it costs more than the rest of the comparison.
@@ -5281,7 +5283,7 @@ fn putAlone(
     const nodes = tape.nodes.slice();
     const layout = &nodes.items(.layout)[node];
     const paint = &nodes.items(.paint)[node];
-    const next_layout = computed.layoutColumn(declared.layout);
+    const next_layout = computed.layoutColumn(.gutter, declared.layout);
     const next_paint = computed.paintColumn();
     const own_decor: ?*const Tape.Decor = if (declared.decor) |*own| own else null;
     const has_radii = computed.hasRadii(rules);
@@ -5386,7 +5388,7 @@ pub fn isApplying(styles: *const Styles, core: *const Core, element: tree.Elemen
     if (!rules.index.entries[entry].requires.subsetOf(styles.matched.input.of(element))) return false;
     const gate = rules.gateOf(entry);
     if (gate == query.Gates.none) return true;
-    var finder: Finder = .{ .styles = styles, .core = core, .element = element };
+    var finder: Finder(.element) = .{ .styles = styles, .core = core, .element = element };
     return rules.gates.isOpen(gate, styles.media_open, &finder);
 }
 

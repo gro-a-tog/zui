@@ -194,6 +194,26 @@ test "the start edge of an inline box stays on a line of its own before a block 
     });
 }
 
+fn declareEmptyBefore(ui: *Ui) void {
+    const p = ui.openParagraph(.{}, .{});
+    defer ui.closeParagraph(p);
+    ui.close(ui.open(.{ .display = .@"inline", .padding = .{ .right = 5 } }));
+    ui.close(ui.open(block(20, .{})));
+    ui.close(ui.open(.{ .display = .@"inline" }));
+    ui.close(ui.open(block(20, .{})));
+}
+
+test "an empty inline box with an edge holds the line before a block, and one without holds none (CSS 2.2 §9.4.2)" {
+    try expectRects(declareEmptyBefore, &.{
+        .{ .w = 100, .h = 16 + 20 + 20 },
+        null,
+        .{ .w = 5, .h = 16 },
+        .{ .y = 16, .w = 100, .h = 20 },
+        null,
+        .{ .y = 36, .w = 100, .h = 20 },
+    });
+}
+
 /// A view that writes `words` in a block of a paragraph that shrinks to fit,
 /// or in an inline box of it.
 const Changing = struct {

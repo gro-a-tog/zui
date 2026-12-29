@@ -5574,6 +5574,8 @@ css/CSS2/text/text-indent-applies-to-015.xht
 css/CSS2/text/text-indent-inherited-001.xht
 css/CSS2/text/text-indent-intrinsic-001.xht
 css/CSS2/text/text-indent-intrinsic-002.xht
+css/CSS2/text/text-indent-intrinsic-003.xht
+css/CSS2/text/text-indent-intrinsic-004.xht
 css/CSS2/text/text-indent-on-blank-line-rtl-left-align.html
 css/CSS2/text/text-indent-overflow-001.xht
 css/CSS2/text/text-indent-overflow-002.xht
@@ -8368,6 +8370,7 @@ css/css-break/widows-orphans-018.html
 css/css-break/widows-orphans-019.html
 css/css-break/widows-orphans-020.html
 css/css-break/widows-orphans-021.html
+css/css-break/widows-orphans-022.html
 css/css-break/widows-orphans-023.html
 css/css-break/will-change-filter.html
 css/css-cascade/all-prop-001.html
@@ -14479,6 +14482,7 @@ css/css-masking/mask-image/mask-image-after-backdrop-filter-removal.html
 css/css-masking/mask-image/mask-image-backdrop-filter-with-border-radius.html
 css/css-masking/mask-image/mask-image-clip-exclude.html
 css/css-masking/mask-image/mask-image-data-url-image.html
+css/css-masking/mask-image/mask-image-ib-split-2.html
 css/css-masking/mask-image/mask-image-inline-sliced-1.html
 css/css-masking/mask-image/mask-mode-a.html
 css/css-masking/mask-image/mask-opacity-1a.html
@@ -16682,6 +16686,7 @@ css/css-sizing/percentage-min-width.html # positions
 css/css-sizing/percentage-width-subpixels.tentative.html
 css/css-sizing/replaced-aspect-ratio-intrinsic-size-001.html
 css/css-sizing/replaced-aspect-ratio-intrinsic-size-002.html
+css/css-sizing/replaced-fractional-height-from-aspect-ratio-2.html # positions
 css/css-sizing/replaced-fractional-height-from-aspect-ratio.html # positions
 css/css-sizing/replaced-max-height-min-content.html
 css/css-sizing/replaced-max-width-min-content.html
@@ -16812,7 +16817,9 @@ css/css-tables/box-shadow-001.html
 css/css-tables/calc-percent-plus-0px-auto.html
 css/css-tables/calc-percent-plus-0px-fixed.html
 css/css-tables/caption-relative-positioning.html
+css/css-tables/col-definite-max-size-001.html
 css/css-tables/col-definite-min-size-001.html
+css/css-tables/col-definite-size-001.html
 css/css-tables/collapsed-border-background-inset-spanning-and-missing-cells.html
 css/css-tables/collapsed-border-background-inset.html
 css/css-tables/collapsed-border-color-change-with-compositing.html
@@ -17512,6 +17519,7 @@ css/css-text/letter-spacing/letter-spacing-cursive-001.html
 css/css-text/letter-spacing/letter-spacing-end-of-line-002.html
 css/css-text/letter-spacing/letter-spacing-hyphen-001.html
 css/css-text/letter-spacing/letter-spacing-hyphen-002.html
+css/css-text/letter-spacing/letter-spacing-ligatures-001.html
 css/css-text/letter-spacing/letter-spacing-ligatures-002.html
 css/css-text/letter-spacing/letter-spacing-ligatures-003.html
 css/css-text/letter-spacing/letter-spacing-ligatures-004.html
@@ -18046,6 +18054,7 @@ css/css-text/text-transform/text-transform-full-size-kana-005.html
 css/css-text/text-transform/text-transform-full-size-kana-006.html
 css/css-text/text-transform/text-transform-full-size-kana-007.html
 css/css-text/text-transform/text-transform-full-size-kana-008.html
+css/css-text/text-transform/text-transform-fullwidth-001.xht
 css/css-text/text-transform/text-transform-fullwidth-002.xht
 css/css-text/text-transform/text-transform-fullwidth-004.xht
 css/css-text/text-transform/text-transform-fullwidth-005.xht
@@ -18053,6 +18062,7 @@ css/css-text/text-transform/text-transform-fullwidth-006.html
 css/css-text/text-transform/text-transform-fullwidth-007.html
 css/css-text/text-transform/text-transform-fullwidth-008.html
 css/css-text/text-transform/text-transform-fullwidth-009.html
+css/css-text/text-transform/text-transform-fullwidth-010.html
 css/css-text/text-transform/text-transform-fullwidth-011.html
 css/css-text/text-transform/text-transform-fullwidth-012.html
 css/css-text/text-transform/text-transform-letter-spacing-001.html
@@ -18350,14 +18360,18 @@ css/css-text/white-space/text-wrap-balance-float-001.html
 css/css-text/white-space/text-wrap-balance-float-002.html
 css/css-text/white-space/text-wrap-balance-float-003.html
 css/css-text/white-space/text-wrap-balance-float-004.html
+css/css-text/white-space/text-wrap-balance-float-005.html
 css/css-text/white-space/text-wrap-balance-float-006.html
 css/css-text/white-space/text-wrap-balance-inline-block-001.html
 css/css-text/white-space/text-wrap-balance-line-clamp-001.html
 css/css-text/white-space/text-wrap-balance-line-clamp-002.html
+css/css-text/white-space/text-wrap-balance-line-clamp-003.html
 css/css-text/white-space/text-wrap-balance-line-clamp-006.html
 css/css-text/white-space/text-wrap-balance-line-clamp-007.html
+css/css-text/white-space/text-wrap-balance-line-clamp-008.html
 css/css-text/white-space/text-wrap-balance-line-clamp-009.html
 css/css-text/white-space/text-wrap-balance-line-clamp-010.html
+css/css-text/white-space/text-wrap-balance-line-clamp-011.html
 css/css-text/white-space/text-wrap-balance-line-clamp-012.html
 css/css-text/white-space/text-wrap-balance-overflow-001.html
 css/css-text/white-space/text-wrap-balance-overflow-002.html
@@ -20536,6 +20550,7 @@ css/css-writing-modes/vertical-space-glyph-001.html
 css/css-writing-modes/vlr-text-orientation-sideways-alongside-vlr-floats.html
 css/css-writing-modes/vrl-inline-paint-invalidation.html
 css/css-writing-modes/vrl-text-orientation-sideways-alongside-vrl-floats.html
+css/css-writing-modes/wm-propagation-002.html
 css/css-writing-modes/wm-propagation-body-032.html
 css/css-writing-modes/wm-propagation-body-033.html
 css/css-writing-modes/wm-propagation-body-034.html
