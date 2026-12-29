@@ -1013,6 +1013,13 @@ const Columns = struct {
         return if (flexbox.lengths == Tape.RareLayout.none) &no_lengths else &columns.lengths[flexbox.lengths];
     }
 
+    /// What gives the gap of flex container `n` along its direction, or between
+    /// its lines, in place of a share, or null.
+    fn gapCalculation(columns: *const Columns, n: usize, is_along: bool) ?*const style.Calculation {
+        const calculations = &columns.lengthsOf(columns.rareLayoutOf(n)).calculations;
+        return if ((columns.layout[n].direction == .row) == is_along) calculations.column_gap else calculations.row_gap;
+    }
+
     /// The margin of `flexbox` on `side` in logical pixels, where a percent is
     /// of `basis`, which is null while it is not known, and adds the offset its
     /// lengths hold for that side, as css-values-4 §10.9 resolves
@@ -5016,11 +5023,16 @@ fn Pass(
         }
 
         /// Resolves what the children of `n` declare as a share of its
-        /// content box, `inner` along `axis`, for the passes to take as
-        /// lengths. Out of line, as few tapes hold one.
+        /// content box, `inner` along `axis`, and the gap between them that a
+        /// calculation gives, for the passes to take as lengths. Out of line,
+        /// as few tapes hold one.
         noinline fn resolveShares(pass: *const Self, comptime axis: Axis, n: usize, inner: f32) void {
             if (axis == .horizontal) pass.resolvePadding(n, inner);
             if (!pass.scratch.has_calculation) return;
+            const own = pass.columns.rareLayoutOf(n);
+            if (own.gap_percent == style.Calculation.placeholder and own.lengths != Tape.RareLayout.none and pass.columns.layout[n].direction == axis.direction()) {
+                pass.scratch.resolved_lengths.items[own.lengths].gap = pass.sharedGap(n, inner, true);
+            }
             var c = n + 1;
             while (c < pass.columns.end[n]) : (c = pass.columns.end[c]) pass.resolveCalculations(axis, c, inner, inner);
         }
@@ -5122,7 +5134,7 @@ fn Pass(
             if (axis == .vertical) pass.markDefiniteItems(n, items);
 
             const is_multi = flexbox.wrap != .nowrap;
-            const gap = pass.mainGap(n, inner);
+            const gap = pass.resolvedGap(n, inner);
             const is_rare = maxima.items.len != mark or is_held;
             if (axis == .horizontal and is_held and is_multi) {
                 @branchHint(.unlikely);
@@ -5175,21 +5187,48 @@ fn Pass(
         /// where its height is not definite.
         fn mainGap(pass: Self, n: usize, inner: f32) f32 {
             const columns = pass.columns;
-            const percent = columns.rareLayoutOf(n).gap_percent;
-            if (percent == 0) return columns.layout[n].gap;
-            const is_definite = columns.layout[n].direction == .row or columns.isContainerDefinite(pass.scratch, n + 1);
-            return @max(columns.layout[n].gap + if (is_definite) percent * inner else 0, 0);
+            if (columns.rareLayoutOf(n).gap_percent != 0) {
+                @branchHint(.cold);
+                return pass.whole.sharedGap(n, inner, true);
+            }
+            return columns.layout[n].gap;
         }
 
         /// The gap between two lines of `n`, whose content box is `inner` across
         /// them, as `mainGap` has the one between two children.
         fn lineGap(pass: Self, n: usize, inner: f32) f32 {
+            const flexbox = pass.columns.rareLayoutOf(n);
+            if (flexbox.line_gap_percent != 0) {
+                @branchHint(.cold);
+                return pass.whole.sharedGap(n, inner, false);
+            }
+            return @max(flexbox.line_gap, 0);
+        }
+
+        /// `mainGap`, or `lineGap` for false, where a share of `inner` or a
+        /// calculation gives it. Out of line, as few gaps have one.
+        noinline fn sharedGap(pass: *const Self, n: usize, inner: f32, is_along: bool) f32 {
             const columns = pass.columns;
             const flexbox = columns.rareLayoutOf(n);
-            const percent = flexbox.line_gap_percent;
-            if (percent == 0) return @max(flexbox.line_gap, 0);
-            const is_definite = columns.layout[n].direction == .column or columns.isContainerDefinite(pass.scratch, n + 1);
-            return @max(flexbox.line_gap + if (is_definite) percent * inner else 0, 0);
+            const is_definite = (columns.layout[n].direction == .row) == is_along or columns.isContainerDefinite(pass.scratch, n + 1);
+            const basis = if (is_definite) inner else 0;
+            if (columns.gapCalculation(n, is_along)) |calculation| return @max(calculation.resolve(basis, 0), 0);
+            const length, const percent = if (is_along) .{ columns.layout[n].gap, flexbox.gap_percent } else .{ flexbox.line_gap, flexbox.line_gap_percent };
+            return @max(length + percent * basis, 0);
+        }
+
+        /// `mainGap` once `resolveShares` ran for `n`, for `flexMain`: a call
+        /// here would take the registers of its loops.
+        fn resolvedGap(pass: *const Self, n: usize, inner: f32) f32 {
+            const columns = pass.columns;
+            const flexbox = columns.rareLayoutOf(n);
+            if (flexbox.gap_percent != 0) {
+                @branchHint(.cold);
+                if (columns.gapCalculation(n, true) != null) return columns.lengthsOf(flexbox).gap;
+                const is_definite = columns.layout[n].direction == .row or columns.isContainerDefinite(pass.scratch, n + 1);
+                return @max(columns.layout[n].gap + if (is_definite) flexbox.gap_percent * inner else 0, 0);
+            }
+            return columns.layout[n].gap;
         }
 
         /// Leaves the flex base size of child `c` in its position and its
@@ -5662,10 +5701,27 @@ fn Pass(
             const bound = if (std.math.isInf(limit.px))
                 room
             else if (inner) |known|
-                limit.resolve(known) + pass.extraAcross(c)
+                pass.fitLimit(c, limit, known) + pass.extraAcross(c)
             else
                 return most;
             return if (most <= bound) most else @min(most, @max(try pass.leastAcross(c), bound));
+        }
+
+        /// `limit`, that of the `fit-content()` width of element `c`, in a
+        /// content box `inner` wide.
+        fn fitLimit(pass: *const Self, c: usize, limit: style.Distance, inner: f32) f32 {
+            if (limit.percent == style.Calculation.placeholder) {
+                @branchHint(.cold);
+                return pass.anyFitLimit(c, limit, inner);
+            }
+            return limit.resolve(inner);
+        }
+
+        /// `fitLimit` where a calculation may give the limit.
+        noinline fn anyFitLimit(pass: *const Self, c: usize, limit: style.Distance, inner: f32) f32 {
+            const columns = pass.columns;
+            const calculation = columns.lengthsOf(columns.rareLayoutOf(c)).calculations.width orelse return limit.resolve(inner);
+            return if (calculation.* == .limit) @max(calculation.resolve(inner, 0), 0) else limit.resolve(inner);
         }
 
         /// `fitContentWidth` of an element whose width is a `calc-size()` over
@@ -5673,7 +5729,7 @@ fn Pass(
         noinline fn calculatedFit(pass: *const Self, c: usize, limit: style.Distance, inner: ?f32, room: f32) Error!f32 {
             // What the pass going up left is the calculation's already.
             const content = try pass.contentOf(.horizontal, c);
-            const width = if (isFixedLimit(limit)) limit.px + pass.extraAcross(c) else if (std.math.isInf(limit.px)) room else if (inner) |known| limit.resolve(known) + pass.extraAcross(c) else content;
+            const width = if (isFixedLimit(limit)) limit.px + pass.extraAcross(c) else if (std.math.isInf(limit.px)) room else if (inner) |known| pass.fitLimit(c, limit, known) + pass.extraAcross(c) else content;
             return pass.calculated(.horizontal, .width, c, inner, @min(content, @max(try pass.minContent(c), width)));
         }
 
@@ -9473,6 +9529,12 @@ fn gridLimit(comptime axis: Axis, comptime which: style.Calculations.Name, flexb
     };
 }
 
+/// `calculation` where it is the limit of a `fit-content()`, or null.
+fn fitLimitOf(calculation: ?*const style.Calculation) ?*const style.Calculation {
+    const found = calculation orelse return null;
+    return if (found.* == .limit) found else null;
+}
+
 /// An item's size along `axis` and its limits from zui's sizing: `fit`
 /// is `auto` within its own limits, `grow` is `auto`, which the grid
 /// stretches, `fixed` and `percent` are lengths, and a size of content is
@@ -9485,7 +9547,7 @@ fn gridSizing(comptime axis: Axis, layout: *const Tape.Layout, flexbox: *const T
         .percent => |fraction| gridPercent(axis, axis.names().size, flexbox, lengths, fraction, extra),
         .min_content => .min_content,
         .max_content => .max_content,
-        .fit_content => |limit| .{ .fit_content = .{ .percent = limit.percent, .px = limit.px + extra } },
+        .fit_content => |limit| .{ .fit_content = .{ .percent = limit.percent, .px = limit.px + extra, .calculation = fitLimitOf(@field(lengths.calculations, @tagName(axis.names().size))) } },
     };
     least.* = gridLimit(axis, axis.names().minimum, flexbox, lengths, extra);
     most.* = gridLimit(axis, axis.names().maximum, flexbox, lengths, extra);

@@ -31,6 +31,8 @@ pub const Container = struct {
     /// ended with.
     key: Tape.Key,
     declared: style.columns.Columns,
+    /// What gives `declared.gap` in place of a share, or null.
+    gap_calculation: ?*const style.Calculation = null,
     /// The container whose columns hold this one, or `none`.
     outer: u32 = none,
     /// The nearest element out of flow that it is or is inside of, or `none`.
@@ -85,10 +87,10 @@ pub const Container = struct {
 
     /// Finds the columns of a content box from `start` that is `inner` wide.
     fn fit(container: *Container, start: f32, inner: f32) f32 {
-        const gap = container.declared.gap;
+        const gap: style.paint.AnyDistance = .{ .distance = container.declared.gap, .calculation = container.gap_calculation };
         container.start = start;
         container.inner = inner;
-        container.gap = @max(gap.px + gap.percent * inner, 0);
+        container.gap = @max(gap.resolve(inner), 0);
         const used = container.declared.use(inner, container.gap);
         container.count = used.count;
         container.width = used.width;
@@ -398,6 +400,7 @@ pub fn prepare(tape: *Tape) Allocator.Error!*Scratch {
         container.node = record.node;
         container.key = keys[record.node];
         container.declared = of.columns;
+        container.gap_calculation = of.calculations.column_gap;
         container.outer = none;
         container.out = none;
         container.mode = if (turned) |flows| flows.modes.items[record.node] else if (layout_scratch.apart.has_modes) layout_scratch.flows.?.frame else .horizontal_tb;

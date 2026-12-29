@@ -10,6 +10,7 @@ const scene = @import("../scene.zig");
 const style = @import("../style.zig");
 const filter_reach = @import("filter_reach.zig");
 const layers = @import("layers.zig");
+const CalculatedGradient = style.paint.CalculatedGradient;
 const ComposedImage = style.paint.ComposedImage;
 const Image = style.paint.Image;
 const Pictures = layers.Pictures;
@@ -42,9 +43,11 @@ pub const Placement = struct {
     /// image is made of others.
     pub fn append(placement: *const Placement, gpa: Allocator, records: *std.ArrayList(Record), pictures: Pictures, image: Image, found: Found) Allocator.Error!?Rect {
         if (found == .composed) return placement.appendComposed(gpa, records, pictures, image.composed);
+        var stops: [layers.max_stops]style.Stop = undefined;
+        const alone = if (image == .composed) resolved(&image.composed.calculated, placement.own, &stops) else image;
         var prepared: layers.Prepared = undefined;
         const tile: geometry.Size = .{ .w = placement.first.w, .h = placement.first.h };
-        if (!try prepared.init(gpa, records, pictures, image, found.alone, tile, placement.own, @as(usize, placement.columns) * placement.rows)) return null;
+        if (!try prepared.init(gpa, records, pictures, alone, found.alone, tile, placement.own, @as(usize, placement.columns) * placement.rows)) return null;
         var drawn: ?Rect = null;
         for (0..placement.rows) |row| {
             for (0..placement.columns) |column| {
@@ -82,7 +85,7 @@ pub const Placement = struct {
                 try all.close(gpa, records, drawn);
                 return drawn;
             },
-            .fallback, .placed => unreachable,
+            .fallback, .placed, .calculated => unreachable,
         }
     }
 
@@ -214,7 +217,48 @@ fn findComposed(pictures: Pictures, composed: *const ComposedImage) ?struct { Im
         .fallback => |*backed| return find(pictures, backed.image) orelse
             .{ .{ .linear = .{ .stops = &backed.color } }, .{ .alone = .gradient } },
         .placed => |*placed| return find(pictures, placed.image),
+        .calculated => return .{ image, .{ .alone = .gradient } },
     }
+}
+
+/// The gradient that `calculated` is in a box of `size`, its stops in `buffer`
+/// where a function places one.
+pub fn resolved(calculated: *const CalculatedGradient, size: geometry.Size, buffer: *[layers.max_stops]style.Stop) Image {
+    var image = calculated.image;
+    const basis = switch (image) {
+        .linear => |linear| layers.lengthIn(linear, size.w, size.h),
+        .radial => |*radial| radial: {
+            placeAt(&radial.center, calculated.center, size);
+            if (radial.extent == .radii) placeAt(&radial.extent.radii, calculated.radii, size);
+            const center = layers.centerOf(radial.center, size.w, size.h);
+            break :radial layers.radiiOf(radial.*, center, .{ .x = 0, .y = 0, .w = size.w, .h = size.h })[0];
+        },
+        .conic => |*conic| conic: {
+            placeAt(&conic.center, calculated.center, size);
+            break :conic 360;
+        },
+        .none, .picture, .url, .set, .composed => unreachable,
+    };
+    if (calculated.stops.len == 0) return image;
+    switch (image) {
+        inline .linear, .radial, .conic => |*gradient| {
+            const placed = buffer[0..gradient.stops.len];
+            for (placed, gradient.stops, calculated.stops) |*to, stop, calculation| {
+                to.* = stop;
+                if (calculation) |found| to.at = .pixels(found.resolve(basis, 0));
+            }
+            gradient.stops = placed;
+        },
+        else => unreachable,
+    }
+    return image;
+}
+
+/// Sets each side of `pair`, a `Distance` across and one down, that has one of
+/// `calculations` to what it comes to in a box of `size`.
+fn placeAt(pair: anytype, calculations: [2]?*const style.Calculation, size: geometry.Size) void {
+    if (calculations[0]) |across| pair.x = .pixels(across.resolve(size.w, 0));
+    if (calculations[1]) |down| pair.y = .pixels(down.resolve(size.h, 0));
 }
 
 /// The index of the segment of `target` that holds `records`.

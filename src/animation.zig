@@ -5115,7 +5115,7 @@ fn clipShown(clip: ?*const style.ClipPath) Shown {
             shown.class = .other;
             shown.vector = numbers(6, .{ radius.px, radius.percent, center.x.px, center.x.percent, center.y.px, center.y.percent }).vector;
         },
-        .ellipse, .polygon, .path => return whole,
+        .ellipse, .polygon, .path, .calculated => return whole,
     }
     return shown;
 }

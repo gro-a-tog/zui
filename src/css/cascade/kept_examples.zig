@@ -72,7 +72,7 @@ const Page = struct {
     }
 
     /// The first corner of element `n` of view `view`.
-    fn cornerOf(window: *const TestWindow, view: u32, n: u32) ?style.paint.Contour.Radius {
+    fn cornerOf(window: *const TestWindow, view: u32, n: u32) ?style.paint.Contour.AnyRadius {
         return (window.core.views.items(.tape)[view].contourOf(n) orelse return null).radii[0];
     }
 
@@ -97,13 +97,13 @@ test "a radius that moves leaves none behind, comes back as it was, and those th
     var window: TestWindow = try .init(testing.allocator, testing.io, Page, .{ .with = .corners }, .{ .sheet = sheet });
     defer window.deinit();
     const rules = &window.core.styles.?.rules;
-    const apart: style.paint.Contour.Radius = .{ .x = .{ .px = 18 }, .y = .{ .px = 5 } };
+    const apart: style.paint.Contour.AnyRadius = .{ .radius = .{ .x = .{ .px = 18 }, .y = .{ .px = 5 } } };
     var is_over = false;
     for (0..1000) |second| {
         try Page.frameAt(&window, @floatFromInt(second));
         const mover = Page.cornerOf(&window, 0, Page.mover).?;
-        try testing.expectApproxEqAbs(@as(f32, @floatFromInt(2 * (4 + 4 * (second % 500)))), mover.x.px, 0.001);
-        try testing.expectEqual(5, mover.y.px);
+        try testing.expectApproxEqAbs(@as(f32, @floatFromInt(2 * (4 + 4 * (second % 500)))), mover.radius.x.px, 0.001);
+        try testing.expectEqual(5, mover.radius.y.px);
         try testing.expectEqual(mover, Page.cornerOf(&window, 0, Page.mover + 1));
         // The box that nothing restyles, and the one inside it, which asks
         // its parent again as the pointer comes and goes.
@@ -134,7 +134,7 @@ test "an element whose own radius an animation covers has it back, though radii 
     try window.dispatch(.{ .pointer_move = .{ .x = 5, .y = 125 } });
     try window.frame();
     try testing.expectEqual(12, window.core.views.items(.tape)[1].nodes.items(.rect)[1].h);
-    const apart: style.paint.Contour.Radius = .{ .x = .{ .px = 18 }, .y = .{ .px = 5 } };
+    const apart: style.paint.Contour.AnyRadius = .{ .radius = .{ .x = .{ .px = 18 }, .y = .{ .px = 5 } } };
     for (0..2) |n| try testing.expectEqual(apart, Page.cornerOf(&window, 1, @intCast(n)));
 }
 
@@ -185,7 +185,7 @@ test "a radius and a gap that follow the width of the window leave none behind" 
                 // Layout puts the edges on whole pixels.
                 try testing.expectApproxEqAbs(10 + width / 100, Page.startOf(&window, "still"), 1);
             } else {
-                try testing.expectApproxEqAbs(6 + width / 100, Page.cornerOf(&window, 0, Page.still).?.x.px, 0.01);
+                try testing.expectApproxEqAbs(6 + width / 100, Page.cornerOf(&window, 0, Page.still).?.radius.x.px, 0.01);
             }
             try sweeps.see(if (with == .widths) rules.templates.held.items.len else rules.corner_radii.count);
         }
