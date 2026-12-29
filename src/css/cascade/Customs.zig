@@ -826,13 +826,7 @@ pub fn step(customs: *Customs, gpa: Allocator, sheet_source: []const u8, parent:
             continue;
         }
         if (substitution == null) substitution = try customs.substitutionOver(gpa, sheet_source, customs.scratch.items);
-        const computed = substitution.?.computed(declared.name);
-        if (computed == .context and customs.text.items.len == 0) {
-            // An `env()` waits for the text that holds what it gives.
-            try customs.startText(gpa, sheet_source, 0);
-            return customs.step(gpa, sheet_source, parent, own);
-        }
-        switch (computed) {
+        result: switch (substitution.?.computed(declared.name)) {
             .tokens => |tokens| {
                 const keyword = keywordOf(tokens, source) orelse {
                     customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = tokens });
@@ -847,14 +841,21 @@ pub fn step(customs: *Customs, gpa: Allocator, sheet_source: []const u8, parent:
                     else => if (customs.registrationOf(declared.name)) |registration| registration.inherits else true,
                 };
                 if (!inherits) continue;
-                if (valueIn(inherited, declared.name)) |value_above| customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = value_above });
             },
-            // A registered property that is invalid at computed-value time
-            // inherits, or takes its initial value (§2.4).
-            .invalid, .context => if (customs.registrationOf(declared.name)) |registration| if (registration.inherits) {
-                if (valueIn(inherited, declared.name)) |tokens| customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = tokens });
+            .invalid => {
+                // A registered property that is invalid at computed-value time
+                // inherits, or takes its initial value (§2.4).
+                const registration = customs.registrationOf(declared.name) orelse continue;
+                if (!registration.inherits) continue;
+            },
+            .context => {
+                // An `env()` waits for the text that holds what it gives.
+                if (customs.text.items.len != 0) continue :result .invalid;
+                try customs.startText(gpa, sheet_source, 0);
+                return customs.step(gpa, sheet_source, parent, own);
             },
         }
+        if (valueIn(inherited, declared.name)) |value_above| customs.found.appendAssumeCapacity(.{ .name = declared.name, .value = value_above });
     }
     if (customs.registrations.len != 0) try customs.computeRegistered(gpa, sheet_source, inherited, kept);
     std.mem.sort(values.Custom, customs.found.items, {}, isNamedBefore);
@@ -1016,14 +1017,23 @@ fn valueIn(properties: []const values.Custom, name: []const u8) ?[]const Token {
 }
 
 /// Substitutes each `var()` of `tokens` with the properties of `map`, and
-/// each `if()` and `env()`. The tokens it returns hold until the next call,
-/// and point into `sourceOf`, which it may move where it was the sheet's own.
-pub fn substitute(customs: *Customs, gpa: Allocator, sheet_source: []const u8, map: Map, tokens: []const Token) Allocator.Error!values.Substitution.Result {
+/// each `if()` and `env()`, or returns null where that makes them invalid at
+/// computed-value time. The tokens it returns hold until the next call, and
+/// point into `sourceOf`, which it may move where it was the sheet's own.
+pub fn substitute(customs: *Customs, gpa: Allocator, sheet_source: []const u8, map: Map, tokens: []const Token) Allocator.Error!?[]const Token {
     try customs.ensureRoom(gpa);
     var substitution = try customs.substitutionOver(gpa, sheet_source, customs.get(map));
-    const result = substitution.substitute(tokens);
-    if (result != .context or customs.text.items.len != 0) return result;
-    // An `env()` waits for the text that holds what it gives.
+    return switch (substitution.substitute(tokens)) {
+        .tokens => |found| found,
+        .invalid => null,
+        .context => customs.substituteLate(gpa, sheet_source, map, tokens),
+    };
+}
+
+/// Starts the text that an `env()` of `tokens` waited for, which holds what it
+/// gives, and substitutes them again.
+noinline fn substituteLate(customs: *Customs, gpa: Allocator, sheet_source: []const u8, map: Map, tokens: []const Token) Allocator.Error!?[]const Token {
+    if (customs.text.items.len != 0) return null;
     try customs.startText(gpa, sheet_source, 0);
     return customs.substitute(gpa, sheet_source, map, tokens);
 }
@@ -1244,8 +1254,8 @@ test "an element's var() reads its own properties and its parent's, a cycle is g
     // `initial` removes the parent's, so a `var()` takes its fallback.
     const removed = try customs.step(testing.allocator, source, root, &.{.{ .name = "--a", .value = null }});
     try testing.expectEqual(Map.empty, removed);
-    const fallback = try customs.substitute(testing.allocator, source, removed, partOf(source, tokens, "var(--a, 3px)"));
-    try testing.expectEqualStrings("3px", fallback.tokens[0].loc.slice(source));
+    const fallback = (try customs.substitute(testing.allocator, source, removed, partOf(source, tokens, "var(--a, 3px)"))).?;
+    try testing.expectEqualStrings("3px", fallback[0].loc.slice(source));
 }
 
 test "a declared value is tokenized after a copy of the sheet's source, read by var() beside the sheet's values, and found again by its bytes" {
@@ -1309,8 +1319,8 @@ test "a registered property that does not inherit resets inside its element, has
     try expectValue(customs.sourceOf(sheet.source), &customs, child, "--r", null);
     try expectValue(customs.sourceOf(sheet.source), &customs, child, "--c", "#0000ffff");
     const read = (try customs.declare(testing.allocator, sheet.source, "var(--r)")).?;
-    const initial = try customs.substitute(testing.allocator, sheet.source, child, customs.tokensOf(read));
-    try testing.expectEqualStrings("4px", initial.tokens[0].loc.slice(customs.sourceOf(sheet.source)));
+    const initial = (try customs.substitute(testing.allocator, sheet.source, child, customs.tokensOf(read))).?;
+    try testing.expectEqualStrings("4px", initial[0].loc.slice(customs.sourceOf(sheet.source)));
     // A value its syntax does not take inherits a property that inherits.
     const wrong = (try customs.declare(testing.allocator, sheet.source, "12px")).?;
     const inner = try customs.step(testing.allocator, sheet.source, parent, &.{.{ .name = "--c", .value = customs.tokensOf(wrong) }});
@@ -1338,8 +1348,8 @@ test "a live value keeps its element's map from frame to frame, reads back as th
         const again = [_]Own{.{ .name = "--r", .value = customs.tokensOf(customs.liveRun(r)) }};
         try testing.expectEqual(first, try customs.step(gpa, sheet.source, .empty, &again));
         const read = (try customs.declare(gpa, sheet.source, "var(--r)")).?;
-        const substituted = try customs.substitute(gpa, sheet.source, first, customs.tokensOf(read));
-        const computed = registered.compute(.length, substituted.tokens, customs.sourceOf(sheet.source));
+        const substituted = (try customs.substitute(gpa, sheet.source, first, customs.tokensOf(read))).?;
+        const computed = registered.compute(.length, substituted, customs.sourceOf(sheet.source));
         try testing.expectEqual(px, computed.typed.length);
     }
     // A value is found again by its region, so no frame kept another map.

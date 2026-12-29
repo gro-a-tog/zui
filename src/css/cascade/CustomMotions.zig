@@ -1207,10 +1207,7 @@ fn keyframeValue(customs: *const Customs, source: []const u8, outer: Customs.Map
 /// null when the syntax does not take it.
 fn typedOf(customs: *Customs, gpa: Allocator, sheet_source: []const u8, syntax: registered.Syntax, map: Customs.Map, tokens: []const Token) Allocator.Error!?motion.css.Vector {
     const source = customs.sourceOf(sheet_source);
-    const value = if (!values.hasVar(tokens, source)) tokens else switch (try customs.substitute(gpa, sheet_source, map, tokens)) {
-        .tokens => |substituted| substituted,
-        .invalid, .context => return null,
-    };
+    const value = if (!values.hasVar(tokens, source)) tokens else try customs.substitute(gpa, sheet_source, map, tokens) orelse return null;
     return switch (try customs.computedOf(gpa, sheet_source, syntax, value)) {
         .typed => |typed| typed.vector(),
         .kept, .invalid => null,
