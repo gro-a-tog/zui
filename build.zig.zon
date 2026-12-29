@@ -61,16 +61,16 @@
         // decode what `zui.video` plays. Only `-Dvideo` fetches them, so a
         // program that plays no video fetches and links nothing of FFmpeg.
         .ffmpeg = .{
-            .url = "git+https://github.com/gro-a-tog/zig-ffmpeg#72abd42ea55def7081ae078006000aaeac9bb2be",
-            .hash = "zig_ffmpeg-0.1.0-ewpkJSqpAgDmEDC3cWt_Ay4IBrkr7NjYfAAh09VTzLCy",
+            .url = "git+https://github.com/gro-a-tog/zig-ffmpeg#f2b35250b855f820f244570215d44001eeca6901",
+            .hash = "zig_ffmpeg-0.1.0-ewpkJSqpAgCOIKEDwDcRhkulT4y7jPkGvbVxAuYEHz-S",
             .lazy = true,
         },
         // The hyphenation patterns that `hyphens: auto` breaks words by.
         // `-Dhyphenation` names the languages a program embeds, and a
         // program that names none fetches and links nothing of it.
         .hyphenz = .{
-            .url = "git+https://github.com/gro-a-tog/hyphenz#0cf90846b84fde6a2a5025eca5515ec3f9cd20c1",
-            .hash = "hyphenz-0.1.0-txp5TvDdaQDjv0IzTKy8XHRQEhhjQia3AJ6k7qnh81cb",
+            .url = "git+https://github.com/gro-a-tog/hyphenz#7d353f6db30e0b915af00e3c2b3afe78869a6cdd",
+            .hash = "hyphenz-0.1.0-txp5TvDdaQAUEgR9Mt0md7nNYxqsFvVet6CSPSz-HIzE",
             .lazy = true,
         },
     },
