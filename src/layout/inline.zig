@@ -6450,6 +6450,26 @@ test "an inline grid stands on the baseline that an item of its first row shares
     }
 }
 
+fn declareMarginGrid(ui: *Ui, _: TestProps) void {
+    const template = &@import("grid.zig").Template{ .columns = &.{ .{ .track = .auto }, .{ .track = .auto } }, .align_items = .start };
+    ui.write("ab", .{});
+    const grid = ui.open(.{ .display = .inline_flex, .grid = template });
+    defer ui.close(grid);
+    ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 40 } }));
+    ui.close(ui.open(.{ .width = .{ .fixed = 10 }, .height = .{ .fixed = 20 }, .align_self = .baseline, .margin = .{ .bottom = .auto } }));
+}
+
+test "an inline grid stands on the baseline of an item that an auto margin moves (css-grid-2 §10.7)" {
+    var window: TestWindow = try .init(testing.allocator, testing.io, Paragraph(declareMarginGrid), .{ .width = 200 }, .{});
+    defer window.deinit();
+    try window.frame();
+    const glyphs = try glyphRects(&window, testing.allocator);
+    defer testing.allocator.free(glyphs);
+    // "ab" stands on the bottom edge of the item of 20, and not on that of
+    // the first item, which is 40 high.
+    try testing.expectEqual(20 - 12, glyphs[0].y);
+}
+
 /// Declares a text and a paragraph whose lines their `align-content` moves,
 /// after a paragraph that holds one as an inline block and padding that is
 /// a share.

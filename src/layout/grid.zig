@@ -1844,6 +1844,8 @@ pub const Layout = struct {
     /// algorithm does with them, dense or not. Returns the track counts of
     /// the implicit grid.
     fn placeInOrder(layout: *Layout, flow: Flow, most: [2]i32) [2]u32 {
+        // A grid of no items has its explicit tracks alone (§grid-model).
+        if (layout.order.items.len == 0) return .{ @intCast(most[0]), @intCast(most[1]) };
         const major: Axis = if (flow == .row) .vertical else .horizontal;
         const minor = major.other();
         // Step 3: the explicit tracks across the flow, and at least one.
@@ -2888,10 +2890,10 @@ pub const Layout = struct {
         return if (sharer.baseline.is_high) free - shim else shim;
     }
 
-    /// Which baseline `item` of the grid of `template` shares down its row: 0
-    /// for its first, 1 for its last, or null when it shares none.
+    /// Which baseline `item` of the grid of `template` gives the row it is
+    /// aligned in: 0 for its first, 1 for its last, or null when it gives none.
+    /// An auto margin moves the item and leaves that baseline, as in a flex line.
     fn sharedSide(item: *const Item, template: *const Template) ?u1 {
-        if (item.margin.top == .auto or item.margin.bottom == .auto) return null;
         return switch (item.alignment(.vertical, template)) {
             .baseline => 0,
             .last_baseline => 1,
@@ -4409,6 +4411,22 @@ test "§auto-tracks: the specification's grid of one explicit cell and three imp
     try expectRect(&layout, 1, .{ .x = 20, .y = 0, .w = 40, .h = 20 });
     try expectRect(&layout, 2, .{ .x = 0, .y = 20, .w = 20, .h = 40 });
     try expectRect(&layout, 3, .{ .x = 20, .y = 20, .w = 40, .h = 40 });
+}
+
+test "§grid-model: a grid of no items has its explicit tracks and no implicit one" {
+    const templates = [_]Template{
+        .{ .auto_columns = &.{.fixed(40)}, .auto_rows = &.{.fixed(40)} },
+        .{ .columns = trackList(&.{.fixed(20)}), .auto_columns = &.{.fixed(40)}, .auto_rows = &.{.fixed(40)} },
+    };
+    for (templates, [_]f32{ 0, 20 }) |template, width| {
+        var layout: Layout = .empty;
+        defer layout.deinit(testing.allocator);
+        const size = try layout.layOut(testing.allocator, &template, &.{}, fitting, Boxes{ .contents = &no_content });
+        try testing.expectEqual(width, size.w);
+        try testing.expectEqual(0, size.h);
+        try testing.expectEqual(template.columns.len, layout.trackCount(.horizontal));
+        try testing.expectEqual(0, layout.trackCount(.vertical));
+    }
 }
 
 test "§auto-placement-algo: an item past the explicit columns adds columns" {
