@@ -542,6 +542,7 @@ pub const Columns = struct {
     orphans: ?i32 = null,
     widows: ?i32 = null,
     box_decoration_break: style.columns.Decoration = .slice,
+    flex_line_count: i32 = 1,
 
     /// What a tape keeps of them, for a box whose `column-gap` is `gap` and
     /// whose `row-gap` is `row_gap`.
@@ -562,6 +563,7 @@ pub const Columns = struct {
             .orphans = c.orphans,
             .widows = c.widows,
             .box_decoration_break = c.box_decoration_break,
+            .flex_line_count = c.flex_line_count,
         };
     }
 };
@@ -687,6 +689,8 @@ pub noinline fn settleBox(s: *Style, arena: Allocator) Allocator.Error!void {
     if (is_box) {
         s.display = if (applies) (if (is_inline) .inline_block else .flow_root) else if (is_inline) .inline_flex else .flex;
         if (!applies) s.direction = if (orient == .vertical) .column else .row;
+        // The browsers balance no such box.
+        if (s.wrap.isBalanced()) s.wrap = .nowrap;
     }
     try s.setRare(arena, .text_wrap, group);
 }
@@ -1025,6 +1029,7 @@ pub const Property = enum(u16) {
     orphans,
     widows,
     box_decoration_break,
+    flex_line_count,
     shape_outside,
     shape_margin,
     shape_image_threshold,
@@ -2599,7 +2604,7 @@ pub fn putRecords(result: *Style, arena: Allocator, records: *const Records) All
             result.row_gap.percent = flexbox.gap_percent;
             result.column_gap.percent = flexbox.gap_percent;
         }
-        if (flexbox.line_gap != 0 or flexbox.line_gap_percent != 0) {
+        if (!std.math.isPositiveZero(flexbox.line_gap) or flexbox.line_gap_percent != 0) {
             const along = if (s.direction == .row) result.column_gap else result.row_gap;
             result.setGaps(along, .{ .px = flexbox.line_gap, .percent = flexbox.line_gap_percent });
         }
@@ -3491,8 +3496,10 @@ pub fn nextRecords(
     const clamp = s.clampOf();
     var gaps = s.flexGaps();
     // A gap between lines that the sheet left as the body declared it is
-    // the body's own, which a gap declared alone reads as across too.
-    if (!s.display.isGrid() and std.meta.eql(gaps.line_gap, declared_style.flexGapsAlong(s.direction).line_gap)) {
+    // the body's own, which a gap declared alone reads as across too. The
+    // bits tell a gap that the sheet writes as zero from none.
+    const declared_gap = declared_style.flexGapsAlong(s.direction).line_gap;
+    if (!s.display.isGrid() and @as(u32, @bitCast(gaps.line_gap.px)) == @as(u32, @bitCast(declared_gap.px)) and gaps.line_gap.percent == declared_gap.percent) {
         gaps.line_gap = if (declared_records.flexbox) |*own| .{ .px = own.line_gap, .percent = own.line_gap_percent } else .{};
     }
     var flexbox: Tape.RareLayout = .{
@@ -3606,12 +3613,16 @@ pub fn nextRecords(
     // records above tell.
     if (declared_records.clip != null or (clips and has_box and (s.display == .none or !isInlineBox(tape, node, result)))) {
         var clip = nextClip(tape, node, current);
+        const held = clip.scroll;
         clip.scroll = used.scroll;
         clip.scrollbar = s.rare(.scrollbars).scrollbar_width;
-        // Nobody can scroll a box of `hidden`, but it snaps (css-overflow-3 §3.1).
-        if (used.scroll == .none and (s.overflow_x == .hidden or s.overflow_y == .hidden) and s.rare(.scrolling).scroll_snap_type.axis != .none) {
-            clip.scroll = .both;
-            clip.scrollbar = .none;
+        // Nobody can scroll a box of `hidden`, but it snaps, a program scrolls
+        // it, and it stays where it was scrolled (css-overflow-3 §3.1).
+        if ((s.overflow_x == .hidden or s.overflow_y == .hidden) and s.display != .none) {
+            const shown: style.Scroll = if (s.overflow_x != .hidden) .horizontal else if (s.overflow_y != .hidden) .vertical else .none;
+            const is_snapping = used.scroll == .none and s.rare(.scrolling).scroll_snap_type.axis != .none;
+            clip.scroll = if (is_snapping) .both else used.scroll.with(held.without(shown));
+            if (used.scroll == .none and clip.scroll != .none) clip.scrollbar = .none;
         }
         if (s.display != .none) {
             const is_open = !s.overflow_x.isScrolling() and !s.overflow_y.isScrolling();
@@ -3647,10 +3658,10 @@ pub fn nextRecords(
     if (layers.scrollbars) |bars| try s.keepClipMargin(bars, result, arena, node);
 }
 
-/// A clip of the element at `node` that scrolls nowhere, with what paint and
-/// the window wrote in the clip it holds in `current` or held before its last
-/// render: a clip that scrolls keeps its offset across restyles and renders,
-/// as `Tape.appendClipAssumeCapacity` keeps it across renders.
+/// A clip of the element at `node` with what paint and the window wrote in
+/// the clip it holds in `current` or held before its last render, or one that
+/// scrolls nowhere: a clip that scrolls keeps its offset across restyles and
+/// renders, as `Tape.appendClipAssumeCapacity` keeps it across renders.
 fn nextClip(tape: *const Tape, node: u32, current: *const Records) Tape.Clip {
     const key = tape.nodes.items(.key)[node];
     var clip: Tape.Clip = .{ .node = node, .key = key, .parent = Tape.Clip.none, .scroll = .none };
@@ -3660,6 +3671,7 @@ fn nextClip(tape: *const Tape, node: u32, current: *const Records) Tape.Clip {
     };
     if (held) |found| {
         clip.parent = found.parent;
+        clip.scroll = found.scroll;
         clip.offset = found.offset;
         clip.rect = found.rect;
         clip.content = found.content;
@@ -3755,6 +3767,7 @@ pub noinline fn containRecords(records: *Records, arena: Allocator, tape: *const
     records.transform = try Records.copyOne(arena, transform);
     if (!contain.paint) return;
     var clip = nextClip(tape, node, current);
+    clip.scroll = .none;
     if (contain.skips_contents) {
         clip.edge = .{ .kind = .nothing, .is_fixed_across = true, .is_fixed_down = true };
     } else {
@@ -3873,6 +3886,7 @@ pub fn writeRecords(tape: *Tape, gpa: Allocator, node: u32, next: *const Records
 
     if (next.clip) |record| {
         if (record.edge.gutter != .auto) try tape.noteGutters(gpa);
+        if (record.scroll != .none) tape.noteScroller();
         if (tape.clipOf(node)) |i| {
             tape.clips.items[i].scroll = record.scroll;
             tape.clips.items[i].scrollbar = record.scrollbar;

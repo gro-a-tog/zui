@@ -38,6 +38,7 @@ test {
     _ = @import("cascade/overflow_examples.zig");
     _ = @import("cascade/percent_math_examples.zig");
     _ = @import("cascade/percent_math_motion_examples.zig");
+    _ = @import("cascade/value_check_examples.zig");
     _ = @import("cascade/flow_examples.zig");
     _ = @import("cascade/counter_examples.zig");
     _ = @import("cascade/examples.zig");

@@ -216,13 +216,20 @@ pub fn leave(tape: *Tape, box: geometry.Size, scale: f32) Allocator.Error!void {
     const flows = tape.layout_scratch.?.flows.?;
     const frame = flows.frame;
     flows.screen = frame.sizeOf(box);
-    if (tape.clips.items.len != 0 or flows.scrolls.origins.items.len != 0) try scroll_origin.measure(tape, scale);
+    const has_origins = tape.layout_scratch.?.apart.has_origins;
+    if (has_origins) scroll_origin.measure(tape, scale);
     if (frame.isVertical()) for (tape.nodes.items(.rect)) |*rect| {
         rect.* = frame.rectOf(rect.*, box);
     };
     fragments.show(tape, frame, box);
     restore(tape);
-    if (tape.clips.items.len != 0) scroll_origin.settle(tape, scale);
+    if (has_origins) scroll_origin.settle(tape, scale);
+    try renewStickies(tape);
+}
+
+/// Notes the sticky elements of `tape` again, since what its layout placed has
+/// moved.
+pub fn renewStickies(tape: *const Tape) Allocator.Error!void {
     const positions = tape.positionScratch() orelse return;
     if (positions.stickies.items.len == 0) return;
     if (positions.anchors) |anchors| return anchors.refreshStickies(positions, tape);

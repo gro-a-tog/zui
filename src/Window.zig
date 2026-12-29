@@ -1730,7 +1730,9 @@ noinline fn prepareRareLayoutView(views: *const Rows.Slice, index: u32) bool {
     const stands_in = for (rare_layouts) |*record| {
         if (record.display == .contents) break standIn(views, tape);
     } else false;
-    return stands_in or tape.layout_scratch.?.apart != Tape.LayoutScratch.Apart.none;
+    // A last call, so that a view with nothing apart saves no register for it.
+    if (tape.layout_scratch.?.apart != Tape.LayoutScratch.Apart.none) return scroll_origin.mark(tape, stands_in);
+    return stands_in;
 }
 
 /// The rest of `layoutView` for a view with a slot whose `display` is
@@ -1768,6 +1770,11 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
         field.turnSizes(core, index, false);
         try flows.enter(tape, core.gpa, frame, index == root, core.scene.viewport);
     }
+    const has_origins = apart.has_origins or (has_modes and tape.clips.items.len != 0);
+    if (has_origins) {
+        try scroll_origin.gather(tape);
+        scroll.anchoring.hold(core, tape);
+    }
     const settled_size = settled: {
         errdefer if (has_modes) flows.restore(tape);
         // The views around this one ask only for its settled size, so that a
@@ -1788,11 +1795,10 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
             .w = if (std.math.isFinite(space.w)) space.w else settled_size.w,
             .h = if (std.math.isFinite(space.h)) space.h else settled_size.h,
         }, scale);
-        core.shiftScrolls(tape);
-    } else if (apart.has_origins) {
-        @branchHint(.unlikely);
-        scroll_origin.forget(tape);
-        core.shiftScrolls(tape);
+    } else if (has_origins) {
+        scroll_origin.measure(tape, scale);
+        scroll_origin.settle(tape, scale);
+        try flows.renewStickies(tape);
     }
     const size = if (index == root) frame.sizeOf(settled_size) else settled_size;
     views.items(.dirty)[index].layout = false;
@@ -1815,15 +1821,8 @@ noinline fn layoutStandingIn(core: *Self, system: anytype, noalias views: *const
             _ = try core.layoutView(system, views, child, child_width, child_height);
         }
     }
+    if (has_origins) try scroll.anchoring.keep(core, index);
     return size;
-}
-
-/// Tells the motion of each scroll container of `tape` how far the last layout
-/// moved its offset, as `scroll_origin` says.
-fn shiftScrolls(core: *Self, tape: *const Tape) void {
-    for (tape.layout_scratch.?.flows.?.scrolls.origins.items) |origin| {
-        if (origin.moved.x != 0 or origin.moved.y != 0) scroll.shift(core, origin.key, origin.moved);
-    }
 }
 
 /// Gives each slot of `tape` whose `display` is `contents` what the first
@@ -2249,7 +2248,7 @@ fn destroyView(core: *Self, index: u32) void {
     tape.clearRetainingCapacity();
     // The next view in this row starts with no offsets.
     tape.last_clips.clearRetainingCapacity();
-    if (tape.layout_scratch) |scratch| if (scratch.flows) |turned| turned.scrolls.origins.clearRetainingCapacity();
+    if (tape.layout_scratch) |scratch| if (scratch.scrolls()) |scrolls| scrolls.clearRetainingCapacity();
     views.items(.dirty)[index] = .{};
     const segment = &core.scene.segments.items[views.items(.segment)[index]];
     if (core.scene.spatial.items.len != 0) dropSpatial(&core.scene, views.items(.segment)[index]);

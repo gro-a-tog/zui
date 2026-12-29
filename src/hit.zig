@@ -1052,39 +1052,32 @@ fn findInPlane(comptime passes: bool, hiding: *const Hiding, views: *const Views
     const element = declared[record].node;
     const targets = tape.targets.items;
     const flags = flagsOf(passes, sought);
-    var own: ?Hit = null;
+    var own: ?u32 = null;
     var lowest_slot = element;
-    var first_target = ends[element];
     var i = targets.len;
-    while (i != 0) {
+    const has_outer = while (i != 0) {
         i -= 1;
         const node = targets[i].node;
         if (node >= ends[element]) continue;
-        if (node < element) break;
-        if (!targets[i].flags.hasAny(flags)) continue;
-        first_target = node;
-        if (hiding.contains(node) or (passes and sought.leavesOut(targets[i]))) continue;
+        if (node < element) break true;
+        if (!targets[i].flags.hasAny(flags) or hiding.contains(node) or (passes and sought.leavesOut(targets[i]))) continue;
         const at = pointIn(spatial, tape, plane, node, device, local) orelse continue;
         const reached = reachWithin(tape, node, at.point, scale, at.element) orelse continue;
         if (isOn(true, tape, node, reached, scale, at.spot)) {
-            const found: Hit = .{ .view = index, .target = @intCast(i) };
-            own = if (passes) sought.takerOf(views, index, node, found) else found;
+            own = @intCast(i);
             lowest_slot = node;
-            break;
+            break false;
+        }
+    } else false;
+    var under: ?Hit = null;
+    // An element that a transform moves takes the pointer for one around it. The
+    // plane's own is looked at where one may be, and those inside where any is.
+    if ((own == null and (has_outer or index != Core.root)) or (record + 1 != declared.len and declared[record + 1].node < ends[element])) {
+        if (findMoved(passes, hiding, views, index, spatial, plane, declared[record..], if (own == null) null else lowest_slot, device, local, sought, scale)) |moved| {
+            under = moved.hit;
+            lowest_slot = moved.node;
         }
     }
-    // An element that a transform moves takes the pointer for one around it.
-    for (declared[record..]) |moved| {
-        const node = moved.node;
-        if (node >= ends[element]) break;
-        if (node == first_target or (own != null and node <= lowest_slot)) continue;
-        const at = pointIn(spatial, tape, plane, node, device, local) orelse continue;
-        const reached = reachWithin(tape, node, at.point, scale, at.element) orelse continue;
-        if (!isOn(true, tape, node, reached, scale, at.spot) or hiding.contains(node)) continue;
-        own = takerAround(passes, views, index, node, null, sought) orelse continue;
-        lowest_slot = node;
-    }
-    var under: ?Hit = null;
     for (views.children[index].items) |child| {
         const slot = views.slot[child];
         if (slot < lowest_slot or slot >= ends[element]) continue;
@@ -1095,7 +1088,30 @@ fn findInPlane(comptime passes: bool, hiding: *const Hiding, views: *const Views
             lowest_slot = slot;
         }
     }
-    return under orelse own;
+    if (under) |hit| return hit;
+    const found: Hit = .{ .view = index, .target = own orelse return null };
+    return if (passes) sought.takerOf(views, index, targets[found.target].node, found) else found;
+}
+
+/// The last of the elements that `moved` places, from the plane's own on, that
+/// plane `plane` of view `index` draws at the point, after element `after` where
+/// it is not null, and the element around it that takes the pointer for it. Out of
+/// line, since few planes hold an element that is no target and moves.
+noinline fn findMoved(comptime passes: bool, hiding: *const Hiding, views: *const Views, index: u32, spatial: *const scene.Spatial, plane: u32, moved: []const Tape.Transform, after: ?u32, device: Point, local: Point, sought: Sought(passes), scale: f32) ?struct { node: u32, hit: Hit } {
+    const tape = &views.tape[index];
+    const end = tape.nodes.items(.end)[moved[0].node];
+    var last = moved.len;
+    while (last != 0) {
+        last -= 1;
+        const node = moved[last].node;
+        if (node >= end) continue;
+        if (after != null and node <= after.?) return null;
+        const at = pointIn(spatial, tape, plane, node, device, local) orelse continue;
+        const reached = reachWithin(tape, node, at.point, scale, at.element) orelse continue;
+        if (!isOn(true, tape, node, reached, scale, at.spot) or hiding.contains(node)) continue;
+        return .{ .node = node, .hit = takerAround(passes, views, index, node, null, sought) orelse continue };
+    }
+    return null;
 }
 
 /// `findInPlane` for a view whose last paint followed its stacking
@@ -2237,6 +2253,9 @@ test "the pointer on what stands outside an element is on the element, where not
         .{ .sheet = ".inner { position: relative; translate: 0px 20px; background: teal }", .keys = .{ box, box, box, box }, .in_view = .{ box, after, box, box } },
         .{ .sheet = ".box { translate: 0px 20px }", .keys = .{ null, box, box, box } },
         .{ .sheet = ".box { position: relative; translate: 0px 20px }", .keys = .{ null, box, box, box } },
+        // The inner box moves inside the plane of the box that moves.
+        .{ .sheet = ".box { translate: 0px 20px } .inner { translate: 0px 5px }", .keys = .{ null, box, box, box } },
+        .{ .sheet = ".root { translate: 0px 0px } .inner { translate: 0px 20px; background: teal }", .keys = .{ box, box, box, box }, .in_view = .{ box, after, box, box } },
         .{ .sheet = ".inner { visibility: hidden }", .keys = .{ box, after, null, null } },
         .{ .sheet = ".inner { pointer-events: none }", .keys = .{ box, after, null, null } },
         .{ .sheet = ".inner { position: relative; pointer-events: none }", .keys = .{ box, after, null, null } },

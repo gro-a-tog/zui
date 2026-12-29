@@ -1447,7 +1447,9 @@ pub fn readOps(gpa: Allocator, property: Property, source: []const u8, tokens: [
                 if (inside + 1 >= tokens.len or tokens[inside].tag != .ident) return unread(ops, start);
                 const close = skipSpace(tokens, inside + 1);
                 if (close >= tokens.len or tokens[close].tag != .r_paren) return unread(ops, start);
-                op.name = .fromName(tokens[inside].loc.slice(source));
+                const name = tokens[inside].loc.slice(source);
+                if (isWideKeyword(name) or tokenizer.eqlKeyword(name, "none")) return unread(ops, start);
+                op.name = .fromName(name);
                 op.is_reversed = true;
                 op.is_counted = true;
                 i = close + 1;
@@ -1477,10 +1479,7 @@ fn skipSpace(tokens: []const Token, from: usize) usize {
 
 /// Whether `raw` is a CSS-wide keyword, which no counter may be named.
 pub fn isWideKeyword(raw: []const u8) bool {
-    for ([_][]const u8{ "initial", "inherit", "unset", "revert", "revert-layer", "default" }) |keyword| {
-        if (tokenizer.eqlKeyword(raw, keyword)) return true;
-    }
-    return false;
+    return tokenizer.isReserved(raw);
 }
 
 /// What `list-style-type` gives a list item's marker: a counter style, or
@@ -1575,7 +1574,7 @@ pub fn isImage(source: []const u8, token: Token) bool {
     if (token.tag == .url) return true;
     if (token.tag != .function) return false;
     const raw = token.loc.slice(source);
-    for ([_][]const u8{ "url", "linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient", "image", "image-set", "filter", "cross-fade" }) |name| {
+    for ([_][]const u8{ "url", "linear-gradient", "radial-gradient", "conic-gradient", "repeating-linear-gradient", "repeating-radial-gradient", "repeating-conic-gradient", "image", "image-set", "-webkit-image-set", "filter", "cross-fade" }) |name| {
         if (isFunction(raw, name)) return true;
     }
     return false;

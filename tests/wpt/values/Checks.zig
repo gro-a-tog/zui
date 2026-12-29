@@ -19,9 +19,16 @@ list: std.ArrayList(Check) = .empty,
 /// The page at each time that a check asked something of it.
 states: std.ArrayList(Document) = .empty,
 /// What earlier checks left in the `style` of an element.
-left: std.array_hash_map.Auto(Dom.Index, std.array_hash_map.String([]const u8)) = .empty,
+left: std.array_hash_map.Auto(Dom.Index, std.array_hash_map.String(Left)) = .empty,
 /// How many tests of the page's own ran, which nothing here decides.
 others: u32 = 0,
+
+/// What a check left for one property.
+const Left = struct {
+    value: []const u8,
+    /// The `style` that the page had written until then.
+    after: []const u8,
+};
 
 /// One test that a page makes.
 pub const Check = struct {
@@ -369,11 +376,19 @@ const Recorder = struct {
         const node = target orelse return "";
         const arena = recorder.script.arena;
         var text: std.ArrayList(u8) = .empty;
-        if (recorder.script.dom.attribute(node, "style")) |own| try text.appendSlice(arena, own);
-        if (recorder.checks.left.get(node)) |left| for (left.keys(), left.values()) |name, value| {
+        var own = recorder.script.dom.attribute(node, "style") orelse "";
+        const written = own;
+        if (recorder.checks.left.get(node)) |all| for (all.keys(), all.values()) |name, left| {
             if (std.mem.eql(u8, name, property)) continue;
-            try text.print(arena, "; {s}: {s}", .{ name, value });
+            // What the page wrote since comes after it.
+            if (std.mem.startsWith(u8, written, left.after)) {
+                const until = left.after.len -| (written.len - own.len);
+                try text.appendSlice(arena, own[0..until]);
+                own = own[until..];
+            }
+            try text.print(arena, "; {s}: {s}; ", .{ name, left.value });
         };
+        try text.appendSlice(arena, own);
         return text.items;
     }
 
@@ -384,7 +399,7 @@ const Recorder = struct {
         const entry = try recorder.checks.left.getOrPutValue(arena, node, .empty);
         // The latest goes last.
         _ = entry.value_ptr.orderedRemove(property);
-        try entry.value_ptr.put(arena, property, value);
+        try entry.value_ptr.put(arena, property, .{ .value = value, .after = recorder.script.dom.attribute(node, "style") orelse "" });
     }
 
     fn valid(recorder: Recorder, property_value: Value, value: Value, expected: Value, comparison: Value) Error!void {
