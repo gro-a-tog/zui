@@ -5152,7 +5152,7 @@ fn baselineWithin(system: anytype, gpa: Allocator, tape: *const Tape, scratch: *
                 if (lines.len != 0) {
                     const line = if (takes_last) lines[lines.len - 1] else lines[0];
                     // The anchor stands at the top of the content box, where
-                    // layout has yet to give the tape the padding it adds.
+                    // layout has yet to give the tape the padding it took.
                     const anchor = c - paragraph;
                     const top = if (hasPaddingShare(tape, c) and anchor < kept.float_rects.items.len) kept.float_rects.items[anchor].y else rect.y + layouts[c].padding.top;
                     baseline = top * scale + line.top + line.baseline;
@@ -5209,11 +5209,12 @@ fn heldInside(rect: geometry.Rect, scale: f32, baseline: f32) f32 {
     return std.math.clamp(baseline, rect.y * scale, (rect.y + rect.h) * scale);
 }
 
-/// Whether layout adds to the padding of element `n`.
+/// Whether layout changes the padding of element `n`: it adds to it, or gives a
+/// cell its part of the borders that a table collapses.
 fn hasPaddingShare(tape: *const Tape, n: u32) bool {
     const rare_layouts = tape.rare_layouts.items;
     const found = std.sort.binarySearch(Tape.RareLayout, rare_layouts, n, orderRareLayout) orelse return false;
-    return rare_layouts[found].has_padding_share;
+    return rare_layouts[found].has_padding_share or rare_layouts[found].display == .table_cell;
 }
 
 /// Whether element `n`, in the paragraph at element `paragraph`, has no baseline

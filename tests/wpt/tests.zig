@@ -105,6 +105,7 @@ const pages = [_]struct { name: []const u8, bytes: []const u8 }{
     .{ .name = "auto-ref.html", .bytes = "<!DOCTYPE html>" ++ hebrew ++ "<body><div style='direction: rtl'>\u{5d0}<b></b></div>" },
     .{ .name = "picture.html", .bytes = "<!DOCTYPE html><link rel=match href=picture-ref.html><style>body { font: 50px/50px serif } img { vertical-align: top } b { display: flex }</style><body><img src=green.png width=50><img src=green.png style='display: block; height: 50px'><b><img src='" ++ green_url ++ "' height=50></b>" },
     .{ .name = "embedded.html", .bytes = "<!DOCTYPE html><link rel=match href=picture-ref.html><style>body { font: 50px/0 serif } * { vertical-align: top } object, embed, video, canvas { background: green }</style><body><object data=green.png width=50 height=25><p style='width: 500px; height: 500px; background: red'>no</p></object><audio></audio><video poster=green.png style='display: block' width=50 height=25></video><embed src=green.png width=50 height=50><canvas width=20 height=10 style='display: block; width: 50px'></canvas><object><div style='width: 50px; height: 25px; background: green'></div></object><img style='background: red'>" },
+    .{ .name = "annotated.html", .bytes = "<!DOCTYPE html><style>body { border-collapse: collapse; margin: 0 } .cell { display: table-cell; border: 3px solid blue } rt { font-size: 8px; ruby-align: start }</style><div><ruby>xx<rt>a<div class=cell>b1</div></rt></ruby></div>" },
     .{ .name = "glass.html", .bytes = "<!DOCTYPE html><link rel=match href=glass-ref.html><style>html { opacity: 0.5 } body { background: rgb(119 119 119 / 50%) }</style><body>" ++ square },
     .{ .name = "glass-ref.html", .bytes = "<!DOCTYPE html><style>html { background: rgb(221 221 221) }</style><body><div style='opacity: 0.5'>" ++ square ++ "</div>" },
     .{ .name = "quirk-height.html", .bytes = "<link rel=match href=broken-ref.html><body><div style='display: flex; height: 200px; width: 50px'><div style='height: 50%; width: 50px'><section><div style='height: 100%; background: green'></div></section></div></div>" },
@@ -208,7 +209,7 @@ test "changes of the runner's own leave a page as a new window shows it, whole a
     for (pages) |page| try tmp.dir.writeFile(testing.io, .{ .sub_path = page.name, .data = page.bytes });
     var renderer: run.Renderer(Backend) = try .init(gpa, testing.io, tmp.dir, load, .{});
     defer renderer.deinit();
-    for ([_][]const u8{ "broken.html", "white.html", "viewport-both.html", "glass.html" }) |name| {
+    for ([_][]const u8{ "broken.html", "white.html", "viewport-both.html", "glass.html", "annotated.html" }) |name| {
         const faults = try renderer.findLive(state.allocator(), name, 6, false);
         for (faults.?) |fault| std.debug.print("{s}: {f}\n", .{ name, fault });
         try testing.expectEqual(0, faults.?.len);
