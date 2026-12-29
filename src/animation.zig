@@ -5312,13 +5312,15 @@ fn gapOf(tape: *const Tape, node: u32) style.paint.AnyDistance {
     return gap;
 }
 
-/// Gives element `node` of `tape` the padding `sides`, the top one first. The
-/// take-in gave it lengths of its own where a side has a share.
-fn writePadding(tape: *Tape, node: u32, sides: *const [4]style.paint.AnyDistance) void {
+/// Gives element `node` of `tape` the padding `shown`. The take-in gave it
+/// lengths of its own where a side has a share. Out of line, as few
+/// motions have one.
+noinline fn writePadding(tape: *Tape, node: u32, shown: Shown) void {
+    const sides = shown.lengthList().items[0..4].*;
     var padding: geometry.Edges = .{};
     var shares: geometry.Edges = .{};
     var calculations: style.CalculatedSides = .{};
-    inline for (side_names, sides) |name, *side| {
+    inline for (side_names, &sides) |name, *side| {
         const held: style.Distance = if (side.calculation) |calculation| calculation.standIn() else side.distance;
         // Layout adds a share to pixels, which may be below zero beside one.
         @field(padding, name) = if (held.percent == 0) @max(held.px, 0) else held.px;
@@ -5339,7 +5341,7 @@ fn writePadding(tape: *Tape, node: u32, sides: *const [4]style.paint.AnyDistance
 
 /// Gives element `node` of `tape` the gap `gap` along its direction, as
 /// `writePadding` gives it a padding.
-fn writeGap(tape: *Tape, node: u32, gap: style.paint.AnyDistance) void {
+noinline fn writeGap(tape: *Tape, node: u32, gap: style.paint.AnyDistance) void {
     const layout = &tape.nodes.items(.layout)[node];
     const held: style.Distance = if (gap.calculation) |calculation| calculation.standIn() else gap.distance;
     layout.gap = held.px;
@@ -5667,11 +5669,15 @@ noinline fn writeBorderShape(table: *const Table, tape: *Tape, node: u32, shown:
 
 /// `write` for radii that move from or to some that are not one length at each
 /// corner: the decor points at a copy of the element's images that holds those
-/// of now wherever they are not the declared ones. Out of line, as few do.
-noinline fn writeRadii(table: *const Table, tape: *Tape, node: u32, stored: *Stored, shown: Shown) bool {
+/// of now wherever they are not the declared ones. Null where the element's
+/// paint holds them. Out of line, as few do.
+noinline fn writeRadii(table: *const Table, tape: *Tape, node: u32, shown: Shown) ?bool {
+    const key = tape.nodes.items(.key)[node];
+    // Without a copy, the element's contour has any others as they rest.
+    const stored = table.stored.get(.{ .element = key, .property = .radius }) orelse return if (shown.class == .number) null else false;
     const index = tape.decorOf(node) orelse return false;
     // `writeBorderShape` writes the images too, and no radii show beside it.
-    if (table.stored.contains(.{ .element = tape.nodes.items(.key)[node], .property = .border_shape })) return false;
+    if (table.stored.contains(.{ .element = key, .property = .border_shape })) return false;
     const own = stored.own.images;
     const corners = stored.corners.?;
     // What the copy points at may go while no motion shows it.
@@ -5694,7 +5700,8 @@ noinline fn writeRadii(table: *const Table, tape: *Tape, node: u32, stored: *Sto
 /// `tape`, and returns whether the element's own records no longer show it:
 /// a shadow came or went, or a row paints under the corners it rounds.
 fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown: Shown) bool {
-    if (shown.class == .lengths and property != .radius) {
+    if (shown.class == .lengths) {
+        if (property == .radius) return writeRadii(table, tape, node, shown) orelse false;
         writeLengths(table, tape, node, property, shown.held.lengths);
         return false;
     }
@@ -5707,9 +5714,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
         .background => paint.background = colorOf(v, 0),
         .border_color => paint.border_color = colorOf(v, 0),
         .radius => {
-            if (table.stored.count() != 0) if (table.stored.get(.{ .element = nodes.items(.key)[node], .property = property })) |stored| return writeRadii(table, tape, node, stored, shown);
-            // Others are at rest, as the element's contour has them.
-            if (shown.class != .number) return false;
+            if (table.stored.count() != 0 or shown.class != .number) if (writeRadii(table, tape, node, shown)) |is_reshaped| return is_reshaped;
             paint.radius = .{ .top_left = @max(v[0], 0), .top_right = @max(v[1], 0), .bottom_right = @max(v[2], 0), .bottom_left = @max(v[3], 0) };
             return scene.paintsUnderCells(tape);
         },
@@ -5743,7 +5748,7 @@ fn write(table: *const Table, tape: *Tape, node: u32, property: Property, shown:
                 @field(lengths, @tagName(size)) = v[0];
             };
         },
-        .padding => writePadding(tape, node, shown.lengthList().items[0..4]),
+        .padding => writePadding(tape, node, shown),
         .gap => writeGap(tape, node, .{ .distance = .{ .px = v[0], .percent = v[1] } }),
         .border_widths => {
             const padding = minus(layout.padding, paint.border_widths);
@@ -6015,7 +6020,7 @@ noinline fn writeLengths(table: *const Table, tape: *Tape, node: u32, property: 
             tape.layout_scratch.?.has_calculation = true;
         },
         .padding => {
-            writePadding(tape, node, items[0..4]);
+            writePadding(tape, node, .ofLengths(list));
             tape.layout_scratch.?.has_calculation = true;
         },
         .gap => {
