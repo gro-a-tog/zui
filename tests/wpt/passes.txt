@@ -9939,6 +9939,7 @@ css/css-flexbox/flex-column-relayout-assert.html # positions
 css/css-flexbox/flex-column-reverse-multiline-item-position.html
 css/css-flexbox/flex-container-margin.html
 css/css-flexbox/flex-cross-size-border-box-001.html
+css/css-flexbox/flex-direction-column-overlap-001.html # positions
 css/css-flexbox/flex-direction-column-reverse.html
 css/css-flexbox/flex-direction-column.html
 css/css-flexbox/flex-direction-modify.html
@@ -11630,6 +11631,7 @@ css/css-grid/abspos/descendant-static-position-001.html
 css/css-grid/abspos/descendant-static-position-002.html
 css/css-grid/abspos/descendant-static-position-003.html
 css/css-grid/abspos/descendant-static-position-004.html
+css/css-grid/abspos/empty-grid-001.html # positions
 css/css-grid/abspos/grid-abspos-sibling-of-anonymous-grid-item-001.html
 css/css-grid/abspos/grid-abspos-staticpos-align-items-center-large-border-padding.html
 css/css-grid/abspos/grid-abspos-staticpos-align-items-center.html
@@ -16702,6 +16704,7 @@ css/css-sizing/percentage-min-width.html # positions
 css/css-sizing/percentage-width-subpixels.tentative.html
 css/css-sizing/replaced-aspect-ratio-intrinsic-size-001.html
 css/css-sizing/replaced-aspect-ratio-intrinsic-size-002.html
+css/css-sizing/replaced-fractional-height-from-aspect-ratio-2.html # positions
 css/css-sizing/replaced-fractional-height-from-aspect-ratio.html # positions
 css/css-sizing/replaced-max-height-min-content.html
 css/css-sizing/replaced-max-width-min-content.html
