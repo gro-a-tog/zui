@@ -666,7 +666,7 @@ pub fn Renderer(comptime Backend: type) type {
                     // window has not.
                     if (try other.followScrolls(&shown) and std.ascii.findIgnoreCase(page.sheet, "anchor") != null) continue;
                     try other.redraw();
-                    if (!fuzzy.measure(shown.picture(), other.picture()).isNone()) renewed = try copied(gpa, other.picture());
+                    if (!fuzzy.measure(shown.picture(), other.picture()).isRounding()) renewed = try copied(gpa, other.picture());
                 }
             }
             if (report) |r| try r.takeSkipped(&shown.window.core, shown.sheet_start);
@@ -721,7 +721,7 @@ pub fn Renderer(comptime Backend: type) type {
                         try shown.turn(pair.top());
                         if (shown.keepsPast()) return faults.items;
                         const difference = fuzzy.measure(shown.picture(), pair.top().picture());
-                        if (difference.isNone()) continue;
+                        if (difference.isRounding()) continue;
                         try faults.append(arena, .{
                             .what = what.written(),
                             .is_cut = is_cut,
