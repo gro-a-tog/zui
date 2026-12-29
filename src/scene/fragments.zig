@@ -105,8 +105,10 @@ pub fn paintOwn(
         const place = css_fragments.placeOf(tape, n);
         for (place.first..place.last + 1) |k| {
             if (shown) |spot| if (place.flow != css_columns.none and !spot.holds(columns, place.flow, @intCast(k))) continue;
-            const band = if (is_cut) clipIn(tape, columns, n, @intCast(k)) else undefined;
+            const cut: Shown = if (is_cut) clipIn(tape, columns, n, @intCast(k)) else undefined;
+            const band = cut.band;
             const run = if (is_cut) try into.openCut(gpa, tape, band) else undefined;
+            if (is_cut) if (cut.curve) |shape| if (into.spatial == null) try appendCurve(target, gpa, tape, into.segment, shape);
             if (try paintPart(has_runs, target, gpa, system, frame, tape, into, segments, n, alpha, @intCast(k))) |part| {
                 const seen = if (is_cut) scene.intersect(part, band) else part;
                 drawn = if (drawn) |inside| scene.hull(inside, seen) else seen;
@@ -216,9 +218,17 @@ fn hasBrokenClip(tape: *const Tape, columns: *const css_columns.Scratch, n: u32)
     return false;
 }
 
+/// What the elements around an element let it show in one column: what lies in
+/// `band` and inside the padding edge of `curve`, the nearest that is broken and
+/// has round corners.
+const Shown = struct {
+    band: Rect,
+    curve: ?scene.ClipShape = null,
+};
+
 /// What the elements around `n` that are broken let it show in column `k`.
-fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32) Rect {
-    var band: Rect = .{ .x = -far, .y = -far, .w = 2 * far, .h = 2 * far };
+fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32) Shown {
+    var shown: Shown = .{ .band = .{ .x = -far, .y = -far, .w = 2 * far, .h = 2 * far } };
     var flow = columns.cut.places.items[n].flow;
     var column = k;
     var clippers: Clippers = .{ .tape = tape, .at = n };
@@ -226,7 +236,8 @@ fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32
         const clip = &tape.clips.items[tape.clipOf(around).?];
         const whole = wholeOf(tape, columns, around);
         var fragments: []const Fragment = columns.cut.fragmentsOf(around);
-        if (fragments.len == 0) {
+        const is_broken = fragments.len != 0;
+        if (!is_broken) {
             if (clip.edge.isPlain() or whole.flow == css_columns.none) continue;
             fragments = (&whole)[0..1];
         }
@@ -235,11 +246,69 @@ fn clipIn(tape: *const Tape, columns: *const css_columns.Scratch, n: u32, k: u32
             column = container.rows.items[container.columns.items[column].row].outer;
             flow = columns.cut.places.items[container.node].flow;
         }
-        if (flow == css_columns.none) return band;
-        const cut = cutOf(tape, clip, &columns.all()[flow], fragments, column) orelse return .{};
-        band = scene.intersect(band, cut);
+        if (flow == css_columns.none) return shown;
+        const container = &columns.all()[flow];
+        const cut = cutOf(tape, clip, container, fragments, column) orelse return .{ .band = .{} };
+        shown.band = scene.intersect(shown.band, cut);
+        if (!is_broken or shown.curve != null) continue;
+        for (fragments) |fragment| {
+            if (fragment.column == column) shown.curve = curveOf(tape, clip, container.mode, fragment);
+        }
     }
-    return band;
+    return shown;
+}
+
+/// The box along whose padding edge `clip` cuts what stands in `fragment` of its
+/// element, or null where no corner of it is round: the whole box, of which the
+/// fragment shows a slice, or the fragment where the box is cloned
+/// (css-break-3 §5.4).
+fn curveOf(tape: *const Tape, clip: *const Tape.Clip, mode: style.WritingMode, fragment: Fragment) ?scene.ClipShape {
+    var shape: scene.ClipShape = .of(tape, clip);
+    if (shape.edge != null or !scene.hasPaddingCurve(shape.radii, shape.widths)) return null;
+    const box = tape.nodes.items(.rect)[clip.node];
+    var rect = mode.flowRect(fragment.rect, .{});
+    if (!css_fragments.isCloned(tape, clip.node)) {
+        rect.y -= fragment.offset;
+        rect.h = fragment.whole;
+    }
+    const part = mode.rectOf(rect, .{});
+    // A clip margin moves the edge out of the border box or into it.
+    shape.rect = .{
+        .x = part.x + shape.rect.x - box.x,
+        .y = part.y + shape.rect.y - box.y,
+        .w = part.w + shape.rect.w - box.w,
+        .h = part.h + shape.rect.h - box.h,
+    };
+    return shape;
+}
+
+/// Whether `point` is inside the curve along which `clip` of `tape` cuts in the
+/// column where it is, or null where the clip cuts along that of its whole box.
+pub fn isInCurve(tape: *const Tape, clip: *const Tape.Clip, point: geometry.Point) ?bool {
+    const columns = tape.columnScratch() orelse return null;
+    for (columns.cut.fragmentsOf(clip.node)) |fragment| {
+        const rect = fragment.rect;
+        if (point.x < rect.x or point.y < rect.y or point.x >= rect.x + rect.w or point.y >= rect.y + rect.h) continue;
+        const shape = curveOf(tape, clip, css_fragments.flowMode(columns, fragment.flow), fragment) orelse return null;
+        return shape.holds(point);
+    }
+    return null;
+}
+
+/// Starts the run that a cut just opened in `segment` with the curve record of
+/// `shape`, and makes room for the records of the elements after it.
+fn appendCurve(target: *Scene, gpa: Allocator, tape: *const Tape, segment: *Segment, shape: scene.ClipShape) Allocator.Error!void {
+    try segment.records.ensureTotalCapacity(gpa, segment.records.items.len + 1 + tape.nodes.len + tape.decors.items.len);
+    segment.records.appendAssumeCapacity(.curve(shape.rect, shape.radii, shape.widths));
+    target.extras.curves = true;
+}
+
+/// Whether the elements that `clip` of `tape` cuts take its curve in each
+/// column, from the cuts that `paintOwn` opens for them.
+pub fn hasBrokenCurve(tape: *const Tape, clip: *const Tape.Clip) bool {
+    const columns = tape.columnScratch() orelse return false;
+    const fragments = columns.cut.fragmentsOf(clip.node);
+    return fragments.len != 0 and curveOf(tape, clip, .horizontal_tb, fragments[0]) != null;
 }
 
 /// The one fragment of element `n`, which no column breaks.
@@ -1060,7 +1129,7 @@ test "a clip shows in each column what stands in the part of its box there, and 
         const columns = tape.columnScratch().?;
         const last = @as(u32, @intCast(tape.nodes.len)) - 1;
         try testing.expect(hasBrokenClip(tape, columns, last));
-        for (case.shown, 0..) |shown, k| try testing.expectEqual(shown, clipIn(tape, columns, last, @intCast(k)));
+        for (case.shown, 0..) |shown, k| try testing.expectEqual(Shown{ .band = shown }, clipIn(tape, columns, last, @intCast(k)));
     }
 }
 

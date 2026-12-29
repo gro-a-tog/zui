@@ -2082,6 +2082,7 @@ fn writtenBy(comptime T: type) []const []const u8 {
 /// `Clip.isInCurve` for a clip that cuts along a curve. Out of line, as most
 /// clips have square corners.
 noinline fn isInCurveOf(tape: *const Tape, clip: *const Clip, point: geometry.Point) bool {
+    if (@import("scene/fragments.zig").isInCurve(tape, clip, point)) |is_inside| return is_inside;
     return @import("scene.zig").ClipShape.of(tape, clip).holds(point);
 }
 

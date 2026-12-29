@@ -6698,7 +6698,7 @@ fn openCurvedClip(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment,
     const clip = &tape.clips.items[index];
     const shape: ClipShape = .of(tape, clip);
     clip.is_round = inlineBoxOf(tape, clip.node) == null and (shape.edge != null or hasPaddingCurve(shape.radii, shape.widths));
-    if (clip.is_round) try appendCurveRecord(scene, gpa, tape, segment, segment_index, shape);
+    if (clip.is_round and !scene_fragments.hasBrokenCurve(tape, clip)) try appendCurveRecord(scene, gpa, tape, segment, segment_index, shape);
     return rect;
 }
 
@@ -6708,7 +6708,7 @@ fn openCurvedClip(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment,
 /// clip's own run.
 fn curveRun(scene: *Scene, gpa: Allocator, tape: *Tape, segment: *Segment, segment_index: u32, index: u32) Allocator.Error!void {
     const clip = &tape.clips.items[index];
-    if (clip.is_round) try appendCurveRecord(scene, gpa, tape, segment, segment_index, .of(tape, clip));
+    if (clip.is_round and !scene_fragments.hasBrokenCurve(tape, clip)) try appendCurveRecord(scene, gpa, tape, segment, segment_index, .of(tape, clip));
 }
 
 /// Adds the curve record of a clip of `tape` that cuts along `shape` to
