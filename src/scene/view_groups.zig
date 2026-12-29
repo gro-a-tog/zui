@@ -12,19 +12,43 @@ const Plane = scenes.Plane;
 const Rect = geometry.Rect;
 const Scene = scenes.Scene;
 
+/// Where a view may draw with every effect group around it as large as it is.
+pub const Reach = struct {
+    /// The bounds of the view when `hold` last measured the groups.
+    bounds: Rect,
+    /// What the element of the innermost group around the view covers, in the
+    /// pixels of the view, or nothing where the view drew past it.
+    room: Rect,
+
+    const unknown: Reach = .{ .bounds = .{ .x = std.math.nan(f32) }, .room = .{} };
+    /// That of a view in no group, or whose slot a clip in the group cuts.
+    const free: Reach = .{ .bounds = .{}, .room = scenes.everywhere };
+
+    fn holds(reach: *const Reach, bounds: Rect) bool {
+        return isWithin(bounds, reach.room) or std.meta.eql(bounds, reach.bounds);
+    }
+};
+
+/// Whether nothing that draws in `bounds` leaves `room`.
+fn isWithin(bounds: Rect, room: Rect) bool {
+    if (!(room.w > 0 and room.h > 0)) return false;
+    if (!(bounds.w > 0 and bounds.h > 0)) return true;
+    return bounds.x >= room.x and bounds.y >= room.y and
+        bounds.x + bounds.w <= room.x + room.w and bounds.y + bounds.h <= room.y + room.h;
+}
+
 /// Notes that the views of `rows` were painted, whose segments `segments` gives
-/// by their rows, and asks for `hold` where one draws elsewhere than it did.
+/// by their rows, and asks for `hold` where one may change the size of a group.
 pub noinline fn notePaints(scene: *Scene, gpa: Allocator, rows: []const u32, segments: []const u32) Allocator.Error!void {
     const reaches = &scene.reaches;
     const missing = scene.segments.items.len - reaches.items.len;
-    // Equal to no bounds.
-    if (missing != 0) try reaches.appendNTimes(gpa, .{ .x = std.math.nan(f32) }, missing);
+    if (missing != 0) try reaches.appendNTimes(gpa, .unknown, missing);
+    if (scene.extras.view_groups) return;
     for (rows) |row| {
         const index = segments[row];
-        const bounds = scene.segments.items[index].bounds;
-        const is_same = std.meta.eql(bounds, reaches.items[index]);
-        reaches.items[index] = bounds;
-        if (!is_same or holdsViews(scene, index)) scene.extras.view_groups = true;
+        if (reaches.items[index].holds(scene.segments.items[index].bounds) and !holdsViews(scene, index)) continue;
+        scene.extras.view_groups = true;
+        return;
     }
 }
 
@@ -42,6 +66,7 @@ fn holdsViews(scene: *const Scene, index: u32) bool {
 /// after every paint and before `compose` reads the bounds of a view.
 pub noinline fn hold(scene: *Scene) void {
     scene.extras.view_groups = false;
+    @memset(scene.reaches.items, .free);
     for (scene.effects.items, 0..) |*effects, index| {
         if (effects.groups.items.len == 0 and effects.cuts == 0) continue;
         if (scene.segments.items[index].planes_of != Plane.none) continue;
@@ -106,7 +131,7 @@ fn insideOf(scene: *Scene, index: u32, groups: []const scenes.Group, i: usize) R
             child = inner.end_child;
             break;
         } else {
-            if (shownIn(scene, segment, child, group.opened)) |rect| inside = scenes.hull(inside, rect);
+            if (shownIn(scene, segment, child, group.opened, group.own)) |rect| inside = scenes.hull(inside, rect);
             child += 1;
         }
     }
@@ -115,8 +140,9 @@ fn insideOf(scene: *Scene, index: u32, groups: []const scenes.Group, i: usize) R
 
 /// Where child `child` of `segment` and the views inside it draw, or null for
 /// one that draws nothing or that stands in a clip that record `opened`
-/// precedes, whose element holds what shows of it.
-fn shownIn(scene: *Scene, segment: *const scenes.Segment, child: u32, opened: u32) ?Rect {
+/// precedes, whose element holds what shows of it. `room` is what the element of
+/// the group around it covers, in the pixels of `segment`.
+fn shownIn(scene: *Scene, segment: *const scenes.Segment, child: u32, opened: u32, room: Rect) ?Rect {
     const mounted = segment.children.items[child];
     var origin = mounted.origin;
     for (segment.clips.items) |run| {
@@ -125,20 +151,23 @@ fn shownIn(scene: *Scene, segment: *const scenes.Segment, child: u32, opened: u3
         origin.x += run.origin.x;
         origin.y += run.origin.y;
     }
-    const bounds = boundsOf(scene, mounted.segment);
+    const bounds = boundsOf(scene, mounted.segment, .{ .x = room.x - origin.x, .y = room.y - origin.y, .w = room.w, .h = room.h });
     if (!(bounds.w > 0 and bounds.h > 0)) return null;
     return .{ .x = origin.x + bounds.x, .y = origin.y + bounds.y, .w = bounds.w, .h = bounds.h };
 }
 
-/// The bounds of segment `index` with the views inside it.
-fn boundsOf(scene: *Scene, index: u32) Rect {
+/// The bounds of segment `index` with the views inside it, for a group whose
+/// element covers `room` in the pixels of its view.
+fn boundsOf(scene: *Scene, index: u32, room: Rect) Rect {
+    const painted = scene.segments.items[index].bounds;
+    if (index < scene.reaches.items.len) scene.reaches.items[index] = .{ .bounds = painted, .room = if (isWithin(painted, room)) room else .{} };
     const groups = groupsOf(scene, index);
     if (groups.len != 0) holdIn(scene, index);
     const segment = &scene.segments.items[index];
     var bounds = segment.bounds;
     for (0..segment.children.items.len) |child| {
         if (isInGroup(groups, @intCast(child))) continue;
-        const rect = shownIn(scene, segment, @intCast(child), 0) orelse continue;
+        const rect = shownIn(scene, segment, @intCast(child), 0, room) orelse continue;
         bounds = if (bounds.w > 0 and bounds.h > 0) scenes.hull(bounds, rect) else rect;
     }
     return bounds;

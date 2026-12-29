@@ -97,19 +97,22 @@ const Boxed = struct {
         defer ui.close(page);
         const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
         defer ui.close(around);
-        _ = ui.mount(Hovered, .{}, .{});
+        _ = ui.mount(Hovered("only"), .{}, .{});
     }
+};
 
-    const Hovered = struct {
+/// A view of a box of class `name` around what `declareInside` declares.
+fn Hovered(comptime name: []const u8) type {
+    return struct {
         pub const Props = struct {};
 
-        pub fn render(_: *Hovered, ui: *Ui, _: Hovered.Props) !void {
-            const box = ui.open(.{ .classes = classesOf(&.{"box"}) });
+        pub fn render(_: *@This(), ui: *Ui, _: Props) !void {
+            const box = ui.open(.{ .classes = classesOf(&.{ "box", name }) });
             defer ui.close(box);
             declareInside(ui);
         }
     };
-};
+}
 
 test "an effect shows what a view inside it draws once that alone changed" {
     const sheet =
@@ -128,6 +131,48 @@ test "an effect shows what a view inside it draws once that alone changed" {
             try window.dispatch(.{ .pointer_move = .{ .x = x, .y = 25 } });
             try window.frame();
             var renewed: Window = try .init(testing.allocator, testing.io, Boxed, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = expected });
+            defer renewed.deinit();
+            try renewed.frame();
+            try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());
+        }
+    }
+}
+
+/// Two views in a box that is as large as both, each of a box of its own.
+const Pair = struct {
+    pub const Props = struct {};
+
+    pub fn render(_: *Pair, ui: *Ui, _: Props) !void {
+        const page = ui.open(.{ .width = .fill, .height = .fill });
+        defer ui.close(page);
+        const around = ui.open(.{ .classes = classesOf(&.{"around"}) });
+        defer ui.close(around);
+        _ = ui.mount(Hovered("upper"), .{}, .{});
+        _ = ui.mount(Hovered("lower"), .{}, .{});
+    }
+};
+
+test "an effect shows what each of two views inside it draws while the pointer goes between them" {
+    const sheet =
+        \\.around { position: absolute; left: 30px; top: 10px; width: 20px; height: 40px; display: block; opacity: 0.5 }
+        \\.box { display: block; width: 20px; height: 20px }
+        \\.inside { display: block; background: green; width: 10px; height: 10px }
+        \\
+    ;
+    // The first stays in the box around both views, the second passes it on
+    // each side, and the last two pass it from one of the views alone.
+    inline for (.{ "width: 20px; height: 20px", "box-shadow: 0 0 8px black", "box-shadow: 5px -15px black", "box-shadow: 5px 25px black" }) |declared| {
+        errdefer std.debug.print("{s}\n", .{declared});
+        const changed = " .inside { " ++ declared ++ " }";
+        var window: Window = try .init(testing.allocator, testing.io, Pair, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = sheet ++ ".box:hover" ++ changed });
+        defer window.deinit();
+        try window.frame();
+        const upper = sheet ++ ".upper" ++ changed;
+        const lower = sheet ++ ".lower" ++ changed;
+        for ([_]f32{ 12, 32, 12, 2, 32 }, [_][]const u8{ upper, lower, upper, sheet, lower }) |y, expected| {
+            try window.dispatch(.{ .pointer_move = .{ .x = 32, .y = y } });
+            try window.frame();
+            var renewed: Window = try .init(testing.allocator, testing.io, Pair, .{}, .{ .size = .{ .w = 100, .h = 60 }, .sheet = expected });
             defer renewed.deinit();
             try renewed.frame();
             try testing.expectEqualSlices(u8, renewed.renderer.pixels(), window.renderer.pixels());

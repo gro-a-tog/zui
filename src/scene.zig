@@ -1882,9 +1882,9 @@ pub const Scene = struct {
     /// Set once a paint puts a view into an effect group, so that a window
     /// with no such group asks nothing of where its views draw.
     has_view_groups: bool = false,
-    /// By the index of its segment, the bounds that each view was painted
-    /// with last, once `has_view_groups` is set.
-    reaches: std.ArrayList(Rect) = .empty,
+    /// By the index of its segment, where each view may draw with no effect
+    /// group to measure again, once `has_view_groups` is set.
+    reaches: std.ArrayList(view_groups.Reach) = .empty,
     /// The scrollbars that show, which `compose` draws after the runs of
     /// their containers.
     bars: Bars = .{},
