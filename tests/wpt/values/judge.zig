@@ -151,8 +151,6 @@ fn Judged(comptime Backend: type) type {
                 else => {},
             }
             const target = if (check.target) |node| try nodeOf(state, node) else try stage.looseOf();
-            // A width of a line is 0 where the line has no style.
-            const lines = "border-style: solid; outline-style: solid; column-rule-style: solid; row-rule-style: solid";
             const before = switch (check.kind) {
                 .valid, .longhand, .unrelated => if (hasLines(check.property)) try arena.print("{s}; {s}", .{ check.before, lines }) else check.before,
                 else => check.before,
@@ -231,10 +229,11 @@ fn Judged(comptime Backend: type) type {
             for ([_]?[]const u8{ motion.from, motion.to, motion.underlying }) |given| if (given) |text| {
                 if (text.len != 0 and !try stage.supports(name, text)) return .{ .verdict = .refused, .why = text };
             };
-            const none = try stage.movingOf("", null);
-            const right = try stage.movingOf(try declarationOf(arena, "", measured, check.expected[0]), null);
+            const before = if (hasLines(name) and std.mem.find(u8, name, "style") == null) lines else "";
+            const none = try stage.movingOf(before, null);
+            const right = try stage.movingOf(try declarationOf(arena, before, measured, check.expected[0]), null);
             const timing = try easingOf(arena, motion.at);
-            const first = try declarationOf(arena, "", name, motion.underlying orelse "");
+            const first = try declarationOf(arena, before, name, motion.underlying orelse "");
             const own = if (motion.method == .animations) moved: {
                 const number = stage.copies.items.len;
                 try stage.rules_added.print(arena, "@keyframes wpt-{d} {{", .{number});
@@ -504,6 +503,9 @@ fn decideRule(arena: Allocator, check: *const Check) Allocator.Error!Result {
     for (check.expected) |text| if (try rules.isSameRule(arena, check.value, text)) return .{ .verdict = .pass };
     return .{ .verdict = .unread, .why = "another text of the rule" };
 }
+
+/// The styles that lines need, since the width of one with no style is 0.
+const lines = "border-style: solid; outline-style: solid; column-rule-style: solid; row-rule-style: solid";
 
 /// Whether the property `name` may set the width of a line that shows only with
 /// a style.

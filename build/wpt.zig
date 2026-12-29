@@ -144,7 +144,14 @@ pub fn add(b: *std.Build, zui: *std.Build.Module, test_step: *std.Build.Step) vo
         const record = values.addOutputFileArg("value-passes.txt");
         const write = b.addUpdateSourceFiles();
         write.addCopyFileToSource(record, "tests/wpt/value-passes.txt");
-        values_step.dependOn(&write.step);
+        // As for the tests that draw, below.
+        const lost = b.addRunArtifact(exe);
+        lost.addArg("lost");
+        lost.addFileArg(values.addOutputFileArg("lost-values.txt"));
+        lost.stdio = .inherit;
+        lost.has_side_effects = true;
+        lost.step.dependOn(&write.step);
+        values_step.dependOn(&lost.step);
     } else values_step.dependOn(&values.step);
     step.dependOn(values_step);
 

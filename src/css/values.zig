@@ -778,6 +778,7 @@ fn evaluate(nodes: []const Node, at: u8, basis: f64, size: f64) ?f64 {
         .sum => 0,
         .product => 1,
         .negate => return -(evaluate(nodes, @backingInt(node.first), basis, size) orelse return null),
+        .invert => return 1 / (evaluate(nodes, @backingInt(node.first), basis, size) orelse return null),
         .min, .max, .clamp => evaluate(nodes, @backingInt(node.first), basis, size) orelse return null,
         else => return null,
     };
@@ -870,6 +871,9 @@ pub const Node = struct {
         exp,
         abs,
         sign,
+        progress,
+        /// A `progress()` with `no-clamp`.
+        progress_unclamped,
     };
 };
 
@@ -956,6 +960,9 @@ pub const Reader = struct {
     /// Where the functions that take a length from an anchor go, or null for a
     /// value that takes none.
     anchors: ?*css_anchor.Functions = null,
+    /// Whether a number of a color that it read waits for context, as
+    /// `sign(1em - 10px)` does.
+    is_waiting: bool = false,
 
     /// A name that a math function reads as a number, or as a dimension
     /// of `unit`, as `calc-size()` reads `size` as a length (css-sizing-4
@@ -1049,7 +1056,7 @@ pub const Reader = struct {
 };
 
 /// The math functions, by their names.
-const MathFunction = enum { calc, min, max, clamp, round, mod, rem, sin, cos, tan, asin, acos, atan, atan2, pow, sqrt, hypot, log, exp, abs, sign };
+const MathFunction = enum { calc, min, max, clamp, round, mod, rem, sin, cos, tan, asin, acos, atan, atan2, pow, sqrt, hypot, log, exp, abs, sign, progress };
 
 const math_functions = std.StaticStringMapWithEql(MathFunction, std.static_string_map.eqlAsciiIgnoreCase).initEnum();
 
@@ -1271,6 +1278,14 @@ const Parser = struct {
                 if (!r.isComma()) return null;
                 break :node p.pool.branch(tagOf(which), &.{ a, p.sum() orelse return null }) orelse return null;
             },
+            .progress => node: {
+                const tag: Node.Tag = if (r.isKeyword("no-clamp")) .progress_unclamped else .progress;
+                const at = p.sum() orelse return null;
+                if (!r.isComma()) return null;
+                const start = p.sum() orelse return null;
+                if (!r.isComma()) return null;
+                break :node p.pool.branch(tag, &.{ at, start, p.sum() orelse return null }) orelse return null;
+            },
             .log => node: {
                 const a = p.sum() orelse return null;
                 if (r.isComma()) break :node p.pool.branch(.log, &.{ a, p.sum() orelse return null }) orelse return null;
@@ -1366,6 +1381,8 @@ const Parser = struct {
         const r = p.reader;
         const functions = r.anchors orelse return null;
         if (p.depth == max_depth) return null;
+        // Nothing stands before a comma but its size or its side.
+        if (r.peek()) |next| if (next.tag == .comma) return null;
         p.depth += 1;
         defer p.depth -= 1;
         const index = functions.read(r, r.functionName(token)) orelse return null;
@@ -1440,13 +1457,17 @@ const Parser = struct {
                 const t = a.add(p.typeOf(p.pool.at(node.first).next, accepts) orelse return null) orelse return null;
                 return Type.of(.deg).consistentWith(t);
             },
-            .pow, .sqrt, .log, .exp, .sign => {
+            .pow, .sqrt, .log, .exp, .sign, .progress, .progress_unclamped => {
                 var t = p.typeOf(node.first, accepts) orelse return null;
                 var child = p.pool.at(node.first).next;
                 while (child != .none) : (child = p.pool.at(child).next) {
                     t = t.add(p.typeOf(child, accepts) orelse return null) orelse return null;
                 }
-                if (node.tag != .sign and !t.isNumber()) return null;
+                if (!t.isNumber()) switch (node.tag) {
+                    .sign => {},
+                    .progress, .progress_unclamped => if (t.single() == null) return null,
+                    else => return null,
+                };
                 return Type.consistentWith(.{}, t);
             },
         }
@@ -1565,7 +1586,7 @@ fn computable(pool: *Pool, root: Index, info: *const Info) bool {
     }
     if (canonical) return true;
     return one_unit and switch (node.tag) {
-        .min, .max, .clamp, .hypot, .abs, .round, .mod, .rem, .sign, .atan2 => true,
+        .min, .max, .clamp, .hypot, .abs, .round, .mod, .rem, .sign, .atan2, .progress, .progress_unclamped => true,
         else => false,
     };
 }
@@ -1848,6 +1869,8 @@ fn compute(pool: *Pool, root: Index, info: *const Info) ?Numeric {
         .exp => @exp(a),
         .abs => @abs(a),
         .sign => if (std.math.isNan(a)) nan else if (a > 0) 1 else if (a < 0) -1 else a,
+        .progress => maximum(0, minimum(progress(a, b, args[2]) orelse 0, 1)),
+        .progress_unclamped => progress(a, b, args[2]) orelse if (a < b) -inf else if (a > b) inf else 0,
         else => unreachable,
     };
     const result_unit: Unit = switch (node.tag) {
@@ -1856,6 +1879,12 @@ fn compute(pool: *Pool, root: Index, info: *const Info) ?Numeric {
         else => .number,
     };
     return .init(if (any_nan) nan else value, result_unit);
+}
+
+/// How far `at` is from `start` to `end`, or null where the two are the same
+/// (css-values-5 §progress).
+fn progress(at: f64, start: f64, end: f64) ?f64 {
+    return if (start == end) null else (at - start) / (end - start);
 }
 
 /// `round(strategy, A, B)` by §round-func and §round-infinities.
@@ -2065,12 +2094,18 @@ pub const Substitution = struct {
     }
 
     /// "Replace a var() function", given its arguments: the name, and the
-    /// fallback after the first comma.
+    /// fallback after the first comma. Whether each is a `freeForm` was asked
+    /// when the value was parsed, so only one in braces is read for it here.
     fn replaceVar(s: *Substitution, arguments: []const Token) Error!Range {
         var comma: ?usize = null;
         var depth: usize = 0;
+        var is_braced = false;
         for (arguments, 0..) |token, i| switch (token.tag) {
-            .function, .l_paren, .l_bracket, .l_brace => depth += 1,
+            .function, .l_paren, .l_bracket => depth += 1,
+            .l_brace => {
+                is_braced = true;
+                depth += 1;
+            },
             .r_paren, .r_bracket, .r_brace => depth -|= 1,
             .comma => if (depth == 0) {
                 comma = i;
@@ -2079,14 +2114,19 @@ pub const Substitution = struct {
             else => {},
         };
         const first = arguments[0 .. comma orelse arguments.len];
-        const name_range = try s.expand(first);
+        const name_range = try s.expand(if (is_braced) freeForm(first) orelse return error.Invalid else first);
         // Anything but a name, `--` among it, refers to the
         // guaranteed-invalid value, which the fallback stands in for.
         const value: Error!Range = if (customName(s.buffer[name_range.start..][0..name_range.len], s.source)) |name| s.property(name) else error.Invalid;
         return value catch |err| switch (err) {
-            error.Invalid => if (comma) |c| s.expand(trimmed(arguments[c + 1 ..])) else err,
+            error.Invalid => if (comma) |c| s.expand(fallbackOf(arguments[c + 1 ..])) else err,
             error.Context => err,
         };
+    }
+
+    fn fallbackOf(argument: []const Token) []const Token {
+        const all = trimmed(argument);
+        return if (all.len != 0 and all[0].tag == .l_brace) freeForm(all) orelse &.{} else all;
     }
 
     /// "Replace an if() function" (§if), given its arguments: the value of
@@ -2395,6 +2435,26 @@ pub fn trimmed(tokens: []const Token) []const Token {
     return tokens[start..end];
 }
 
+/// What an argument that takes any value holds: the contents of the `{}`
+/// block that is all of it, or all of it. Null where it holds nothing, or a
+/// block beside something else (css-values-5 §component-function-commas).
+pub fn freeForm(argument: []const Token) ?[]const Token {
+    const all = trimmed(argument);
+    if (all.len == 0) return null;
+    if (all[0].tag == .l_brace) {
+        if (closing(all, 0) != all.len - 1) return null;
+        const inside = trimmed(all[1 .. all.len - 1]);
+        return if (inside.len == 0) null else inside;
+    }
+    var i: usize = 0;
+    while (i < all.len) : (i += 1) switch (all[i].tag) {
+        .l_brace => return null,
+        .function, .l_paren, .l_bracket => i = closing(all, i),
+        else => {},
+    };
+    return all;
+}
+
 /// The name a substituted first argument of `var()` gives: one ident that
 /// starts with two dashes and is not `--` alone, as `<custom-property-name>`
 /// is, or null.
@@ -2668,6 +2728,26 @@ test "min(), max() and clamp() follow §comp-func" {
     try expectResolved(12, .px, "clamp(12px, 10 * (1vw + 1vh) / 2, 100px)", .length, .{ .viewport = .init(.{ .width = 100, .height = 100 }) });
 }
 
+test "progress() is how far a value is between two others (css-values-5 §progress)" {
+    try expectNumeric(0.25, .number, "progress(25px, 0px, 100px)", .number);
+    try expectNumeric(0.4, .number, "progress(50em, 10em, 110em)", .number);
+    try expectNumeric(15, .px, "calc(10px + 20px * progress(3, 2, 6))", .length);
+    try expectNumeric(0.5, .number, "progress(abs(5%), 0%, hypot(6%, 8%))", .number_percentage);
+    // It stays between 0 and 1 unless it says otherwise.
+    try expectNumeric(1, .number, "progress(300px, 0px, 100px)", .number);
+    try expectNumeric(0, .number, "progress(-1px, 0px, 100px)", .number);
+    try expectNumeric(3, .number, "progress(no-clamp 300px, 0px, 100px)", .number);
+    try expectNumeric(-0.8, .number, "progress(no-clamp 10em, 50em, 100em)", .number);
+    // From a value to the same one.
+    try expectNumeric(0, .number, "progress(3px, 2px, 2px)", .number);
+    try expectNumeric(0, .number, "progress(no-clamp 2px, 2px, 2px)", .number);
+    try expectNumeric(-std.math.floatMax(f32), .number, "progress(no-clamp 1px, 2px, 2px)", .number);
+    try expectNumeric(std.math.floatMax(f32), .number, "progress(no-clamp 3px, 2px, 2px)", .number);
+    try expectResolved(0.5, .number, "progress(10em, 0px, 20rem)", .number, .{ .font = .{ .size = 16 }, .root = .{ .size = 16 } });
+    try expectResolved(5, .px, "calc(progress(50%, 0px, 100px) * 10px)", .length_percentage, .{ .percent_basis = 100 });
+    for ([_][:0]const u8{ "progress()", "progress(1)", "progress(1, 0)", "progress(0, 1,)", "progress(1, 0, 1, 2)", "progress(no-clamp)", "progress(no-clamp, 1, 0, 1)", "progress(1 no-clamp, 0, 1)", "progress(5, 0deg, 8deg)", "progress(5%, 0px, 10px)", "progress(1px * 1px, 1px * 1px, 1px * 1px)" }) |source| try expectInvalid(source, .number);
+}
+
 test "round(), mod() and rem() follow the examples of §round-func" {
     try expectNumeric(3, .px, "mod(18px, 5px)", .length);
     try expectNumeric(-50, .deg, "mod(-140deg, -90deg)", .angle);
@@ -2776,6 +2856,16 @@ test "a calculation that needs context keeps its tree, simplified" {
     const negative = testParse("calc(-1em)", Accepts.length.nonNegative(), &more_table).?;
     try std.testing.expectEqual(null, negative.resolve(more_table.nodes[0..more_table.len], .{}, Accepts.length.nonNegative()));
     try expectResolved(12, .px, "calc(0.5em + 0.25em)", Accepts.length.nonNegative(), context);
+}
+
+test "a calculation of areas over lengths is a length in layout (§calc-type-checking)" {
+    var nodes: [32]Node = undefined;
+    var table: Table = .{ .nodes = &nodes };
+    const value = testParse("calc((1px * 1px - 2px * 3px) / 1px + 50%)", .length_percentage, &table) orelse return error.TestUnexpectedResult;
+    var before: [32]Node = undefined;
+    var before_table: Table = .{ .nodes = &before };
+    const kept = beforeLayout(value, nodes[0..table.len], .{}, &before_table) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqual(95, inLayout(kept.nodes(&before), 200, 0));
 }
 
 test "a calculation parses alike at run time and in the compiler" {

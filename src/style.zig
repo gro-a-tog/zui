@@ -2022,13 +2022,23 @@ pub const Cursor = enum(u8) {
     pointer,
     /// An I-beam: text that can be selected or typed into.
     text,
+    /// An I-beam on its side, for text whose lines run down.
+    vertical_text,
+    /// No pointer at all.
+    none,
     crosshair,
+    /// A thick plus: a cell or a set of cells that can be selected.
+    cell,
     /// An open hand: something that can be dragged.
     grab,
     /// A closed hand: something being dragged.
     grabbing,
     /// Something that moves in every direction.
     move,
+    /// Something that scrolls in every direction.
+    all_scroll,
+    /// What is dragged can not be dropped here.
+    no_drop,
     /// What the pointer is on does not take it now.
     not_allowed,
     wait,
@@ -2038,6 +2048,8 @@ pub const Cursor = enum(u8) {
     context_menu,
     copy,
     alias,
+    zoom_in,
+    zoom_out,
     /// Resizes left and right, or up and down.
     ew_resize,
     ns_resize,
